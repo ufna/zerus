@@ -1,0 +1,48 @@
+name: Windows accounts loopback diagnostic
+
+on:
+  push:
+    branches: [diag/zerus-ok1pi-loopback]
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+jobs:
+  loopback:
+    if: github.repository == 'ufna/zerus' && github.event_name == 'push' && github.ref == 'refs/heads/diag/zerus-ok1pi-loopback'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Exercise the fixture helpers with ordered socket timings
+        run: python scripts/ci/diagnostic-ok1pi.py socket
+      - name: Resolve the existing Windows Rust cache key
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock', 'client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Repeat only the actual accounts fixture with receive tracing
+        timeout-minutes: 22
+        run: python scripts/ci/diagnostic-ok1pi.py account
