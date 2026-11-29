@@ -34,8 +34,9 @@ which hgs never writes. Each case covers one area for one agent:
   the listing, `inspect` and the journal; `hgs send` delivers a plain, a non-ASCII, a
   backslash-terminated and a multiline message, each exactly once, and a replayed
   request delivers nothing.
-- literal tab (Claude): continuous ConPTY output shows the composer, one Paste and
-  one Enter reach the host, and one matching user entry reaches the native transcript.
+- literal tab (Claude): a passive ConPTY recording accompanies the decoded screen at
+  Enter, one Paste and one Enter reach the host, and one matching user entry reaches
+  the native transcript.
 - question: the fake model asks (Claude's AskUserQuestion, Codex's
   request_user_input_async) and `hgs answer` answers from Activity.
 - approval: Claude's Write permission prompt, and Codex's review of the hooks hgs
@@ -83,6 +84,40 @@ CODEX = os.environ.get("HGS_CODEX_TEST_BIN")
 CONPTY = os.environ.get("HGS_TEST_CONPTY_DIR")
 KEY = "fixture-key"
 DEAD_PROXY = "http://127.0.0.1:9"
+
+
+def tab_composer_from_stream(cli, tape, size, *, env=None, cwd=None):
+    """Decode the entire pre-Enter snapshot and read the row at its cursor."""
+    capture = subprocess.run(
+        [str(cli), "__screen-capture", "--cols", str(size["cols"]),
+         "--rows", str(size["rows"]), "--json"],
+        env=env, cwd=cwd, input=tape, capture_output=True,
+        timeout=10, check=True, creationflags=host.HIDDEN,
+    )
+    frame = json.loads(capture.stdout)
+    screen = base64.b64decode(frame["plain"]).decode("utf-8")
+    rows = screen.splitlines()
+    cursor_y = int(frame["info"].split()[1])
+    if 0 < cursor_y < len(rows) - 1 and all(
+        len(line.strip()) >= 8 and set(line.strip()) <= {"─", "━", "╌", "╍", "-"}
+        for line in (rows[cursor_y - 1], rows[cursor_y + 1])
+    ):
+        for marker in ("❯ ", "> "):
+            if rows[cursor_y].startswith(marker):
+                return rows[cursor_y][len(marker):].rstrip()
+    return None
+
+
+@unittest.skipUnless(HGS_SET, "set HGS_TEST_BIN to the built CLI's VT decoder")
+class WindowsSendWitness(unittest.TestCase):
+    def test_split_paint_is_read_from_the_decoded_composer(self):
+        tape = (b"\x1b[2;1H--------\x1b[3;1H> zerus-left    zerus-"
+                b"\x1b[3;23H\x1b[32mright\x1b[0m\x1b[4;1H--------\x1b[3;28H")
+        size = {"cols": 80, "rows": 24}
+        self.assertNotIn(b"zerus-right", tape)
+        self.assertEqual(tab_composer_from_stream(host.HGS, tape, size),
+                         "zerus-left    zerus-right")
+        self.assertIsNone(tab_composer_from_stream(host.HGS, tape + b"\x1b[3;1H\x1b[2K> ", size))
 
 # Claude 2.1.319's shared permission dialog rejects input for 150 ms after
 # first paint. A complete hook card is an observation, not an input-ready ACK.
@@ -764,6 +799,7 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=host.HIDDEN,
         )
         trace = self.root / "literal-tab-input.json"
+        snapshot = trace.with_suffix(".pre-enter.json")
         result = None
         try:
             def recording():
@@ -779,9 +815,10 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
             shutil.copy2(built_witness, witness)
             request_body = self.message(row, text)
             # The witness observes the original CLI process's host input
-            # requests. Only that process sends input to the attached pane.
+            # requests and takes a fresh snapshot while the Enter write is
+            # stopped. Only the original CLI sends input to the attached pane.
             result = subprocess.run(
-                [str(witness), str(trace), str(self.hgs_exe), "send", name, "--json"],
+                [str(witness), str(trace), json.dumps(request), str(self.hgs_exe), "send", name, "--json"],
                 env=self.env, cwd=self.work, input=json.dumps(request_body).encode("utf-8"),
                 capture_output=True, timeout=35, creationflags=host.HIDDEN,
             )
@@ -795,7 +832,7 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
                 raise
             screen = json.loads(output) if recorder.returncode == 0 else {}
             tape = bytes.fromhex(screen.get("output_hex", ""))
-            self.retain_tab_evidence(tape, trace, result)
+            self.retain_tab_evidence(tape, trace, snapshot, result)
 
         self.assertEqual(recorder.returncode, 0, errors.decode("utf-8", "replace"))
         self.assertEqual(screen["attached"]["pane"], pane["pane"])
@@ -805,11 +842,16 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         repaint = b"\x1b[?25l\x1b[0m\x1b(B\x1b)0\x0f\x1b[r\x1b[?6l"
         self.assertTrue(tape.startswith(repaint) and tape.count(repaint) == 1,
                         "the ConPTY recording missed its initial repaint or lost output")
-        shown = self.tab_composer_from_stream(tape, size, text)
+        boundary = json.loads(snapshot.read_bytes() or b"{}") if snapshot.is_file() else {}
+        boundary_tape = bytes.fromhex(boundary.get("output_hex", ""))
+        shown = tab_composer_from_stream(self.hgs_exe, boundary_tape, size, env=self.env, cwd=self.work)
         self.assertEqual(result.returncode, 0, (
             f"Send failed; recorded composer {shown!r}:\n"
             + (result.stdout + result.stderr).decode("utf-8", "replace") + self.describe()
         ))
+        self.assertEqual(boundary.get("attached", {}).get("pane"), pane["pane"], result.stderr)
+        self.assertTrue(boundary["sent"] and boundary_tape.startswith(repaint)
+                        and boundary_tape.count(repaint) == 1, "missing complete pre-Enter snapshot")
         self.assertIn(shown, (text, text.replace("\t", "    ")), self.describe())
         receipt = json.loads(result.stdout)
         self.assertEqual(
@@ -840,34 +882,7 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         self.assertIn(submitted[0], (text, text.replace("\t", "    ")), submitted)
         self.assertEqual(self.journal(run_id).count("UserPromptSubmit"), 1)
 
-    def tab_composer_from_stream(self, tape, size, text):
-        # Replay only up to the first complete paint of the right-hand word.
-        # The text has never appeared in this session before. Require the
-        # composer row between its two rules to exclude a history echo.
-        right = text.split("\t")[1].encode("ascii")
-        offset = tape.find(right)
-        if offset < 0:
-            return None
-        capture = subprocess.run(
-            [str(self.hgs_exe), "__screen-capture", "--cols", str(size["cols"]),
-             "--rows", str(size["rows"]), "--json"],
-            env=self.env, cwd=self.work, input=tape[:offset + len(right)], capture_output=True,
-            timeout=10, check=True, creationflags=host.HIDDEN,
-        )
-        frame = json.loads(capture.stdout)
-        screen = base64.b64decode(frame["plain"]).decode("utf-8")
-        rows = screen.splitlines()
-        cursor_y = int(frame["info"].split()[1])
-        if 0 < cursor_y < len(rows) - 1 and all(
-            len(line.strip()) >= 8 and set(line.strip()) <= {"─", "━", "╌", "╍", "-"}
-            for line in (rows[cursor_y - 1], rows[cursor_y + 1])
-        ):
-            for marker in ("❯ ", "> "):
-                if rows[cursor_y].startswith(marker):
-                    return rows[cursor_y][len(marker):].rstrip()
-        return None
-
-    def retain_tab_evidence(self, tape, trace, result):
+    def retain_tab_evidence(self, tape, trace, snapshot, result):
         if os.environ.get("GITHUB_ACTIONS") != "true":
             return
         folder = TESTS.parent / "artifacts" / "test-results" / "claude-literal-tab"
@@ -877,6 +892,8 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         (folder / "conpty.vt").write_bytes(tape[:1 << 20])
         if trace.is_file():
             shutil.copyfile(trace, folder / "input.json")
+        if snapshot.is_file():
+            shutil.copyfile(snapshot, folder / "pre-enter.json")
         if result is not None:
             (folder / "send-stdout.json").write_bytes(result.stdout)
             (folder / "send-stderr.txt").write_bytes(result.stderr)

@@ -1,6 +1,7 @@
 //! Fixture observer for one production Windows `hgs send` child. A hardware
 //! breakpoint records its Paste and SendKeys frames at WriteFile, without
-//! changing the executable, the session host, or the agent.
+//! changing the executable, the session host, or the agent. The first Enter
+//! holds the child while a passive attach captures the pane's current repaint.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() -> std::io::Result<std::process::ExitCode> {
@@ -15,7 +16,7 @@ fn main() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod witness {
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use std::{
         collections::HashMap,
         env, fs, io,
@@ -24,8 +25,9 @@ mod witness {
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
             process::CommandExt,
         },
-        path::Path,
-        process::{Command, ExitCode},
+        path::{Path, PathBuf},
+        process::{Command, ExitCode, Stdio},
+        thread,
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
@@ -46,23 +48,78 @@ mod witness {
 
     pub(super) fn run() -> io::Result<ExitCode> {
         let mut args = env::args_os().skip(1);
-        let trace = args
+        let trace = PathBuf::from(
+            args.next()
+                .ok_or_else(|| io::Error::other("missing trace path"))?,
+        );
+        let attach = args
             .next()
-            .ok_or_else(|| io::Error::other("missing trace path"))?;
-        let cli = args
-            .next()
-            .ok_or_else(|| io::Error::other("missing hgs executable"))?;
+            .and_then(|arg| arg.into_string().ok())
+            .ok_or_else(|| io::Error::other("missing pane attach request"))?;
+        let snapshot = EnterSnapshot {
+            cli: PathBuf::from(
+                args.next()
+                    .ok_or_else(|| io::Error::other("missing hgs executable"))?,
+            ),
+            attach: serde_json::from_str(&attach)?,
+            output: trace.with_extension("pre-enter.json"),
+        };
         let command: Vec<_> = args.collect();
         if command.len() != 3 || command[0] != "send" || command[2] != "--json" {
             return Err(io::Error::other("expected hgs send SESSION --json"));
         }
-        let mut child = Command::new(cli)
+        let mut child = Command::new(&snapshot.cli)
             .args(command)
             .creation_flags(DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW)
             .spawn()?;
-        let writes = observe(child.id(), child.as_raw_handle())?;
+        let writes = observe(child.id(), child.as_raw_handle(), &snapshot)?;
         fs::write(trace, serde_json::to_vec(&writes)?)?;
         Ok(ExitCode::from(child.wait()?.code().unwrap_or(1) as u8))
+    }
+
+    struct EnterSnapshot {
+        cli: PathBuf,
+        attach: Value,
+        output: PathBuf,
+    }
+
+    impl EnterSnapshot {
+        fn capture(&self, frame: &Value, deadline: Instant) -> io::Result<()> {
+            if frame["target"] != self.attach["target"] {
+                return Err(io::Error::other("Enter did not target the recorded pane"));
+            }
+            // Attach to the same pane, run and size as the continuous recorder.
+            // The host queues a complete repaint under its screen lock before
+            // draining output. Detach without ever sending input or resizing.
+            let mut child = Command::new(&self.cli)
+                .args([
+                    "__host",
+                    "attach",
+                    &self.attach.to_string(),
+                    r#"[{"detach":true}]"#,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(fs::File::create(&self.output)?)
+                .spawn()?;
+            let until = deadline.min(Instant::now() + Duration::from_secs(5));
+            while Instant::now() < until {
+                if let Some(status) = child.try_wait()? {
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other(format!("Enter snapshot exited {status}")))
+                    };
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Enter snapshot timed out",
+            ))
+        }
     }
 
     // Use the actual export's containing DLL: kernel32 can forward WriteFile
@@ -155,11 +212,12 @@ mod witness {
         set_context(thread, &context)
     }
 
-    fn observe(pid: u32, process: HANDLE) -> io::Result<Vec<Value>> {
+    fn observe(pid: u32, process: HANDLE, snapshot: &EnterSnapshot) -> io::Result<Vec<Value>> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut threads = HashMap::new();
         let mut address = None;
         let mut writes = Vec::new();
+        let mut saw_enter = false;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -209,6 +267,18 @@ mod witness {
                             let mut context = thread_context(thread)?;
                             if let Some(frame) = input_frame(process, context.0.Rdx, context.0.R8)?
                             {
+                                if !saw_enter
+                                    && frame["op"] == "send_keys"
+                                    && frame["keys"] == json!([{"named": "Enter"}])
+                                {
+                                    saw_enter = true;
+                                    // WriteFile has not run. Even if the
+                                    // snapshot fails, retain the original
+                                    // request and let it complete once.
+                                    if let Err(error) = snapshot.capture(&frame, deadline) {
+                                        eprintln!("windows_send_witness: {error}");
+                                    }
+                                }
                                 writes.push(frame);
                                 if writes.len() > 16 {
                                     return Err(io::Error::other(
