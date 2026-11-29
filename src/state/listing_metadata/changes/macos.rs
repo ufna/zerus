@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    ffi::{CStr, OsStr, c_char, c_void},
+    ffi::{CStr, CString, OsStr, c_char, c_void},
     fs, io,
     os::unix::ffi::OsStrExt,
     sync::{Arc, Mutex},
@@ -179,7 +179,7 @@ impl Changes {
             if value.0.is_null() {
                 return Err(unavailable("cannot allocate a native watch path"));
             }
-            unsafe { CFArrayAppendValue(array.0, value.0) };
+            unsafe { CFArrayAppendValue(array.0.cast_mut(), value.0) };
         }
         let state = Arc::new(Mutex::new(State::default()));
         let mut context = StreamContext {

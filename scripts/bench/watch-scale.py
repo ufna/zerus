@@ -17,11 +17,27 @@ import threading
 import time
 
 
+DARWIN_METRICS = None
+
+
 def generator(repo):
     spec = importlib.util.spec_from_file_location("search_scale", repo / "scripts/bench/search-scale.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def compile_darwin_metrics(parent):
+    global DARWIN_METRICS
+    if sys.platform != "darwin":
+        return
+    repo = Path(__file__).resolve().parents[2]
+    output = parent / "darwin-process-metrics"
+    subprocess.run(
+        ["cc", "-O2", "-Wall", "-Wextra", "-Werror", str(repo / "scripts/bench/darwin-process-metrics.c"), "-o", str(output)],
+        check=True,
+    )
+    DARWIN_METRICS = output
 
 
 def io_values(path):
@@ -34,6 +50,20 @@ def io_values(path):
 
 
 def sample(process):
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            [str(DARWIN_METRICS), str(process.pid)],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        read, peak = map(int, result.stdout.split())
+        values = {"rchar": None, "read_bytes": read, "syscr": None}
+        return {
+            "process": dict(values),
+            "main_thread": dict(values),
+            "peak_rss_bytes": peak,
+        }
     root = Path(f"/proc/{process.pid}")
     io = io_values(root / "io")
     main = io_values(root / "task" / str(process.pid) / "io")
@@ -50,7 +80,7 @@ def difference(before, after):
     result = {}
     for scope in ("process", "main_thread"):
         result[scope] = {
-            key: after[scope][key] - before[scope][key]
+            key: None if before[scope][key] is None or after[scope][key] is None else after[scope][key] - before[scope][key]
             for key in ("rchar", "read_bytes", "syscr")
         }
     result["peak_rss_bytes"] = after["peak_rss_bytes"]
@@ -274,17 +304,21 @@ def main():
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--idle-seconds", type=float, default=2.0)
     args = parser.parse_args()
-    if not sys.platform.startswith("linux"):
-        parser.error("watch scale accounting requires Linux")
+    if not sys.platform.startswith("linux") and sys.platform != "darwin":
+        parser.error("watch scale accounting requires Linux or Darwin")
     args.scratch_parent.mkdir(parents=True, exist_ok=True)
     counts = (64, 128) if args.small else (20000, 50000)
     required = 100 << 20 if args.small else 18 << 30
     if shutil.disk_usage(args.scratch_parent).free < required:
         parser.error("insufficient space for the private fixture and cleanup margin")
+    compile_darwin_metrics(args.scratch_parent)
+    accounting = "Linux /proc process and main-thread rchar/read_bytes/syscr; VmHWM; private per-file fsync/fadvise only"
+    if sys.platform == "darwin":
+        accounting = "Darwin proc_pid_rusage ri_diskio_bytesread and interval_max_phys_footprint; logical reads/read calls unavailable; no thread split"
     report = {
         "source": args.source,
         "hgs_sha256": hashlib.sha256(args.hgs.read_bytes()).hexdigest(),
-        "accounting": "Linux /proc process and main-thread rchar/read_bytes/syscr; VmHWM; private per-file fsync/fadvise only",
+        "accounting": accounting,
         "results": [],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

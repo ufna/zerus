@@ -36,13 +36,13 @@ fn actual_directory_events_are_bounded_candidates_through_the_delivery_barrier()
 fn every_native_loss_or_queue_overflow_requires_a_new_census() {
     for flags in [EVENT_MUST_SCAN, EVENT_USER_DROPPED, EVENT_KERNEL_DROPPED, EVENT_ROOT_CHANGED, EVENT_UNMOUNT] {
         let root = tempfile::tempdir().unwrap();
-        let feed = Changes::new(root.path()).unwrap().unwrap();
+        let mut feed = Changes::new(root.path()).unwrap().unwrap();
         feed.inject(flags);
         let batch = feed.drain(256).unwrap();
         assert!(batch.restart && !batch.caught_up, "loss flag {flags} claimed coverage");
     }
     let root = tempfile::tempdir().unwrap();
-    let feed = Changes::new(root.path()).unwrap().unwrap();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
     for _ in 0..300 {
         feed.inject(0);
     }
