@@ -67,7 +67,8 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn FSEventStreamSetDispatchQueue(stream: *mut c_void, queue: *mut c_void);
     fn FSEventStreamStart(stream: *mut c_void) -> u8;
-    fn FSEventStreamFlushSync(stream: *mut c_void) -> u64;
+    fn FSEventStreamFlushSync(stream: *mut c_void);
+    fn FSEventStreamGetLatestEventId(stream: *mut c_void) -> u64;
     fn FSEventStreamStop(stream: *mut c_void);
     fn FSEventStreamInvalidate(stream: *mut c_void);
     fn FSEventStreamRelease(stream: *mut c_void);
@@ -233,7 +234,8 @@ impl Changes {
     }
 
     fn start_barrier(&mut self) -> anyhow::Result<()> {
-        self.after = unsafe { FSEventStreamFlushSync(self.stream) };
+        unsafe { FSEventStreamFlushSync(self.stream) };
+        self.after = unsafe { FSEventStreamGetLatestEventId(self.stream) };
         let nonce = uuid::Uuid::new_v4().to_string();
         for path in self.sentinels.values() {
             checked(storage::atomic(path, &nonce))?;
@@ -255,12 +257,16 @@ impl Changes {
             let event = {
                 let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if state.restart {
+                    #[cfg(test)]
+                    eprintln!("native listing feed restart with {} queued events", state.events.len());
                     batch.restart = true;
                     break;
                 }
                 let Some(event) = state.events.pop_front() else { break };
                 event
             };
+            #[cfg(test)]
+            eprintln!("native listing event: id={} flags={:#x} path={}", event.id, event.flags, event.path.display());
             batch.entries += 1;
             if event.flags & EVENT_LOSS != 0 {
                 batch.restart = true;

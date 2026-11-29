@@ -58,10 +58,9 @@ def sample(process):
             check=True,
         )
         read, peak = map(int, result.stdout.split())
-        values = {"rchar": None, "read_bytes": read, "syscr": None}
         return {
-            "process": dict(values),
-            "main_thread": dict(values),
+            "process": {"rchar": None, "read_bytes": read, "syscr": None},
+            "main_thread": {"rchar": None, "read_bytes": None, "syscr": None},
             "peak_rss_bytes": peak,
         }
     root = Path(f"/proc/{process.pid}")
@@ -92,7 +91,10 @@ def evict(paths):
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         try:
             os.fsync(descriptor)
-            os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+            if sys.platform == "darwin":
+                fcntl.fcntl(descriptor, fcntl.F_NOCACHE, 1)
+            else:
+                os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
             os.close(descriptor)
 
@@ -255,7 +257,8 @@ def measure(hgs, root, count, timeout, idle_seconds):
     watch = None
     try:
         evict(records)
-        for mode in ("canonical-files-evicted", "warm"):
+        cold = "canonical-files-uncached" if sys.platform == "darwin" else "canonical-files-evicted"
+        for mode in (cold, "warm"):
             watch = Watch(hgs, env, root, timeout)
             started = sample(watch.process)
             first = watch.first_catalog()
@@ -264,7 +267,7 @@ def measure(hgs, root, count, timeout, idle_seconds):
             assert len(first["cursors"]) == 1
             first["io"] = difference(started, complete)
             result[mode] = {"first_catalog": first}
-            if mode == "canonical-files-evicted":
+            if mode == cold:
                 watch.close()
                 watch = None
                 continue
@@ -314,7 +317,7 @@ def main():
     compile_darwin_metrics(args.scratch_parent)
     accounting = "Linux /proc process and main-thread rchar/read_bytes/syscr; VmHWM; private per-file fsync/fadvise only"
     if sys.platform == "darwin":
-        accounting = "Darwin proc_pid_rusage ri_diskio_bytesread and interval_max_phys_footprint; logical reads/read calls unavailable; no thread split"
+        accounting = "Darwin proc_pid_rusage ri_diskio_bytesread and interval_max_phys_footprint; per-file F_NOCACHE without eviction; logical reads/read calls unavailable; no thread split"
     report = {
         "source": args.source,
         "hgs_sha256": hashlib.sha256(args.hgs.read_bytes()).hexdigest(),
