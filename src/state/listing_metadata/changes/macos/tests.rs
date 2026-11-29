@@ -52,6 +52,20 @@ fn every_native_loss_or_queue_overflow_requires_a_new_census() {
 }
 
 #[test]
+fn existing_namespace_creation_notifications_do_not_force_a_census() {
+    let root = tempfile::tempdir().unwrap();
+    let bindings = root.path().join("bindings");
+    fs::create_dir(&bindings).unwrap();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    for path in [root.path(), bindings.as_path()] {
+        feed.inject_at(path, 0x28100);
+    }
+    assert!(!feed.drain(256).unwrap().restart);
+    feed.inject_at(&bindings, EVENT_REMOVED | EVENT_IS_DIR);
+    assert!(feed.drain(256).unwrap().restart);
+}
+
+#[test]
 fn a_new_namespace_never_continues_the_old_feed_coverage() {
     let root = tempfile::tempdir().unwrap();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();

@@ -136,6 +136,7 @@ pub(in crate::state::listing_metadata) struct Changes {
     state: Arc<Mutex<State>>,
     root: PathBuf,
     namespaces: BTreeSet<PathBuf>,
+    existing_namespaces: BTreeSet<PathBuf>,
     sentinels: BTreeMap<PathBuf, PathBuf>,
     pending: BTreeSet<PathBuf>,
     after: u64,
@@ -156,6 +157,7 @@ impl Changes {
         }
         anyhow::ensure!(namespaces.len() <= 16, "Display watch namespace exceeds its bound");
         let mut existing = Vec::new();
+        let mut existing_namespaces = BTreeSet::new();
         for path in &namespaces {
             match fs::symlink_metadata(path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -165,6 +167,7 @@ impl Changes {
                     "Unverified display watch namespace"
                 ),
             }
+            existing_namespaces.insert(path.clone());
             existing.push(CString::new(path.as_os_str().as_bytes())?);
         }
         let array = OwnedCF(unsafe {
@@ -220,6 +223,7 @@ impl Changes {
             state,
             root: root.to_path_buf(),
             namespaces,
+            existing_namespaces,
             sentinels,
             pending: BTreeSet::new(),
             after: 0,
@@ -282,9 +286,13 @@ impl Changes {
             let control = ["renames", "name_routes", "labels"]
                 .iter()
                 .any(|path| event.path.starts_with(self.root.join(path)));
+            let existing_creation = event.flags & EVENT_CREATED != 0
+                && event.flags & EVENT_REMOVED == 0
+                && self.existing_namespaces.contains(&event.path);
             let namespace = event.flags & EVENT_IS_DIR != 0
                 && event.flags & (EVENT_CREATED | EVENT_REMOVED) != 0
-                && self.namespaces.contains(&event.path);
+                && self.namespaces.contains(&event.path)
+                && !existing_creation;
             if control || namespace {
                 batch.restart = true;
                 break;
@@ -321,6 +329,11 @@ impl Changes {
 
     #[cfg(test)]
     fn inject(&self, flags: u32) {
+        self.inject_at(&self.root, flags);
+    }
+
+    #[cfg(test)]
+    fn inject_at(&self, path: &Path, flags: u32) {
         let mut state = self.state.lock().unwrap();
         if state.events.len() == QUEUE_EVENTS {
             state.restart = true;
@@ -328,7 +341,7 @@ impl Changes {
         }
         state.events.push_back(RawEvent {
             id: 0,
-            path: self.root.clone(),
+            path: path.to_path_buf(),
             flags,
         });
     }
