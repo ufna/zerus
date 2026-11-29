@@ -9,6 +9,7 @@ use std::{
 
 const QUEUE_EVENTS: usize = 256;
 const PATH_BYTES: usize = 4096;
+const BARRIER: &str = ".hgs-display-barrier";
 const CREATE_FILE_EVENTS: u32 = 0x10;
 const CREATE_WATCH_ROOT: u32 = 0x4;
 const EVENT_MUST_SCAN: u32 = 0x1;
@@ -215,7 +216,7 @@ impl Changes {
         unsafe { FSEventStreamSetDispatchQueue(stream, queue) };
         let sentinels = namespaces
             .iter()
-            .map(|path| (path.clone(), path.join(".hgs-display-barrier")))
+            .map(|path| (path.clone(), path.join(BARRIER)))
             .collect();
         let changes = Self {
             stream,
@@ -241,10 +242,12 @@ impl Changes {
         unsafe { FSEventStreamFlushSync(self.stream) };
         self.after = unsafe { FSEventStreamGetLatestEventId(self.stream) };
         let nonce = uuid::Uuid::new_v4().to_string();
-        for path in self.sentinels.values() {
-            checked(storage::atomic(path, &nonce))?;
+        self.pending.clear();
+        for namespace in &self.existing_namespaces {
+            let directory = checked(Directory::open(namespace))?;
+            checked(directory.replace_file(BARRIER, nonce.as_bytes()))?;
+            self.pending.insert(self.sentinels[namespace].clone());
         }
-        self.pending = self.sentinels.values().cloned().collect();
         self.barrier_started = Some(Instant::now());
         Ok(())
     }

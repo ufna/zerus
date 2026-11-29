@@ -52,6 +52,23 @@ fn every_native_loss_or_queue_overflow_requires_a_new_census() {
 }
 
 #[test]
+fn the_delivery_barrier_never_creates_absent_namespaces() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("bindings")).unwrap();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    let absent: Vec<_> = feed
+        .namespaces
+        .difference(&feed.existing_namespaces)
+        .cloned()
+        .collect();
+    assert!(!absent.is_empty());
+    feed.drain(256).unwrap();
+    for path in absent {
+        assert!(!path.exists(), "barrier created {}", path.display());
+    }
+}
+
+#[test]
 fn existing_namespace_creation_notifications_do_not_force_a_census() {
     let root = tempfile::tempdir().unwrap();
     let bindings = root.path().join("bindings");
