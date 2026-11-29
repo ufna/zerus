@@ -787,6 +787,9 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         before = len(self.transcript_rows(conversation))
         target = {"name": name}
         info = self.ok({"op": "pane_info", "target": target})
+        host_pid = self.status()["host"]["pid"]
+        self.assertEqual((info["server_pid"], info["session_name"], info["run_marker"]),
+                         (host_pid, name, run_id), "Send and the recorder must have the same host and live run")
         pane = {"pane": info["pane"]}
         size = {"cols": info["width"], "rows": info["height"]}
         request = {"target": pane, "run_id": run_id, "size": size}
@@ -794,7 +797,7 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         # on a reader thread. It sends no input and leaves the geometry alone.
         recorder = subprocess.Popen(
             [str(self.hgs_exe), "__host", "attach", json.dumps(request),
-             json.dumps([{"wait_ms": 25000}, {"detach": True}])],
+             json.dumps([{"wait_ms": 40000}, {"detach": True}])],
             env=self.env, cwd=self.work, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=host.HIDDEN,
         )
@@ -804,8 +807,8 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         try:
             def recording():
                 self.assertIsNone(recorder.poll(), "the output recorder exited before Send")
-                clients = self.ok({"op": "list_clients", "target": target})["clients"]
-                return any(client["pid"] == recorder.pid for client in clients)
+                clients = self.ok({"op": "list_clients", "target": pane})["clients"]
+                return any(client["pid"] == recorder.pid and client["session"] == name for client in clients)
 
             self.until("the continuous ConPTY recorder to attach", recording, timeout=10)
             built_witness = host.HGS.parent / "examples" / "windows_send_witness.exe"
@@ -814,18 +817,17 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
             witness = self.hgs_exe.with_name(built_witness.name)
             shutil.copy2(built_witness, witness)
             request_body = self.message(row, text)
-            # The witness observes the original CLI process's host input
-            # requests and takes a fresh snapshot while the Enter write is
-            # stopped. Only the original CLI sends input to the attached pane.
+            # The witness first proves it can observe a read-only attach to this
+            # host and pane. Only then does it start the original Send.
             result = subprocess.run(
-                [str(witness), str(trace), json.dumps(request), str(self.hgs_exe), "send", name, "--json"],
+                [str(witness), str(trace), json.dumps(request), str(host_pid), str(self.hgs_exe), "send", name, "--json"],
                 env=self.env, cwd=self.work, input=json.dumps(request_body).encode("utf-8"),
-                capture_output=True, timeout=35, creationflags=host.HIDDEN,
+                capture_output=True, timeout=39, creationflags=host.HIDDEN,
             )
             self.assertTrue(recording(), "the recorder detached during Send")
         finally:
             try:
-                output, errors = recorder.communicate(timeout=30)
+                output, errors = recorder.communicate(timeout=45)
             except subprocess.TimeoutExpired:
                 recorder.kill()
                 recorder.communicate()
@@ -846,7 +848,7 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         boundary_tape = bytes.fromhex(boundary.get("output_hex", ""))
         shown = tab_composer_from_stream(self.hgs_exe, boundary_tape, size, env=self.env, cwd=self.work)
         self.assertEqual(result.returncode, 0, (
-            f"Send failed; recorded composer {shown!r}:\n"
+            f"Send fixture exited {result.returncode}; recorded composer {shown!r}:\n"
             + (result.stdout + result.stderr).decode("utf-8", "replace") + self.describe()
         ))
         self.assertEqual(boundary.get("attached", {}).get("pane"), pane["pane"], result.stderr)
@@ -892,6 +894,9 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         (folder / "conpty.vt").write_bytes(tape[:1 << 20])
         if trace.is_file():
             shutil.copyfile(trace, folder / "input.json")
+        preflight = trace.with_suffix(".preflight.json")
+        if preflight.is_file():
+            shutil.copyfile(preflight, folder / "preflight.json")
         if snapshot.is_file():
             shutil.copyfile(snapshot, folder / "pre-enter.json")
         if result is not None:

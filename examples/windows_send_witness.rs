@@ -1,7 +1,7 @@
 //! Fixture observer for one production Windows `hgs send` child. A hardware
-//! breakpoint records its Paste and SendKeys frames at WriteFile, without
-//! changing the executable, the session host, or the agent. The first Enter
-//! holds the child while a passive attach captures the pane's current repaint.
+//! breakpoint observes the fixture CLI's pipe writes at NtWriteFile. A passive
+//! attach proves the observer can see the verified host and pane before Send.
+//! The first Enter holds Send while a second attach captures the pane repaint.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() -> std::io::Result<std::process::ExitCode> {
@@ -26,14 +26,15 @@ mod witness {
             process::CommandExt,
         },
         path::{Path, PathBuf},
-        process::{Command, ExitCode, Stdio},
+        process::{Child, Command, ExitCode, Stdio},
         thread,
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
         Foundation::{
-            CloseHandle, DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, EXCEPTION_BREAKPOINT,
-            EXCEPTION_SINGLE_STEP, HANDLE, INVALID_HANDLE_VALUE,
+            CloseHandle, DuplicateHandle, DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED,
+            DUPLICATE_SAME_ACCESS, EXCEPTION_BREAKPOINT, EXCEPTION_SINGLE_STEP, HANDLE,
+            INVALID_HANDLE_VALUE,
         },
         System::{
             Diagnostics::{Debug::*, ToolHelp::*},
@@ -42,7 +43,8 @@ mod witness {
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             },
-            Threading::{CREATE_NO_WINDOW, DEBUG_ONLY_THIS_PROCESS},
+            Pipes::GetNamedPipeServerProcessId,
+            Threading::{GetCurrentProcess, CREATE_NO_WINDOW, DEBUG_ONLY_THIS_PROCESS},
         },
     };
 
@@ -56,57 +58,165 @@ mod witness {
             .next()
             .and_then(|arg| arg.into_string().ok())
             .ok_or_else(|| io::Error::other("missing pane attach request"))?;
-        let snapshot = EnterSnapshot {
-            cli: PathBuf::from(
-                args.next()
-                    .ok_or_else(|| io::Error::other("missing hgs executable"))?,
-            ),
-            attach: serde_json::from_str(&attach)?,
-            output: trace.with_extension("pre-enter.json"),
-        };
+        let host_pid = args
+            .next()
+            .and_then(|arg| arg.to_str()?.parse::<u32>().ok())
+            .filter(|pid| *pid != 0)
+            .ok_or_else(|| io::Error::other("missing session host PID"))?;
+        let cli = PathBuf::from(
+            args.next()
+                .ok_or_else(|| io::Error::other("missing hgs executable"))?,
+        );
         let command: Vec<_> = args.collect();
         if command.len() != 3 || command[0] != "send" || command[2] != "--json" {
             return Err(io::Error::other("expected hgs send SESSION --json"));
         }
-        let mut child = Command::new(&snapshot.cli)
+        let attach: Value = serde_json::from_str(&attach)?;
+        if !attach["target"]["pane"]
+            .as_str()
+            .is_some_and(|pane| !pane.is_empty())
+            || !attach["run_id"].as_str().is_some_and(|run| !run.is_empty())
+        {
+            return Err(io::Error::other(
+                "observer preflight requires a pane and run marker",
+            ));
+        }
+        let witness = Witness {
+            cli,
+            attach,
+            host_pid,
+            session: command[1]
+                .to_str()
+                .ok_or_else(|| io::Error::other("invalid session name"))?
+                .to_owned(),
+            snapshot: trace.with_extension("pre-enter.json"),
+        };
+        witness.preflight(&trace.with_extension("preflight.json"))?;
+        let mut child = Command::new(&witness.cli)
             .args(command)
             .creation_flags(DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW)
             .spawn()?;
-        let writes = observe(child.id(), child.as_raw_handle(), &snapshot)?;
+        let writes = witness.observe_child(&mut child, Phase::Send, Duration::from_secs(30))?;
         fs::write(trace, serde_json::to_vec(&writes)?)?;
-        Ok(ExitCode::from(child.wait()?.code().unwrap_or(1) as u8))
+        let status = child.wait()?;
+        if status.success() && !witness.snapshot.is_file() {
+            return Err(io::Error::other(
+                "Send exited without an observed Enter on the verified host and pane",
+            ));
+        }
+        Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
     }
 
-    struct EnterSnapshot {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        Preflight,
+        Send,
+    }
+
+    struct Witness {
         cli: PathBuf,
         attach: Value,
-        output: PathBuf,
+        host_pid: u32,
+        session: String,
+        snapshot: PathBuf,
     }
 
-    impl EnterSnapshot {
-        fn capture(&self, frame: &Value, deadline: Instant) -> io::Result<()> {
-            if frame["target"] != self.attach["target"] {
-                return Err(io::Error::other("Enter did not target the recorded pane"));
-            }
-            // Attach to the same pane, run and size as the continuous recorder.
-            // The host queues a complete repaint under its screen lock before
-            // draining output. Detach without ever sending input or resizing.
-            let mut child = Command::new(&self.cli)
+    impl Witness {
+        fn attach_command(&self) -> Command {
+            let mut command = Command::new(&self.cli);
+            command
                 .args([
                     "__host",
                     "attach",
                     &self.attach.to_string(),
                     r#"[{"detach":true}]"#,
                 ])
+                .stdin(Stdio::null());
+            command
+        }
+
+        fn verify_attach(&self, path: &Path) -> io::Result<()> {
+            let result: Value = serde_json::from_reader(fs::File::open(path)?)?;
+            let attached = &result["attached"];
+            if !self.attach["target"]["pane"].is_string()
+                || attached["pane"] != self.attach["target"]["pane"]
+                || attached["name"] != self.session
+                || result["sent"] != true
+                || !result["output_hex"]
+                    .as_str()
+                    .is_some_and(|output| !output.is_empty())
+            {
+                return Err(io::Error::other(
+                    "passive attach did not prove the exact pane and return its repaint",
+                ));
+            }
+            Ok(())
+        }
+
+        fn preflight(&self, path: &Path) -> io::Result<()> {
+            let mut child = self
+                .attach_command()
+                .creation_flags(DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW)
+                .stdout(fs::File::create(path)?)
+                .spawn()?;
+            let writes =
+                self.observe_child(&mut child, Phase::Preflight, Duration::from_secs(6))?;
+            if !child.wait()?.success() {
+                return Err(io::Error::other(
+                    "observer preflight: passive attach failed before Send",
+                ));
+            }
+            if writes.len() != 1
+                || writes[0]["run_id"] != self.attach["run_id"]
+                || writes[0]["size"] != self.attach["size"]
+            {
+                return Err(io::Error::other(format!(
+                    "observer preflight: no unique attach write for the expected run and pane on host PID {} (observed {})",
+                    self.host_pid, writes.len()
+                )));
+            }
+            self.verify_attach(path)
+                .map_err(|error| io::Error::other(format!("observer preflight: {error}")))
+        }
+
+        fn observe_child(
+            &self,
+            child: &mut Child,
+            phase: Phase,
+            limit: Duration,
+        ) -> io::Result<Vec<Value>> {
+            let result = observe(
+                child.id(),
+                child.as_raw_handle(),
+                self,
+                phase,
+                Instant::now() + limit,
+            );
+            if result.is_err() {
+                // Never resume a held, unverified input request.
+                let _ = child.kill();
+            }
+            result.map_err(|error| {
+                let phase = if phase == Phase::Preflight {
+                    "observer preflight"
+                } else {
+                    "Send observer"
+                };
+                io::Error::other(format!("{phase}: {error}"))
+            })
+        }
+
+        fn capture(&self, deadline: Instant) -> io::Result<()> {
+            let mut child = self
+                .attach_command()
                 .creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
-                .stdout(fs::File::create(&self.output)?)
+                .stdout(fs::File::create(&self.snapshot)?)
                 .spawn()?;
             let until = deadline.min(Instant::now() + Duration::from_secs(5));
             while Instant::now() < until {
                 if let Some(status) = child.try_wait()? {
                     return if status.success() {
-                        Ok(())
+                        self.verify_attach(&self.snapshot)
                     } else {
                         Err(io::Error::other(format!("Enter snapshot exited {status}")))
                     };
@@ -122,15 +232,14 @@ mod witness {
         }
     }
 
-    // Use the actual export's containing DLL: kernel32 can forward WriteFile
-    // to KernelBase. Resolve its offset against the child's module, even if
-    // the loader put that DLL at another address.
-    fn write_file_address(pid: u32) -> io::Result<u64> {
+    // The production pipe writer uses overlapped I/O. Break at the native
+    // write entry, below the Win32 wrapper or any alternate wrapper thunk.
+    fn write_address(pid: u32) -> io::Result<u64> {
         let mut name = [0u16; 260];
         let mut module = std::ptr::null_mut();
         let local = unsafe {
-            let kernel = GetModuleHandleW(windows_sys::core::w!("kernel32.dll"));
-            let address = GetProcAddress(kernel, c"WriteFile".as_ptr().cast())
+            let ntdll = GetModuleHandleW(windows_sys::core::w!("ntdll.dll"));
+            let address = GetProcAddress(ntdll, c"NtWriteFile".as_ptr().cast())
                 .ok_or_else(io::Error::last_os_error)? as usize;
             if GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
@@ -145,13 +254,13 @@ mod witness {
         };
         let count = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) };
         if count == 0 || count as usize == name.len() {
-            return Err(io::Error::other("cannot name the WriteFile module"));
+            return Err(io::Error::other("cannot name the native write module"));
         }
         let name = String::from_utf16_lossy(&name[..count as usize]);
         let leaf = Path::new(&name)
             .file_name()
             .and_then(|leaf| leaf.to_str())
-            .ok_or_else(|| io::Error::other("missing WriteFile module name"))?;
+            .ok_or_else(|| io::Error::other("missing native write module name"))?;
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid) };
         if snapshot == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
@@ -175,7 +284,7 @@ mod witness {
             found = unsafe { Module32NextW(snapshot.as_raw_handle(), &mut entry) };
         }
         Err(io::Error::other(
-            "debugged hgs did not load the WriteFile module",
+            "debugged hgs did not load the native write module",
         ))
     }
 
@@ -212,8 +321,13 @@ mod witness {
         set_context(thread, &context)
     }
 
-    fn observe(pid: u32, process: HANDLE, snapshot: &EnterSnapshot) -> io::Result<Vec<Value>> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+    fn observe(
+        pid: u32,
+        process: HANDLE,
+        witness: &Witness,
+        phase: Phase,
+        deadline: Instant,
+    ) -> io::Result<Vec<Value>> {
         let mut threads = HashMap::new();
         let mut address = None;
         let mut writes = Vec::new();
@@ -221,7 +335,7 @@ mod witness {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(io::Error::other("debugged hgs send timed out"));
+                return Err(io::Error::other("debugged hgs timed out"));
             }
             let mut event = DEBUG_EVENT::default();
             if unsafe { WaitForDebugEvent(&mut event, left.as_millis().max(1) as u32) } == 0 {
@@ -255,7 +369,7 @@ mod witness {
                     EXCEPTION_DEBUG_EVENT => {
                         let fault = event.u.Exception.ExceptionRecord;
                         if address.is_none() && fault.ExceptionCode == EXCEPTION_BREAKPOINT {
-                            let write_file = write_file_address(pid)?;
+                            let write_file = write_address(pid)?;
                             for &thread in threads.values() {
                                 arm(thread, write_file)?;
                             }
@@ -265,24 +379,31 @@ mod witness {
                         {
                             let thread = threads[&tid];
                             let mut context = thread_context(thread)?;
-                            if let Some(frame) = input_frame(process, context.0.Rdx, context.0.R8)?
-                            {
-                                if !saw_enter
+                            if let Some(frame) = observed_frame(process, &context.0, phase)? {
+                                let server = host_pid(process, context.0.Rcx as HANDLE)?;
+                                if server != witness.host_pid
+                                    || frame["target"] != witness.attach["target"]
+                                {
+                                    return Err(io::Error::other(format!(
+                                        "observed {} on host PID {server} pane {}, expected PID {} pane {}",
+                                        frame["op"], frame["target"]["pane"], witness.host_pid,
+                                        witness.attach["target"]["pane"]
+                                    )));
+                                }
+                                if phase == Phase::Send
+                                    && !saw_enter
                                     && frame["op"] == "send_keys"
                                     && frame["keys"] == json!([{"named": "Enter"}])
                                 {
+                                    // The native write has not started. Require the
+                                    // same pane/run's repaint before releasing Enter.
+                                    witness.capture(deadline)?;
                                     saw_enter = true;
-                                    // WriteFile has not run. Even if the
-                                    // snapshot fails, retain the original
-                                    // request and let it complete once.
-                                    if let Err(error) = snapshot.capture(&frame, deadline) {
-                                        eprintln!("windows_send_witness: {error}");
-                                    }
                                 }
                                 writes.push(frame);
                                 if writes.len() > 16 {
                                     return Err(io::Error::other(
-                                        "too many input writes from the fixture",
+                                        "too many host writes from the fixture",
                                     ));
                                 }
                             }
@@ -313,28 +434,69 @@ mod witness {
         }
     }
 
-    // The x64 WriteFile arguments are buffer in RDX and byte count in R8.
-    // Host requests are a little-endian length, JSON kind 0, then the object.
-    fn input_frame(process: HANDLE, address: u64, length: u64) -> io::Result<Option<Value>> {
-        let length = length as u32 as usize;
-        if !(6..=4096).contains(&length) {
-            return Ok(None);
+    fn host_pid(process: HANDLE, handle: HANDLE) -> io::Result<u32> {
+        let mut duplicate = std::ptr::null_mut();
+        // Retain only the handle used by the stopped fixture write.
+        if unsafe {
+            DuplicateHandle(
+                process,
+                handle,
+                GetCurrentProcess(),
+                &mut duplicate,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
         }
-        let mut bytes = vec![0u8; length];
+        let duplicate = unsafe { OwnedHandle::from_raw_handle(duplicate) };
+        let mut pid = 0;
+        if unsafe { GetNamedPipeServerProcessId(duplicate.as_raw_handle(), &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pid)
+    }
+
+    fn read_memory(process: HANDLE, address: u64, buffer: &mut [u8]) -> io::Result<()> {
         let mut read = 0;
         if unsafe {
             ReadProcessMemory(
                 process,
                 address as _,
-                bytes.as_mut_ptr().cast(),
-                length,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
                 &mut read,
             )
         } == 0
-            || read != length
         {
             return Err(io::Error::last_os_error());
         }
+        if read != buffer.len() {
+            return Err(io::Error::other(
+                "partial read of the stopped fixture write",
+            ));
+        }
+        Ok(())
+    }
+
+    fn observed_frame(
+        process: HANDLE,
+        context: &CONTEXT,
+        phase: Phase,
+    ) -> io::Result<Option<Value>> {
+        // At x64 NtWriteFile entry the buffer and length are stack arguments 6
+        // and 7, after the return address and the four register shadow slots.
+        let mut arguments = [0; 12];
+        read_memory(process, context.Rsp + 0x30, &mut arguments)?;
+        let address = u64::from_le_bytes(arguments[..8].try_into().unwrap());
+        let length = u32::from_le_bytes(arguments[8..].try_into().unwrap()) as usize;
+        if !(6..=4096).contains(&length) {
+            return Ok(None);
+        }
+        let mut bytes = vec![0u8; length];
+        read_memory(process, address, &mut bytes)?;
         if u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize != length - 4
             || bytes[4] != 0
         {
@@ -343,6 +505,10 @@ mod witness {
         let Ok(frame) = serde_json::from_slice::<Value>(&bytes[5..]) else {
             return Ok(None);
         };
-        Ok(matches!(frame["op"].as_str(), Some("paste" | "send_keys")).then_some(frame))
+        let observed = match phase {
+            Phase::Preflight => frame["op"] == "attach",
+            Phase::Send => matches!(frame["op"].as_str(), Some("paste" | "send_keys")),
+        };
+        Ok(observed.then_some(frame))
     }
 }
