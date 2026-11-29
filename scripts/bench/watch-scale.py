@@ -115,15 +115,17 @@ def disable_worker(hgs, env, root):
         root / "state/listing-metadata/worker.lock",
     ]
     while time.monotonic() < deadline:
-        try:
-            for path in leases:
+        for path in leases:
+            try:
                 with path.open("rb") as handle:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except FileNotFoundError:
+                continue
+            except BlockingIOError:
+                break
+        else:
             return
-        except FileNotFoundError:
-            continue
-        except BlockingIOError:
-            time.sleep(0.02)
+        time.sleep(0.02)
     raise TimeoutError("private metadata worker did not release its lease")
 
 
