@@ -34,6 +34,24 @@ fn actual_directory_events_are_bounded_candidates_through_the_delivery_barrier()
 }
 
 #[test]
+fn a_stale_sentinel_cannot_complete_a_later_barrier() {
+    let root = tempfile::tempdir().unwrap();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    let marker = feed.sentinels[root.path()].clone();
+    feed.after = 100;
+    feed.pending.insert(marker.clone());
+    feed.barrier_started = Some(Instant::now());
+    for (id, complete) in [(100, false), (101, true)] {
+        feed.state.lock().unwrap().events.push_back(RawEvent {
+            id,
+            path: marker.clone(),
+            flags: 0x11800,
+        });
+        assert_eq!(feed.drain(256).unwrap().caught_up, complete);
+    }
+}
+
+#[test]
 fn every_native_loss_or_queue_overflow_requires_a_new_census() {
     for flags in [EVENT_MUST_SCAN, EVENT_USER_DROPPED, EVENT_KERNEL_DROPPED, EVENT_ROOT_CHANGED, EVENT_UNMOUNT] {
         let root = tempfile::tempdir().unwrap();

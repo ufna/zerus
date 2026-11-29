@@ -240,7 +240,8 @@ impl Changes {
 
     fn start_barrier(&mut self) -> anyhow::Result<()> {
         unsafe { FSEventStreamFlushSync(self.stream) };
-        self.after = unsafe { FSEventStreamGetLatestEventId(self.stream) };
+        let latest = unsafe { FSEventStreamGetLatestEventId(self.stream) };
+        self.after = if latest == u64::MAX { 0 } else { latest };
         #[cfg(test)]
         eprintln!("native listing barrier sampled after={}", self.after);
         let nonce = uuid::Uuid::new_v4().to_string();
