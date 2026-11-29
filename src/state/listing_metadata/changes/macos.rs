@@ -241,6 +241,8 @@ impl Changes {
     fn start_barrier(&mut self) -> anyhow::Result<()> {
         unsafe { FSEventStreamFlushSync(self.stream) };
         self.after = unsafe { FSEventStreamGetLatestEventId(self.stream) };
+        #[cfg(test)]
+        eprintln!("native listing barrier sampled after={}", self.after);
         let nonce = uuid::Uuid::new_v4().to_string();
         self.pending.clear();
         for namespace in &self.existing_namespaces {
@@ -283,6 +285,8 @@ impl Changes {
                 if event.id > self.after {
                     self.pending.remove(&event.path);
                 }
+                #[cfg(test)]
+                eprintln!("native listing barrier sentinel id={} after={} pending={}", event.id, self.after, self.pending.len());
                 continue;
             }
             self.dirty = true;

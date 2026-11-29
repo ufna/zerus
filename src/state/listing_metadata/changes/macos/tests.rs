@@ -11,7 +11,8 @@ fn collect(feed: &mut Changes, limit: usize, expected: usize) -> BTreeSet<String
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    panic!("native feed did not deliver {expected} sources through its barrier; got {}", keys.len());
+    let queued = feed.state.lock().unwrap().events.len();
+    panic!("native feed did not deliver {expected} sources through its barrier; got {}; after={} pending={:?} queued={queued} started={:?}", keys.len(), feed.after, feed.pending, feed.barrier_started);
 }
 
 #[test]
