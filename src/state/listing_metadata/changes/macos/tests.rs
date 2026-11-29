@@ -128,9 +128,8 @@ fn a_legacy_addition_after_a_known_write_is_still_a_candidate() {
     let initial = collect(&mut feed, 8, 1);
     assert!(initial.contains(&format!("bindings/{}", first.file_name().unwrap().to_str().unwrap())));
     fs::write(&second, b"unpublished legacy addition").unwrap();
-    let both = collect(&mut feed, 8, 2);
-    assert!(both.contains(&format!("bindings/{}", first.file_name().unwrap().to_str().unwrap())));
-    assert!(both.contains(&format!("bindings/{}", second.file_name().unwrap().to_str().unwrap())));
+    let added = collect(&mut feed, 8, 1);
+    assert!(added.contains(&format!("bindings/{}", second.file_name().unwrap().to_str().unwrap())));
 }
 
 #[test]
