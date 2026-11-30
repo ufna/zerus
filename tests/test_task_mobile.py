@@ -140,17 +140,19 @@ class Mobile(test_tasks.DeliveryFixture):
         task = self.add("Add rate limiting")
         self.hgs("comment", task["ref"], text="A first comment writes its updates file.")
         tasks = self.state / "replica" / hashlib.sha256(b"project-1").hexdigest() / "tasks"
-        # The updates write is an atomic temp-file + rename (crates/replica
-        # store.rs write_atomic, 6418afc47), so a read-only file is replaced
-        # without error. Make the parent directory non-writable so the publish
-        # itself is refused.
-        tasks.chmod(0o500)
+        # The ordinary existing .updates save appends in place
+        # (crates/replica store.rs ~1551). A directory at the update path makes
+        # that open fail structurally, without touching the parent directory
+        # (which the store reopens and re-chmods to 0700).
+        updates = tasks / (task["uuid"] + ".updates")
+        updates.unlink()
+        updates.mkdir()
         try:
             answer = self.mobile("mobile-send", self.send_request(task), ok=False)
         finally:
-            tasks.chmod(0o700)
+            updates.rmdir()
         self.assertNotIn("uncertain", answer)
-        self.assertIn("Permission denied", answer["error"])
+        self.assertIn("Is a directory", answer["error"])
         self.assertEqual(self.received(), "")
         # The floor's write-ahead mark was written before the failed save, so
         # this copy is now kept for review, never read as one without it.
