@@ -17,11 +17,27 @@ import threading
 import time
 
 
+DARWIN_METRICS = None
+
+
 def generator(repo):
     spec = importlib.util.spec_from_file_location("search_scale", repo / "scripts/bench/search-scale.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def compile_darwin_metrics(parent):
+    global DARWIN_METRICS
+    if sys.platform != "darwin":
+        return
+    repo = Path(__file__).resolve().parents[2]
+    output = parent / "darwin-process-metrics"
+    subprocess.run(
+        ["cc", "-O2", "-Wall", "-Wextra", "-Werror", str(repo / "scripts/bench/darwin-process-metrics.c"), "-o", str(output)],
+        check=True,
+    )
+    DARWIN_METRICS = output
 
 
 def io_values(path):
@@ -34,6 +50,19 @@ def io_values(path):
 
 
 def sample(process):
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            [str(DARWIN_METRICS), str(process.pid)],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        read, peak = map(int, result.stdout.split())
+        return {
+            "process": {"rchar": None, "read_bytes": read, "syscr": None},
+            "main_thread": {"rchar": None, "read_bytes": None, "syscr": None},
+            "peak_rss_bytes": peak,
+        }
     root = Path(f"/proc/{process.pid}")
     io = io_values(root / "io")
     main = io_values(root / "task" / str(process.pid) / "io")
@@ -50,7 +79,7 @@ def difference(before, after):
     result = {}
     for scope in ("process", "main_thread"):
         result[scope] = {
-            key: after[scope][key] - before[scope][key]
+            key: None if before[scope][key] is None or after[scope][key] is None else after[scope][key] - before[scope][key]
             for key in ("rchar", "read_bytes", "syscr")
         }
     result["peak_rss_bytes"] = after["peak_rss_bytes"]
@@ -62,7 +91,10 @@ def evict(paths):
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         try:
             os.fsync(descriptor)
-            os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+            if sys.platform == "darwin":
+                fcntl.fcntl(descriptor, fcntl.F_NOCACHE, 1)
+            else:
+                os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
             os.close(descriptor)
 
@@ -83,15 +115,17 @@ def disable_worker(hgs, env, root):
         root / "state/listing-metadata/worker.lock",
     ]
     while time.monotonic() < deadline:
-        try:
-            for path in leases:
+        for path in leases:
+            try:
                 with path.open("rb") as handle:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except FileNotFoundError:
+                continue
+            except BlockingIOError:
+                break
+        else:
             return
-        except FileNotFoundError:
-            continue
-        except BlockingIOError:
-            time.sleep(0.02)
+        time.sleep(0.02)
     raise TimeoutError("private metadata worker did not release its lease")
 
 
@@ -225,7 +259,8 @@ def measure(hgs, root, count, timeout, idle_seconds):
     watch = None
     try:
         evict(records)
-        for mode in ("canonical-files-evicted", "warm"):
+        cold = "canonical-files-uncached" if sys.platform == "darwin" else "canonical-files-evicted"
+        for mode in (cold, "warm"):
             watch = Watch(hgs, env, root, timeout)
             started = sample(watch.process)
             first = watch.first_catalog()
@@ -234,7 +269,7 @@ def measure(hgs, root, count, timeout, idle_seconds):
             assert len(first["cursors"]) == 1
             first["io"] = difference(started, complete)
             result[mode] = {"first_catalog": first}
-            if mode == "canonical-files-evicted":
+            if mode == cold:
                 watch.close()
                 watch = None
                 continue
@@ -274,17 +309,21 @@ def main():
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--idle-seconds", type=float, default=2.0)
     args = parser.parse_args()
-    if not sys.platform.startswith("linux"):
-        parser.error("watch scale accounting requires Linux")
+    if not sys.platform.startswith("linux") and sys.platform != "darwin":
+        parser.error("watch scale accounting requires Linux or Darwin")
     args.scratch_parent.mkdir(parents=True, exist_ok=True)
     counts = (64, 128) if args.small else (20000, 50000)
     required = 100 << 20 if args.small else 18 << 30
     if shutil.disk_usage(args.scratch_parent).free < required:
         parser.error("insufficient space for the private fixture and cleanup margin")
+    compile_darwin_metrics(args.scratch_parent)
+    accounting = "Linux /proc process and main-thread rchar/read_bytes/syscr; VmHWM; private per-file fsync/fadvise only"
+    if sys.platform == "darwin":
+        accounting = "Darwin proc_pid_rusage ri_diskio_bytesread and interval_max_phys_footprint; per-file F_NOCACHE without eviction; logical reads/read calls unavailable; no thread split"
     report = {
         "source": args.source,
         "hgs_sha256": hashlib.sha256(args.hgs.read_bytes()).hexdigest(),
-        "accounting": "Linux /proc process and main-thread rchar/read_bytes/syscr; VmHWM; private per-file fsync/fadvise only",
+        "accounting": accounting,
         "results": [],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
