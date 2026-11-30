@@ -140,22 +140,23 @@ class Mobile(test_tasks.DeliveryFixture):
         task = self.add("Add rate limiting")
         self.hgs("comment", task["ref"], text="A first comment writes its updates file.")
         tasks = self.state / "replica" / hashlib.sha256(b"project-1").hexdigest() / "tasks"
-        # The ordinary existing .updates save appends in place
-        # (crates/replica store.rs ~1551). A directory at the update path makes
-        # that open fail structurally, without touching the parent directory
-        # (which the store reopens and re-chmods to 0700).
+        # The updates file must stay a readable regular file through the
+        # initial load; only the later in-place append must fail. Read-only
+        # achieves both: the load opens for reading, the append for writing.
         updates = tasks / (task["uuid"] + ".updates")
-        updates.unlink()
-        updates.mkdir()
+        original = updates.read_bytes()
+        updates.chmod(0o400)
         try:
             answer = self.mobile("mobile-send", self.send_request(task), ok=False)
         finally:
-            updates.rmdir()
+            updates.chmod(0o600)
         self.assertNotIn("uncertain", answer)
-        self.assertIn("Is a directory", answer["error"])
+        self.assertIn("Permission denied", answer["error"])
         self.assertEqual(self.received(), "")
+        self.assertEqual(updates.read_bytes(), original, "the failed save must not change the updates")
         # The floor's write-ahead mark was written before the failed save, so
         # this copy is now kept for review, never read as one without it.
+        self.assertTrue((tasks / (task["uuid"] + ".managed")).exists(), "no write-ahead mark")
         self.assertIn("could not be read", self.hgs("get", task["ref"], ok=False))
 
     def test_a_phone_cancels_a_task(self):
