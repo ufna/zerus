@@ -36,78 +36,73 @@ def child_ticks(child):
     return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
 
 
-def path_text(value):
+def path_text(value, limit=512):
     # os.fsdecode normalizes bytes paths (surrogateescape) and passes str
-    # through; anything else falls back to repr. Never throws.
+    # through; anything else falls back to repr. Bounded and never throws.
     if value is None:
         return None
     if isinstance(value, (bytes, str)):
         try:
-            return os.fsdecode(value)
+            return os.fsdecode(value)[:limit]
         except BaseException:
-            return repr(value)
+            return repr(value)[:limit]
     try:
-        return repr(value)
+        return repr(value)[:limit]
     except BaseException:
         return '<unrepresentable>'
 
 
 def describe_error(error):
-    # Name the exact failing I/O so the next PermissionError is not a bare
-    # repr: the failing path(s), the OS code and a bounded traceback tail.
-    # The whole formatter is non-throwing (a failing filename getter or
-    # __repr__ must not skip the remaining cleanup and seals), and the
-    # structured fields plus traceback are reserved before the serialized
-    # bytes are bounded, so a huge non-ASCII message truncates itself, not
-    # the diagnostic.
+    # A bounded, valid structured record of a custody failure, so the outer
+    # preserved marker stays JSON-valid and each field keeps its own budget.
+    # Never throws: a failing filename getter or __repr__ must not skip the
+    # remaining cleanup and seals.
+    def clip(value, limit):
+        try:
+            return str(value)[:limit]
+        except BaseException:
+            return '<unrepresentable>'
     try:
-        detail = {
+        return {
             'filename': path_text(getattr(error, 'filename', None)),
             'filename2': path_text(getattr(error, 'filename2', None)),
             'winerror': getattr(error, 'winerror', None),
             'errno': getattr(error, 'errno', None),
+            'traceback': clip(''.join(
+                traceback.format_exception(type(error), error, error.__traceback__)[-20:]
+            ), 2048),
+            'message': clip(repr(error), 1024),
         }
-        tail = ''.join(
-            traceback.format_exception(type(error), error, error.__traceback__)[-20:]
-        ).rstrip()
-        message = repr(error)
-        return (json.dumps(detail) + '\n' + tail + '\n' + message)[:4096]
     except BaseException:
-        return 'custody error (unrepresentable)'
+        return {'unrepresentable': True}
 
 
 class DescribeErrorTests(unittest.TestCase):
     def test_bytes_paths_are_normalized_and_never_throw(self):
-        error = PermissionError(13, 'denied', b'/tmp/bytes-path')
-        text = describe_error(error)
-        self.assertLessEqual(len(text), 4096)
-        self.assertIn('/tmp/bytes-path', text)
-        self.assertIn('"filename": "/tmp/bytes-path"', text)
-
-    def test_oversized_traceback_is_bounded(self):
-        error = RuntimeError('x' * 200_000)
-        try:
-            raise error
-        except RuntimeError as caught:
-            text = describe_error(caught)
-        self.assertLessEqual(len(text), 4096)
-        self.assertIn('RuntimeError', text)
-
-    def test_structured_fields_survive_an_oversized_non_ascii_message(self):
-        # A huge non-ASCII message expands under JSON and repr, but the
-        # reserved filename/winerror fields and the tail must still survive.
-        error = PermissionError(13, 'denied \u00e9' * 30_000, b'/tmp/kept')
-        text = describe_error(error)
-        self.assertLessEqual(len(text), 4096)
-        self.assertIn('"/tmp/kept"', text)
-        self.assertIn('"winerror": null', text)
+        detail = describe_error(PermissionError(13, 'denied', b'/tmp/bytes-path'))
+        self.assertEqual(detail['filename'], '/tmp/bytes-path')
+        self.assertEqual(detail['filename2'], None)
+        self.assertEqual(detail['errno'], 13)
 
     def test_a_failing_repr_falls_back_to_a_constant(self):
         class BadRepr(Exception):
             def __repr__(self):
                 raise RuntimeError('repr failed')
 
-        self.assertEqual(describe_error(BadRepr()), 'custody error (unrepresentable)')
+        self.assertEqual(describe_error(BadRepr()), {'unrepresentable': True})
+
+    def test_serialized_marker_stays_within_the_byte_bound(self):
+        # Long non-ASCII message and long filenames: each field keeps its own
+        # budget and the preserved marker's serialized bytes stay bounded,
+        # with the structured fields still valid.
+        error = PermissionError(13, 'denied \u00e9' * 30_000, b'/tmp/kept-' + b'x' * 4000)
+        detail = describe_error(error)
+        self.assertIn('kept-', detail['filename'])
+        self.assertEqual(detail['errno'], 13)
+        self.assertLessEqual(len(detail['traceback']), 2048)
+        self.assertLessEqual(len(detail['message']), 1024)
+        marker = json.dumps({'problems': [{'label': 'removal', 'error': detail}]})
+        self.assertLessEqual(len(marker.encode('utf-8')), 16384)
 
 
 @unittest.skipUnless(os.name == 'nt', 'the pinned ConPTY approval fixture requires Windows')
@@ -496,13 +491,13 @@ class NativeWindowsKimiApprovals(approvals.ApprovalCases, approvals.GoalCases, a
             raise AssertionError('; '.join(problems))
 
     def custody(self):
-        errors = []
+        problems = []
         def attempt(label, step):
             try:
                 step()
                 return True
             except BaseException as error:
-                errors.append(label + ': ' + describe_error(error))
+                problems.append({'label': label, 'error': describe_error(error)})
                 return False
         attempt('evidence', self.retain)
         attempt('attached client', self.stop_client)
@@ -512,20 +507,23 @@ class NativeWindowsKimiApprovals(approvals.ApprovalCases, approvals.GoalCases, a
             attempt('model close', self.server.server_close)
         attempt('after-shutdown-attempt seals', self.seal)
         removed = []
-        if not errors:
+        if not problems:
             for path in (self.root, self.images):
                 if path:
                     try:
                         shutil.rmtree(path)
                         removed.append(str(path))
                     except BaseException as error:
-                        errors.append('removal: ' + describe_error(error))
+                        problems.append({'label': 'removal', 'error': describe_error(error)})
                         break
-        if errors:
+        if problems:
             print('ZERUS_KIMI_PRESERVED=' + json.dumps(dict(case=self.id(), removed=removed,
                   kept=[str(path) for path in (self.root, self.images) if path and path.exists()],
-                  problems=errors)), flush=True)
-            raise AssertionError('; '.join(errors))
+                  problems=problems)), flush=True)
+            raise AssertionError('; '.join(
+                item['label'] + ': ' + json.dumps(item['error'], ensure_ascii=False)
+                for item in problems
+            ))
 
 
 if __name__ == '__main__':
