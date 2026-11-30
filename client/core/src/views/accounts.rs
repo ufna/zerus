@@ -359,6 +359,8 @@ pub fn provider_name(provider: &str) -> String {
         "claude" => "Claude",
         "codex" => "Codex",
         "kimi" => "Kimi",
+        "qwen" => "Qwen Code",
+        "hermes" => "Hermes Agent",
         "opencode" => "OpenCode",
         "agy" => "Google Antigravity",
         "dsh" => "DeepSeek",
