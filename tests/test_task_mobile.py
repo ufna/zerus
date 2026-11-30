@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import time
 import unittest
 import uuid
@@ -136,27 +137,41 @@ class Mobile(test_tasks.DeliveryFixture):
 
     def test_a_send_whose_attempt_cannot_be_saved_sends_nothing(self):
         # C3 activation: the attempt is saved before any input, so a task
-        # that cannot be written sends nothing; that is no uncertainty.
+        # that cannot be written sends nothing; that is no uncertainty. The
+        # first-floor save is a fold (store.rs save_admitted selects fold and
+        # replaces .updates by a temp-file rename), so fault it after the
+        # mark: make the tasks directory non-writable once the mark lands,
+        # before the fold's temp open/rename.
         task = self.add("Add rate limiting")
         self.hgs("comment", task["ref"], text="A first comment writes its updates file.")
         tasks = self.state / "replica" / hashlib.sha256(b"project-1").hexdigest() / "tasks"
-        # The updates file must stay a readable regular file through the
-        # initial load; only the later in-place append must fail. Read-only
-        # achieves both: the load opens for reading, the append for writing.
         updates = tasks / (task["uuid"] + ".updates")
         original = updates.read_bytes()
-        updates.chmod(0o400)
+        mark = tasks / (task["uuid"] + ".managed")
+        self.assertFalse(mark.exists(), "no mark before admission")
+
+        def fault_after_mark():
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                if mark.exists():
+                    tasks.chmod(0o500)
+                    return
+                time.sleep(0.0005)
+
+        thread = threading.Thread(target=fault_after_mark)
+        thread.start()
         try:
             answer = self.mobile("mobile-send", self.send_request(task), ok=False)
         finally:
-            updates.chmod(0o600)
+            tasks.chmod(0o700)
+            thread.join(10)
         self.assertNotIn("uncertain", answer)
         self.assertIn("Permission denied", answer["error"])
         self.assertEqual(self.received(), "")
         self.assertEqual(updates.read_bytes(), original, "the failed save must not change the updates")
+        self.assertTrue(mark.exists(), "no write-ahead mark after the failed save")
         # The floor's write-ahead mark was written before the failed save, so
         # this copy is now kept for review, never read as one without it.
-        self.assertTrue((tasks / (task["uuid"] + ".managed")).exists(), "no write-ahead mark")
         self.assertIn("could not be read", self.hgs("get", task["ref"], ok=False))
 
     def test_a_phone_cancels_a_task(self):
