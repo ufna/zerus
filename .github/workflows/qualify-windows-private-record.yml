@@ -1,0 +1,57 @@
+name: Windows private record qualification
+on:
+  pull_request:
+    branches: [main]
+    paths: [.github/workflows/qualify-windows-private-record.yml]
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  windows-private-record:
+    name: Windows same-user private record replacement and retirement
+    if: >-
+      github.repository == 'ufna/zerus' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'tmp/windows-record-691a8456' &&
+      github.event.pull_request.draft == true
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: 691a8456453b731ed898de72c6cae96d701d636d
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Keep source text unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify reviewed source
+        run: |
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          printf 'Qualified source %s\n' "$actual"
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Run the Windows record module and require the target control
+        run: |
+          mkdir -p artifacts/test-results
+          cargo +1.100.1 test --locked --bin hgs 'state::storage::' </dev/null \
+            2>&1 | tee artifacts/test-results/windows-private-record.log
+          grep -F 'test state::storage::canonical_record_publication_excludes_inherited_foreign_grants ... ok' \
+            artifacts/test-results/windows-private-record.log
+      - name: Retain test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-private-record-691a8456
+          path: artifacts/test-results
+          retention-days: 7
