@@ -643,6 +643,12 @@ os.execv(__HGS__, [__HGS__] + sys.argv[1:])
             with self.subTest(agent=agent):
                 source = self.start(agent)
                 original = self.binding(source)
+                if agent == 'kimi':
+                    # Kimi Fork requires its source instance lock closed
+                    # (01fd4d73f / #2343): pause the source first, unlike the
+                    # live-fork coverage kept for Claude and Codex.
+                    self.wait(lambda: self.binding(source).get('activity') == 'idle')
+                    self.pause_settled(source)
                 self.hgs('fork', source, '-n', 'child', '-d',
                          '--expected-run-id', original['run_id'],
                          '--expected-conversation-id', original['conversation_id'])

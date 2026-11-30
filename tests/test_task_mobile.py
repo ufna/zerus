@@ -140,12 +140,15 @@ class Mobile(test_tasks.DeliveryFixture):
         task = self.add("Add rate limiting")
         self.hgs("comment", task["ref"], text="A first comment writes its updates file.")
         tasks = self.state / "replica" / hashlib.sha256(b"project-1").hexdigest() / "tasks"
-        updates = tasks / (task["uuid"] + ".updates")
-        updates.chmod(0o400)
+        # The updates write is an atomic temp-file + rename (crates/replica
+        # store.rs write_atomic, 6418afc47), so a read-only file is replaced
+        # without error. Make the parent directory non-writable so the publish
+        # itself is refused.
+        tasks.chmod(0o500)
         try:
             answer = self.mobile("mobile-send", self.send_request(task), ok=False)
         finally:
-            updates.chmod(0o600)
+            tasks.chmod(0o700)
         self.assertNotIn("uncertain", answer)
         self.assertIn("Permission denied", answer["error"])
         self.assertEqual(self.received(), "")
