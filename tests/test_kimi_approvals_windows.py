@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import unittest
 import uuid
 
@@ -422,12 +423,25 @@ class NativeWindowsKimiApprovals(approvals.ApprovalCases, approvals.GoalCases, a
 
     def custody(self):
         errors = []
+        def describe(error):
+            # Name the exact failing I/O so the next PermissionError is not a
+            # bare repr: the failing path(s), the OS code and a bounded tail.
+            detail = {
+                'filename': getattr(error, 'filename', None),
+                'filename2': getattr(error, 'filename2', None),
+                'winerror': getattr(error, 'winerror', None),
+                'errno': getattr(error, 'errno', None),
+            }
+            tail = ''.join(
+                traceback.format_exception(type(error), error, error.__traceback__)[-20:]
+            ).rstrip()
+            return repr(error) + ' ' + json.dumps(detail) + '\n' + tail
         def attempt(label, step):
             try:
                 step()
                 return True
             except BaseException as error:
-                errors.append(label + ': ' + repr(error))
+                errors.append(label + ': ' + describe(error))
                 return False
         attempt('evidence', self.retain)
         attempt('attached client', self.stop_client)
