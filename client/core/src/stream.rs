@@ -1388,6 +1388,10 @@ impl Supervisor {
     /// stays silently stale.
     fn resnapshot_resume(&mut self, soft: bool) {
         if !soft {
+            // A hard resnapshot (or a replaced executable) ends any soft
+            // refresh: the recovery gets a fresh soft deadline and budget.
+            self.soft_deadline = None;
+            self.soft_attempts = 0;
             for change in self.state.activity_transport_lost(&self.computer) {
                 self.emit(change);
             }
@@ -2851,5 +2855,28 @@ mod tests {
             )),
             "hard resnapshot must probe: {changes:?}"
         );
+    }
+
+    #[test]
+    fn a_hard_resnapshot_resets_the_soft_refresh_budget() {
+        let (sink, _rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        supervisor.soft_deadline = Some(Instant::now() + Duration::from_secs(5));
+        supervisor.soft_attempts = 2;
+        supervisor.resnapshot_resume(false);
+        assert!(supervisor.soft_deadline.is_none());
+        assert_eq!(supervisor.soft_attempts, 0);
+    }
+
+    #[test]
+    fn a_soft_resnapshot_keeps_the_soft_refresh_budget() {
+        let (sink, _rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        supervisor.soft_deadline = Some(deadline);
+        supervisor.soft_attempts = 2;
+        supervisor.resnapshot_resume(true);
+        assert_eq!(supervisor.soft_deadline, Some(deadline));
+        assert_eq!(supervisor.soft_attempts, 2);
     }
 }

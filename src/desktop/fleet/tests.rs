@@ -1002,6 +1002,77 @@ fn a_soft_refresh_returns_coverage_only_on_the_final_page() {
 }
 
 #[test]
+fn a_hard_gap_during_soft_refresh_publishes_exactly_one_offline() {
+    // The soft refresh's replacement greets then sends a catalog gap: the hard
+    // branch emits one Offline and disarms the soft fence, so the next
+    // replacement's pre-Hello EOF does not emit a second Offline.
+    let fake = Fake::new(json!({"":{"runs":[
+        [{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}],
+        [{"lines":[hello(),json!({"t":"gap","topic":"catalog","reason":"overflow"})]},{"serve":true}],
+        [{"exit":1}]
+    ]}}));
+    let epoch = "11111111-1111-4111-8111-111111111111";
+    let mut runtime = fake.start(epoch);
+    let mut store = fake.store(epoch);
+    let mut broker = feed::Broker::new(epoch);
+    let producer = broker.claim_internal().unwrap();
+    pump_until(
+        &mut runtime,
+        &mut store,
+        &mut broker,
+        &producer,
+        |p| matches!(p, feed::Packet::Watch { frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    drain_until_live(&mut runtime);
+    let (identity, generation, seq) = {
+        let c = &runtime.computers[&ComputerId::local()];
+        (
+            c.handle.identity().clone(),
+            c.wire_generation,
+            c.seq.unwrap(),
+        )
+    };
+    let error = json!({"v":1,"seq":seq+1,"t":"error","code":"catalog_failed",
+        "message":"fixture","topic":"catalog","fatal":false});
+    let packet = runtime.convert(source::Event::Frame {
+        source: identity,
+        generation,
+        frame: Box::new(serde_json::from_value(error).unwrap()),
+        received_at: Instant::now(),
+    });
+    let Some(packet) = packet else {
+        panic!("soft fence must emit a packet");
+    };
+    broker.apply(&mut store, &producer, &packet).unwrap();
+    // Pump through the soft replacement (Hello + gap -> one hard Offline) and
+    // the following pre-Hello EOF (which must NOT add a second Offline).
+    let mut offline = 0;
+    let mut reconnecting = false;
+    let until = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < until && !reconnecting {
+        if let Some(event) = runtime.poll() {
+            let is_offline = matches!(&event.packet, feed::Packet::Offline { .. });
+            broker.apply(&mut store, &producer, &event.packet).unwrap();
+            if is_offline {
+                offline += 1;
+            }
+        }
+        reconnecting = matches!(
+            runtime.computers[&ComputerId::local()].status,
+            ComputerStatus::Reconnecting { .. }
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(reconnecting, "hard fallback reached: {}", runtime.status());
+    assert_eq!(offline, 1, "exactly one Offline for the hard gap");
+    assert!(
+        !runtime.computers[&ComputerId::local()].soft,
+        "the hard gap disarms the soft fence"
+    );
+    stop(&mut runtime);
+}
+
+#[test]
 fn older_peer_listing_is_staged_in_bounded_pages_on_the_same_scheduler() {
     let fake = Fake::new(json!({
         "":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![]),meta(json!(["older"]))]},{"serve":true}]]},

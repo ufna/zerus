@@ -331,6 +331,7 @@ impl Runtime {
             // hard path: fence, request a fresh snapshot and publish Offline.
             if hole || gap || fatal {
                 computer.accepting = false;
+                computer.soft = false;
                 computer.handle.resnapshot(wire);
                 self.error = Some("fleet_resnapshot_required");
                 return Some(feed::Packet::Offline {

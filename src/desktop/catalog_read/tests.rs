@@ -521,6 +521,45 @@ fn changes_gap_and_disconnect_reset_without_complete_zero_or_retained_cursor() {
 }
 
 #[test]
+fn a_soft_resnapshot_keeps_the_retained_journal_readable_for_changes() {
+    let (mut f, seq) = Fixture::watch(300);
+    let mut reader = Reader::default();
+    let now = Instant::now();
+    let mark = f.read(&mut reader, None, now);
+    f.delta(seq, 1, (0..300).map(item).collect(), vec![]);
+    assert!(f.changes(&mut reader, &mark, "0", None, now)["code"].is_null());
+    // A soft fence drops coverage but keeps the source online and its journal,
+    // so an in-flight changes read must not be refused into a disconnection.
+    f.apply(feed::Packet::Resnapshot {
+        computer: "peer".into(),
+        generation: 2,
+    });
+    assert!(!f.feed.coverage("peer"));
+    let baseline = f.read(&mut reader, None, now);
+    assert_eq!(
+        baseline["online"], true,
+        "soft refresh keeps the source online"
+    );
+    assert_eq!(
+        baseline["complete"], false,
+        "but the baseline is incomplete"
+    );
+    assert!(
+        f.changes(&mut reader, &mark, "0", None, now)["code"].is_null(),
+        "soft refresh must not refuse the retained changes journal"
+    );
+    // A hard disconnect still refuses the changes journal.
+    f.apply(feed::Packet::Offline {
+        computer: "peer".into(),
+        generation: 2,
+    });
+    assert_eq!(
+        f.changes(&mut reader, &mark, "0", None, now)["code"],
+        "catalog_changes_reset"
+    );
+}
+
+#[test]
 fn actor_epoch_and_change_start_cannot_be_rebound_by_a_continuation() {
     let (mut f, seq) = Fixture::watch(300);
     let mut reader = Reader::default();
