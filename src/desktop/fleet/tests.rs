@@ -650,8 +650,31 @@ fn accepting_local(fake: &Fake) -> (Runtime, source::Identity, u64, u64) {
     (runtime, identity, generation, seq)
 }
 
+fn connection_status(runtime: &Runtime) -> String {
+    runtime.connections()["connections"][0]["status"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Consumes the trailing `Live` status so the local computer is fenced from a
+/// clean live state (the snapshot Watch arrives before its own Live status).
+fn drain_until_live(runtime: &mut Runtime) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while runtime.computers[&ComputerId::local()].status != ComputerStatus::Live
+        && Instant::now() < until
+    {
+        drop(runtime.poll());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        runtime.computers[&ComputerId::local()].status,
+        ComputerStatus::Live
+    );
+}
+
 #[test]
-fn a_non_fatal_catalog_error_returns_no_offline_and_fences_accepting() {
+fn a_non_fatal_catalog_error_fences_and_emits_a_soft_resnapshot() {
     let fake = Fake::new(
         json!({"":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}]]}}),
     );
@@ -665,12 +688,16 @@ fn a_non_fatal_catalog_error_returns_no_offline_and_fences_accepting() {
         received_at: Instant::now(),
     });
     assert!(
-        packet.is_none(),
-        "a non-fatal catalog error must not publish Offline"
+        matches!(packet, Some(feed::Packet::Resnapshot { .. })),
+        "a non-fatal catalog error emits a coverage fence, never Offline"
     );
     assert!(
         !runtime.computers[&ComputerId::local()].accepting,
         "the stale catalog stays fenced while the soft resnapshot runs"
+    );
+    assert!(
+        runtime.computers[&ComputerId::local()].soft,
+        "the computer is in a soft refresh"
     );
     assert_eq!(runtime.error, Some("fleet_resnapshot_required"));
     stop(&mut runtime);
@@ -760,6 +787,218 @@ fn hard_catalog_invalidation_still_publishes_offline() {
         assert_eq!(runtime.error, Some("fleet_resnapshot_required"), "{name}");
         stop(&mut runtime);
     }
+}
+
+#[test]
+fn a_soft_refresh_drops_coverage_and_never_serializes_offline() {
+    // The replacement is held before its Hello so the soft refresh stays in the
+    // fenced Live window, then probes: neither state may report offline.
+    let fake = Fake::new(json!({"":{"runs":[
+        [{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}],
+        [{"await_file":"release"},{"lines":[hello(),snapshot(0,true,vec![row(2)])]},{"serve":true}]
+    ]}}));
+    let epoch = "11111111-1111-4111-8111-111111111111";
+    let mut runtime = fake.start(epoch);
+    let mut store = fake.store(epoch);
+    let mut broker = feed::Broker::new(epoch);
+    let producer = broker.claim_internal().unwrap();
+    pump_until(
+        &mut runtime,
+        &mut store,
+        &mut broker,
+        &producer,
+        |p| matches!(p, feed::Packet::Watch { frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    assert!(broker.coverage(""));
+    drain_until_live(&mut runtime);
+    let (identity, generation, seq) = {
+        let c = &runtime.computers[&ComputerId::local()];
+        (
+            c.handle.identity().clone(),
+            c.wire_generation,
+            c.seq.unwrap(),
+        )
+    };
+    let error = json!({"v":1,"seq":seq+1,"t":"error","code":"catalog_failed",
+        "message":"fixture","topic":"catalog","fatal":false});
+    let packet = runtime.convert(source::Event::Frame {
+        source: identity,
+        generation,
+        frame: Box::new(serde_json::from_value(error).unwrap()),
+        received_at: Instant::now(),
+    });
+    let Some(packet) = packet else {
+        panic!("soft fence must emit a packet");
+    };
+    assert!(matches!(packet, feed::Packet::Resnapshot { .. }));
+    broker.apply(&mut store, &producer, &packet).unwrap();
+    assert!(!broker.coverage(""), "coverage drops immediately");
+    assert_eq!(
+        connection_status(&runtime),
+        "live",
+        "the fenced Live window stays live"
+    );
+    // Pump until the soft-resume Probing arrives; the held replacement never
+    // delivers a Hello, so the row stays live/probing and never offline.
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut saw_probing = false;
+    while Instant::now() < until && !saw_probing {
+        if let Some(event) = runtime.poll() {
+            assert!(
+                !matches!(event.packet, feed::Packet::Offline { .. }),
+                "soft refresh must not emit Offline"
+            );
+        }
+        let label = connection_status(&runtime);
+        assert!(
+            label != "reconnecting" && label != "ended",
+            "offline during soft refresh: {label}"
+        );
+        saw_probing = label == "probing";
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(saw_probing, "soft resume must probe: {}", runtime.status());
+    stop(&mut runtime);
+}
+
+#[test]
+fn a_soft_refresh_that_fails_falls_back_to_exactly_one_offline() {
+    let fake = Fake::new(json!({"":{"runs":[
+        [{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}],
+        [{"exit":1}]
+    ]}}));
+    let epoch = "11111111-1111-4111-8111-111111111111";
+    let mut runtime = fake.start(epoch);
+    let mut store = fake.store(epoch);
+    let mut broker = feed::Broker::new(epoch);
+    let producer = broker.claim_internal().unwrap();
+    pump_until(
+        &mut runtime,
+        &mut store,
+        &mut broker,
+        &producer,
+        |p| matches!(p, feed::Packet::Watch { frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    assert!(broker.coverage(""));
+    drain_until_live(&mut runtime);
+    let (identity, generation, seq) = {
+        let c = &runtime.computers[&ComputerId::local()];
+        (
+            c.handle.identity().clone(),
+            c.wire_generation,
+            c.seq.unwrap(),
+        )
+    };
+    let error = json!({"v":1,"seq":seq+1,"t":"error","code":"catalog_failed",
+        "message":"fixture","topic":"catalog","fatal":false});
+    let packet = runtime.convert(source::Event::Frame {
+        source: identity,
+        generation,
+        frame: Box::new(serde_json::from_value(error).unwrap()),
+        received_at: Instant::now(),
+    });
+    let Some(packet) = packet else {
+        panic!("soft fence must emit a packet");
+    };
+    broker.apply(&mut store, &producer, &packet).unwrap();
+    assert!(!broker.coverage(""));
+    // The replacement exits before Hello: the hard fallback publishes exactly
+    // one Offline.
+    let mut offline = 0;
+    let until = Instant::now() + Duration::from_secs(15);
+    while offline == 0 && Instant::now() < until {
+        let event = next(&mut runtime);
+        if matches!(&event.packet, feed::Packet::Offline { .. }) {
+            offline += 1;
+            broker.apply(&mut store, &producer, &event.packet).unwrap();
+        }
+    }
+    assert_eq!(offline, 1, "exactly one hard Offline on fallback");
+    assert!(!broker.coverage(""));
+    stop(&mut runtime);
+}
+
+#[test]
+fn a_soft_refresh_returns_coverage_only_on_the_final_page() {
+    let fake = Fake::new(json!({"":{"runs":[
+        [{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}],
+        [{"lines":[hello(),snapshot(0,false,vec![row(2)]),snapshot(1,true,vec![row(3)])]},{"serve":true}]
+    ]}}));
+    let epoch = "11111111-1111-4111-8111-111111111111";
+    let mut runtime = fake.start(epoch);
+    let mut store = fake.store(epoch);
+    let mut broker = feed::Broker::new(epoch);
+    let producer = broker.claim_internal().unwrap();
+    pump_until(
+        &mut runtime,
+        &mut store,
+        &mut broker,
+        &producer,
+        |p| matches!(p, feed::Packet::Watch { frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    assert!(broker.coverage(""));
+    drain_until_live(&mut runtime);
+    let (identity, generation, seq) = {
+        let c = &runtime.computers[&ComputerId::local()];
+        (
+            c.handle.identity().clone(),
+            c.wire_generation,
+            c.seq.unwrap(),
+        )
+    };
+    let error = json!({"v":1,"seq":seq+1,"t":"error","code":"catalog_failed",
+        "message":"fixture","topic":"catalog","fatal":false});
+    let packet = runtime.convert(source::Event::Frame {
+        source: identity,
+        generation,
+        frame: Box::new(serde_json::from_value(error).unwrap()),
+        received_at: Instant::now(),
+    });
+    let Some(packet) = packet else {
+        panic!("soft fence must emit a packet");
+    };
+    broker.apply(&mut store, &producer, &packet).unwrap();
+    assert!(!broker.coverage(""));
+    let mut saw_hello = false;
+    let mut saw_page0 = false;
+    let mut final_page = false;
+    let until = Instant::now() + Duration::from_secs(15);
+    while !final_page && Instant::now() < until {
+        let event = next(&mut runtime);
+        assert!(
+            !matches!(&event.packet, feed::Packet::Offline { .. }),
+            "soft refresh must not emit Offline"
+        );
+        if let feed::Packet::Watch { frame, .. } = &event.packet {
+            match &frame.body {
+                Body::Hello(_) => {
+                    saw_hello = true;
+                    assert!(!broker.coverage(""), "coverage stays dropped after Hello");
+                }
+                Body::Snapshot(page) if page.topic == topic::CATALOG && !page.last => {
+                    saw_page0 = true;
+                    assert!(!broker.coverage(""), "coverage stays dropped mid-pages");
+                }
+                Body::Snapshot(page) if page.topic == topic::CATALOG && page.last => {
+                    final_page = true;
+                }
+                _ => {}
+            }
+        }
+        broker.apply(&mut store, &producer, &event.packet).unwrap();
+        if final_page {
+            assert!(
+                broker.coverage(""),
+                "coverage returns only on the final page"
+            );
+        }
+    }
+    assert!(
+        saw_hello && saw_page0 && final_page,
+        "full fresh snapshot arrived"
+    );
+    assert!(broker.coverage(""));
+    stop(&mut runtime);
 }
 
 #[test]

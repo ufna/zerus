@@ -46,6 +46,9 @@ const SOURCE_JOIN: Duration = Duration::from_secs(1);
 /// (zerus-5wmh.66.2.46): a new executable that reports itself replaced again
 /// (a broken install) restarts after the failure delays.
 const REPLACED_GAP: Duration = Duration::from_secs(60);
+/// The most consecutive soft resnapshot re-probes before the supervisor falls
+/// back to the hard reconnect path with its normal backoff.
+const SOFT_RESNAPSHOT_LIMIT: u32 = 3;
 
 /// A fatal `hgs_replaced` error: an update replaced the server's executable.
 fn replaced(frame: &Frame) -> bool {
@@ -1111,6 +1114,8 @@ fn spawn_with(
         reader_stop: None,
         schedule: std::cell::Cell::new(Schedule::Idle),
         schedule_serial: 0,
+        soft_deadline: None,
+        soft_attempts: 0,
     };
     let name = match computer.alias() {
         Some(alias) => format!("hgs-watch-{alias}"),
@@ -1195,6 +1200,11 @@ struct Supervisor {
     schedule: std::cell::Cell<Schedule>,
     /// The serial of the last wait this supervisor scheduled.
     schedule_serial: u64,
+    /// The deadline the current soft refresh must deliver a fresh catalog
+    /// snapshot by; independent of heartbeats. Cleared on success or hard fail.
+    soft_deadline: Option<Instant>,
+    /// Consecutive soft resnapshot re-probes since the last fresh snapshot.
+    soft_attempts: u32,
 }
 
 impl Supervisor {
@@ -1391,6 +1401,10 @@ impl Supervisor {
     /// manual reconnect ends it early.
     fn fail(&mut self) -> bool {
         self.connection = None;
+        // Any hard failure ends the soft-refresh window; the next attempt is a
+        // normal reconnect with backoff.
+        self.soft_deadline = None;
+        self.soft_attempts = 0;
         let changes = self.state.end(&self.computer, Instant::now());
         let attempt = self.state.attempt();
         self.schedule_serial += 1;
@@ -1789,6 +1803,16 @@ impl Supervisor {
                 .as_ref()
                 .and_then(|source| source.resnapshot.take(self.generation))
             {
+                if soft {
+                    self.soft_attempts += 1;
+                    if self.soft_deadline.is_none() {
+                        self.soft_deadline = Some(Instant::now() + self.timing.silence);
+                    }
+                    if self.soft_attempts > SOFT_RESNAPSHOT_LIMIT {
+                        // Cap reached: fall back to the hard reconnect path.
+                        return Outcome::Ended;
+                    }
+                }
                 return Outcome::Resnapshot { soft };
             }
             let mut left = self
@@ -1797,6 +1821,12 @@ impl Supervisor {
                 .saturating_sub(self.last_frame.elapsed());
             if self.source.is_some() && !self.greeted {
                 left = left.min(self.timing.silence.saturating_sub(self.launched.elapsed()));
+            }
+            // A soft refresh must deliver its fresh snapshot by its own
+            // deadline; heartbeats must not keep an incomplete replacement
+            // alive past it.
+            if let Some(deadline) = self.soft_deadline {
+                left = left.min(deadline.saturating_duration_since(Instant::now()));
             }
             if left.is_zero() {
                 return Outcome::Ended;
@@ -1959,6 +1989,9 @@ impl Supervisor {
             self.emit(change);
         }
         if live {
+            // A fresh complete catalog snapshot ends any soft refresh.
+            self.soft_deadline = None;
+            self.soft_attempts = 0;
             self.status(ComputerStatus::Live);
         }
     }
@@ -2748,6 +2781,8 @@ mod tests {
             primary: None,
             schedule: std::cell::Cell::new(Schedule::Idle),
             schedule_serial: 0,
+            soft_deadline: None,
+            soft_attempts: 0,
         }
     }
 

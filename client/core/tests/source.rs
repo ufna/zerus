@@ -359,6 +359,88 @@ fn a_soft_resnapshot_that_stays_silent_reconnects_hard() {
 }
 
 #[test]
+fn a_soft_refresh_deadline_falls_back_hard_even_with_heartbeats() {
+    // The replacement greets then only heartbeats: heartbeats reset the silence
+    // deadline, but the soft-refresh deadline still ends the stream hard.
+    let fake = FakeHgs::new(
+        "source_soft_deadline",
+        json!({"":{"runs":[
+            [{"lines":[hello("first"),catalog(&[("r1","first")])]},{"serve":true}],
+            [{"lines":[hello("second")]},{"serve":true,"heartbeat_ms":40}]
+        ]}}),
+    );
+    let (tx, rx) = source::channel(spawn);
+    let mut timing = quick();
+    timing.silence = Duration::from_millis(400);
+    timing.restart = [Duration::from_secs(10); 4].into();
+    let handle = tx
+        .spawn(&fake.path(), &ComputerId::local(), timing)
+        .unwrap();
+    until(
+        &rx,
+        |event| matches!(event, Event::Frame { generation: 1, frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    assert!(handle.resnapshot_soft(1));
+    until(&rx, |event| {
+        matches!(
+            event,
+            Event::Status {
+                status: ComputerStatus::Reconnecting { attempt: 1 },
+                ..
+            }
+        )
+    });
+    handle.stop();
+}
+
+#[test]
+fn consecutive_soft_resnapshots_are_capped_then_fall_back_hard() {
+    // Each replacement only greets (no snapshot); the fleet would request
+    // another soft resnapshot. After the cap the supervisor reconnects hard.
+    let fake = FakeHgs::new(
+        "source_soft_cap",
+        json!({"":{"runs":[
+            [{"lines":[hello("first"),catalog(&[("r1","first")])]},{"serve":true}],
+            [{"lines":[hello("second")]},{"serve":true}],
+            [{"lines":[hello("third")]},{"serve":true}],
+            [{"lines":[hello("fourth")]},{"serve":true}]
+        ]}}),
+    );
+    let (tx, rx) = source::channel(spawn);
+    let mut timing = quick();
+    timing.silence = Duration::from_secs(30);
+    timing.restart = [Duration::from_secs(10); 4].into();
+    let handle = tx
+        .spawn(&fake.path(), &ComputerId::local(), timing)
+        .unwrap();
+    until(
+        &rx,
+        |event| matches!(event, Event::Frame { generation: 1, frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    // Each soft resnapshot is taken only after its replacement greets (which
+    // opens that generation for the request), and never delivers a snapshot.
+    assert!(handle.resnapshot_soft(1));
+    for generation in 2..=4u64 {
+        until(&rx, |event| {
+            matches!(event, Event::Frame { generation: g, frame, .. }
+                if *g == generation && matches!(&frame.body, Body::Hello(_)))
+        });
+        assert!(handle.resnapshot_soft(generation));
+    }
+    // The fourth consecutive soft attempt exceeds the cap.
+    until(&rx, |event| {
+        matches!(
+            event,
+            Event::Status {
+                status: ComputerStatus::Reconnecting { attempt: 1 },
+                ..
+            }
+        )
+    });
+    handle.stop();
+}
+
+#[test]
 fn resnapshot_admission_never_waits_for_saturated_ingress() {
     let pages: Vec<_> = (0..48)
         .map(|n| {

@@ -30,6 +30,8 @@ struct Computer {
     /// The supervisor's restart schedule, display only.
     retry: Retry,
     seq: Option<u64>,
+    /// A soft catalog refresh is in flight: fenced but not offline.
+    soft: bool,
 }
 
 /// Retain this through Broker::apply, including its SQLite transaction. Dropping
@@ -148,6 +150,7 @@ impl Runtime {
                 status: ComputerStatus::Probing,
                 retry: Retry::Idle,
                 seq: None,
+                soft: false,
             },
         );
         Ok(Self {
@@ -286,6 +289,21 @@ impl Runtime {
                 self.connections_revision += 1;
             }
             computer.status = *status;
+            // A hard failure during a soft refresh falls back to offline: the
+            // fresh snapshot never arrived.
+            if computer.soft
+                && matches!(
+                    status,
+                    ComputerStatus::Reconnecting { .. } | ComputerStatus::Ended
+                )
+            {
+                computer.soft = false;
+                computer.accepting = false;
+                return Some(feed::Packet::Offline {
+                    computer: alias,
+                    generation,
+                });
+            }
             if !matches!(status, ComputerStatus::Live | ComputerStatus::Polled)
                 && computer.accepting
             {
@@ -294,6 +312,9 @@ impl Runtime {
                     computer: alias,
                     generation,
                 });
+            }
+            if computer.soft && matches!(status, ComputerStatus::Live | ComputerStatus::Polled) {
+                computer.soft = false;
             }
             return None;
         }
@@ -318,12 +339,16 @@ impl Runtime {
                 });
             }
             // A non-fatal catalog error still needs a fresh snapshot, but the
-            // computer is not offline: fence it and re-probe without Offline.
+            // computer is not offline: fence it, drop coverage and re-probe.
             if soft {
                 computer.accepting = false;
+                computer.soft = true;
                 computer.handle.resnapshot_soft(wire);
                 self.error = Some("fleet_resnapshot_required");
-                return None;
+                return Some(feed::Packet::Resnapshot {
+                    computer: alias,
+                    generation,
+                });
             }
             computer.seq = Some(frame.seq);
         }
@@ -435,6 +460,7 @@ impl Runtime {
                     status: ComputerStatus::Probing,
                     retry: Retry::Idle,
                     seq: None,
+                    soft: false,
                 },
             );
             self.connections_revision += 1;
@@ -527,7 +553,13 @@ impl Runtime {
                     && matches!(status, ComputerStatus::Live | ComputerStatus::Polled);
                 let label =
                     if !online && matches!(status, ComputerStatus::Live | ComputerStatus::Polled) {
-                        "reconnecting"
+                        if c.is_some_and(|c| c.soft) {
+                            // Soft refresh: the transport is up, the catalog is
+                            // being replaced. Never report the offline states.
+                            "live"
+                        } else {
+                            "reconnecting"
+                        }
                     } else {
                         status.name()
                     };
