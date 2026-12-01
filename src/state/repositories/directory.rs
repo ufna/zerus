@@ -35,6 +35,16 @@ pub(in crate::state) fn fail_publication_sync(path: Option<PathBuf>) {
     SYNC_FAILURE.with(|slot| *slot.borrow_mut() = path);
 }
 
+// Per-thread fault injection for the remove_own rename-back, so a test can
+// prove the retained private-name path reaches the Switch caller and cleanup
+// halts. It cannot affect a concurrent test or any production build.
+#[cfg(all(test, unix))]
+thread_local! { static FAIL_REMOVE_RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(all(test, unix))]
+pub(in crate::state) fn fail_remove_restore(fail: bool) {
+    FAIL_REMOVE_RESTORE.with(|slot| slot.set(fail));
+}
+
 #[cfg(all(test, windows))]
 pub(in crate::state) type FaultMove<'a> = windows_publication::fault_move::Moved<'a>;
 
@@ -384,13 +394,14 @@ impl Directory {
     }
 
     /// Removes this directory, created earlier under `parent`, only when it is
-    /// still the same empty directory. The published name is first detached to
-    /// a private name with an atomic no-replace rename, so a directory swapped
-    /// in at the name can never be removed. The detached entry is then opened
-    /// no-follow and its object compared with the identity recorded at creation
-    /// before the empty directory is unlinked with `AT_REMOVEDIR`. Any mismatch
-    /// or non-empty directory is renamed back and kept; a failed rename-back
-    /// leaves the entry under the reported private name and never deletes it.
+    /// still the same empty directory. Ownership is proven on the original
+    /// published name first (openat no-follow + object compare against the
+    /// identity recorded at creation); only then is the name atomically
+    /// detached to a private name and the empty directory unlinked with
+    /// `AT_REMOVEDIR`. If ownership cannot be proven the published entry is
+    /// left untouched (no rename). A non-empty directory is renamed back and
+    /// kept; a failed rename-back leaves the entry under the reported private
+    /// name and never deletes it.
     pub(in crate::state) fn remove_own(&self, parent: &Directory) -> Result<()> {
         let name = self
             .path
@@ -403,32 +414,22 @@ impl Directory {
         // The held descriptor records the created directory's identity even if
         // the published name was later renamed by a concurrent writer.
         let created = self.object()?;
-        let private = format!(".zerus-retire-{}", uuid::Uuid::new_v4());
-        // Atomically detach the published name; the removal below then targets
-        // only this detached entry, never a directory swapped in at the name.
-        rename_noreplace(parent, name, &private)?;
-        let detached = match open_at(&parent.file, std::ffi::OsStr::new(&private)) {
-            Ok(detached) => detached,
-            Err(error) => {
-                return Err(restore_or_report(
-                    parent,
-                    &private,
-                    name,
-                    &format!("Created directory could not be opened: {error}"),
-                ));
-            }
+        // Prove ownership on the original published name before detaching it.
+        // An unowned name is never renamed.
+        let opened = match open_at(&parent.file, std::ffi::OsStr::new(name)) {
+            Ok(opened) => opened,
+            Err(error) => return Err(format!("Created directory could not be opened: {error}")),
         };
-        let object = crate::platform::FileIdentity::of(&detached)
+        let object = crate::platform::FileIdentity::of(&opened)
             .map(|id| (id.device, id.inode))
             .map_err(|e| e.to_string())?;
         if object != created {
-            return Err(restore_or_report(
-                parent,
-                &private,
-                name,
-                "Created directory changed before removal",
-            ));
+            return Err("Created directory changed before removal".into());
         }
+        // Ownership proven: atomically detach the name and remove the empty
+        // directory. The private name is known only to this attempt.
+        let private = format!(".zerus-retire-{}", uuid::Uuid::new_v4());
+        rename_noreplace(parent, name, &private)?;
         let private_c = c_name(std::ffi::OsStr::new(&private))?;
         // SAFETY: the parent is pinned and `private` is one NUL-free component.
         // AT_REMOVEDIR removes only an empty directory and never follows a link.
@@ -703,6 +704,10 @@ fn rename_noreplace(parent: &Directory, from: &str, to: &str) -> Result<()> {
 
 #[cfg(unix)]
 fn restore_or_report(parent: &Directory, private: &str, name: &str, message: &str) -> String {
+    #[cfg(test)]
+    if FAIL_REMOVE_RESTORE.with(|slot| slot.get()) {
+        return format!("{message}; retained under {private}: simulated restore failure");
+    }
     match rename_noreplace(parent, private, name) {
         Ok(()) => message.to_string(),
         Err(error) => format!("{message}; retained under {private}: {error}"),
@@ -918,6 +923,16 @@ mod tests {
             std::fs::read_dir(detached.join("leaf")).unwrap().count(),
             0,
             "the foreign directory must be left intact"
+        );
+        // Ownership could not be proven on the original name, so no private
+        // rename may have occurred: the published name is left untouched.
+        assert!(
+            std::fs::read_dir(&detached).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".zerus-retire-")),
+            "an unowned name must never be renamed to a private name"
         );
         // The created directory, now under the replacement parent, is untouched.
         assert!(parent_path.join("leaf").is_dir());
