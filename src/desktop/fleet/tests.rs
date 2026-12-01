@@ -1072,6 +1072,104 @@ fn a_hard_gap_during_soft_refresh_publishes_exactly_one_offline() {
     stop(&mut runtime);
 }
 
+/// Seeds a live computer, soft-fences it, then greets the replacement so the
+/// computer is accepting again with `soft` still armed. Returns the runtime.
+fn soft_fenced_and_greeted(fake: &Fake) -> Runtime {
+    let (mut runtime, identity, wire_gen, seq) = accepting_local(fake);
+    drain_until_live(&mut runtime);
+    let error = json!({"v":1,"seq":seq+1,"t":"error","code":"catalog_failed",
+        "message":"fixture","topic":"catalog","fatal":false});
+    let packet = runtime
+        .convert(source::Event::Frame {
+            source: identity.clone(),
+            generation: wire_gen,
+            frame: Box::new(serde_json::from_value(error).unwrap()),
+            received_at: Instant::now(),
+        })
+        .unwrap();
+    assert!(matches!(packet, feed::Packet::Resnapshot { .. }));
+    let mut h = hello();
+    h["v"] = json!(1);
+    h["seq"] = json!(1);
+    let packet = runtime
+        .convert(source::Event::Frame {
+            source: identity,
+            generation: wire_gen + 1,
+            frame: Box::new(serde_json::from_value(h).unwrap()),
+            received_at: Instant::now(),
+        })
+        .unwrap();
+    assert!(
+        matches!(packet, feed::Packet::Watch { frame, .. } if matches!(&frame.body, Body::Hello(_)))
+    );
+    assert!(runtime.computers[&ComputerId::local()].accepting);
+    assert!(runtime.computers[&ComputerId::local()].soft);
+    runtime
+}
+
+#[test]
+fn a_stale_frame_during_soft_refresh_disarms_soft() {
+    let fake = Fake::new(
+        json!({"":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}]]}}),
+    );
+    let mut runtime = soft_fenced_and_greeted(&fake);
+    let identity = runtime.computers[&ComputerId::local()]
+        .handle
+        .identity()
+        .clone();
+    let wire = runtime.computers[&ComputerId::local()].wire_generation;
+    let stale = json!({"v":1,"seq":2,"t":"heartbeat","at":1.0});
+    let packet = runtime.convert(source::Event::Frame {
+        source: identity,
+        generation: wire,
+        frame: Box::new(serde_json::from_value(stale).unwrap()),
+        received_at: Instant::now() - runtime.timing.silence,
+    });
+    assert!(
+        matches!(packet, Some(feed::Packet::Offline { .. })),
+        "the stale path publishes Offline"
+    );
+    assert!(
+        !runtime.computers[&ComputerId::local()].soft,
+        "the stale path disarms the soft fence"
+    );
+    stop(&mut runtime);
+}
+
+#[test]
+fn a_rejected_page_during_soft_refresh_disarms_soft() {
+    let fake = Fake::new(
+        json!({"":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}]]}}),
+    );
+    let mut runtime = soft_fenced_and_greeted(&fake);
+    let generation = runtime.computers[&ComputerId::local()].generation;
+    let mut page = snapshot(0, true, vec![row(9)]);
+    page["v"] = json!(1);
+    page["seq"] = json!(2);
+    let event = FleetEvent {
+        packet: feed::Packet::Watch {
+            computer: String::new(),
+            generation,
+            frame: Box::new(serde_json::from_value(page).unwrap()),
+        },
+        _permit: None,
+    };
+    runtime.reject(&event);
+    assert!(
+        !runtime.computers[&ComputerId::local()].soft,
+        "the projection-rejection path disarms the soft fence"
+    );
+    assert!(!runtime.computers[&ComputerId::local()].accepting);
+    assert!(
+        runtime
+            .pending
+            .iter()
+            .any(|packet| matches!(packet, feed::Packet::Offline { .. })),
+        "the rejection queues an Offline"
+    );
+    stop(&mut runtime);
+}
+
 #[test]
 fn older_peer_listing_is_staged_in_bounded_pages_on_the_same_scheduler() {
     let fake = Fake::new(json!({

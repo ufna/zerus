@@ -34,6 +34,14 @@ struct Computer {
     soft: bool,
 }
 
+/// Fences a computer (clears `accepting`) and (dis)arms its soft refresh in
+/// one place, so no hard transition can leave `soft` armed. Returns the
+/// previous `accepting` value so a caller can decide whether to publish Offline.
+fn fence(computer: &mut Computer, soft: bool) -> bool {
+    computer.soft = soft;
+    std::mem::replace(&mut computer.accepting, false)
+}
+
 /// Retain this through Broker::apply, including its SQLite transaction. Dropping
 /// it releases source ingress. Synthetic retirements hold no payload permits.
 pub struct FleetEvent {
@@ -244,7 +252,7 @@ impl Runtime {
         };
         if stale {
             computer.handle.resnapshot(wire);
-            let was_accepting = std::mem::replace(&mut computer.accepting, false);
+            let was_accepting = fence(computer, false);
             self.error = Some("fleet_resnapshot_required");
             return was_accepting.then(|| feed::Packet::Offline {
                 computer: identity.computer.0.clone(),
@@ -297,8 +305,7 @@ impl Runtime {
                     ComputerStatus::Reconnecting { .. } | ComputerStatus::Ended
                 )
             {
-                computer.soft = false;
-                computer.accepting = false;
+                fence(computer, false);
                 return Some(feed::Packet::Offline {
                     computer: alias,
                     generation,
@@ -307,7 +314,7 @@ impl Runtime {
             if !matches!(status, ComputerStatus::Live | ComputerStatus::Polled)
                 && computer.accepting
             {
-                computer.accepting = false;
+                fence(computer, false);
                 return Some(feed::Packet::Offline {
                     computer: alias,
                     generation,
@@ -330,8 +337,7 @@ impl Runtime {
             // A sequence hole, a catalog gap or a fatal error keeps the current
             // hard path: fence, request a fresh snapshot and publish Offline.
             if hole || gap || fatal {
-                computer.accepting = false;
-                computer.soft = false;
+                fence(computer, false);
                 computer.handle.resnapshot(wire);
                 self.error = Some("fleet_resnapshot_required");
                 return Some(feed::Packet::Offline {
@@ -342,8 +348,7 @@ impl Runtime {
             // A non-fatal catalog error still needs a fresh snapshot, but the
             // computer is not offline: fence it, drop coverage and re-probe.
             if soft {
-                computer.accepting = false;
-                computer.soft = true;
+                fence(computer, true);
                 computer.handle.resnapshot_soft(wire);
                 self.error = Some("fleet_resnapshot_required");
                 return Some(feed::Packet::Resnapshot {
@@ -488,7 +493,7 @@ impl Runtime {
         if computer.generation != generation || !computer.accepting {
             return;
         }
-        computer.accepting = false;
+        fence(computer, false);
         computer.handle.resnapshot(computer.wire_generation);
         self.queue_retirement(feed::Packet::Offline {
             computer: alias.into(),
