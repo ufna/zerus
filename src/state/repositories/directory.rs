@@ -384,20 +384,64 @@ impl Directory {
     }
 
     /// Removes this directory, created earlier under `parent`, only when it is
-    /// still the same empty directory. Verifies the created identity first,
-    /// then unlinks the exact name with `AT_REMOVEDIR`: no follow, no
-    /// recursion. Returns Ok only when the empty directory was removed.
+    /// still the same empty directory. The published name is first detached to
+    /// a private name with an atomic no-replace rename, so a directory swapped
+    /// in at the name can never be removed. The detached entry is then opened
+    /// no-follow and its object compared with the identity recorded at creation
+    /// before the empty directory is unlinked with `AT_REMOVEDIR`. Any mismatch
+    /// or non-empty directory is renamed back and kept; a failed rename-back
+    /// leaves the entry under the reported private name and never deletes it.
     pub(in crate::state) fn remove_own(&self, parent: &Directory) -> Result<()> {
-        self.verify()?;
-        let name = self.path.file_name().ok_or("Created directory has no name")?;
+        let name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Created directory has no name")?;
         if parent.path.join(name) != self.path {
             return Err("Created directory is not under its expected parent".into());
         }
-        let name = c_name(name)?;
-        // SAFETY: the parent is pinned and `name` is one NUL-free component.
+        // The held descriptor records the created directory's identity even if
+        // the published name was later renamed by a concurrent writer.
+        let created = self.object()?;
+        let private = format!(".zerus-retire-{}", uuid::Uuid::new_v4());
+        // Atomically detach the published name; the removal below then targets
+        // only this detached entry, never a directory swapped in at the name.
+        rename_noreplace(parent, name, &private)?;
+        let detached = match open_at(&parent.file, std::ffi::OsStr::new(&private)) {
+            Ok(detached) => detached,
+            Err(error) => {
+                return Err(restore_or_report(
+                    parent,
+                    &private,
+                    name,
+                    &format!("Created directory could not be opened: {error}"),
+                ));
+            }
+        };
+        let object = crate::platform::FileIdentity::of(&detached)
+            .map(|id| (id.device, id.inode))
+            .map_err(|e| e.to_string())?;
+        if object != created {
+            return Err(restore_or_report(
+                parent,
+                &private,
+                name,
+                "Created directory changed before removal",
+            ));
+        }
+        let private_c = c_name(std::ffi::OsStr::new(&private))?;
+        // SAFETY: the parent is pinned and `private` is one NUL-free component.
         // AT_REMOVEDIR removes only an empty directory and never follows a link.
-        if unsafe { libc::unlinkat(parent.descriptor(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
-            return Err(std::io::Error::last_os_error().to_string());
+        if unsafe { libc::unlinkat(parent.descriptor(), private_c.as_ptr(), libc::AT_REMOVEDIR) }
+            != 0
+        {
+            let error = std::io::Error::last_os_error();
+            return Err(restore_or_report(
+                parent,
+                &private,
+                name,
+                &format!("Created directory could not be removed: {error}"),
+            ));
         }
         Ok(())
     }
@@ -625,6 +669,46 @@ fn open_at(parent: &File, name: &std::ffi::OsStr) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
+fn rename_noreplace(parent: &Directory, from: &str, to: &str) -> Result<()> {
+    let from = c_name(std::ffi::OsStr::new(from))?;
+    let to = c_name(std::ffi::OsStr::new(to))?;
+    #[cfg(target_os = "linux")]
+    let rc = unsafe {
+        libc::renameat2(
+            parent.descriptor(),
+            from.as_ptr(),
+            parent.descriptor(),
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let rc = unsafe {
+        libc::renameatx_np(
+            parent.descriptor(),
+            from.as_ptr(),
+            parent.descriptor(),
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let rc = -1; // Refuse the removal without an atomic no-replace primitive.
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restore_or_report(parent: &Directory, private: &str, name: &str, message: &str) -> String {
+    match rename_noreplace(parent, private, name) {
+        Ok(()) => message.to_string(),
+        Err(error) => format!("{message}; retained under {private}: {error}"),
+    }
+}
+
 #[cfg(windows)]
 impl Directory {
     pub fn child(&self, name: &str) -> Result<Self> {
@@ -801,6 +885,43 @@ mod tests {
         // Causal control: the former pathname-based mkdir accepts this replacement.
         std::fs::create_dir(path.join("parent/checkout")).unwrap();
         assert!(path.join("parent/checkout").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_own_keeps_a_foreign_directory_at_the_pinned_parents_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = crate::platform::canonical(temp.path()).unwrap();
+        let parent_path = path.join("parent");
+        std::fs::create_dir(&parent_path).unwrap();
+        let parent = Directory::open(&parent_path).unwrap();
+        let created = parent.create("leaf", ".staging").unwrap();
+        let created_object = created.object().unwrap();
+
+        // Replace the pinned parent with a new directory at the same path, move
+        // the created leaf into the replacement so `created.path` still resolves
+        // to the original object, and leave a FOREIGN empty directory at "leaf"
+        // inside the pinned (now detached) parent. A removal that trusts only
+        // the pathname would delete the foreign directory, not the created one.
+        let detached = path.join("detached");
+        std::fs::rename(&parent_path, &detached).unwrap();
+        std::fs::create_dir(&parent_path).unwrap();
+        std::fs::rename(detached.join("leaf"), parent_path.join("leaf")).unwrap();
+        std::fs::create_dir(detached.join("leaf")).unwrap();
+
+        assert!(created.remove_own(&parent).is_err());
+        assert!(
+            detached.join("leaf").is_dir(),
+            "the foreign directory must survive the removal attempt"
+        );
+        assert_eq!(
+            std::fs::read_dir(detached.join("leaf")).unwrap().count(),
+            0,
+            "the foreign directory must be left intact"
+        );
+        // The created directory, now under the replacement parent, is untouched.
+        assert!(parent_path.join("leaf").is_dir());
+        assert_eq!(created.object().unwrap(), created_object);
     }
 
     #[cfg(windows)]
