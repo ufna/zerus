@@ -4,20 +4,17 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, o
 import { trText } from "../../text";
 import * as bridge from "../../bridge";
 import type { PathStyle } from "../../types";
-import { AgentGlyph, Icon } from "../lib/icons";
-import { composing } from "../lib/keys";
+import { Icon } from "../lib/icons";
 import { MachineTile, type MachineState } from "../components/MachineTile";
-import { UsageMeters } from "../components/UsageMeter";
 import { FolderBrowserDialog } from "../components/FolderBrowser";
 import type { FolderBrowserCalls } from "../components/folder-browser";
 import { closeNewSession, newSession, newSessionActions as act, startNewSession, type NewSessionState } from "../../store/newSession";
 import { machineCards } from "../../store/machines";
-import { catalog, agentKind } from "../../store/catalog";
+import { catalog } from "../../store/catalog";
 import { connectionOf, osOf } from "../../store/overview";
-import { now } from "../../store/ui";
 import { projectColor } from "./organization-ui";
-import { launchWindows, type AccountRow } from "./newsession-ui";
-import { accountKey, computerKey, createConfirm, dialogKey, folderKey, projectKey, type KeyControl } from "./newsession-view";
+import { AccountPicker } from "./AccountPicker";
+import { computerKey, createConfirm, dialogKey, folderKey, projectKey, type KeyControl } from "./newsession-view";
 import { LaunchWarning } from "./LaunchWarning";
 import { ModelPopover, type ModelPickerActions } from "./ModelPicker";
 import { ChooseWorktreeDialog } from "./WorktreePicker";
@@ -45,13 +42,7 @@ export type NewSessionChild =
   | { kind: "create-worktree"; target: string; computer: string; project: string; path: string; catalog: Json; branch: string; style: PathStyle };
 export const [newSessionChild, setNewSessionChild] = createSignal<NewSessionChild>();
 
-const AGENTS = new Set(["codex", "claude", "kimi", "dsh", "opencode"]);
 const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((key, i) => key === b[i]);
-
-/** The row whose key is `key`, keeping the last one found while a removed row is disposed. */
-function rowOf<T>(find: () => T | undefined): () => T {
-  return createMemo<T>((last) => find() ?? last, find() as T);
-}
 
 /**
  * A choice list with rows that a label cannot carry in a native list (the
@@ -154,30 +145,6 @@ function Choice(props: {
   );
 }
 
-/** One account row (AccountChoice::Delegate): the provider's logo, the bold name, then compact meters or the summary. */
-function AccountLine(props: { row: () => AccountRow; selected: boolean }) {
-  const minute = createMemo(() => Math.floor(now() / 60) * 60);
-  const windows = createMemo(() => launchWindows(props.row().usage, minute()));
-  const provider = () => props.row().provider;
-  return (
-    <>
-      <span class="ns-acc-logo" style={{ color: AGENTS.has(provider()) ? `var(--z-agent-${agentKind(provider())})` : undefined }} aria-hidden="true">
-        <Show when={!props.row().shell && AGENTS.has(provider())} fallback={<Icon name="terminal" size={26} />}>
-          <AgentGlyph agent={agentKind(provider())} size={26} />
-        </Show>
-      </span>
-      <span class="ns-acc-text">
-        <b class="ell">{props.row().name}</b>
-        <Show when={windows().length} fallback={
-          <span class="ns-usage ell" classList={{ [`tone-${props.row().tone}`]: !!props.row().tone, selected: props.selected }}>{props.row().summary}</span>
-        }>
-          <span class="ns-meters"><UsageMeters windows={windows()} compact /></span>
-        </Show>
-      </span>
-    </>
-  );
-}
-
 function NewSessionForm(props: { s: () => NewSessionState; popup: () => string | undefined; setPopup(popup: string | undefined): void; confirm: ReturnType<typeof createConfirm> }) {
   const s = props.s;
   const form = () => s().form;
@@ -195,7 +162,6 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
   const projectKeys = createMemo(() => s().projects.map(projectKey), [], { equals: sameKeys });
   const computerKeys = createMemo(() => s().computers.map(computerKey), [], { equals: sameKeys });
   const folderKeys = createMemo(() => s().folders.map(folderKey), [], { equals: sameKeys });
-  const accountKeys = createMemo(() => s().accounts.map(accountKey), [], { equals: sameKeys });
   // Each choice's selected key, read by the lists' key and click handlers too: a memo, so no
   // read outside the view's tracking makes a computation nobody disposes (it would read the
   // closed dialog's state and stop Escape from closing it).
@@ -282,29 +248,7 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
     items[at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : -1) + items.length) % items.length]?.focus();
   };
 
-  // The account list: arrows choose; taking the focus never does (947-949).
-  // Enter goes to the default button, as in Qt's dialog. Enabled unless the form is locked (698).
-  let accountList!: HTMLUListElement;
   let formEl!: HTMLFormElement;
-  const accountsEnabled = () => fields();
-  const accountKeyDown = (e: KeyboardEvent) => {
-    if (!accountsEnabled()) return;
-    const count = s().accounts.length;
-    if (!count) return;
-    const at = s().account;
-    let next: number;
-    if (e.key === "ArrowDown") next = at < 0 ? 0 : Math.min(count - 1, at + 1);
-    else if (e.key === "ArrowUp") next = at < 0 ? 0 : Math.max(0, at - 1);
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = count - 1;
-    else if (e.key === "PageDown") next = at < 0 ? 0 : Math.min(count - 1, at + 4);
-    else if (e.key === "PageUp") next = at < 0 ? 0 : Math.max(0, at - 4);
-    else if (e.key === "Enter") { e.preventDefault(); if (!composing(e)) formEl.requestSubmit(); return; }
-    else return;
-    e.preventDefault();
-    act.chooseAccount(next);
-    queueMicrotask(() => accountList.querySelector(".on")?.scrollIntoView({ block: "nearest" }));
-  };
 
   // The Git repository source focuses its URL field (606).
   let url: HTMLInputElement | undefined;
@@ -452,20 +396,8 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
         <div class="form-row top">
           <label>{tr("Account and agent")}</label>
           <div class="col">
-            <ul class="ns-accounts" ref={accountList} role="listbox" aria-label={tr("Account and agent")} tabindex={accountsEnabled() ? 0 : -1}
-              aria-disabled={!accountsEnabled()} aria-activedescendant={s().account >= 0 ? `ns-account-${s().account}` : undefined} onKeyDown={accountKeyDown}>
-              <For each={accountKeys()}>{(key) => {
-                const row = rowOf(() => s().accounts.find((r) => accountKey(r) === key));
-                const index = () => s().accounts.findIndex((r) => accountKey(r) === key);
-                const selected = () => index() >= 0 && index() === s().account;
-                return (
-                  <li id={`ns-account-${index()}`} role="option" aria-selected={selected()} classList={{ on: selected() }} title={row().tooltip || undefined}
-                    aria-label={row().accessible} onClick={() => { if (accountsEnabled()) act.chooseAccount(index()); }}>
-                    <AccountLine row={row} selected={selected()} />
-                  </li>
-                );
-              }}</For>
-            </ul>
+            <AccountPicker id="ns-account" rows={s().accounts} selected={s().account} enabled={fields()}
+              onChoose={(index) => act.chooseAccount(index)} onSubmit={() => formEl.requestSubmit()} />
             {/* The effective permission mode of the account (owner, 2026-11-07, T-6hcfnu). */}
             <Show when={s().accounts[s().account]?.profile?.permission_label.source ? s().accounts[s().account]?.profile : undefined}>{(p) => (
               <div class="ns-perm dim" title={[trText(p().permission_hint), tr("Change it on the Accounts screen.")].filter(Boolean).join("\n")}>
