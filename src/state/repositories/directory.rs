@@ -383,6 +383,25 @@ impl Directory {
         Ok(directory)
     }
 
+    /// Removes this directory, created earlier under `parent`, only when it is
+    /// still the same empty directory. Verifies the created identity first,
+    /// then unlinks the exact name with `AT_REMOVEDIR`: no follow, no
+    /// recursion. Returns Ok only when the empty directory was removed.
+    pub(in crate::state) fn remove_own(&self, parent: &Directory) -> Result<()> {
+        self.verify()?;
+        let name = self.path.file_name().ok_or("Created directory has no name")?;
+        if parent.path.join(name) != self.path {
+            return Err("Created directory is not under its expected parent".into());
+        }
+        let name = c_name(name)?;
+        // SAFETY: the parent is pinned and `name` is one NUL-free component.
+        // AT_REMOVEDIR removes only an empty directory and never follows a link.
+        if unsafe { libc::unlinkat(parent.descriptor(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    }
+
     /// An existing child directory, opened relative to this pinned one
     /// without following a link: no pathname is resolved again.
     pub fn child(&self, name: &str) -> Result<Self> {

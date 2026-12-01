@@ -85,6 +85,59 @@ impl Destination {
     }
 }
 
+#[cfg(unix)]
+impl Destination {
+    /// Removes only the provider-history directories this attempt created,
+    /// deepest first. A pre-existing anchor is never removed, and the walk
+    /// stops at the first directory that is non-empty or whose identity
+    /// changed. No fallback and no recursion.
+    pub(super) fn remove_created(&self, held: &[Directory]) {
+        for index in (0..held.len()).rev() {
+            let parent = if index == 0 {
+                &self.anchor
+            } else {
+                &held[index - 1]
+            };
+            if held[index].remove_own(parent).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// On the error path of a conversation copy, retires only the provider-history
+/// directories that attempt created, deepest first. A successful copy disarms
+/// the guard so the published directories stay in place.
+#[cfg(unix)]
+pub(super) struct CreatedGuard<'a> {
+    destination: &'a Destination,
+    held: &'a [Directory],
+    armed: bool,
+}
+
+#[cfg(unix)]
+impl<'a> CreatedGuard<'a> {
+    pub(super) fn new(destination: &'a Destination, held: &'a [Directory]) -> Self {
+        Self {
+            destination,
+            held,
+            armed: true,
+        }
+    }
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CreatedGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.destination.remove_created(self.held);
+        }
+    }
+}
+
 pub(super) fn open(directory: &Directory, name: &str, create: bool) -> Result<File> {
     if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
         return Err("Invalid conversation filename".into());
