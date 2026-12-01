@@ -778,10 +778,6 @@ mod tests {
         );
         crate::state::repositories::directory::fail_remove_restore(false);
         let error = result.expect_err("a late staging refusal must refuse");
-        assert!(
-            error.contains(".zerus-retire-"),
-            "the error must carry the retained private name: {error}"
-        );
         // Cleanup halted: the non-empty directory is kept under the private
         // name, and the shallower created parents are not removed.
         let retained = std::fs::read_dir(home.join("projects"))
@@ -789,6 +785,13 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .find(|name| name.to_string_lossy().starts_with(".zerus-retire-"))
             .expect("a retained private directory must exist");
+        let retained_path = std::fs::canonicalize(home.join("projects").join(&retained)).unwrap();
+        // The error must carry the exact retained path (parent + basename),
+        // not just the random leaf.
+        assert!(
+            error.contains(retained_path.to_string_lossy().as_ref()),
+            "the error must carry the full retained path {retained_path:?}, not just the leaf: {error}"
+        );
         assert_eq!(
             std::fs::read(home.join("projects").join(retained).join("foreign")).unwrap(),
             b"kept"
