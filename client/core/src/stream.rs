@@ -1141,7 +1141,10 @@ fn spawn_with(
 enum Outcome {
     Ended,
     Stopped,
-    Resnapshot,
+    /// `soft` re-probes without retiring the followed Activity.
+    Resnapshot {
+        soft: bool,
+    },
     /// The server's executable was replaced: start the new one now.
     Replaced,
 }
@@ -1270,14 +1273,19 @@ impl Supervisor {
             }
             let outcome = self.pump();
             self.close();
-            if matches!(outcome, Outcome::Resnapshot | Outcome::Replaced) {
-                for change in self.state.activity_transport_lost(&self.computer) {
-                    self.emit(change);
+            match outcome {
+                Outcome::Resnapshot { soft } => {
+                    self.resnapshot_resume(soft);
+                    continue;
                 }
-                self.status(ComputerStatus::Probing);
-                continue;
+                Outcome::Replaced => {
+                    self.resnapshot_resume(false);
+                    continue;
+                }
+                Outcome::Stopped => break,
+                Outcome::Ended => {}
             }
-            if outcome == Outcome::Stopped || !self.fail() {
+            if !self.fail() {
                 break;
             }
         }
@@ -1360,6 +1368,21 @@ impl Supervisor {
             computer: self.computer.clone(),
             status,
         });
+    }
+
+    /// Re-probes after a completed attempt. A hard replacement (a hard
+    /// resnapshot or an executable swap) first retires the followed Activity so
+    /// the next fresh summary reopens it; a soft resnapshot only probes,
+    /// leaving the Activity banner unchanged. A later [`Outcome::Ended`]
+    /// (silence) still takes the hard `fail` path, so a soft resnapshot never
+    /// stays silently stale.
+    fn resnapshot_resume(&mut self, soft: bool) {
+        if !soft {
+            for change in self.state.activity_transport_lost(&self.computer) {
+                self.emit(change);
+            }
+        }
+        self.status(ComputerStatus::Probing);
     }
 
     /// Reports the failure of this attempt and waits out its delay; false
@@ -1761,12 +1784,12 @@ impl Supervisor {
             if self.stop.load(Ordering::Relaxed) {
                 return Outcome::Stopped;
             }
-            if self
+            if let Some(soft) = self
                 .source
                 .as_ref()
-                .is_some_and(|source| source.resnapshot.take(self.generation))
+                .and_then(|source| source.resnapshot.take(self.generation))
             {
-                return Outcome::Resnapshot;
+                return Outcome::Resnapshot { soft };
             }
             let mut left = self
                 .timing
@@ -2682,5 +2705,116 @@ mod tests {
         assert_eq!(removed, vec!["HGS_RUN_ID", "HGS_SESSION", "HGS_SESSION_ID"]);
         let local = hgs_command(Path::new("hgs"), &ComputerId::local(), &["-h"]);
         assert_eq!(local.get_args().count(), 1);
+    }
+
+    /// A minimal supervisor whose sink observes the `resnapshot_resume` change
+    /// sequence. Only the fields that path touches are meaningful.
+    fn supervisor_for_test(sink: Sender<StreamEvent>) -> Supervisor {
+        let (tx, rx) = mpsc::sync_channel(QUEUE_LINES);
+        Supervisor {
+            hgs: PathBuf::new(),
+            computer: ComputerId::local(),
+            timing: Timing::default(),
+            sink: Some(sink),
+            source: None,
+            connection: None,
+            rx,
+            tx,
+            follows: Follows::default(),
+            processes: ProcessFollows::default(),
+            processes_limit: Arc::new(AtomicUsize::new(PROCESSES_SUBSCRIPTIONS)),
+            tasks: TaskFollows::default(),
+            tasks_limit: Arc::new(AtomicUsize::new(TASKS_SUBSCRIPTIONS)),
+            organization_snapshot: OrganizationShared::default(),
+            poller: None,
+            worker_fixed: None,
+            legacy: None,
+            legacy_windows: BTreeSet::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            retry: Arc::new(Retry::default()),
+            state: CatalogState::new(),
+            git: crate::git::subscriptions::Subscriptions::default(),
+            generation: 0,
+            child: None,
+            stdin: None,
+            greeted: false,
+            last_frame: Instant::now(),
+            launched: Instant::now(),
+            source_seq: None,
+            replaced_restart: None,
+            reader_stop: None,
+            resources: None,
+            child_charge: None,
+            primary: None,
+            schedule: std::cell::Cell::new(Schedule::Idle),
+            schedule_serial: 0,
+        }
+    }
+
+    fn changes(rx: &Receiver<StreamEvent>) -> Vec<Change> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                StreamEvent::Change(change) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_soft_resnapshot_probes_without_retiring_activity() {
+        let (sink, rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        supervisor.state.follow("run:r1");
+        supervisor.resnapshot_resume(true);
+        let changes = changes(&rx);
+        assert!(
+            changes.iter().any(|change| matches!(
+                change,
+                Change::Computer {
+                    status: ComputerStatus::Probing,
+                    ..
+                }
+            )),
+            "soft resnapshot must probe: {changes:?}"
+        );
+        assert!(
+            !changes.iter().any(|change| matches!(
+                change,
+                Change::Activity {
+                    update: crate::ActivityUpdate::Connection { .. },
+                    ..
+                }
+            )),
+            "soft resnapshot must not retire Activity: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn a_hard_resnapshot_retires_activity_before_probing() {
+        let (sink, rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        supervisor.state.follow("run:r1");
+        supervisor.resnapshot_resume(false);
+        let changes = changes(&rx);
+        assert!(
+            changes.iter().any(|change| matches!(
+                change,
+                Change::Activity {
+                    update: crate::ActivityUpdate::Connection { code, .. },
+                    ..
+                } if code == "watch_reconnecting"
+            )),
+            "hard resnapshot must retire Activity: {changes:?}"
+        );
+        assert!(
+            changes.iter().any(|change| matches!(
+                change,
+                Change::Computer {
+                    status: ComputerStatus::Probing,
+                    ..
+                }
+            )),
+            "hard resnapshot must probe: {changes:?}"
+        );
     }
 }

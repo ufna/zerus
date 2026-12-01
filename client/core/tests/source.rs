@@ -274,6 +274,91 @@ fn explicit_resnapshot_is_scoped_and_reuses_the_single_supervisor() {
 }
 
 #[test]
+fn a_soft_resnapshot_probes_without_reconnecting_and_reaccepts() {
+    let fake = FakeHgs::new(
+        "source_soft_resnapshot",
+        json!({"":{"runs":[
+            [{"lines":[hello("first"),catalog(&[("r1","first")])]},{"serve":true}],
+            [{"lines":[hello("second"),catalog(&[("r2","second")])]},{"serve":true}]
+        ]}}),
+    );
+    let (tx, rx) = source::channel(spawn);
+    let handle = tx
+        .spawn(&fake.path(), &ComputerId::local(), quick())
+        .unwrap();
+    until(
+        &rx,
+        |event| matches!(event, Event::Frame { generation: 1, frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    assert!(handle.resnapshot_soft(1));
+    assert!(!handle.resnapshot_soft(1), "one pending soft resnapshot");
+    let (mut saw_probing, mut saw_reconnecting) = (false, false);
+    until(&rx, |event| match event {
+        Event::Status {
+            status: ComputerStatus::Probing,
+            ..
+        } => {
+            saw_probing = true;
+            false
+        }
+        Event::Status {
+            status: ComputerStatus::Reconnecting { .. },
+            ..
+        } => {
+            saw_reconnecting = true;
+            false
+        }
+        Event::Frame {
+            generation: 2,
+            frame,
+            ..
+        } => matches!(&frame.body, Body::Snapshot(_)),
+        _ => false,
+    });
+    assert!(saw_probing, "soft resnapshot must probe");
+    assert!(
+        !saw_reconnecting,
+        "soft resnapshot must not take the hard reconnect path"
+    );
+    handle.stop();
+}
+
+#[test]
+fn a_soft_resnapshot_that_stays_silent_reconnects_hard() {
+    let fake = FakeHgs::new(
+        "source_soft_resnapshot_silence",
+        json!({"":{"runs":[
+            [{"lines":[hello("first"),catalog(&[("r1","first")])]},{"serve":true}],
+            [{"lines":[hello("second")]},{"serve":true}]
+        ]}}),
+    );
+    let (tx, rx) = source::channel(spawn);
+    let mut timing = quick();
+    timing.silence = Duration::from_millis(500);
+    timing.restart = [Duration::from_secs(10); 4].into();
+    let handle = tx
+        .spawn(&fake.path(), &ComputerId::local(), timing)
+        .unwrap();
+    until(
+        &rx,
+        |event| matches!(event, Event::Frame { generation: 1, frame, .. } if matches!(&frame.body, Body::Snapshot(_))),
+    );
+    assert!(handle.resnapshot_soft(1));
+    // The fresh snapshot never arrives; the silence deadline ends the stream and
+    // the existing hard fail path reconnects.
+    until(&rx, |event| {
+        matches!(
+            event,
+            Event::Status {
+                status: ComputerStatus::Reconnecting { attempt: 1 },
+                ..
+            }
+        )
+    });
+    handle.stop();
+}
+
+#[test]
 fn resnapshot_admission_never_waits_for_saturated_ingress() {
     let pages: Vec<_> = (0..48)
         .map(|n| {

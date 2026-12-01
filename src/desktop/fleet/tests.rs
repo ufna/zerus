@@ -627,6 +627,141 @@ fn upstream_gap_or_sequence_hole_retires_projection_and_resnapshots_once() {
     }
 }
 
+/// Starts the fake local stream and pumps until its catalog snapshot is
+/// accepted, returning the runtime and the local source's identity, wire
+/// generation and last sequence for a synthetic follow-up frame.
+fn accepting_local(fake: &Fake) -> (Runtime, source::Identity, u64, u64) {
+    let mut runtime = fake.start("11111111-1111-4111-8111-111111111111");
+    loop {
+        let event = next(&mut runtime);
+        if matches!(&event.packet, feed::Packet::Watch { frame, .. } if matches!(&frame.body, Body::Snapshot(_)))
+        {
+            break;
+        }
+    }
+    let (identity, generation, seq) = {
+        let computer = &runtime.computers[&ComputerId::local()];
+        (
+            computer.handle.identity().clone(),
+            computer.wire_generation,
+            computer.seq.unwrap(),
+        )
+    };
+    (runtime, identity, generation, seq)
+}
+
+#[test]
+fn a_non_fatal_catalog_error_returns_no_offline_and_fences_accepting() {
+    let fake = Fake::new(
+        json!({"":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}]]}}),
+    );
+    let (mut runtime, identity, generation, seq) = accepting_local(&fake);
+    let error = json!({"v":1,"seq":seq+1,"t":"error","code":"catalog_failed",
+        "message":"fixture","topic":"catalog","fatal":false});
+    let packet = runtime.convert(source::Event::Frame {
+        source: identity,
+        generation,
+        frame: Box::new(serde_json::from_value(error).unwrap()),
+        received_at: Instant::now(),
+    });
+    assert!(
+        packet.is_none(),
+        "a non-fatal catalog error must not publish Offline"
+    );
+    assert!(
+        !runtime.computers[&ComputerId::local()].accepting,
+        "the stale catalog stays fenced while the soft resnapshot runs"
+    );
+    assert_eq!(runtime.error, Some("fleet_resnapshot_required"));
+    stop(&mut runtime);
+}
+
+#[test]
+fn a_non_fatal_catalog_error_resnapshots_without_offline() {
+    let fake = Fake::new(json!({"":{"runs":[
+        [{"lines":[hello(),snapshot(0,true,vec![row(1)]),
+            json!({"t":"error","code":"catalog_failed","message":"fixture","topic":"catalog","fatal":false})]},
+         {"serve":true}],
+        [{"lines":[hello(),snapshot(0,true,vec![row(2)])]},{"serve":true}]
+    ]}}));
+    let mut runtime = fake.start("11111111-1111-4111-8111-111111111111");
+    let mut saw_offline = false;
+    let mut fresh = false;
+    let until = Instant::now() + Duration::from_secs(15);
+    while !fresh && Instant::now() < until {
+        let event = next(&mut runtime);
+        if matches!(&event.packet, feed::Packet::Offline { .. }) {
+            saw_offline = true;
+        }
+        if let feed::Packet::Watch { frame, .. } = &event.packet {
+            if let Body::Snapshot(page) = &frame.body {
+                if page.topic == topic::CATALOG
+                    && page.last
+                    && page
+                        .items
+                        .as_ref()
+                        .is_some_and(|items| items.iter().any(|item| item["key"] == "run:r-2"))
+                {
+                    fresh = true;
+                }
+            }
+        }
+    }
+    assert!(
+        fresh,
+        "the soft resnapshot must deliver a fresh snapshot: {}",
+        runtime.status()
+    );
+    assert!(!saw_offline, "the soft resnapshot must not publish Offline");
+    assert_eq!(
+        fake.log()
+            .iter()
+            .filter(|entry| entry["args"] == json!(["watch", "--json"]))
+            .count(),
+        2,
+        "the soft resnapshot restarts the watch exactly once"
+    );
+    stop(&mut runtime);
+}
+
+#[test]
+fn hard_catalog_invalidation_still_publishes_offline() {
+    for (name, body) in [
+        (
+            "fatal_error",
+            json!({"t":"error","code":"failed","message":"fixture","fatal":true}),
+        ),
+        (
+            "catalog_gap",
+            json!({"t":"gap","topic":"catalog","reason":"overflow"}),
+        ),
+        ("sequence_hole", json!({"t":"heartbeat","seq":50,"at":1.0})),
+    ] {
+        let fake = Fake::new(
+            json!({"":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![row(1)])]},{"serve":true}]]}}),
+        );
+        let (mut runtime, identity, generation, seq) = accepting_local(&fake);
+        let mut frame = body;
+        frame["v"] = json!(1);
+        if name != "sequence_hole" {
+            frame["seq"] = json!(seq + 1);
+        }
+        let packet = runtime.convert(source::Event::Frame {
+            source: identity,
+            generation,
+            frame: Box::new(serde_json::from_value(frame).unwrap()),
+            received_at: Instant::now(),
+        });
+        assert!(
+            matches!(packet, Some(feed::Packet::Offline { .. })),
+            "{name} must still publish Offline"
+        );
+        assert!(!runtime.computers[&ComputerId::local()].accepting, "{name}");
+        assert_eq!(runtime.error, Some("fleet_resnapshot_required"), "{name}");
+        stop(&mut runtime);
+    }
+}
+
 #[test]
 fn older_peer_listing_is_staged_in_bounded_pages_on_the_same_scheduler() {
     let fake = Fake::new(json!({

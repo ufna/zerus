@@ -302,9 +302,13 @@ impl Runtime {
         }
         if let source::Event::Frame { frame, .. } = &event {
             let hole = computer.seq.is_some_and(|seq| frame.seq != seq + 1);
-            let invalidated = matches!(&frame.body, Body::Gap(gap) if gap.topic == topic::CATALOG)
-                || matches!(&frame.body, Body::Error(error) if error.fatal || error.topic.as_deref() == Some(topic::CATALOG));
-            if hole || invalidated {
+            let gap = matches!(&frame.body, Body::Gap(gap) if gap.topic == topic::CATALOG);
+            let fatal = matches!(&frame.body, Body::Error(error) if error.fatal);
+            let soft = matches!(&frame.body, Body::Error(error)
+                if !error.fatal && error.topic.as_deref() == Some(topic::CATALOG));
+            // A sequence hole, a catalog gap or a fatal error keeps the current
+            // hard path: fence, request a fresh snapshot and publish Offline.
+            if hole || gap || fatal {
                 computer.accepting = false;
                 computer.handle.resnapshot(wire);
                 self.error = Some("fleet_resnapshot_required");
@@ -312,6 +316,14 @@ impl Runtime {
                     computer: alias,
                     generation,
                 });
+            }
+            // A non-fatal catalog error still needs a fresh snapshot, but the
+            // computer is not offline: fence it and re-probe without Offline.
+            if soft {
+                computer.accepting = false;
+                computer.handle.resnapshot_soft(wire);
+                self.error = Some("fleet_resnapshot_required");
+                return None;
             }
             computer.seq = Some(frame.seq);
         }
