@@ -85,6 +85,26 @@ impl Destination {
     }
 }
 
+#[cfg(unix)]
+impl Destination {
+    /// Removes only the provider-history directories this attempt created,
+    /// deepest first. A pre-existing anchor is never removed, and the walk
+    /// stops at the first directory that is non-empty or whose identity
+    /// changed. No fallback and no recursion. The error is propagated so the
+    /// Switch caller learns any retained private-name path.
+    pub(super) fn remove_created(&self, held: &[Directory]) -> Result<()> {
+        for index in (0..held.len()).rev() {
+            let parent = if index == 0 {
+                &self.anchor
+            } else {
+                &held[index - 1]
+            };
+            held[index].remove_own(parent)?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn open(directory: &Directory, name: &str, create: bool) -> Result<File> {
     if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
         return Err("Invalid conversation filename".into());
