@@ -156,7 +156,11 @@ class ArchivePages(unittest.TestCase):
                 self.assertIs(current['qualified'],True,current)
                 if current['state']=='ready':break
                 if current['state']=='unavailable':
-                    self.assertEqual(current.get('reason'),'The session listing index is still being built. Try again shortly.',current)
+                    # Transient while the worker builds: its rebuild steps, or its
+                    # own writes briefly holding SQLite. Any other reason fails.
+                    self.assertIn(current.get('reason'),('The session listing index is still being built. Try again shortly.',
+                                                         'Listing metadata is still rebuilding',
+                                                         'The session listing is busy. Try again shortly.'),current)
                 else:self.assertEqual(current['state'],'building',current)
         complete=self.command([str(HGS),'ls','--json','--local'],env=self.env,
                               capture_output=True,text=True,timeout=remaining())

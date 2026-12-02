@@ -168,7 +168,10 @@ with open(home / "argv.jsonl", "a") as f:''').replace('"codex_home": os.environ.
             self.hgs('account','permissions',account,'--mode','bypass')
             source=self.start(provider,'permissions')
             self.hgs('pause',source);self.resume(source)
+            # Kimi's external Fork cannot open an instance already in use.
+            if provider=='kimi':self.hgs('pause',source)
             branch=self.fork(source,'permissions-branch')
+            if provider=='kimi':self.resume(source)
             invocations=[v['argv'] for v in map(json.loads,(self.root/'argv.jsonl').read_text().splitlines()) if v['agent']==provider]
             self.assertTrue(invocations)
             for argv in invocations:self.assertIn(flag,argv)
