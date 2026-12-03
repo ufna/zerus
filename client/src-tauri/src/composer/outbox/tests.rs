@@ -1959,6 +1959,69 @@ fn claude_fifo_waits_for_native_queue_and_reconciles_one_lost_acknowledgement() 
 }
 
 #[test]
+fn trace_clear_keeps_the_old_fifo_head_and_blocks_the_rebound_composer() {
+    let root = dir("outbox-clear-trace");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let original = SessionRef {
+        computer: String::new(),
+        session_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        ..target_session("codex")
+    };
+    lock(&fake.row).session_id.clone_from(&original.session_id);
+    let editor = present(&c, &fake, &original, "codex");
+    let queued = enqueue(&c, "queued in the original context");
+    let saved = zerus_client_core::drafts::read_draft(store.root(), &editor.key);
+    let entry = &saved.draft.outbox[0];
+    assert_eq!(entry.target.run_id, original.run_id);
+    assert_eq!(entry.target.conversation_id, original.conversation_id);
+    assert_eq!(entry.draft_key, editor.key);
+
+    let successor = SessionRef { conversation_id: "conv-after-clear".into(), ..original.clone() };
+    {
+        let mut row = lock(&fake.row);
+        row.conversation_id = Some(successor.conversation_id.clone());
+        row.phase = Some("idle".into());
+    }
+    // The catalog's conversation change reopens this same durable composer.
+    c.open(Some(successor.clone()));
+    let mut fresh = details(&successor, "codex", false, Some(false));
+    fresh["conversation_id"] = json!(successor.conversation_id);
+    fresh["session_clear"] = json!({"type":"SessionCleared","run_id":successor.run_id});
+    let mut observed = state(fresh.clone());
+    observed.activity[0].computer = zerus_client_core::ComputerId::local();
+    c.observe(&observed);
+    settle_next(&c, &fake, &store, fresh.clone());
+    settle_next(&c, &fake, &store, fresh);
+
+    let stuck = c.current().unwrap();
+    assert_eq!(stuck.handle, editor.handle);
+    assert_eq!(stuck.key, editor.key);
+    let old = &stuck.waiting_in_zerus[0];
+    assert_eq!(old.request_id, queued.waiting_in_zerus[0].request_id);
+    assert!(old.target_changed);
+    assert_eq!(old.state, State::Waiting);
+    assert!(lock(&fake.calls).is_empty());
+    let next = "draft for the cleared context";
+    let reply = c.send_message(stuck.handle, stuck.rev + 1, stuck.text_epoch, next.into(), 0, 0);
+    assert_eq!(reply, SendReply::Notice { text: QUEUE_TARGET_CHANGED.into(), error: true });
+    assert_eq!(c.current().unwrap().text, next);
+    assert!(lock(&fake.calls).is_empty());
+
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting(stuck.handle, &old.request_id, tx);
+    let removed = rx.blocking_recv().unwrap().unwrap();
+    assert!(removed.waiting_in_zerus.is_empty());
+    assert!(removed.ordinary_send_block.is_none());
+    assert_eq!(removed.text, next);
+    eprintln!(
+        "CLEAR OUTBOX TRACE run={} old={} new={} same_handle={} stale_head=waiting native_offers=0 send_refused={:?} generic_remove_available=true",
+        original.run_id, original.conversation_id, successor.conversation_id,
+        removed.handle == editor.handle, reply
+    );
+}
+
+#[test]
 fn saved_outbox_follows_the_session_id_through_rename_and_old_name_reuse() {
     use std::sync::Arc;
 
