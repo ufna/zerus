@@ -214,6 +214,7 @@ const queueDraftLabels = {
     kept: "Your draft is kept.", noise: "Wait for the agent to accept the earlier message, or check Terminal.",
     cleared: "The earlier input is no longer pending. Your draft is kept.",
     unobserved: "Your draft is kept. Check Terminal. Send and Retry stay paused until this host confirms the earlier input cleared. Update hgs on older hosts.",
+    dialogUnobserved: "Check Terminal. Send and Retry stay paused until this host confirms the earlier input cleared. Update hgs on older hosts.",
     confirmSend: "Send anyway", confirmCompact: "Compact and send",
     origin: "Sender shown by agent: kimi/example/helper on fixture" },
   ru: { send: "Отправить", queue: "Отправить сообщения из очереди сейчас",
@@ -222,6 +223,7 @@ const queueDraftLabels = {
     kept: "Черновик сохранён.", noise: "Дождитесь, пока агент примет предыдущее сообщение, или проверьте терминал.",
     cleared: "Предыдущий ввод больше не ожидает подтверждения. Черновик сохранён.",
     unobserved: "Черновик сохранён. Проверьте терминал. Отправка и повтор недоступны, пока компьютер не подтвердит, что предыдущий ввод больше не ожидает подтверждения. На старых компьютерах обновите hgs.",
+    dialogUnobserved: "Проверьте терминал. Отправка и повтор недоступны, пока компьютер не подтвердит, что предыдущий ввод больше не ожидает подтверждения. На старых компьютерах обновите hgs.",
     confirmSend: "Всё равно отправить", confirmCompact: "Сжать и отправить",
     origin: "Агент показывает отправителя: kimi/example/helper на fixture" },
 };
@@ -403,7 +405,16 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   }
 
   await vi.waitFor(() => expect(button(labels.confirmSend)?.disabled).toBe(false));
+  publish({ ...refusal, previous_message_pending: true, queue: null });
+  expect(host.querySelector("#composer-dlg-body")?.parentElement?.textContent).not.toContain(labels.noise);
+  expect(button(labels.confirmSend)?.disabled).toBe(true);
+  expect(button(labels.confirmCompact)?.disabled).toBe(true);
+  button(labels.confirmSend)!.click();
+  button(labels.confirmCompact)!.click();
+  await flush();
+  expect(sentBy("send_answer")).toEqual([]);
   publish({ ...refusal, previous_message_pending: undefined, queue: null });
+  expect(host.querySelector("#composer-dlg-body")?.parentElement?.textContent).toContain(labels.dialogUnobserved);
   expect(button(labels.confirmSend)?.disabled).toBe(true);
   expect(button(labels.confirmCompact)?.disabled).toBe(true);
   button(labels.confirmSend)!.click();
@@ -1728,11 +1739,11 @@ it.each([
   });
   watcher.observe(scroller, { childList: true, subtree: true });
   onTestFinished(() => watcher.disconnect());
-  const publish = (locals: LocalMessage[], events: unknown[]) => {
+  const publish = (locals: LocalMessage[], events: unknown[], bodies: unknown[] = [body]) => {
     receive({ ...emptyBatch(), composer: { ...initial, text: "", local: locals, rev: 3 }, activity: [
       { computer: "", key, kind: "replace", payload: { events, cursor: 2 } },
       { computer: "", key, kind: "state", payload: { rev: 3, value: { ...scope,
-        user_message_bodies: [body], attachment_messages: files ? [receipt] : [] } } },
+        user_message_bodies: bodies, attachment_messages: files ? [receipt] : [] } } },
     ] });
   };
   const stable = async () => {
@@ -1749,6 +1760,10 @@ it.each([
   publish([sent], [hook]);
   await stable();
   publish([], [hook, receipt]);
+  await stable();
+  publish([], [hook, receipt], []);
+  await stable();
+  publish([], [hook, receipt], [body]);
   await stable();
   expect(article.querySelector(".act-receipt")?.textContent).toBe("Sent");
   if (files) expect(article.querySelector(".att-card")?.textContent).toContain("report.txt");
