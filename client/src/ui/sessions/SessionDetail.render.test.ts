@@ -211,7 +211,7 @@ it("ignores an outdated OpenCode terminal status for the same selected row", asy
 const queueDraftLabels = {
   en: { send: "Send", queue: "Send queued messages now", retry: "Retry this message", notSent: "Not sent",
     check: "Check Terminal", allow: "Allow retry", notConfirmed: "Delivery not confirmed",
-    wait: "Your draft is kept. Wait for the agent to accept the earlier message, or check Terminal.",
+    kept: "Your draft is kept.", noise: "Wait for the agent to accept the earlier message, or check Terminal.",
     cleared: "The earlier input is no longer pending. Your draft is kept.",
     unobserved: "Your draft is kept. Check Terminal. Send and Retry stay paused until this host confirms the earlier input cleared. Update hgs on older hosts.",
     confirmSend: "Send anyway", confirmCompact: "Compact and send",
@@ -219,7 +219,7 @@ const queueDraftLabels = {
   ru: { send: "Отправить", queue: "Отправить сообщения из очереди сейчас",
     retry: "Повторить отправку сообщения", notSent: "Не отправлено", check: "Проверить терминал",
     allow: "Разрешить повторную попытку", notConfirmed: "Доставка не подтверждена",
-    wait: "Черновик сохранён. Дождитесь, пока агент примет предыдущее сообщение, или проверьте терминал.",
+    kept: "Черновик сохранён.", noise: "Дождитесь, пока агент примет предыдущее сообщение, или проверьте терминал.",
     cleared: "Предыдущий ввод больше не ожидает подтверждения. Черновик сохранён.",
     unobserved: "Черновик сохранён. Проверьте терминал. Отправка и повтор недоступны, пока компьютер не подтвердит, что предыдущий ввод больше не ожидает подтверждения. На старых компьютерах обновите hgs.",
     confirmSend: "Всё равно отправить", confirmCompact: "Сжать и отправить",
@@ -331,7 +331,15 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   expect(host.querySelector(".act-queue-source")?.textContent).toBe(labels.origin);
   publish({ ...refusal, previous_message_pending: true });
   expect(host.textContent).toContain(labels.notSent);
-  expect(draftState()).toBe(labels.wait);
+  expect(draftState()).toBe(labels.kept);
+  expect(draftState()).not.toContain(labels.noise);
+  const draftStatus = host.querySelector<HTMLElement>(".cmp-draft-status")!;
+  const statusRect = vi.spyOn(draftStatus, "getBoundingClientRect").mockImplementation(() => {
+    const height = Math.max(1, Math.ceil((draftStatus.textContent?.length ?? 0) / 60)) * 20;
+    return { x: 0, y: 0, top: 0, left: 0, right: 600, bottom: height, width: 600, height, toJSON: () => ({}) } as DOMRect;
+  });
+  onTestFinished(() => statusRect.mockRestore());
+  expect(draftStatus.getBoundingClientRect().height).toBe(20);
   expect(editor().value).toBe(draft);
   expect(editor().readOnly).toBe(false);
   expect(draftSend().getAttribute("aria-label")).toBe(labels.send);
@@ -356,7 +364,9 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   publish({ ...refusal, previous_message_pending: true, queue: null });
   expect(button(labels.queue)).toBeUndefined();
   expect(draftSend().disabled).toBe(true);
-  expect(draftState()).toBe(labels.wait);
+  expect(draftState()).toBe(labels.kept);
+  expect(draftState()).not.toContain(labels.noise);
+  expect(draftStatus.getBoundingClientRect().height).toBe(20);
   publish({ ...refusal, previous_message_pending: undefined, queue: null });
   expect(draftState()).toBe(labels.unobserved);
   expect(draftSend().disabled).toBe(true);
