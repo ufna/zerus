@@ -83,14 +83,15 @@ describe("direct Claude attachments", () => {
     const live = createTranscriptProjection();
     live.build(hooks, scope, locals);
     expect(live.build(hooks, { ...detail, user_message_bodies: [] }, locals)).toHaveLength(4);
-    const expected = [first, second].map(({ hook, files }) => ({
-      id: `s${hook.seq}`, body: caption, receipt: "Sent",
+    const expected = [first, second].map(({ row, files }) => ({
+      id: `local-${row.id}`, body: caption, receipt: "Sent",
       attachments: files.map(({ request_id, index }) => ({ request_id, index })),
     }));
     expect(live.build(hooks, detail, locals)).toMatchObject(expected);
     expect(live.build(hooks, detail)).toMatchObject(expected);
-    expect(createTranscriptProjection().build(hooks, detail)).toMatchObject(expected);
-    expect(createTranscriptProjection().build(hooks, { ...detail, run_id: "resumed-run" })).toMatchObject(expected);
+    const recorded = expected.map((item, index) => ({ ...item, id: `s${index + 1}` }));
+    expect(createTranscriptProjection().build(hooks, detail)).toMatchObject(recorded);
+    expect(createTranscriptProjection().build(hooks, { ...detail, run_id: "resumed-run" })).toMatchObject(recorded);
     expect(buildTranscript(hooks, detail, locals)).toMatchObject(expected);
     expect(createTranscriptProjection().build([first.receipt, ...hooks], detail, locals)).toMatchObject(expected);
   });

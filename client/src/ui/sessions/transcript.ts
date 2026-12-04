@@ -1183,7 +1183,7 @@ function directClaudeAttachmentReceipts(summary?: Record<string, unknown>): Dire
 /** Project files from the original durable request. A native row holds the
  * files only while the current frame proves both Claude identifiers. */
 function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts: readonly DirectClaudeAttachment[],
-  summary?: Record<string, unknown>, scope?: OutboxIdentity, absorbed?: Set<string>): readonly ActivityEvent[] {
+  summary?: Record<string, unknown>, scope?: OutboxIdentity): readonly ActivityEvent[] {
   const conversation = summary?.conversation_id;
   if (!summary || typeof conversation !== "string" || !conversation || !receipts.length
     || (scope && (!scope.run_id || scope.conversation_id !== conversation))) return given;
@@ -1213,9 +1213,10 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
     const copy = localCopy ?? durableCopy;
     if (native && (!native.attachment_request_id || native.attachment_request_id === request)
       && (!native.attachments?.length || receiptFiles(request, native.attachments))) {
-      events[events.indexOf(native)] = withReceiptFiles(native, receipt);
+      const key = localCopy ? `local-${request}` : durableCopy?.activity_display_key;
+      events[events.indexOf(native)] = { ...withReceiptFiles(native, receipt),
+        ...(key ? { activity_display_key: key } : {}) };
       for (const original of copies) events.splice(events.indexOf(original), 1);
-      if (localCopy || durableCopy?.activity_display_key === `local-${request}`) absorbed?.add(`local-${request}`);
     } else {
       const original = { ...receipt, attachment_request_id: request };
       if (copy) {
@@ -1231,7 +1232,7 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
   return events;
 }
 
-/** Keep the native row after a direct text receipt has exact prompt proof. */
+/** A proven native prompt takes over the original's content, not its key or place. */
 function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly ActivityEvent[],
   summary: Record<string, unknown> | undefined, local: readonly LocalMessage[],
   scope?: OutboxIdentity): TranscriptItem[] {
@@ -1247,7 +1248,7 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
   if (!claims.length) return items;
   const matchPrompt = directClaudePromptMatcher(events, summary);
   const visible = new Map(items.map(item => [item.id, item]));
-  const hidden = new Set<string>();
+  const hidden = new Set<string>(), settled = new Map<string, ActivityItem>();
   for (const claim of claims) {
     const { row, uuid, prompt_id: prompt } = claim;
     if (claims.some(other => other !== claim && (other.uuid === uuid || other.prompt_id === prompt))) continue;
@@ -1256,10 +1257,12 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
     const native = visible.get(eventKey(event));
     const id = `local-${row.id}`;
     const original = visible.get(id);
-    if (native?.kind === "user" && !native.local && !native.outbox
-      && original?.kind === "user" && original.local?.id === row.id) hidden.add(id);
+    if (native?.kind === "user" && !native.local && !native.outbox && original?.kind === "user") {
+      settled.set(id, { ...native, id, at: original.at || native.at });
+      hidden.add(native.id);
+    }
   }
-  return hidden.size ? items.filter(item => !hidden.has(item.id)) : items;
+  return settled.size ? items.flatMap(item => settled.get(item.id) ?? (hidden.has(item.id) ? [] : [item])) : items;
 }
 
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
@@ -1472,10 +1475,7 @@ export function createTranscriptProjection() {
       });
       trim(bindings, 1000);
       if (conflicts.size) events.push(...local.filter(row => conflicts.has(`local-${row.id}`)).map(localEvent));
-      const absorbed = new Set<string>();
-      const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(events, summary, undefined, exact), directClaude, summary, scope, absorbed);
-      // The placement cache still holds the old local copy after its native row acquires the files.
-      for (const id of absorbed) positions.delete(id);
+      const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(events, summary, undefined, exact), directClaude, summary, scope);
       const timeline = mergeRoutes(files, routes);
       const verified = mergeCodexQueueReceipts(timeline, summary, [...local, ...missing], receiptFiles);
       const items = transcriptItems(verified, summary, !provider.length);
@@ -1501,7 +1501,7 @@ export function createTranscriptProjection() {
           new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)])))
         : items;
       const grouped = groupCodexBusyActivity(placed, verified, summary, scope, discarded);
-      return hideProvenClaudeCopies(grouped, verified, summary, [...local, ...waiting], scope);
+      return hideProvenClaudeCopies(grouped, verified, summary, [...local, ...missing], scope);
     },
   };
 }
