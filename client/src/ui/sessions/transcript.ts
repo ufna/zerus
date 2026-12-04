@@ -1173,6 +1173,7 @@ function directClaudePromptMatcher(events: readonly ActivityEvent[], summary: Re
 
 type DirectClaudeAttachment = ActivityEvent & { message_id: string };
 type RememberDirectProof = (event: ActivityEvent, id: string, input: ClaudeNativeInput, run: string, conversation: string) => void;
+type CachedDirectProof = (event: ActivityEvent, request: string) => boolean;
 
 function directClaudeAttachmentReceipts(summary?: Record<string, unknown>): DirectClaudeAttachment[] {
   const receipts = Array.isArray(summary?.attachment_messages) ? summary.attachment_messages as ActivityEvent[] : [];
@@ -1185,7 +1186,8 @@ function directClaudeAttachmentReceipts(summary?: Record<string, unknown>): Dire
 /** Project files from the original durable request. A native row holds the
  * files only while the current frame proves both Claude identifiers. */
 function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts: readonly DirectClaudeAttachment[],
-  summary?: Record<string, unknown>, scope?: OutboxIdentity, remember?: RememberDirectProof): readonly ActivityEvent[] {
+  summary?: Record<string, unknown>, scope?: OutboxIdentity, remember?: RememberDirectProof,
+  cached?: CachedDirectProof): readonly ActivityEvent[] {
   const conversation = summary?.conversation_id;
   if (!summary || typeof conversation !== "string" || !conversation || !receipts.length
     || (scope && (!scope.run_id || scope.conversation_id !== conversation))) return given;
@@ -1211,7 +1213,8 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
     const [localCopy] = localCopies, [durableCopy] = durableCopies;
     const competing = input && receipts.some(other => other !== receipt && other.conversation_id === conversation
       && (other.claude_native_input?.uuid === input.uuid || other.claude_native_input?.prompt_id === input.prompt_id));
-    const native = input?.uuid && input.prompt_id && !competing ? matchPrompt(run, input, true, `local-${request}`) : undefined;
+    const native = input?.uuid && input.prompt_id && !competing
+      ? matchPrompt(run, input, true, `local-${request}`) ?? events.find(event => cached?.(event, request)) : undefined;
     const copy = localCopy ?? durableCopy;
     if (native && (!native.attachment_request_id || native.attachment_request_id === request)
       && (!native.attachments?.length || receiptFiles(request, native.attachments))) {
@@ -1500,6 +1503,10 @@ export function createTranscriptProjection() {
           && (event.message_id === proof.uuid || event.claude_prompt_id === proof.prompt));
         return prompts.length === 1;
       };
+      const cached: CachedDirectProof = (event, request) => {
+        const key = keyFor(event, eventKey(event)), id = `local-${request}`;
+        return event.activity_display_key === id && directProofs.has(key) && proofAllowed(key, id);
+      };
       const aliased = bindOriginals(provider, outboxRequests, summary, conflicts).map(event => {
         if (event.activity_display_key || outboxReceiptId(event)) return event;
         const key = keyFor(event, eventKey(event)), id = bindings.get(key);
@@ -1515,7 +1522,7 @@ export function createTranscriptProjection() {
       });
       trimBindings();
       if (conflicts.size) events.push(...local.filter(row => conflicts.has(`local-${row.id}`)).map(localEvent));
-      const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(events, summary, undefined, exact), directClaude, summary, scope, remember);
+      const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(events, summary, undefined, exact), directClaude, summary, scope, remember, cached);
       const timeline = mergeRoutes(files, routes);
       const verified = mergeCodexQueueReceipts(timeline, summary, [...local, ...missing], receiptFiles);
       const items = transcriptItems(verified, summary, !provider.length);

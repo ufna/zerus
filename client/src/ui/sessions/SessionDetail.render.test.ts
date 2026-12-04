@@ -1759,11 +1759,11 @@ it.each([
   await stable();
   publish([sent], [hook]);
   await stable();
-  publish([], [hook, receipt]);
+  publish([], files ? [hook] : [hook, receipt]);
   await stable();
-  publish([], [hook, receipt], []);
+  publish([], files ? [hook] : [hook, receipt], []);
   await stable();
-  publish([], [hook, receipt], [body]);
+  publish([], files ? [hook] : [hook, receipt], [body]);
   await stable();
   expect(article.querySelector(".act-receipt")?.textContent).toBe("Sent");
   if (files) expect(article.querySelector(".att-card")?.textContent).toContain("report.txt");
