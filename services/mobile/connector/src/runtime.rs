@@ -631,6 +631,13 @@ impl<N: Native + 'static> Connector<N> {
 
     /// `Connector.snapshot()`: the listing as phones may see it.
     pub async fn snapshot(self: &Rc<Self>) -> Result<Value, String> {
+        self.snapshot_with_output_limit(None).await
+    }
+
+    pub(super) async fn snapshot_with_output_limit(
+        self: &Rc<Self>,
+        max_output_bytes: Option<usize>,
+    ) -> Result<Value, String> {
         // The archive marker decides the listing's shape, so it is current first.
         self.probe_capabilities().await;
         let paged = self.flags.get().archive;
@@ -640,11 +647,11 @@ impl<N: Native + 'static> Connector<N> {
         }
         let listing = match self.streamed_listing(paged) {
             Some(listing) => listing,
-            None => self
-                .native(Call::new(argv))
-                .await
-                .map_err(native_text)?
-                .json(),
+            None => {
+                let mut call = Call::new(argv);
+                call.max_output_bytes = max_output_bytes;
+                self.native(call).await.map_err(native_text)?.json()
+            }
         };
         let Value::Object(mut snapshot) = listing else {
             return Err(INVALID_SNAPSHOT.into());

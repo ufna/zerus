@@ -20,6 +20,7 @@ use zerus_mobile_crypto::{
 };
 use zerus_relay::alerts;
 
+mod inventory;
 mod snapshot_budget;
 
 const MAX_POLL: usize = 41 * 1024 * 1024;
@@ -146,10 +147,38 @@ struct Engine<'a, N: Native> {
     profile: RefCell<Rc<Profile>>,
     machine: RefCell<Option<String>>,
     published: RefCell<HashSet<String>>,
+    inventory: RefCell<Option<inventory::Retained>>,
     authorization: tokio::sync::Mutex<()>,
     native_edits_slot: bool,
 }
 impl<N: Native + 'static> Engine<'_, N> {
+    fn inventory_reader_until(
+        &self,
+        profile: &Profile,
+        device: &crypto::DevicePublic,
+        now: u64,
+    ) -> Result<Option<u64>> {
+        if device.role != Role::Phone {
+            return Ok(None);
+        }
+        journal(self.connector.journal.inventory_reader_until(
+            &profile.membership.workspace_id,
+            &device.device_id,
+            device.key_generation,
+            now,
+        ))
+    }
+
+    fn has_inventory_reader(&self, profile: &Profile) -> Result<bool> {
+        let now = crate::now() as u64;
+        for device in profile.membership.members.values() {
+            if self.inventory_reader_until(profile, device, now)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn authorized_profile(
         &self,
     ) -> Result<(
@@ -343,9 +372,12 @@ impl<N: Native + 'static> Engine<'_, N> {
         mut snapshot: Value,
         presence: Value,
     ) -> Result<()> {
+        let local = route == profile.identity.device.device_id;
+        let opted_in = local && self.has_inventory_reader(profile)?;
         let secret = checked(crypto::decode(&profile.identity.signing_private_key, 32))?;
         let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret);
         let mut signals = Vec::new();
+        let mut tier_signals = Vec::new();
         let mut signals_overflow = false;
         if let Some(sessions) = snapshot["sessions"].as_array_mut() {
             for row in sessions {
@@ -366,6 +398,7 @@ impl<N: Native + 'static> Engine<'_, N> {
                     .as_ref(),
                 );
                 row["relay_scope_id"] = json!(scope);
+                let mut has_signal = false;
                 for (kind, candidate_kind) in [
                     ("input", "attention"),
                     ("error", "error"),
@@ -404,12 +437,16 @@ impl<N: Native + 'static> Engine<'_, N> {
                         .as_ref(),
                     );
                     if active {
+                        has_signal = true;
                         if signals.len() == 1000 {
                             signals_overflow = true;
                         } else {
                             signals.push(json!({"scope_id":scope,"route_id":route,"kind":kind,"change_id":change,"active":true}));
                         }
                     }
+                }
+                if opted_in {
+                    tier_signals.push(has_signal);
                 }
             }
         }
@@ -420,19 +457,23 @@ impl<N: Native + 'static> Engine<'_, N> {
         };
         crate::task_edit::advertise(
             &mut snapshot,
-            route == profile.identity.device.device_id
-                && self.native_edits_slot
-                && self.connector.flags.get().task_admitted_edit,
+            local && self.native_edits_slot && self.connector.flags.get().task_admitted_edit,
         );
-        let mut row = json!({"id":machine,"machine_id":machine,"name":name,"host":snapshot["host"],"online":true,"snapshot":snapshot,"via":via,"encrypted_transport":{"gateway_id":profile.identity.device.device_id,"route_id":route,"machine_id":machine}});
+        let row = json!({"id":machine,"machine_id":machine,"name":name,"host":snapshot["host"],"online":true,"snapshot":snapshot,"via":via,"encrypted_transport":{"gateway_id":profile.identity.device.device_id,"route_id":route,"machine_id":machine}});
         let plain = encoded(&row)?;
-        // The opt-in accounting control stops here, before journal or delivery.
+        // The opt-in accounting control stops here, before storing or sending a snapshot.
         // Production builds contain neither this seam nor its input reader.
         #[cfg(all(test, unix))]
         if tests::capture_accounting_plaintext(&plain) {
             return Err(Failure::Retry);
         }
-        let plain = snapshot_budget::fit(&mut row, plain)?;
+        let delivery = alerts::Delivery::from_snapshot(&row["snapshot"])
+            .unwrap_or(alerts::Delivery::DEFAULT)
+            .name();
+        let mut snapshot = inventory::Snapshot::fit(row, plain, opted_in, &tier_signals)?;
+        if local {
+            *self.inventory.borrow_mut() = snapshot.retained.take();
+        }
         let now = crate::now() as u64;
         let bucket = now / 300;
         let recipients: Vec<String> = profile
@@ -442,6 +483,7 @@ impl<N: Native + 'static> Engine<'_, N> {
             .filter(|d| d.role == Role::Phone)
             .map(|d| d.device_id.clone())
             .collect();
+        let mut delivered = false;
         for recipient_id in recipients {
             let (_local, _authorization, current) = self.authorized_profile().await?;
             let Some(recipient) = current
@@ -452,14 +494,28 @@ impl<N: Native + 'static> Engine<'_, N> {
             else {
                 continue;
             };
+            let opt_in_until = if opted_in {
+                self.inventory_reader_until(&current, recipient, crate::now() as u64)?
+            } else {
+                None
+            };
+            let Some((plain, tiered)) = snapshot.for_reader(opt_in_until.is_some()) else {
+                continue;
+            };
+            let mut expires_at = (bucket + 12) * 300;
             let identity = checked(Identity::from_record(&current.identity))?;
             let slot = format!("{route}/{}", recipient.device_id);
-            let fingerprint = zerus_relay::json::digest(encoded(&json!([
-                zerus_relay::json::digest(&plain),
-                current.membership.head,
-                recipient,
-                bucket
-            ]))?);
+            let mut fingerprint_input = vec![
+                json!(zerus_relay::json::digest(plain)),
+                json!(current.membership.head),
+                json!(recipient),
+                json!(bucket),
+            ];
+            if tiered {
+                expires_at = expires_at.min(opt_in_until.ok_or(Failure::Retry)?);
+                fingerprint_input.push(json!(expires_at));
+            }
+            let fingerprint = zerus_relay::json::digest(encoded(&fingerprint_input)?);
             let envelope = if let Some(retained) = journal(
                 self.connector
                     .journal
@@ -474,9 +530,9 @@ impl<N: Native + 'static> Engine<'_, N> {
                     uuid::Uuid::new_v4().to_string(),
                     PayloadKind::Snapshot,
                     OperationClass::Read,
-                    (bucket + 12) * 300,
+                    expires_at,
                 );
-                let envelope = checked(crypto::seal(&identity, recipient, header, &plain))?;
+                let envelope = checked(crypto::seal(&identity, recipient, header, plain))?;
                 let text = String::from_utf8(encoded(&envelope)?).map_err(|_| Failure::Retry)?;
                 journal(self.connector.journal.encrypted_save_snapshot(
                     &slot,
@@ -502,11 +558,12 @@ impl<N: Native + 'static> Engine<'_, N> {
                 MAX_SMALL,
             )
             .await?;
+            delivered = true;
+        }
+        if !delivered && snapshot.for_reader(false).is_none() {
+            return Err(Failure::Retry);
         }
         self.published.borrow_mut().insert(route.to_owned());
-        let delivery = alerts::Delivery::from_snapshot(&row["snapshot"])
-            .unwrap_or(alerts::Delivery::DEFAULT)
-            .name();
         // A complete active set also withdraws vanished/archived scopes. Never
         // advertise a truncated set as complete or retain an unbounded cache.
         if signals_overflow {
@@ -516,10 +573,14 @@ impl<N: Native + 'static> Engine<'_, N> {
         Ok(())
     }
     async fn observe_local(&self, machine: &str) -> Result<Value> {
+        let profile = self.profile.borrow().clone();
+        let limit = self
+            .has_inventory_reader(&profile)?
+            .then_some(inventory::RETAINED_BYTES);
         Connector::<N>::encrypted_guarded(machine.to_owned(), async {
             let snapshot = self
                 .connector
-                .snapshot()
+                .snapshot_with_output_limit(limit)
                 .await
                 .map_err(|_| Failure::Retry)?;
             self.connector.discover().await;
@@ -868,6 +929,39 @@ impl<N: Native + 'static> Engine<'_, N> {
             return Ok(());
         }
         let operation = body["operation"].as_str().unwrap_or("");
+        if matches!(operation, inventory::READER | inventory::ROWS) {
+            let now = crate::now() as u64;
+            let receipt = if !local || h.operation_class != OperationClass::Read {
+                inventory::refuse("Inventory requires an authenticated local read")
+            } else {
+                match inventory::Request::parse(operation, &body) {
+                    Some(inventory::Request::Reader) => {
+                        journal(self.connector.journal.inventory_record_reader(
+                            &profile.membership.workspace_id,
+                            &sender.device_id,
+                            sender.key_generation,
+                            now,
+                        ))?;
+                        crate::request::receipt("completed", json!({"schema": 1}), None)
+                    }
+                    Some(inventory::Request::Rows { revision, after }) => {
+                        if self
+                            .inventory_reader_until(&profile, sender, now)?
+                            .is_none()
+                        {
+                            inventory::refuse("Inventory reader opt-in is required")
+                        } else if let Some(retained) = self.inventory.borrow().as_ref() {
+                            retained.page(revision, after, &h.request_id)?
+                        } else {
+                            inventory::refuse(inventory::UNAVAILABLE)
+                        }
+                    }
+                    None => inventory::invalid_request(),
+                }
+            };
+            self.seal_receipt(&profile, h, receipt)?;
+            return Ok(());
+        }
         if h.operation_class == OperationClass::Control
             || (matches!(operation, "send_receipt" | "send_outcome_receipt")
                 && h.operation_class != OperationClass::Read)
@@ -1043,6 +1137,7 @@ pub async fn run<N: Native + 'static>(
         profile: RefCell::new(Rc::new(profile)),
         machine: RefCell::new(None),
         published: RefCell::default(),
+        inventory: RefCell::default(),
         authorization: tokio::sync::Mutex::new(()),
         native_edits_slot,
     };
@@ -1363,6 +1458,7 @@ mod tests {
                 profile: RefCell::new(Rc::new(workspace::load_active(&self.private_dir).unwrap())),
                 machine: RefCell::new(Some(MACHINE.into())),
                 published: RefCell::default(),
+                inventory: RefCell::default(),
                 authorization: tokio::sync::Mutex::new(()),
                 native_edits_slot: true,
             }
@@ -1405,6 +1501,35 @@ mod tests {
                 "encrypted_transport":{"gateway_id":me.device_id,"route_id":me.device_id,"machine_id":MACHINE}});
             crypto::seal(&self.phone, me, header, &serde_json::to_vec(&body).unwrap()).unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn inventory_reader_is_a_local_authenticated_read() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let profile = workspace::load_active(&f.private_dir).unwrap();
+        let me = &profile.identity.device;
+        let header = f.request(&profile, REQUEST, &me.device_id, "").header;
+        let body = json!({
+            "request_id": REQUEST, "computer_id": MACHINE, "operation": "inventory_reader",
+            "session": "", "payload": {"schema": 1, "request_id": REQUEST},
+            "encrypted_transport": {
+                "gateway_id": me.device_id, "route_id": me.device_id, "machine_id": MACHINE,
+            },
+        });
+        let request = crypto::seal(&f.phone, me, header, &encoded(&body).unwrap()).unwrap();
+        let wire = serde_json::to_value(request).unwrap();
+        engine.receive(&profile, wire.clone()).await.unwrap();
+        let pending = f.connector.journal.encrypted_pending().unwrap();
+        let response: EncryptedEnvelope =
+            serde_json::from_str(pending[0].2.as_deref().unwrap()).unwrap();
+        let private = crypto::open(&f.phone, me, &response.header, &response).unwrap();
+        let receipt: Value = serde_json::from_slice(&private).unwrap();
+        assert_eq!(receipt["state"], "completed", "{receipt}");
+        assert_eq!(response.header.operation_class, OperationClass::Read);
+        assert!(f.connector.native.calls.borrow().is_empty());
+        engine.receive(&profile, wire).await.unwrap();
+        assert_eq!(f.connector.journal.encrypted_pending().unwrap(), pending);
     }
 
     #[tokio::test]

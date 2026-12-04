@@ -6,6 +6,7 @@ use super::*;
 
 const IDENTITIES: i64 = 1_000_000;
 const PAYLOAD_BYTES: i64 = 256 * 1024 * 1024;
+const INVENTORY_READER_SECONDS: u64 = 24 * 60 * 60;
 
 impl Journal {
     pub fn encrypted_init(&self, now: f64) -> Result<()> {
@@ -19,7 +20,12 @@ impl Journal {
             slot TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, envelope TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS encrypted_usage (
             id INTEGER PRIMARY KEY CHECK(id=1), identities INTEGER NOT NULL,
-            result_bytes INTEGER NOT NULL,snapshots INTEGER NOT NULL,snapshot_bytes INTEGER NOT NULL);")?;
+            result_bytes INTEGER NOT NULL,snapshots INTEGER NOT NULL,snapshot_bytes INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS encrypted_inventory_readers (
+            workspace TEXT NOT NULL, device TEXT NOT NULL, generation INTEGER NOT NULL,
+            opted_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(workspace,device));
+            CREATE INDEX IF NOT EXISTS encrypted_inventory_reader_expiry
+                ON encrypted_inventory_readers(expires_at);")?;
         let has_class = self
             .db
             .prepare("PRAGMA table_info(encrypted_requests)")?
@@ -62,7 +68,49 @@ impl Journal {
             WHERE delivered=1 AND updated_at<? AND result IS NOT NULL LIMIT 1000)",
             [now - MUTATION_SECONDS],
         )?;
+        self.db.execute(
+            "DELETE FROM encrypted_inventory_readers WHERE rowid IN (
+             SELECT rowid FROM encrypted_inventory_readers WHERE expires_at<=? LIMIT 1000)",
+            [now as u64],
+        )?;
         Ok(())
+    }
+
+    pub(crate) fn inventory_record_reader(
+        &self,
+        workspace: &str,
+        device: &str,
+        generation: u64,
+        now: u64,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO encrypted_inventory_readers VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(workspace,device) DO UPDATE SET generation=excluded.generation,
+                 opted_at=excluded.opted_at,expires_at=excluded.expires_at",
+            params![
+                workspace,
+                device,
+                generation,
+                now,
+                now + INVENTORY_READER_SECONDS
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn inventory_reader_until(
+        &self,
+        workspace: &str,
+        device: &str,
+        generation: u64,
+        now: u64,
+    ) -> Result<Option<u64>> {
+        Ok(self.db.query_row(
+            "SELECT expires_at FROM encrypted_inventory_readers WHERE workspace=?1 AND device=?2
+             AND generation=?3 AND opted_at<=?4 AND expires_at>?4",
+            params![workspace, device, generation, now],
+            |row| row.get(0),
+        ).optional()?)
     }
 
     /// Bounded pressure turns commit independently of the later result admission.
