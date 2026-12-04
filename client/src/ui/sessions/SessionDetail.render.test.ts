@@ -1811,6 +1811,46 @@ it.each([
   if (files) expect(reopened.querySelector(".att-card")?.textContent).toContain("report.txt");
 });
 
+it.each([
+  { name: "older history with the exact receipt", steps: [[10, 11, 12]] },
+  { name: "older history on the next page", steps: [[11, 12], [10]] },
+  { name: "reply before older prompt and exact receipt", steps: [[12], [10], [11]] },
+  { name: "exact receipt after older prompt and reply", steps: [[10, 12], [11]] },
+])("keeps one settled article in total history order: $name", async ({ steps }) => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Settled history order"), name: "codex/example/history-order", agent: "codex" };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! }, request = uuid(99601);
+  const queued = { ...scope, request_id: request, preview: "queued original", text: "queued original",
+    state: "waiting" as const, queued_at: 200, attachments: [] };
+  const initial = { ...sessionComposer(row), offers_outbox: true, waiting_in_zerus: [queued] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(initial);
+  const key = (await open(row)).slice(1), id = `item-local-${request}`;
+  const present = () => host.querySelector<HTMLElement>(`#${id}`);
+  await vi.waitFor(() => expect(present()).not.toBeNull());
+  const article = present()!, virtualRow = article.closest(".act-virtual-row")!;
+  const events: Record<number, unknown> = {
+    10: { ...scope, seq: 10, type: "UserPromptSubmit", detail: "older prompt", at: 150 },
+    11: { ...scope, seq: 11, type: "UserPromptSubmit", detail: queued.text, at: 210, codex_terminal_request_id: request },
+    12: { ...scope, seq: 12, type: "AgentMessage", detail: "newer reply", at: 225 },
+  };
+  const seen = new Set<number>();
+  for (const step of steps) {
+    for (const seq of step) seen.add(seq);
+    receive({ ...emptyBatch(), composer: { ...initial, waiting_in_zerus: [] }, activity: [
+      { computer: "", key, kind: "replace", payload: { events: [...seen].sort((a, b) => a - b).map(seq => events[seq]), cursor: Math.max(...seen) } },
+      { computer: "", key, kind: "state", payload: { rev: 1, value: scope } },
+    ] });
+    await flush();
+  }
+  const ids = () => [...host.querySelectorAll(".activity [id^=item-]")].map(row => row.id);
+  await vi.waitFor(() => expect(ids()).toEqual(["item-s10", id, "item-s12"]));
+  expect(present()).toBe(article);
+  expect(article.closest(".act-virtual-row")).toBe(virtualRow);
+  expect(article.textContent).toContain(queued.text);
+});
+
 it.each(["Resume", "Switch"])("keeps a proven Claude send reconciled across %s", async action => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);

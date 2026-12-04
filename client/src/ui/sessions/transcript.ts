@@ -1361,7 +1361,6 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
       item = { ...item, at: old.at || item.at, attachments: files,
         echoBody: old.attachments?.length ? undefined : item.echoBody };
       original.item = item;
-      if (evidenceOrder(item) >= 2) original.awaitingHistory = false;
     } else {
       item = original.item;
       if (item.outbox?.state === "waiting") item = { ...item, outbox: { ...item.outbox, state: "reserved" } };
@@ -1373,7 +1372,7 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
     if (original.awaitingHistory && original.at > 0) {
       for (const [position, row] of ordinary.entries()) {
         const at = times.get(row.id) ?? 0;
-        if (at > 0 && at <= original.at) index = position + 1;
+        if (at > 0 && at < original.at) index = position + 1;
       }
     }
     original.index = index;
