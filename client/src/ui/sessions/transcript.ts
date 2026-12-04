@@ -1173,7 +1173,7 @@ function directClaudePromptMatcher(events: readonly ActivityEvent[], summary: Re
 
 type DirectClaudeAttachment = ActivityEvent & { message_id: string };
 type RememberDirectProof = (event: ActivityEvent, id: string, input: ClaudeNativeInput, run: string, conversation: string) => void;
-type CachedDirectProof = (event: ActivityEvent, request: string) => boolean;
+type CachedDirectProof = (event: ActivityEvent, request: string, input: ClaudeNativeInput, run: string) => boolean;
 
 function directClaudeAttachmentReceipts(summary?: Record<string, unknown>): DirectClaudeAttachment[] {
   const receipts = Array.isArray(summary?.attachment_messages) ? summary.attachment_messages as ActivityEvent[] : [];
@@ -1214,7 +1214,7 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
     const competing = input && receipts.some(other => other !== receipt && other.conversation_id === conversation
       && (other.claude_native_input?.uuid === input.uuid || other.claude_native_input?.prompt_id === input.prompt_id));
     const native = input?.uuid && input.prompt_id && !competing
-      ? matchPrompt(run, input, true, `local-${request}`) ?? events.find(event => cached?.(event, request)) : undefined;
+      ? matchPrompt(run, input, true, `local-${request}`) ?? events.find(event => cached?.(event, request, input, run)) : undefined;
     const copy = localCopy ?? durableCopy;
     if (native && (!native.attachment_request_id || native.attachment_request_id === request)
       && (!native.attachments?.length || receiptFiles(request, native.attachments))) {
@@ -1361,6 +1361,7 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
       item = { ...item, at: old.at || item.at, attachments: files,
         echoBody: old.attachments?.length ? undefined : item.echoBody };
       original.item = item;
+      if (evidenceOrder(item) >= 2) original.awaitingHistory = false;
     } else {
       item = original.item;
       if (item.outbox?.state === "waiting") item = { ...item, outbox: { ...item.outbox, state: "reserved" } };
@@ -1375,6 +1376,7 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
         if (at > 0 && at <= original.at) index = position + 1;
       }
     }
+    original.index = index;
     const slot = slots.get(index);
     if (slot) slot.push(item); else slots.set(index, [item]);
   }
@@ -1483,6 +1485,10 @@ export function createTranscriptProjection() {
         const request = id.slice("local-".length), current = recent.get(request);
         if (current?.status === "error" || current?.uncertain
           || (current && (current.run_id !== proof.run || current.conversation_id !== proof.conversation))) return false;
+        const incoming = Array.isArray(summary?.attachment_messages)
+          ? (summary.attachment_messages as ActivityEvent[]).filter(event => event.message_id === request) : [];
+        if (incoming.some(event => event.run_id !== proof.run || event.claude_native_input?.uuid !== proof.uuid
+          || event.claude_native_input?.prompt_id !== proof.prompt)) return false;
         const claimants = [...recent.values()].filter(row => row.claude_native_input
           && (row.claude_native_input.uuid === proof.uuid || row.claude_native_input.prompt_id === proof.prompt));
         const receiptClaimants = claimants.length || !Array.isArray(summary?.attachment_messages) ? []
@@ -1503,9 +1509,10 @@ export function createTranscriptProjection() {
           && (event.message_id === proof.uuid || event.claude_prompt_id === proof.prompt));
         return prompts.length === 1;
       };
-      const cached: CachedDirectProof = (event, request) => {
-        const key = keyFor(event, eventKey(event)), id = `local-${request}`;
-        return event.activity_display_key === id && directProofs.has(key) && proofAllowed(key, id);
+      const cached: CachedDirectProof = (event, request, input, run) => {
+        const key = keyFor(event, eventKey(event)), id = `local-${request}`, proof = directProofs.get(key);
+        return event.activity_display_key === id && proof?.uuid === input.uuid && proof.prompt === input.prompt_id
+          && proof.run === run && proofAllowed(key, id);
       };
       const aliased = bindOriginals(provider, outboxRequests, summary, conflicts).map(event => {
         if (event.activity_display_key || outboxReceiptId(event)) return event;

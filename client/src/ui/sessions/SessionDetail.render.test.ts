@@ -1739,11 +1739,11 @@ it.each([
   });
   watcher.observe(scroller, { childList: true, subtree: true });
   onTestFinished(() => watcher.disconnect());
-  const publish = (locals: LocalMessage[], events: unknown[], bodies: unknown[] = [body]) => {
+  const publish = (locals: LocalMessage[], events: unknown[], bodies: unknown[] = [body], evidence = receipt, evidenceScope = scope) => {
     receive({ ...emptyBatch(), composer: { ...initial, text: "", local: locals, rev: 3 }, activity: [
       { computer: "", key, kind: "replace", payload: { events, cursor: 2 } },
-      { computer: "", key, kind: "state", payload: { rev: 3, value: { ...scope,
-        user_message_bodies: bodies, attachment_messages: files ? [receipt] : [] } } },
+      { computer: "", key, kind: "state", payload: { rev: 3, value: { ...evidenceScope,
+        user_message_bodies: bodies, attachment_messages: files ? [evidence] : [] } } },
     ] });
   };
   const stable = async () => {
@@ -1766,7 +1766,36 @@ it.each([
   publish([], files ? [hook] : [hook, receipt], [body]);
   await stable();
   expect(article.querySelector(".act-receipt")?.textContent).toBe("Sent");
-  if (files) expect(article.querySelector(".att-card")?.textContent).toContain("report.txt");
+  if (files) {
+    const provenText = article.textContent, provenStart = virtualRow.getAttribute("data-start"), provenRect = article.getBoundingClientRect();
+    const file = article.querySelector<HTMLElement>(".att-card")!;
+    expect(file.textContent).toContain("report.txt");
+    vi.mocked(bridge.attachmentOpen).mockResolvedValue(null);
+    file.click();
+    await vi.waitFor(() => expect(bridge.attachmentOpen).toHaveBeenCalledWith("", {
+      name: row.name, request_id: request, index: 0, conversation_id: scope.conversation_id, archive_id: null, agent_id: null,
+    }));
+    const mismatches = [
+      { ...receipt, claude_native_input: { uuid: native, prompt_id: uuid(99504) }, detail: "conflicting prompt", submitted_text: "conflicting prompt",
+        attachments: [{ ...receiptFiles[0]!, name: "other.txt" }] },
+      { ...receipt, run_id: uuid(99505), detail: "conflicting run", submitted_text: "conflicting run",
+        attachments: [{ ...receiptFiles[0]!, name: "other.txt" }] },
+    ];
+    for (const altered of mismatches) {
+      publish([], [hook], [], altered, { ...scope, run_id: altered.run_id });
+      await flush();
+      expect(present()).toBe(article);
+      expect(article.textContent).toBe(provenText);
+      expect(article.querySelector(".att-card")).toBe(file);
+      expect(file.textContent).toContain("report.txt");
+      expect(file.textContent).not.toContain("other.txt");
+      await vi.waitFor(() => expect(virtualRow.getAttribute("data-start")).toBe(provenStart));
+      expect(article.getBoundingClientRect()).toMatchObject({ width: provenRect.width, height: provenRect.height });
+      expect(host.querySelector(`#item-r${request}`)?.textContent).toContain("conflicting");
+      publish([], [hook], [], receipt, scope);
+      await stable();
+    }
+  }
   expect(removed).toHaveLength(0);
   watcher.disconnect();
 
