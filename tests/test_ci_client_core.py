@@ -61,7 +61,7 @@ class ParallelClientCore(unittest.TestCase):
         code = compile(security.inline_python(gate), "checks-client-core-gate", "exec")
         platforms = {
             "RUN_LINUX": {"cli", "client-native-linux"},
-            "RUN_ARCH": {"arch-package"},
+            "RUN_ARCH": {"arch-package", "arch-root-tests", "arch-gui-connector-tests"},
             "RUN_MACOS": {"cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos",
                           "clippy-macos", "client-native-macos-core", "client-native-macos-tauri", "connector-macos"},
             "RUN_WINDOWS": {"windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host", "client-native-windows"},

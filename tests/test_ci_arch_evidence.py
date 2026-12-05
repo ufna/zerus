@@ -3,14 +3,20 @@ from contextlib import redirect_stdout
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
+from textwrap import dedent
 import threading
 import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci/arch-package-evidence.py"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/ci/arch-package-evidence.py"
 SPEC = importlib.util.spec_from_file_location("arch_package_evidence", SCRIPT)
 ARCH = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ARCH)
@@ -35,14 +41,18 @@ class ArchPackageEvidence(unittest.TestCase):
             (root / "mountinfo").write_text(
                 f"32 24 0:27 /docker/private-job {escaped} ro - cgroup2 cgroup rw\n")
             (mount / "memory.current").write_text("3145728\n")
+            (mount / "memory.stat").write_text("anon_thp 0\nanon 2097152\nfile 1048576\n")
             (mount / "memory.events").write_text("max 4\noom 1\noom_kill 1\n")
 
             group = ARCH.cgroup_v2(root)
             self.assertEqual(group, mount)
             sample = ARCH.memory_sample(group)
             self.assertEqual(sample["memory.current"], "3145728")
+            self.assertEqual(sample["memory.stat.anon"], "2097152")
             self.assertIsNone(sample["memory.peak"])
             self.assertEqual(sample["memory.events"]["oom_kill"], 1)
+            (mount / "memory.stat").write_text("anon_thp 0\nanon unavailable\n")
+            self.assertIsNone(ARCH.memory_sample(group)["memory.stat.anon"])
             (root / "cgroup").write_text("0::/docker/private-job/build\n")
             self.assertEqual(ARCH.cgroup_v2(root), mount / "build")
             (root / "cgroup").write_text("0::/unrelated\n")
@@ -92,3 +102,95 @@ class ArchPackageEvidence(unittest.TestCase):
         self.assertIsNone(kill["cgroup"])
         self.assertLessEqual(check_sample["elapsed_s"], kill["elapsed_s"])
         self.assertIn(CARGO_SIGKILL.strip(), lines)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Arch workflow uses GNU utilities")
+class ArchWorkflowDryCases(unittest.TestCase):
+    def workflow_step(self, lane, name):
+        from test_ci_security import job, steps
+
+        checks = (ROOT / ".github/workflows/checks.yml").read_text()
+        selected, = (step for step in steps(job(checks, lane)) if f"name: {name}\n" in step)
+        return dedent(selected.split("        run: |\n", 1)[1])
+
+    def test_package_output_and_exit_belong_to_the_producer(self):
+        step = self.workflow_step("arch-package", "Build and check package")
+        with tempfile.TemporaryDirectory(prefix="arch-observer-dry-") as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / "bin").mkdir()
+            (root / "scripts/build-arch-package.sh").write_text(
+                'printf "package arguments: %s\n" "$*"\n'
+                'python3 -c "print(\\"x\\" * 131072)"\n'
+                'echo package-finished\nexit "$PACKAGE_RESULT"\n'
+            )
+            shutil.copyfile(SCRIPT.with_name("run-arch-package-observed.py"),
+                            root / "scripts/ci/run-arch-package-observed.py")
+            (root / "scripts/ci/arch-package-evidence.py").write_text(
+                "import os, sys, time\n"
+                "mode = os.environ['OBSERVER_MODE']\n"
+                "if mode == 'hang': time.sleep(60)\n"
+                "if mode == 'drain': sys.stdin.read()\n"
+                "sys.exit(17)\n"
+            )
+            runuser = root / "bin/runuser"
+            runuser.write_text('#!/bin/bash\nshift 3\nexec "$@"\n')
+            runuser.chmod(0o755)
+            for source, args in (("", "--package-only"), ("a" * 40, "--checked-source " + "a" * 40)):
+                for mode, package_result in (("early", 0), ("drain", 0), ("hang", 0), ("early", 4)):
+                    with self.subTest(args=args, mode=mode, package_result=package_result):
+                        env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+                                   SOURCE_CHECK_COMMIT=source, OBSERVER_MODE=mode,
+                                   PACKAGE_RESULT=str(package_result))
+                        result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                                capture_output=True, text=True, timeout=9)
+                        self.assertEqual(result.returncode, package_result, result.stderr)
+                        self.assertIn(f"package arguments: {args}\n", result.stdout)
+                        self.assertEqual(sum(line == "x" * 131072 for line in result.stdout.splitlines()), 1)
+                        self.assertIn("package-finished\n", result.stdout)
+                        self.assertIn("::warning title=Arch package observer::", result.stdout)
+
+    def test_old_source_refuses_arch_before_recording_coverage(self):
+        step = self.workflow_step("source", "Record exact test commit and selected coverage")
+        with tempfile.TemporaryDirectory(prefix="arch-old-layout-") as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / "scripts/ci/select-coverage.py").write_text("print('coverage policy reached')\n")
+            output = root / "out"
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("add", "scripts")
+            git("commit", "-qm", "Old layout")
+            old = git("rev-parse", "HEAD")
+
+            def resolve(run_arch):
+                output.write_text("")
+                env = dict(os.environ, GITHUB_OUTPUT=str(output), RUN_ARCH=run_arch)
+                return subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                      capture_output=True, text=True, timeout=10)
+
+            denied = resolve("true")
+            self.assertEqual(denied.returncode, 2, denied.stderr)
+            self.assertIn(f"Selected source {old} predates the supported Arch recipe split", denied.stdout)
+            self.assertEqual(output.read_text(), "")
+            self.assertNotIn("coverage policy reached", denied.stdout)
+
+            accepted = resolve("false")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(output.read_text(), f"commit={old}\n")
+            self.assertIn("coverage policy reached", accepted.stdout)
+
+            for name in ("arch-recipe-tests.sh", "run-arch-package-observed.py"):
+                (root / "scripts/ci" / name).touch()
+            git("add", "scripts")
+            git("commit", "-qm", "Arch split")
+            new = git("rev-parse", "HEAD")
+            accepted = resolve("true")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(output.read_text(), f"commit={new}\n")
+            self.assertIn("coverage policy reached", accepted.stdout)

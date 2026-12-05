@@ -432,7 +432,7 @@ class WorkflowContracts(unittest.TestCase):
         for linux,macos,win in itertools.product((False,True),repeat=3):
             results={name:{'result':'success'} for name in always}
             results.update({name:{'result':'success' if macos else 'skipped'} for name in mac})
-            results.update({name:{'result':'skipped'} for name in ('arch-package','ios')})
+            results.update({name:{'result':'skipped'} for name in ('arch-package','arch-root-tests','arch-gui-connector-tests','ios')})
             results.update({name:{'result':'success' if win else 'skipped'} for name in windows})
             results['cli']={'result':'success' if linux else 'skipped'}
             results['client-native-linux']={'result':'success' if linux else 'skipped'}

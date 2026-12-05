@@ -1,6 +1,8 @@
 """Exercise opt-out guards in the actual shell scripts without running builders."""
+import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,9 +24,10 @@ class TestSchedulingGuards(unittest.TestCase):
         for name, text in {'cargo': 'echo reached-builder; exit 77', 'tmux': 'exit 0',
                            'git': 'printf "%s\\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                            'id': 'echo 1000',
-                           'makepkg': 'if [ "$1" = --printsrcinfo ]; then cat "' + str(ROOT / 'packaging/aur/zerus-git/.SRCINFO') + '"; else echo reached-builder; exit 77; fi'}.items():
+                           'makepkg': 'if [ "$1" = --printsrcinfo ]; then cat "' + str(ROOT / 'packaging/aur/zerus-git/.SRCINFO') + '"; else echo reached-builder "$@"; exit 77; fi'}.items():
             p = self.bin / name; p.write_text('#!' + self.shell + '\n' + text + '\n'); p.chmod(0o755)
         for name in ('VERSION', 'DEV_VERSION', 'scripts/build-arch-package.sh', 'scripts/ci/macos-bundle.sh',
+                     'scripts/ci/arch-recipe-tests.sh',
                      'packaging/aur/zerus-git/PKGBUILD', 'packaging/aur/zerus-git/.SRCINFO'):
             p = self.root / name; p.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(ROOT / name, p)
 
@@ -77,6 +80,62 @@ class TestSchedulingGuards(unittest.TestCase):
                 self.assertEqual('reached-builder' in result.stdout, expected == 77)
         result = self.run_script('scripts/build-arch-package.sh', ('--build-only',))
         self.assertEqual(result.returncode, 2)
+
+    def test_arch_package_only_has_its_own_check_opt_out(self):
+        script = 'scripts/build-arch-package.sh'
+        for args, values, nocheck in [
+            ((), {}, False),
+            (('--package-only',), {}, True),
+            (('--checked-source', 'a' * 40), {}, True),
+            (('--build-only',), dict(ZERUS_RELEASE_CHANNEL='dev', ZERUS_DEV_BUILD_NUMBER='23'), True),
+        ]:
+            with self.subTest(args=args):
+                result = self.run_script(script, args, **values)
+                self.assertEqual(result.returncode, 77, result.stderr)
+                self.assertIn('reached-builder', result.stdout)
+                self.assertEqual('--nocheck' in result.stdout, nocheck)
+        self.assertEqual(self.run_script(script, ('--package-only', 'unexpected')).returncode, 2)
+
+    def test_parallel_arch_suites_run_the_exact_published_recipe_commands(self):
+        recipe = self.root / 'packaging/aur/zerus-git/PKGBUILD'
+        info = recipe.with_name('.SRCINFO')
+        published = (recipe.read_bytes(), info.read_bytes())
+        check = published[0].decode().split('\ncheck() {\n', 1)[1].split('\n}\n', 1)[0]
+        commands = [shlex.split(line) for line in check.replace('\\\n', ' ').splitlines()
+                    if line.lstrip().startswith(('cargo test ', 'HGS_TEST_BIN='))]
+        self.assertEqual(len(commands), 3)
+        clidata = str(self.root / 'target/release/hgs')
+        commands[1][0] = commands[1][0].replace('$CARGO_TARGET_DIR/release/hgs', clidata)
+
+        (self.root / 'client').mkdir()
+        trace = self.root / 'trace.jsonl'
+        for command in ('cargo', 'npm'):
+            path = self.bin / command
+            path.write_text(f'''#!{shutil.which('python3')}
+import json, os, sys
+argv = [os.path.basename(sys.argv[0]), *sys.argv[1:]]
+if os.environ.get('HGS_TEST_BIN'):
+    argv.insert(0, 'HGS_TEST_BIN=' + os.environ['HGS_TEST_BIN'])
+with open(os.environ['ARCH_TEST_TRACE'], 'a', encoding='utf-8') as stream:
+    stream.write(json.dumps(argv) + '\\n')
+''')
+            path.chmod(0o755)
+        rustc = self.bin / 'rustc'
+        rustc.write_text('#!/bin/sh\necho host: x86_64-unknown-linux-gnu\n')
+        rustc.chmod(0o755)
+
+        for mode in ('root-compile', 'root-test', 'gui-connector'):
+            result = self.run_script('scripts/ci/arch-recipe-tests.sh', (mode,),
+                                     ARCH_TEST_TRACE=str(trace), HGS_TEST_BIN='')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('==> Starting check()...', result.stdout)
+        actual = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual([argv for argv in actual if 'test' in argv], [
+            [*commands[0], '--no-run', '-j', '2'], *commands,
+        ])
+        self.assertLess(actual.index(['cargo', 'build', '--frozen', '--release']), actual.index(commands[1]))
+        self.assertLess(actual.index(['npm', 'run', 'build']), actual.index(commands[1]))
+        self.assertEqual((recipe.read_bytes(), info.read_bytes()), published)
 
 
 if __name__ == '__main__':
