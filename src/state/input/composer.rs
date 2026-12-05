@@ -143,6 +143,12 @@ mod tests {
         json!({"agent": agent})
     }
 
+    fn fixture(name: &str) -> &'static str {
+        std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")))
+            .unwrap()
+            .leak()
+    }
+
     #[test]
     fn each_agent_reads_its_residue_or_its_empty_prompt() {
         let rule = "─".repeat(40);
@@ -157,6 +163,65 @@ mod tests {
         assert_eq!(read(&record("kimi"), kimi, 26, 1), Composer::Text("[paste #1 +36 lines]\nsecond line".into()));
         let kimi_empty = " ╭──────────────────────────────╮\n │ >                            │\n ╰──────────────────────────────╯\n Never Ask  fixture";
         assert_eq!(read(&record("kimi"), kimi_empty, 5, 1), Composer::Empty);
+    }
+
+    #[test]
+    fn codex_reads_the_composer_that_its_rules_close() {
+        // Codex 0.174.0 as captured at 80x24 and 110x35. Without a terminal
+        // background answer it draws no shaded composer: a full-width rule
+        // closes the prompt where a shaded composer ends at a blank row.
+        let codex = record("codex");
+        let startup = fixture("codex-composer-bordered-startup-0174.txt");
+        assert_eq!(startup.lines().count(), 24);
+        assert_eq!(read(&codex, startup, 2, 20), Composer::Empty);
+        let draft = fixture("codex-composer-bordered-draft-0174.txt");
+        assert_eq!(read(&codex, draft, 24, 20), Composer::Text("single line draft 4171".into()));
+        let two = fixture("codex-composer-bordered-two-line-draft-0174.txt");
+        assert_eq!(
+            read(&codex, two, 25, 20),
+            Composer::Text("first pasted line 4172\nsecond pasted line 4173".into())
+        );
+        let queued = fixture("codex-composer-bordered-queued-0174.txt");
+        assert_eq!(queued.lines().count(), 35);
+        assert_eq!(read(&codex, queued, 2, 31), Composer::Empty);
+        for busy in ["codex-composer-bordered-busy-draft-0174.txt", "codex-composer-bordered-after-turn-draft-0174.txt"] {
+            assert_eq!(read(&codex, fixture(busy), 23, 31), Composer::Text("user draft while busy".into()), "{busy}");
+        }
+        // The prompt of a two-line draft is not an empty composer, wherever the cursor is.
+        for (x, y) in [(2, 19), (4, 19), (2, 20), (25, 19), (2, 21)] {
+            assert_ne!(read(&codex, two, x, y), Composer::Empty, "{x}:{y}");
+        }
+        assert_ne!(read(&codex, startup, 2, 19), Composer::Empty);
+        assert_ne!(read(&codex, startup, 2, 21), Composer::Empty);
+        // A rule-like continuation row of a draft is draft text, never the closing rule.
+        let rows: Vec<&str> = startup.lines().collect();
+        let bare = rows[20].replace("\x1b[2mAsk Codex to do anything\x1b[0m", "");
+        let continued = format!(
+            "{}\n{bare}\n  {}\n{}",
+            rows[..20].join("\n"),
+            "─".repeat(78),
+            rows[21..].join("\n")
+        );
+        assert_eq!(read(&codex, &continued, 2, 20), Composer::Text(format!("\n{}", "─".repeat(78))));
+        // Text between the prompt and its closing rule is a draft.
+        let extra = format!("{}\nUnexpected panel row\n{}", rows[..21].join("\n"), rows[21..].join("\n"));
+        assert_eq!(read(&codex, &extra, 2, 20), Composer::Unknown);
+        // Without its closing row, or over an unknown footer, the composer is unread.
+        let open = format!("{}\n{}", rows[..21].join("\n"), rows[22..].join("\n"));
+        assert_eq!(read(&codex, &open, 2, 20), Composer::Unknown);
+        assert_eq!(read(&codex, &startup.replace("GPT-6.1-Sol default", "Choose an option"), 2, 20), Composer::Unknown);
+        // The read-only listing precheck reads the same rule-closed composer
+        // from the plain screen the listing captures.
+        let record = json!({"agent":"codex","model":"gpt-6.1-sol"});
+        let plain = |screen: &str| screen.lines()
+            .map(|row| styled_row(row).iter().map(|(ch, _)| ch).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(codex_public_frame(&record, &plain(startup)));
+        assert!(codex_public_frame(&record, &plain(queued)));
+        for frame in [plain(&extra), plain(draft)] {
+            assert!(!codex_public_frame(&record, &frame), "{frame}");
+        }
     }
 
     #[test]

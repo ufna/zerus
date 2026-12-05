@@ -119,9 +119,15 @@ class NativeBusyCodex(codex.NativeCodexInput):
     test_literal_at_mentions_reach_the_model_once_without_file_completion = None
 
     def setUp(self):
-        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), BusyProvider)
+        # A handler class of this test alone: inherited tests replace do_POST
+        # on it to hold a turn, as the ordinary input fixture does.
+        class Provider(BusyProvider):
+            pass
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
         self.server.raw_requests = []
         self.server.requests, self.server.called = [], False
+        self.server.release = threading.Event()
+        self.addCleanup(self.server.release.set)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
