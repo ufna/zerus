@@ -102,7 +102,7 @@ pub(crate) use listing_metadata::control::MARKER as LISTING_METADATA_MARKER;
 pub(crate) use listing_metadata::{
     canonical_publication_pending, publication_pending as listing_publication_pending,
     repair_watch as repair_listing_watch, watch_enabled as listing_watch_enabled, ListingReader,
-    RevisionGap, WatchCut, WatchIndexDisabled, DISPLAY_ISSUE_LIMIT,
+    RevisionGap, WatchCut, WatchIndexDisabled, WatchWalk, DISPLAY_ISSUE_LIMIT,
 };
 #[cfg(test)]
 pub(crate) use listing_metadata::pause_watch_paging;

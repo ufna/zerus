@@ -1247,7 +1247,7 @@ class ListingIndex(unittest.TestCase):
             restored = self.call(*args)
             self.assertEqual(restored.returncode, 0, restored.stderr)
             staged = self.root / 'replacement-binding'
-            staged.write_text(json.dumps({**second_record, 'prompt': 'A different stored request'}))
+            staged.write_text(json.dumps({**second_record, 'run_id': str(uuid.uuid4())}))
             staged.replace(second_path)
             refused = self.call(*args)
             self.assertEqual((refused.returncode, refused.stdout), (1, ''))

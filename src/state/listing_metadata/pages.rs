@@ -18,17 +18,6 @@ pub(super) struct Page {
     pub rows: Vec<(String, Value)>,
     pub next: Option<Cursor>,
     pub fresh: bool,
-    directory_stamp_changed: bool,
-}
-
-impl Page {
-    pub(super) fn refusal(&self, message: &'static str) -> PublicationPending {
-        if self.directory_stamp_changed {
-            PublicationPending::ListingDirectoryStamp(message)
-        } else {
-            PublicationPending::Listing(message)
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +62,10 @@ impl Store {
         self.page_limit(cursor, ROWS)
     }
     pub(super) fn page_limit(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
+        self.read_page(cursor, limit, true)
+    }
+
+    fn read_page(&self, cursor: Option<&Cursor>, limit: usize, check_live: bool) -> anyhow::Result<Page> {
         anyhow::ensure!((1..=WATCH_ROWS).contains(&limit), "Invalid display page size");
         self.verify()?;
         let (epoch, active, ready): (String, i64, bool) = self.db.query_row(
@@ -102,14 +95,10 @@ impl Store {
         } else {
             None
         };
-        let mut directory_stamp_changed = false;
-        let mut fresh = ready
+        let mut fresh = !check_live || ready
             && generation == active
             && previous.is_none()
-            && {
-                directory_stamp_changed = !repair::directories_match(self, &dirs)?;
-                !directory_stamp_changed
-            }
+            && repair::directories_match(self, &dirs)?
             && repair::gap_stamp(self)? == gap;
         let after = cursor.map_or("", |c| c.after.as_str());
         let mut statement=self.db.prepare_cached("SELECT substr(source,1,257),CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END,substr(stamp,1,1025) FROM snapshots WHERE generation=?1 AND source>?2 ORDER BY source LIMIT ?3")?;
@@ -141,7 +130,9 @@ impl Store {
                 damage::legacy_route_absent(&self.root, &key)?;
             }
             value["native_stamp"] = json!(stamp);
-            fresh &= self.source_stamp(&key).ok().flatten().as_deref() == Some(stamp.as_str());
+            if check_live {
+                fresh &= self.source_stamp(&key).ok().flatten().as_deref() == Some(stamp.as_str());
+            }
             rows.push((source, value));
         }
         anyhow::ensure!(
@@ -162,7 +153,7 @@ impl Store {
             after: last.into(),
         });
         self.verify()?;
-        Ok(Page { rows, next, fresh, directory_stamp_changed })
+        Ok(Page { rows, next, fresh })
     }
 }
 
@@ -201,9 +192,7 @@ fn pause_reader(root: &Path, point: &str) {
 
 impl Reader {
     pub(super) fn verify_source(&self, source: &str, stamp: &str) -> anyhow::Result<()> {
-        let key = Key(source.into());
-        key.validate()?;
-        if stamp.len() > 1024 || self.0.source_stamp(&key)?.as_deref() != Some(stamp) {
+        if !self.source_matches(source, stamp)? {
             return Err(PublicationPending::Listing(source!("Public listing source changed before publication")).into());
         }
         Ok(())
@@ -232,11 +221,66 @@ impl Reader {
     pub fn open_certified(root: &Path) -> anyhow::Result<Self> {
         Self::open_index(root, store::Index::Certified)
     }
-    pub(super) fn open_watch(root: &Path, cut: &WatchCut) -> anyhow::Result<Self> {
-        Ok(Self(cut.reopen(root)?, std::cell::Cell::new(BYTES), None))
+    pub(super) fn open_watch(store: Store) -> Self {
+        Self(store, std::cell::Cell::new(BYTES), None)
     }
-    pub(super) fn watch_page(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
-        watch::require_bound_store(self.0.page_limit(cursor, limit))
+
+    pub(super) fn admit(&self, cursor: Option<&Cursor>) -> anyhow::Result<coverage::Cut> {
+        const STALE: &str = "Session listing is building, stale or unavailable; no complete body returned";
+        let shared = self.2.as_ref().ok_or(PublicationPending::SharedFence("listing reader has no Shared fence"))?;
+        let cut = self.0.ready_certified_cut(Some(shared), None)?.ok_or(PublicationPending::Listing(STALE))?;
+        if let Some(cursor) = cursor {
+            anyhow::ensure!(cursor.epoch == cut.epoch && cursor.after.len() <= 256, "Listing metadata cursor is stale");
+            if !cursor.at_cut(&cut) {
+                return Err(PublicationPending::Listing(STALE).into());
+            }
+        }
+        let (dirs, gap): (String, String) = self.0.db.query_row(
+            "SELECT dirs,gap FROM generations WHERE generation=?1 AND complete=1",
+            [cut.generation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if !repair::directories_match(&self.0, &dirs)? {
+            return Err(PublicationPending::ListingDirectoryStamp(STALE).into());
+        }
+        if repair::gap_stamp(&self.0)? != gap {
+            return Err(PublicationPending::Listing(STALE).into());
+        }
+        Ok(cut)
+    }
+
+    pub(super) fn cut_page(&self, cut: &coverage::Cut, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
+        let start = Cursor::after_cut(cut, "");
+        let cursor = cursor.unwrap_or(&start);
+        anyhow::ensure!(cursor.at_cut(cut), "Display snapshot cut changed");
+        self.0.read_page(Some(cursor), limit, false)
+    }
+
+    pub(super) fn verify_end(&self, original: &coverage::Cut) -> anyhow::Result<()> {
+        self.0.verify()?;
+        #[cfg(test)]
+        pause_reader(&self.0.root.path, "closed");
+        let current = Store::read_index(&self.0.root.path, self.0.index)?;
+        if current.ready_certified_cut(None, None)?.is_none_or(|cut| !cut.follows_within(original, 3)) {
+            return Err(PublicationPending::Listing(
+                "Session listing changed before publication; no complete body returned",
+            ).into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn source_matches(&self, source: &str, stamp: &str) -> anyhow::Result<bool> {
+        let key = Key(source.into());
+        key.validate()?;
+        Ok(stamp.len() <= 1024 && self.0.source_stamp(&key)?.as_deref() == Some(stamp))
+    }
+
+    pub(super) fn verify_legacy_route(&self, source: &str) -> anyhow::Result<()> {
+        damage::legacy_route_absent(&self.0.root, &Key(source.into()))
+    }
+
+    pub(super) fn namespace_witness(&self) -> anyhow::Result<String> {
+        repair::directories(&self.0)
     }
     #[cfg(test)]
     pub(super) fn open(root: &Path) -> anyhow::Result<Self> {
@@ -279,76 +323,6 @@ impl Reader {
         };
         page.fresh &= check().unwrap_or(false);
         Ok(page)
-    }
-
-    pub(super) fn unchanged_during_rename(
-        &self,
-        page: &Page,
-        transaction_epoch: &str,
-    ) -> anyhow::Result<bool> {
-        let pinned: (String, i64, i64, i64) = self.0.db.query_row(
-            "SELECT epoch,generation,writes,revision FROM meta WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
-        if pinned.0 != transaction_epoch {
-            return Ok(false);
-        }
-        let current = Store::read_index(&self.0.root.path, self.0.index)?;
-        let current_meta: (String, i64, i64, i64, bool) = current.db.query_row(
-            "SELECT epoch,generation,writes,revision,ready FROM meta WHERE id=1",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
-        )?;
-        if pinned
-            != (
-                current_meta.0.clone(),
-                current_meta.1,
-                current_meta.2,
-                current_meta.3,
-            )
-            || !current_meta.4
-        {
-            return Ok(false);
-        }
-        let Some(cut) = self.0.active_cut()? else {
-            return Ok(false);
-        };
-        let canonical = current.canonical_writes()?;
-        if current.active_cut()?.as_ref() != Some(&cut)
-            || !current.covers(&cut)
-            || canonical != self.2
-        {
-            return Ok(false);
-        }
-        let (dirs, gap): (String, String) = self.0.db.query_row(
-            "SELECT dirs,gap FROM generations WHERE generation=?1 AND complete=1",
-            [pinned.1],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        if repair::gap_stamp(&current)? != gap
-            || !repair::directories_match_without_rename(&dirs, &current)?
-        {
-            return Ok(false);
-        }
-        for (source, seed) in &page.rows {
-            let Some(stamp) = seed["native_stamp"].as_str() else {
-                return Ok(false);
-            };
-            if current.source_stamp(&Key(source.clone()))?.as_deref() != Some(stamp) {
-                return Ok(false);
-            }
-        }
-        current.verify()?;
-        Ok(true)
     }
 
     pub fn revisions(&self, since: i64, cursor: Option<&RevisionCursor>) -> anyhow::Result<RevisionPage> {
@@ -555,13 +529,21 @@ impl Reader {
         found
             .into_iter()
             .map(|(source, seed, stamp)| {
-                let (_, value) = self.point_row(source, seed, stamp)?;
+                let (_, value) = self.point_row(source, seed, stamp, true)?;
                 Ok(string(&value["record"], "name").to_owned())
             })
             .collect()
     }
 
     pub(super) fn parent(&self, link: &Value) -> anyhow::Result<Option<(String, Value)>> {
+        self.read_parent(link, true)
+    }
+
+    pub(super) fn cut_parent(&self, link: &Value) -> anyhow::Result<Option<(String, Value)>> {
+        self.read_parent(link, false)
+    }
+
+    fn read_parent(&self, link: &Value, check_live: bool) -> anyhow::Result<Option<(String, Value)>> {
         let generation: i64 =
             self.0
                 .db
@@ -597,12 +579,20 @@ impl Reader {
         let Some((source, seed, stamp)) = found.into_iter().next() else {
             return Ok(None);
         };
-        self.point_row(source, seed, stamp).map(Some)
+        self.point_row(source, seed, stamp, check_live).map(Some)
     }
 
     /// A label is only a bounded locator. Read the candidate from this exact
     /// immutable generation, never the mutable locator's seed or stamp.
     pub(super) fn terminal_candidates(&self, name: &str) -> anyhow::Result<Vec<(String, Value)>> {
+        self.read_terminal_candidates(name, true)
+    }
+
+    pub(super) fn cut_terminal_candidates(&self, name: &str) -> anyhow::Result<Vec<(String, Value)>> {
+        self.read_terminal_candidates(name, false)
+    }
+
+    fn read_terminal_candidates(&self, name: &str, check_live: bool) -> anyhow::Result<Vec<(String, Value)>> {
         anyhow::ensure!(name.len() <= 2048, "Native display label exceeds its bound");
         let generation = self.generation()?;
         let mut query = self.0.db.prepare_cached(TERMINAL_CANDIDATES)?;
@@ -621,7 +611,7 @@ impl Reader {
         );
         found
             .into_iter()
-            .map(|(source, seed, stamp)| self.point_row(source, seed, stamp))
+            .map(|(source, seed, stamp)| self.point_row(source, seed, stamp, check_live))
             .collect()
     }
 
@@ -630,6 +620,7 @@ impl Reader {
         source: String,
         seed: String,
         stamp: String,
+        check_live: bool,
     ) -> anyhow::Result<(String, Value)> {
         let bytes = source.len() + seed.len() + stamp.len();
         anyhow::ensure!(
@@ -643,7 +634,7 @@ impl Reader {
         self.1.set(self.1.get() - bytes);
         let key = Key(source);
         anyhow::ensure!(
-            self.0.source_stamp(&key)?.as_deref() == Some(stamp.as_str()),
+            !check_live || self.0.source_stamp(&key)?.as_deref() == Some(stamp.as_str()),
             "Parent display source changed"
         );
         let mut value = Seed::decode(&key, &seed)?;
@@ -665,6 +656,10 @@ impl Reader {
 }
 
 impl Cursor {
+    fn at_cut(&self, cut: &coverage::Cut) -> bool {
+        self.epoch == cut.epoch && self.generation == cut.generation && self.high_water == cut.high_water
+    }
+
     pub(super) fn after_cut(cut: &coverage::Cut, source: &str) -> Self {
         Self {
             epoch: cut.epoch.clone(),

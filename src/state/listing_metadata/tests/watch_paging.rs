@@ -388,20 +388,16 @@ fn resident_cut_keeps_its_generation_when_only_directory_timestamps_change() {
 }
 
 #[test]
-fn selected_overlay_change_restarts_on_the_same_watch_stream() {
+fn selected_overlay_uses_the_newer_record_with_the_same_identity() {
     let mut fixture = Fixture::new(1);
     // Kimi's saved rows always require the canonical overlay.
     let name = fixture.add_agent(1, "kimi");
-    let (generation, _) = fixture.publish(0);
+    fixture.publish(0);
     fixture.write_gate("armed", "");
     let mut stream = fixture.stream("overlay");
     fixture.held("overlay", &mut stream);
     fixture.replace_prompt(&name, "New canonical overlay");
-    stream.ping();
     fixture.write_gate("overlay-release", "");
-    stream.quiescent_through_pong();
-
-    fixture.publish(generation);
     let frame = loop {
         let frame = stream.frame();
         if frame["t"] != "heartbeat" {
@@ -419,6 +415,111 @@ fn selected_overlay_change_restarts_on_the_same_watch_stream() {
     let meta = stream.frame();
     assert_eq!(meta["topic"], "catalog.meta");
     assert_eq!(meta["cursor"], frame["cursor"]);
+}
+
+#[test]
+fn relaunch_during_an_overlay_refuses_the_original_walk() {
+    let mut fixture = Fixture::new(0);
+    let name = fixture.add_agent(1, "kimi");
+    let (generation, _) = fixture.publish(0);
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("overlay");
+    fixture.held("overlay", &mut stream);
+    let path = fixture.binding(&name);
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["run_id"] = json!(uuid::Uuid::new_v4());
+    storage::atomic(&path, &record.to_string()).unwrap();
+    stream.ping();
+    fixture.write_gate("overlay-release", "");
+    stream.quiescent_through_pong();
+    fixture.publish(generation);
+    stream.snapshot(&fixture.names);
+}
+
+#[test]
+fn watch_can_publish_one_complete_generation_behind_and_then_catch_up() {
+    let mut fixture = Fixture::new(1);
+    let original_names = fixture.names.clone();
+    let (generation, _) = fixture.publish(0);
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("final");
+    fixture.held("final", &mut stream);
+    let added = fixture.add(2);
+    fixture.publish(generation);
+    fixture.write_gate("final-release", "");
+    let (cursor, _) = stream.snapshot(&original_names);
+    for _ in 0..32 {
+        let frame = stream.frame();
+        if frame["topic"] == "catalog" {
+            assert_eq!(frame["t"], "delta", "{frame}");
+            assert_eq!(frame["cursor"], cursor + 1);
+            assert_eq!(frame["upsert"][0]["row"]["name"], added);
+            return;
+        }
+    }
+    panic!("the Watch catalog did not catch up");
+}
+
+#[test]
+fn an_ordinary_read_retains_one_generation_and_refuses_more_than_three_steps_behind() {
+    for advances in [3, 4] {
+        let mut fixture = Fixture::new(2);
+        let original_names = fixture.names.clone();
+        let (mut generation, _) = fixture.publish(0);
+        let reader = pages::Reader::open_unpaged(&fixture.state).unwrap();
+        let cut = reader.admit(None).unwrap();
+        let first = reader.cut_page(&cut, None, 1).unwrap();
+        for i in 0..advances {
+            fixture.add(10 + i);
+            (generation, _) = fixture.publish(generation);
+        }
+        let last = reader.cut_page(&cut, first.next.as_ref(), 1).unwrap();
+        assert!(last.next.is_none());
+        let names = first.rows.into_iter().chain(last.rows)
+            .map(|(_, seed)| string(&seed["record"], "name").to_owned())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(names, original_names);
+        let result = reader.verify_end(&cut);
+        if advances == 3 {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert!(publication_pending(&error), "{error}");
+        }
+    }
+}
+
+#[test]
+fn ordinary_listing_publishes_the_admitted_generation_after_three_rebuilds() {
+    let mut fixture = Fixture::new(1);
+    let original = fixture.names.clone();
+    let (mut generation, _) = fixture.publish(0);
+    let mut child = fixture.command("ordinary_listing_fixture")
+        .env("ZERUS_LISTING_PAUSE_POINT", "closed")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(8);
+    while !fixture.state.join("reader-closed").exists() {
+        if Instant::now() >= until || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!("listing did not reach publication: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for i in 0..3 {
+        fixture.add(10 + i);
+        (generation, _) = fixture.publish(generation);
+    }
+    fs::write(fixture.state.join("worker-closed"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let body: Value = serde_json::from_str(stdout.lines().find(|line| line.starts_with('{')).unwrap()).unwrap();
+    let names = body["sessions"].as_array().unwrap().iter()
+        .map(|row| string(row, "name").to_owned()).collect::<BTreeSet<_>>();
+    assert_eq!(names, original);
 }
 
 #[test]

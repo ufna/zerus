@@ -22,6 +22,16 @@ pub(super) struct Cut {
     pub database: (u64, u64),
 }
 
+impl Cut {
+    pub(super) fn follows_within(&self, original: &Self, generations: i64) -> bool {
+        self.epoch == original.epoch
+            && self.database == original.database
+            && self.generation >= original.generation
+            && self.generation <= original.generation.saturating_add(generations)
+            && self.high_water >= original.high_water
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Witness {
     #[serde(flatten)]
@@ -128,6 +138,54 @@ impl Store {
         let witness = self.read_witness(cut).ok()??;
         self.verify().ok()?;
         Some(witness)
+    }
+
+    /// Validate the advertised certificate in this SQLite view. The Shared
+    /// fence must still match when admitting a new observation.
+    pub(super) fn ready_certified_cut(
+        &self,
+        shared: Option<&CanonicalWrites>,
+        watch_cut: Option<&Cut>,
+    ) -> anyhow::Result<Option<Cut>> {
+        let (epoch, generation, ready, revision): (String, i64, bool, i64) = self.db.query_row(
+            "SELECT substr(epoch,1,37),generation,ready,revision FROM meta WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        if let Some(original) = watch_cut {
+            anyhow::ensure!(epoch == original.epoch, "Watch listing store epoch changed");
+            anyhow::ensure!(generation >= original.generation, "Watch listing generation moved backwards");
+        }
+        if !ready {
+            return Ok(None);
+        }
+        let cut = self.active_cut()?.ok_or_else(|| {
+            if watch_cut.is_some() {
+                anyhow::anyhow!("The advertised Watch listing generation is missing or incomplete")
+            } else {
+                anyhow::anyhow!("The advertised listing generation is missing or incomplete")
+            }
+        })?;
+        if let Some(original) = watch_cut {
+            anyhow::ensure!(revision >= cut.high_water, "Watch listing revision moved backwards");
+            anyhow::ensure!(cut.high_water >= original.high_water, "Watch listing cut moved backwards");
+            if cut.generation == original.generation {
+                anyhow::ensure!(cut == *original || point::published(self, &cut)?, "Watch listing generation cut changed");
+            }
+        } else {
+            anyhow::ensure!(revision >= cut.high_water, "Listing revision moved backwards");
+        }
+        let Some(witness) = self.read_witness(&cut)? else {
+            return Ok(None);
+        };
+        self.verify()?;
+        if witness.cut != cut || revision != cut.high_water
+            || witness.canonical.as_ref().is_none_or(|state| state.pending)
+            || shared.is_some_and(|shared| witness.canonical.as_ref() != Some(shared))
+        {
+            return Ok(None);
+        }
+        Ok(Some(cut))
     }
 
     pub fn covers_watch(&self, cut: &Cut) -> anyhow::Result<bool> {

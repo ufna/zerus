@@ -147,14 +147,6 @@ pub(super) fn directories_at(root: &Directory) -> anyhow::Result<String> {
     directory_stamps(root, false)
 }
 
-pub(super) fn rename_pending(root: &Path) -> anyhow::Result<bool> {
-    match fs::read_dir(root.join("renames")) {
-        Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
-}
-
 #[derive(PartialEq)]
 pub(super) struct PendingRename {
     path: PathBuf,
@@ -225,23 +217,6 @@ pub(super) fn rename_writer_active(root: &Path) -> anyhow::Result<Option<Pending
     Ok(pending_rename(root)?.and_then(|current| {
         (current.path == original.path && current.stamp == original.stamp).then_some(original)
     }))
-}
-
-pub(super) fn directories_match_without_rename(
-    pinned: &str,
-    current: &Store,
-) -> anyhow::Result<bool> {
-    let pinned: Vec<Value> = serde_json::from_str(pinned)?;
-    let current: Vec<Value> = serde_json::from_str(&directories(current)?)?;
-    let rename = storage::BINDING_DIRS.len();
-    let expected = rename + CONTROL_DIRS.len();
-    Ok(pinned.len() == expected
-        && current.len() == expected
-        && pinned
-            .iter()
-            .zip(&current)
-            .enumerate()
-            .all(|(index, (before, after))| index == rename || before == after))
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {

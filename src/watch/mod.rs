@@ -588,6 +588,9 @@ impl<'a> Watch<'a> {
         } else {
             crate::cli::local_listing(self.config).map(|listing| (listing, None))
         };
+        if let (true, Err(error)) = (std::env::var_os("ZERUS_LISTING_REFUSALS").is_some(), &result) {
+            eprintln!("ZERUS_WATCH_WALK_REFUSAL: {error}");
+        }
         match result {
             Ok((listing, cut)) => {
                 let (mut rows, meta) = catalog::split(listing);

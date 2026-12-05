@@ -46,7 +46,7 @@ pub(crate) struct Query<'a> {
     pub cursor: Option<String>,
     pub page_size: usize,
     pub counts: bool,
-    pub watch: Option<&'a WatchCut>,
+    pub watch: Option<&'a WatchWalk>,
 }
 
 impl Query<'_> {
@@ -304,6 +304,20 @@ pub(super) fn selected_record(
     max_files: usize,
     until: Instant,
 ) -> anyhow::Result<Value> {
+    selected_record_at(root, source, seed, bytes, files, max_files, until, false)
+        .map(|(record, _)| record)
+}
+
+fn selected_record_at(
+    root: &Path,
+    source: &str,
+    seed: &Value,
+    bytes: &mut usize,
+    files: &mut usize,
+    max_files: usize,
+    until: Instant,
+    allow_newer: bool,
+) -> anyhow::Result<(Value, String)> {
     if *files >= max_files {
         return Err(OverlayLimit(source!("Selected listing overlays exceeded their file limit")).into());
     }
@@ -334,7 +348,9 @@ pub(super) fn selected_record(
     let expected = seed["native_stamp"].as_str();
     if expected != Some(stamp.as_str()) {
         anyhow::ensure!(expected.is_some_and(store::valid_version), OVERLAY_SOURCE_CHANGED);
-        return Err(OverlaySourceChanged.into());
+        if !allow_newer {
+            return Err(OverlaySourceChanged.into());
+        }
     }
     let length = file.metadata()?.len() as usize;
     if length > COMPAT_BYTES as usize - *bytes {
@@ -365,6 +381,11 @@ pub(super) fn selected_record(
         "Selected listing source route changed"
     );
     let record: Value = serde_json::from_slice(&raw)?;
+    if allow_newer && ["name", "session_id", "conversation_id", "run_id"].iter()
+        .any(|field| record[*field] != seed["record"][*field])
+    {
+        return Err(OverlaySourceChanged.into());
+    }
     anyhow::ensure!(key.matches(&record), "Selected listing identity changed");
     let record = if source.starts_with("dsh/") || source.starts_with("opencode/") {
         record
@@ -381,7 +402,73 @@ pub(super) fn selected_record(
         Instant::now() < until,
         "Selected native listing observation exceeded its deadline"
     );
-    Ok(record)
+    Ok((record, stamp))
+}
+
+#[derive(Default)]
+pub(super) struct SourceWitnesses {
+    rows: Vec<SourceWitness>,
+    bytes: usize,
+    damaged: bool,
+}
+
+struct SourceWitness {
+    source: String,
+    stamp: String,
+    from_seed: bool,
+}
+
+impl SourceWitnesses {
+    fn push(&mut self, source: &str, stamp: &str, from_seed: bool, limit: usize) -> anyhow::Result<usize> {
+        self.bytes += source.len() + stamp.len();
+        anyhow::ensure!(self.bytes <= limit, source!("Public listing witnesses exceeded their bound"));
+        let index = self.rows.len();
+        self.rows.push(SourceWitness { source: source.to_owned(), stamp: stamp.to_owned(), from_seed });
+        Ok(index)
+    }
+
+    fn canonical(&mut self, index: usize, stamp: String, limit: usize) -> anyhow::Result<()> {
+        let witness = &mut self.rows[index];
+        self.bytes = self.bytes - witness.stamp.len() + stamp.len();
+        anyhow::ensure!(self.bytes <= limit, source!("Public listing witnesses exceeded their bound"));
+        witness.stamp = stamp;
+        witness.from_seed = false;
+        Ok(())
+    }
+
+    fn discard(&mut self) {
+        let witness = self.rows.pop().unwrap();
+        self.bytes -= witness.source.len() + witness.stamp.len();
+    }
+
+    pub(super) fn extend(&mut self, other: Self) -> anyhow::Result<()> {
+        self.bytes += other.bytes;
+        anyhow::ensure!(self.bytes <= BODY_BYTES, source!("Public listing witnesses exceeded their bound"));
+        self.damaged |= other.damaged;
+        self.rows.extend(other.rows);
+        Ok(())
+    }
+
+    pub(super) fn verify(&self, reader: &pages::Reader, until: Instant) -> anyhow::Result<()> {
+        let namespace = self.damaged.then(|| reader.namespace_witness()).transpose()?;
+        for SourceWitness { source, stamp, from_seed } in &self.rows {
+            anyhow::ensure!(Instant::now() < until, source!("Public listing verification deadline exceeded"));
+            if *from_seed {
+                reader.verify_source(source, stamp)?;
+            } else if !reader.source_matches(source, stamp)? {
+                return Err(PublicationPending::Listing(OVERLAY_SOURCE_CHANGED).into());
+            }
+            reader.verify_legacy_route(source)?;
+        }
+        if let Some(namespace) = namespace {
+            if namespace != reader.namespace_witness()? {
+                return Err(PublicationPending::ListingDirectoryStamp(
+                    "Session listing changed before publication; no complete body returned",
+                ).into());
+            }
+        }
+        Ok(())
+    }
 }
 
 // Read a locator from the already observed pane, with the existing native
@@ -531,7 +618,6 @@ pub(in crate::state) fn merge(
             indexed || !query.paged,
             "Paged session listing needs an enabled qualified index on this computer"
         );
-        let rename_free = query.watch.is_none() && indexed && !repair::rename_pending(&root)?;
         if query.watch.is_some() {
             watch::check_disable_marker(&root)?;
             #[cfg(test)]
@@ -559,12 +645,14 @@ pub(in crate::state) fn merge(
         if indexed {
             worker::request(&root);
         }
-        let reader = match query.watch {
-            Some(cut) => Some(pages::Reader::open_watch(&root, cut)?),
+        let owned_reader = match query.watch {
+            Some(_) => None,
             None if indexed && !query.paged => Some(pages::Reader::open_unpaged(&root)?),
             None if indexed => Some(pages::Reader::open_index(&root, store::Index::Certified)?),
             None => None,
         };
+        let cut = owned_reader.as_ref().map(|reader| reader.admit(cursor.as_ref())).transpose()?;
+        let reader = query.watch.map(|walk| &walk.reader).or(owned_reader.as_ref());
         let ((snapshot, mut names), mut live) = {
             let observation = checked(live_sessions())?;
             let rows = value["sessions"]
@@ -653,25 +741,20 @@ pub(in crate::state) fn merge(
         } else {
             storage::listing_scope::ENTRY_LIMIT
         };
-        let mut public_witnesses = Vec::new();
-        let mut witness_bytes = 0usize;
+        let mut witnesses = SourceWitnesses::default();
+        let witness_limit = if query.paged { query.page_bytes() } else { BODY_BYTES };
         let mut issues = Vec::new();
         let mut issues_truncated = false;
         let native_until = until.min(Instant::now() + Duration::from_secs(1));
         loop {
             anyhow::ensure!(Instant::now() < until, ListingDeadline);
-            let (batch, mut next) = if let Some(reader) = &reader {
+            let (batch, mut next) = if let Some(reader) = reader {
                 let limit = if query.paged { query.page_size } else { 128 };
-                let page = if query.watch.is_some() {
-                    reader.watch_page(cursor.as_ref(), limit)?
+                let page = if let Some(walk) = query.watch {
+                    walk.page(cursor.as_ref(), limit)?
                 } else {
-                    reader.page_limit(cursor.as_ref(), limit)?
+                    reader.cut_page(cut.as_ref().unwrap(), cursor.as_ref(), limit)?
                 };
-                if !page.fresh {
-                    return Err(page.refusal(
-                        "Session listing is building, stale or unavailable; no complete body returned",
-                    ).into());
-                }
                 (page.rows, page.next)
             } else {
                 (std::mem::take(&mut canonical.as_mut().unwrap().rows), None)
@@ -684,13 +767,11 @@ pub(in crate::state) fn merge(
                 let preceding = last_source.replace(source.as_str());
                 anyhow::ensure!(Instant::now() < until, OVERLAY_DEADLINE);
                 if let Some(issue) = seed.get("damaged") {
-                    if let Some(reader) = &reader {
+                    if let Some(reader) = reader {
                         let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing damaged source version"))?;
                         reader.verify_source(source, stamp)?;
-                        witness_bytes += source.len() + stamp.len();
-                        anyhow::ensure!(witness_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
-                                        "Damaged display witnesses exceeded their bound");
-                        public_witnesses.push((source.clone(), stamp.to_owned()));
+                        witnesses.damaged = true;
+                        witnesses.push(source, stamp, true, witness_limit)?;
                     }
                     if issues.len() < damage::LIMIT {
                         issues.push(issue.clone());
@@ -700,6 +781,27 @@ pub(in crate::state) fn merge(
                     continue;
                 }
                 let mut record = seed["record"].clone();
+                let witness = if let Some(reader) = reader {
+                    let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing public native version"))?;
+                    if reader.source_matches(source, stamp)? {
+                        Some(witnesses.push(source, stamp, true, witness_limit)?)
+                    } else {
+                        match selected_record_at(&root, source, seed, &mut canonical_bytes,
+                            &mut canonical_files, overlay_files, until, true)
+                        {
+                            Ok((current, stamp)) => {
+                                record = current;
+                                Some(witnesses.push(source, &stamp, false, witness_limit)?)
+                            }
+                            Err(error) => {
+                                next = Some(watch_page_boundary(query, preceding, error)?);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    None
+                };
                 if source.starts_with("dsh/") {
                     deepseek.push(record);
                     continue;
@@ -724,11 +826,13 @@ pub(in crate::state) fn merge(
                         // display precheck and the public row. A positive panel
                         // still takes the original full canonical/identity path.
                         let projected = kimi_tui_choice::observing(|| -> anyhow::Result<()> {
-                            let public = indexed
-                                && record["_listing"]["live_public"] == true
-                                && observe_until(until, || Ok(public_observation(&record)))?;
-                            if indexed && !public {
-                                record = selected_record(
+                            let from_seed = witness.is_some_and(|index| witnesses.rows[index].from_seed);
+                            let public = from_seed
+                                && seed["record"]["_listing"]["live_public"] == true
+                                && observe_until(until, || Ok(public_observation(&record)))?
+                                && reader.unwrap().source_matches(source, &witnesses.rows[witness.unwrap()].stamp)?;
+                            if from_seed && !public {
+                                let (current, stamp) = selected_record_at(
                                     &root,
                                     source,
                                     seed,
@@ -736,7 +840,13 @@ pub(in crate::state) fn merge(
                                     &mut canonical_files,
                                     overlay_files,
                                     until,
+                                    true,
                                 )?;
+                                record = current;
+                                witnesses.canonical(witness.unwrap(), stamp, witness_limit)?;
+                                if !matches(&record, panes_of(&snapshot, &record)) {
+                                    return Err(OverlaySourceChanged.into());
+                                }
                             }
                             let _route = storage::listing_scope::Route::verified(
                                 root.join(source),
@@ -750,17 +860,6 @@ pub(in crate::state) fn merge(
                                 string(&record, "name"),
                             );
                             if public {
-                                let stamp = seed["native_stamp"].as_str().ok_or_else(|| {
-                                    anyhow::anyhow!(source!("Missing public native version"))
-                                })?;
-                                reader.as_ref().unwrap().verify_source(source, stamp)?;
-                                witness_bytes += source.len() + stamp.len();
-                                anyhow::ensure!(
-                                    witness_bytes
-                                        <= if query.paged { query.page_bytes() } else { BODY_BYTES },
-                                    source!("Public listing witnesses exceeded their bound")
-                                );
-                                public_witnesses.push((source.clone(), stamp.to_owned()));
                                 let _public = storage::listing_scope::Public::enter(&record);
                                 observe_until(until, || {
                                     checked(live_display_row(
@@ -780,6 +879,7 @@ pub(in crate::state) fn merge(
                         });
                         if let Err(error) = projected {
                             next = Some(watch_page_boundary(query, preceding, error)?);
+                            witnesses.discard();
                             break;
                         }
                         continue;
@@ -790,8 +890,10 @@ pub(in crate::state) fn merge(
                 {
                     continue;
                 }
-                if indexed && record["_listing"]["requires_canonical"] == true {
-                    record = match selected_record(
+                if witness.is_some_and(|index| witnesses.rows[index].from_seed)
+                    && seed["record"]["_listing"]["requires_canonical"] == true
+                {
+                    match selected_record_at(
                         &root,
                         source,
                         seed,
@@ -799,15 +901,20 @@ pub(in crate::state) fn merge(
                         &mut canonical_files,
                         overlay_files,
                         until,
+                        true,
                     ) {
-                        Ok(record) => record,
+                        Ok((current, stamp)) => {
+                            record = current;
+                            witnesses.canonical(witness.unwrap(), stamp, witness_limit)?;
+                        }
                         Err(error) => {
                             next = Some(watch_page_boundary(query, preceding, error)?);
+                            witnesses.discard();
                             break;
                         }
-                    };
+                    }
                 }
-                let _route = if indexed && seed["record"]["_listing"]["requires_canonical"] == true
+                let _route = if witness.is_some_and(|index| !witnesses.rows[index].from_seed)
                 {
                     Some(storage::listing_scope::Route::verified(
                         root.join(source),
@@ -817,7 +924,9 @@ pub(in crate::state) fn merge(
                     None
                 };
                 let mut row = saved_row(&record, &shared, query.counts);
-                if query.watch.is_some() && seed["record"]["_listing"]["requires_canonical"] == false {
+                if query.watch.is_some() && witness.is_some_and(|index| witnesses.rows[index].from_seed)
+                    && seed["record"]["_listing"]["requires_canonical"] == false
+                {
                     row[WATCH_SAVED_SOURCE] = json!(source);
                 }
                 push_row(&mut rows, &mut counts, query, row);
@@ -843,10 +952,10 @@ pub(in crate::state) fn merge(
                         let (sid, label) =
                             native_locator(terminal, &panes[0], &names, native_until)?;
                         let candidates = if sid.is_empty() {
-                            reader.terminal_candidates(&label)?
+                            reader.cut_terminal_candidates(&label)?
                         } else {
                             reader
-                                .parent(&json!({"session_id":sid}))?
+                                .cut_parent(&json!({"session_id":sid}))?
                                 .into_iter()
                                 .collect()
                         };
@@ -859,7 +968,7 @@ pub(in crate::state) fn merge(
                             {
                                 continue;
                             }
-                            let record = selected_record(
+                            let (record, stamp) = selected_record_at(
                                 &root,
                                 &source,
                                 &seed,
@@ -867,10 +976,12 @@ pub(in crate::state) fn merge(
                                 &mut canonical_files,
                                 16,
                                 until,
+                                true,
                             )?;
                             // Suppression uses the same exact owner predicate as the
                             // normal page projection, on fresh canonical bytes.
                             if terminal_name(&record) == terminal && matches(&record, Some(panes)) {
+                                witnesses.push(&source, &stamp, false, witness_limit)?;
                                 bound = true;
                                 break;
                             }
@@ -896,8 +1007,6 @@ pub(in crate::state) fn merge(
                 break;
             }
         }
-        // A late publisher/gap must invalidate the retained transaction's body.
-
         if !query.paged || query.cursor.is_none() {
             if query.watch.is_some() {
                 // The assembled roster resolves which of these terminal rows
@@ -931,11 +1040,15 @@ pub(in crate::state) fn merge(
                 else {
                     continue;
                 };
-                let parent = reader.as_ref().unwrap().parent(&link)?;
+                let reader = reader.unwrap();
+                let parent = reader.cut_parent(&link)?;
                 let mut pair = Vec::new();
                 if let Some((source, seed)) = parent {
-                    let parent = if seed["record"]["_listing"]["requires_canonical"] == true {
-                        selected_record(
+                    let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing parent source version"))?;
+                    let parent = if seed["record"]["_listing"]["requires_canonical"] == true
+                        || !reader.source_matches(&source, stamp)?
+                    {
+                        let (parent, stamp) = selected_record_at(
                             &root,
                             &source,
                             &seed,
@@ -943,8 +1056,12 @@ pub(in crate::state) fn merge(
                             &mut canonical_files,
                             16,
                             until,
-                        )?
+                            true,
+                        )?;
+                        witnesses.push(&source, &stamp, false, witness_limit)?;
+                        parent
                     } else {
+                        witnesses.push(&source, stamp, true, witness_limit)?;
                         seed["record"].clone()
                     };
                     let observed = match string(&parent, "backend") {
@@ -1003,42 +1120,13 @@ pub(in crate::state) fn merge(
             "Complete session listing exceeds its response bound"
         );
         observation.verify().map_err(anyhow::Error::msg)?;
-        if let Some(reader) = &reader {
-            for (source, stamp) in public_witnesses {
-                anyhow::ensure!(
-                    Instant::now() < until,
-                    source!("Public listing verification deadline exceeded")
-                );
-                reader.verify_source(&source, &stamp)?;
-            }
-            // Watch verifies the cut after assembling every page.
-            let final_page = if query.watch.is_none() {
-                Some(reader.page_limit(cursor.as_ref(), 1)?)
-            } else {
-                None
-            };
-            if let Some(final_page) = final_page.filter(|page| !page.fresh) {
-                // Only a new transaction's renames-namespace change may retain
-                // the pinned observation. Epoch, generation, source, coverage
-                // and every other namespace must still match their originals.
-                let active = if rename_free {
-                    repair::rename_writer_active(&root)?
-                } else {
-                    None
-                };
-                if active.as_ref().is_some_and(|rename| {
-                    reader
-                        .unchanged_during_rename(&final_page, &rename.epoch)
-                        .unwrap_or(false)
-                }) {
-                    worker::request(&root);
-                } else {
-                    return Err(final_page.refusal(
-                        "Session listing changed before publication; no complete body returned",
-                    )
-                    .into());
-                }
-            }
+        if let Some(walk) = query.watch {
+            walk.retain_witnesses(witnesses)?;
+        } else if let Some((reader, cut)) = owned_reader.as_ref().zip(cut.as_ref()) {
+            #[cfg(test)]
+            watch::pause("indexed-final", Some(cut.high_water))?;
+            witnesses.verify(reader, until)?;
+            reader.verify_end(cut)?;
         } else {
             #[cfg(test)]
             watch::pause("canonical-publication", None)?;

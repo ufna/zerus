@@ -2970,7 +2970,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, s
     const MAX_PAGES: usize = 4096;
     const MAX_BYTES: usize = 512 << 20;
     let root = state::watch_source::state_root();
-    let cut = state::WatchCut::observe(&root)?;
+    let walk = state::WatchWalk::start(&root)?;
     let launches = state::launches::Evidence::read();
     let terminal_listing = terminal().listing().map_err(|error| Error::new(1, error))?;
     let mut cursor = None;
@@ -2988,7 +2988,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, s
             cursor: cursor.clone(),
             page_size: 512,
             counts: false,
-            watch: Some(&cut),
+            watch: Some(&walk),
         };
         let replies = state::ListingReplies::default();
         let mut page = state::retry_ordinary_listing(Some(&query), |until| {
@@ -3068,7 +3068,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, s
                 if sessions.iter().any(|row| row["parent"].is_object()) {
                     state::parent_link::decorate(&mut sessions);
                 }
-                cut.verify(&root)?;
+                let cut = walk.finish(&root)?;
                 let ended = launches.ended(&sessions);
                 if !ended.is_empty() {
                     result["ended_launches"] = json!(ended);
