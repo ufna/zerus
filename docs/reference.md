@@ -1468,6 +1468,38 @@ in the color that computer keeps for the account (the row's `account_mark`),
 else the label's default palette color. See
 `docs/superpowers/specs/2026-11-07-account-labels-child-sessions-design.md`.
 
+### Delegating to another model
+
+`hgs delegate [--agent claude|codex|kimi] [--to SESSION] [--file PATH]...
+[--edit PATH]... [--timeout SECONDS] -- TASK` hands a task to an agent from
+another provider working in the caller's folder; `hgs review [--agent A]
+[--to SESSION] [--focus TEXT] [--timeout SECONDS] PATH...` is its read-only
+variant that asks for findings with severity, location, problem and
+suggested fix. Both run only in the calling session's own computer, reject
+`--dry-run`, and require a live calling session with a conversation.
+
+Without `--to`, the command launches the worker as the caller's child with a
+fixed first prompt; the provider is Codex for a Claude caller and Claude for
+a Codex or Kimi caller, and other callers pass `--agent`. `--to` reuses an
+existing worker instead and cannot be combined with `--agent`. The command
+waits up to `--timeout` (default 600, at most 3600 seconds) for the worker to
+be idle with a conversation, reporting any trust, hook or update screen the
+person must answer; it never answers one. It refuses a worker on another
+computer or in another folder, pins the worker reference to the inspected
+run and conversation, declares an [explicit wait](agent-coordination.md)
+(passing a claimed caller's own reference as `waiter_reference`) and sends a
+self-contained assignment with the reply ticket. Every step runs the public
+`hgs` command of the same build, so each keeps its own checks. A failure
+after the wait is declared leaves it open and says to inspect the worker; it
+never resends.
+
+Named paths must exist. The worker is read-only unless `--edit` names the
+only files it may change; both rules are instructions in the assignment, not
+a sandbox. The command prints one JSON object with `worker`, `wait_id`,
+`send_request_id`, `send_status`, `edit` and `next`. The result arrives as an
+ordinary guarded message; `hgs guide delegate` gives agents the follow-up
+steps.
+
 ### Rename, Saved and Archive
 
 **Rename…** changes the label after the project name without replacing the process

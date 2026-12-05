@@ -7,6 +7,7 @@ mod claude_gateway;
 mod cli;
 mod config;
 mod desktop;
+mod delegate;
 mod download;
 mod host;
 mod machines;

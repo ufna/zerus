@@ -11,6 +11,7 @@ Session names look like provider/project/tag. [@h] marks an optional @alias.
   hgs guide send              message another session and read its reply
   hgs guide wait              wait for a result another session owes you
   hgs guide launch            start a session, here or on a peer
+  hgs guide delegate          another model reviews or does work
   hgs guide stop              interrupt, pause, kill or archive
   hgs guide tasks             the project's task list: file, report, send
   hgs guide team              your part in an Agent Teams team
@@ -19,9 +20,9 @@ Session names look like provider/project/tag. [@h] marks an optional @alias.
   hgs guide team-rework       explicit corrections and retained acceptance gates
 
 Rules
-- Plain ls --json includes at most 50 recent archives. Its archive_page gives
-  the range/query and next_cursor for hgs archives --json --bounded; follow
-  that cursor to enumerate older archives. --no-archives omits the preview.
+- ls --json previews at most 50 recent archives. For older ones follow
+  its archive_page next_cursor with hgs archives --json --bounded.
+  --no-archives omits the preview.
 - inspect prints over 100 KB of JSON: always select fields, never print it all.
 - A message arrives as ordinary user input. Begin it with who you are and
   your hgs self reference so the recipient can reply.
@@ -35,4 +36,4 @@ Rules
   the person asks. Prefer pause.
 - Retire finished sub-sessions you started. See hgs guide stop.
 - An older peer may lack a command: check hgs @alias -h first.
-- Contracts: docs/reference.md and docs/agent-coordination.md (Zerus repository).
+- Contracts: docs/reference.md and docs/agent-coordination.md (Zerus repo).
