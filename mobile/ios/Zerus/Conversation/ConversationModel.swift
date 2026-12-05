@@ -109,8 +109,13 @@ final class ConversationModel {
     var activityVerified = false
     var historyCached = false
     var historyTruncated = false
-    var events: [Event] = [] { didSet { app.retainOutbox() } }
-    var questions: [Question] = []
+    var events: [Event] = [] {
+        didSet {
+            app.retainOutbox()
+            if events != oldValue { rowsRevision &+= 1 }
+        }
+    }
+    var questions: [Question] = [] { didSet { if questions != oldValue { rowsRevision &+= 1 } } }
     /// When the verified question projection was last installed, in monotonic milliseconds; 0 means never
     /// (zerus-a4mub.25). It only dates the expanded question's presence; it never grants an answer.
     var questionCheckedAt: Int64 = 0
@@ -122,6 +127,9 @@ final class ConversationModel {
     var contextNotice = ""
     /// Bumped when a frame or window publishes, so views can rescroll without diffing rows.
     var revision = 0
+    /// Bumped only when the displayed rows or questions actually change. A poll that returns the same
+    /// conversation leaves it alone, so the reading position is not pulled to the bottom on every refresh.
+    var rowsRevision = 0
 
     // MARK: History
 
@@ -609,6 +617,7 @@ final class ConversationModel {
         let priorInspection = activeFrame.flatMap { $0.target == incoming.target ? $0.inspectedEvents : nil } ?? []
         let changed = window.map { incoming.window != $0 && HistoryInspection.changed($0, incoming.inspectedEvents, priorInspection) } ?? false
         if changed { currentHistoryHeads.remove(ConversationReadPolicies.key(incoming.target)) }
+        let shown = activeFrame?.target
         let guarded = window.map { HistoryInspection.retain($0, incoming.window, incoming.inspectedEvents, priorInspection, scope: incoming.target) }
         var frame = incoming
         if let guarded, incoming.window != guarded || incoming.events != guarded.events {
@@ -618,14 +627,17 @@ final class ConversationModel {
         if let guarded { historyWindows[key] = guarded }
         activeFrame = frame
         activeFrameVerified = verified
-        if frame.presentation == nil {
+        if frame.presentation == nil && !(verified && activityVerified && shown == frame.target) {
+            // A verified refresh of the conversation already shown keeps its verified rows until the new
+            // presentation is prepared; dropping the flag here flashed the composer, status and questions on every poll.
             activityVerified = false
             historyCached = activity != nil
         }
         if let prepared = frame.presentation {
-            events = prepared.events
-            outgoing = prepared.messages
-            questions = prepared.questions
+            // Equal assignments still invalidate observers, which re-laid out every row on each poll.
+            if events != prepared.events { events = prepared.events }
+            if outgoing != prepared.messages { outgoing = prepared.messages }
+            if questions != prepared.questions { questions = prepared.questions }
             activity = frame.raw
             activityVerified = verified
             if verified { noteQuestionProjection(frame.raw) }
