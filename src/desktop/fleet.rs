@@ -30,6 +30,16 @@ struct Computer {
     /// The supervisor's restart schedule, display only.
     retry: Retry,
     seq: Option<u64>,
+    /// A soft catalog refresh is in flight: fenced but not offline.
+    soft: bool,
+}
+
+/// Fences a computer (clears `accepting`) and (dis)arms its soft refresh in
+/// one place, so no hard transition can leave `soft` armed. Returns the
+/// previous `accepting` value so a caller can decide whether to publish Offline.
+fn fence(computer: &mut Computer, soft: bool) -> bool {
+    computer.soft = soft;
+    std::mem::replace(&mut computer.accepting, false)
 }
 
 /// Retain this through Broker::apply, including its SQLite transaction. Dropping
@@ -148,6 +158,7 @@ impl Runtime {
                 status: ComputerStatus::Probing,
                 retry: Retry::Idle,
                 seq: None,
+                soft: false,
             },
         );
         Ok(Self {
@@ -241,7 +252,7 @@ impl Runtime {
         };
         if stale {
             computer.handle.resnapshot(wire);
-            let was_accepting = std::mem::replace(&mut computer.accepting, false);
+            let was_accepting = fence(computer, false);
             self.error = Some("fleet_resnapshot_required");
             return was_accepting.then(|| feed::Packet::Offline {
                 computer: identity.computer.0.clone(),
@@ -286,14 +297,31 @@ impl Runtime {
                 self.connections_revision += 1;
             }
             computer.status = *status;
-            if !matches!(status, ComputerStatus::Live | ComputerStatus::Polled)
-                && computer.accepting
+            // A hard failure during a soft refresh falls back to offline: the
+            // fresh snapshot never arrived.
+            if computer.soft
+                && matches!(
+                    status,
+                    ComputerStatus::Reconnecting { .. } | ComputerStatus::Ended
+                )
             {
-                computer.accepting = false;
+                fence(computer, false);
                 return Some(feed::Packet::Offline {
                     computer: alias,
                     generation,
                 });
+            }
+            if !matches!(status, ComputerStatus::Live | ComputerStatus::Polled)
+                && computer.accepting
+            {
+                fence(computer, false);
+                return Some(feed::Packet::Offline {
+                    computer: alias,
+                    generation,
+                });
+            }
+            if computer.soft && matches!(status, ComputerStatus::Live | ComputerStatus::Polled) {
+                computer.soft = false;
             }
             return None;
         }
@@ -302,13 +330,28 @@ impl Runtime {
         }
         if let source::Event::Frame { frame, .. } = &event {
             let hole = computer.seq.is_some_and(|seq| frame.seq != seq + 1);
-            let invalidated = matches!(&frame.body, Body::Gap(gap) if gap.topic == topic::CATALOG)
-                || matches!(&frame.body, Body::Error(error) if error.fatal || error.topic.as_deref() == Some(topic::CATALOG));
-            if hole || invalidated {
-                computer.accepting = false;
+            let gap = matches!(&frame.body, Body::Gap(gap) if gap.topic == topic::CATALOG);
+            let fatal = matches!(&frame.body, Body::Error(error) if error.fatal);
+            let soft = matches!(&frame.body, Body::Error(error)
+                if !error.fatal && error.topic.as_deref() == Some(topic::CATALOG));
+            // A sequence hole, a catalog gap or a fatal error keeps the current
+            // hard path: fence, request a fresh snapshot and publish Offline.
+            if hole || gap || fatal {
+                fence(computer, false);
                 computer.handle.resnapshot(wire);
                 self.error = Some("fleet_resnapshot_required");
                 return Some(feed::Packet::Offline {
+                    computer: alias,
+                    generation,
+                });
+            }
+            // A non-fatal catalog error still needs a fresh snapshot, but the
+            // computer is not offline: fence it, drop coverage and re-probe.
+            if soft {
+                fence(computer, true);
+                computer.handle.resnapshot_soft(wire);
+                self.error = Some("fleet_resnapshot_required");
+                return Some(feed::Packet::Resnapshot {
                     computer: alias,
                     generation,
                 });
@@ -423,6 +466,7 @@ impl Runtime {
                     status: ComputerStatus::Probing,
                     retry: Retry::Idle,
                     seq: None,
+                    soft: false,
                 },
             );
             self.connections_revision += 1;
@@ -449,7 +493,7 @@ impl Runtime {
         if computer.generation != generation || !computer.accepting {
             return;
         }
-        computer.accepting = false;
+        fence(computer, false);
         computer.handle.resnapshot(computer.wire_generation);
         self.queue_retirement(feed::Packet::Offline {
             computer: alias.into(),
@@ -515,7 +559,13 @@ impl Runtime {
                     && matches!(status, ComputerStatus::Live | ComputerStatus::Polled);
                 let label =
                     if !online && matches!(status, ComputerStatus::Live | ComputerStatus::Polled) {
-                        "reconnecting"
+                        if c.is_some_and(|c| c.soft) {
+                            // Soft refresh: the transport is up, the catalog is
+                            // being replaced. Never report the offline states.
+                            "live"
+                        } else {
+                            "reconnecting"
+                        }
                     } else {
                         status.name()
                     };

@@ -46,6 +46,9 @@ const SOURCE_JOIN: Duration = Duration::from_secs(1);
 /// (zerus-5wmh.66.2.46): a new executable that reports itself replaced again
 /// (a broken install) restarts after the failure delays.
 const REPLACED_GAP: Duration = Duration::from_secs(60);
+/// The most consecutive soft resnapshot re-probes before the supervisor falls
+/// back to the hard reconnect path with its normal backoff.
+const SOFT_RESNAPSHOT_LIMIT: u32 = 3;
 
 /// A fatal `hgs_replaced` error: an update replaced the server's executable.
 fn replaced(frame: &Frame) -> bool {
@@ -1111,6 +1114,8 @@ fn spawn_with(
         reader_stop: None,
         schedule: std::cell::Cell::new(Schedule::Idle),
         schedule_serial: 0,
+        soft_deadline: None,
+        soft_attempts: 0,
     };
     let name = match computer.alias() {
         Some(alias) => format!("hgs-watch-{alias}"),
@@ -1141,7 +1146,10 @@ fn spawn_with(
 enum Outcome {
     Ended,
     Stopped,
-    Resnapshot,
+    /// `soft` re-probes without retiring the followed Activity.
+    Resnapshot {
+        soft: bool,
+    },
     /// The server's executable was replaced: start the new one now.
     Replaced,
 }
@@ -1192,6 +1200,11 @@ struct Supervisor {
     schedule: std::cell::Cell<Schedule>,
     /// The serial of the last wait this supervisor scheduled.
     schedule_serial: u64,
+    /// The deadline the current soft refresh must deliver a fresh catalog
+    /// snapshot by; independent of heartbeats. Cleared on success or hard fail.
+    soft_deadline: Option<Instant>,
+    /// Consecutive soft resnapshot re-probes since the last fresh snapshot.
+    soft_attempts: u32,
 }
 
 impl Supervisor {
@@ -1270,14 +1283,19 @@ impl Supervisor {
             }
             let outcome = self.pump();
             self.close();
-            if matches!(outcome, Outcome::Resnapshot | Outcome::Replaced) {
-                for change in self.state.activity_transport_lost(&self.computer) {
-                    self.emit(change);
+            match outcome {
+                Outcome::Resnapshot { soft } => {
+                    self.resnapshot_resume(soft);
+                    continue;
                 }
-                self.status(ComputerStatus::Probing);
-                continue;
+                Outcome::Replaced => {
+                    self.resnapshot_resume(false);
+                    continue;
+                }
+                Outcome::Stopped => break,
+                Outcome::Ended => {}
             }
-            if outcome == Outcome::Stopped || !self.fail() {
+            if !self.fail() {
                 break;
             }
         }
@@ -1362,12 +1380,35 @@ impl Supervisor {
         });
     }
 
+    /// Re-probes after a completed attempt. A hard replacement (a hard
+    /// resnapshot or an executable swap) first retires the followed Activity so
+    /// the next fresh summary reopens it; a soft resnapshot only probes,
+    /// leaving the Activity banner unchanged. A later [`Outcome::Ended`]
+    /// (silence) still takes the hard `fail` path, so a soft resnapshot never
+    /// stays silently stale.
+    fn resnapshot_resume(&mut self, soft: bool) {
+        if !soft {
+            // A hard resnapshot (or a replaced executable) ends any soft
+            // refresh: the recovery gets a fresh soft deadline and budget.
+            self.soft_deadline = None;
+            self.soft_attempts = 0;
+            for change in self.state.activity_transport_lost(&self.computer) {
+                self.emit(change);
+            }
+        }
+        self.status(ComputerStatus::Probing);
+    }
+
     /// Reports the failure of this attempt and waits out its delay; false
     /// when the stream was stopped meanwhile. The one deadline both ends the
     /// wait and is published, before the status, as the next attempt; a
     /// manual reconnect ends it early.
     fn fail(&mut self) -> bool {
         self.connection = None;
+        // Any hard failure ends the soft-refresh window; the next attempt is a
+        // normal reconnect with backoff.
+        self.soft_deadline = None;
+        self.soft_attempts = 0;
         let changes = self.state.end(&self.computer, Instant::now());
         let attempt = self.state.attempt();
         self.schedule_serial += 1;
@@ -1761,12 +1802,22 @@ impl Supervisor {
             if self.stop.load(Ordering::Relaxed) {
                 return Outcome::Stopped;
             }
-            if self
+            if let Some(soft) = self
                 .source
                 .as_ref()
-                .is_some_and(|source| source.resnapshot.take(self.generation))
+                .and_then(|source| source.resnapshot.take(self.generation))
             {
-                return Outcome::Resnapshot;
+                if soft {
+                    self.soft_attempts += 1;
+                    if self.soft_deadline.is_none() {
+                        self.soft_deadline = Some(Instant::now() + self.timing.silence);
+                    }
+                    if self.soft_attempts > SOFT_RESNAPSHOT_LIMIT {
+                        // Cap reached: fall back to the hard reconnect path.
+                        return Outcome::Ended;
+                    }
+                }
+                return Outcome::Resnapshot { soft };
             }
             let mut left = self
                 .timing
@@ -1774,6 +1825,12 @@ impl Supervisor {
                 .saturating_sub(self.last_frame.elapsed());
             if self.source.is_some() && !self.greeted {
                 left = left.min(self.timing.silence.saturating_sub(self.launched.elapsed()));
+            }
+            // A soft refresh must deliver its fresh snapshot by its own
+            // deadline; heartbeats must not keep an incomplete replacement
+            // alive past it.
+            if let Some(deadline) = self.soft_deadline {
+                left = left.min(deadline.saturating_duration_since(Instant::now()));
             }
             if left.is_zero() {
                 return Outcome::Ended;
@@ -1936,6 +1993,9 @@ impl Supervisor {
             self.emit(change);
         }
         if live {
+            // A fresh complete catalog snapshot ends any soft refresh.
+            self.soft_deadline = None;
+            self.soft_attempts = 0;
             self.status(ComputerStatus::Live);
         }
     }
@@ -2682,5 +2742,141 @@ mod tests {
         assert_eq!(removed, vec!["HGS_RUN_ID", "HGS_SESSION", "HGS_SESSION_ID"]);
         let local = hgs_command(Path::new("hgs"), &ComputerId::local(), &["-h"]);
         assert_eq!(local.get_args().count(), 1);
+    }
+
+    /// A minimal supervisor whose sink observes the `resnapshot_resume` change
+    /// sequence. Only the fields that path touches are meaningful.
+    fn supervisor_for_test(sink: Sender<StreamEvent>) -> Supervisor {
+        let (tx, rx) = mpsc::sync_channel(QUEUE_LINES);
+        Supervisor {
+            hgs: PathBuf::new(),
+            computer: ComputerId::local(),
+            timing: Timing::default(),
+            sink: Some(sink),
+            source: None,
+            connection: None,
+            rx,
+            tx,
+            follows: Follows::default(),
+            processes: ProcessFollows::default(),
+            processes_limit: Arc::new(AtomicUsize::new(PROCESSES_SUBSCRIPTIONS)),
+            tasks: TaskFollows::default(),
+            tasks_limit: Arc::new(AtomicUsize::new(TASKS_SUBSCRIPTIONS)),
+            organization_snapshot: OrganizationShared::default(),
+            poller: None,
+            worker_fixed: None,
+            legacy: None,
+            legacy_windows: BTreeSet::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            retry: Arc::new(Retry::default()),
+            state: CatalogState::new(),
+            git: crate::git::subscriptions::Subscriptions::default(),
+            generation: 0,
+            child: None,
+            stdin: None,
+            greeted: false,
+            last_frame: Instant::now(),
+            launched: Instant::now(),
+            source_seq: None,
+            replaced_restart: None,
+            reader_stop: None,
+            resources: None,
+            child_charge: None,
+            primary: None,
+            schedule: std::cell::Cell::new(Schedule::Idle),
+            schedule_serial: 0,
+            soft_deadline: None,
+            soft_attempts: 0,
+        }
+    }
+
+    fn changes(rx: &Receiver<StreamEvent>) -> Vec<Change> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                StreamEvent::Change(change) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_soft_resnapshot_probes_without_retiring_activity() {
+        let (sink, rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        supervisor.state.follow("run:r1");
+        supervisor.resnapshot_resume(true);
+        let changes = changes(&rx);
+        assert!(
+            changes.iter().any(|change| matches!(
+                change,
+                Change::Computer {
+                    status: ComputerStatus::Probing,
+                    ..
+                }
+            )),
+            "soft resnapshot must probe: {changes:?}"
+        );
+        assert!(
+            !changes.iter().any(|change| matches!(
+                change,
+                Change::Activity {
+                    update: crate::ActivityUpdate::Connection { .. },
+                    ..
+                }
+            )),
+            "soft resnapshot must not retire Activity: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn a_hard_resnapshot_retires_activity_before_probing() {
+        let (sink, rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        supervisor.state.follow("run:r1");
+        supervisor.resnapshot_resume(false);
+        let changes = changes(&rx);
+        assert!(
+            changes.iter().any(|change| matches!(
+                change,
+                Change::Activity {
+                    update: crate::ActivityUpdate::Connection { code, .. },
+                    ..
+                } if code == "watch_reconnecting"
+            )),
+            "hard resnapshot must retire Activity: {changes:?}"
+        );
+        assert!(
+            changes.iter().any(|change| matches!(
+                change,
+                Change::Computer {
+                    status: ComputerStatus::Probing,
+                    ..
+                }
+            )),
+            "hard resnapshot must probe: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn a_hard_resnapshot_resets_the_soft_refresh_budget() {
+        let (sink, _rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        supervisor.soft_deadline = Some(Instant::now() + Duration::from_secs(5));
+        supervisor.soft_attempts = 2;
+        supervisor.resnapshot_resume(false);
+        assert!(supervisor.soft_deadline.is_none());
+        assert_eq!(supervisor.soft_attempts, 0);
+    }
+
+    #[test]
+    fn a_soft_resnapshot_keeps_the_soft_refresh_budget() {
+        let (sink, _rx) = mpsc::channel();
+        let mut supervisor = supervisor_for_test(sink);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        supervisor.soft_deadline = Some(deadline);
+        supervisor.soft_attempts = 2;
+        supervisor.resnapshot_resume(true);
+        assert_eq!(supervisor.soft_deadline, Some(deadline));
+        assert_eq!(supervisor.soft_attempts, 2);
     }
 }

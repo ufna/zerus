@@ -34,7 +34,7 @@ impl Supervisor {
             let schedule = self
                 .legacy
                 .get_or_insert_with(|| legacy::Schedule::new(self.timing.legacy));
-            if resnapshot || retry {
+            if resnapshot.is_some() || retry {
                 self.retry.begin();
                 schedule.refresh_listing_bounded(now);
             }
