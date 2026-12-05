@@ -14,7 +14,7 @@ case "$1" in
         echo '==> Starting prepare()...'
         cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
         echo '==> Starting check()...'
-        cargo test --frozen --release --no-run -j 3
+        cargo test --frozen --release --no-run -j 2
         ;;
     root-test)
         echo '==> Starting check()...'

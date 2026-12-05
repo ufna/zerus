@@ -83,7 +83,16 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          commit=$(git rev-parse HEAD)
+          if [ "$RUN_ARCH" = true ]; then
+            for script in arch-recipe-tests.sh run-arch-package-observed.py; do
+              if ! git cat-file -e "$commit:scripts/ci/$script" 2>/dev/null; then
+                echo "::error::Selected source $commit predates the supported Arch recipe split. Select a newer source to run the Arch checks."
+                exit 2
+              fi
+            done
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
           python3 scripts/ci/select-coverage.py
 
   client-frontend:
@@ -1466,14 +1475,12 @@ jobs:
           SOURCE_CHECK_COMMIT: ${{ inputs.arch_check_in_source && github.sha || '' }}
         shell: bash
         run: |
-          set -o pipefail
           if [ -n "$SOURCE_CHECK_COMMIT" ]; then
             args=(--checked-source "$SOURCE_CHECK_COMMIT")
           else
             args=(--package-only)
           fi
-          runuser -u user -- bash scripts/build-arch-package.sh "${args[@]}" 2>&1 |
-            runuser -u user -- python3 scripts/ci/arch-package-evidence.py
+          runuser -u user -- python3 scripts/ci/run-arch-package-observed.py "${args[@]}"
       - name: ccache statistics
         id: ccache
         if: ${{ !cancelled() }}
@@ -1538,10 +1545,18 @@ jobs:
           fetch-depth: 0
       - name: Arch root test dependencies and unprivileged builder
         run: |
-          pacman -Syu --noconfirm --needed base-devel rust wayland dbus tmux openssh python ccache xorg-server-xvfb
+          pacman -Syu --noconfirm --needed base-devel rust nodejs wayland dbus tmux openssh python ccache xorg-server-xvfb
           useradd -m user
           mkdir -p artifacts/test-results
           chown -R user:user "$GITHUB_WORKSPACE"
+      - name: Verify the root test builder can use Node zstd
+        run: |
+          runuser -u user -- node --input-type=module -e '
+            import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+            const data = Buffer.from("Arch root recipe test fixture");
+            const encoded = zstdCompressSync(data, { params: { [constants.ZSTD_c_checksumFlag]: 1 } });
+            if (!zstdDecompressSync(encoded).equals(data)) process.exit(1);
+          '
       - name: Cache epoch
         id: epoch
         run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"

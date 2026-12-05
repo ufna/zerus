@@ -1033,10 +1033,10 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("\n        if: always()\n", upload)
         self.assertIn("name: arch-x86_64-${{ needs.source.outputs.commit }}\n          path: artifacts\n", upload)
         for line in ("ZERUS_DEV_BUILD_NUMBER: ${{ github.repository == 'ufna/zerus'", "fetch-depth: 0",
-                     "runuser -u user -- bash scripts/build-arch-package.sh",
+                     "runuser -u user -- python3 scripts/ci/run-arch-package-observed.py",
                      "runuser -u user -- python3 scripts/check-installed-package.py"):
             self.assertIn(line, package)
-        self.assertLess(package.index("build-arch-package.sh"), package.index("name: arch-x86_64-"))
+        self.assertLess(package.index("run-arch-package-observed.py"), package.index("name: arch-x86_64-"))
         self.assertIn('args=(--package-only)', package)
         self.assertIn('args=(--checked-source "$SOURCE_CHECK_COMMIT")', package)
         self.assertNotIn('arch-recipe-tests.sh', package)
@@ -1046,6 +1046,10 @@ class WorkflowSecurityTests(unittest.TestCase):
             self.assertEqual(field(suite, "needs"), "source")
             self.assertEqual(field(suite, "if"), field(package, "if"))
             self.assertEqual(field(suite, "runs-on"), field(package, "runs-on"))
+            self.assertIn("base-devel rust nodejs", suite)
+            if name == "arch-root-tests":
+                self.assertIn("runuser -u user -- node --input-type=module", suite)
+                self.assertIn("constants.ZSTD_c_checksumFlag", suite)
             self.assertIn("ref: ${{ needs.source.outputs.commit }}", suite)
             self.assertIn("persist-credentials: false", suite)
             self.assertEqual(re.findall(r"arch-recipe-tests\.sh ([a-z-]+)", suite), list(modes))

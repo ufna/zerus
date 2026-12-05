@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Stream the full Arch check with bounded resource and compiler observations."""
+import argparse
 from collections import deque
 from datetime import datetime, timezone
 import json
@@ -190,7 +191,7 @@ class Evidence:
             print("::warning title=Arch rustc SIGKILL::See ARCH_PACKAGE_EVIDENCE and runner conclusion", flush=True)
 
 
-def observe_stream(stream):
+def observe_stream(stream, *, echo=True):
     evidence = Evidence()
     evidence.emit(
         "start", kernel=evidence.kernel, cgroup_scope="self-v2" if evidence.group else "unavailable",
@@ -213,7 +214,8 @@ def observe_stream(stream):
     try:
         for line in stream:
             with lock:
-                print(line, end="" if line.endswith("\n") else "\n", flush=True)
+                if echo:
+                    print(line, end="" if line.endswith("\n") else "\n", flush=True)
                 evidence.observe(line)
     finally:
         stopped.set()
@@ -223,4 +225,6 @@ def observe_stream(stream):
 
 
 if __name__ == "__main__":
-    observe_stream(sys.stdin)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-only", action="store_true")
+    observe_stream(sys.stdin, echo=not parser.parse_args().evidence_only)

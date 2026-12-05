@@ -131,7 +131,7 @@ with open(os.environ['ARCH_TEST_TRACE'], 'a', encoding='utf-8') as stream:
             self.assertIn('==> Starting check()...', result.stdout)
         actual = [json.loads(line) for line in trace.read_text().splitlines()]
         self.assertEqual([argv for argv in actual if 'test' in argv], [
-            [*commands[0], '--no-run', '-j', '3'], *commands,
+            [*commands[0], '--no-run', '-j', '2'], *commands,
         ])
         self.assertLess(actual.index(['cargo', 'build', '--frozen', '--release']), actual.index(commands[1]))
         self.assertLess(actual.index(['npm', 'run', 'build']), actual.index(commands[1]))
