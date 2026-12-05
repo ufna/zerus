@@ -143,7 +143,7 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_*publication.py'
       - name: Credential-free release scheduling and archive controls
         working-directory: tests
-        run: python3 -m unittest test_release_source test_regression_overlap test_release_test_scheduling
+        run: python3 -m unittest test_release_source test_regression_overlap test_release_test_scheduling test_ci_arch_evidence
       - name: Windows installer and runtime prerequisite contracts
         working-directory: tests
         run: python3 -m unittest test_windows_installer test_webview2_ci
@@ -1408,8 +1408,7 @@ jobs:
     needs: source
     if: needs.source.outputs.run_arch == 'true'
     runs-on: ubuntu-24.04
-    # The recipe's cold release build and full check() take about 30 minutes
-    # on a fast standard runner and over 45 on a slow one (zerus-wnm5z).
+    # Packaging retains its existing bound. The recipe tests use separate runners.
     timeout-minutes: 75
     container:
       image: archlinux@sha256:996c3a1d6b0d87b01242f6fcd8cfa3ad3eece1a67ab5c8f108e20af1d7b97bdd
@@ -1469,11 +1468,12 @@ jobs:
         run: |
           set -o pipefail
           if [ -n "$SOURCE_CHECK_COMMIT" ]; then
-            runuser -u user -- bash scripts/build-arch-package.sh --checked-source "$SOURCE_CHECK_COMMIT"
+            args=(--checked-source "$SOURCE_CHECK_COMMIT")
           else
-            runuser -u user -- bash scripts/build-arch-package.sh 2>&1 |
-              runuser -u user -- python3 scripts/ci/arch-package-evidence.py
+            args=(--package-only)
           fi
+          runuser -u user -- bash scripts/build-arch-package.sh "${args[@]}" 2>&1 |
+            runuser -u user -- python3 scripts/ci/arch-package-evidence.py
       - name: ccache statistics
         id: ccache
         if: ${{ !cancelled() }}
@@ -1514,6 +1514,135 @@ jobs:
         with:
           name: arch-x86_64-${{ needs.source.outputs.commit }}
           path: artifacts
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  arch-root-tests:
+    name: Arch root recipe tests
+    needs: source
+    if: needs.source.outputs.run_arch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    container:
+      image: archlinux@sha256:996c3a1d6b0d87b01242f6fcd8cfa3ad3eece1a67ab5c8f108e20af1d7b97bdd
+    env:
+      ZERUS_DEV_BUILD_NUMBER: ${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEV_UPDATES_ENABLED == 'true' && github.run_number || '' }}
+      CCACHE_DIR: /home/user/.cache/ccache
+      CCACHE_MAXSIZE: 100M
+    steps:
+      - name: Bootstrap Git before checkout
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Arch root test dependencies and unprivileged builder
+        run: |
+          pacman -Syu --noconfirm --needed base-devel rust wayland dbus tmux openssh python ccache xorg-server-xvfb
+          useradd -m user
+          mkdir -p artifacts/test-results
+          chown -R user:user "$GITHUB_WORKSPACE"
+      - name: Cache epoch
+        id: epoch
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Cargo registry
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/user/.cargo/registry
+            /home/user/.cargo/git
+          key: arch-cargo-v1-${{ steps.epoch.outputs.month }}-${{ hashFiles('Cargo.lock', 'services/mobile/connector/Cargo.lock', 'client/src-tauri/Cargo.lock', 'client/media/Cargo.lock', 'client/core/Cargo.lock') }}
+          restore-keys: arch-cargo-v1-${{ steps.epoch.outputs.month }}-
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/user/.cache/ccache
+          key: arch-package-ccache-v1-${{ github.run_id }}
+          restore-keys: arch-package-ccache-v1-
+      - name: Compile the release test harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          chown -R user:user /home/user
+          runuser -u user -- bash scripts/ci/arch-recipe-tests.sh root-compile 2>&1 |
+            runuser -u user -- python3 scripts/ci/arch-package-evidence.py |
+            tee artifacts/test-results/root-compile.log
+      - name: Run the release test harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          runuser -u user -- bash scripts/ci/arch-recipe-tests.sh root-test 2>&1 |
+            runuser -u user -- python3 scripts/ci/arch-package-evidence.py |
+            tee artifacts/test-results/root-test.log
+      - name: Retain Arch root recipe test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-root-results
+          path: artifacts/test-results
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  arch-gui-connector-tests:
+    name: Arch GUI and connector recipe tests
+    needs: source
+    if: needs.source.outputs.run_arch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    container:
+      image: archlinux@sha256:996c3a1d6b0d87b01242f6fcd8cfa3ad3eece1a67ab5c8f108e20af1d7b97bdd
+    env:
+      ZERUS_DEV_BUILD_NUMBER: ${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEV_UPDATES_ENABLED == 'true' && github.run_number || '' }}
+      CCACHE_DIR: /home/user/.cache/ccache
+      CCACHE_MAXSIZE: 100M
+    steps:
+      - name: Bootstrap Git before checkout
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Arch GUI and connector test dependencies and unprivileged builder
+        run: |
+          pacman -Syu --noconfirm --needed base-devel rust nodejs npm webkit2gtk-4.1 gtk3 alsa-lib gstreamer gst-plugins-base-libs libappindicator dbus gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav tmux openssh python ccache xorg-server-xvfb
+          useradd -m user
+          mkdir -p artifacts/test-results
+          chown -R user:user "$GITHUB_WORKSPACE"
+      - name: Cache epoch
+        id: epoch
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Cargo registry
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/user/.cargo/registry
+            /home/user/.cargo/git
+          key: arch-cargo-v1-${{ steps.epoch.outputs.month }}-${{ hashFiles('Cargo.lock', 'services/mobile/connector/Cargo.lock', 'client/src-tauri/Cargo.lock', 'client/media/Cargo.lock', 'client/core/Cargo.lock') }}
+          restore-keys: arch-cargo-v1-${{ steps.epoch.outputs.month }}-
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/user/.cache/ccache
+          key: arch-package-ccache-v1-${{ github.run_id }}
+          restore-keys: arch-package-ccache-v1-
+      - name: Run the GUI and connector release recipe tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          chown -R user:user /home/user
+          runuser -u user -- bash scripts/ci/arch-recipe-tests.sh gui-connector 2>&1 |
+            runuser -u user -- python3 scripts/ci/arch-package-evidence.py |
+            tee artifacts/test-results/gui-connector-test.log
+      - name: Retain Arch GUI and connector recipe test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-gui-connector-results
+          path: artifacts/test-results
           retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
 
   windows-tests:
@@ -1998,7 +2127,7 @@ jobs:
     name: Suite results
     if: >-
       !cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
-    needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
+    needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, arch-root-tests, arch-gui-connector-tests, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -2032,6 +2161,8 @@ jobs:
               'cli-macos': json.loads(os.environ['RUN_MACOS']),
               'clippy-macos': json.loads(os.environ['RUN_MACOS']),
               'arch-package': json.loads(os.environ['RUN_ARCH']),
+              'arch-root-tests': json.loads(os.environ['RUN_ARCH']),
+              'arch-gui-connector-tests': json.loads(os.environ['RUN_ARCH']),
               'connector-macos': json.loads(os.environ['RUN_MACOS']),
               'ios': json.loads(os.environ['RUN_IOS']),
               'windows-tests': json.loads(os.environ['RUN_WINDOWS']),

@@ -35,14 +35,18 @@ class ArchPackageEvidence(unittest.TestCase):
             (root / "mountinfo").write_text(
                 f"32 24 0:27 /docker/private-job {escaped} ro - cgroup2 cgroup rw\n")
             (mount / "memory.current").write_text("3145728\n")
+            (mount / "memory.stat").write_text("anon_thp 0\nanon 2097152\nfile 1048576\n")
             (mount / "memory.events").write_text("max 4\noom 1\noom_kill 1\n")
 
             group = ARCH.cgroup_v2(root)
             self.assertEqual(group, mount)
             sample = ARCH.memory_sample(group)
             self.assertEqual(sample["memory.current"], "3145728")
+            self.assertEqual(sample["memory.stat.anon"], "2097152")
             self.assertIsNone(sample["memory.peak"])
             self.assertEqual(sample["memory.events"]["oom_kill"], 1)
+            (mount / "memory.stat").write_text("anon_thp 0\nanon unavailable\n")
+            self.assertIsNone(ARCH.memory_sample(group)["memory.stat.anon"])
             (root / "cgroup").write_text("0::/docker/private-job/build\n")
             self.assertEqual(ARCH.cgroup_v2(root), mount / "build")
             (root / "cgroup").write_text("0::/unrelated\n")

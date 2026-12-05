@@ -62,6 +62,12 @@ def memory_sample(group):
         return None
     sample = {name: read_small(group / name, 64)
               for name in ("memory.current", "memory.peak", "memory.max", "cpu.max")}
+    sample["memory.stat.anon"] = None
+    for line in (read_small(group / "memory.stat", 16 * 1024) or "").splitlines():
+        key, _, value = line.partition(" ")
+        if key == "anon" and value.isdecimal():
+            sample["memory.stat.anon"] = value
+            break
     for name in ("memory.events", "memory.events.local"):
         counts = {}
         for line in (read_small(group / name) or "").splitlines():

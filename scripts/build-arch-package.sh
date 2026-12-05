@@ -2,12 +2,12 @@
 # Build and validate this exact checkout; full recipe tests run by default.
 set -euo pipefail
 build_only=false
-if [ "$#" -gt 2 ]; then echo 'Usage: build-arch-package.sh [--build-only | --checked-source SHA]' >&2; exit 2; fi
+usage='Usage: build-arch-package.sh [--build-only | --package-only | --checked-source SHA]'
+if [ "$#" -gt 2 ]; then echo "$usage" >&2; exit 2; fi
 case "${1:-}" in
     '') ;;
-    --build-only) build_only=true ;;
-    --checked-source) build_only=true ;;
-    *) echo 'Usage: build-arch-package.sh [--build-only | --checked-source SHA]' >&2; exit 2 ;;
+    --build-only | --package-only | --checked-source) build_only=true ;;
+    *) echo "$usage" >&2; exit 2 ;;
 esac
 if [ "${1:-}" = --build-only ]; then
     if [[ "${ZERUS_RELEASE_CHANNEL:-}" != dev || ! "${ZERUS_DEV_BUILD_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
