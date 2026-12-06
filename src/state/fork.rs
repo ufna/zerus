@@ -23,6 +23,9 @@ fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
     if !AGENTS.contains(&string(record, "agent")) {
         return Some("This provider does not support session forks");
     }
+    if string(record, "agent") == "agy" {
+        return Some("Forking is not yet supported for Google Antigravity");
+    }
     if !confirmed_conversation(record, live_pane) || !string(record, "error").is_empty() {
         return Some("Wait for a confirmed conversation before forking");
     }

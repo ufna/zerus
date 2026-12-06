@@ -425,6 +425,7 @@ export interface ActivityEvent {
   codex_terminal?: boolean;
   codex_terminal_request_id?: string;
   codex_activity_turn?: string;
+  agy_terminal_request_id?: string;
   dsh_outbox?: boolean;
   dsh_request_id?: string;
   dsh_message_id?: string;

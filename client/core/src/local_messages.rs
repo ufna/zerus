@@ -590,8 +590,9 @@ impl LocalMessages {
                     event["run_id"] == row.run_id
                         && event["conversation_id"] == row.conversation_id
                         && ((event["type"] == "UserPromptSubmit"
-                            && event["source"] == "hgs_delivery"
-                            && event["message_id"] == row.id)
+                            && ((event["source"] == "hgs_delivery"
+                                && event["message_id"] == row.id)
+                                || event["agy_terminal_request_id"] == row.id))
                             || (event["type"] == "TurnStarted"
                                 && event["turn_origin"] == "user"
                                 && event["kimi_request_id"] == row.id

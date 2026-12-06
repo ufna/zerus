@@ -704,7 +704,13 @@ pub(super) fn provider_event(agent: &str, event: &Value) -> Option<(Value, &'sta
                     "assistant",
                     string(event, "content").trim().to_owned(),
                     agy_step_id.as_str(),
-                    at,
+                    // `agy` stamps `created_at` at whole-second turn start; bump
+                    // same-second replies past UserPromptSubmit hooks.
+                    if at > 0.0 && at.fract() == 0.0 {
+                        at + 0.95
+                    } else {
+                        at
+                    },
                     "agy_transcript",
                 ),
                 _ => return None,

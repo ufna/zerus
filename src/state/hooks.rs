@@ -21,7 +21,6 @@ fn events(agent: &str) -> Vec<&'static str> {
         return vec![
             "SessionStart",
             "PreInvocation",
-            "PostInvocation",
             "PreToolUse",
             "PostToolUse",
             "Stop",
@@ -199,7 +198,7 @@ fn program_of(command: &str) -> Option<String> {
 }
 
 const AGY_HOOK_KEY: &str = "zerus-session-tracking";
-const AGY_FLAT_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "PostInvocation", "Stop"];
+const AGY_FLAT_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "Stop"];
 const AGY_MATCHER_EVENTS: &[&str] = &["PreToolUse", "PostToolUse"];
 
 fn agy_hook_block(command: &str) -> Value {
@@ -2149,6 +2148,34 @@ fn advisor_context_event(agent: &str, event: &Value, accepts_input: bool) -> Opt
     }
 }
 
+fn last_agy_reply(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(128 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let lines = if start > 0 {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        text.as_ref()
+    };
+    for line in lines.lines().rev() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if string(&row, "source") == "MODEL" && string(&row, "type") == "PLANNER_RESPONSE" {
+            let content = string(&row, "content").trim();
+            if !content.is_empty() {
+                return Some(content.to_owned());
+            }
+        }
+    }
+    None
+}
+
 fn normalize_agy_event(event: &mut Value) -> Option<String> {
     let is_agy = event.get("hookEventName").is_some()
         || event.get("conversationId").is_some()
@@ -2203,10 +2230,18 @@ fn normalize_agy_event(event: &mut Value) -> Option<String> {
             }
         }
     }
-    if event
-        .get("prompt")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
+    let invocation = event
+        .get("invocationNum")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    // `agy` sends `lastUserInput` on every hook (including SessionStart and
+    // Stop); only attach it as `prompt` on the initial PreInvocation turn start.
+    if raw_kind == "PreInvocation"
+        && invocation == 0
+        && event
+            .get("prompt")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
     {
         if let Some(prompt) = event
             .get("lastUserInput")
@@ -2214,6 +2249,18 @@ fn normalize_agy_event(event: &mut Value) -> Option<String> {
             .map(str::to_owned)
         {
             event["prompt"] = json!(prompt);
+        }
+    }
+    if raw_kind == "Stop"
+        && event
+            .get("last_assistant_message")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    {
+        if let Some(path) = event.get("transcript_path").and_then(Value::as_str) {
+            if let Some(reply) = last_agy_reply(Path::new(path)) {
+                event["last_assistant_message"] = json!(reply);
+            }
         }
     }
     if let Some(tool) = event.get("toolCall").and_then(Value::as_object).cloned() {
@@ -2229,10 +2276,6 @@ fn normalize_agy_event(event: &mut Value) -> Option<String> {
     }
     let mapped_kind = match raw_kind.as_str() {
         "PreInvocation" => {
-            let invocation = event
-                .get("invocationNum")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
             if invocation == 0 && !string(event, "prompt").is_empty() {
                 "UserPromptSubmit"
             } else {
@@ -2252,6 +2295,10 @@ pub(super) fn hook() -> Result<i32> {
     };
     let mut event = stdin_json()?;
     let agy_event = normalize_agy_event(&mut event);
+    if agy_event.as_deref() == Some("PostInvocation") {
+        println!("{{}}");
+        return Ok(0);
+    }
     let mut output = StartOutput::default();
     let code = track(name, token, event, &mut output)?;
     if code == 0 {
@@ -2502,6 +2549,9 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     let codex_terminal_request = main_codex
         .then(|| input::acceptance::codex_terminal_prompt(&record, &event, &seen_before))
         .flatten();
+    let agy_terminal_request = (string(&record, "agent") == "agy")
+        .then(|| input::acceptance::agy_terminal_prompt(&record, &event, &seen_before))
+        .flatten();
     if record["input_seen_at"] != seen_before || first_context || claude_outbox_request.is_some() {
         write(&mut record)?;
     }
@@ -2525,8 +2575,14 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
             journal::log_event(&record, &clear)?;
         }
     }
-    journal::log_event_with_send(&record, &event, claude_outbox_request.as_deref(), kimi_request.as_deref(),
-        codex_terminal_request.as_deref())?;
+    journal::log_event_with_send(
+        &record,
+        &event,
+        claude_outbox_request.as_deref(),
+        kimi_request.as_deref(),
+        codex_terminal_request.as_deref(),
+        agy_terminal_request.as_deref(),
+    )?;
     if clear_boundary && successor.is_none() {
         if let Some(mut clear) = clear_context::event(&record) {
             clear["hook_event_name"] = json!("SessionCleared");
@@ -4593,5 +4649,14 @@ mod tests {
         assert_eq!(tool["tool_use_id"], "call_1");
         assert_eq!(tool["tool_name"], "run_command");
         assert_eq!(tool["tool_input"]["CommandLine"], "echo hi");
+
+        let mut stop = json!({
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "hookEventName": "Stop",
+            "lastUserInput": "Hello world"
+        });
+        assert_eq!(normalize_agy_event(&mut stop).as_deref(), Some("Stop"));
+        assert_eq!(stop["hook_event_name"], "Stop");
+        assert!(stop.get("prompt").is_none());
     }
 }

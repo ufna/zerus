@@ -1611,3 +1611,39 @@ it.each(["settled", "watch", "detached"])("retains inherited prompts around an i
       "pcodex_transcript:parent:AgentMessage:parent-reply",
       "pcodex_transcript:parent:UserPromptSubmit:parent:420"]);
 });
+
+it("orders Antigravity turns chronologically, deduplicates Stop vs agy_transcript, and folds agy_terminal_request_id", () => {
+  const scope = { run_id: "run-agy", conversation_id: "conv-agy" };
+  const reqId = "11111111-2222-4333-8444-555555555555";
+  const events: ActivityEvent[] = [
+    { ...scope, seq: 1, type: "UserPromptSubmit", at: 1000.3, detail: "hello", message_text: "hello" },
+    { ...scope, seq: 2, type: "Stop", at: 1003.6, detail: "Hello! How can I help you today?" },
+    { ...scope, seq: 3, type: "UserPromptSubmit", at: 1030.4, detail: "yo", message_text: "yo", agy_terminal_request_id: reqId },
+    { ...scope, seq: 4, type: "Stop", at: 1033.8, detail: "Yo! What's up?" },
+  ];
+  const summary = {
+    ...scope,
+    provider_messages: [
+      { source: "agy_transcript", type: "AgentMessage", at: 1000.95, message_id: "agy-step-1", agent_id: "", detail: "Hello! How can I help you today?" },
+      { source: "agy_transcript", type: "AgentMessage", at: 1030.95, message_id: "agy-step-3", agent_id: "", detail: "Yo! What's up?" },
+    ],
+  };
+  const sentLocal = local("sent", false, { ...scope, id: reqId, text: "yo", submitted_at: 1030.1 });
+  const projection = createTranscriptProjection();
+  const withLocal = projection.build(events, summary, [sentLocal]);
+  expect(withLocal).toMatchObject([
+    { kind: "user", body: "hello", receipt: "Sent" },
+    { kind: "agent", body: "Hello! How can I help you today?" },
+    { kind: "user", body: "yo" },
+    { kind: "agent", body: "Yo! What's up?" },
+  ]);
+  expect(withLocal).toHaveLength(4);
+  const settled = projection.build(events, summary, []);
+  expect(settled).toMatchObject([
+    { kind: "user", body: "hello", receipt: "Sent" },
+    { kind: "agent", body: "Hello! How can I help you today?" },
+    { kind: "user", body: "yo", receipt: "Sent" },
+    { kind: "agent", body: "Yo! What's up?" },
+  ]);
+  expect(settled).toHaveLength(4);
+});

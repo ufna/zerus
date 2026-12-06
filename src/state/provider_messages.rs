@@ -425,10 +425,11 @@ fn agy_thinking(event: &Value) -> Option<Value> {
         .as_u64()
         .map(|n| format!("agy-step-{n}:thinking"))
         .unwrap_or_default();
+    let at = search::timestamp(&event["created_at"]);
     Some(json!({
         "type": "AgentThinking",
         "source": "agy_transcript",
-        "at": search::timestamp(&event["created_at"]),
+        "at": if at > 0.0 && at.fract() == 0.0 { at + 0.90 } else { at },
         "message_id": step,
         "agent_id": "",
         "detail": journal::clipped(&json!(text), 32_000),
