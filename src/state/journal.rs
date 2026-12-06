@@ -2249,8 +2249,13 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
                 json!({"name": tool, "detail": detail(event), "started": timestamp}),
             );
             record["activity"] = json!("busy");
-            record["phase"] = json!(if ["AskUserQuestion", "request_user_input", "AskUser"]
-                .contains(&tool.as_str())
+            record["phase"] = json!(if [
+                "AskUserQuestion",
+                "request_user_input",
+                "AskUser",
+                "ask_question",
+            ]
+            .contains(&tool.as_str())
             {
                 "input"
             } else {

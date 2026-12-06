@@ -607,6 +607,13 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             }
         }
     }
+    if agent == "agy" && !experimental {
+        if let Some(settings) = agy_statusline::launch_settings(&token, &[&base, &first]) {
+            for argv in [&mut base, &mut first] {
+                agy_statusline::add_settings(argv, &settings);
+            }
+        }
+    }
     if agent == "codex" {
         for argv in [&mut base, &mut first] {
             let delimiter = argv

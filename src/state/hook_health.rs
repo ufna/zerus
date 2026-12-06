@@ -46,6 +46,10 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn config_file(directory: &Path, provider: &str) -> Result<PathBuf> {
+    if provider == "agy" {
+        let base = directory.parent().unwrap_or(directory);
+        return Ok(base.join("config").join("hooks.json"));
+    }
     Ok(directory.join(match provider {
         "claude" => "settings.json",
         "codex" => "hooks.json",

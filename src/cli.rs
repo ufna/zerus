@@ -1562,9 +1562,6 @@ fn run(args: &[String]) -> Result<i32> {
             "--run needs a base command after the resume arguments",
         ));
     }
-    if retired_agy_program(&args[n + 1]) || n != 0 && retired_agy_program(&args[1]) {
-        return Err(Error::new(1, state::retired_agy::RETIRED));
-    }
     if env::var("HGS_SESSION").is_ok_and(|s| !s.is_empty())
         && env::var("HGS_TRACKING").as_deref() != Ok("0")
     {
@@ -2176,7 +2173,7 @@ fn bound_terminal(session: &str) -> Result<Option<(String, String)>> {
 /// Commands that start a session, one list for the hosted forwarding refusal,
 /// the claimed-parent gate (`fork` takes no `--parent`) and the forwarded
 /// parent link; with `--parent` a launch names its parent.
-const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "dsh", "opencode", "fork"];
+const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "agy", "dsh", "opencode", "fork"];
 
 /// Why forwarding `command` to another computer is refused for a resident
 /// DeepSeek host's tool call (`HGS_AGENT=dsh`) without its hosted proof, or
@@ -2903,7 +2900,7 @@ fn remote_via(
             "path-info" => vec![("hgs [@host] path-info --path", false)],
             "watch" => vec![(zerus_watch_protocol::HELP_MARKER, false)],
             "guide" => vec![("hgs [@host] guide", false)],
-            "claude" | "codex" | "kimi" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
+            "claude" | "codex" | "kimi" | "agy" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
             _ => vec![],
         };
         if let Some(selected) = selector_markers(command, &args)? {
@@ -4306,12 +4303,12 @@ fn launch(
     let (directory, project) = resolve_project(config, command, &options)?;
     let command_name = basename(command);
     if options.require_creation
-        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi"))
+        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy"))
     {
         return Err(Error::new(1, state::launch_identity::WRITER_CLOSED));
     }
-    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "dsh" | "opencode") {
-        return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, DeepSeek and OpenCode launches"));
+    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy" | "dsh" | "opencode") {
+        return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, Antigravity, DeepSeek and OpenCode launches"));
     }
     if command_name=="opencode" {
         if options.account.as_deref().is_some_and(|id|id!="native-opencode") {return Err(Error::new(1,"Choose native-opencode; separate OpenCode profiles are not supported"));}
@@ -4387,10 +4384,10 @@ fn launch(
         Vec::new()
     };
     let requested_session = if let Some(id) = &options.resume_id {
-        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi") {
+        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy") {
             return Err(Error::new(
                 1,
-                "resuming a conversation ID requires claude, codex or kimi",
+                "resuming a conversation ID requires claude, codex, kimi or agy",
             ));
         }
         if options.tag.is_empty() {
@@ -4419,7 +4416,7 @@ fn launch(
             }
         )
     });
-    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi")
+    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
     let terminal_exists = session_exists(&session);
     let creation = if options.new_only
@@ -4490,7 +4487,7 @@ fn launch(
     #[cfg(unix)]
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let (mut base, mut resume): (Vec<String>, Vec<String>) = match command_name.as_str() {
-        "claude" | "kimi" => (
+        "claude" | "kimi" | "agy" => (
             vec![command_name.clone()],
             vec![command_name.clone(), "-c".into()],
         ),
@@ -4526,7 +4523,7 @@ fn launch(
         base.extend([
             match command_name.as_str() {
                 "codex" => "resume",
-                "claude" => "--resume",
+                "claude" | "agy" => "--resume",
                 "kimi" => "--session",
                 _ => unreachable!(),
             }
@@ -4570,6 +4567,16 @@ fn launch(
             {
                 auto = false
             }
+            "agy"
+                if options.extra.iter().any(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "-c" | "--continue" | "-r" | "--resume" | "--conversation"
+                    )
+                }) =>
+            {
+                auto = false
+            }
             _ => {}
         }
         base.extend(options.extra.clone());
@@ -4584,7 +4591,7 @@ fn launch(
         && !auto
         && options.resume_id.is_none()
         && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
-        && ["codex", "claude", "kimi"].contains(&command_name.as_str()) {
+        && ["codex", "claude", "kimi", "agy"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
     }
     if options.remote_control {

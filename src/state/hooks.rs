@@ -17,6 +17,16 @@ const COMMON: &[&str] = &[
 ];
 
 fn events(agent: &str) -> Vec<&'static str> {
+    if agent == "agy" {
+        return vec![
+            "SessionStart",
+            "PreInvocation",
+            "PostInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+        ];
+    }
     let mut events = COMMON.to_vec();
     match agent {
         "claude" => events.extend(["PostToolUseFailure", "StopFailure", "Notification"]),
@@ -188,9 +198,104 @@ fn program_of(command: &str) -> Option<String> {
     (argv.len() >= 3).then(|| argv[argv.len() - 3].clone())
 }
 
+const AGY_HOOK_KEY: &str = "zerus-session-tracking";
+const AGY_FLAT_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "PostInvocation", "Stop"];
+const AGY_MATCHER_EVENTS: &[&str] = &["PreToolUse", "PostToolUse"];
+
+fn agy_hook_block(command: &str) -> Value {
+    let handler = json!({"type": "command", "command": command, "timeout": 15});
+    let mut block = serde_json::Map::new();
+    for event in AGY_FLAT_EVENTS {
+        block.insert((*event).to_owned(), json!([handler.clone()]));
+    }
+    for event in AGY_MATCHER_EVENTS {
+        block.insert(
+            (*event).to_owned(),
+            json!([{"matcher": "*", "hooks": [handler.clone()]}]),
+        );
+    }
+    Value::Object(block)
+}
+
+fn merge_agy(original: &str, path: &Path, command: &str) -> Result<Option<String>> {
+    let mut document: Value = if original.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(original).map_err(|error| {
+            format!(
+                "Cannot install Antigravity hooks in {}: invalid JSON ({error})",
+                path.display()
+            )
+        })?
+    };
+    let object = document.as_object_mut().ok_or_else(|| {
+        format!(
+            "Cannot install Antigravity hooks in {}: top-level value is not a JSON object",
+            path.display()
+        )
+    })?;
+    let desired = agy_hook_block(command);
+    if object.get(AGY_HOOK_KEY) == Some(&desired) {
+        return Ok(None);
+    }
+    object.insert(AGY_HOOK_KEY.to_owned(), desired);
+    let mut encoded = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
+    encoded.push('\n');
+    Ok(Some(encoded))
+}
+
+fn agy_event_handlers<'a>(block: &'a serde_json::Map<String, Value>, event: &str) -> Vec<&'a Value> {
+    let Some(entries) = block.get(event).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    if AGY_MATCHER_EVENTS.contains(&event) {
+        entries
+            .iter()
+            .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+            .flatten()
+            .collect()
+    } else {
+        entries.iter().collect()
+    }
+}
+
+fn agy_tracking_command(command: &str) -> bool {
+    let Some(program) = program_of(command) else {
+        return false;
+    };
+    let rest = command
+        .trim_start()
+        .strip_prefix(&program)
+        .or_else(|| {
+            command
+                .trim_start()
+                .strip_prefix(&format!("\"{program}\""))
+                .or_else(|| command.trim_start().strip_prefix(&format!("'{program}'")))
+        })
+        .map(str::trim);
+    own_program(&program) && rest == Some("__state hook")
+}
+
 /// Whether `content`, a settings file of `agent`, holds an hgs entry that runs
 /// exactly `program`. Call inside the scope that owns `program`.
 fn holds_program(content: &str, agent: &str, program: &str) -> bool {
+    if agent == "agy" {
+        let Ok(document) = serde_json::from_str::<Value>(content) else {
+            return false;
+        };
+        let Some(block) = document.get(AGY_HOOK_KEY).and_then(Value::as_object) else {
+            return false;
+        };
+        return events("agy").into_iter().any(|event| {
+            agy_event_handlers(block, event).into_iter().any(|hook| {
+                hook.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| {
+                        program_of(cmd).as_deref() == Some(program) && agy_tracking_command(cmd)
+                    })
+            })
+        });
+    }
     if agent == "kimi" {
         let Ok(document) = content.parse::<toml_edit::DocumentMut>() else {
             return false;
@@ -269,6 +374,9 @@ fn migrate_programs(
     windows: bool,
     programs: Vec<String>,
 ) -> Result<Option<String>> {
+    if agent == "agy" {
+        return Ok(None);
+    }
     let current = written_program(executable);
     let programs: Vec<_> = programs
         .into_iter()
@@ -1262,6 +1370,9 @@ fn prune_json(
 
 /// The file that holds the hooks of `agent`, past any symlinks.
 fn hook_config(agent: &str) -> Result<PathBuf> {
+    if agent == "agy" {
+        return resolved_target(&home().join(".gemini").join("config").join("hooks.json"));
+    }
     let home_key = home_var(agent)?;
     let directory = nonempty_env(home_key)
         .map(PathBuf::from)
@@ -1361,7 +1472,10 @@ fn install_hooks_at(
         "{}.pre-hgs",
         path.file_name().unwrap().to_string_lossy()
     ));
-    let merged = if agent == "kimi" {
+    let merged = if agent == "agy" {
+        let cmd = agy_statusline::quote_free_command(&executable, &["__state", "hook"])?;
+        merge_agy(source, &path, &cmd)?
+    } else if agent == "kimi" {
         merge_kimi(source, &path, &mut || fresh_command(&executable)).map_err(|error| {
             if backup.is_file() {
                 format!("{error} Existing backup: {}", backup.display())
@@ -1506,7 +1620,27 @@ fn health_document_mode(original: &str, agent: &str, known: Option<Version>, win
     let mut conditional = false;
     // An hgs-like command for a program that is not hgs's in this scope.
     let mut unrecognised = false;
-    if agent == "kimi" {
+    if agent == "agy" {
+        let document: Value = if original.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(original).map_err(|_| "Invalid hook configuration")?
+        };
+        let object = document.as_object().ok_or("Invalid hook configuration")?;
+        if let Some(block) = object.get(AGY_HOOK_KEY).and_then(Value::as_object) {
+            for event in events("agy") {
+                for hook in agy_event_handlers(block, event) {
+                    if let Some(cmd) = hook.get("command").and_then(Value::as_str) {
+                        unrecognised |= unrecognised_program(cmd, None);
+                        if agy_tracking_command(cmd) {
+                            present.insert(event.to_owned());
+                            *counts.entry(event.to_owned()).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+    } else if agent == "kimi" {
         let document = original.parse::<toml_edit::DocumentMut>().map_err(|_| "Invalid hook configuration")?;
         if let Some(item) = document.get("hooks") {
             let tables = item.as_array_of_tables().ok_or("Invalid hook configuration")?;
@@ -1607,6 +1741,10 @@ fn repair_owned(
     known: Version,
     executable: &str,
 ) -> Result<Option<String>> {
+    if agent == "agy" {
+        let cmd = agy_statusline::quote_free_command(executable, &["__state", "hook"])?;
+        return merge_agy(original, path, &cmd);
+    }
     if agent == "kimi" {
         let health = health_document_mode(original, agent, Some(known), cfg!(windows))?;
         if health["unrecognised_tracking"] == true {
@@ -2011,21 +2149,129 @@ fn advisor_context_event(agent: &str, event: &Value, accepts_input: bool) -> Opt
     }
 }
 
+fn normalize_agy_event(event: &mut Value) -> Option<String> {
+    let is_agy = event.get("hookEventName").is_some()
+        || event.get("conversationId").is_some()
+        || nonempty_env("HGS_AGENT").as_deref() == Some("agy");
+    if !is_agy {
+        return None;
+    }
+    let raw_kind = event["hookEventName"]
+        .as_str()
+        .or_else(|| event["hook_event_name"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    if event
+        .get("session_id")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        if let Some(cid) = event
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            event["session_id"] = json!(cid);
+        }
+    }
+    let cid = event["session_id"].as_str().unwrap_or("").to_owned();
+    let raw_transcript = event
+        .get("transcriptPath")
+        .or_else(|| event.get("transcript_path"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if let Some(path) = agy_statusline::normalize_transcript_path(&raw_transcript, &cid) {
+        event["transcript_path"] = json!(path.to_string_lossy().into_owned());
+    }
+    if event
+        .get("model")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        if let Some(model) = event
+            .get("modelName")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            event["model"] = json!(model);
+            for effort in ["xhigh", "medium", "high", "low", "max"] {
+                if model.ends_with(&format!("-{effort}")) {
+                    event["effort"] = json!(effort);
+                    break;
+                }
+            }
+        }
+    }
+    if event
+        .get("prompt")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        if let Some(prompt) = event
+            .get("lastUserInput")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            event["prompt"] = json!(prompt);
+        }
+    }
+    if let Some(tool) = event.get("toolCall").and_then(Value::as_object).cloned() {
+        if let Some(id) = tool.get("id").and_then(Value::as_str) {
+            event["tool_use_id"] = json!(id);
+        }
+        if let Some(name) = tool.get("name").and_then(Value::as_str) {
+            event["tool_name"] = json!(name);
+        }
+        if let Some(args) = tool.get("args") {
+            event["tool_input"] = args.clone();
+        }
+    }
+    let mapped_kind = match raw_kind.as_str() {
+        "PreInvocation" => {
+            let invocation = event
+                .get("invocationNum")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if invocation == 0 && !string(event, "prompt").is_empty() {
+                "UserPromptSubmit"
+            } else {
+                "TurnStarted"
+            }
+        }
+        other => other,
+    };
+    event["hook_event_name"] = json!(mapped_kind);
+    Some(raw_kind)
+}
+
 pub(super) fn hook() -> Result<i32> {
     let (Some(name), Some(token)) = (nonempty_env("HGS_SESSION"), nonempty_env("HGS_RUN_ID"))
     else {
         return Ok(0);
     };
-    let event = stdin_json()?;
+    let mut event = stdin_json()?;
+    let agy_event = normalize_agy_event(&mut event);
     let mut output = StartOutput::default();
     let code = track(name, token, event, &mut output)?;
-    if code == 0 && !output.context.is_empty() {
-        let stdout = io::stdout();
-        agent_hint::output_for(
-            &format_agent(&output.agent, nonempty_env("HGS_AGENT")),
-            &mut stdout.lock(),
-            &output.context,
-        )?;
+    if code == 0 {
+        if let Some(raw_kind) = agy_event {
+            let reply = match raw_kind.as_str() {
+                "PreToolUse" => json!({"decision": "allow"}),
+                "SessionStart" if !output.context.is_empty() => {
+                    json!({"injectSteps": [{"content": output.context}]})
+                }
+                _ => json!({}),
+            };
+            println!("{reply}");
+        } else if !output.context.is_empty() {
+            let stdout = io::stdout();
+            agent_hint::output_for(
+                &format_agent(&output.agent, nonempty_env("HGS_AGENT")),
+                &mut stdout.lock(),
+                &output.context,
+            )?;
+        }
     }
     Ok(code)
 }
@@ -2099,7 +2345,9 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         return Ok(0);
     }
     let agent = string(&record, "agent");
-    if !events(agent).contains(&kind)
+    let agy_mapped = agent == "agy" && matches!(kind, "UserPromptSubmit" | "TurnStarted");
+    if !agy_mapped
+        && !events(agent).contains(&kind)
         && !versioned_events(agent).iter().any(|(event, _)| *event == kind)
     {
         return Ok(0);
@@ -4286,5 +4534,64 @@ mod tests {
                 assert_eq!(written["hooks"][event], json!([group.clone()]), "{event}");
             }
         }
+    }
+
+    #[test]
+    fn agy_hooks_merge_preserves_user_keys_and_uses_exact_schema() {
+        let original = r#"{"user-custom-hooks":{"Stop":[{"type":"command","command":"echo hi"}]}}"#;
+        let cmd = "C:/tools/hgs.exe __state hook";
+        let merged = merge_agy(original, Path::new("hooks.json"), cmd)
+            .unwrap()
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(parsed["user-custom-hooks"]["Stop"][0]["command"], "echo hi");
+        let block = &parsed[AGY_HOOK_KEY];
+        // Flat handler arrays
+        for ev in AGY_FLAT_EVENTS {
+            assert_eq!(block[ev][0]["type"], "command");
+            assert_eq!(block[ev][0]["command"], cmd);
+            assert_eq!(block[ev][0]["timeout"], 15);
+        }
+        // Matcher groups
+        for ev in AGY_MATCHER_EVENTS {
+            assert_eq!(block[ev][0]["matcher"], "*");
+            assert_eq!(block[ev][0]["hooks"][0]["command"], cmd);
+        }
+        // Idempotent second merge
+        assert!(merge_agy(&merged, Path::new("hooks.json"), cmd)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn agy_camel_case_events_normalize_to_zerus_schema() {
+        let mut pre = json!({
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "hookEventName": "PreInvocation",
+            "invocationNum": 0,
+            "modelName": "gemini-4-neon-high",
+            "lastUserInput": "Hello world"
+        });
+        assert_eq!(normalize_agy_event(&mut pre).as_deref(), Some("PreInvocation"));
+        assert_eq!(pre["session_id"], "11111111-2222-3333-4444-555555555555");
+        assert_eq!(pre["hook_event_name"], "UserPromptSubmit");
+        assert_eq!(pre["prompt"], "Hello world");
+        assert_eq!(pre["model"], "gemini-4-neon-high");
+        assert_eq!(pre["effort"], "high");
+
+        let mut tool = json!({
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "id": "call_1",
+                "name": "run_command",
+                "args": {"CommandLine": "echo hi"}
+            }
+        });
+        assert_eq!(normalize_agy_event(&mut tool).as_deref(), Some("PreToolUse"));
+        assert_eq!(tool["hook_event_name"], "PreToolUse");
+        assert_eq!(tool["tool_use_id"], "call_1");
+        assert_eq!(tool["tool_name"], "run_command");
+        assert_eq!(tool["tool_input"]["CommandLine"], "echo hi");
     }
 }

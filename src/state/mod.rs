@@ -5,6 +5,7 @@
 mod answer_channel;
 mod agent_hint;
 pub(crate) mod advisor_settings;
+mod agy_statusline;
 pub(crate) mod retired_agy;
 mod archive;
 mod native_archive_store;
@@ -391,7 +392,7 @@ pub(crate) fn host_state_root() -> PathBuf {
 }
 
 pub(super) type Result<T> = std::result::Result<T, String>;
-pub(super) const AGENTS: &[&str] = &["claude", "codex", "kimi"];
+pub(super) const AGENTS: &[&str] = &["claude", "codex", "kimi", "agy"];
 
 /// The entry points other modules call fail first where this computer runs no
 /// local sessions (a Windows control console), as they always have there.
@@ -2270,6 +2271,9 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
     }
     if command == "statusline" {
         return claude_statusline::run();
+    }
+    if command == "agy-statusline" {
+        return agy_statusline::run();
     }
     if command == "voice" {
         return voice::dispatch(args);

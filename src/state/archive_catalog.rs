@@ -883,7 +883,7 @@ fn page_with_bounds(
 }
 
 fn supported_provider(provider: &Value) -> bool {
-    matches!(provider.as_str(),Some("codex"|"claude"|"kimi"))
+    matches!(provider.as_str(), Some("codex" | "claude" | "kimi" | "agy"))
 }
 /// The authoritative archive reader already rejects providers outside AGENTS
 /// before indexing/counting. Keep its bounded totals and cursors unchanged.

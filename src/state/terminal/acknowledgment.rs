@@ -33,7 +33,7 @@ fn bounded(path: &Path, limit: u64) -> Result<Option<Value>> {
 
 pub(crate) fn pending(record: &Value) -> Result<PendingInput> {
     if !cfg!(any(target_os = "linux", target_os = "macos"))
-        || !matches!(string(record, "agent"), "claude" | "codex" | "kimi")
+        || !matches!(string(record, "agent"), "claude" | "codex" | "kimi" | "agy")
         || string(record, "conversation_id").is_empty()
         || string(record, "conversation_state") == "unknown"
         || !string(record, "expected_id").is_empty()
