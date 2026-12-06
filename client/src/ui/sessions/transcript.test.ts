@@ -1647,3 +1647,57 @@ it("orders Antigravity turns chronologically, deduplicates Stop vs agy_transcrip
   ]);
   expect(settled).toHaveLength(4);
 });
+
+it("folds first-turn Antigravity local row sent before conversation_id existed", () => {
+  const reqId = "bf181fa4-fd49-4be7-89f3-732858ca796a";
+  const runId = "4722929c-cdff-4039-b563-1bac8e9daf94";
+  const convId = "7a0d7901-78fa-4eb2-b801-87536fa6cd25";
+  const firstLocal = local("sent", false, {
+    id: reqId,
+    run_id: runId,
+    conversation_id: "",
+    text: "First message straight from Activity tab",
+    submitted_at: 1000.1,
+  });
+  const projection = createTranscriptProjection();
+  // Poll 1: local row submitted before conversation_id exists.
+  const pending = projection.build([], { run_id: runId }, [firstLocal]);
+  expect(pending).toMatchObject([
+    { id: `local-${reqId}`, kind: "user", body: "First message straight from Activity tab" },
+  ]);
+  // Poll 2: Rust drops local row when conversation_id appears, and journal reports SessionStart + UserPromptSubmit + Stop.
+  const events: ActivityEvent[] = [
+    { run_id: runId, seq: 1, type: "SessionStart", at: 1000.7, detail: "" },
+    {
+      run_id: runId,
+      conversation_id: convId,
+      seq: 2,
+      type: "UserPromptSubmit",
+      at: 1000.9,
+      detail: "First message straight from Activity tab",
+      message_text: "First message straight from Activity tab",
+      agy_terminal_request_id: reqId,
+    },
+    { run_id: runId, seq: 3, type: "Stop", at: 1004.0, detail: "Loud and clear!" },
+  ];
+  const summary = {
+    run_id: runId,
+    conversation_id: convId,
+    provider_messages: [
+      { source: "agy_transcript", type: "AgentMessage", at: 1000.95, message_id: "agy-step-1", agent_id: "", detail: "Loud and clear!" },
+    ],
+  };
+  const settled = projection.build(events, summary, []);
+  expect(settled.filter((item) => item.kind === "user")).toHaveLength(1);
+  expect(settled).toMatchObject([
+    { id: `local-${reqId}`, kind: "user", body: "First message straight from Activity tab", receipt: "Sent" },
+    { id: "s1", kind: "tool" },
+    { kind: "agent", body: "Loud and clear!" },
+  ]);
+  const reopened = createTranscriptProjection().build(events, summary, []);
+  expect(reopened).toMatchObject([
+    { id: "s1", kind: "tool" },
+    { kind: "user", body: "First message straight from Activity tab", receipt: "Sent" },
+    { kind: "agent", body: "Loud and clear!" },
+  ]);
+});

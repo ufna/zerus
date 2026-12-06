@@ -1113,9 +1113,14 @@ function outboxReceiptId(event: ActivityEvent): string | undefined {
 }
 
 function exactOutboxScope(event: ActivityEvent, target: OutboxIdentity, summary?: Record<string, unknown>): boolean {
-  return !!target.run_id && !!target.conversation_id
-    && (event.run_id ?? summary?.run_id) === target.run_id
-    && (event.conversation_id ?? summary?.conversation_id) === target.conversation_id;
+  if (!target.run_id || (event.run_id ?? summary?.run_id) !== target.run_id) return false;
+  const conversation = event.conversation_id ?? summary?.conversation_id;
+  if (!target.conversation_id) {
+    // A first-turn Antigravity message is sent before native conversation_id exists;
+    // its unique agy_terminal_request_id on the same run_id binds it to that first turn.
+    return !!agyTerminalReceiptId(event) && typeof conversation === "string" && !!conversation;
+  }
+  return conversation === target.conversation_id;
 }
 
 /** Use native evidence over a transport receipt. Two different native claims
