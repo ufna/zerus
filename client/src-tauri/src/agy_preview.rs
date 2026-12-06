@@ -90,10 +90,7 @@ pub async fn agy_preview_status() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn agy_preview_set(
-    on: bool,
-    screens: State<'_, Screens>,
-) -> Result<Value, String> {
+pub async fn agy_preview_set(on: bool, screens: State<'_, Screens>) -> Result<Value, String> {
     let reply = run_preview(if on { "on" } else { "off" }).await?;
     let verified = preview_shape(&reply, Some(on))?;
     let screens = screens.inner().clone();

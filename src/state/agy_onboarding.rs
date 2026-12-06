@@ -81,7 +81,8 @@ mod tests {
 
     #[test]
     fn detects_first_run_color_scheme_onboarding_as_readonly_card() {
-        let screen = "Welcome to Antigravity CLI!\n\nChoose your color scheme:\n  > terminal\n    dark\n";
+        let screen =
+            "Welcome to Antigravity CLI!\n\nChoose your color scheme:\n  > terminal\n    dark\n";
         assert!(matches_screen(screen));
         let record = json!({
             "agent": "agy",
@@ -92,6 +93,9 @@ mod tests {
         let q = card(&record).unwrap();
         assert_eq!(q["source"], SOURCE);
         assert_eq!(q["can_answer"], false);
-        assert!(q["question_id"].as_str().unwrap().starts_with("agy-onboarding:"));
+        assert!(q["question_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("agy-onboarding:"));
     }
 }

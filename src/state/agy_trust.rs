@@ -215,6 +215,11 @@ Antigravity CLI requires permission to read, edit, and execute files here.
     #[test]
     fn rejects_incomplete_or_mismatched_trust_screen() {
         assert!(parse(TRUST_SCREEN.replace("No, exit", "Other").as_str()).is_none());
-        assert!(parse(TRUST_SCREEN.replace("↑/↓ Navigate · enter Confirm", "").as_str()).is_none());
+        assert!(parse(
+            TRUST_SCREEN
+                .replace("↑/↓ Navigate · enter Confirm", "")
+                .as_str()
+        )
+        .is_none());
     }
 }

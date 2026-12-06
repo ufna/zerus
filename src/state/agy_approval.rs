@@ -18,11 +18,12 @@ struct Panel {
 }
 
 fn parse_numbered_option(row: &str, expected_num: usize) -> Option<(bool, String)> {
-    let (selected, rest) = if let Some(tail) = row.strip_prefix("> ").or_else(|| row.strip_prefix("❯ ")) {
-        (true, tail.trim_start())
-    } else {
-        (false, row)
-    };
+    let (selected, rest) =
+        if let Some(tail) = row.strip_prefix("> ").or_else(|| row.strip_prefix("❯ ")) {
+            (true, tail.trim_start())
+        } else {
+            (false, row)
+        };
     let prefix = format!("{expected_num}. ");
     let label = rest.strip_prefix(&prefix)?.trim();
     if label.is_empty() {
@@ -69,9 +70,7 @@ fn parse(screen: &str) -> Option<Panel> {
         return None;
     }
     let selected = selected?;
-    let has_nav = after[cursor..]
-        .iter()
-        .any(|row| row.contains("Navigate"));
+    let has_nav = after[cursor..].iter().any(|row| row.contains("Navigate"));
     if !has_nav {
         return None;
     }
@@ -193,9 +192,7 @@ pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Resul
         .as_array()
         .map(Vec::len)
         .unwrap_or(0);
-    let selected_id = answers[0]["selected_option_ids"][0]
-        .as_str()
-        .unwrap_or("");
+    let selected_id = answers[0]["selected_option_ids"][0].as_str().unwrap_or("");
     let chosen = selected_id
         .strip_prefix("choice_")
         .and_then(|n| n.parse::<usize>().ok())

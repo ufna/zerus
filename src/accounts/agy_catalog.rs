@@ -15,12 +15,9 @@ pub(crate) fn executable() -> Option<PathBuf> {
     if let Some(found) = executable_on_path() {
         return Some(found);
     }
-    for candidate in fallback_candidates() {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    fallback_candidates()
+        .into_iter()
+        .find(|candidate| candidate.is_file())
 }
 
 fn executable_on_path() -> Option<PathBuf> {
@@ -63,7 +60,11 @@ fn fallback_candidates() -> Vec<PathBuf> {
     out
 }
 
-fn capture_agy(program: &Path, args: &[&str], timeout_secs: u64) -> std::result::Result<(bool, Vec<u8>, Vec<u8>), String> {
+fn capture_agy(
+    program: &Path,
+    args: &[&str],
+    timeout_secs: u64,
+) -> std::result::Result<(bool, Vec<u8>, Vec<u8>), String> {
     let mut argv = vec![program.to_string_lossy().into_owned()];
     argv.extend(args.iter().map(|s| (*s).to_owned()));
     let mut cmd = platform::agent_command(&argv).unwrap_or_else(|_| {
@@ -466,7 +467,10 @@ pub(crate) fn models(config: &Config) -> Value {
     }
     let text = String::from_utf8_lossy(&stdout);
     let catalog = parse_models_output(&text);
-    if catalog["models"].as_array().is_some_and(|arr| !arr.is_empty()) {
+    if catalog["models"]
+        .as_array()
+        .is_some_and(|arr| !arr.is_empty())
+    {
         let cache_dir = config.dir.join("account-status");
         if private_dir(&cache_dir).is_ok() {
             if let Ok(mut file) = tempfile::NamedTempFile::new_in(&cache_dir) {

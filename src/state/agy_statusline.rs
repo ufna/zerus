@@ -22,8 +22,11 @@ fn short_path_windows(path: &str) -> Option<String> {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetShortPathNameW(lpszlongpath: *const u16, lpszshortpath: *mut u16, cchbuffer: u32)
-            -> u32;
+        fn GetShortPathNameW(
+            lpszlongpath: *const u16,
+            lpszshortpath: *mut u16,
+            cchbuffer: u32,
+        ) -> u32;
     }
 
     let wide: Vec<u16> = OsStr::new(path)
@@ -112,7 +115,10 @@ fn normalize_transcript_path_with_home(
         if direct.is_absolute() && direct.is_file() {
             return Some(direct);
         }
-        let fixed_slash = trimmed.replace("/.gemini/antigravity/brain/", "/.gemini/antigravity-cli/brain/");
+        let fixed_slash = trimmed.replace(
+            "/.gemini/antigravity/brain/",
+            "/.gemini/antigravity-cli/brain/",
+        );
         let fixed = fixed_slash.replace(
             "\\.gemini\\antigravity\\brain\\",
             "\\.gemini\\antigravity-cli\\brain\\",
@@ -239,7 +245,10 @@ pub(super) fn add_settings(argv: &mut Vec<String>, settings_path: &Path) {
     if argv.is_empty() {
         return;
     }
-    let at = argv.iter().position(|arg| arg == "--").unwrap_or(argv.len());
+    let at = argv
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(argv.len());
     argv.splice(
         at..at,
         [
@@ -262,7 +271,9 @@ fn clean_str(value: &Value, max_chars: usize) -> String {
 }
 
 fn positive_u64(value: &Value) -> Option<u64> {
-    value.as_u64().filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
+    value
+        .as_u64()
+        .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
 }
 
 fn build_sample(input: &Value, run_id: &str, observed_at: f64, home_dir: &Path) -> Value {
@@ -293,7 +304,9 @@ fn build_sample(input: &Value, run_id: &str, observed_at: f64, home_dir: &Path) 
         Value::Null
     };
     let agent_state = clean_str(&input["agent_state"], 64).to_ascii_lowercase();
-    let tool_confirmation_pending = input["tool_confirmation_pending"].as_bool().unwrap_or(false);
+    let tool_confirmation_pending = input["tool_confirmation_pending"]
+        .as_bool()
+        .unwrap_or(false);
     let cycle_mode = clean_str(&input["cycle_mode"], 64);
     let task_count = input["task_count"].as_u64().unwrap_or(0);
     let subagents = if input["subagents"].is_array() || input["subagents"].is_object() {
@@ -425,7 +438,9 @@ fn reconcile_session(name: &str, run_id: &str, sample: &Value, observed_at: f64)
     }
 
     let agent_state = sample["agent_state"].as_str().unwrap_or("");
-    let confirm = sample["tool_confirmation_pending"].as_bool().unwrap_or(false);
+    let confirm = sample["tool_confirmation_pending"]
+        .as_bool()
+        .unwrap_or(false);
     let desired: Option<(&str, &str, bool)> = if confirm {
         Some(("busy", "approval", false))
     } else {
@@ -529,7 +544,10 @@ pub(super) fn is_busy(record: &Value) -> bool {
     let Some(sample) = latest_sample(string(record, "run_id")) else {
         return false;
     };
-    if sample["tool_confirmation_pending"].as_bool().unwrap_or(false) {
+    if sample["tool_confirmation_pending"]
+        .as_bool()
+        .unwrap_or(false)
+    {
         return true;
     }
     matches!(
