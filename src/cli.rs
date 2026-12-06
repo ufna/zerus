@@ -293,6 +293,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        Mobile task media ABI: task-media-upload-v1
        Mobile task edit ABI: task-admitted-edit-v1
        hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
+       hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
        hgs paste <session> <pane> [client]   the tmux C-v binding; not for hand use
   cmd      claude | codex | kimi (know --resume) | opencode (native API) | sh (login shell) | any command
@@ -1538,6 +1539,10 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             Err(local_team_writer())
         }
         "team" => crate::teams::dispatch(&config, args, dry),
+        "preview" if (guarded || explicit_client) && crate::agy_preview::mutation(args) => {
+            Err(local_preview_writer())
+        }
+        "preview" => crate::agy_preview::dispatch(&config, args, dry),
         _ => launch(&config, command, args, &client, dry, None),
     }
 }
@@ -1946,7 +1951,6 @@ fn retired_agy_program(command: &str) -> bool {
 }
 
 fn retired_agy_route(command: &str, args: &[String], forwarding: bool) -> bool {
-    use state::retired_agy::{named, ACCOUNT};
     let (command, args) = if command == "--expect-machine" {
         let offset = if args.get(1).is_some_and(|arg| arg == "--client") { 3 } else { 1 };
         let Some((inner, rest)) = args.get(offset..).and_then(<[String]>::split_first) else {
@@ -1956,34 +1960,14 @@ fn retired_agy_route(command: &str, args: &[String], forwarding: bool) -> bool {
     } else {
         (command, args)
     };
-    let (command, args) = if command == "__state" {
+    let (command, _args) = if command == "__state" {
         let Some((inner, rest)) = args.split_first() else { return false };
         (inner.as_str(), rest)
     } else {
         (command, args)
     };
-    if retired_agy_program(command) || command == "agy-worker" {
-        return true;
-    }
-    if command == "account" {
-        return args.get(1).is_some_and(|id| id == ACCOUNT)
-            || args.windows(2).any(|pair| pair == ["--provider", "agy"]);
-    }
-    if LAUNCH_COMMANDS.contains(&command)
-        && args.split(|arg| arg == "--").next().unwrap_or_default()
-            .windows(2).any(|pair| pair == ["--account", ACCOUNT])
-    {
-        return true;
-    }
-    let target = if command == "delivery" && args.first().is_some_and(|op| op == "outbox-offer") {
-        args.get(1)
-    } else if retired_agy_session_command(command) || forwarding && command == "session-action" {
-        args.first()
-    } else {
-        None
-    };
-    target.is_some_and(|name| named(name) || name.starts_with("zerus://")
-        && crate::session_reference::Reference::parse(name).is_ok_and(|reference| named(&reference.name)))
+    let _ = forwarding;
+    command == "agy-worker"
 }
 
 /// The position and value of `--session-id` for a session command, refused
@@ -2341,7 +2325,7 @@ fn remote(
 /// Commands that act the same for an agent and the person (answer,
 /// interrupt, terminal input, `wait` with its ticket), or that refuse an
 /// unknown caller there (`parent`, `wait begin`), still forward.
-pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &["task", "team", "question-routing"];
+pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &["task", "team", "preview", "question-routing"];
 
 /// The command a forwarded call runs: past `--expect-machine ID [--client
 /// C]` and the private `__state` entry.
@@ -2397,6 +2381,13 @@ fn local_team_writer() -> Error {
     Error::new(
         1,
         "Run this Teams command locally on the computer that owns the team.",
+    )
+}
+
+fn local_preview_writer() -> Error {
+    Error::new(
+        1,
+        "Run this preview command locally on the computer you want to change.",
     )
 }
 
@@ -2533,6 +2524,11 @@ fn remote_via(
         .is_some_and(|(verb, words)| verb == "team" && crate::teams::mutation(words))
     {
         return Err(local_team_writer());
+    }
+    if routed_words(command, args)
+        .is_some_and(|(verb, words)| verb == "preview" && crate::agy_preview::mutation(words))
+    {
+        return Err(local_preview_writer());
     }
     person_only_forwarding(command, args)?;
     let login = account_sign_in(command, args);
@@ -4297,8 +4293,15 @@ fn launch(
     let switch_project = crate::swarm::SwitchProject::take_env();
     let experimental = gateway_recipe.is_some();
     let mut options = LaunchOptions::parse(args, global_dry)?;
-    if retired_agy_program(command) || options.account.as_deref() == Some(state::retired_agy::ACCOUNT) {
-        return Err(Error::new(1, state::retired_agy::RETIRED));
+    if retired_agy_program(command) && !crate::agy_preview::enabled(&config.state) {
+        return Err(Error::new(
+            1,
+            format!(
+                "{}: {}",
+                crate::agy_preview::INACTIVE_CODE,
+                crate::agy_preview::INACTIVE_MESSAGE
+            ),
+        ));
     }
     let (directory, project) = resolve_project(config, command, &options)?;
     let command_name = basename(command);
@@ -4855,23 +4858,18 @@ mod tests {
     }
 
     #[test]
-    fn retired_antigravity_old_client_routes_refuse_before_forwarding() {
+    fn retired_antigravity_worker_route_refuses_before_forwarding() {
         for words in [
-            &["agy", "/srv/example"][..],
-            &["/opt/example/agy", "/srv/example"],
-            &["account", "login", "native-agy"],
-            &["account", "ls", "--provider", "agy"],
-            &["--expect-machine", "machine", "--client", "peer", "account", "install", "native-agy"],
-            &["codex", "/srv/example", "--account", "native-agy"],
-            &["resume", "agy/project/tag", "--archive", "id"],
-            &["session-action", "agy/project/tag", "--json"],
-            &["__state", "agy-worker", "agy/project/tag"],
+            &["__state", "agy-worker", "agy/project/tag"][..],
+            &["--expect-machine", "machine", "__state", "agy-worker", "agy/project/tag"],
         ] {
             let args: Vec<String> = words[1..].iter().map(ToString::to_string).collect();
             assert!(super::retired_agy_route(words[0], &args, true), "{words:?}");
         }
         for words in [
-            &["codex", "/srv/example", "--", "--account", "native-agy"][..],
+            &["agy", "/srv/example"][..],
+            &["account", "ls", "--provider", "agy"],
+            &["codex", "/srv/example", "--", "--account", "native-agy"],
             &["opencode", "/srv/example", "--model", "google/gemini"],
             &["account", "ls"],
             &["inspect", "agy/project/tag", "--archive", "id"],

@@ -1384,3 +1384,6 @@ export const projectCloneStatus = (id: string) => desktop<import("./ui/screens/P
 export const projectCloneClose = (id: string) => desktop<void>("project_clone_close", {id});
 export const projectCloneStep = (id: string, step: "begin" | "check" | "retire", source: {url: string; parent: string; name: string}) => desktop<import("./ui/screens/ProjectCloneDialog").CloneView>("project_clone_step", {id, step, source});
 export const projectCloneUse = (id: string, project: string | null, name: string) => desktop<{outcome: EditOutcome; project: string; folder: string}>("project_clone_use", {id, project, name});
+
+export const agyPreviewStatus = () => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_status", {});
+export const agyPreviewSet = (on: boolean) => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_set", { on });

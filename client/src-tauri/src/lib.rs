@@ -8,6 +8,8 @@
 mod action_delay;
 #[cfg(feature = "live")]
 mod actions;
+#[cfg(feature = "live")]
+mod agy_preview;
 #[cfg(all(any(windows, test), feature = "live"))]
 mod active_app;
 #[cfg(feature = "live")]
@@ -1822,6 +1824,8 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         teams::teams_base,
         teams::teams_task_evidence,
         teams::teams_preview,
+        agy_preview::agy_preview_status,
+        agy_preview::agy_preview_set,
         task_details::task_details,
         task_details::task_reference,
         task_details::task_page,
