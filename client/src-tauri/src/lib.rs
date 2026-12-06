@@ -744,7 +744,10 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 if let Some(responder) = &startup.desktop_responder {
                     app.state::<commands::AppState>().set_desktop_responder(responder.clone());
                 }
-                std::fs::create_dir_all(&dir)?;
+                if let Err(error) = zerus_client_core::fsx::ensure_private_dir(&dir) {
+                    eprintln!("zerus-client: private data directory preparation failed: {error}");
+                    std::fs::create_dir_all(&dir)?;
+                }
                 let replay = std::env::var_os("ZERUS_CLIENT_REPLAY").is_some_and(|list| !list.is_empty());
                 app.manage(settings::open(app.handle(), &dir, replay));
                 if desktop_service::mode() {
