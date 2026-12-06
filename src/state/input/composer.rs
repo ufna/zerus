@@ -269,12 +269,43 @@ mod tests {
         );
         assert_eq!(read(&record("agy"), &idle_placeholder, 2, 1), Composer::Empty);
 
+        // Windows ConPTY 256-color first-turn placeholder (`38;5;103` slate gray).
+        let conpty_placeholder = format!(
+            "\x1b[38;5;239m{rule}\n\x1b[38;5;111m>\x1b[39m \x1b[38;5;103mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m\n\x1b[38;5;239m{rule}\n\x1b[38;5;103m? for shortcuts\x1b[39m   \x1b[38;5;215mauto\x1b[38;5;103m · Gemini 4 Neon · high\n"
+        );
+        assert_eq!(
+            read(&record("agy"), &conpty_placeholder, 2, 1),
+            Composer::Empty
+        );
+
+        // Truecolor muted placeholder (`38;2;135;135;175`).
+        let rgb_placeholder = format!(
+            "{rule}\n\x1b[38;2;135;175;255m>\x1b[39m \x1b[38;2;135;135;175mAuto mode: edits & safe commands auto-approved\x1b[39m\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
+        );
+        assert_eq!(read(&record("agy"), &rgb_placeholder, 2, 1), Composer::Empty);
+
         let user_draft = format!(
-            "{rule}\n> hello world\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
+            "{rule}\n\x1b[38;5;111m>\x1b[39m hello world\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
         );
         assert_eq!(
             read(&record("agy"), &user_draft, 13, 1),
             Composer::Text("hello world".into())
+        );
+
+        // Bright white or saturated syntax-colored draft text must never be mistaken for a placeholder.
+        let bright_draft = format!(
+            "{rule}\n\x1b[38;5;111m>\x1b[39m \x1b[38;5;231m/help\x1b[39m\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
+        );
+        assert_eq!(
+            read(&record("agy"), &bright_draft, 7, 1),
+            Composer::Text("/help".into())
+        );
+        let colored_draft = format!(
+            "{rule}\n\x1b[38;5;111m>\x1b[39m \x1b[38;5;111m@README.md\x1b[39m\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
+        );
+        assert_eq!(
+            read(&record("agy"), &colored_draft, 12, 1),
+            Composer::Text("@README.md".into())
         );
 
         let busy_footer = format!(

@@ -990,13 +990,33 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
                                     if parameters[i] == "48" {
                                         style.background = true;
                                     } else if parameters[i] == "38" {
-                                        style.muted_fg = parameters.get(i + 1) == Some(&"5")
-                                            && parameters.get(i + 2) == Some(&"8");
+                                        style.muted_fg =
+                                            is_muted_extended_fg(&parameters[i + 1..]);
                                     }
                                     i += if parameters.get(i + 1) == Some(&"2") {
                                         4
                                     } else {
                                         2
+                                    };
+                                }
+                                code if code.starts_with("38:") => {
+                                    let sub: Vec<_> = code.split(':').skip(1).collect();
+                                    style.muted_fg = match sub.as_slice() {
+                                        ["5", n] => n
+                                            .parse::<u8>()
+                                            .ok()
+                                            .is_some_and(is_muted_256_color),
+                                        ["2", r, g, b] | ["2", _, r, g, b] => {
+                                            match (
+                                                r.parse::<u8>(),
+                                                g.parse::<u8>(),
+                                                b.parse::<u8>(),
+                                            ) {
+                                                (Ok(r), Ok(g), Ok(b)) => is_muted_rgb(r, g, b),
+                                                _ => false,
+                                            }
+                                        }
+                                        _ => false,
                                     };
                                 }
                                 code if code.parse::<u8>().is_ok_and(|code| {
@@ -1025,6 +1045,55 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
         }
     }
     result
+}
+
+fn is_muted_extended_fg(params: &[&str]) -> bool {
+    match params.first().copied() {
+        Some("5") => params
+            .get(1)
+            .and_then(|value| value.parse::<u8>().ok())
+            .is_some_and(is_muted_256_color),
+        Some("2") => match (
+            params.get(1).and_then(|value| value.parse::<u8>().ok()),
+            params.get(2).and_then(|value| value.parse::<u8>().ok()),
+            params.get(3).and_then(|value| value.parse::<u8>().ok()),
+        ) {
+            (Some(r), Some(g), Some(b)) => is_muted_rgb(r, g, b),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn is_muted_256_color(code: u8) -> bool {
+    match code {
+        // Bright black (dark gray).
+        8 => true,
+        // 6x6x6 color cube: check low-chroma mid-tone gray/slate (e.g. agy's
+        // 38;5;103 first-turn placeholder #8787af).
+        16..=231 => {
+            const LEVELS: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+            let index = code - 16;
+            let r = LEVELS[(index / 36) as usize];
+            let g = LEVELS[((index / 6) % 6) as usize];
+            let b = LEVELS[(index % 6) as usize];
+            is_muted_rgb(r, g, b)
+        }
+        // 24-step grayscale ramp (0x08..=0xee).
+        232..=255 => {
+            let v = 8 + 10 * (code - 232);
+            is_muted_rgb(v, v, v)
+        }
+        _ => false,
+    }
+}
+
+fn is_muted_rgb(r: u8, g: u8, b: u8) -> bool {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    // Low-chroma mid-tone gray/slate: excludes dark text on light themes,
+    // bright/white text on dark themes, and saturated syntax-highlighted text.
+    (60..=195).contains(&max) && max - min <= 48
 }
 
 fn styled_row(row: &str) -> Vec<(char, bool)> {
