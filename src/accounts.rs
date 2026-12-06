@@ -1,4 +1,5 @@
 //! Named, per-machine native agent profiles. The catalog contains labels, never credentials.
+pub(crate) mod agy_catalog;
 pub(crate) mod budget;
 mod inspection;
 mod claude_usage;
@@ -118,7 +119,15 @@ pub fn default_account(config: &Config, provider: &str) -> Result<Option<String>
     Ok(decode(&read(config)?)?.defaults.get(provider).cloned())
 }
 fn native_id(id: &str) -> bool {
-    ["native-codex", "native-claude", "native-kimi", "native-dsh", "native-opencode"].contains(&id)
+    [
+        "native-codex",
+        "native-claude",
+        "native-kimi",
+        "native-dsh",
+        "native-opencode",
+        "native-agy",
+    ]
+    .contains(&id)
 }
 fn revision(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -156,7 +165,21 @@ pub fn home_var(provider: &str) -> Result<&'static str> {
     }
 }
 fn native_home(config: &Config, provider: &str) -> PathBuf {
-    if provider=="opencode" {return env::var_os("OPENCODE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(||env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(||Path::new(&config.home).join(".config")).join("opencode"));}
+    if provider == "opencode" {
+        return env::var_os("OPENCODE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| Path::new(&config.home).join(".config"))
+                    .join("opencode")
+            });
+    }
+    if provider == "agy" {
+        return Path::new(&config.home)
+            .join(".gemini")
+            .join("antigravity-cli");
+    }
     env::var(if provider == "dsh" {
         "DSH_HOME"
     } else {
@@ -181,12 +204,9 @@ fn profile_home(config: &Config, id: &str) -> PathBuf {
     config.dir.join("accounts").join(id)
 }
 fn lookup(config: &Config, id: &str) -> Result<(Profile, PathBuf, bool)> {
-    if id == retired_agy::ACCOUNT {
-        return Err(Error::new(1, retired_agy::RETIRED));
-    }
     let catalog = decode(&read(config)?)?;
     if let Some(provider) = id.strip_prefix("native-") {
-        if !["dsh","opencode"].contains(&provider) {
+        if !["dsh", "opencode", "agy"].contains(&provider) {
             home_var(provider)?;
         }
         return Ok((
@@ -221,7 +241,12 @@ pub(crate) fn hook_profile(config: &Config, id: &str) -> Result<(String, PathBuf
 }
 
 fn default_label(provider: &str) -> &'static str {
-    if provider=="opencode" {return "Native OpenCode configuration";}
+    if provider == "opencode" {
+        return "Native OpenCode configuration";
+    }
+    if provider == "agy" {
+        return "Native Antigravity account";
+    }
     if provider == "dsh" {
         "Native DeepSeek account"
     } else {
@@ -359,6 +384,36 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
         };
         rows.push(row);
     }
+    if wanted("agy") && crate::agy_preview::enabled(&config.state) {
+        let home = native_home(config, "agy");
+        let executable = agy_catalog::executable();
+        let installed = executable.is_some();
+        let (status, revision, _) = inspection::catalog_snapshot(config, "native-agy", "agy", &home);
+        let mut row = json!({
+            "id": "native-agy",
+            "provider": "agy",
+            "label": catalog
+                .native_labels
+                .get("native-agy")
+                .map(String::as_str)
+                .unwrap_or(default_label("agy")),
+            "home": home,
+            "account_status": status,
+            "auth_revision": revision,
+            "native": true,
+            "credential_file": false,
+            "auth_status": "unknown",
+            "portable": false,
+            "installed": installed,
+            "launch_supported": installed,
+            "permission_mode_supported": true,
+            "native_login_supported": true,
+        });
+        if let Some(path) = executable {
+            row["executable"] = json!(path);
+        }
+        rows.push(row);
+    }
     for row in &mut rows {
         let provider = row["provider"].as_str().unwrap_or("").to_owned();
         row["is_default"] = json!(row["id"].as_str() == Some(catalog.defaults.get(&provider).map(String::as_str).unwrap_or(&format!("native-{provider}"))));
@@ -422,7 +477,7 @@ pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// DeepSeek keep their native configuration: OpenCode refuses a Zerus mode,
 /// and DeepSeek's bypass needs its own confirmed setup.
 pub fn default_permission_mode(provider: &str) -> &'static str {
-    if matches!(provider, "claude" | "codex" | "kimi") { "bypass" } else { "provider" }
+    if matches!(provider, "claude" | "codex" | "kimi" | "agy") { "bypass" } else { "provider" }
 }
 
 /// Called before state lookup: a resumed/forked record still retains its original native home.
@@ -444,6 +499,7 @@ pub fn apply_permissions(provider: &str, mode: &str, argv: &mut Vec<String>) {
         "claude" => &["--permission-mode", "--dangerously-skip-permissions"],
         "codex" => &["--ask-for-approval", "-a", "--sandbox", "-s", "--full-auto", "--yolo", "--dangerously-bypass-approvals-and-sandbox"],
         "kimi" => &["--auto", "--yolo", "-y", "--plan"],
+        "agy" => &["--dangerously-skip-permissions", "--mode"],
         _ => &[],
     };
     if argv[..at].iter().any(|v|explicit.contains(&v.split('=').next().unwrap_or(""))) { return; }
@@ -451,6 +507,7 @@ pub fn apply_permissions(provider: &str, mode: &str, argv: &mut Vec<String>) {
         "claude" => &["--permission-mode", "bypassPermissions"],
         "codex" => &["--dangerously-bypass-approvals-and-sandbox"],
         "kimi" => &["--auto"],
+        "agy" => &["--dangerously-skip-permissions"],
         _ => &[],
     };
     argv.splice(at..at,values.iter().map(|v|(*v).to_owned()));
@@ -504,6 +561,9 @@ pub(crate) fn launch_home(config: &Config, id: &str, provider: &str) -> Result<(
     if !native && !home.is_dir() {
         return Err(Error::new(1, "Account profile home is missing; create the profile or log in first."));
     }
+    if provider == "agy" {
+        return Ok((home, String::new()));
+    }
     let unset = env::var(home_var(provider)?).ok().is_none_or(|s| s.is_empty());
     let recorded = if native && unset { String::new() } else { home.to_string_lossy().into_owned() };
     Ok((home, recorded))
@@ -522,6 +582,9 @@ pub fn select(config: &Config, id: &str, provider: &str) -> Result<Vec<String>> 
             1,
             "Account profile home is missing; create the profile or log in first.",
         ));
+    }
+    if provider == "agy" {
+        return Ok(vec![format!("HGS_ACCOUNT_ID={id}")]);
     }
     let key = home_var(provider)?;
     // On macOS Claude distinguishes an unset config dir from an explicitly set
@@ -614,7 +677,7 @@ pub(crate) fn model_settings(config: &Config, id: &str) -> Result<Value> {
     model_defaults::inspect(config, id)
 }
 /// The providers `account ls --provider` accepts.
-const PROVIDERS: [&str; 5] = ["codex", "claude", "kimi", "dsh", "opencode"];
+const PROVIDERS: [&str; 6] = ["codex", "claude", "kimi", "dsh", "opencode", "agy"];
 pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     let dry = dry || args.iter().any(|arg| arg == "--dry-run");
     let operation = args.first().map(String::as_str).unwrap_or("ls");
@@ -711,7 +774,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
         "rename"=>{
             let label=arg(args,"--label").ok_or_else(||Error::new(1,"Account name is required."))?.trim();validate_label(label)?;
             let _lock=locked(config)?;let bytes=read(config)?;check_revision(&bytes,args)?;let mut catalog=decode(&bytes)?;
-            if ["native-codex","native-claude","native-kimi","native-dsh","native-opencode"].contains(&id) {
+            if ["native-codex","native-claude","native-kimi","native-dsh","native-opencode","native-agy"].contains(&id) {
                 catalog.native_labels.insert(id.into(),label.into());
             } else {
                 catalog.profiles.get_mut(id).ok_or_else(||Error::new(1,"Account profile does not exist."))?.label=label.into();
@@ -771,6 +834,27 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
                 const GUIDANCE: &str = "Connect OpenCode providers with `opencode auth login` in a terminal on this computer";
                 if dry {println!("{GUIDANCE}");return Ok(0);}
                 return Err(Error::new(1,GUIDANCE));
+            }
+            if id=="native-agy" {
+                if !crate::agy_preview::enabled(&config.state) {
+                    return Err(Error::new(1, format!("{}: {}", crate::agy_preview::INACTIVE_CODE, crate::agy_preview::INACTIVE_MESSAGE)));
+                }
+                if crate::cli::agent_caller() {
+                    return Err(Error::new(1, "Sign in to Google Antigravity from a terminal outside an agent session."));
+                }
+                let (_, home, _) = lookup(config, id)?;
+                if dry {
+                    println!("{}", json!({"provider": "agy", "home": home, "arguments": []}));
+                    return Ok(0);
+                }
+                let program = agy_catalog::executable().ok_or_else(|| Error::new(1, "Antigravity CLI (agy) is not installed on this computer."))?;
+                let mut command = platform::agent_command(&[program.to_string_lossy().into_owned()])
+                    .unwrap_or_else(|_| Command::new(&program));
+                let code = platform::wait_interactive(&mut command)?;
+                if code == 0 {
+                    let _ = inspection::inspect(config, &["inspect".into(), id.into(), "--refresh".into()]);
+                }
+                return Ok(code);
             }
             let (p,home,native)=lookup(config,id)?; let key=home_var(&p.provider)?;
             let arguments: Vec<&str> = if p.provider == "claude" && !native { vec!["auth", "login", "--claudeai"] }
