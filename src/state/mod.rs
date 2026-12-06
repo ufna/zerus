@@ -458,13 +458,17 @@ fn recorded_agent_home(record: &Value) -> PathBuf {
     let provider = string(record, "agent");
     let configured = string(record, "agent_home");
     if configured.is_empty() {
-        home().join(if provider == "kimi" {
-            ".kimi-code".into()
-        } else {
-            format!(".{provider}")
-        })
+        default_agent_home(provider)
     } else {
         PathBuf::from(configured)
+    }
+}
+
+pub(super) fn default_agent_home(agent: &str) -> PathBuf {
+    match agent {
+        "kimi" => home().join(".kimi-code"),
+        "agy" => home().join(".gemini").join("antigravity-cli"),
+        _ => home().join(format!(".{agent}")),
     }
 }
 
@@ -478,6 +482,13 @@ pub(super) fn home_var(agent: &str) -> Result<&'static str> {
         "codex" => Ok("CODEX_HOME"),
         "kimi" => Ok("KIMI_CODE_HOME"),
         _ => Err(format!("unsupported agent: {agent}")),
+    }
+}
+
+pub(super) fn optional_home_var(agent: &str) -> Result<Option<&'static str>> {
+    match agent {
+        "agy" => Ok(None),
+        _ => home_var(agent).map(Some),
     }
 }
 

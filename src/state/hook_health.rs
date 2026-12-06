@@ -302,11 +302,7 @@ fn session_report_with_context(name: &str, input: &Value, include_context: bool)
         string(&record, "account_id").to_owned()
     };
     let directory = if string(&record, "agent_home").is_empty() {
-        home().join(if provider == "kimi" {
-            ".kimi-code".into()
-        } else {
-            format!(".{provider}")
-        })
+        default_agent_home(provider)
     } else {
         PathBuf::from(string(&record, "agent_home"))
     };

@@ -104,7 +104,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         None
     };
     let switch_project = crate::swarm::SwitchProject::take(&name).filter(|_| allocation.is_some());
-    home_var(&agent)?;
+    optional_home_var(&agent)?;
     let experimental = crate::claude_gateway::is_recipe(&base);
     let gateway = if experimental {
         if agent != "claude"
@@ -346,7 +346,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             startup_kind,
             launch: nonempty_env("HGS_LAUNCH_ID"),
             account: nonempty_env("HGS_ACCOUNT_ID"),
-            home: nonempty_env(home_var(&agent)?),
+            home: optional_home_var(&agent)?.and_then(nonempty_env),
             session: allocation.as_ref().map(|allocation| allocation.session()),
         });
         if experimental {
@@ -1282,10 +1282,9 @@ fn session_spec(
             nonempty_env("HGS_CLIENT").unwrap_or_else(|| "local".into()),
         ),
     ]);
-    environment.insert(
-        home_var(string(record, "agent"))?,
-        string(record, "agent_home").to_owned(),
-    );
+    if let Some(key) = optional_home_var(string(record, "agent"))? {
+        environment.insert(key, string(record, "agent_home").to_owned());
+    }
     Ok(backend::LaunchSpec {
         name: terminal,
         cwd: string(record, "launch_dir").to_owned(),
