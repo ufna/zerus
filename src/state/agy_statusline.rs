@@ -456,7 +456,11 @@ fn reconcile_session(name: &str, run_id: &str, sample: &Value, observed_at: f64)
             record["activity"] = json!(activity);
             record["phase"] = json!(phase);
             record["main_done"] = json!(main_done);
-            record["last_event_at"] = json!(observed_at);
+            // Keep `last_event_at` unset before the first conversation exists so
+            // `input::first_message_candidate` allows sending the opening prompt.
+            if !string(&record, "conversation_id").is_empty() {
+                record["last_event_at"] = json!(observed_at);
+            }
             if main_done {
                 record["active_tools"] = json!({});
             }

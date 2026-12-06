@@ -396,7 +396,7 @@ pub(in crate::state) fn agy_terminal_prompt(
         || string(record, "conversation_id").is_empty()
         || !string(event, "agent_id").is_empty()
         || !string(event, "keep_warm").is_empty()
-        || !previously_seen.as_f64().is_some_and(|at| at < submitted)
+        || previously_seen.as_f64().unwrap_or(0.0) >= submitted
         || !record["input_seen_at"].as_f64().is_some_and(|at| at > submitted)
     {
         return None;

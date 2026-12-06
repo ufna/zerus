@@ -457,7 +457,8 @@ impl Composers {
         // A later Activity frame or catalog update can replace the initial run.
         // Recheck the binding at Send as well as when accepting a fresh read.
         let stale_first = details["first_message_can_send"] == true
-            && ctx.row.agent == "codex" && details["conversation_id"].as_str().unwrap_or_default().is_empty()
+            && matches!(ctx.row.agent.as_str(), "codex" | "agy")
+            && details["conversation_id"].as_str().unwrap_or_default().is_empty()
             && (ctx.session.name != ctx.row.name || !first_input_details(&ctx.row, details));
         if supported && (ctx.awaiting_outbox_details || stale_first) {
             return ManualSend::Blocked(
