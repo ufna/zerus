@@ -5,7 +5,10 @@
 mod answer_channel;
 mod agent_hint;
 pub(crate) mod advisor_settings;
+mod agy_approval;
+mod agy_onboarding;
 mod agy_statusline;
+mod agy_trust;
 pub(crate) mod retired_agy;
 mod archive;
 mod native_archive_store;

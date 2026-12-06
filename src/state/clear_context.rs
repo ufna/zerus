@@ -655,7 +655,7 @@ fn command_row(agent: &str, row: &str, x: usize, command: &str) -> bool {
     let after=row.chars().skip(x).collect::<String>();
     match agent {
         "codex" => input::codex_prompt(before.trim()).is_some_and(|text|text.trim()==command) && after.trim().is_empty(),
-        "claude" => [format!("❯ {command}"),format!("> {command}")].iter().any(|prompt|prompt==before.replace('\u{a0}'," ").trim()) && after.trim().is_empty(),
+        "claude" | "agy" => [format!("❯ {command}"),format!("> {command}")].iter().any(|prompt|prompt==before.replace('\u{a0}'," ").trim()) && after.trim().is_empty(),
         // Kimi 2.1 shows an argument hint such as <instruction> after the command.
         "kimi" => before.trim()==format!("│ > {command}") && after.trim().strip_suffix('│').is_some_and(|hint|{
             let hint=hint.trim();

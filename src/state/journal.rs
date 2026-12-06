@@ -1099,7 +1099,7 @@ pub(super) fn terminal_chooser(record: &Value) -> Option<(Value, &'static str, &
         return None;
     }
     type Current = fn(&Value) -> Option<Value>;
-    let choosers: [(Current, &str, &str); 13] = [
+    let choosers: [(Current, &str, &str); 16] = [
         (claude_approval::current, "approval", "Claude is waiting for your tool or safety approval"),
         (claude_resume::current, "approval", "Claude is waiting for your conversation resume choice"),
         (claude_usage_limit::current, "input", "Claude is waiting for your usage-limit choice"),
@@ -1113,6 +1113,9 @@ pub(super) fn terminal_chooser(record: &Value) -> Option<(Value, &'static str, &
         (codex_goal_resume::current, "input", "Codex is waiting for your paused goal choice"),
         (kimi_trust::current, "approval", "Kimi is waiting for folder trust approval"),
         (kimi_cache_hint::current, "input", "Kimi is waiting for your context choice"),
+        (agy_onboarding::current, "input", "Antigravity is waiting for one-time color scheme setup in Terminal"),
+        (agy_trust::current, "approval", "Antigravity is waiting for folder trust approval"),
+        (agy_approval::current, "approval", "Antigravity is waiting for your tool approval"),
     ];
     choosers
         .into_iter()
@@ -1669,6 +1672,7 @@ pub(super) fn inspection_with(
         let mut usage = usage::read(&record);
         // Only for the model this inspection reports: a switch makes it stale.
         claude_statusline::apply(&record, string(&output, "model"), &mut usage);
+        agy_statusline::apply(&record, &mut usage);
         usage
     };
     output["session_clear"] = clear_context::event(&record).unwrap_or(Value::Null);

@@ -17,7 +17,7 @@ pub(crate) enum Composer {
 
 /// The agents whose composer can be read and cleared.
 pub(crate) fn supported(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "kimi")
+    matches!(agent, "claude" | "codex" | "kimi" | "agy")
 }
 
 /// Read-only listing precheck, never an input/admission proof. An unfamiliar
@@ -55,6 +55,7 @@ pub(crate) fn read(record: &Value, screen: &str, cursor_x: usize, cursor_y: usiz
     }
     let text = match agent {
         "claude" => claude_text(screen, cursor_y),
+        "agy" => agy_text(screen, cursor_y),
         // `codex_draft` reads plain rows; the empty check above needs the styles.
         "codex" => {
             let plain = screen
@@ -106,6 +107,46 @@ fn claude_text(screen: &str, cursor_y: usize) -> Option<String> {
         .collect::<Vec<_>>()
         .join("\n");
     Some(text.trim().to_owned())
+}
+
+/// Google Antigravity's composer between its two `─` rules: reads non-placeholder
+/// user text (ignoring SGR 90 / dim placeholder cells).
+fn agy_text(screen: &str, cursor_y: usize) -> Option<String> {
+    let raw_rows: Vec<&str> = screen.lines().collect();
+    let plain_rows: Vec<String> = raw_rows.iter().map(|row| settle::plain(row)).collect();
+    if cursor_y >= plain_rows.len() {
+        return None;
+    }
+    let top = (0..cursor_y)
+        .rev()
+        .find(|&index| settle::separator(&plain_rows[index]))?;
+    let bottom = (cursor_y + 1..plain_rows.len()).find(|&index| settle::separator(&plain_rows[index]))?;
+    let first_plain = &plain_rows[top + 1];
+    if !(first_plain.starts_with("> ") || first_plain == ">") {
+        return None;
+    }
+    let mut style = TerminalStyle::default();
+    for row in raw_rows.iter().take(top + 1) {
+        styled_cells(row, &mut style);
+    }
+    let mut out = Vec::new();
+    for (n, row) in raw_rows[top + 1..bottom].iter().enumerate() {
+        let cells = styled_cells(row, &mut style);
+        let skip = if n == 0 { 2 } else { 0 };
+        let line: String = cells
+            .iter()
+            .skip(skip)
+            .filter(|(ch, cell)| ch.is_whitespace() || (!cell.dim && !cell.muted_fg))
+            .map(|(ch, _)| *ch)
+            .collect();
+        let trimmed = if n == 0 {
+            line.trim_end().to_owned()
+        } else {
+            line.strip_prefix("  ").unwrap_or(&line).trim_end().to_owned()
+        };
+        out.push(trimmed);
+    }
+    Some(out.join("\n").trim().to_owned())
 }
 
 /// Kimi Code 2.x's boxed composer: ` │ > first` and ` │   more` rows inside
@@ -218,5 +259,27 @@ mod tests {
             read(&record("kimi"), " │ > text │\n", 9, 0),
             Composer::Unknown
         );
+    }
+
+    #[test]
+    fn agy_composer_treats_sgr90_placeholder_as_empty_and_rejects_busy_footer() {
+        let rule = "─".repeat(40);
+        let idle_placeholder = format!(
+            "{rule}\n> \x1b[90mAuto mode: edits & safe commands auto-approved\x1b[0m\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
+        );
+        assert_eq!(read(&record("agy"), &idle_placeholder, 2, 1), Composer::Empty);
+
+        let user_draft = format!(
+            "{rule}\n> hello world\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
+        );
+        assert_eq!(
+            read(&record("agy"), &user_draft, 13, 1),
+            Composer::Text("hello world".into())
+        );
+
+        let busy_footer = format!(
+            "⣻ Generating...\n{rule}\n> \n{rule}\nesc to cancel   auto · Gemini 4 Neon · high\n"
+        );
+        assert!(!composer_empty("agy", &busy_footer, 2, 2));
     }
 }

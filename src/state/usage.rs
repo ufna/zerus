@@ -105,6 +105,15 @@ fn buckets(source: &Value, provider: &str) -> Value {
                 ("cacheWriteTokens", "cache_write"),
             ],
         ),
+        "agy" => copy(
+            &mut out,
+            source,
+            &[
+                ("input_tokens", "uncached_input"),
+                ("cache_read_tokens", "cache_read"),
+                ("output_tokens", "output"),
+            ],
+        ),
         _ => {}
     }
     if provider != "codex" {
@@ -257,6 +266,22 @@ fn observe(state: &mut Value, event: &Value, provider: &str, conversation: &str)
                 cache_observation(state,event,&event["usage"],provider);
             } else if event["type"] == "token_counting.measured" {
                 if let Some(n) = number(&event["tokens"]) {
+                    state["context"]["used"] = json!(n);
+                }
+            }
+        }
+        "agy" if string(event, "source") == "MODEL"
+            && string(event, "type") == "PLANNER_RESPONSE" =>
+        {
+            let model = string(event, "model");
+            if !model.is_empty() {
+                state["model"] = json!(model);
+            }
+            let step_id = event["step_index"].as_u64().map(|n| format!("step-{n}"));
+            let sample = buckets(event, provider);
+            if !sample.as_object().is_none_or(|o| o.is_empty()) {
+                accumulate(state, sample, step_id.as_deref());
+                if let Some(n) = number(&state["last"]["input"]) {
                     state["context"]["used"] = json!(n);
                 }
             }
@@ -455,6 +480,13 @@ pub(super) fn read(record: &Value) -> Value {
                 .into_iter()
                 .next()
                 .ok_or("No native usage yet")?
+        } else if provider == "agy" {
+            if uuid::Uuid::parse_str(id).is_err() {
+                return Err("Native usage unavailable".into());
+            }
+            agy_statusline::normalize_transcript_path(string(record, "transcript"), id)
+                .filter(|p| p.is_absolute() && p.is_file())
+                .ok_or("Native transcript unavailable")?
         } else {
             if !["codex", "claude"].contains(&provider) || uuid::Uuid::parse_str(id).is_err() {
                 return Err("Native usage unavailable".into());

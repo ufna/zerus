@@ -732,7 +732,7 @@ impl ProcessCheck {
     }
 
     fn namespace_process(namespace: dsh::PidNamespace, record: &Value) -> Option<(u32, String)> {
-        if !matches!(string(record, "agent"), "claude" | "codex" | "kimi")
+        if !matches!(string(record, "agent"), "claude" | "codex" | "kimi" | "agy")
             || record["state"] == "archived"
             || effort::pending_applies(record)
         {
@@ -854,6 +854,18 @@ fn checked_bound_record_gate(
     if kimi_trust::current(&record).is_some() {
         return Err(Gate::Waiting { reason: "Kimi is waiting for folder trust approval. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::KimiTrust) });
     }
+    if agy_onboarding::current(&record).is_some() {
+        return Err(Gate::Waiting { reason: "Antigravity is waiting for one-time color scheme setup in Terminal before sending a message.".into(), dialog: None });
+    }
+    if agy_trust::current(&record).is_some() {
+        return Err(Gate::Waiting { reason: "Antigravity is waiting for folder trust approval. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::AgyTrust) });
+    }
+    if agy_approval::current(&record).is_some() {
+        return Err(Gate::Waiting { reason: "Antigravity is waiting for your tool approval. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::AgyApproval) });
+    }
+    if string(&record, "agent") == "agy" && admission != InputAdmission::Working && agy_statusline::is_busy(&record) {
+        return Err(Gate::Other("Antigravity is currently busy; wait for it to finish before running this action.".into()));
+    }
     let allow_working = admission == InputAdmission::Working;
     let first_message =
         allow_working && conversation_id.is_empty() && first_message_candidate(&record);
@@ -946,6 +958,7 @@ const SETTINGS_UNCONFIRMED: &str = "the agent did not react to the last model se
 #[derive(Clone, Copy, Default)]
 pub(super) struct TerminalStyle {
     pub(super) dim: bool,
+    pub(super) muted_fg: bool,
     background: bool,
     pub(super) inverse: bool,
 }
@@ -970,16 +983,27 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
                                 "2" => style.dim = true,
                                 "7" => style.inverse = true,
                                 "27" => style.inverse = false,
+                                "39" => style.muted_fg = false,
+                                "90" => style.muted_fg = true,
                                 "49" => style.background = false,
                                 "38" | "48" | "58" => {
                                     if parameters[i] == "48" {
                                         style.background = true;
+                                    } else if parameters[i] == "38" {
+                                        style.muted_fg = parameters.get(i + 1) == Some(&"5")
+                                            && parameters.get(i + 2) == Some(&"8");
                                     }
                                     i += if parameters.get(i + 1) == Some(&"2") {
                                         4
                                     } else {
                                         2
                                     };
+                                }
+                                code if code.parse::<u8>().is_ok_and(|code| {
+                                    (30..=37).contains(&code) || (91..=97).contains(&code)
+                                }) =>
+                                {
+                                    style.muted_fg = false;
                                 }
                                 code if code.parse::<u8>().is_ok_and(|code| {
                                     (40..=47).contains(&code) || (100..=107).contains(&code)
@@ -1085,6 +1109,19 @@ fn prompt_empty(agent: &str, row: &str, previous: &str, screen: &str, cursor: us
             });
             // The older Python kimi-cli uses an unboxed panel and mode footer.
             agent_mode && (cursor == 1 && plain.trim().is_empty() && previous.contains(" input "))
+        }
+        "agy" => {
+            let cells = styled_cells(row, &mut TerminalStyle::default());
+            let prev_trimmed = previous.trim();
+            let top_rule = prev_trimmed.chars().count() >= 12
+                && prev_trimmed.chars().all(|ch| "─━╌".contains(ch));
+            cursor == 2
+                && top_rule
+                && (plain.starts_with("> ") || plain == ">")
+                && cells
+                    .iter()
+                    .skip(2)
+                    .all(|(ch, style)| ch.is_whitespace() || style.dim || style.muted_fg)
         }
         _ => false,
     }
@@ -1473,6 +1510,44 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
     }) {
         return true;
     }
+    if agent == "agy" {
+        let mut style = TerminalStyle::default();
+        for row in lines.iter().take(cursor_y + 1) {
+            styled_cells(row, &mut style);
+        }
+        for (offset, row) in lines.iter().enumerate().skip(cursor_y + 1) {
+            let cells = styled_cells(row, &mut style);
+            let plain: String = cells.iter().map(|(ch, _)| ch).collect();
+            let trimmed = plain.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !plain.starts_with(char::is_whitespace)
+                && trimmed.chars().count() >= 12
+                && trimmed.chars().all(|ch| "─━╌".contains(ch))
+            {
+                let footer = lines
+                    .iter()
+                    .skip(offset + 1)
+                    .map(|line| {
+                        styled_row(line)
+                            .iter()
+                            .map(|(ch, _)| ch)
+                            .collect::<String>()
+                    })
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or_default();
+                return !footer.trim_start().to_ascii_lowercase().starts_with("esc to cancel");
+            }
+            if !cells
+                .iter()
+                .all(|(ch, cell)| ch.is_whitespace() || cell.dim || cell.muted_fg)
+            {
+                return false;
+            }
+        }
+        return false;
+    }
     let prompt_cells = styled_row(row);
     let placeholder = prompt_cells
         .iter()
@@ -1683,6 +1758,8 @@ pub(crate) enum Dialog {
     CodexRateLimit,
     CodexGoalResume,
     KimiTrust,
+    AgyTrust,
+    AgyApproval,
 }
 impl Dialog {
     /// The typed name the task command's answer carries.
@@ -1698,6 +1775,8 @@ impl Dialog {
             Dialog::CodexRateLimit => "codex_rate_limit",
             Dialog::CodexGoalResume => "codex_goal_resume",
             Dialog::KimiTrust => "kimi_trust",
+            Dialog::AgyTrust => "agy_trust",
+            Dialog::AgyApproval => "agy_approval",
         }
     }
     /// The clause a card's sentence names, for a typed name.
@@ -1713,6 +1792,8 @@ impl Dialog {
             Dialog::CodexRateLimit => "a rate limit choice",
             Dialog::CodexGoalResume => "a goal resume choice",
             Dialog::KimiTrust => "a folder trust approval",
+            Dialog::AgyTrust => "a folder trust approval",
+            Dialog::AgyApproval => "a tool approval",
         }
     }
 }
@@ -1731,6 +1812,8 @@ pub(crate) fn dialog_clause(name: &str) -> Option<&'static str> {
         "codex_rate_limit" => Some(Dialog::CodexRateLimit.clause()),
         "codex_goal_resume" => Some(Dialog::CodexGoalResume.clause()),
         "kimi_trust" => Some(Dialog::KimiTrust.clause()),
+        "agy_trust" => Some(Dialog::AgyTrust.clause()),
+        "agy_approval" => Some(Dialog::AgyApproval.clause()),
         _ => None,
     }
 }
