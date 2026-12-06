@@ -26,7 +26,7 @@ pub(crate) fn native(name: &str) -> bool {
 
 /// Activity synthesized by an owned native adapter replaces its current bounded window.
 pub(crate) fn replaces_history(name: &str) -> bool {
-    if retired_agy::named(name) {
+    if retired_agy::exists(name) {
         return true;
     }
     native(name)
@@ -35,7 +35,7 @@ pub(crate) fn replaces_history(name: &str) -> bool {
 /// `hgs inspect NAME --after AFTER --skip-processes`.
 pub(crate) fn inspect(name: &str, after: i64) -> Result<Value> {
     local_sessions()?;
-    if retired_agy::named(name) {
+    if retired_agy::exists(name) {
         return retired_agy::inspect(name);
     }
     if opencode::exists(name) {

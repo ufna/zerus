@@ -942,7 +942,7 @@ fn observed_summary(
     details: bool,
     replies: Option<&ListingReplies>,
 ) -> Value {
-    if record["backend"] == "agy" && !string(record, "archive_id").is_empty() {
+    if retired_agy::identity(record) {
         return retired_agy::row(record, None);
     }
     let mut output = normalized_activity(record, live_pane);
@@ -1485,7 +1485,7 @@ pub(super) fn inspection_with(
     } else {
         read(name)?
     };
-    if archive_id.is_some() && record["backend"] == "agy" {
+    if retired_agy::identity(&record) {
         drop(_guard);
         return Ok(retired_agy::row(&record, Some(after.max(0) as u64)));
     }

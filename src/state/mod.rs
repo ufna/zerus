@@ -1107,7 +1107,7 @@ pub fn fork_session(
 
 pub(crate) fn reference_details(name: &str, archive: &str, agent: &str) -> Result<Value> {
     local_sessions()?;
-    if archive.is_empty() && retired_agy::named(name) && agent.is_empty() {
+    if archive.is_empty() && retired_agy::exists(name) && agent.is_empty() {
         return retired_agy::inspect(name);
     }
     if archive.is_empty() && opencode::exists(name) {
@@ -2190,7 +2190,16 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
         return Err(retired_agy::RETIRED.into());
     }
     if let Some((name, rest)) = args.split_first().filter(|(name, _)| retired_agy::named(name)) {
-        if crate::cli::retired_agy_session_command(command) || matches!(command.as_str(), "inspect" | "exists") {
+        let retired = retired_agy::exists(name)
+            || (command == "inspect"
+                && rest
+                    .windows(2)
+                    .find(|pair| pair[0] == "--archive")
+                    .is_some_and(|pair| retired_agy::archive_exists(name, &pair[1])));
+        if retired
+            && (crate::cli::retired_agy_session_command(command)
+                || matches!(command.as_str(), "inspect" | "exists"))
+        {
             return retired_agy::dispatch(command, name, rest);
         }
     }

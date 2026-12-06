@@ -336,7 +336,11 @@ fn validate(request: &Request, name: &str) -> Result<()> {
 }
 
 fn perform(request: &Request, name: &str, scope: &Scope) -> Result<()> {
-    if retired_agy::named(name) {
+    if request
+        .archive_id
+        .as_deref()
+        .map_or_else(|| retired_agy::exists(name), |id| retired_agy::archive_exists(name, id))
+    {
         return Err(retired_agy::RETIRED.into());
     }
     if request.action == "terminate_shell" {
