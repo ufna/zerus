@@ -105,6 +105,8 @@ pub const SOURCES: &[&str] = &[
     "kimi_plan_review",
     "kimi_tool_approval",
     "kimi_wire",
+    "agy_trust",
+    "agy_tool_approval",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -335,6 +337,7 @@ fn startup_question_id(question_id: &str) -> bool {
         "codex-goal-resume:",
         "codex-trust:",
         "kimi-trust:",
+        "agy-trust:",
         "claude-trust:",
         "claude-permissions:",
         "claude-resume:",

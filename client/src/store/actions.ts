@@ -450,7 +450,7 @@ export function createActions(
   async function copyCommand(row: ActionRow): Promise<Outcome> {
     const live = current(row);
     if (!live) return failed(tr(GONE));
-    if (live.cmd === "agy") return failed(tr("Antigravity integration has been retired from Zerus."));
+    if (live.backend === "agy") return failed(tr("Antigravity integration has been retired from Zerus."));
     const archived = live.state === "archived";
     if (archived && !live.archiveId) return failed("nothing to copy");
     let command: string;

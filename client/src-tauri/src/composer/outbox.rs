@@ -302,7 +302,7 @@ fn claude_delivery_head(
 }
 
 fn supported_agent(agent: &str) -> bool {
-    matches!(agent, "codex" | "kimi" | "opencode" | "claude" | "dsh" | "deepseek")
+    matches!(agent, "codex" | "kimi" | "opencode" | "claude" | "dsh" | "deepseek" | "agy")
 }
 
 fn codex_work_phase(phase: Option<&str>) -> bool {

@@ -64,6 +64,7 @@ export interface ViewRow {
   native_readiness?: NativeReadiness;
   title?: string;
   agent?: string;
+  backend?: string;
   status?: string;
   caption?: string;
   phase?: string | null;
@@ -524,6 +525,7 @@ export type Outcome =
 
 /** The inspect fields that enable header actions (client/core `details.rs`). */
 export interface Details {
+  backend?: string;
   run_id: string;
   conversation_id: string;
   auth_required: boolean;

@@ -446,14 +446,6 @@ pub fn invocation(
     action: &Action,
     request_id: &str,
 ) -> Result<Invocation, String> {
-    if target.name.starts_with("agy/")
-        && !matches!(
-            action,
-            Action::MarkRead { .. } | Action::PauseAll { .. } | Action::ResumeAll { .. }
-        )
-    {
-        return Err(crate::launch::ANTIGRAVITY_RETIRED.into());
-    }
     let name = if matches!(action, Action::PauseAll { .. } | Action::ResumeAll { .. }) {
         String::new()
     } else {
@@ -959,9 +951,6 @@ pub(crate) fn scoped_lifecycle_invocation(
     local: u64,
     peer: u64,
 ) -> Result<Invocation, String> {
-    if target.name.starts_with("agy/") {
-        return Err(crate::launch::ANTIGRAVITY_RETIRED.into());
-    }
     if target.run_id.is_empty() {
         return Err("the session has no identified run".into());
     }
@@ -1673,6 +1662,9 @@ fn startup_request(question: &Value) -> bool {
         || (source == "codex_hooks_trust"
             && transport == "codex_tui"
             && id == format!("codex-hooks-trust:{hash}"))
+        || (source == "agy_trust"
+            && transport == "kimi_tui"
+            && id == format!("agy-trust:{hash}"))
         || (source == "codex_update"
             && transport == "codex_tui"
             && id == format!("codex-update:{hash}"))
@@ -2212,7 +2204,7 @@ pub fn outbox_status(
 ) -> Result<Invocation, String> {
     use sha2::{Digest, Sha256};
 
-    if !["opencode/", "claude/", "dsh/", "codex/", "kimi/"]
+    if !["opencode/", "claude/", "dsh/", "codex/", "kimi/", "agy/"]
         .iter()
         .any(|prefix| target.name.starts_with(prefix))
         || !matches!(
@@ -2653,7 +2645,7 @@ pub(crate) fn cleanup_line(stderr: &str) -> Option<WorktreeCleanup> {
 /// actions win; without them every operation is allowed except that an
 /// "opencode" session only renames and forgets.
 pub fn allowed(row: &ViewRow, operation: &str) -> bool {
-    if row.agent == "agy" || row.name.starts_with("agy/") {
+    if row.backend == "agy" {
         return false;
     }
     match &row.allowed_actions {
@@ -2668,7 +2660,7 @@ pub fn allowed(row: &ViewRow, operation: &str) -> bool {
 /// `NativeSessionCapabilities::action` with the inspection: its
 /// `allowed_actions` list wins over the row's.
 pub fn allowed_with(row: &ViewRow, details: &Value, operation: &str) -> bool {
-    if row.agent == "agy" || row.name.starts_with("agy/") {
+    if row.backend == "agy" || details.get("backend").and_then(Value::as_str) == Some("agy") {
         return false;
     }
     match details.get("allowed_actions").and_then(Value::as_array) {
@@ -4387,18 +4379,28 @@ mod tests {
     }
 
     #[test]
-    fn retired_antigravity_cannot_write_even_when_an_old_peer_reports_actions() {
+    fn retired_antigravity_acp_stays_readonly_while_pty_agy_allows_actions() {
         let t = Target {
             name: "agy/project/session".into(),
             ..target("old-peer")
         };
-        let row = ViewRow {
+        let legacy_row = ViewRow {
+            name: t.name.clone(),
+            agent: "agy".into(),
+            backend: "agy".into(),
+            ..ViewRow::default()
+        };
+        let details = json!({"allowed_actions":["resume","restore","terminate"]});
+        assert!(!allowed(&legacy_row, "resume"));
+        assert!(!allowed_with(&legacy_row, &details, "resume"));
+        let pty_row = ViewRow {
             name: t.name.clone(),
             agent: "agy".into(),
             ..ViewRow::default()
         };
-        let details = json!({"allowed_actions":["resume","restore","terminate"]});
-        assert!(!allowed_with(&row, &details, "resume"));
+        assert!(allowed_with(&pty_row, &details, "resume"));
+        let legacy_details = json!({"backend":"agy","allowed_actions":["resume"]});
+        assert!(!allowed_with(&pty_row, &legacy_details, "resume"));
         for action in [
             Action::Pause,
             Action::Resume,
@@ -4412,10 +4414,7 @@ mod tests {
                 expected_compaction_id: None,
             },
         ] {
-            assert_eq!(
-                invocation(&t, &action, "request").unwrap_err(),
-                crate::launch::ANTIGRAVITY_RETIRED
-            );
+            assert!(invocation(&t, &action, "request").is_ok());
         }
     }
 

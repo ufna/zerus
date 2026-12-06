@@ -52,8 +52,7 @@ impl Captured {
     pub fn valid(&self) -> bool {
         let t = &self.target;
         let archived = matches!(self.action, Action::ForgetArchive { .. });
-        !t.name.starts_with("agy/")
-            && bounded(&t.computer, 512, false)
+        bounded(&t.computer, 512, false)
             && bounded(&t.name, 512, true)
             && bounded(
                 &t.run_id,

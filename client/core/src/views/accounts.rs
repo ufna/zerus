@@ -316,7 +316,7 @@ fn launchable_for(entry: &FleetEntry, provider: &str, build: Style) -> bool {
         None | Some("") if local => build,
         platform => paths::of(platform, local),
     };
-    provider != "agy" && (style == Style::Posix || !matches!(provider, "dsh" | "opencode"))
+    style == Style::Posix || !matches!(provider, "dsh" | "opencode")
 }
 
 fn usage_ref(host: &ComputerId, raw: &Value) -> UsageRef {
@@ -342,8 +342,7 @@ pub fn refs(fleet: &[FleetEntry], state: &AccountsState) -> Vec<(UsageRef, bool)
         };
         for raw in items(data, "profiles").iter().take(PROFILES_PER_HOST) {
             let r = usage_ref(&entry.computer, raw);
-            if r.id != "native-agy"
-                && flag(raw, "installed")
+            if flag(raw, "installed")
                 && !r.id.is_empty()
                 && launchable(entry, &r.provider)
             {
@@ -800,7 +799,7 @@ pub fn host_profiles(
     for provider in &providers {
         for raw in &rows {
             if text(raw, "provider") != *provider
-                || matches!(text(raw, "id").as_str(), "" | "native-agy")
+                || text(raw, "id").is_empty()
             {
                 continue;
             }
@@ -814,7 +813,10 @@ pub fn host_profiles(
 
 /// AccountCatalog::named.
 fn named(label: &str) -> bool {
-    !label.is_empty() && label != "Default account" && label != "Native DeepSeek account"
+    !label.is_empty()
+        && label != "Default account"
+        && label != "Native DeepSeek account"
+        && label != "Native Antigravity account"
 }
 
 /// AccountCatalog::key, with or without the account ID.
@@ -1084,7 +1086,7 @@ pub fn project(
                 .iter()
                 .all(|field| items(data, field).len() <= PROFILES_PER_HOST);
         for raw in items(data, "profiles").iter().take(PROFILES_PER_HOST) {
-            if text(raw, "id") != "native-agy" && launchable(entry, &text(raw, "provider")) {
+            if launchable(entry, &text(raw, "provider")) {
                 let p = profile(entry, raw, state);
                 evidence.push(p.clone());
                 all.push(p);
@@ -1094,7 +1096,7 @@ pub fn project(
             .iter()
             .take(PROFILES_PER_HOST)
         {
-            if text(raw, "id") != "native-agy" && launchable(entry, &text(raw, "provider")) {
+            if launchable(entry, &text(raw, "provider")) {
                 evidence.push(profile(entry, raw, state));
             }
         }

@@ -226,7 +226,8 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
   /** The draft key of the session last opened; a view of another composer is an older answer. */
   let expected: string | undefined;
   let openedSession: SessionRef | undefined;
-  const retiredSession = () => !!view() && openedSession?.name.startsWith("agy/") === true;
+  const [retired, setRetired] = createSignal(false);
+  const retiredSession = () => !!view() && retired();
   let suggestionKey = "";
   let opens = 0;
   let inFlight = 0;
@@ -552,10 +553,11 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     queuedAnnouncement: () => queuedAnnouncement() !== undefined && queuedAnnouncement() === handle(),
     /** The status line: Qt's order, with the composer's own error and the typed length. */
     status: (): StatusLine => statusLine(view(), error(), tooLong(), hasContent()),
-    apply, receive,
+    apply, receive, retired: retiredSession, setRetired,
     async open(session: SessionRef | undefined) {
       if (closing()) return;
       openedSession = session ? { ...session } : undefined;
+      setRetired(false);
       setOpening((n) => n + 1);
       try {
         // The composer being left keeps what was typed: its edit goes first.

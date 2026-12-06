@@ -6,8 +6,8 @@ import { latest } from "./latest";
 // The Accounts screen and the Overview's account cards share one view from
 // the screens hub. The machine filter and the profile to select are UI state.
 
-/** Retired providers stay in the shared view for historical session marks, not account management. */
-export const activeAccounts = (rows: Account[]) => rows.filter((account) => account.provider !== "agy");
+/** Accounts exposed by the host catalog (Antigravity is already gated by the preview flag in hgs). */
+export const activeAccounts = (rows: Account[]) => rows;
 
 export const [accountsPage, setAccountsPage] = createSignal<AccountsView>(emptyAccounts());
 const pull = latest(setAccountsPage);

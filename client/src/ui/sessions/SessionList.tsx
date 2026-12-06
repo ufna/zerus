@@ -248,7 +248,7 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
   const mute = muteEntry(s), mark = markEntry(s), fresh = freshActionEntry(s);
   const archived = s.state === "archived";
   // A retired provider (Antigravity) offers no lifecycle at all.
-  const saved = (s.state === "paused" || s.state === "stopped") && s.cmd !== "agy";
+  const saved = (s.state === "paused" || s.state === "stopped") && s.backend !== "agy" && details?.backend !== "agy";
   const favoriteKey = favoriteIdentity(s), wasFavorite = favorite(s);
   return [
     ...(archived ? [] : [...(mark ? [mark] : []), ...(mute ? [mute] : []), { separator: true } as const]),

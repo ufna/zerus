@@ -75,8 +75,8 @@ describe("menuState change", () => {
     const replaced = menuState(drifted({ pause: true, stop: true, terminate: true }, "r2"), true, false, inspected);
     expect(replaced.change.enabled || replaced.stop.enabled || replaced.end.enabled).toBe(false);
   });
-  it("keeps retired Antigravity records read-only", () => {
-    const native = { agent: "agy", name: "agy/project/example", terminal_supported: false, resumable: false, allowed_actions: [] };
+  it("keeps retired Antigravity ACP records read-only while PTY agy supports lifecycle", () => {
+    const native = { agent: "agy", backend: "agy", name: "agy/project/example", terminal_supported: false, resumable: false, allowed_actions: [] };
     const saved = menuState(row({ ...native, state: "stopped" }), true, false);
     expect(saved.change.enabled).toBe(false);
     expect(menuState(row({ ...native, state: "stopped", resumable: true, allowed_actions: undefined }), true, false).change.enabled).toBe(false);
@@ -91,6 +91,11 @@ describe("menuState change", () => {
     const stale = row({ ...native, terminal_supported: true, terminal_attach_supported: true, terminal_attach_reported: true });
     expect(terminal(stale)).toBe(false);
     expect(terminalAfterResume(stale)).toBe(false);
+    const pty = row({ agent: "agy", name: "agy/project/pty", state: "paused", resumable: true, tracked: true });
+    expect(menuState(pty, true, false).change).toMatchObject({ label: "Resume session", enabled: true });
+    expect(terminal(row({ agent: "agy", name: "agy/project/pty", terminal_supported: true }))).toBe(true);
+    expect(terminalAfterResume(pty)).toBe(true);
+    expect(canStartStopped(pty, true, false)).toBe(true);
   });
   it("resumes a paused resumable session", () => {
     expect(menuState(row({ state: "paused" }), true, false).change).toMatchObject({ label: "Resume session", enabled: true });

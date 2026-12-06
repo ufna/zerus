@@ -2447,7 +2447,14 @@ impl Composers {
             .rows(&ctx.key)
             .iter()
             .find(|row| row.id == id && row.status == Status::Error)?;
-        if ctx.facts.cmd == "agy" {
+        if ctx.row.backend == "agy"
+            || ctx
+                .details
+                .as_deref()
+                .and_then(|d| d.get("backend"))
+                .and_then(Value::as_str)
+                == Some("agy")
+        {
             let (run, conversation) = ctx.action_identity();
             return (ctx.online
                 && !run.is_empty()
