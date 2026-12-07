@@ -704,6 +704,13 @@ fn options(record: &Value, model: &str) -> Vec<String> {
             .find(|option| option.id == model)
             .map(|option| option.efforts)
             .unwrap_or_default(),
+        "agy" => {
+            let models = agy_catalog();
+            agy_catalog_model_id(&models, model)
+                .and_then(|id| models.iter().find(|option| option.id == id))
+                .map(|option| option.efforts.clone())
+                .unwrap_or_default()
+        }
         _ => vec![],
     }
 }
@@ -723,11 +730,7 @@ fn safe_model(value: &str) -> bool {
         && !value.starts_with('-')
 }
 
-fn agy_catalog() -> Vec<ModelOption> {
-    let Ok(config) = crate::config::Config::load() else {
-        return Vec::new();
-    };
-    let path = config.dir.join("account-status").join("agy-models.json");
+fn agy_catalog_from_path(path: &Path) -> Vec<ModelOption> {
     let data = fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -763,6 +766,46 @@ fn agy_catalog() -> Vec<ModelOption> {
             })
         })
         .collect()
+}
+
+fn agy_catalog() -> Vec<ModelOption> {
+    let Ok(config) = crate::config::Config::load() else {
+        return Vec::new();
+    };
+    agy_catalog_from_path(&config.dir.join("account-status").join("agy-models.json"))
+}
+
+fn agy_catalog_model_id<'a>(models: &'a [ModelOption], raw: &str) -> Option<&'a str> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(found) = models.iter().find(|m| m.id == raw) {
+        return Some(found.id.as_str());
+    }
+    for suffix in ["-low", "-medium", "-high", "-xhigh", "-max"] {
+        if let Some(base) = raw.strip_suffix(suffix) {
+            if let Some(found) = models.iter().find(|m| m.id == base) {
+                return Some(found.id.as_str());
+            }
+        }
+    }
+    let stripped_label = raw
+        .rsplit_once(" (")
+        .and_then(|(head, tail)| {
+            let inside = tail.strip_suffix(')')?;
+            ["low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .any(|effort| inside.eq_ignore_ascii_case(effort))
+                .then_some(head.trim())
+        });
+    models
+        .iter()
+        .find(|m| {
+            m.label.eq_ignore_ascii_case(raw)
+                || stripped_label.is_some_and(|head| m.label.eq_ignore_ascii_case(head))
+        })
+        .map(|m| m.id.as_str())
 }
 
 fn catalog(record: &Value) -> Vec<ModelOption> {
@@ -1028,7 +1071,21 @@ pub(super) fn native_model(record: &Value) -> String { settings(record,true).mod
 
 pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
     let value = settings(record, live_pane);
-    let mut choices = options(record, &value.model);
+    let models = catalog(record);
+    let agy_settings_model = if string(record, "agent") == "agy" {
+        agy_catalog_model_id(&models, &value.model).map(str::to_owned)
+    } else {
+        None
+    };
+    let mut choices = if let Some(ref model_id) = agy_settings_model {
+        models
+            .iter()
+            .find(|option| &option.id == model_id)
+            .map(|option| option.efforts.clone())
+            .unwrap_or_default()
+    } else {
+        options(record, &value.model)
+    };
     // Codex deliberately requires its explicit advanced picker for Ultra.
     if string(record, "agent") == "codex" {
         choices.retain(|value| value != "ultra");
@@ -1042,7 +1099,6 @@ pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
             live_pane && process_alive(record),
         )
     };
-    let models = catalog(record);
     let settings_reason = settings_reason(record, &models);
     let when = if string(record, "agent") == "agy" || !live_pane || !process_alive(record) {
         "resume"
@@ -1053,14 +1109,18 @@ pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
     };
     let pending = &record["pending_settings"];
     let notice = if string(record, "agent") == "claude" { CLAUDE_NOTICE } else { "" };
-    json!({"model":value.model,"effort":value.effort,"effort_options":choices,
+    let mut out = json!({"model":value.model,"effort":value.effort,"effort_options":choices,
         "model_options":models.iter().map(|m| json!({"id":m.id,"label":m.label,"effort_options":m.efforts})).collect::<Vec<_>>(),
         "settings_change_supported":settings_reason.is_empty(),"settings_change_reason":settings_reason,
         "settings_change_notice":notice,"settings_scope":"session","settings_apply_when":when,
         "pending_model":string(pending,"model"),"pending_effort":string(pending,"effort"),
         "pending_settings_id":string(pending,"request_id"),
         "effort_change_supported":reason.is_empty(),"effort_change_reason":reason,
-        "effort_scope":"session"})
+        "effort_scope":"session"});
+    if let Some(model_id) = agy_settings_model {
+        out["settings_model"] = json!(model_id);
+    }
+    out
 }
 
 /// A live session's summary while a chooser that only the terminal shows
@@ -2322,7 +2382,7 @@ fn requested_model(record: &Value, request: &SettingsRequest) -> Result<(ModelOp
         return Err(reason.into());
     }
     let current = settings(record, true);
-    let id = request.model.as_deref().unwrap_or_else(|| {
+    let raw_id = request.model.as_deref().unwrap_or_else(|| {
         let pending = string(&record["pending_settings"], "model");
         if pending.is_empty() {
             &current.model
@@ -2330,6 +2390,11 @@ fn requested_model(record: &Value, request: &SettingsRequest) -> Result<(ModelOp
             pending
         }
     });
+    let id = if string(record, "agent") == "agy" {
+        agy_catalog_model_id(&models, raw_id).unwrap_or(raw_id)
+    } else {
+        raw_id
+    };
     let model = models
         .iter()
         .find(|m| m.id == id)
@@ -2555,6 +2620,11 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
     {
         return Err("pending settings changed; refresh before applying".into());
     }
+    if string(&record, "agent") == "agy" && agy_catalog().is_empty() {
+        if let Ok(config) = crate::config::Config::load() {
+            let _ = crate::accounts::agy_catalog::models(&config);
+        }
+    }
     let (model, effort) = requested_model(&record, &request)?;
     if request.expected_pending_id.is_some()
         && (string(&record["pending_settings"], "model") != model.id
@@ -2578,8 +2648,9 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
             apply_pending_settings(name, record, false)?;
             receipt["status"] = json!("applied");
         } else {
+            let is_agy = string(&record, "agent") == "agy";
             receipt["pending_settings_id"] = json!(pending_id);
-            receipt["apply_when"] = json!(if running { "ready" } else { "resume" });
+            receipt["apply_when"] = json!(if is_agy || !running { "resume" } else { "ready" });
         }
         atomic(&receipt_path, &receipt.to_string())?;
         println!("{receipt}");
@@ -2647,7 +2718,7 @@ fn schedule_settings(
 // inspect. It deliberately does nothing while the agent is still working.
 /// Whether [`apply_pending`] would type pending settings into the terminal.
 pub(super) fn pending_applies(record: &Value) -> bool {
-    record["pending_settings"].is_object() && ready(record)
+    string(record, "agent") != "agy" && record["pending_settings"].is_object() && ready(record)
 }
 
 pub(super) fn apply_pending(name: &str, record: Value) -> Result<Value> {
@@ -2834,7 +2905,11 @@ pub(super) fn resume_argv(record: &Value, mut args: Vec<String>) -> Vec<String> 
         args = clean;
         if string(record, "agent") == "agy" {
             let effort = settings["effort"].as_str().filter(|v| valid(v)).unwrap_or("");
-            let resolved = crate::accounts::agy_catalog::resolve_cli_model(model, effort, None);
+            let catalog = crate::config::Config::load()
+                .ok()
+                .and_then(|c| crate::accounts::agy_catalog::cached_models_json(&c));
+            let resolved =
+                crate::accounts::agy_catalog::resolve_cli_model(model, effort, catalog.as_ref());
             args.extend(["--model".into(), resolved]);
             if !effort.is_empty() {
                 args.extend(["--effort".into(), effort.into()]);
@@ -3997,5 +4072,121 @@ mod tests {
         assert_eq!(resume_argv(&record, args.clone()), args);
         let record = json!({"agent":"claude","conversation_id":"conversation","resume_settings":{"model":"claude-haiku-5-5","effort":"high"}});
         assert_eq!(resume_argv(&record, args), ["claude", "--resume", "conversation", "--name", "x", "--model", "claude-haiku-5-5", "--effort", "high"]);
+    }
+
+    #[test]
+    fn agy_catalog_resolves_models_and_save_for_resume_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        let status_dir = config_dir.join("account-status");
+        fs::create_dir_all(&status_dir).unwrap();
+        let models_json = json!({
+            "cached_at": 1_796_588_000u64,
+            "catalog": {
+                "models": [
+                    {
+                        "id": "gemini-4-neon",
+                        "label": "Gemini 4 Neon",
+                        "effort_options": ["low", "medium", "high", "xhigh"],
+                        "default_effort": "high",
+                        "raw_ids": {
+                            "low": "gemini-4-neon-low",
+                            "medium": "gemini-4-neon-medium",
+                            "high": "gemini-4-neon-high",
+                            "xhigh": "gemini-4-neon-xhigh"
+                        }
+                    },
+                    {
+                        "id": "gemini-pro-orchestrator-neon",
+                        "label": "Orchestrator (Neon)",
+                        "effort_options": [],
+                        "default_effort": "",
+                        "raw_ids": {}
+                    }
+                ],
+                "truncated": false
+            }
+        });
+        let cache_file = status_dir.join("agy-models.json");
+        fs::write(&cache_file, models_json.to_string()).unwrap();
+
+        let models = agy_catalog_from_path(&cache_file);
+        assert_eq!(agy_catalog_model_id(&models, "gemini-4-neon"), Some("gemini-4-neon"));
+        assert_eq!(agy_catalog_model_id(&models, "gemini-4-neon-high"), Some("gemini-4-neon"));
+        assert_eq!(agy_catalog_model_id(&models, "Gemini 4 Neon (High)"), Some("gemini-4-neon"));
+        assert_eq!(
+            agy_catalog_model_id(&models, "Orchestrator (Neon)"),
+            Some("gemini-pro-orchestrator-neon")
+        );
+
+        let record = json!({
+            "agent": "agy",
+            "run_id": "run-agy",
+            "conversation_id": "cid-agy",
+            "model": "Gemini 4 Neon (High)",
+            "effort": "high",
+            "pending_settings": {
+                "request_id": "11111111-2222-4333-8444-555555555555",
+                "model": "gemini-4-neon",
+                "effort": "xhigh"
+            },
+            "resume_settings": {
+                "model": "gemini-4-neon",
+                "effort": "xhigh"
+            }
+        });
+        assert!(!pending_applies(&record));
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::effort::tests::agy_summary_and_resume_argv_probe",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("HGS_CONFIG_DIR", &config_dir)
+            .env("HGS_STATE_DIR", dir.path().join("state"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn agy_summary_and_resume_argv_probe() {
+        let record = json!({
+            "agent": "agy",
+            "run_id": "run-agy",
+            "conversation_id": "cid-agy",
+            "model": "Gemini 4 Neon (High)",
+            "effort": "high",
+            "resume_settings": {
+                "model": "gemini-4-neon",
+                "effort": "xhigh"
+            }
+        });
+        let info = summary(&record, false);
+        assert_eq!(info["settings_change_supported"], true);
+        assert_eq!(info["settings_change_reason"], "");
+        assert_eq!(info["settings_apply_when"], "resume");
+        assert_eq!(info["settings_model"], "gemini-4-neon");
+        assert_eq!(info["effort_options"], json!(["low", "medium", "high", "xhigh"]));
+        assert_eq!(info["model_options"].as_array().unwrap().len(), 2);
+
+        let args: Vec<String> = ["agy", "--resume", "cid-agy", "--model", "gemini-4-neon-high", "--effort", "high"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            resume_argv(&record, args),
+            ["agy", "--resume", "cid-agy", "--model", "gemini-4-neon-xhigh", "--effort", "xhigh"]
+        );
     }
 }

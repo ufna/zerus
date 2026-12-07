@@ -429,6 +429,9 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
                 record["pending_settings"]["run_id"] = json!(token);
             }
             effort::restore_pending(&mut record)?;
+            if string(&record, "agent") == "agy" {
+                record.as_object_mut().unwrap().remove("pending_settings");
+            }
             if let Some(anchor) = previous.get("journal_name") {
                 record["journal_name"] = anchor.clone();
             }

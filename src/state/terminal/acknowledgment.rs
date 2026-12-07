@@ -44,7 +44,7 @@ pub(crate) fn pending(record: &Value) -> Result<PendingInput> {
         || input::input_typing(record).is_some()
         || input::send_in_flight(record)
         || !input::input_unconfirmed(record)
-        || record["pending_settings"].is_object()
+        || (record["pending_settings"].is_object() && string(record, "agent") != "agy")
         || input::settings_unconfirmed_metadata(record)
         || clear_context::awaiting_start(record)
         || compact_context::pending(record)

@@ -311,6 +311,9 @@ pub(crate) fn inspect_usage(config: &Config) -> Value {
             "status": "unavailable",
         }),
     };
+    if result["status"] == "ok" {
+        let _ = models(config);
+    }
     if result["status"] != "signed_out" {
         if let Some(identity) = cached_identity(&config.state) {
             result["identity"] = identity;
@@ -430,6 +433,20 @@ pub(crate) fn parse_models_output(text: &str) -> Value {
 
 fn models_cache_path(config: &Config) -> PathBuf {
     config.dir.join("account-status").join("agy-models.json")
+}
+
+/// Return true if the cached `agy models` catalog exists and has at least one model.
+pub(crate) fn has_models_cache(config: &Config) -> bool {
+    cached_models_json(config).is_some()
+}
+
+/// Read the cached `agy models` catalog from disk without spawning `agy`.
+pub(crate) fn cached_models_json(config: &Config) -> Option<Value> {
+    let cached = inspection::read_json(&models_cache_path(config));
+    cached["catalog"]["models"]
+        .as_array()
+        .filter(|arr| !arr.is_empty())
+        .map(|_| cached["catalog"].clone())
 }
 
 /// Read the cached `agy models` catalog, refreshing via `<agy> models` if missing or stale (>10m).

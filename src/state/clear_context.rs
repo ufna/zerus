@@ -707,7 +707,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         input::checked_terminal(&record,true)?;
         record
     };
-    if record["pending_settings"].is_object() {return Err("Wait for the pending model settings before clearing context".into());}
+    if record["pending_settings"].is_object() && string(&record, "agent") != "agy" {return Err("Wait for the pending model settings before clearing context".into());}
     let path=absolute_root()?.join("clear_receipts").join(format!("{uuid}.json"));
     if path.exists() {return Err("This clear was already attempted. Check Terminal before trying again".into());}
     recovery::cancel_for_input(&record)?;

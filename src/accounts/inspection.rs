@@ -910,6 +910,12 @@ pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
     let mut data = if profile.provider != "claude" && same && !refresh
         && now().saturating_sub(cached["data"]["checked_at"].as_u64().unwrap_or(0)) < 60
     {
+        if profile.provider == "agy"
+            && cached["data"]["status"] == "ok"
+            && !super::agy_catalog::has_models_cache(config)
+        {
+            let _ = super::agy_catalog::models(config);
+        }
         cached["data"].clone()
     } else {
         let mut data = match profile.provider.as_str() {
