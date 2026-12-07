@@ -783,6 +783,32 @@ fn startup_question_id(id: &str) -> bool {
     ["codex-sandbox:", "codex-hooks-trust:", "codex-update:", "codex-goal-resume:", "codex-trust:", "kimi-trust:", "claude-trust:", "claude-permissions:", "claude-resume:", "claude-usage-limit:", "agy-trust:", "agy-onboarding:"].iter().any(|prefix| id.starts_with(prefix))
 }
 
+fn has_native_response_identity(record: &Value, question: &Value) -> bool {
+    [
+        "codex_sandbox_setup",
+        "codex_hooks_trust",
+        "codex_update",
+        "codex_goal_resume",
+        "codex_rate_limit",
+        "codex_folder_trust",
+        "codex_async",
+        "kimi_wire",
+        kimi_plan::SOURCE,
+        kimi_approval::SOURCE,
+        "kimi_cache_hint",
+        "kimi_folder_trust",
+        "claude_folder_trust",
+        "claude_permission_mode",
+        "claude_resume",
+        "claude_usage_limit",
+        "claude_tool_approval",
+        agy_trust::SOURCE,
+        agy_approval::SOURCE,
+    ]
+    .contains(&string(question, "source"))
+        || (string(record, "agent") == "claude" && string(question, "source") == "hook")
+}
+
 const ANSWER_TARGET_CHANGED: &str = "session identity changed; refresh before answering";
 
 fn matching_record(name: &str, request: &AnswerRequest) -> Result<Value> {
@@ -987,10 +1013,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         if string(&question, "question_hash") != request.expected_question_hash {
             return Err("question changed; refresh before answering".into());
         }
-        if !(["codex_sandbox_setup", "codex_hooks_trust", "codex_update", "codex_goal_resume", "codex_rate_limit", "codex_folder_trust", "codex_async", "kimi_wire", kimi_plan::SOURCE, kimi_approval::SOURCE, "kimi_cache_hint", "kimi_folder_trust", "claude_folder_trust", "claude_permission_mode", "claude_resume", "claude_usage_limit", "claude_tool_approval"]
-            .contains(&string(&question, "source"))
-            || string(&record,"agent")=="claude" && string(&question,"source")=="hook")
-        {
+        if !has_native_response_identity(&record, &question) {
             return Err("this question has no native response identity; open Terminal".into());
         }
         let answers = validated_answers(&question, &request.answers)?;
@@ -1509,5 +1532,23 @@ mod tests {
             &answers,
             &json!({"type":"interaction.resolved","response":{"answers":{"What should we do?":"Review"}}})
         ));
+    }
+
+    #[test]
+    fn agy_trust_and_tool_approval_have_native_response_identity() {
+        let agy_record = json!({"agent": "agy"});
+        assert!(has_native_response_identity(
+            &agy_record,
+            &json!({"source": agy_trust::SOURCE})
+        ));
+        assert!(has_native_response_identity(
+            &agy_record,
+            &json!({"source": agy_approval::SOURCE})
+        ));
+        assert!(!has_native_response_identity(
+            &agy_record,
+            &json!({"source": "unknown_source"})
+        ));
+        assert!(startup_question_id("agy-trust:abc"));
     }
 }

@@ -123,7 +123,15 @@ fn card(record: &Value, panel: &Panel) -> Option<Value> {
         .options
         .iter()
         .enumerate()
-        .map(|(i, label)| json!({"id": format!("choice_{i}"), "label": label}))
+        .map(|(i, label)| {
+            let lower = label.to_ascii_lowercase();
+            let scope = if lower.contains("always allow") || lower.contains("persist") {
+                "broader"
+            } else {
+                "once"
+            };
+            json!({"id": format!("choice_{i}"), "label": label, "scope": scope})
+        })
         .collect();
     Some(json!({
         "question_id": format!("agy-approval:{hash}"),
@@ -134,6 +142,8 @@ fn card(record: &Value, panel: &Panel) -> Option<Value> {
         "conversation_id": record["conversation_id"],
         "created_at": 0,
         "source": SOURCE,
+        "approval": true,
+        "approval_choices": true,
         "can_answer": true,
         "answer_transport": "kimi_tui",
         "answer_unavailable_reason": "",
@@ -163,11 +173,13 @@ pub(super) fn current(record: &Value) -> Option<Value> {
     }
     // When statusLine telemetry has reported and explicitly says no confirmation is pending
     // while idle, skip expensive capture.
-    if let Some(sample) = agy_statusline::latest_sample(string(record, "run_id")) {
-        if !agy_statusline::confirmation_pending(record)
-            && sample["agent_state"].as_str() == Some("idle")
-        {
-            return None;
+    if string(record, "activity") == "idle" {
+        if let Some(sample) = agy_statusline::latest_sample(string(record, "run_id")) {
+            if !agy_statusline::confirmation_pending(record)
+                && sample["agent_state"].as_str() == Some("idle")
+            {
+                return None;
+            }
         }
     }
     let panel = parse(&kimi_tui_choice::capture(record).ok()?)?;
@@ -249,7 +261,14 @@ esc to cancel                                          accept-edits · Gemini 4 
         });
         let q = card(&record, &panel).unwrap();
         assert_eq!(q["source"], SOURCE);
-        assert_eq!(q["questions"][0]["options"][3]["id"], "choice_3");
+        assert_eq!(q["approval"], true);
+        assert_eq!(q["approval_choices"], true);
+        let opts = q["questions"][0]["options"].as_array().unwrap();
+        assert_eq!(opts[0]["scope"], "once");
+        assert_eq!(opts[1]["scope"], "broader");
+        assert_eq!(opts[2]["scope"], "broader");
+        assert_eq!(opts[3]["id"], "choice_3");
+        assert_eq!(opts[3]["scope"], "once");
     }
 
     #[test]

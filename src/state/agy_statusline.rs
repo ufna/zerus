@@ -447,7 +447,7 @@ fn reconcile_session_record(record: &mut Value, sample: &Value, observed_at: f64
     }
 
     let transcript = sample["transcript_path"].as_str().unwrap_or("");
-    if !transcript.is_empty() && transcript != string(record, "transcript") {
+    if !cid.is_empty() && !transcript.is_empty() && transcript != string(record, "transcript") {
         record["transcript"] = json!(transcript);
         changed = true;
     }
@@ -811,5 +811,34 @@ mod tests {
         apply(&record, &mut usage);
         assert_eq!(usage["context"]["used"], 14_300);
         assert_eq!(usage["context"]["limit"], 1_048_576);
+    }
+
+    #[test]
+    fn agy_reconcile_ignores_transcript_when_conversation_id_empty() {
+        let mut record = json!({
+            "agent": "agy",
+            "name": "agy/example/new",
+            "activity": "idle",
+            "phase": "idle",
+        });
+        let pre_cid = json!({
+            "conversation_id": "",
+            "transcript_path": "/placeholder/.gemini/antigravity/brain/.system_generated/logs/transcript.jsonl",
+            "agent_state": "idle",
+        });
+        let (changed, _) = reconcile_session_record(&mut record, &pre_cid, 100.0);
+        assert!(record.get("transcript").is_none());
+        let _ = changed;
+
+        let cid = "11111111-2222-3333-4444-555555555555";
+        let real_path = "/real/.gemini/antigravity-cli/brain/11111111-2222-3333-4444-555555555555/.system_generated/logs/transcript.jsonl";
+        let with_cid = json!({
+            "conversation_id": cid,
+            "transcript_path": real_path,
+            "agent_state": "idle",
+        });
+        let (changed, _) = reconcile_session_record(&mut record, &with_cid, 101.0);
+        assert!(changed);
+        assert_eq!(record["transcript"], real_path);
     }
 }
