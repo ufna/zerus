@@ -1153,9 +1153,19 @@ fn matches_reference(reference: &crate::session_reference::Reference, record: &V
 pub(crate) fn resolve_reference(reference: &crate::session_reference::Reference) -> Result<String> {
     local_sessions()?;
     let _guard = lock(None)?;
-    let mut candidates = if reference.archive.is_empty() { records()? }
-        else if let Some(store) = native_archive_store::named(&reference.name) { store.by_id(&reference.archive)?.into_iter().collect() }
-        else { archive::records()? };
+    let mut candidates = if reference.archive.is_empty() {
+        records()?
+    } else if let Some(store) = native_archive_store::named(&reference.name) {
+        if let Some(row) = store.by_id(&reference.archive)? {
+            vec![row]
+        } else if native_archive_store::is_hybrid_legacy(&reference.name) {
+            archive::records()?
+        } else {
+            Vec::new()
+        }
+    } else {
+        archive::records()?
+    };
     if reference.archive.is_empty() { candidates.extend(dsh::snapshots()?); candidates.extend(opencode::snapshots()?); }
     let mut matching = candidates.iter().filter(|record| matches_reference(reference, record));
     let first = matching.next().ok_or("The referenced conversation is no longer bound to a saved session; it may have been cleared or forgotten")?;
