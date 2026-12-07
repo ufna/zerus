@@ -116,7 +116,14 @@ fn buckets(source: &Value, provider: &str) -> Value {
         ),
         _ => {}
     }
-    if provider != "codex" {
+    if provider == "agy" {
+        if let Some(input) = sum(&out, &["uncached_input", "cache_read"]) {
+            out["input"] = json!(input);
+        }
+        if let Some(total) = sum(&out, &["input", "output"]) {
+            out["total"] = json!(total);
+        }
+    } else if provider != "codex" {
         if let Some(input) = sum(&out, &["uncached_input", "cache_read", "cache_write"]) {
             out["input"] = json!(input);
         }
@@ -340,10 +347,14 @@ pub(super) fn scan(path: &Path, cache_path: &Path, provider: &str, conversation:
         .unwrap_or(Value::Null);
     let mut offset = number(&state["offset"]).unwrap_or(0);
     let stamp = json!([identity.modified, identity.modified_nanos]);
+    let agy_stale = provider == "agy"
+        && state["totals"]["uncached_input"].is_number()
+        && state["totals"]["total"].is_null();
     if state["version"] != 5
         || state["fingerprint"] != fingerprint
         || offset > meta.len()
         || (state["size"] == meta.len() && state["stamp"] != stamp)
+        || agy_stale
     {
         state = json!({"version":5,"fingerprint":fingerprint,"totals":{},"seen":{},"context":{},"skipping":false});
         offset = 0;
@@ -685,6 +696,21 @@ mod tests {
         let result = dsh(&projections);
         assert_eq!(result["totals"]["total"], 135);
         assert_eq!(result["context"]["used"], 145);
+
+        let mut agy_state = json!({"totals":{},"seen":{},"context":{}});
+        let agy_step = json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-high",
+            "input_tokens": 2421,
+            "cache_read_tokens": 7807,
+            "output_tokens": 76
+        });
+        observe(&mut agy_state, &agy_step, "agy", "cid");
+        assert_eq!(agy_state["totals"]["input"], 10228);
+        assert_eq!(agy_state["totals"]["total"], 10304);
+        assert_eq!(agy_state["context"]["used"], 10228);
     }
     #[test]
     fn incremental_cache_handles_partial_append_rotation_and_kimi_mirrors() {

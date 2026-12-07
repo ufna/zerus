@@ -1410,10 +1410,18 @@ pub(super) fn restore_name_busy(name: &str) -> Result<bool> {
     Ok(live()?.contains_key(name) || storage::label_taken(name))
 }
 
+fn check_agy_preview(record: &Value) -> Result<()> {
+    if string(record, "agent") == "agy" && !crate::agy_preview::enabled(&root()) {
+        return Err(crate::agy_preview::INACTIVE_MESSAGE.into());
+    }
+    Ok(())
+}
+
 fn resume_archive(name: &str, id: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
     // A restore never creates the ID layout in P3a: it is written at its
     // label's path and needs a free label, whatever its archive says.
     let mut archived = archive::read_archive(name, id)?;
+    check_agy_preview(&archived)?;
     if archived["backend"] == "dsh" {
         return dsh::retirement::restore(&archived, dry, scope);
     }
@@ -1522,6 +1530,7 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         let mut stopped = Vec::new();
         for record in records()? {
             if !retired_agy::identity(&record)
+                && !(string(&record, "agent") == "agy" && !crate::agy_preview::enabled(&root()))
                 && !string(&record, "conversation_id").is_empty()
                 && !archive::equivalent(&record, &archived)
                 && !already_live(&record, &snapshot)?
@@ -1543,6 +1552,7 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         let slot = std::path::absolute(storage::record_path(&name)).map_err(|_| changed())?;
         let source = storage::selected_source::Snapshot::capture(&slot, &name).map_err(|_| changed())?;
         let record = source.record();
+        check_agy_preview(record)?;
         terminating::check_mutation(record)?;
         if already_live(record, &snapshot)? {
             if scope.is_some() {return Err("Session is already live; no resume was launched".into());}
@@ -1763,6 +1773,7 @@ pub(super) fn fresh(args: &[String], dry: bool) -> Result<i32> {
     // Prepare from the exact raw frame that was fingerprinted. Ordinary
     // read() adds native/process projections which are not stored evidence.
     let record = source.record();
+    check_agy_preview(record)?;
     refuse_unsettled_clear(record)?;
     if !AGENTS.contains(&string(record, "agent")) {
         return Err(format!("{name}: only Claude, Codex and Kimi sessions can start fresh"));

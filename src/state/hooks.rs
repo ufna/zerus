@@ -2234,21 +2234,28 @@ fn normalize_agy_event(event: &mut Value) -> Option<String> {
         .get("invocationNum")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let last_user_input = event
+        .get("lastUserInput")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
     // `agy` sends `lastUserInput` on every hook (including SessionStart and
-    // Stop); only attach it as `prompt` on the initial PreInvocation turn start.
-    if raw_kind == "PreInvocation"
-        && invocation == 0
-        && event
-            .get("prompt")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-    {
-        if let Some(prompt) = event
-            .get("lastUserInput")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        {
-            event["prompt"] = json!(prompt);
+    // Stop); attach it as `prompt` on initial PreInvocation, and stash it on
+    // subsequent PreInvocations so `track()` can distinguish a new follow-up
+    // prompt from an internal model re-invocation within the same turn.
+    if raw_kind == "PreInvocation" {
+        if invocation == 0 {
+            if !last_user_input.is_empty()
+                && event
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                event["prompt"] = json!(last_user_input);
+            }
+        } else if !last_user_input.is_empty() {
+            event["_agy_followup_prompt"] = json!(last_user_input);
         }
     }
     if raw_kind == "Stop"
@@ -2337,7 +2344,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         .filter(|sid| !sid.is_empty() && !sid.chars().any(char::is_whitespace))
         .ok_or("hook did not supply a valid session_id")?.to_owned();
     let sid = session.as_str();
-    let kind_value = string(&event, "hook_event_name").to_owned();
+    let mut kind_value = string(&event, "hook_event_name").to_owned();
     let kind = kind_value.as_str();
     let _guard = lock(None)?;
     let panes = live()?;
@@ -2494,6 +2501,43 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     } else if sid != string(&record, "conversation_id") {
         return Ok(0);
     }
+    let is_agy = string(&record, "agent") == "agy";
+    let agy_confirmed_resume = is_agy
+        && !main_start
+        && !sid.is_empty()
+        && sid == string(&record, "conversation_id")
+        && !string(&record, "expected_id").is_empty()
+        && sid == string(&record, "expected_id");
+    if agy_confirmed_resume {
+        let map = record.as_object_mut().unwrap();
+        map.remove("expected_id");
+        map.remove("requested_id");
+        map.remove("session_end");
+        record["conversation_state"] = json!("active");
+    }
+    let agy_followup = event
+        .as_object_mut()
+        .and_then(|map| map.remove("_agy_followup_prompt"))
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if is_agy && kind_value == "TurnStarted" {
+        if !agy_followup.is_empty() && agy_followup != string(&record, "prompt") {
+            event["hook_event_name"] = json!("UserPromptSubmit");
+            event["prompt"] = json!(agy_followup);
+            kind_value = "UserPromptSubmit".to_owned();
+        } else {
+            record["activity"] = json!("busy");
+            record["phase"] = json!("working");
+            record["main_done"] = json!(false);
+            record["last_event_at"] = json!(now());
+            write(&mut record)?;
+            if agy_confirmed_resume {
+                archive::confirm_restore(&mut record)?;
+            }
+            return Ok(0);
+        }
+    }
+    let kind = kind_value.as_str();
     let resumed_clear_end = kind == "SessionEnd" && string(&event, "agent_id").is_empty()
         && clear_context::ending_resume(&record);
     let terminal_resume_end = kind == "SessionEnd" && string(&event,"agent_id").is_empty()
@@ -2626,9 +2670,9 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         archive::reserve_clear_source(&record)?;
     }
     write(&mut record)?;
-    if kind == "SessionStart" && string(&event, "agent_id").is_empty() {
+    if (kind == "SessionStart" && string(&event, "agent_id").is_empty()) || agy_confirmed_resume {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if !background && event["source"] == "clear" {
+        if !background && kind == "SessionStart" && event["source"] == "clear" {
             let _ = clear_context::send::settle_fresh_receipt(&record);
         }
         archive::confirm_restore(&mut record)?;
@@ -4658,5 +4702,18 @@ mod tests {
         assert_eq!(normalize_agy_event(&mut stop).as_deref(), Some("Stop"));
         assert_eq!(stop["hook_event_name"], "Stop");
         assert!(stop.get("prompt").is_none());
+
+        let mut followup = json!({
+            "conversationId": "11111111-2222-3333-4444-555555555555",
+            "hookEventName": "PreInvocation",
+            "invocationNum": 1,
+            "lastUserInput": "in"
+        });
+        assert_eq!(
+            normalize_agy_event(&mut followup).as_deref(),
+            Some("PreInvocation")
+        );
+        assert_eq!(followup["hook_event_name"], "TurnStarted");
+        assert_eq!(followup["_agy_followup_prompt"], "in");
     }
 }

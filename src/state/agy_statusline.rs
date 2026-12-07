@@ -394,29 +394,60 @@ fn record_identity(input: &Value, observed_at: f64) {
     }
 }
 
-fn reconcile_session(name: &str, run_id: &str, sample: &Value, observed_at: f64) {
-    let Ok(_guard) = lock(None) else {
-        return;
-    };
-    let Ok(Some(mut record)) = read_own_run(name, run_id) else {
-        return;
-    };
-    if string(&record, "agent") != "agy" {
-        return;
+fn reconcile_session_record(record: &mut Value, sample: &Value, observed_at: f64) -> (bool, bool) {
+    if string(record, "agent") != "agy" {
+        return (false, false);
     }
     let mut changed = false;
+    let mut confirmed_restore = false;
 
     let cid = sample["conversation_id"].as_str().unwrap_or("");
-    if !cid.is_empty() && cid != string(&record, "conversation_id") {
-        // Bind newly created or rotated (e.g. /clear or --resume) conversation_id.
-        record["conversation_id"] = json!(cid);
-        record["conversation_state"] = json!("active");
-        record.as_object_mut().unwrap().remove("expected_id");
-        changed = true;
+    if !cid.is_empty() {
+        let current = string(record, "conversation_id").to_owned();
+        let expected = string(record, "expected_id").to_owned();
+        if cid != current {
+            if expected.is_empty() || cid == expected || clear_context::awaiting_start(record) {
+                // Bind newly created or rotated (e.g. /clear or --resume) conversation_id.
+                record["conversation_id"] = json!(cid);
+                record["conversation_state"] = json!("active");
+                let cleanup_pending = clear_context::cleanup_pending(record);
+                let map = record.as_object_mut().unwrap();
+                for key in [
+                    "expected_id",
+                    "requested_id",
+                    "session_end",
+                    "pending_settings",
+                    "resume_settings",
+                    "compact_context_request",
+                    "active_tools",
+                    "prompt",
+                    "last_message",
+                    "input_pending_at",
+                    "input_pending_request",
+                    "input_pending_digest",
+                    "input_pending_text_sha256",
+                ] {
+                    map.remove(key);
+                }
+                if !cleanup_pending {
+                    map.remove("clear_context_request");
+                }
+                confirmed_restore = !string(record, "restore_archive_id").is_empty();
+                changed = true;
+            }
+        } else if !expected.is_empty() && cid == expected {
+            let map = record.as_object_mut().unwrap();
+            map.remove("expected_id");
+            map.remove("requested_id");
+            map.remove("session_end");
+            record["conversation_state"] = json!("active");
+            confirmed_restore = true;
+            changed = true;
+        }
     }
 
     let transcript = sample["transcript_path"].as_str().unwrap_or("");
-    if !transcript.is_empty() && transcript != string(&record, "transcript") {
+    if !transcript.is_empty() && transcript != string(record, "transcript") {
         record["transcript"] = json!(transcript);
         changed = true;
     }
@@ -426,13 +457,13 @@ fn reconcile_session(name: &str, run_id: &str, sample: &Value, observed_at: f64)
         .filter(|s| !s.is_empty())
         .or_else(|| sample["model"]["id"].as_str().filter(|s| !s.is_empty()))
         .unwrap_or("");
-    if !model.is_empty() && model != string(&record, "model") {
+    if !model.is_empty() && model != string(record, "model") {
         record["model"] = json!(model);
         changed = true;
     }
 
     let effort = sample["model"]["effort"].as_str().unwrap_or("");
-    if !effort.is_empty() && effort::valid(effort) && effort != string(&record, "effort") {
+    if !effort.is_empty() && effort::valid(effort) && effort != string(record, "effort") {
         record["effort"] = json!(effort);
         changed = true;
     }
@@ -452,13 +483,13 @@ fn reconcile_session(name: &str, run_id: &str, sample: &Value, observed_at: f64)
         }
     };
     if let Some((activity, phase, main_done)) = desired {
-        if string(&record, "activity") != activity || string(&record, "phase") != phase {
+        if string(record, "activity") != activity || string(record, "phase") != phase {
             record["activity"] = json!(activity);
             record["phase"] = json!(phase);
             record["main_done"] = json!(main_done);
             // Keep `last_event_at` unset before the first conversation exists so
             // `input::first_message_candidate` allows sending the opening prompt.
-            if !string(&record, "conversation_id").is_empty() {
+            if !string(record, "conversation_id").is_empty() {
                 record["last_event_at"] = json!(observed_at);
             }
             if main_done {
@@ -468,8 +499,19 @@ fn reconcile_session(name: &str, run_id: &str, sample: &Value, observed_at: f64)
         }
     }
 
-    if changed {
-        let _ = write(&mut record);
+    (changed, confirmed_restore)
+}
+
+fn reconcile_session(name: &str, run_id: &str, sample: &Value, observed_at: f64) {
+    let Ok(_guard) = lock(None) else {
+        return;
+    };
+    let Ok(Some(mut record)) = read_own_run(name, run_id) else {
+        return;
+    };
+    let (changed, confirmed_restore) = reconcile_session_record(&mut record, sample, observed_at);
+    if changed && write(&mut record).is_ok() && confirmed_restore {
+        let _ = archive::confirm_restore(&mut record);
     }
 }
 
@@ -595,6 +637,26 @@ pub(super) fn apply(record: &Value, usage: &mut Value) {
     if let Some(pct) = sample["used_percentage"].as_f64() {
         usage["context"]["used_percent"] = json!(pct);
     }
+    if usage["context"]["used"].is_null() {
+        let current = &sample["current_usage"];
+        let mut used = None;
+        if let Some(input_tokens) = current["input_tokens"].as_u64() {
+            let sum = input_tokens
+                .saturating_add(current["cache_read_input_tokens"].as_u64().unwrap_or(0))
+                .saturating_add(current["cache_creation_input_tokens"].as_u64().unwrap_or(0));
+            if sum > 0 {
+                used = Some(sum);
+            }
+        }
+        if used.is_none() {
+            if let Some(pct) = sample["used_percentage"].as_f64().filter(|p| *p > 0.0) {
+                used = Some(((pct / 100.0) * (limit as f64)).round() as u64);
+            }
+        }
+        if let Some(used) = used {
+            usage["context"]["used"] = json!(used);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -664,5 +726,90 @@ mod tests {
         assert_eq!(cmd, "C:/tools/bin/hgs.exe __state hook");
         assert!(!cmd.contains('"'));
         assert!(quote_free_command(r"C:\bad%path\hgs.exe", &["__state", "hook"]).is_err());
+    }
+
+    #[test]
+    fn agy_reconcile_confirms_resumed_expected_id_and_populates_context_used() {
+        let cid = "11111111-2222-3333-4444-555555555555";
+        let other = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let mut record = json!({
+            "agent": "agy",
+            "name": "agy/example/resumed",
+            "conversation_id": cid,
+            "expected_id": cid,
+            "restore_archive_id": "99999999-8888-4777-8666-555555555555",
+            "activity": "idle",
+            "phase": "idle",
+        });
+        let mismatch_sample = json!({
+            "conversation_id": other,
+            "agent_state": "idle",
+            "tool_confirmation_pending": false,
+            "model": {"display_name": "Gemini 4 Neon (High)", "effort": "high"},
+        });
+        let (changed, confirmed) = reconcile_session_record(&mut record, &mismatch_sample, 100.0);
+        assert_eq!(record["expected_id"], cid);
+        assert_eq!(record["conversation_id"], cid);
+        assert!(!confirmed);
+        let _ = changed;
+
+        let match_sample = json!({
+            "conversation_id": cid,
+            "agent_state": "idle",
+            "tool_confirmation_pending": false,
+            "model": {"display_name": "Gemini 4 Neon (High)", "effort": "high"},
+            "context_window_size": 1_048_576,
+            "used_percentage": 1.375,
+            "current_usage": {"input_tokens": 10_300, "cache_read_input_tokens": 4_000}
+        });
+        let (changed, confirmed) = reconcile_session_record(&mut record, &match_sample, 101.0);
+        assert!(changed);
+        assert!(confirmed);
+        assert!(record.get("expected_id").is_none());
+        assert_eq!(record["conversation_state"], "active");
+
+        let usage_sample = json!({
+            "source": "agy_statusline",
+            "run_id": "run-1",
+            "conversation_id": cid,
+            "context_window_size": 1_048_576,
+            "used_percentage": 1.375,
+            "current_usage": {"input_tokens": 10_300, "cache_read_input_tokens": 4_000},
+            "model": {"display_name": "Gemini 4 Neon (High)"},
+            "observed_at": 101.0,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::agy_statusline::tests::agy_apply_context_used_probe",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("HGS_STATE_DIR", dir.path().join("state"))
+            .env("ZERUS_AGY_SL_SAMPLE", usage_sample.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn agy_apply_context_used_probe() {
+        let raw = std::env::var("ZERUS_AGY_SL_SAMPLE").unwrap();
+        let sample: Value = serde_json::from_str(&raw).unwrap();
+        record_sample(&sample, "run-1", 101.0).unwrap();
+        let record = json!({"agent": "agy", "run_id": "run-1", "conversation_id": sample["conversation_id"]});
+        let mut usage = json!({"status": "ok", "context": {}});
+        apply(&record, &mut usage);
+        assert_eq!(usage["context"]["used"], 14_300);
+        assert_eq!(usage["context"]["limit"], 1_048_576);
     }
 }
