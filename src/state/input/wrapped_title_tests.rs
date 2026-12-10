@@ -328,3 +328,34 @@ fn terminal_gate_uses_actual_width_and_stable_pinned_claim_without_keys() {
         );
     }
 }
+
+#[test]
+fn codex_wrapped_native_title_after_a_closing_rule_is_an_empty_composer() {
+    // Codex 0.174.0, 80x24, after its first turn. The unshaded composer is
+    // closed by a full-width rule and the named thread wraps onto a second
+    // footer row. Folder and title are synthetic at the captured widths.
+    let frame = include_str!("../../../tests/fixtures/codex-composer-bordered-title-wrap-0174.txt");
+    let record = json!({"agent":"codex","model":"gpt-6.1-sol","cwd":"/fixtures/with spaces"});
+    assert_eq!(frame.lines().count(), 24);
+    // Three footer rows need the native-width read; one frame alone refuses.
+    assert!(!composer_empty_for_model("codex", frame, 2, 19, Some("gpt-6.1-sol")));
+    assert!(codex_wrapped_columns(&record, frame, 2, 19).is_some());
+    assert!(codex_wrapped_empty(&record, frame, 2, 19, 80));
+    for changed in [
+        frame.replace("PONG-", "PONG- keep"),
+        frame.replace("Ask Codex to do anything", "\x1b[22mKeep this draft"),
+        frame.replace("4 warnings", "0 warnings"),
+        replace_row(frame, 19, "› Keep this draft"),
+        replace_row(frame, 19, "› 1. Approve these changes?"),
+        replace_row(frame, 20, "  Keep this draft continuation"),
+        replace_row(frame, 20, "Unexpected panel row"),
+        replace_row(frame, 21, "  gpt-6.1-sol · /fixtures/another · Reply with the single word PONG-"),
+    ] {
+        assert!(!codex_wrapped_empty(&record, &changed, 2, 19, 80), "{changed:?}");
+    }
+    assert!(!codex_wrapped_empty(&record, frame, 3, 19, 80));
+    assert!(!codex_wrapped_empty(&record, frame, 2, 20, 80));
+    let mut other = record.clone();
+    other["cwd"] = json!("/fixtures/another");
+    assert!(!codex_wrapped_empty(&other, frame, 2, 19, 80));
+}

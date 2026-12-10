@@ -1328,9 +1328,17 @@ pub(super) fn codex_wrapped_empty(
             (plain, unshaded, unfaded)
         })
         .collect();
-    let Some(first) = (y + 1..rows.len()).find(|&i| !rows[i].0.trim().is_empty()) else {
+    let Some(mut first) = (y + 1..rows.len()).find(|&i| !rows[i].0.trim().is_empty()) else {
         return false;
     };
+    // Since 0.174 an unshaded composer ends at a full-width rule under the
+    // prompt; the footer starts below it.
+    if settle::separator(&rows[first].0) {
+        let Some(next) = (first + 1..rows.len()).find(|&i| !rows[i].0.trim().is_empty()) else {
+            return false;
+        };
+        first = next;
+    }
     if first + 2 >= rows.len() {
         return false;
     }
@@ -1510,6 +1518,13 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
             continue;
         }
         if plain.trim().is_empty() {
+            previous_blank = true;
+            continue;
+        }
+        // Codex 0.174 draws a full-width rule under an unshaded prompt where
+        // its shaded composer has a blank row. Only the row under the prompt
+        // closes the composer; a draft's continuation rows keep their indent.
+        if agent == "codex" && index == cursor_y + 1 && settle::separator(&plain) {
             previous_blank = true;
             continue;
         }
@@ -1908,8 +1923,9 @@ const RETURNED_FOLLOW_UPS: &str =
     "The queued follow-ups are back in Codex's input as an unsent draft. Submit or clear them in Terminal.";
 
 /// The whole draft in Codex's input: its composer and indented continuation rows,
-/// then a blank row before the model/folder status row of its footer in the last
-/// two screen rows. The cursor must be above that blank row; any other layout is unread.
+/// then a blank row (a full-width rule since 0.174) before the model/folder status
+/// row of its footer in the last two screen rows. The cursor must be above that
+/// closing row; any other layout is unread.
 pub(super) fn codex_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<String> {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
     let model = codex_footer_model(record);
@@ -1920,10 +1936,14 @@ pub(super) fn codex_draft(record: &Value, screen: &str, cursor_y: usize) -> Opti
         .enumerate()
         .rev()
         .find_map(|(index, row)| Some((index, codex_prompt(row)?)))?;
-    let rows = &lines[start + 1..footer];
-    if !(start..footer - 1).contains(&cursor_y)
-        || rows.last().is_none_or(|row| !row.is_empty())
+    // Codex 0.174 closes an unshaded composer with a rule where a shaded one
+    // ends at a blank row. A draft's continuation rows keep their indent.
+    let ruled = settle::separator(&settle::plain(lines[footer - 1]));
+    let bound = footer - usize::from(ruled);
+    let rows = &lines[start + 1..bound];
+    if !(start..bound - usize::from(!ruled)).contains(&cursor_y)
         || rows.iter().any(|row| !row.is_empty() && !row.starts_with("  "))
+        || (!ruled && rows.last().is_none_or(|row| !row.is_empty()))
     {
         return None;
     }
@@ -4217,6 +4237,68 @@ mod tests {
         }
         assert!(!composer_empty_for_model("codex", &screen, 3, 48, Some("gpt-6.2-astra")));
         assert!(!composer_empty_for_model("codex", &screen, 2, 48, Some("gpt-6.2-sol")));
+    }
+
+    #[test]
+    fn codex_closing_rule_keeps_the_unshaded_composer_guards() {
+        // Codex 0.174.0, 80x24 and 110x35. Without a terminal background
+        // answer it draws no shaded composer: a full-width rule closes the
+        // prompt where a shaded composer ends at a blank row.
+        let startup = include_str!("../../tests/fixtures/codex-composer-bordered-startup-0174.txt");
+        assert!(composer_empty("codex", startup, 2, 20));
+        let queued = include_str!("../../tests/fixtures/codex-composer-bordered-queued-0174.txt");
+        assert!(composer_empty("codex", queued, 2, 31));
+        for (name, x, y) in [
+            ("codex-composer-bordered-draft-0174.txt", 24, 20),
+            ("codex-composer-bordered-two-line-draft-0174.txt", 25, 20),
+            ("codex-composer-bordered-busy-draft-0174.txt", 23, 31),
+            ("codex-composer-bordered-after-turn-draft-0174.txt", 23, 31),
+        ] {
+            let screen: &'static str = std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")))
+                .unwrap()
+                .leak();
+            assert!(!composer_empty("codex", screen, x, y), "{name}");
+        }
+        let rows: Vec<&str> = startup.lines().collect();
+        let (prompt, rule, status, footer) = (rows[20], rows[21], rows[22], rows[23]);
+        let frame = |under: &str, last: &str| format!("{}\n{prompt}\n{under}\n{status}\n{last}", rows[..20].join("\n"));
+        let shortcuts = "  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts";
+        for (under, last) in [
+            (rule, footer),
+            (rule, format!("{shortcuts}   ⚠ 1 warning · f2 to view").as_str()),
+            (rule, format!("{shortcuts}          Pursuing goal (11h 51m)").as_str()),
+            (rule, "  ? for shortcuts"),
+            // A blank row still closes a shaded or older unshaded composer.
+            ("", footer),
+        ] {
+            assert!(composer_empty("codex", &frame(under, last), 2, 20), "{last:?}");
+        }
+        // A model/folder footer without a shortcuts row also closes it (0.153 layout).
+        let single = format!("{}\n{prompt}\n{rule}\n{status}", rows[..20].join("\n"));
+        assert!(composer_empty("codex", &single, 2, 20));
+        assert!(!composer_empty("codex", &single.replace("\x1b[2mAsk Codex to do anything\x1b[0m", "draft"), 2, 20));
+        let long = "─".repeat(78);
+        for (under, last) in [
+            // A draft's indented continuation row is never the closing rule.
+            (format!("  {long}").as_str(), footer),
+            ("Unexpected panel row", footer),
+            (format!("{rule}\n  row between the rule and its footer").as_str(), footer),
+            (rule, "Unrecognized choice"),
+            (rule, format!("{footer} draft").as_str()),
+            (rule, footer.replace("3 warnings", "0 warnings").as_str()),
+            (rule, footer.replace("to view", "to approve").as_str()),
+        ] {
+            assert!(!composer_empty("codex", &frame(under, last), 2, 20), "{under:?} / {last:?}");
+        }
+        for draft in ["", "retained draft", "\n  draft continuation"] {
+            let screen = frame(rule, footer).replace("\x1b[2mAsk Codex to do anything\x1b[0m", draft);
+            assert!(!composer_empty("codex", &screen, 2, 20), "{draft:?}");
+        }
+        let plain = frame(rule, footer).replace("\x1b[2mAsk Codex to do anything\x1b[0m", "Ask Codex to do anything");
+        assert!(!composer_empty("codex", &plain, 2, 20));
+        assert!(!composer_empty("codex", startup, 3, 20));
+        assert!(!composer_empty("codex", startup, 2, 19));
+        assert!(!composer_empty("codex", startup, 2, 21));
     }
 
     #[test]

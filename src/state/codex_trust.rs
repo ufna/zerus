@@ -13,11 +13,16 @@
 //! starts the rest on the next row. The folder is every row up to the first
 //! blank one, joined as wrapped, within FOLDER_ROWS and FOLDER_BYTES; a
 //! wrapped folder is accepted only when it is exactly the session's.
+//! Codex 0.174 adds Ctrl+C to the footer of the Back choice that 0.167 shows;
+//! that choice, its labels and its result are unchanged.
 use super::*;
 use sha2::{Digest, Sha256};
 
 const TITLE: &str = "Folder access";
 const HINT: &str = "enter continue · esc quit";
+// In 0.167 Back keeps the process in its command center; 0.174 names Ctrl+C too.
+const OVERVIEW_HINT: &str = "enter continue · esc back";
+const OVERVIEW_HINT_0174: &str = "enter continue · esc back · ^c quit";
 const EXPLANATION: &str = "Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.";
 const GIT_ROOT: &str = "Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:";
 const LABELS: [&str; 2] = ["Trust and continue", "Quit"];
@@ -34,7 +39,16 @@ impl Cancel {
     fn hint(self) -> &'static str {
         match self {
             Self::Quit => HINT,
-            Self::Overview => "enter continue · esc back",
+            Self::Overview => OVERVIEW_HINT,
+        }
+    }
+    // Since 0.174 the Back choice's footer also names Ctrl+C; its labels and
+    // its result are unchanged, and the longer footer still contains the
+    // earlier one that `settled` looks for.
+    fn has_footer(self, hint: &str) -> bool {
+        match self {
+            Self::Quit => hint == HINT,
+            Self::Overview => [OVERVIEW_HINT, OVERVIEW_HINT_0174].contains(&hint),
         }
     }
     fn labels(self) -> [&'static str; 2] {
@@ -78,7 +92,7 @@ fn parse(screen: &str) -> Option<Panel> {
     // Each reviewed cancel action has its own exact label/footer pair. In
     // 0.167 Back leaves the process running; it is not the older Quit action.
     let hint = *rows.last()?;
-    let cancel = [Cancel::Quit, Cancel::Overview].into_iter().find(|cancel| hint == cancel.hint())?;
+    let cancel = [Cancel::Quit, Cancel::Overview].into_iter().find(|cancel| cancel.has_footer(hint))?;
     let options=filled.len()-3;
     // The folder ends at its first blank row, before any choice.
     let end=1+rows[1..].iter().position(|row| row.is_empty())?;
@@ -216,6 +230,14 @@ pub(super) fn available(record: &Value, question: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether Codex has left its folder trust panel: the title and the footer of
+/// each reviewed cancel action are gone and something else is on screen.
+fn settled(screen: &str) -> bool {
+    !screen.trim().is_empty()
+        && !screen.contains(TITLE)
+        && ![Cancel::Quit, Cancel::Overview].iter().any(|cancel| screen.contains(cancel.hint()))
+}
+
 pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Result<()> {
     let chosen = match answers[0]["selected_option_ids"][0].as_str() {
         Some("trust_0") => 0,
@@ -228,8 +250,7 @@ pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Resul
         chosen,
         LABELS.len(),
         snapshot,
-        |screen| !screen.trim().is_empty() && !screen.contains(TITLE)
-            && ![Cancel::Quit, Cancel::Overview].iter().any(|cancel| screen.contains(cancel.hint())),
+        settled,
         // The navigator rechecks the hash, including these exact labels,
         // before every key. Back must observe the SAME live process afterward.
         chosen == 1 && question["questions"][0]["options"][1]["label"] == "Quit",
@@ -243,6 +264,10 @@ mod tests {
     const GIT_ROOT_SCREEN: &str = include_str!("../../tests/fixtures/codex-folder-trust-git-root.txt");
     const OVERVIEW: &str = include_str!("../../tests/fixtures/codex-folder-trust-0167.txt");
     const OVERVIEW_GIT: &str = include_str!("../../tests/fixtures/codex-folder-trust-git-root-0167.txt");
+    // Codex 0.174.0 at 110x35 and 95x47: the same Back choice, its footer
+    // naming Ctrl+C, and its disclosure wrapped at its own narrower width.
+    const OVERVIEW_0174: &str = include_str!("../../tests/fixtures/codex-folder-trust-0174.txt");
+    const OVERVIEW_GIT_0174: &str = include_str!("../../tests/fixtures/codex-folder-trust-git-root-0174.txt");
     fn record() -> Value {
         json!({"agent":"codex","run_id":"run","run_identity_version":1,"supervisor":{},"launch_dir":"/work/example"})
     }
@@ -303,6 +328,37 @@ mod tests {
             assert!(card(&windows_record(r"D:\other"), &panel).is_none());
             assert!(card(&record, &panel).is_none());
         }
+    }
+    #[test]
+    fn overview_cancel_keeps_its_meaning_with_the_0174_quit_hint() {
+        for (screen, older, launch) in [(OVERVIEW_0174, OVERVIEW, "/work/example"),
+            (OVERVIEW_GIT_0174, OVERVIEW_GIT, "/work/repository/subdir")] {
+            let mut record = record();
+            record["launch_dir"] = json!(launch);
+            let panel = parse(screen).unwrap();
+            assert_eq!((panel.cancel, panel.selected, panel.known), (Cancel::Overview, 0, true));
+            // The request 0.167 shows: the same disclosure, folder and choices,
+            // so an answer binds the same identity.
+            assert_eq!(produced(&record, screen), produced(&record, older));
+            let quit = older.replace("Back to Agent Command Center", "Quit").replace("esc back", "esc quit");
+            assert_ne!(produced(&record, screen).unwrap()["question_hash"], produced(&record, &quit).unwrap()["question_hash"]);
+            // Only the two reviewed footers of this choice open its panel.
+            for bad in [screen.replace("· ^c quit", "· ^d quit"), screen.replace("esc back · ^c quit", "esc quit · ^c quit"),
+                screen.replace("· ^c quit", "· esc back"), screen.replace("^c quit", "^c quit · enter continue")] {
+                assert!(parse(&bad).is_none(), "{bad}");
+            }
+        }
+    }
+    #[test]
+    fn an_open_0174_trust_panel_is_not_a_finished_answer() {
+        assert!(!settled(OVERVIEW_0174));
+        assert!(!settled(OVERVIEW_GIT_0174));
+        // Without its title row, the footer alone still names the open panel.
+        assert!(!settled(&OVERVIEW_0174.replace(TITLE, "Trust this folder?")));
+        assert!(!settled(&OVERVIEW.replace(TITLE, "Trust this folder?")));
+        assert!(!settled(&format!("  Agent command center\n{OVERVIEW_0174}")));
+        assert!(settled("  Agent command center\n\n  Recent conversations\n"));
+        assert!(!settled(" \n"));
     }
     #[test]
     fn git_root_note_names_the_repository_root() {

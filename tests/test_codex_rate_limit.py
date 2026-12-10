@@ -2,6 +2,7 @@
 """Screenshot-derived Codex rate-limit picker; private raw terminal, never owner input."""
 import os
 import signal
+import subprocess
 import unittest
 import uuid
 
@@ -177,11 +178,8 @@ class NativeCodexRateLimit(unittest.TestCase):
         threading.Thread(target=server.serve_forever,daemon=True).start()
         self.provider_url=f'http://127.0.0.1:{server.server_port}/v1'
         native.NativeCodexClear.setUp(self)
-        self.tmux('send-keys','-t',self.pane,'-l','Finish this isolated fixture turn.')
-        self.wait_for(lambda: 'Finish this isolated fixture turn.' in self.tmux('capture-pane','-p','-t',self.pane))
-        import time
-        time.sleep(.5)  # Native Codex's paste-burst guard must expire before Enter.
-        self.tmux('send-keys','-t',self.pane,'Enter')
+        self.route_builtin_provider()
+        native.type_in_terminal(self,'Finish this isolated fixture turn.')
         self.wait_for(lambda: 'Approaching rate limits' in self.tmux('capture-pane','-p','-t',self.pane))
         self.screen=self.tmux('capture-pane','-p','-t',self.pane)
         # Retain only synthetic, credential-free native evidence when requested.
@@ -192,6 +190,28 @@ class NativeCodexRateLimit(unittest.TestCase):
         self.record.update(run_identity_version=1,supervisor={},phase='idle',activity='idle',active_tools={})
         self.write_record()
         self.card=next(q for q in self.inspect()['pending_questions'] if q['source']=='codex_rate_limit')
+
+    def route_builtin_provider(self):
+        # Since 0.174 Codex offers its lower-credit switch only for usage reported
+        # by its built-in `openai` provider (tui/src/chatwidget/rate_limits.rs,
+        # quota_provider_id), and config cannot redefine that provider's id. Point
+        # it at the loopback server with `openai_base_url` and a synthetic API key
+        # in this private home, then start Codex afresh on it. The usage headers
+        # still come from the fixture's own response, never from an account.
+        import time
+        config=self.native_home/'config.toml'
+        top,rest=config.read_text().split('[features]',1)
+        _,trust=rest.split('[projects.',1)
+        config.write_text(top.replace('model_provider="fixture"\n','')
+            +'openai_base_url='+json.dumps(self.provider_url)+'\nrequest_max_retries=0\nstream_max_retries=0\n'
+            +'[features]'+rest.split('[model_providers.fixture]',1)[0]+'[projects.'+trust)
+        (self.native_home/'auth.json').write_text(json.dumps({'auth_mode':'apikey','OPENAI_API_KEY':'TEMPORARY-TEST-KEY'}))
+        previous=self.record['pid']
+        self.tmux('kill-session','-t','='+self.name)
+        for _ in range(250):
+            if subprocess.run(['ps','-p',str(previous)],capture_output=True).returncode:break
+            time.sleep(.02)
+        native.NativeCodexClear.launch(self,self.root)
 
     def choose(self,choice):
         state=self.inspect();self.assertEqual(state['phase'],'input')

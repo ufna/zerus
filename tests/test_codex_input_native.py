@@ -327,9 +327,7 @@ class NativeCodexInput(unittest.TestCase):
             handler.emit('response.output_item.done', output_index=0, item=item)
             handler.emit('response.completed', response=response)
         self.server.RequestHandlerClass.do_POST = respond
-        self.tmux('send-keys', '-l', '-t', self.pane, hold)
-        self.wait_for(lambda: hold in self.screen())
-        self.tmux('send-keys', '-t', self.pane, 'Enter')
+        native.type_in_terminal(self, hold)
         self.wait_for(marker.exists)
         self.record.update(activity='busy', phase='tool')
         self.write_record()
@@ -401,9 +399,7 @@ class NativeCodexInput(unittest.TestCase):
                     self.assertNotIn(request['text'], Path(self.record['transcript']).read_text())
                     self.tmux('send-keys', '-t', self.pane, 'C-a', 'C-k')
                     self.wait_for(lambda: request['text'] not in self.screen())
-                    self.tmux('send-keys', '-l', '-t', self.pane, request['text'])
-                    self.wait_for(lambda: request['text'] in self.screen())
-                    self.tmux('send-keys', '-t', self.pane, 'Enter')
+                    native.type_in_terminal(self, request['text'])
                 release_tool.touch()
                 receipt = pending.result(timeout=15)
                 if activity_match == 'miss':
@@ -543,9 +539,7 @@ class NativeCodexInput(unittest.TestCase):
             return original(handler)
         self.server.RequestHandlerClass.do_POST = held
         first = '/compact' if phase == 'compacting' else 'Hold this turn for the busy queue fixture.'
-        self.tmux('send-keys', '-t', self.pane, '-l', first)
-        self.wait_for(lambda: first in self.screen())
-        self.tmux('send-keys', '-t', self.pane, 'Enter')
+        native.type_in_terminal(self, first)
         self.assertTrue(started.wait(15))
         if phase == "compacting":
             self.wait_for(lambda: "Compacting context" in self.screen())
