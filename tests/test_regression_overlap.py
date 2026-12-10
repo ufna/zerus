@@ -240,6 +240,21 @@ class OverlapTests(unittest.TestCase):
                 self.assertTrue(decision['run_checks'])
                 self.assertIsNone(decision['result'])
 
+    def test_arch_package_does_not_cover_recipe_tests_that_never_ran(self):
+        for lane, missing_step in (
+            ('Arch root recipe tests', 'Run the release test harness'),
+            ('Arch GUI and connector recipe tests', 'Run the GUI and connector release recipe tests'),
+        ):
+            with self.subTest(lane=lane):
+                jobs = suite()
+                recipe_job = next(j for j in jobs if j['name'] == REGRESSION_PREFIX + lane)
+                recipe_job['conclusion'] = jobs[-1]['conclusion'] = 'failure'
+                recipe_step = next(s for s in recipe_job['steps'] if s['name'] == missing_step)
+                recipe_step['conclusion'] = 'skipped'
+                self.assertIsNone(overlap.suite_result(jobs, REGRESSION_PREFIX))
+                recipe_step['conclusion'] = 'failure'
+                self.assertEqual(overlap.suite_result(jobs, REGRESSION_PREFIX), 'failure')
+
     def test_only_complete_current_attempt_can_write_index(self):
         for result in ('success', 'failure', None):
             with self.subTest(result=result), tempfile.TemporaryDirectory(prefix='zerus-overlap-index-') as tmp:

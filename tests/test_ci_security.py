@@ -569,7 +569,7 @@ class WorkflowSecurityTests(unittest.TestCase):
     def test_checks_gate_requires_exactly_the_selected_suites(self):
         gate = job((ROOT / ".github/workflows/checks.yml").read_text(), "gate")
         self.assertIn("needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, "
-                      "cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]", gate)
+                      "cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, arch-root-tests, arch-gui-connector-tests, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]", gate)
         self.assertIn("RUN_WINDOWS: ${{ needs.source.outputs.run_windows == 'true' }}", gate)
         script = re.search(r"(?s)python3 - <<'PY'\n(.*?)\n          PY", gate)[1]
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
@@ -577,6 +577,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                 "android": "success", "client-native-linux": "success", "client-native-macos-core": "success",
                 "client-native-macos-tauri": "success", "cli": "success", "cli-macos-debug": "success", "cli-macos-core": "success",
                 "cli-macos-native": "success", "cli-macos": "success", "clippy-macos": "success", "arch": "success", "arch-package": "success",
+                "arch-root-tests": "success", "arch-gui-connector-tests": "success",
                 "mac-desktop": "success", "connector-macos": "success", "ios": "success"}
         # All Windows jobs are selected together, and each must pass on its own.
         windows = ("client-native-windows", "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
@@ -598,7 +599,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         # Quick checks, the connector and the Android check always run; the Arch
         # package is selected exactly with Arch desktop.
         base.update(dict.fromkeys(windows, "success"))
-        arch_skipped = {**base, "arch": "skipped", "arch-package": "skipped"}
+        arch_jobs = ("arch-package", "arch-root-tests", "arch-gui-connector-tests")
+        arch_skipped = {**base, **dict.fromkeys(arch_jobs, "skipped")}
         for results, run_arch, success in [
             ({**base, "client-frontend": "failure"}, "true", False),
             ({**base, "client-frontend": "skipped"}, "true", False),
@@ -614,9 +616,10 @@ class WorkflowSecurityTests(unittest.TestCase):
             ({**base, "clippy-macos": "failure"}, "true", False),
             ({**base, "clippy-macos": "skipped"}, "true", False),
             ({**base, "clippy-macos": "cancelled"}, "true", False),
-            ({**base, "arch-package": "failure"}, "true", False), ({**base, "arch-package": "skipped"}, "true", False),
-            ({**base, "arch-package": "cancelled"}, "true", False), (arch_skipped, "false", True),
-            ({**arch_skipped, "arch-package": "success"}, "false", False),
+            (arch_skipped, "false", True),
+            *(({**base, name: result}, "true", False) for name in arch_jobs
+              for result in ("failure", "skipped", "cancelled")),
+            *(({**arch_skipped, name: "success"}, "false", False) for name in arch_jobs),
         ]:
             environment = {"RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
                            "RUN_LINUX": "true", "RUN_ARCH": run_arch, "RUN_MACOS": "true", "RUN_IOS": "true", "RUN_WINDOWS": "true"}
@@ -815,8 +818,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn('ZERUS_RELEASE_CHANNEL=dev', dev_package)
         self.assertIn('scripts/build-arch-package.sh --build-only', dev_package)
         self.assertNotIn('--build-only', job(checks, 'arch-package'))
-        # Its cold release build and full check() need headroom over a slow
-        # standard runner's 45 minutes (zerus-wnm5z).
+        # The existing package runner ceiling also bounds slow cold builds.
         self.assertEqual(field(job(checks, 'arch-package'), 'timeout-minutes'), '75')
 
     def test_relay_job_runs_every_mobile_service_module(self):
@@ -945,6 +947,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
         names = ("source", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
                  "cli", "cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos", "clippy-macos", "arch-package",
+                 "arch-root-tests", "arch-gui-connector-tests",
                  "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for run_macos, smoke_result, success in [("true", "success", True), ("true", "failure", False),
                                                  ("true", "skipped", False), ("false", "skipped", True),
@@ -989,6 +992,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
         names = ("source", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
                  "cli", "cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos", "clippy-macos", "arch-package",
+                 "arch-root-tests", "arch-gui-connector-tests",
                  "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for run_ios, ios_result, success in [("true", "success", True), ("true", "failure", False),
                                                ("true", "skipped", False), ("true", "cancelled", False),
@@ -1029,10 +1033,31 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("\n        if: always()\n", upload)
         self.assertIn("name: arch-x86_64-${{ needs.source.outputs.commit }}\n          path: artifacts\n", upload)
         for line in ("ZERUS_DEV_BUILD_NUMBER: ${{ github.repository == 'ufna/zerus'", "fetch-depth: 0",
-                     "runuser -u user -- bash scripts/build-arch-package.sh",
+                     "runuser -u user -- python3 scripts/ci/run-arch-package-observed.py",
                      "runuser -u user -- python3 scripts/check-installed-package.py"):
             self.assertIn(line, package)
-        self.assertLess(package.index("build-arch-package.sh"), package.index("name: arch-x86_64-"))
+        self.assertLess(package.index("run-arch-package-observed.py"), package.index("name: arch-x86_64-"))
+        self.assertIn('args=(--package-only)', package)
+        self.assertIn('args=(--checked-source "$SOURCE_CHECK_COMMIT")', package)
+        self.assertNotIn('arch-recipe-tests.sh', package)
+        for name, modes in (("arch-root-tests", ("root-compile", "root-test")),
+                            ("arch-gui-connector-tests", ("gui-connector",))):
+            suite = job(checks, name)
+            self.assertEqual(field(suite, "needs"), "source")
+            self.assertEqual(field(suite, "if"), field(package, "if"))
+            self.assertEqual(field(suite, "runs-on"), field(package, "runs-on"))
+            self.assertIn("base-devel rust nodejs", suite)
+            if name == "arch-root-tests":
+                self.assertIn("runuser -u user -- node --input-type=module", suite)
+                self.assertIn("constants.ZSTD_c_checksumFlag", suite)
+            self.assertIn("ref: ${{ needs.source.outputs.commit }}", suite)
+            self.assertIn("persist-credentials: false", suite)
+            self.assertEqual(re.findall(r"arch-recipe-tests\.sh ([a-z-]+)", suite), list(modes))
+            self.assertEqual(suite.count("arch-package-evidence.py"), len(modes))
+            self.assertEqual(suite.count("uses: actions/cache/restore@"), 2)
+            self.assertNotIn("actions/cache/save@", suite)
+            self.assertNotIn("build-arch-package.sh", suite)
+            self.assertNotIn("secrets.", suite)
 
     def test_only_trusted_main_checks_request_cache_saves(self):
         self.assertIn("\n      save_caches: true\n", job(self.ci, "automatic"))
@@ -1061,7 +1086,9 @@ class WorkflowSecurityTests(unittest.TestCase):
         names = re.findall(r"(?m)^  ([a-z][\w-]*):\n", checks.split("\njobs:\n", 1)[1])
         # Restore-only consumers never save: two jobs saving one key would race.
         read_only = {"client-core": {"rust-cache"}, "windows-tests": {"rust-cache"}, "windows-encrypted-runtime": {"rust-cache"}, "windows-host": {"rust-cache"}, "client-native-macos-core": {"rust-cache"},
-                     "clippy-macos": {"rust-cache"}}
+                     "clippy-macos": {"rust-cache"},
+                     "arch-root-tests": {"cargo-cache", "ccache-restore"},
+                     "arch-gui-connector-tests": {"cargo-cache", "ccache-restore"}}
         saves = 0
         for name in names:
             restores, saved = {}, []

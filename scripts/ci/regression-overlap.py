@@ -65,6 +65,8 @@ MAIN_JOBS = {
     r'CLI \(macos-15\)': (),
     r'macOS CLI Clippy \(check only\)': ('Root CLI Clippy for macOS, all targets',),
     r'Arch package': ('Build and check package',),
+    r'Arch root recipe tests': ('Compile the release test harness', 'Run the release test harness'),
+    r'Arch GUI and connector recipe tests': ('Run the GUI and connector release recipe tests',),
     r'Suite results': (),
 }
 
@@ -139,7 +141,7 @@ def suite_result(jobs, prefix, *, stable=False):
     if conclusions['Resolve commit'] != 'success':
         return None
     if stable:
-        # Stable's verify/Arch package delegates check() to the source recipe.
+        # Stable also requires its exact source-recipe rehearsal.
         recipes = [j for j in jobs if j['name'].startswith('Stable source recipe / ')]
         if not (len(recipes) == 1 and finished_job(recipes[0], ('Build and check the exact source recipe',))
                 and recipes[0]['conclusion'] == 'success'):
