@@ -33,22 +33,38 @@ fn legacy_ingress_pressure_obeys_its_replay_deadline() {
 #[test]
 fn resnapshot_is_one_transient_request_for_an_exact_greeted_generation() {
     let reset = Resnapshot::default();
-    assert!(!reset.request(0));
-    assert!(!reset.request(1));
+    assert!(!reset.request(0, false));
+    assert!(!reset.request(1, false));
     reset.open(1);
-    assert!(!reset.request(2));
-    assert!(reset.request(1));
-    assert!(!reset.request(1));
-    assert!(!reset.take(2));
-    assert!(reset.take(1));
-    assert!(!reset.request(1));
+    assert!(!reset.request(2, false));
+    assert!(reset.request(1, false));
+    assert!(!reset.request(1, false));
+    assert_eq!(reset.take(2), None);
+    assert_eq!(reset.take(1), Some(false));
+    assert!(!reset.request(1, false));
     reset.open(2);
-    assert!(!reset.request(1));
-    assert!(reset.request(2));
+    assert!(!reset.request(1, false));
+    assert!(reset.request(2, false));
     reset.close();
-    assert!(!reset.take(2));
+    assert_eq!(reset.take(2), None);
     reset.open(3);
-    assert!(!reset.take(3));
+    assert_eq!(reset.take(3), None);
+}
+
+#[test]
+fn resnapshot_records_softness_and_take_reports_it() {
+    let reset = Resnapshot::default();
+    reset.open(4);
+    assert!(reset.request(4, true));
+    assert!(!reset.request(4, false), "coalesced; keeps first softness");
+    assert_eq!(reset.take(4), Some(true));
+    assert_eq!(reset.take(4), None, "already consumed");
+    reset.open(5);
+    assert!(reset.request(5, false));
+    assert_eq!(reset.take(5), Some(false));
+    reset.open(6);
+    assert!(!reset.request(5, true), "stale generation");
+    assert_eq!(reset.take(6), None, "never requested");
 }
 
 #[test]

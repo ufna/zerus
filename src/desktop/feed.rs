@@ -53,6 +53,12 @@ pub enum Packet {
         computer: String,
         generation: u64,
     },
+    /// A soft fence: keep the last-known rows but drop coverage until the
+    /// fresh snapshot arrives. Never marks the computer offline.
+    Resnapshot {
+        computer: String,
+        generation: u64,
+    },
     Remove {
         computer: String,
         generation: u64,
@@ -107,6 +113,10 @@ impl Packet {
                 generation,
             }
             | Self::Offline {
+                computer,
+                generation,
+            }
+            | Self::Resnapshot {
                 computer,
                 generation,
             }
@@ -426,6 +436,11 @@ impl Broker {
             Packet::LegacyComplete { .. } => catalog::legacy::complete(&mut store.db, &source)?,
             Packet::Offline { .. } => {
                 catalog::disconnect_many(&mut store.db, std::slice::from_ref(&source))?;
+                Applied::Incomplete
+            }
+            Packet::Resnapshot { .. } => {
+                // Keep the last-known rows; coverage drops until the fresh
+                // snapshot completes. Never a disconnect or an offline mark.
                 Applied::Incomplete
             }
             Packet::Remove { .. } => {

@@ -190,21 +190,34 @@ pub(super) fn record(tx: &Transaction<'_>, generation: i64, delta: &watch::Delta
 /// One immutable high-water. A gap anywhere after the original start invalidates
 /// the whole walk, including already returned pages; callers need a baseline.
 pub fn page(db: &Connection, scope: &Scope, since: i64, cursor: Option<&Cursor>) -> Result<Page> {
-    let current = watermark(db, &scope.source.computer)?;
-    ensure!(
-        current.scope == *scope && current.complete,
-        "catalog source reset or offline"
-    );
-    let generation: i64 = db.query_row(
-        "SELECT visible FROM desktop_catalog_sources WHERE computer=?1",
-        [&scope.source.computer],
-        |r| r.get(0),
-    )?;
-    let (head, floor): (i64, i64) = db.query_row(
-        "SELECT head,floor FROM desktop_catalog_change_views WHERE generation=?1",
+    // A source that stays online while a fresh snapshot replaces it (a soft
+    // refresh) keeps its retained visible journal readable for an in-flight
+    // old-generation walk until the final page publishes the new generation.
+    let s = state(db, &scope.source.computer)?.context("unknown catalog source")?;
+    ensure!(s.active, "catalog source offline");
+    let generation = s.visible.context("delta without visible generation")?;
+    let (projection, epoch, incarnation, source_generation, head, floor): (
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = db.query_row(
+        "SELECT projection,epoch,incarnation,source_generation,head,floor FROM desktop_catalog_change_views WHERE generation=?1",
         [generation],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+    )
+    .context("catalog source reset")?;
+    ensure!(
+        epoch == scope.source.service_epoch
+            && incarnation == scope.source.incarnation as i64
+            && source_generation == scope.source.generation as i64,
+        "catalog source reset"
+    );
+    if let Some(scoped) = &scope.projection {
+        ensure!(projection == *scoped, "catalog source reset");
+    }
     if since < floor {
         return Err(RetentionGap.into());
     }

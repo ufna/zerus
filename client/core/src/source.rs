@@ -244,37 +244,42 @@ impl Drop for Worker {
 
 /// One transient request per greeted generation, independent of input-queue
 /// pressure. Closing the connection cancels it; it never follows a reconnect.
+/// A soft request re-probes without retiring followed Activity (a non-fatal
+/// catalog error), while a hard request also marks the transport lost.
 #[derive(Default)]
-pub(crate) struct Resnapshot(Mutex<(u64, bool)>);
+pub(crate) struct Resnapshot(Mutex<(u64, Option<bool>)>);
 impl Resnapshot {
-    fn lock(&self) -> MutexGuard<'_, (u64, bool)> {
+    fn lock(&self) -> MutexGuard<'_, (u64, Option<bool>)> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn open(&self, generation: u64) {
-        *self.lock() = (generation, false);
+        *self.lock() = (generation, None);
     }
     pub fn close(&self) {
-        *self.lock() = (0, false);
+        *self.lock() = (0, None);
     }
     pub fn accepting(&self, generation: u64) -> bool {
         let state = self.lock();
-        generation > 0 && state.0 == generation && !state.1
+        generation > 0 && state.0 == generation && state.1.is_none()
     }
-    fn request(&self, generation: u64) -> bool {
+    fn request(&self, generation: u64, soft: bool) -> bool {
         let mut state = self.lock();
-        if generation == 0 || state.0 != generation || state.1 {
+        if generation == 0 || state.0 != generation || state.1.is_some() {
             return false;
         }
-        state.1 = true;
+        state.1 = Some(soft);
         true
     }
-    pub fn take(&self, generation: u64) -> bool {
+    /// Consumes a pending request, returning whether it was soft. None when no
+    /// request is pending for this generation.
+    pub fn take(&self, generation: u64) -> Option<bool> {
         let mut state = self.lock();
-        if state.0 != generation || !state.1 {
-            return false;
+        if state.0 != generation {
+            return None;
         }
-        *state = (0, false);
-        true
+        let soft = state.1.take()?;
+        state.0 = 0;
+        Some(soft)
     }
 }
 impl Drop for Registration {
@@ -536,7 +541,15 @@ impl Handle {
     /// Keep consuming ingress while it closes; queued old frames retain their
     /// original generation and must not restore coverage.
     pub fn resnapshot(&self, generation: u64) -> bool {
-        if !self.resnapshot.request(generation) {
+        self.request_resnapshot(generation, false)
+    }
+    /// Like [`Self::resnapshot`], but re-probes without retiring the followed
+    /// Activity (no transport-lost banner); a non-fatal catalog error uses it.
+    pub fn resnapshot_soft(&self, generation: u64) -> bool {
+        self.request_resnapshot(generation, true)
+    }
+    fn request_resnapshot(&self, generation: u64, soft: bool) -> bool {
+        if !self.resnapshot.request(generation, soft) {
             return false;
         }
         if self.stream.wake_source_resnapshot() {

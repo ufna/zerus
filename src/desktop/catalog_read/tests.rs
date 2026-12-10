@@ -521,6 +521,84 @@ fn changes_gap_and_disconnect_reset_without_complete_zero_or_retained_cursor() {
 }
 
 #[test]
+fn a_soft_resnapshot_keeps_the_retained_journal_readable_for_changes() {
+    let (mut f, seq) = Fixture::watch(300);
+    let mut reader = Reader::default();
+    let now = Instant::now();
+    let mark = f.read(&mut reader, None, now);
+    f.delta(seq, 1, (0..300).map(item).collect(), vec![]);
+    assert!(f.changes(&mut reader, &mark, "0", None, now)["code"].is_null());
+    // A soft fence drops coverage but keeps the source online and its journal,
+    // so an in-flight changes read must not be refused into a disconnection.
+    f.apply(feed::Packet::Resnapshot {
+        computer: "peer".into(),
+        generation: 2,
+    });
+    assert!(!f.feed.coverage("peer"));
+    let baseline = f.read(&mut reader, None, now);
+    assert_eq!(
+        baseline["online"], true,
+        "soft refresh keeps the source online"
+    );
+    assert_eq!(
+        baseline["complete"], false,
+        "but the baseline is incomplete"
+    );
+    assert!(
+        f.changes(&mut reader, &mark, "0", None, now)["code"].is_null(),
+        "soft refresh must not refuse the retained changes journal"
+    );
+    // A hard disconnect still refuses the changes journal.
+    f.apply(feed::Packet::Offline {
+        computer: "peer".into(),
+        generation: 2,
+    });
+    assert_eq!(
+        f.changes(&mut reader, &mark, "0", None, now)["code"],
+        "catalog_changes_reset"
+    );
+}
+
+#[test]
+fn a_post_hello_old_generation_continuation_reads_the_retained_journal() {
+    use zerus_watch_protocol::{Body, Frame, Hello, Limits};
+    let (mut f, seq) = Fixture::watch(300);
+    let mut reader = Reader::default();
+    let now = Instant::now();
+    let mark = f.read(&mut reader, None, now);
+    f.delta(seq, 1, (0..300).map(item).collect(), vec![]);
+    let first = f.changes(&mut reader, &mark, "0", None, now);
+    assert!(first["code"].is_null(), "changes starts: {first}");
+    let cursor = token(&first);
+    // The replacement greets a new, incomplete generation (active=1, complete=0).
+    f.apply(feed::Packet::Watch {
+        computer: "peer".into(),
+        generation: 3,
+        frame: Box::new(Frame {
+            v: 1,
+            seq: 2,
+            body: Body::Hello(Hello {
+                machine_id: Some("example-machine".into()),
+                host: "example-host".into(),
+                hgs_version: "1.56.0".into(),
+                stream: "fixture-stream".into(),
+                heartbeat_ms: 1000,
+                max_frame_bytes: zerus_watch_protocol::MAX_FRAME_BYTES,
+                topics: vec!["catalog".into()],
+                limits: Limits::default(),
+            }),
+        }),
+    });
+    // The old-generation continuation keeps reading the retained journal.
+    let continued = f.changes(&mut reader, &mark, "0", Some(&cursor), now);
+    assert!(
+        continued["code"].is_null(),
+        "post-Hello old-generation continuation must keep reading: {continued}"
+    );
+    assert_eq!(continued["accepted"], true);
+}
+
+#[test]
 fn actor_epoch_and_change_start_cannot_be_rebound_by_a_continuation() {
     let (mut f, seq) = Fixture::watch(300);
     let mut reader = Reader::default();

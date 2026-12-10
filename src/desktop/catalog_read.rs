@@ -238,8 +238,15 @@ impl Reader {
         old: Option<Walk>,
         now: Instant,
     ) -> Result<Value> {
+        // A soft refresh keeps the source online (its store rows stay) while a
+        // fresh snapshot replaces them. An in-flight changes read must keep
+        // returning the retained journal through that window instead of a
+        // coverage refusal that the client would read as a disconnection.
+        let watermark = changes::watermark(&store.db, &request.computer)?;
         ensure!(
-            request.epoch.as_deref() == Some(epoch) && feed.coverage(&request.computer),
+            request.epoch.as_deref() == Some(epoch)
+                && watermark.online
+                && feed.available(&request.computer),
             "catalog source unavailable"
         );
         let projection = request.projection.clone().context("missing projection")?;
@@ -281,7 +288,7 @@ impl Reader {
             if let Some(reason)=r.reason { item["reason"]=json!(reason); }
             Ok(item)
         }).collect::<Result<Vec<_>>>()?;
-        let current = changes::watermark(&store.db, &request.computer)?;
+        let current = watermark;
         let value = json!({"request_id":request.request_id,"accepted":true,"durable":false,"abi":ABI,
             "changes_abi":CHANGES_ABI,"epoch":epoch,"computer":request.computer,
             "incarnation":scope.source.incarnation,"generation":scope.source.generation,"projection":scope.projection,
