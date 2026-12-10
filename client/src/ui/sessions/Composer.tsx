@@ -25,7 +25,7 @@ import { AttachmentsChip } from "./Attachments";
 import { RecoveryChip } from "./RecoveryChip";
 import { SessionUsageChip, UsageLimitChip } from "./UsageChips";
 import { allowRetryShown, moveFocusOff } from "./composer-ui";
-import { focusTranscript, following, jumpToLatest, shownSearchPreview, unseen } from "./Activity";
+import { activityDetails, focusTranscript, following, jumpToLatest, setActivityDetails, shownSearchPreview, unseen } from "./Activity";
 import { jumpButton } from "./search-hit";
 import { OwnMessageNavigation } from "./OwnMessageNavigation";
 import type { ChipTone } from "../../types";
@@ -299,6 +299,10 @@ export function Composer() {
           </button>
         </Show>
         <OwnMessageNavigation />
+        <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
+          aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
+          <Icon name={activityDetails() ? "eye" : "eye-off"} size={14} />
+        </button>
         <Show when={jump().visible}>
           <button type="button" class="tchip icon" title={jumpCaption()} aria-label={jumpCaption()}
             onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}><Icon name="chevrons-down" size={14} /></button>

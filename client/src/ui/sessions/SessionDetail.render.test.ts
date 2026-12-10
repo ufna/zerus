@@ -73,7 +73,7 @@ import { receive, activity } from "../../store/session";
 import { composer } from "../../store/composer";
 import { selected, setSelectedKey, setDetailTab, detailTab, setSubagentOpen, setMenu, menu, setStateFilter, setSearch } from "../../store/ui";
 import { inspectorTab, type InspectorTab } from "../../store/inspector";
-import { settingsReady, setSetting, restoreSettings } from "../../store/settings";
+import { flag, settingsReady, setSetting, restoreSettings } from "../../store/settings";
 import { openCleanup, closeCleanup } from "../../store/terminationCleanup";
 import { machineMeta } from "../../store/testing";
 import { listRows } from "./model";
@@ -83,6 +83,7 @@ import { clearSearchPreview, setSearchPreview, searchPreview } from "../../store
 import type { SearchHit } from "../../store/content-search-model";
 import { emptyBatch, type ComposerView, type LocalMessage, type ViewRow } from "../../types";
 import { draftKey } from "../../store/draftKeys";
+import { activityTexts } from "./activity-virtual";
 import contact from "../../../core/src/teams/fixtures/person-lead-contact.json";
 
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -891,8 +892,64 @@ it.each(["en", "ru"] as const)("renders only exact OpenCode inbox times in %s", 
   await vi.waitFor(() => expect(shown()).toEqual([expected(7), unavailable, expected(9)]));
 });
 
+it("keeps live Activity concise until detailed output is enabled", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  onTestFinished(() => height.mockRestore());
+  await (await import("./markdown")).loadMarkdown();
+  const row = { ...fixtureRow("Private Claude conversation"), agent: "claude", status: "working", caption: "Working" };
+  const key = (await open(row)).slice(1);
+  activity.applyActivity([
+    { computer: "", key, kind: "replace", payload: { events: [
+      { seq: 1, type: "UserPromptSubmit", detail: "Operator prompt" },
+      { seq: 2, type: "AgentThinking", detail: "Internal reasoning" },
+      { seq: 3, type: "PreToolUse", tool: "Bash", detail: "Internal command" },
+      { seq: 4, type: "PostToolUse", tool: "Bash", detail: "Internal result" },
+      { seq: 5, type: "AgentMessage", detail: "Agent reply" },
+      { seq: 6, type: "PermissionRequest", tool: "Write", detail: "Needs approval" },
+    ] } },
+    { computer: "", key, kind: "state", payload: { rev: 2, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, current_tool: "Live tool", activity: "tool",
+    } } },
+  ]);
+  const scroller = host.querySelector<HTMLDivElement>(".act-scroll")!;
+  const copied = () => activityTexts.get(scroller)?.();
+  const details = host.querySelector<HTMLButtonElement>('.cmp-toolbar button[aria-label="Detailed output"]')!;
+  expect(details.previousElementSibling?.getAttribute("aria-label")).toBe("Next message from you");
+  expect(details.getAttribute("aria-pressed")).toBe("false");
+  await vi.waitFor(() => {
+    expect(scroller.textContent).toContain("Operator prompt");
+    expect(scroller.textContent).toContain("Agent reply");
+    expect(scroller.textContent).toContain("Approval requested");
+    expect(scroller.querySelector(".act-live")?.textContent).toBe("Agent is running");
+  });
+  const reply = scroller.querySelector(".act-msg.k-agent");
+  expect(scroller.querySelector(".act-thinking, .act-tools:not(.warn)")).toBeNull();
+  expect(copied()).not.toContain("Internal");
+
+  details.click();
+  expect(flag("workspace/activityDetailedOutput")).toBe(true);
+  expect(details.getAttribute("aria-pressed")).toBe("true");
+  const thinking = () => scroller.querySelector<HTMLButtonElement>(".act-thinking button");
+  await vi.waitFor(() => expect(thinking()?.getAttribute("aria-expanded")).toBe("false"));
+  expect(scroller.textContent).toContain("1 tool call");
+  expect(scroller.querySelector(".act-live b")?.textContent).toBe("Live tool");
+  expect(copied()).not.toContain("Internal reasoning");
+  thinking()!.click();
+  await vi.waitFor(() => expect(scroller.textContent).toContain("Internal reasoning"));
+  expect(copied()).toContain("Internal reasoning");
+
+  details.click();
+  expect(flag("workspace/activityDetailedOutput")).toBe(false);
+  await vi.waitFor(() => expect(thinking()).toBeNull());
+  expect(scroller.querySelector(".act-msg.k-agent")).toBe(reply);
+  expect(copied()).not.toContain("Internal");
+  details.click();
+  await vi.waitFor(() => expect(thinking()?.getAttribute("aria-expanded")).toBe("false"));
+});
+
 it.each(["en", "ru"] as const)("opens ordered OpenCode compaction reports in %s", async (lang) => {
   transport.language = lang;
+  await setSetting("workspace/activityDetailedOutput", true, { persist: false });
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
   onTestFinished(() => height.mockRestore());
   await (await import("./markdown")).loadMarkdown();
