@@ -28,6 +28,10 @@ fn guard() -> (Arc<dyn Send + Sync>, Arc<AtomicBool>) {
     let dropped = Arc::new(AtomicBool::new(false));
     (Arc::new(Guard(dropped.clone())), dropped)
 }
+/// Long enough for python to spawn its inheriting grandchild before the
+/// timeout ends the child on a loaded runner; the grandchild's 4 s sleep
+/// still outlasts it.
+const INHERITED_TIMEOUT: Duration = Duration::from_millis(1500);
 fn wait_for_release(dropped: &AtomicBool) {
     // Inherited-pipe grandchildren sleep 4 s so a slow runner cannot release
     // them before the "still owns admission" check; allow for that here.
@@ -290,7 +294,7 @@ fn inherited_stdout_keeps_admission_after_bounded_return_without_partial_success
         &invocation(
             "import subprocess,sys;sys.stdin.buffer.read();print('{}',flush=True);subprocess.Popen([sys.executable,'-c','import time;time.sleep(4)'],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)",
             vec![],
-            Duration::from_millis(200),
+            INHERITED_TIMEOUT,
         ),
         &[],
         &AtomicBool::new(false),
@@ -313,7 +317,7 @@ fn inherited_stdin_keeps_admission_after_child_and_both_outputs_end() {
         &invocation(
             "import subprocess,sys;subprocess.Popen([sys.executable,'-c','import time;time.sleep(4)'],stdin=sys.stdin,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);print('{}',flush=True)",
             vec![b'x'; 1 << 20],
-            Duration::from_millis(200),
+            INHERITED_TIMEOUT,
         ),
         &[],
         &AtomicBool::new(false),
