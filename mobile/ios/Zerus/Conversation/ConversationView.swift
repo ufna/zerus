@@ -33,6 +33,9 @@ struct ConversationView: View {
     @State private var terminalUnavailable: String?
     @State private var tasks = false
     @State private var tasksOpen = false
+    #if DEBUG
+    @State private var refreshProbe = ConversationRefreshProbe()
+    #endif
 
     private var model: ConversationModel { app.conversation }
 
@@ -152,6 +155,9 @@ struct ConversationView: View {
                     // Keep the newest message in view when the composer or header changes height.
                     if follow.following && follow.opened && old != new && !userScrolling { position.scrollTo(edge: .bottom) }
                 }
+                #if DEBUG
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in refreshProbe.moved(y) }
+                #endif
                 .onScrollPhaseChange { old, new in
                     userScrolling = new == .interacting || new == .decelerating || new == .tracking
                     if new == .idle && (old == .interacting || old == .decelerating) {
@@ -235,11 +241,14 @@ struct ConversationView: View {
             #endif
         }
         .onChange(of: target.key) { display = display.forTarget(target.key) }
+        #if DEBUG
+        .task(id: target.key) { await runRefreshProbe(target: target) }
+        #endif
         .task(id: OpeningKey(target: target.key, settled: model.activityVerified && model.readPositionReady && !model.detailBusy && !model.olderLoading)) {
             // The inspection and canonical history can finish in either order; later polls keep the delayed gate.
             if model.activityVerified && model.readPositionReady && !model.detailBusy && !model.olderLoading { openedTarget = target.key }
         }
-        .onChange(of: ContentSignature(revision: model.revision, own: model.ownSendId(target), verified: model.activityVerified,
+        .onChange(of: ContentSignature(rows: model.rowsRevision, own: model.ownSendId(target), verified: model.activityVerified,
                                        boundary: unreadBoundary, ready: readReady, newer: model.hasNewer, questions: questions.count)) {
             applyContent(target: target, keys: keys, events: events, questions: questions, unreadBoundary: unreadBoundary, readReady: readReady)
         }
@@ -448,6 +457,9 @@ struct ConversationView: View {
 
     private func applyContent(target: Target, keys: [String], events: [Event], questions: [Question], unreadBoundary: String, readReady: Bool) {
         guard !(events.isEmpty && questions.isEmpty && model.activity == nil && !app.demo) else { return }
+        #if DEBUG
+        refreshProbe.contentPass()
+        #endif
         let ownSendId = model.ownSendId(target)
         let own = events.last { $0.outgoingId == ownSendId || $0.receiptRequestId == ownSendId }
         let ownKey = own.map { questions.isEmpty ? "history:tail" : "event:" + $0.id }
@@ -466,6 +478,49 @@ struct ConversationView: View {
         follow = request.state
         if explicitSend || firstOpen || !userScrolling, let index = request.index { scroll(to: keys[index], last: index == keys.count - 1) }
     }
+
+    #if DEBUG
+    /// See `ConversationRefreshProbe`. Runs only in the read-only preview with its launch argument.
+    private func runRefreshProbe(target: Target) async {
+        guard app.demo, ConversationRefreshProbe.requested else { return }
+        func replay() -> Bool {
+            model.installFrame(ConversationFrame(target: target, raw: [:], events: DemoCatalog.events, questions: [], observedAt: 0,
+                                                 bytes: 0, truncated: false), verified: true)
+            return model.activityVerified
+        }
+        func pause(_ milliseconds: Int) async -> Bool {
+            try? await Task.sleep(for: .milliseconds(milliseconds))
+            return !Task.isCancelled
+        }
+        guard await pause(2500) else { return }
+        // The first verified frame makes the replayed conversation the one already shown, as after the opening read.
+        _ = replay()
+        guard await pause(1500) else { return }
+        let events = displayedEvents(target)
+        guard let reply = events.max(by: { $0.text.count < $1.text.count }) else {
+            ConversationRefreshProbe.write(["valid": false, "reason": "no rows"])
+            return
+        }
+        // A reader who scrolled away from the end: the long reply at the top, no longer following.
+        position.scrollTo(id: "event:" + reply.id, anchor: .top)
+        guard await pause(1200) else { return }
+        follow = ConversationViewport.userScrolled(follow, atEnd: atEnd)
+        let readingAway = !atEnd && !follow.following
+        guard await pause(600) else { return }
+        refreshProbe.begin()
+        var verifiedDrops = 0
+        for _ in 0..<ConversationRefreshProbe.replays {
+            if !replay() { verifiedDrops += 1 }
+            guard await pause(800) else { return }
+        }
+        let drift = refreshProbe.finish()
+        let passes = refreshProbe.contentPasses
+        ConversationRefreshProbe.write(["valid": readingAway, "replays": ConversationRefreshProbe.replays,
+                                        "verified_drops": verifiedDrops, "content_passes": passes, "drift_points": Double(drift),
+                                        "reading_away_from_end": readingAway, "rows": events.count, "anchor": reply.id,
+                                        "stable": readingAway && verifiedDrops == 0 && passes == 0 && drift <= 1])
+    }
+    #endif
 
     private func scroll(to key: String, last: Bool) {
         if last { position.scrollTo(edge: .bottom) } else { position.scrollTo(id: key, anchor: .top) }
@@ -512,7 +567,7 @@ struct ConversationView: View {
 }
 
 private struct ContentSignature: Equatable {
-    let revision: Int
+    let rows: Int
     let own: String
     let verified: Bool
     let boundary: String
