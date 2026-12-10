@@ -1346,13 +1346,17 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn(setup, self.checks_steps("windows-host"))
         steps = self.checks_steps("windows-host")
         build = next(step for step in steps if "cargo build" in step)
+        witness = next(step for step in steps if "name: Build the fixture Send witness\n" in step)
         fetch = next(step for step in steps if "fetch-conpty.py" in step)
         agents = next(step for step in steps if "agent-compatibility.py" in step)
         upload = next(step for step in steps if "actions/upload-artifact@" in step)
         self.assertEqual(build, "      - run: cargo build --release --locked\n")
+        self.assertEqual(witness, "      - name: Build the fixture Send witness\n"
+                                  "        run: cargo build --release --locked --example windows_send_witness\n")
         self.assertEqual(fetch.splitlines()[:2], next(step for step in self.checks_steps("windows-desktop")
                                                       if "fetch-conpty.py" in step).splitlines()[:2])
         self.assertLess(steps.index(build), steps.index(agents))
+        self.assertLess(steps.index(witness), steps.index(agents))
         self.assertLess(steps.index(fetch), steps.index(agents))
         # Outside the step's job, which forbids the hosts' breakaway, with every
         # wait bounded: the runner's own timeouts, the harness's, the step's, the job's.
