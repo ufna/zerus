@@ -1453,12 +1453,14 @@ mod process {
     pub fn verify_private_directory(file: &fs::File) -> io::Result<bool> {
         private_entry(file, Private::Directory)
     }
-    /// WhiteWh fork: an existing directory this user owns that nobody else can
-    /// change: every ACE granting another principal access grants only reading
-    /// (no write, append, delete, child delete, attribute, ACL or owner change).
-    /// Codex grants its sandbox group read access on `~/.local`; that folder
-    /// stays usable as an ancestor of a private record, which itself must
-    /// still pass `verify_private_directory`/`verify_private_file`.
+    /// An existing directory owned by this user, SYSTEM or Administrators that
+    /// no other principal can change: every ACE granting another principal
+    /// access grants only reading (no write, append, delete, child delete,
+    /// attribute, ACL or owner change). Codex grants its sandbox group read
+    /// access on `~/.local`, and elevated installers may leave `~/.local`
+    /// owned by Administrators; such folders stay usable as ancestors of a
+    /// private record, which itself must still pass
+    /// `verify_private_directory`/`verify_private_file`.
     pub fn verify_guarded_directory(file: &fs::File) -> io::Result<bool> {
         let info = file_information(file.as_handle())?;
         let attributes = info.dwFileAttributes;
@@ -1511,7 +1513,7 @@ mod process {
             }
         }
         let _descriptor = Descriptor(descriptor);
-        if owner.is_null() || unsafe { sid_bytes(owner) } != user {
+        if !unsafe { trusted_guarded_owner(owner, user) } {
             return Ok(false);
         }
         if dacl.is_null() {
@@ -1626,6 +1628,20 @@ mod process {
             }
         }
         Ok(true)
+    }
+    /// Trusted owners of an existing ancestor directory: this user, SYSTEM or
+    /// Administrators, matching the DACL trust set checked by
+    /// `guarded_security`. Profile roots are commonly owned by SYSTEM and
+    /// folders created by elevated tools (such as `~/.local`) by
+    /// Administrators.
+    ///
+    /// # Safety
+    /// When non-null, `owner` points to a valid SID.
+    pub(super) unsafe fn trusted_guarded_owner(owner: PSID, user: &[u8]) -> bool {
+        !owner.is_null()
+            && (sid_bytes(owner) == user
+                || IsWellKnownSid(owner, WinLocalSystemSid) != 0
+                || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0)
     }
     /// # Safety
     /// `sid` points to a valid SID.
@@ -3038,6 +3054,54 @@ mod tests {
             ),
             Err(RunError::Stopped)
         ));
+    }
+
+    #[test]
+    fn guarded_ancestor_owner_allows_user_system_and_administrators_only() {
+        use windows_sys::Win32::Security::{
+            CreateWellKnownSid, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid,
+            WinBuiltinUsersSid, WinCreatorOwnerRightsSid, WinLocalSystemSid, WinWorldSid,
+        };
+        let user = process::current_user().unwrap();
+        let well_known = |kind| {
+            let mut buffer = [0u32; 17];
+            let mut length = std::mem::size_of_val(&buffer) as u32;
+            assert_ne!(
+                unsafe {
+                    CreateWellKnownSid(
+                        kind,
+                        std::ptr::null_mut(),
+                        buffer.as_mut_ptr().cast(),
+                        &mut length,
+                    )
+                },
+                0
+            );
+            buffer
+        };
+        unsafe {
+            assert!(process::trusted_guarded_owner(user.as_ptr() as PSID, user));
+            assert!(!process::trusted_guarded_owner(std::ptr::null_mut(), user));
+            for allowed in [WinLocalSystemSid, WinBuiltinAdministratorsSid] {
+                let mut sid = well_known(allowed);
+                assert!(process::trusted_guarded_owner(
+                    sid.as_mut_ptr().cast(),
+                    user
+                ));
+            }
+            for refused in [
+                WinBuiltinUsersSid,
+                WinAuthenticatedUserSid,
+                WinWorldSid,
+                WinCreatorOwnerRightsSid,
+            ] {
+                let mut sid = well_known(refused);
+                assert!(!process::trusted_guarded_owner(
+                    sid.as_mut_ptr().cast(),
+                    user
+                ));
+            }
+        }
     }
 
     #[test]

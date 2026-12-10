@@ -1123,6 +1123,62 @@ mod guarded_chain_tests {
             Ok(platform::PrivateRepair::Refused(_))
         ));
     }
+
+    /// Elevated tools on Windows leave folders such as `~/.local` owned by
+    /// BUILTIN\Administrators (and profile roots are owned by SYSTEM). Those
+    /// ancestors remain guarded when their DACL allows no foreign writer,
+    /// while non-admin foreign owners and writable DACLs are still refused and
+    /// the private leaf itself still requires current-user ownership.
+    #[test]
+    fn an_ancestor_owned_by_administrators_or_system_is_guarded_only_with_a_guarded_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("ancestor");
+        std::fs::create_dir(&folder).unwrap();
+        let user = format!(
+            "{}\\{}",
+            std::env::var("USERDOMAIN").unwrap(),
+            std::env::var("USERNAME").unwrap()
+        );
+        icacls(
+            &folder,
+            &[
+                "/inheritance:r",
+                "/grant:r",
+                &format!("{user}:(OI)(CI)F"),
+                "*S-1-5-18:(OI)(CI)F",
+                "*S-1-5-32-544:(OI)(CI)F",
+                "*S-1-5-32-545:(OI)(CI)RX",
+            ],
+        );
+        let set_owner = |sid: &str| {
+            std::process::Command::new("icacls")
+                .arg(&folder)
+                .args(["/setowner", sid])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        if !set_owner("*S-1-5-32-544") {
+            eprintln!("skipping: icacls could not change ancestor ownership");
+            return;
+        }
+        assert!(chain_directory(&folder, false).is_ok());
+        assert!(chain_directory(&folder, true).is_err());
+
+        assert!(set_owner("*S-1-5-18"));
+        assert!(chain_directory(&folder, false).is_ok());
+        assert!(chain_directory(&folder, true).is_err());
+
+        // BUILTIN\Users ownership stays refused even with a read-only DACL.
+        assert!(set_owner("*S-1-5-32-545"));
+        assert!(chain_directory(&folder, false).is_err());
+
+        // Administrators ownership with a foreign Modify grant stays refused.
+        assert!(set_owner("*S-1-5-32-544"));
+        icacls(&folder, &["/grant", "*S-1-5-32-545:(OI)(CI)M"]);
+        assert!(chain_directory(&folder, false).is_err());
+    }
 }
 
 #[cfg(test)]
