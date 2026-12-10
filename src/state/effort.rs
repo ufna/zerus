@@ -2639,7 +2639,7 @@ fn apply_pending_settings(name: &str, record: Value, new_send: bool) -> Result<V
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if new_send
-        && matches!(string(&record, "agent"), "codex" | "kimi")
+        && matches!(string(&record, "agent"), "claude" | "codex" | "kimi")
         && receipt["status"] == "in_progress"
         && receipt["scope"] == "session"
         && receipt["request_id"] == id
