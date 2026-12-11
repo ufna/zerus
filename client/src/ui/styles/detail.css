@@ -423,7 +423,7 @@
   .cmp-draft-notice { display: flex; min-width: 0; padding: 0; border-radius: 3px; text-align: start; color: inherit; }
   .cmp-draft-notice:hover { text-decoration: underline; }
   .cmp-draft-status > .icon-btn { flex: none; }
-  .cmp-notice-pop { max-height: min(45vh, 280px); overflow-y: auto; padding: 10px 12px; color: var(--z-color-text); }
+  .att-pop.cmp-notice-pop { max-height: min(45vh, 280px); overflow-y: auto; padding: 10px 12px; color: var(--z-color-text); }
   .cmp-notice-pop p { margin: 0; font-size: var(--fs-xs); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
   .cmp-hint { position: absolute; z-index: 2; left: 12px; bottom: 46px; max-width: calc(100% - 24px); padding: 4px 8px; border-radius: var(--z-radius-sm);
     border: 1px solid var(--z-color-border); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); color: var(--z-color-text);

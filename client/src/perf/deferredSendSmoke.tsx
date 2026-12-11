@@ -98,9 +98,9 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     check(getComputedStyle(composer).borderTopWidth === "0px" && getComputedStyle(grip).opacity === "0"
       && hit.width === composer.getBoundingClientRect().width
       && Math.abs(handle.top + handle.height / 2 - hit.top - hit.height / 2) < 0.5, `hidden divider and centered grip at ${width}`);
-    resize.focus();
-    check(getComputedStyle(grip).opacity === "1", `keyboard focus reveals the grip at ${width}`);
-    resize.blur();
+    resize.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    check(editor.getBoundingClientRect().height === field.height + 20, `keyboard resize at ${width}`);
+    resize.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     const cache = q(".cmp-metrics .cache-chip"), context = q(".cmp-metrics > button");
     check(cache.textContent === "Cache ~46m" && context.textContent === "65% (165.2k/256k)" && cache !== context
       && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left, `full usage metrics at ${width}`);
