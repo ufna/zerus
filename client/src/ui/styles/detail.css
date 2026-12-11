@@ -307,10 +307,10 @@
   .cmp-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--z-color-dim); }
   .cmp-session-status.attention .cmp-status-dot { background: var(--z-color-status-attention); }
   .cmp-session-status.error .cmp-status-dot { background: var(--z-color-status-error); }
-  /* Match the prototype's inline glyph and combined rotation and scaling. */
+  /* Keep the prototype's speed and pulse. The glyph is asymmetric at 180°. */
   .cmp-working-flower { flex: none; display: inline-block; color: var(--z-color-status-working); opacity: .92;
     font: 14px/1.38 "Segoe UI", -apple-system, "SF Pro Text", system-ui, sans-serif;
-    animation: cmp-flower-turn 1.2s linear infinite; }
+    animation: cmp-flower-turn 2.4s linear infinite; }
   .cmp-live-label { flex: 0 1 auto; min-width: 0; font-weight: 600; }
   .cmp-live-detail { color: var(--z-color-dim); }
   .cmp-elapsed { flex: none; margin-inline-start: 5px; padding-inline-end: 2px; color: var(--z-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -608,8 +608,10 @@
 @keyframes cmp-progress { from { translate: -100% 0; } to { translate: 250% 0; } }
 @keyframes cmp-flower-turn {
   0% { transform: rotate(0deg) scale(.9); }
-  50% { transform: rotate(90deg) scale(1.15); }
-  100% { transform: rotate(180deg) scale(.9); }
+  25% { transform: rotate(90deg) scale(1.15); }
+  50% { transform: rotate(180deg) scale(.9); }
+  75% { transform: rotate(270deg) scale(1.15); }
+  100% { transform: rotate(360deg) scale(.9); }
 }
 
 /* A required question card hides the composer's input without unmounting it. */

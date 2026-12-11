@@ -103,12 +103,14 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
       return { angle: Math.atan2(rotation.b, rotation.a), scale: Math.hypot(rotation.a, rotation.b),
         x: box.x + box.width / 2, y: box.y + box.height / 2 };
     };
-    const before = sample(1188), after = sample(1212);
+    const before = sample(2388), after = sample(2412);
     const peak = sample(600), resting = sample(0);
+    const halfTurn = sample(1200), secondPeak = sample(1800);
     // WebKit can snap rotated text by a fraction of a CSS pixel.
     check(Math.abs(peak.scale - 1.15) < .001 && Math.abs(resting.scale - .9) < .001 && Math.abs(peak.x - indicator.x - indicator.width / 2) < .25
       && Math.abs(peak.y - indicator.y - indicator.height / 2) < .25, `prototype scale cycle centered in the indicator slot at ${width}`);
-    check(animations.length === 1 && before.angle > 3 && after.angle > 0 && Math.PI - before.angle + after.angle < .07
+    check(animations.length === 1 && before.angle < 0 && after.angle > 0 && after.angle - before.angle < .07
+      && Math.abs(halfTurn.angle) > 3 && secondPeak.angle < -1.5 && Math.abs(secondPeak.scale - 1.15) < .001
       && Math.abs(before.scale - after.scale) < .001 && Math.abs(before.x - after.x) < .5 && Math.abs(before.y - after.y) < .5,
       `continuous rotation and scale around one center at ${width}`);
     document.documentElement.dataset.animateActivity = "0";
