@@ -89,10 +89,10 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const radius = Number.parseFloat(getComputedStyle(editor).borderTopLeftRadius);
     check(Math.abs(indicator.left - field.left - radius) < 1, `indicator inset at ${width}`);
     check(q(".cmp-elapsed").textContent?.startsWith("17m ") === true, `working time at ${width}`);
-    const flower = root.querySelector<SVGSVGElement>(".cmp-working-flower")!;
-    const flowerBounds = flower.getBBox();
-    check(Math.abs(flowerBounds.x + flowerBounds.width / 2 - 12) < .02
-      && Math.abs(flowerBounds.y + flowerBounds.height / 2 - 12) < .02, `centered flower artwork at ${width}`);
+    const flower = q(".cmp-working-flower");
+    const font = getComputedStyle(flower);
+    check(flower.textContent === "✻" && font.fontSize === "14px" && font.fontFamily.includes("system-ui"),
+      `prototype working glyph and font at ${width}`);
     const animations = flower.getAnimations();
     for (const animation of animations) animation.pause();
     const sample = (ms: number) => {
@@ -103,6 +103,9 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
       return { angle: Math.atan2(rotation.b, rotation.a), scale: Number(style.scale), x: box.x + box.width / 2, y: box.y + box.height / 2 };
     };
     const before = sample(2388), after = sample(2412);
+    const peak = sample(600), resting = sample(0);
+    check(peak.scale === 1.15 && resting.scale === .9 && Math.abs(peak.x - indicator.x - indicator.width / 2) < .1
+      && Math.abs(peak.y - indicator.y - indicator.height / 2) < .1, `prototype scale cycle centered in the indicator slot at ${width}`);
     check(animations.length === 2 && before.angle < 0 && after.angle > 0 && after.angle - before.angle < .07
       && Math.abs(before.scale - after.scale) < .001 && Math.abs(before.x - after.x) < .1 && Math.abs(before.y - after.y) < .1,
       `continuous rotation and scale around one center at ${width}`);

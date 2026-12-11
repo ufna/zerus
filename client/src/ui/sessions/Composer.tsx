@@ -7,7 +7,7 @@ import { VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
 import { flag } from "../../store/settings";
 import { subagentOpen } from "../../store/ui";
-import { Icon, WorkingFlower } from "../lib/icons";
+import { Icon } from "../lib/icons";
 import { CHECKING_SESSION, composer } from "../../store/composer";
 import { activity } from "../../store/session";
 import { suggestions, suggestedInput } from "../../store/suggestions";
@@ -338,7 +338,9 @@ export function Composer() {
           error: draftStatus() ? status().error : kind() === "error",
         }}>
           <span class="cmp-work-indicator" aria-hidden="true">
-            <Show when={active() && !draftStatus()} fallback={<i class="cmp-status-dot" />}><WorkingFlower /></Show>
+            <Show when={active() && !draftStatus()} fallback={<i class="cmp-status-dot" />}>
+              <span class="cmp-working-flower">✻</span>
+            </Show>
           </span>
           <Show when={draftStatus()} fallback={
             <>

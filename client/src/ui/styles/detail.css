@@ -303,12 +303,14 @@
     align-items: center; gap: 6px; min-height: 26px; margin-bottom: 4px; }
   .cmp-session-status { min-width: 0; padding-inline-start: var(--z-radius-xl); display: flex; align-items: center; gap: 7px;
     color: var(--z-color-text-2); font-size: var(--fs-xs); line-height: 16px; }
-  .cmp-work-indicator { flex: none; width: 14px; height: 14px; display: grid; place-items: center; }
+  .cmp-work-indicator { flex: none; width: 14px; height: 14px; display: grid; grid-template: 100% / 100%; place-items: center; }
   .cmp-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--z-color-dim); }
   .cmp-session-status.attention .cmp-status-dot { background: var(--z-color-status-attention); }
   .cmp-session-status.error .cmp-status-dot { background: var(--z-color-status-error); }
-  .cmp-working-flower { color: var(--z-color-status-working); opacity: .92; transform-box: view-box; transform-origin: center;
-    animation: cmp-flower-turn 2.4s linear infinite, cmp-flower-pulse 1.2s ease-in-out infinite; }
+  /* Match the prototype's glyph metrics and scale cycle. The turn covers 360° for a seamless loop. */
+  .cmp-working-flower { color: var(--z-color-status-working); opacity: .92;
+    font: 14px/1.38 "Segoe UI", -apple-system, "SF Pro Text", system-ui, sans-serif;
+    transform-origin: center; animation: cmp-flower-turn 2.4s linear infinite, cmp-flower-pulse 1.2s linear infinite; }
   .cmp-live-label { flex: 0 1 auto; min-width: 0; font-weight: 600; }
   .cmp-live-detail { color: var(--z-color-dim); }
   .cmp-elapsed { flex: none; margin-inline-start: 5px; padding-inline-end: 2px; color: var(--z-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
