@@ -10,6 +10,7 @@
 import { render } from "solid-js/web";
 import { applyBatch, toSession } from "../store/catalog";
 import { setSelectedKey } from "../store/ui";
+import type { VoiceShown } from "../store/voice";
 import { emptyBatch, type ComposerView } from "../types";
 import { applySkin, skin } from "../skin/runtime";
 import "../ui/styles/base.css";
@@ -23,6 +24,7 @@ const STILL = "The desktop service is still sending this message. Its result app
 const params = new URLSearchParams(location.search);
 const state = params.get("state") === "6" ? 6 : 5;
 const checkLayout = params.get("layout") === "action-bar";
+const captureNotice = params.get("capture") === "recording-error";
 const report = (value: unknown) => (window as unknown as { webkit?: { messageHandlers?: { result?: { postMessage(text: string): void } } } })
   .webkit?.messageHandlers?.result?.postMessage(JSON.stringify(value));
 const row = { name: "claude/example/review", agent: "claude", state: "running", status: checkLayout ? "working" : "ready",
@@ -43,10 +45,20 @@ const view: ComposerView = {
     cache_enabled: true, running: false, reason: "", cache_reason: "" },
 } as unknown as ComposerView;
 // Only reads answer; nothing is written anywhere.
-Object.assign(window, { __TAURI_INTERNALS__: { invoke: async (command: string) => {
-  if (command === "composer_open") return view;
-  return null;
-} } });
+const idleVoice: Partial<VoiceShown> = { key: view.key, state: "idle", recording: false, video_preview: false,
+  voice_enabled: true, mode_enabled: true, notice_visible: false };
+let voiceEvents: { onmessage: (event: { kind: "shown"; shown: Partial<VoiceShown> }) => void } | undefined;
+Object.assign(window, { __TAURI_INTERNALS__: {
+  transformCallback: () => 1,
+  invoke: async (command: string, args: { events?: typeof voiceEvents; input?: { kind: string } }) => {
+    if (command === "composer_open") return view;
+    if (command === "voice_support" || command === "voice_video") return { available: true };
+    if (command === "voice_open") { voiceEvents = args.events; voiceEvents?.onmessage({ kind: "shown", shown: idleVoice }); }
+    if (command === "voice_input" && args.input?.kind === "press") voiceEvents?.onmessage({ kind: "shown",
+      shown: { ...idleVoice, notice_visible: true, notice_label: "Voice notice", notice_detail: "The microphone input is unavailable." } });
+    return null;
+  },
+} });
 
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
@@ -60,12 +72,14 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
   const check = (ok: boolean, label: string) => { if (!ok) failures.push(label); };
   const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
   for (const [index, width] of [880, 452, 360].entries()) {
-    const rev = draft.rev + index * 4;
+    const rev = draft.rev + index * 6;
     root.style.width = `${width}px`;
     apply({ ...draft, rev });
     await frame();
     const editor = q<HTMLTextAreaElement>(".cmp-editor");
     const send = q<HTMLButtonElement>(".cmp-send");
+    const composer = q(".session-composer");
+    const composerHeight = composer.getBoundingClientRect().height;
     const field = editor.getBoundingClientRect();
     const button = send.getBoundingClientRect();
     const reference = q(".cmp-reference").getBoundingClientRect();
@@ -73,11 +87,20 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const radius = Number.parseFloat(getComputedStyle(editor).borderTopLeftRadius);
     check(Math.abs(indicator.left - field.left - radius) < 1, `indicator inset at ${width}`);
     check(q(".cmp-elapsed").textContent?.startsWith("17m ") === true, `working time at ${width}`);
-    const dot = q(".cmp-work-indicator");
-    check(getComputedStyle(dot).animationName === "pulse" && getComputedStyle(dot).animationDuration === "1.4s", `working pulse at ${width}`);
+    const flower = q(".cmp-working-flower");
+    check(flower.textContent === "✻" && getComputedStyle(flower).animationName === "cmp-flower-turn"
+      && getComputedStyle(flower).animationDuration === "1.2s", `working flower at ${width}`);
     document.documentElement.dataset.animateActivity = "0";
-    check(getComputedStyle(dot).animationName === "none", `stops pulse with activity animation disabled at ${width}`);
+    check(getComputedStyle(flower).animationName === "none", `stops the flower with activity animation disabled at ${width}`);
     delete document.documentElement.dataset.animateActivity;
+    const resize = q(".cmp-resize"), grip = q(".cmp-grip");
+    const hit = resize.getBoundingClientRect(), handle = grip.getBoundingClientRect();
+    check(getComputedStyle(composer).borderTopWidth === "0px" && getComputedStyle(grip).opacity === "0"
+      && hit.width === composer.getBoundingClientRect().width
+      && Math.abs(handle.top + handle.height / 2 - hit.top - hit.height / 2) < 0.5, `hidden divider and centered grip at ${width}`);
+    resize.focus();
+    check(getComputedStyle(grip).opacity === "1", `keyboard focus reveals the grip at ${width}`);
+    resize.blur();
     const cache = q(".cmp-metrics .cache-chip"), context = q(".cmp-metrics > button");
     check(cache.textContent === "Cache ~46m" && context.textContent === "65% (165.2k/256k)" && cache !== context
       && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left, `full usage metrics at ${width}`);
@@ -94,9 +117,6 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     ] });
     await frame();
     const attached = q<HTMLButtonElement>('.cmp-toolbar [aria-label="1 attached"]');
-    const grip = q(".cmp-grip").getBoundingClientRect();
-    const boundary = q(".session-composer").getBoundingClientRect().top + 0.5;
-    check(grip.width === 40 && grip.height === 4 && Math.abs(grip.top + grip.height / 2 - boundary) < 0.5, `centered grip at ${width}`);
     check(attached.textContent === "1" && q(".cmp-reference").getBoundingClientRect().left === reference.left, `fixed attachment slot at ${width}`);
     attached?.click();
     await frame();
@@ -106,6 +126,32 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const withFiles = editor.getBoundingClientRect();
     check(withFiles.top === field.top && withFiles.height === field.height, `attachment geometry at ${width}`);
     pop?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const waiting = "Waiting for the session to start. This exact message will be sent automatically when ready. Cancel send to edit.";
+    apply({ ...draft, rev: rev + 4, waiting, status: waiting, can_send: false });
+    await frame();
+    const notice = q<HTMLButtonElement>(".cmp-status-row .cmp-draft-notice");
+    check(notice.textContent === waiting && !!notice.closest(".waiting")
+      && composer.getBoundingClientRect().height === composerHeight && editor.getBoundingClientRect().top === field.top
+      && send.getBoundingClientRect().top === button.top, `waiting status preserves geometry at ${width}`);
+    notice.click();
+    await frame();
+    const details = q(".cmp-notice-pop");
+    check(details.textContent === waiting && details.getBoundingClientRect().bottom < notice.getBoundingClientRect().top, `full waiting notice at ${width}`);
+    details.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    editor.blur();
+  }
+  if (captureNotice) {
+    root.style.width = "880px";
+    apply({ ...draft, rev: 32, text: "" });
+    voiceEvents?.onmessage({ kind: "shown", shown: idleVoice });
+    await frame();
+    const record = q<HTMLButtonElement>(".rec-slot");
+    const before = record.getBoundingClientRect();
+    record.click();
+    await frame();
+    const after = record.getBoundingClientRect();
+    check(record === q(".rec-slot.warn") && record.textContent === "Voice notice"
+      && before.x === after.x && before.y === after.y && before.width === after.width, "recording notice replaces the record button in place");
   }
   return failures;
 }

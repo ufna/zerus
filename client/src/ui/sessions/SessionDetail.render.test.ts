@@ -449,7 +449,7 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   expect(editor().value).toBe(draft);
   publish({ ...released, text_epoch: 5, uncertain: true, status: unknown.error, status_error: true, local: [unknown] });
   await vi.waitFor(() => expect(button(labels.allow)).toBeDefined());
-  expect(host.querySelector(".cmp-status")?.getAttribute("aria-label")).toBe(unknown.error);
+  expect(host.querySelector(".cmp-status-row .cmp-draft-notice")?.textContent).toBe(unknown.error);
   expect(draftSend().disabled).toBe(true);
   expect(editor().value).toBe(draft);
 
@@ -1689,7 +1689,7 @@ it.each(["en", "ru"] as const)("keeps retired Antigravity history readable witho
   expect(userRows()[1].querySelector(".act-receipt")).toBeNull();
   const guidance = lang === "ru" ? "Доставка не подтверждена. Перед повторной попыткой проверьте активность." : unknown.error;
   expect(userRows()[1].querySelector(".act-error")?.textContent).toBe(guidance);
-  expect(host.querySelector(".cmp-status")?.getAttribute("aria-label")).toBe(guidance);
+  expect(host.querySelector(".cmp-status-row .cmp-draft-notice")?.textContent).toBe(guidance);
   expect(host.querySelector(".cmp-actions .btn.ghost")).toBeNull();
   sendDraft().click();
   host.querySelector(".cmp-editor")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

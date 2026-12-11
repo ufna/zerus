@@ -21,7 +21,7 @@ import { actionEntries } from "./ActionDialogs";
 import { snapshotOf } from "./actions-ui";
 import { markReadChip, runMarkRead } from "./mark-entries";
 import { ModelSettingsButton } from "./ModelSettings";
-import { DeliveryHistoryHint } from "./DeliveryHistoryHint";
+import { DeliveryHistoryHint, hasDeliveryHistoryHint } from "./DeliveryHistoryHint";
 import { AttachmentsChip } from "./Attachments";
 import { RecoveryChip } from "./RecoveryChip";
 import { SessionUsageChip, UsageLimitChip } from "./UsageChips";
@@ -33,6 +33,7 @@ import { OwnMessageNavigation } from "./OwnMessageNavigation";
 import type { ChipTone } from "../../types";
 import { tr } from "../../i18n";
 import { CacheChip } from "./CacheChip";
+import { ChipPopover } from "./ChipPopover";
 import { trText } from "../../text";
 import { machineCards } from "../../store/machines";
 import type { ReferenceTarget } from "./FileReferenceDialog";
@@ -322,16 +323,49 @@ export function Composer() {
   const sendLabel = () => v()?.sending || v()?.waiting ? trText(v()!.send_label) : tr("Send");
   const checkingCaption = () => tr("Checking the session…");
   const checking = () => !status().error && (status().text === CHECKING_SESSION || status().text === checkingCaption());
+  const historyHint = () => hasDeliveryHistoryHint(v(), composer.text());
+  const draftStatus = () => input() && !checking() && (status().text || (historyHint() ? tr("This text may already have been delivered") : ""));
+  const [noticeOpen, setNoticeOpen] = createSignal(false);
+  const [noticeKeyboard, setNoticeKeyboard] = createSignal(false);
+  let noticeButton!: HTMLButtonElement;
+  createEffect(on([() => v()?.key, () => !!draftStatus()], () => setNoticeOpen(false)));
   return (
     <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
       <ResizeHandle hidden={!input()} />
       <div class="cmp-status-row">
-        <div class="cmp-session-status" classList={{ active: active(), attention: kind() === "attention", error: kind() === "error" }}>
-          <i class="cmp-work-indicator" aria-hidden="true" />
-          <span class="cmp-live-label ell" role="status" title={liveCaption()}>{liveCaption()}</span>
-          <Show when={elapsed()}>{time => <span class="cmp-elapsed" title={tr("Elapsed time")}>{time()}</span>}</Show>
-          <Show when={detail()}>{label => <span class="cmp-live-detail ell" title={label()}>{label()}</span>}</Show>
-        </div>
+        <Show when={draftStatus()} fallback={
+          <div class="cmp-session-status" classList={{ attention: kind() === "attention", error: kind() === "error" }}>
+            <span class="cmp-work-indicator" aria-hidden="true">
+              <Show when={active()} fallback={<i class="cmp-status-dot" />}><span class="cmp-working-flower">✻</span></Show>
+            </span>
+            <span class="cmp-live-label ell" role="status" title={liveCaption()}>{liveCaption()}</span>
+            <Show when={elapsed()}>{time => <span class="cmp-elapsed" title={tr("Elapsed time")}>{time()}</span>}</Show>
+            <Show when={detail()}>{label => <span class="cmp-live-detail ell" title={label()}>{label()}</span>}</Show>
+          </div>
+        }>{notice => (
+          <div class="cmp-draft-status" classList={{ "cmp-status": !status().multiline, error: status().error,
+            waiting: !status().error && (!!v()?.waiting || !!v()?.ordinary_send_block || historyHint()) }}>
+            <button type="button" class="cmp-draft-notice" ref={noticeButton} title={statusDetail() || notice()}
+              aria-haspopup="dialog" aria-expanded={noticeOpen()} onClick={(event) => {
+                setNoticeKeyboard(event.detail === 0);
+                setNoticeOpen(!noticeOpen());
+              }}>
+              <span class="ell" role="status">{notice()}</span>
+            </button>
+            <Show when={status().compactionNoticeId} keyed>{(requestId) =>
+              <button type="button" class="icon-btn small" title={tr("Dismiss compaction notice")} aria-label={tr("Dismiss compaction notice")}
+                onClick={(event) => {
+                  if (document.activeElement === event.currentTarget) editor.focus();
+                  void composer.dismissCompactionNotice(requestId);
+                }}><Icon name="x" size={13} /></button>
+            }</Show>
+            <ChipPopover open={noticeOpen()} anchor={noticeButton} label={notice()} keyboard={noticeKeyboard()} class="cmp-notice-pop"
+              onClose={(focus) => { setNoticeOpen(false); if (focus) noticeButton.focus(); }}>
+              <p>{statusDetail() || notice()}</p>
+              <Show when={status().text && historyHint()}><DeliveryHistoryHint view={v()} text={composer.text()} shown={input()} /></Show>
+            </ChipPopover>
+          </div>
+        )}</Show>
         <div class="cmp-metrics">
           <Show when={!child() && v()}><CacheChip compact={false} /></Show>
           <SessionUsageChip />
@@ -344,19 +378,6 @@ export function Composer() {
         onSelect={remember} onKeyUp={remember} onMouseUp={remember}
         onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
       <Show when={input() && composer.hint()}><div class="cmp-hint" role="status">{composer.hint()}</div></Show>
-      <DeliveryHistoryHint view={v()} text={composer.text()} shown={input()} />
-      <Show when={input() && status().text && !checking()}>
-        <div class="cmp-draft-status" classList={{ "cmp-status": !status().multiline, error: status().error, waiting: !status().error && !!v()?.waiting, dismissible: !!status().compactionNoticeId }}
-          title={statusDetail()} aria-label={status().text}>
-          <span role="status">{status().text}</span>
-          <Show when={status().compactionNoticeId} keyed>{(requestId) =>
-            <button type="button" class="btn ghost" aria-label={tr("Dismiss compaction notice")} onClick={(event) => {
-              if (document.activeElement === event.currentTarget) editor.focus();
-              void composer.dismissCompactionNotice(requestId);
-            }}>{tr("Dismiss")}</button>
-          }</Show>
-        </div>
-      </Show>
       <Show when={reference()} keyed>{(bound) => (
         <Suspense><FileReferenceDialog target={bound.target} insert={(sentence) => insertReference(bound, sentence)} close={() => setReference(undefined)} /></Suspense>
       )}</Show>
