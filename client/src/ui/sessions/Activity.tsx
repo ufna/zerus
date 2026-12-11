@@ -920,7 +920,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
   const [resizing, setResizing] = createSignal(false);
   const overscan = () => activityOverscan(resizing());
   // Items keep their identity while events append, including across the virtual window.
-  const [view, setView] = createStore<{ items: TranscriptItem[]; expired: boolean; loaded: boolean; pane: ReturnType<typeof paneStates>; tool: string }>({ items: [], expired: false, loaded: false, pane: paneStates(source(), s()), tool: "" });
+  const [view, setView] = createStore<{ items: TranscriptItem[]; expired: boolean; loaded: boolean; pane: ReturnType<typeof paneStates> }>({ items: [], expired: false, loaded: false, pane: paneStates(source(), s()) });
   const local = createMemo(() => localRows(source(), s()), undefined, { equals: (a, b) => a === b || (a.length === 0 && b.length === 0) });
   const mainComposer = createMemo(() => {
     const row = s(), view = composer.view();
@@ -985,8 +985,6 @@ export function ActivityView(props: { source?: ActivitySource }) {
     const expired = !source().hasNewerNative?.() && source().olderDone() && source().events().length > 0
       && source().summary()?.history_truncated === true;
     const pane = paneStates(source(), s());
-    const summary = source().summary();
-    const tool = activityDetails() ? String(summary?.current_tool || summary?.activity_summary || s()?.summary || "") : "";
     resetTarget();
     holdSelection();
     motion.update(() => untrack(() => {
@@ -1012,7 +1010,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
       setExpanded(reconcile(disclosures));
       setMore(reconcile(Object.fromEntries(Object.entries({ ...more, ...saved?.more }).filter(([key]) => content.has(key.slice(0, key.lastIndexOf("#")))))));
       setView("items", reconcile(items, { key: "id" }));
-      setView({ expired, loaded, pane, tool });
+      setView({ expired, loaded, pane });
       windowEvents = source().events();
       reading.changed(); end.changed();
     }));
@@ -1471,7 +1469,6 @@ export function ActivityView(props: { source?: ActivitySource }) {
   }));
 
   const scope = createMemo(() => source().attachmentScope?.(), undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const liveTool = () => view.tool;
   const states = () => view.pane;
   const fileSession = () => {
     const id = source().target()?.id;
@@ -1624,9 +1621,6 @@ export function ActivityView(props: { source?: ActivitySource }) {
                   <div class="act-virtual-spacer" style={{ height: `${Math.max(0, virtualizer.getTotalSize() - (virtualItems().at(-1)?.end ?? 0))}px` }} />
                 </div>
               </Show>
-            </Show>
-            <Show when={states().working}>
-              <div class="act-live"><span class="typing" aria-hidden="true"><i /><i /><i /></span>{tr("Agent is running")}<Show when={liveTool()}>{tool => <b class="mono ell">{tool()}</b>}</Show></div>
             </Show>
             <Show when={states().attention}>
               <div class="notice warn"><Icon name="circle-alert" size={14} /><div><b>{captionText(s()?.caption ?? "")}.</b> {tr("Answer it in the agent's terminal or in the Zerus app; answering here arrives with the session actions.")}</div></div>

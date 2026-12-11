@@ -23,12 +23,14 @@ export function VoiceToolbar(props: { voice: SessionVoice; compact: boolean }) {
     : props.voice.error() || (video() && support()?.available === false ? support()?.reason : undefined)
     || (shown()?.voice_enabled === false ? shown()?.voice_detail : undefined)
     || (video() ? tr("Click to start a video recording.") : tr("Click to start a voice recording."));
+  const label = () => recording() || shown()?.state === "starting" || shown()?.state === "saving"
+    ? shown()?.voice_label : video() ? tr("Video") : tr("Voice");
   return <>
-    <button type="button" class="tchip rec-slot" classList={{ rec: recording() }} title={title()}
+    <button type="button" class="tchip rec-slot" classList={{ rec: recording() }} title={title()} aria-label={label()}
       disabled={changingMode() || !shown()?.voice_enabled || (!recording() && video() && support()?.available === false)}
       onClick={() => { void props.voice.input({ kind: "press" }); }}>
       <Icon name={recording() ? icon(shown()?.voice_icon ?? "stop") : video() ? "video" : "mic"} size={13} />
-      {recording() ? shown()?.voice_label : shown()?.state === "starting" || shown()?.state === "saving" ? shown()?.voice_label : video() ? tr("Video") : tr("Voice")}
+      <span class="rec-label">{label()}</span>
     </button>
     {/* Qt's Stop and preview (SpeechComposer.cpp:90-92,469): stops and keeps the
         recording for review, like Space or Esc. Where the record button

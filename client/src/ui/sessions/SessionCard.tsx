@@ -69,10 +69,16 @@ export function statusCaption(s: Session, seconds = true): string {
   if (statusOf(s) === "offline") return tr("Offline");
   if (verifiedRunningAfterRefusal(s)) return tr("Session running");
   if (s.status === "ready" && s.draft) return tr("Draft");
+  const duration = workingTime(s, seconds);
+  return duration === undefined ? openCodeAvailabilityCaption(s) ?? captionText(s.caption) : `${captionText(s.caption)} (${duration})`;
+}
+
+/** Duration from the host's current work start, also used in the Activity composer. */
+export function workingTime(s: Session, seconds = true): string | undefined {
   const worked = elapsed(s);
-  if (worked === undefined) return openCodeAvailabilityCaption(s) ?? captionText(s.caption);
+  if (worked === undefined) return;
   const h = Math.floor(worked / 3600), m = Math.floor((worked % 3600) / 60), sec = worked % 60;
-  return `${captionText(s.caption)} (${h ? `${h}h ${m}m` : seconds ? `${m}m ${String(sec).padStart(2, "0")}s` : `${m}m`})`;
+  return h ? `${h}h ${m}m` : seconds ? `${m}m ${String(sec).padStart(2, "0")}s` : `${m}m`;
 }
 
 /** Short state for strip tiles: elapsed time while working, otherwise the caption. */

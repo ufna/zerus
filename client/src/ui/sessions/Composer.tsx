@@ -9,6 +9,7 @@ import { flag } from "../../store/settings";
 import { subagentOpen } from "../../store/ui";
 import { Icon } from "../lib/icons";
 import { composer } from "../../store/composer";
+import { activity } from "../../store/session";
 import { suggestions, suggestedInput } from "../../store/suggestions";
 import { contentScale, selected } from "../../store/ui";
 import { computerFresh, computerOffline } from "../../store/catalog";
@@ -24,6 +25,7 @@ import { DeliveryHistoryHint } from "./DeliveryHistoryHint";
 import { AttachmentsChip } from "./Attachments";
 import { RecoveryChip } from "./RecoveryChip";
 import { SessionUsageChip, UsageLimitChip } from "./UsageChips";
+import { captionText, statusOf, workingTime } from "./SessionCard";
 import { allowRetryShown, moveFocusOff } from "./composer-ui";
 import { activityDetails, focusTranscript, following, jumpToLatest, setActivityDetails, shownSearchPreview, unseen } from "./Activity";
 import { jumpButton } from "./search-hit";
@@ -36,15 +38,8 @@ import { machineCards } from "../../store/machines";
 import type { ReferenceTarget } from "./FileReferenceDialog";
 import { sameDraft, styleOfPlatform, withReference, type DraftBinding } from "./file-reference";
 
-// The message composer (Qt MessageComposer, 300-366), after the mockup's
-// structure: an edge grip, the 34 px toolbar, the editor (76-720 px) and the
-// action row. The toolbar keeps Qt's slots (ComposerToolbar.h, Slot): the
-// leading zone holds Attachments, the voice slot (Task 13), Mark as read,
-// Latest, the compaction indicator and Cancel send; the grip fills the space
-// between; the trailing zone holds Recovery, Usage, Cache and Context. The action
-// row holds Attach, Reference file, the status line, Refresh, Allow retry,
-// the model button, Stop and Send (364). The store (store/composer.ts) owns
-// the text and the locks; Rust owns the draft, the attachments and the send.
+// The status and usage row sits above the editor. Draft, Activity and send
+// controls are below it; the draft and action admission stay in the store.
 
 // Editor height at 100% content scale, 76-720 px, remembered per viewer.
 const EDITOR = { initial: 76, min: 76, max: 720 };
@@ -64,8 +59,8 @@ const resetEditorHeight = () => {
   try { localStorage.removeItem(HEIGHT_KEY); } catch { /* storage may be unavailable */ }
 };
 
-/** Below this width the toolbar shortens its chips (Qt's ComposerToolbar fit: short labels first). */
-const COMPACT_WIDTH = 600;
+const COMPACT_WIDTH = 690;
+const STACKED_WIDTH = 520;
 
 const USUAL_STOP = () => tr("Interrupt the current turn, like Escape in Terminal. The session stays open; queued messages follow the agent's native behavior.");
 const CANCEL_SEND = () => tr("Cancel the pending send and unlock the message for editing. Compaction or startup continues; use Stop to interrupt the agent.");
@@ -73,14 +68,14 @@ const CANCEL_LOCKED = () => tr("The desktop service is finishing this send; it c
 const ATTACH = () => tr("Attach files, paste an image, or drop files onto this session");
 
 /**
- * ComposerResizeHandle: the free space between the leading and trailing chips
- * is the drag area with the grip centred in it; the "edge" variant is an
- * invisible strip along the top border. Drag up to grow the field,
- * double-click or Home to reset, Up and Down resize by 20 px. The field never
- * grows past the room above it: Activity keeps at least 120 px.
+ * The top grip shares the boundary with Activity. Drag up to grow the field,
+ * double-click or Home to reset, Up and Down resize by 20 px. Activity keeps
+ * at least 120 px.
  */
-function ResizeHandle(props: { edge?: boolean; hidden?: boolean }) {
+function ResizeHandle(props: { hidden: boolean }) {
   const [dragging, setDragging] = createSignal(false);
+  let release: (() => void) | undefined;
+  onCleanup(() => release?.());
   const limit = (el: HTMLElement) => {
     const pane = el.closest(".activity-wrap")?.getBoundingClientRect();
     const editor = el.closest(".composer")?.querySelector(".cmp-editor")?.getBoundingClientRect();
@@ -89,16 +84,21 @@ function ResizeHandle(props: { edge?: boolean; hidden?: boolean }) {
     return Math.max(EDITOR.min, Math.min(EDITOR.max, (editor.height + Math.max(0, activity - 120)) / contentScale()));
   };
   const down = (e: PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || dragging()) return;
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     const startY = e.clientY, start = editorHeight(), max = limit(el);
     setDragging(true);
     const move = (m: PointerEvent) => setEditorHeight(Math.min(max, start + (startY - m.clientY) / contentScale()));
-    const up = () => { setDragging(false); el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); };
+    const up = () => {
+      release = undefined;
+      setDragging(false);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("lostpointercapture", up);
+    };
+    release = up;
     el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
+    el.addEventListener("lostpointercapture", up);
   };
   const key = (e: KeyboardEvent) => {
     const el = e.currentTarget as HTMLElement;
@@ -109,10 +109,10 @@ function ResizeHandle(props: { edge?: boolean; hidden?: boolean }) {
     e.preventDefault();
   };
   return (
-    <div class="cmp-resize" classList={{ dragging: dragging(), edge: props.edge, gap: !props.edge }} hidden={props.hidden} tabindex={props.edge ? -1 : 0} role="separator" aria-orientation="horizontal"
+    <div class="cmp-resize" classList={{ dragging: dragging() }} hidden={props.hidden} tabindex="0" role="separator" aria-orientation="horizontal"
       aria-label={tr("Message field height")} aria-valuemin={EDITOR.min} aria-valuemax={EDITOR.max} aria-valuenow={editorHeight()}
       onPointerDown={down} onDblClick={resetEditorHeight} onKeyDown={key}>
-      <Show when={!props.edge}><i class="cmp-grip" /></Show>
+      <i class="cmp-grip" aria-hidden="true" />
     </div>
   );
 }
@@ -156,13 +156,47 @@ export function Composer() {
   });
   const act = createMemo(() => actionEntries(s(), details()));
   const mark = createMemo(() => markReadChip(s(), computerFresh(s().computer)));
+  const liveState = createMemo(() => {
+    const row = s(), state = activity.currentSummary();
+    return activity.target()?.id === row.key && row.runId && row.conversationId
+      && state?.run_id === row.runId && state.conversation_id === row.conversationId ? state : undefined;
+  });
+  const liveChild = () => s().subagents?.find(agent => agent.id === subagentOpen());
+  const kind = () => {
+    const status = statusOf(s());
+    return status === "offline" || !subagentOpen() ? status : liveChild()?.state ?? "unknown";
+  };
   // Qt's compaction indicator (ActivityView.cpp 1899-1901) over the details it is given (3974-3975: an
   // offline host, a failed read or a session not running reads as unavailable).
   const compacting = createMemo(() => {
-    const state = followedFor(s().key).value ?? {};
-    return !child() && s().tracked && online() && !v()?.inspect_error && s().state === "running" && state.phase === "compacting" && state.runtime_state === "live"
-      && state.process_state === "running" && state.state !== "archived";
+    const state = liveState();
+    return !subagentOpen() && s().tracked && online() && !v()?.inspect_error && s().state === "running" && state?.phase === "compacting"
+      && state.runtime_state === "live" && state.process_state === "running" && state.state !== "archived";
   });
+  const active = () => kind() === "working" || kind() === "background" || compacting();
+  const liveCaption = () => {
+    const status = kind();
+    if (status === "offline") return tr("Offline");
+    if (compacting()) return tr("Compacting context…");
+    if (status === "working") return tr("Working");
+    if (status === "background") return tr("Background");
+    if (!subagentOpen()) return captionText(s().caption);
+    switch (status) {
+      case "attention": return tr("Needs attention");
+      case "error": return tr("Error");
+      case "paused": return tr("Paused");
+      case "ended": return tr("Stopped");
+      case "ready": return tr("Ready");
+      default: return tr("Status unknown");
+    }
+  };
+  const detail = () => {
+    if (!activityDetails() || !active()) return "";
+    const state = liveState();
+    const detail = subagentOpen() ? liveChild()?.summary : state?.current_tool || state?.activity_summary || s().summary;
+    return typeof detail === "string" && detail !== liveCaption() ? detail : "";
+  };
+  const elapsed = () => subagentOpen() ? undefined : workingTime(s());
   createEffect(() => {
     const row = s(), state = followedFor(row.key).value ?? {};
     const raw = state.prompt_suggestion as { text?: unknown; at?: unknown } | undefined;
@@ -171,7 +205,10 @@ export function Composer() {
     suggestions.set(row.catalogKey, active && typeof raw?.text === "string" ? raw.text : "", typeof raw?.at === "number" ? raw.at : 0);
   });
   const suggestion = () => child() ? undefined : suggestions.get(s().catalogKey, !!v()?.sending || !!v()?.waiting);
-  const [compact, setCompact] = createSignal(false);
+  const [width, setWidth] = createSignal(Infinity);
+  const compact = () => width() < COMPACT_WIDTH * contentScale();
+  const stacked = () => width() < STACKED_WIDTH * contentScale();
+  const narrowStatus = () => width() < 370;
   let root!: HTMLDivElement;
   let editor!: HTMLTextAreaElement;
 
@@ -255,7 +292,8 @@ export function Composer() {
     onCleanup(() => { removeEventListener("keydown", stopVoice, true); removeEventListener("blur", blurVoice); });
     // Composer chords go through the window router (store/shortcuts.ts) while the focus is in the field.
     const stops = [onCommand("message.send", () => { void composer.send(); }, () => editor)];
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => setCompact(root.clientWidth < COMPACT_WIDTH * contentScale()));
+    if (root.clientWidth) setWidth(root.clientWidth);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => setWidth(root.clientWidth));
     observer?.observe(root);
     onCleanup(() => { for (const stop of stops) stop(); observer?.disconnect(); void composer.flush(); });
   });
@@ -282,47 +320,21 @@ export function Composer() {
   // A required question card stands in for the editor, its grip and the action row; the toolbar stays (setInputVisible, 1126-1131).
   // They stay mounted and only hide, as Qt's setVisible: the editor's command, observer and flush need it.
   const input = () => v()?.input_visible !== false;
+  const sendLabel = () => v()?.sending || v()?.waiting ? trText(v()!.send_label) : tr("Send");
   return (
-    <div class="composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input }}>
-      <ResizeHandle edge hidden={!input()} />
-      <div class="cmp-toolbar">
-        <AttachmentsChip compact={compact()} />
-        <VoiceToolbar voice={voice} compact={compact()} />
-        <Show when={!child() && mark().active}>
-          <button type="button" class="tchip accent" classList={{ icon: compact() }} title={mark().detail} aria-label={tr("Mark as read")}
-            onClick={(e) => {
-              // The chip goes once read: its focus moves on first (composer-ui.ts moveFocusOff).
-              if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor);
-              runMarkRead(snapshotOf(s()));
-            }}>
-            <Icon name="check-check" size={13} /><Show when={!compact()}>{tr("Mark as read")}</Show>
-          </button>
-        </Show>
-        <OwnMessageNavigation />
-        <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
-          aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
-          <Icon name={activityDetails() ? "eye" : "eye-off"} size={14} />
-        </button>
-        <Show when={jump().visible}>
-          <button type="button" class="tchip icon" title={jumpCaption()} aria-label={jumpCaption()}
-            onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}><Icon name="chevrons-down" size={14} /></button>
-        </Show>
-        <Show when={!child() && compacting()}>
-          <span class="tchip cmp-compaction" title={tr("The agent is compressing conversation context.")} role="status">
-            <span class="cmp-progress" aria-label={tr("Compacting context")} />{tr("Compacting context…")}
-          </span>
-        </Show>
-        <Show when={!child() && v()?.cancel_send}>
-          <button type="button" class="tchip link" disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()} onClick={() => { void composer.cancelSend(); editor.focus(); }}>{tr("Cancel send")}</button>
-        </Show>
-        <ResizeHandle hidden={!input()} />
-        <Show when={!input()}><span class="grow" /></Show>
-        <Show when={!child()}>
-          <RecoveryChip session={s()} compact={compact()} />
-          <UsageLimitChip session={s()} compact={compact()} />
-          <Show when={v()}><CacheChip compact={compact()} /></Show>
-        </Show>
-        <SessionUsageChip />
+    <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
+      <ResizeHandle hidden={!input()} />
+      <div class="cmp-status-row">
+        <div class="cmp-session-status" classList={{ active: active(), attention: kind() === "attention", error: kind() === "error" }}>
+          <i class="cmp-work-indicator" aria-hidden="true" />
+          <span class="cmp-live-label ell" role="status" title={liveCaption()}>{liveCaption()}</span>
+          <Show when={elapsed()}>{time => <span class="cmp-elapsed" title={tr("Elapsed time")}>{time()}</span>}</Show>
+          <Show when={detail()}>{label => <span class="cmp-live-detail ell" title={label()}>{label()}</span>}</Show>
+        </div>
+        <div class="cmp-metrics">
+          <Show when={!child() && v()}><CacheChip compact={false} /></Show>
+          <SessionUsageChip />
+        </div>
       </div>
       <VoicePreview voice={voice} />
       <TextArea ref={editor} historyKey={handedBack()} class="cmp-editor" hidden={!input()} style={{ height: `${editorHeight() * contentScale()}px` }} aria-label={tr("Message to selected agent")}
@@ -332,8 +344,9 @@ export function Composer() {
         onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
       <Show when={input() && composer.hint()}><div class="cmp-hint" role="status">{composer.hint()}</div></Show>
       <DeliveryHistoryHint view={v()} text={composer.text()} shown={input()} />
-      <Show when={input() && status().multiline}>
-        <div class="cmp-draft-status" classList={{ error: status().error, dismissible: !!status().compactionNoticeId }}>
+      <Show when={input() && status().text}>
+        <div class="cmp-draft-status" classList={{ "cmp-status": !status().multiline, error: status().error, waiting: !status().error && !!v()?.waiting, dismissible: !!status().compactionNoticeId }}
+          title={statusDetail()} aria-label={status().text}>
           <span role="status">{status().text}</span>
           <Show when={status().compactionNoticeId} keyed>{(requestId) =>
             <button type="button" class="btn ghost" aria-label={tr("Dismiss compaction notice")} onClick={(event) => {
@@ -343,37 +356,64 @@ export function Composer() {
           }</Show>
         </div>
       </Show>
-      <div class="cmp-actions" hidden={!input()}>
-        <span class="cmp-files">
-          <button type="button" class="icon-btn cmp-attach" disabled={!v() || composer.locked() || !v()!.attachments_available} aria-label={tr("Attach files to message")}
-            title={v()?.attachments_available === false ? v()!.attachments_reason : ATTACH()}
-            onClick={() => { void composer.attachFiles(); }}><Icon name="paperclip" size={17} /></button>
-          <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
-            title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
-        </span>
-        <Show when={reference()} keyed>{(bound) => (
-          <Suspense><FileReferenceDialog target={bound.target} insert={(sentence) => insertReference(bound, sentence)} close={() => setReference(undefined)} /></Suspense>
-        )}</Show>
-        <Show when={status().text && !status().multiline}>
-          <span class="cmp-status ell" classList={{ error: status().error, waiting: !status().error && !!v()?.waiting }} title={statusDetail()} aria-label={status().text}>{status().text}</span>
-        </Show>
-        <span class="grow" />
-        <Show when={v()?.session_status && v()!.session_status_error}>
-          <button type="button" class="icon-btn cmp-attach" aria-label={tr("Refresh this session")} title={`${tr("Refresh this session")}\n${v()!.session_status}`}
-            disabled={composer.operationLocked()} onClick={() => { void composer.refresh(); }}><Icon name="refresh-cw" size={17} /></button>
-        </Show>
-        <Show when={s()?.cmd !== "agy" && allowRetryShown(v(), composer.operationLocked())}>
-          <button type="button" class="btn ghost" title={tr("Check the terminal before sending again to avoid a duplicate message")}
-            onClick={() => { void composer.allowRetry(); editor.focus(); }}><Icon name="refresh-cw" size={13} />{tr("Allow retry")}</button>
-        </Show>
-        <Show when={!child() && s()?.cmd !== "agy"}><ModelSettingsButton /></Show>
-        <Show when={!child() && act().stop.shown}>
-          <button type="button" class="btn" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
-            onClick={() => { stopTurn(); }}><Icon name="square" size={12} />{tr("Stop")}</button>
-        </Show>
-        <button type="button" class="btn primary" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
-          title={v()?.waiting ?? (v()?.ordinary_send_block || status().multiline ? status().text : undefined)}
-          onClick={() => { void composer.send(); }}>{v()?.sending || v()?.waiting ? trText(v()!.send_label) : tr("Send")}<Icon name="arrow-up" size={13} /></button>
+      <Show when={reference()} keyed>{(bound) => (
+        <Suspense><FileReferenceDialog target={bound.target} insert={(sentence) => insertReference(bound, sentence)} close={() => setReference(undefined)} /></Suspense>
+      )}</Show>
+      <div class="cmp-toolbar">
+        <div class="cmp-toolbar-tools">
+          <AttachmentsChip compact={compact()} />
+          <span class="cmp-files" hidden={!input()}>
+            <button type="button" class="icon-btn cmp-attach" disabled={!v() || composer.locked() || !v()!.attachments_available} aria-label={tr("Attach files to message")}
+              title={v()?.attachments_available === false ? v()!.attachments_reason : ATTACH()}
+              onClick={() => { void composer.attachFiles(); }}><Icon name="paperclip" size={17} /></button>
+            <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
+              title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
+          </span>
+          <VoiceToolbar voice={voice} compact={compact()} />
+          <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
+            aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
+            <Icon name={activityDetails() ? "eye" : "eye-off"} size={14} />
+          </button>
+          <OwnMessageNavigation />
+          <Show when={jump().visible}>
+            <button type="button" class="tchip icon" title={jumpCaption()} aria-label={jumpCaption()}
+              onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}><Icon name="chevrons-down" size={14} /></button>
+          </Show>
+          <Show when={!child() && mark().active}>
+            <button type="button" class="tchip accent" classList={{ icon: compact() }} title={mark().detail} aria-label={tr("Mark as read")}
+              onClick={(e) => {
+                if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor);
+                runMarkRead(snapshotOf(s()));
+              }}>
+              <Icon name="check-check" size={13} /><Show when={!compact()}>{tr("Mark as read")}</Show>
+            </button>
+          </Show>
+          <Show when={!child() && v()?.cancel_send}>
+            <button type="button" class="tchip link" disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()} onClick={() => { void composer.cancelSend(); editor.focus(); }}>{tr("Cancel send")}</button>
+          </Show>
+          <Show when={!child()}>
+            <RecoveryChip session={s()} compact={compact()} />
+            <UsageLimitChip session={s()} compact={compact()} />
+          </Show>
+        </div>
+        <div class="cmp-actions" hidden={!input()}>
+          <Show when={v()?.session_status && v()!.session_status_error}>
+            <button type="button" class="icon-btn cmp-attach" aria-label={tr("Refresh this session")} title={`${tr("Refresh this session")}\n${v()!.session_status}`}
+              disabled={composer.operationLocked()} onClick={() => { void composer.refresh(); }}><Icon name="refresh-cw" size={17} /></button>
+          </Show>
+          <Show when={s()?.cmd !== "agy" && allowRetryShown(v(), composer.operationLocked())}>
+            <button type="button" class="btn ghost" title={tr("Check the terminal before sending again to avoid a duplicate message")}
+              onClick={() => { void composer.allowRetry(); editor.focus(); }}><Icon name="refresh-cw" size={13} />{tr("Allow retry")}</button>
+          </Show>
+          <Show when={!child() && s()?.cmd !== "agy"}><ModelSettingsButton /></Show>
+          <Show when={!child() && act().stop.shown}>
+            <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
+              onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
+          </Show>
+          <button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
+            title={v()?.waiting || (v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
+            onClick={() => { void composer.send(); }}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>
+        </div>
       </div>
     </div>
   );

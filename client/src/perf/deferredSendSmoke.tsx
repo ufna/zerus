@@ -6,6 +6,7 @@
 //   npx vite --port <port> --strictPort, then load
 //   http://127.0.0.1:<port>/scripts/deferred-send-smoke.html?state=5&skin=zerus-dark
 // in WebKitGTK; the page posts "ready" (or its failures) to `result`.
+// Add layout=action-bar to check the live composer geometry with a synthetic draft.
 import { render } from "solid-js/web";
 import { applyBatch, toSession } from "../store/catalog";
 import { setSelectedKey } from "../store/ui";
@@ -18,10 +19,13 @@ import "../ui/styles/client.css";
 
 const UNCONFIRMED = "Delivery is not confirmed by the desktop service. Check Terminal before retrying.";
 const STILL = "The desktop service is still sending this message. Its result appears here when it finishes.";
-const state = new URLSearchParams(location.search).get("state") === "6" ? 6 : 5;
+const params = new URLSearchParams(location.search);
+const state = params.get("state") === "6" ? 6 : 5;
+const checkLayout = params.get("layout") === "action-bar";
 const report = (value: unknown) => (window as unknown as { webkit?: { messageHandlers?: { result?: { postMessage(text: string): void } } } })
   .webkit?.messageHandlers?.result?.postMessage(JSON.stringify(value));
-const row = { name: "claude/example/review", agent: "claude", state: "running", status: "ready", run_id: "run-1", conversation_id: "conversation-1", cwd: "/example/review" };
+const row = { name: "claude/example/review", agent: "claude", state: "running", status: checkLayout ? "working" : "ready",
+  caption: checkLayout ? "Working" : "Ready", turn_started: Date.now() / 1000 - 1044, run_id: "run-1", conversation_id: "conversation-1", cwd: "/example/review" };
 const key = "run:run-1";
 const view: ComposerView = {
   handle: 1, key: "\nclaude/example/review", loaded: true, rev: 1, text_epoch: 1,
@@ -43,6 +47,56 @@ Object.assign(window, { __TAURI_INTERNALS__: { invoke: async (command: string) =
   return null;
 } } });
 
+const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void): Promise<string[]> {
+  const failures: string[] = [];
+  const draft: ComposerView = {
+    ...view, rev: 2, uncertain: false, delivery_pending: false, status: "", status_error: false, can_send: true,
+    cache: { visible: true, tone: "success", label: "Cache ~46m", short_label: "~46m" },
+    context: { visible: true, tone: "success", text: "65% (165.2k/256k)", tooltip: "Context used", warning: false, percent: 65, accessible_name: "Context used" },
+  };
+  const check = (ok: boolean, label: string) => { if (!ok) failures.push(label); };
+  const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
+  for (const [index, width] of [880, 452, 360].entries()) {
+    const rev = draft.rev + index * 3;
+    root.style.width = `${width}px`;
+    apply({ ...draft, rev });
+    await frame();
+    const editor = q<HTMLTextAreaElement>(".cmp-editor");
+    const send = q<HTMLButtonElement>(".cmp-send");
+    const field = editor.getBoundingClientRect();
+    const button = send.getBoundingClientRect();
+    const indicator = q(".cmp-work-indicator").getBoundingClientRect();
+    const radius = Number.parseFloat(getComputedStyle(editor).borderTopLeftRadius);
+    check(Math.abs(indicator.left - field.left - radius) < 1, `indicator inset at ${width}`);
+    check(q(".cmp-elapsed").textContent?.startsWith("17m ") === true, `working time at ${width}`);
+    const cache = q(".cmp-metrics .cache-chip"), context = q(".cmp-metrics > button");
+    check(cache.textContent === "Cache ~46m" && context.textContent === "65% (165.2k/256k)" && cache !== context
+      && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left, `full usage metrics at ${width}`);
+    apply({ ...draft, rev: rev + 1, sending: true, send_label: { source: "Sending…" } });
+    await frame();
+    const sending = send.getBoundingClientRect();
+    check(send.textContent === "Sending…" && button.width === sending.width && button.left === sending.left, `Send geometry at ${width}`);
+    apply({ ...draft, rev: rev + 2, attachments: [
+      { name: "example.txt", mime: "text/plain", path: "/example/example.txt", reference: "[File #1]", bytes: 42, excerpt: "Example text" },
+    ] });
+    await frame();
+    const attached = q<HTMLButtonElement>('.cmp-toolbar [aria-label="1 attached"]');
+    const grip = q(".cmp-grip").getBoundingClientRect();
+    check(grip.width === 40 && grip.height === 4 && grip.bottom < field.top, `bare grip at ${width}`);
+    attached?.click();
+    await frame();
+    const pop = q(".att-pop");
+    check(!!pop && pop.getBoundingClientRect().bottom < attached.getBoundingClientRect().top
+      && pop.textContent?.includes("example.txt") === true, `attachment popover at ${width}`);
+    const withFiles = editor.getBoundingClientRect();
+    check(withFiles.top === field.top && withFiles.height === field.height, `attachment geometry at ${width}`);
+    pop?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  }
+  return failures;
+}
+
 async function run() {
   applySkin(skin());
   applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], upserts: [{ computer: "", key, row }] });
@@ -59,6 +113,7 @@ async function run() {
   const failures: string[] = [];
   if (retry !== (state === 5)) failures.push(`Allow retry shown=${retry}`);
   if (!status || status.classList.contains("error") !== (state === 5)) failures.push("status style");
+  if (checkLayout) failures.push(...await actionBar(root, composer.apply));
   report({ ready: true, state, failures, status: status?.textContent ?? null });
 }
 run().catch((error) => report({ ready: false, failures: [String(error)] }));
