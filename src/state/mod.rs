@@ -74,6 +74,7 @@ pub(crate) use input::ResumedSupervisor;
 mod input_queue;
 mod journal;
 mod keep_warm;
+mod key_hint;
 mod kimi_cache_hint;
 mod kimi_expiry;
 mod kimi_messages;

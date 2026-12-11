@@ -178,8 +178,9 @@ class NativeClaudeUsageLimit(unittest.TestCase):
         # The error is drawn before the modal. Wait for the complete panel;
         # sending a slash command during that transition can hit the new modal.
         third = 'Ask your admin for more usage' if self.team_account else 'Switch to usage credits'
-        self.wait_for(lambda: all(text in self.screen() for text in [
-            'Enter to confirm · Esc to cancel', third, 'Wait here, then continue automatically']))
+        # Claude Code 2.1.341 prints the footer in lowercase.
+        self.wait_for(lambda: all(text in self.screen().lower() for text in [
+            'enter to confirm · esc to cancel', third.lower(), 'wait here, then continue automatically']))
         history = next(config.glob('projects/*/*.jsonl'))
         self.conversation_id = history.stem
         pid = int(self.tmux('display-message', '-p', '-t', self.pane, '#{pane_pid}'))

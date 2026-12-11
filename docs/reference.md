@@ -3343,6 +3343,10 @@ Already-running Claude and Kimi sessions can retain the exact Bitwarden launcher
 notices above the complete workspace-trust panel; Claude also accepts its
 Keychain notice. These notices do not change the request identity or appear in
 its disclosure.
+Claude's workspace-trust panel is recognized with or without its blank rows.
+The workspace-trust, usage-limit and resume panels read their key hint in any
+letter case; Claude Code 2.1.341 prints it lowercase. The same trust text shown
+in a roomy and in a compact terminal is one request.
 Any other chooser before a conversation exists, such as a renamed option, an
 unreviewed update command, a panel for another folder or unrelated output above
 it, appears read-only with its visible text and **Open Terminal**. Zerus never
