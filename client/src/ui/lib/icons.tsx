@@ -9,6 +9,14 @@ import type { AgentKind } from "../sessions/types";
 const rotations = (count: number, body: (deg: number) => string) =>
   Array.from({ length: count }, (_, i) => body((360 / count) * i)).join("");
 
+const WORKING_FLOWER = rotations(6, (d) =>
+  `<path transform="rotate(${d} 12 12)" d="M12 12.5c-1.6-2.1-3.1-4.9-2.4-7.5.4-1.5 1.8-2.1 3-1.4 2.2 1.4 1.1 5.3-.6 8.9Z"/>`);
+
+export function WorkingFlower() {
+  return <svg class="cmp-working-flower" width="14" height="14" viewBox="0 0 24 24"
+    fill="currentColor" aria-hidden="true" innerHTML={WORKING_FLOWER} />;
+}
+
 // Agent glyphs ported from tray/src/WorkspaceIcons.h (24x24, 1.6 stroke).
 const AGENT_GLYPHS: Record<AgentKind, string> = {
   codex: rotations(6, (d) => `<path transform="rotate(${d} 12 12)" d="M12 5C20 2 23 12 16 15L10 12L10 7"/>`),

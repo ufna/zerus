@@ -83,27 +83,55 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const field = editor.getBoundingClientRect();
     const button = send.getBoundingClientRect();
     const reference = q(".cmp-reference").getBoundingClientRect();
-    const indicator = q(".cmp-work-indicator").getBoundingClientRect();
+    const indicatorNode = q(".cmp-work-indicator");
+    const indicator = indicatorNode.getBoundingClientRect();
+    const labelBounds = q(".cmp-live-label").getBoundingClientRect();
     const radius = Number.parseFloat(getComputedStyle(editor).borderTopLeftRadius);
     check(Math.abs(indicator.left - field.left - radius) < 1, `indicator inset at ${width}`);
     check(q(".cmp-elapsed").textContent?.startsWith("17m ") === true, `working time at ${width}`);
-    const flower = q(".cmp-working-flower");
-    check(flower.textContent === "✻" && getComputedStyle(flower).animationName === "cmp-flower-turn"
-      && getComputedStyle(flower).animationDuration === "1.2s", `working flower at ${width}`);
+    const flower = root.querySelector<SVGSVGElement>(".cmp-working-flower")!;
+    const flowerBounds = flower.getBBox();
+    check(Math.abs(flowerBounds.x + flowerBounds.width / 2 - 12) < .02
+      && Math.abs(flowerBounds.y + flowerBounds.height / 2 - 12) < .02, `centered flower artwork at ${width}`);
+    const animations = flower.getAnimations();
+    for (const animation of animations) animation.pause();
+    const sample = (ms: number) => {
+      for (const animation of animations) animation.currentTime = ms;
+      const style = getComputedStyle(flower);
+      const rotation = new DOMMatrixReadOnly(style.transform);
+      const box = flower.getBoundingClientRect();
+      return { angle: Math.atan2(rotation.b, rotation.a), scale: Number(style.scale), x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const before = sample(2388), after = sample(2412);
+    check(animations.length === 2 && before.angle < 0 && after.angle > 0 && after.angle - before.angle < .07
+      && Math.abs(before.scale - after.scale) < .001 && Math.abs(before.x - after.x) < .1 && Math.abs(before.y - after.y) < .1,
+      `continuous rotation and scale around one center at ${width}`);
     document.documentElement.dataset.animateActivity = "0";
     check(getComputedStyle(flower).animationName === "none", `stops the flower with activity animation disabled at ${width}`);
     delete document.documentElement.dataset.animateActivity;
     const resize = q(".cmp-resize"), grip = q(".cmp-grip");
-    const hit = resize.getBoundingClientRect(), handle = grip.getBoundingClientRect();
+    const hit = resize.getBoundingClientRect(), handle = grip.getBoundingClientRect(), bar = q(".cmp-status-row").getBoundingClientRect();
     check(getComputedStyle(composer).borderTopWidth === "0px" && getComputedStyle(grip).opacity === "0"
-      && hit.width === composer.getBoundingClientRect().width
-      && Math.abs(handle.top + handle.height / 2 - hit.top - hit.height / 2) < 0.5, `hidden divider and centered grip at ${width}`);
+      && hit.width === 44 && handle.width === 26 && handle.height === 2 && hit.top === bar.top && hit.bottom === bar.bottom
+      && Math.abs(handle.top + handle.height / 2 - bar.top - bar.height / 2) < .5
+      && (width !== 880 || Math.abs(handle.left + handle.width / 2 - bar.left - bar.width / 2) < .5)
+      && getComputedStyle(resize).backgroundColor === "rgba(0, 0, 0, 0)", `thin grip centered in the status row at ${width}`);
+    const updateStatus = (status: string, caption: string) =>
+      applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key, row: { ...row, status, caption } }] });
+    updateStatus("ready", "Ready");
+    await frame();
+    const readyLabel = q(".cmp-live-label").getBoundingClientRect();
+    check(!!q(".cmp-status-dot") && !q(".cmp-working-flower") && q(".cmp-work-indicator") === indicatorNode
+      && readyLabel.x === labelBounds.x && readyLabel.y === labelBounds.y, `the gray dot keeps the status label in place at ${width}`);
+    updateStatus("working", "Working");
+    await frame();
     resize.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
     check(editor.getBoundingClientRect().height === field.height + 20, `keyboard resize at ${width}`);
     resize.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     const cache = q(".cmp-metrics .cache-chip"), context = q(".cmp-metrics > button");
+    const metrics = q(".cmp-metrics").getBoundingClientRect();
     check(cache.textContent === "Cache ~46m" && context.textContent === "65% (165.2k/256k)" && cache !== context
-      && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left, `full usage metrics at ${width}`);
+      && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left && hit.right <= metrics.left, `full usage metrics clear the grip at ${width}`);
     apply({ ...draft, rev: rev + 1, ordinary_send_block: "Checking the session…", can_send: false });
     await frame();
     check(!q(".cmp-draft-status") && send.title === "Checking the session…" && send.disabled
@@ -131,6 +159,8 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     await frame();
     const notice = q<HTMLButtonElement>(".cmp-status-row .cmp-draft-notice");
     check(notice.textContent === waiting && !!notice.closest(".waiting")
+      && notice.getBoundingClientRect().x === labelBounds.x && notice.getBoundingClientRect().y === labelBounds.y
+      && q(".cmp-work-indicator") === indicatorNode && q(".cmp-metrics").getBoundingClientRect().x === metrics.x
       && composer.getBoundingClientRect().height === composerHeight && editor.getBoundingClientRect().top === field.top
       && send.getBoundingClientRect().top === button.top, `waiting status preserves geometry at ${width}`);
     notice.click();

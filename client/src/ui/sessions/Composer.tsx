@@ -7,7 +7,7 @@ import { VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
 import { flag } from "../../store/settings";
 import { subagentOpen } from "../../store/ui";
-import { Icon } from "../lib/icons";
+import { Icon, WorkingFlower } from "../lib/icons";
 import { CHECKING_SESSION, composer } from "../../store/composer";
 import { activity } from "../../store/session";
 import { suggestions, suggestedInput } from "../../store/suggestions";
@@ -68,7 +68,7 @@ const CANCEL_SEND = () => tr("Cancel the pending send and unlock the message for
 const CANCEL_LOCKED = () => tr("The desktop service is finishing this send; it can't be cancelled here.");
 
 /**
- * The top grip shares the boundary with Activity. Drag up to grow the field,
+ * The center grip shares the status row. Drag up to grow the field,
  * double-click or Home to reset, Up and Down resize by 20 px. Activity keeps
  * at least 120 px.
  */
@@ -325,47 +325,53 @@ export function Composer() {
   const checking = () => !status().error && (status().text === CHECKING_SESSION || status().text === checkingCaption());
   const historyHint = () => hasDeliveryHistoryHint(v(), composer.text());
   const draftStatus = () => input() && !checking() && (status().text || (historyHint() ? tr("This text may already have been delivered") : ""));
+  const warning = () => !!v()?.waiting || !!v()?.ordinary_send_block || historyHint();
   const [noticeOpen, setNoticeOpen] = createSignal(false);
   const [noticeKeyboard, setNoticeKeyboard] = createSignal(false);
   let noticeButton!: HTMLButtonElement;
   createEffect(on([() => v()?.key, () => !!draftStatus()], () => setNoticeOpen(false)));
   return (
     <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
-      <ResizeHandle hidden={!input()} />
       <div class="cmp-status-row">
-        <Show when={draftStatus()} fallback={
-          <div class="cmp-session-status" classList={{ attention: kind() === "attention", error: kind() === "error" }}>
-            <span class="cmp-work-indicator" aria-hidden="true">
-              <Show when={active()} fallback={<i class="cmp-status-dot" />}><span class="cmp-working-flower">✻</span></Show>
-            </span>
-            <span class="cmp-live-label ell" role="status" title={liveCaption()}>{liveCaption()}</span>
-            <Show when={elapsed()}>{time => <span class="cmp-elapsed" title={tr("Elapsed time")}>{time()}</span>}</Show>
-            <Show when={detail()}>{label => <span class="cmp-live-detail ell" title={label()}>{label()}</span>}</Show>
-          </div>
-        }>{notice => (
-          <div class="cmp-draft-status" classList={{ "cmp-status": !status().multiline, error: status().error,
-            waiting: !status().error && (!!v()?.waiting || !!v()?.ordinary_send_block || historyHint()) }}>
-            <button type="button" class="cmp-draft-notice" ref={noticeButton} title={statusDetail() || notice()}
-              aria-haspopup="dialog" aria-expanded={noticeOpen()} onClick={(event) => {
-                setNoticeKeyboard(event.detail === 0);
-                setNoticeOpen(!noticeOpen());
-              }}>
-              <span class="ell" role="status">{notice()}</span>
-            </button>
-            <Show when={status().compactionNoticeId} keyed>{(requestId) =>
-              <button type="button" class="icon-btn small" title={tr("Dismiss compaction notice")} aria-label={tr("Dismiss compaction notice")}
-                onClick={(event) => {
-                  if (document.activeElement === event.currentTarget) editor.focus();
-                  void composer.dismissCompactionNotice(requestId);
-                }}><Icon name="x" size={13} /></button>
-            }</Show>
-            <ChipPopover open={noticeOpen()} anchor={noticeButton} label={notice()} keyboard={noticeKeyboard()} class="cmp-notice-pop"
-              onClose={(focus) => { setNoticeOpen(false); if (focus) noticeButton.focus(); }}>
-              <p>{statusDetail() || notice()}</p>
-              <Show when={status().text && historyHint()}><DeliveryHistoryHint view={v()} text={composer.text()} shown={input()} /></Show>
-            </ChipPopover>
-          </div>
-        )}</Show>
+        <div class="cmp-session-status" classList={{
+          attention: draftStatus() ? warning() && !status().error : kind() === "attention",
+          error: draftStatus() ? status().error : kind() === "error",
+        }}>
+          <span class="cmp-work-indicator" aria-hidden="true">
+            <Show when={active() && !draftStatus()} fallback={<i class="cmp-status-dot" />}><WorkingFlower /></Show>
+          </span>
+          <Show when={draftStatus()} fallback={
+            <>
+              <span class="cmp-live-label ell" role="status" title={liveCaption()}>{liveCaption()}</span>
+              <Show when={elapsed()}>{time => <span class="cmp-elapsed" title={tr("Elapsed time")}>{time()}</span>}</Show>
+              <Show when={detail()}>{label => <span class="cmp-live-detail ell" title={label()}>{label()}</span>}</Show>
+            </>
+          }>{notice => (
+            <div class="cmp-draft-status" classList={{ "cmp-status": !status().multiline, error: status().error,
+              waiting: !status().error && warning() }}>
+              <button type="button" class="cmp-draft-notice" ref={noticeButton} title={statusDetail() || notice()}
+                aria-haspopup="dialog" aria-expanded={noticeOpen()} onClick={(event) => {
+                  setNoticeKeyboard(event.detail === 0);
+                  setNoticeOpen(!noticeOpen());
+                }}>
+                <span class="ell" role="status">{notice()}</span>
+              </button>
+              <Show when={status().compactionNoticeId} keyed>{(requestId) =>
+                <button type="button" class="icon-btn small" title={tr("Dismiss compaction notice")} aria-label={tr("Dismiss compaction notice")}
+                  onClick={(event) => {
+                    if (document.activeElement === event.currentTarget) editor.focus();
+                    void composer.dismissCompactionNotice(requestId);
+                  }}><Icon name="x" size={13} /></button>
+              }</Show>
+              <ChipPopover open={noticeOpen()} anchor={noticeButton} label={notice()} keyboard={noticeKeyboard()} class="cmp-notice-pop"
+                onClose={(focus) => { setNoticeOpen(false); if (focus) noticeButton.focus(); }}>
+                <p>{statusDetail() || notice()}</p>
+                <Show when={status().text && historyHint()}><DeliveryHistoryHint view={v()} text={composer.text()} shown={input()} /></Show>
+              </ChipPopover>
+            </div>
+          )}</Show>
+        </div>
+        <ResizeHandle hidden={!input()} />
         <div class="cmp-metrics">
           <Show when={!child() && v()}><CacheChip compact={false} /></Show>
           <SessionUsageChip />
