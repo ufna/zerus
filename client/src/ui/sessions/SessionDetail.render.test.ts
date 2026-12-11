@@ -73,7 +73,7 @@ import { receive, activity } from "../../store/session";
 import { composer } from "../../store/composer";
 import { selected, setSelectedKey, setDetailTab, detailTab, setSubagentOpen, setMenu, menu, setStateFilter, setSearch } from "../../store/ui";
 import { inspectorTab, type InspectorTab } from "../../store/inspector";
-import { settingsReady, setSetting, restoreSettings } from "../../store/settings";
+import { flag, settingsReady, setSetting, restoreSettings } from "../../store/settings";
 import { openCleanup, closeCleanup } from "../../store/terminationCleanup";
 import { machineMeta } from "../../store/testing";
 import { listRows } from "./model";
@@ -83,6 +83,7 @@ import { clearSearchPreview, setSearchPreview, searchPreview } from "../../store
 import type { SearchHit } from "../../store/content-search-model";
 import { emptyBatch, type ComposerView, type LocalMessage, type ViewRow } from "../../types";
 import { draftKey } from "../../store/draftKeys";
+import { activityTexts } from "./activity-virtual";
 import contact from "../../../core/src/teams/fixtures/person-lead-contact.json";
 
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -448,7 +449,7 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   expect(editor().value).toBe(draft);
   publish({ ...released, text_epoch: 5, uncertain: true, status: unknown.error, status_error: true, local: [unknown] });
   await vi.waitFor(() => expect(button(labels.allow)).toBeDefined());
-  expect(host.querySelector(".cmp-status")?.getAttribute("aria-label")).toBe(unknown.error);
+  expect(host.querySelector(".cmp-status-row .cmp-draft-notice")?.textContent).toBe(unknown.error);
   expect(draftSend().disabled).toBe(true);
   expect(editor().value).toBe(draft);
 
@@ -891,8 +892,100 @@ it.each(["en", "ru"] as const)("renders only exact OpenCode inbox times in %s", 
   await vi.waitFor(() => expect(shown()).toEqual([expected(7), unavailable, expected(9)]));
 });
 
+it("keeps live Activity concise until detailed output is enabled", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  onTestFinished(() => height.mockRestore());
+  await (await import("./markdown")).loadMarkdown();
+  const row = { ...fixtureRow("Private Claude conversation"), agent: "claude", status: "working", caption: "Working",
+    turn_started: Math.floor(Date.now() / 1000) - 1044 };
+  const key = (await open(row)).slice(1);
+  activity.applyActivity([
+    { computer: "", key, kind: "replace", payload: { events: [
+      { seq: 1, type: "UserPromptSubmit", detail: "Operator prompt" },
+      { seq: 2, type: "AgentThinking", detail: "Internal reasoning" },
+      { seq: 3, type: "PreToolUse", tool: "Bash", detail: "Internal command" },
+      { seq: 4, type: "PostToolUse", tool: "Bash", detail: "Internal result" },
+      { seq: 5, type: "AgentMessage", detail: "Agent reply" },
+      { seq: 6, type: "PermissionRequest", tool: "Write", detail: "Needs approval" },
+    ] } },
+    { computer: "", key, kind: "state", payload: { rev: 2, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, current_tool: "Live tool", activity: "tool",
+    } } },
+  ]);
+  const scroller = host.querySelector<HTMLDivElement>(".act-scroll")!;
+  const copied = () => activityTexts.get(scroller)?.();
+  const details = host.querySelector<HTMLButtonElement>('.cmp-toolbar button[aria-label="Detailed output"]')!;
+  expect(details.previousElementSibling?.getAttribute("aria-label")).toBe("Switch to video recording");
+  expect(details.nextElementSibling?.getAttribute("aria-label")).toBe("Previous message from you");
+  expect(details.getAttribute("aria-pressed")).toBe("false");
+  await vi.waitFor(() => {
+    expect(scroller.textContent).toContain("Operator prompt");
+    expect(scroller.textContent).toContain("Agent reply");
+    expect(scroller.textContent).toContain("Approval requested");
+    expect(host.querySelector(".cmp-live-label")?.textContent).toBe("Working");
+    expect(host.querySelector(".cmp-elapsed")?.textContent).toMatch(/^17m \d\ds$/);
+    expect(host.querySelector(".cmp-live-detail")).toBeNull();
+  });
+  const reply = scroller.querySelector(".act-msg.k-agent");
+  expect(scroller.querySelector(".act-thinking, .act-tools:not(.warn)")).toBeNull();
+  expect(copied()).not.toContain("Internal");
+
+  details.click();
+  expect(flag("workspace/activityDetailedOutput")).toBe(true);
+  expect(details.getAttribute("aria-pressed")).toBe("true");
+  const thinking = () => scroller.querySelector<HTMLButtonElement>(".act-thinking button");
+  await vi.waitFor(() => expect(thinking()?.getAttribute("aria-expanded")).toBe("false"));
+  expect(scroller.textContent).toContain("1 tool call");
+  expect(host.querySelector(".cmp-live-detail")?.textContent).toBe("Live tool");
+  expect(copied()).not.toContain("Internal reasoning");
+  thinking()!.click();
+  await vi.waitFor(() => expect(scroller.textContent).toContain("Internal reasoning"));
+  expect(copied()).toContain("Internal reasoning");
+
+  details.click();
+  expect(flag("workspace/activityDetailedOutput")).toBe(false);
+  await vi.waitFor(() => expect(thinking()).toBeNull());
+  expect(scroller.querySelector(".act-msg.k-agent")).toBe(reply);
+  expect(copied()).not.toContain("Internal");
+  details.click();
+  await vi.waitFor(() => expect(thinking()?.getAttribute("aria-expanded")).toBe("false"));
+  put({ ...row, status: "ready", caption: "Ready", turn_started: undefined });
+  expect(host.querySelector(".cmp-live-label")?.textContent).toBe("Ready");
+  expect(host.querySelector(".cmp-elapsed, .cmp-live-detail")).toBeNull();
+});
+
+it("keeps full cache and context controls independent and draft files outside the editor", async () => {
+  const row = fixtureRow("Action bar");
+  const view: ComposerView = {
+    ...sessionComposer(row), available: true, unavailable_reason: "", attachments_available: true, can_send: true,
+    cache: { visible: true, tone: "success", label: "Cache ~46m", short_label: "~46m" },
+    cache_details: "Estimated cache expiry",
+    context: { visible: true, tone: "success", text: "65% (165.2k/256k)", tooltip: "Context used", warning: false, percent: 65, accessible_name: "Context used" },
+  };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  await open(row);
+  const editor = host.querySelector(".cmp-editor");
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".cmp-metrics button")];
+  await vi.waitFor(() => expect(buttons().map(button => button.textContent)).toEqual(["Cache ~46m", "65% (165.2k/256k)"]));
+  buttons()[0].click();
+  expect(host.querySelector(".cache-pop")?.textContent).toContain("Estimated cache expiry");
+  buttons()[1].click();
+  await vi.waitFor(() => expect(inspectorTab()).toBe("details"));
+
+  receive({ ...emptyBatch(), composer: { ...view, rev: 2, attachments: [
+    { mime: "text/plain", name: "example.txt", path: "/example/example.txt", reference: "[File #1]", bytes: 42, excerpt: "Example text" },
+  ] } });
+  const count = host.querySelector<HTMLButtonElement>('.cmp-toolbar button[aria-label="1 attached"]')!;
+  expect(count).not.toBeNull();
+  count.click();
+  expect(host.querySelector(".att-pop .att-row")?.textContent).toContain("example.txt");
+  expect(host.querySelector(".cmp-editor")).toBe(editor);
+  expect(host.querySelector(".cmp-actions .cmp-send")?.textContent).toBe("Send");
+});
+
 it.each(["en", "ru"] as const)("opens ordered OpenCode compaction reports in %s", async (lang) => {
   transport.language = lang;
+  await setSetting("workspace/activityDetailedOutput", true, { persist: false });
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
   onTestFinished(() => height.mockRestore());
   await (await import("./markdown")).loadMarkdown();
@@ -1596,7 +1689,7 @@ it.each(["en", "ru"] as const)("keeps retired Antigravity history readable witho
   expect(userRows()[1].querySelector(".act-receipt")).toBeNull();
   const guidance = lang === "ru" ? "Доставка не подтверждена. Перед повторной попыткой проверьте активность." : unknown.error;
   expect(userRows()[1].querySelector(".act-error")?.textContent).toBe(guidance);
-  expect(host.querySelector(".cmp-status")?.getAttribute("aria-label")).toBe(guidance);
+  expect(host.querySelector(".cmp-status-row .cmp-draft-notice")?.textContent).toBe(guidance);
   expect(host.querySelector(".cmp-actions .btn.ghost")).toBeNull();
   sendDraft().click();
   host.querySelector(".cmp-editor")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

@@ -175,6 +175,7 @@ pub const KEYS: &[Key] = &[
             max: 2400,
         },
     ),
+    key("workspace/activityDetailedOutput", Kind::Flag(false)),
     key("workspace/activityFullWidth", Kind::Flag(false)),
     key("workspace/alwaysOnTop", Kind::Flag(false)),
     // Sessions (SettingsPage.h:97-107, QuestionNotificationSettings.h).

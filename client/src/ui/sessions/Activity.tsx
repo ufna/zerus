@@ -38,7 +38,7 @@ import { terminal } from "../../store/terminal";
 import type { ActivityEvent, LocalMessage } from "../../types";
 import { animationFrames, createActivityEnd, newLocalSends } from "./activity-end";
 import { replyVisible } from "../../store/viewedReply";
-import { buildTranscript, createActivityProjections, VOICE_STATE_LABEL, voiceStateDetail, voiceStateIssue } from "./transcript";
+import { buildTranscript, createActivityProjections, isDetailedActivityEvent, VOICE_STATE_LABEL, voiceStateDetail, voiceStateIssue } from "./transcript";
 import { DELETE_TEXT, DELETE_TITLE, retryReason, routeInspect } from "./local-actions";
 import { NOT_DELIVERED_HINT } from "./inbox-actions";
 import { createInboxRemoveScope, InboxRemove, RemoveQueuedDialog, type InboxRemovePorts, type InboxRemoveScope } from "./InboxRemove";
@@ -75,6 +75,9 @@ const [dragColumn, setDragColumn] = createSignal<number | undefined>();
 const columnWidth = () => dragColumn() ?? clamp(Math.round(num("workspace/activityWidth")), COLUMN.min, COLUMN.max);
 const fullWidth = () => flag("workspace/activityFullWidth");
 const setFullWidth = (full: boolean) => { if (full !== fullWidth()) void setSetting("workspace/activityFullWidth", full); };
+const activityDetailsKey = "workspace/activityDetailedOutput";
+export const activityDetails = () => flag(activityDetailsKey);
+export const setActivityDetails = (enabled: boolean) => { void setSetting(activityDetailsKey, enabled); };
 export { columnWidth, fullWidth };
 
 /** Stores a width once, and only when it differs from the stored one. */
@@ -159,7 +162,7 @@ function ColumnEdge(props: { right?: boolean }) {
   );
 }
 
-/** The text browser's menu, then the two width items. */
+/** The text browser's menu and Activity preferences. */
 function activityMenu(e: MouseEvent) {
   if ((e.target as HTMLElement).closest("button, a, input, textarea, .col-edge")) return;
   e.preventDefault();
@@ -170,6 +173,7 @@ function activityMenu(e: MouseEvent) {
       { label: tr("Copy"), icon: "copy", kbd: "Ctrl+C", disabled: !text, action: text ? () => copyText(text, tr("The selected text is on the clipboard")) : undefined },
       { label: tr("Select All"), kbd: "Ctrl+A", action: () => selectActivityAll(scroller) },
       { separator: true },
+      { label: tr("Detailed output"), checked: activityDetails(), action: () => setActivityDetails(!activityDetails()) },
       ...columnMenuItems(),
     ],
   });
@@ -731,7 +735,16 @@ function Item(props: {
   if (it.kind === "context") return <div class="act-label eyebrow" id={`item-${it.id}`}>{it.body}</div>;
   if (it.kind === "receipt" && it.route) return <RouteReceipt item={it} open={open()} onToggle={toggleOpen} />;
   // Thinking and subagent reports are Markdown, as in Qt (ActivityView.cpp:942-975).
-  if (it.kind === "thinking") return <div class="act-thinking" id={`item-${it.id}`} classList={{ inherited: !!it.inherited }}><span class="eyebrow">{tr("Thinking")}</span><div class="act-thinking-body act-body"><Body text={it.body ?? ""} /></div></div>;
+  if (it.kind === "thinking") return (
+    <div class="act-thinking" id={`item-${it.id}`} classList={{ inherited: !!it.inherited }}>
+      <button type="button" class="act-tools-head" aria-expanded={open()} onClick={toggleOpen}>
+        <Icon name="chevron-right" size={12} class="chev" />
+        <span class="eyebrow">{tr("Thinking")}</span>
+        <span class="act-time">{it.at}</span>
+      </button>
+      <Show when={open()}><div class="act-thinking-body act-body"><Body text={it.body ?? ""} /></div></Show>
+    </div>
+  );
   if (it.kind === "report")
     return (
       <div class="act-notice" id={`item-${it.id}`} classList={{ open: open(), inherited: !!it.inherited }}>
@@ -786,7 +799,9 @@ const OLDER_EDGE = 120;
 // and the jump back. The composer toolbar shows the jump while the view does
 // not follow (Qt's useCompactJumpButton in its Latest slot).
 const [following, setFollowing] = createSignal(true);
-const [unseen, setUnseen] = createSignal(0);
+const [unseenEvents, setUnseenEvents] = createSignal({ visible: 0, detailed: 0 });
+const unseen = () => unseenEvents().visible + (activityDetails() ? unseenEvents().detailed : 0);
+const clearUnseen = () => setUnseenEvents({ visible: 0, detailed: 0 });
 /** The mounted transcript's scroller (one Activity view shows at a time). */
 let liveScroller: HTMLDivElement | undefined;
 let liveLatest: (() => void) | undefined;
@@ -826,7 +841,7 @@ export function shownSearchPreview() {
 export function jumpToLatest() {
   if (searchPreview()) { clearSearchPreview(); return; }
   setFollowing(true);
-  setUnseen(0);
+  clearUnseen();
   liveLatest?.();
 }
 
@@ -905,7 +920,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
   const [resizing, setResizing] = createSignal(false);
   const overscan = () => activityOverscan(resizing());
   // Items keep their identity while events append, including across the virtual window.
-  const [view, setView] = createStore<{ items: TranscriptItem[]; expired: boolean; loaded: boolean; pane: ReturnType<typeof paneStates>; tool: string }>({ items: [], expired: false, loaded: false, pane: paneStates(source(), s()), tool: "" });
+  const [view, setView] = createStore<{ items: TranscriptItem[]; expired: boolean; loaded: boolean; pane: ReturnType<typeof paneStates> }>({ items: [], expired: false, loaded: false, pane: paneStates(source(), s()) });
   const local = createMemo(() => localRows(source(), s()), undefined, { equals: (a, b) => a === b || (a.length === 0 && b.length === 0) });
   const mainComposer = createMemo(() => {
     const row = s(), view = composer.view();
@@ -957,6 +972,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
       subagentOpen() || props.source || source().target()?.id !== s()?.key ? []
         : inspectionRouteActivity(source().summary(), s()?.sessionId, routeActivityOf(routeSession())), outbox(),
       {
+        detailed: activityDetails(),
         removed: [...(queueRemoval?.key === composerView?.key ? queueRemoval?.ids ?? [] : []), ...(removed?.requests ?? [])],
         removedNative: removed?.native,
         terminalScope: { run_id: s()?.runId, conversation_id: s()?.conversationId ?? "" },
@@ -969,7 +985,6 @@ export function ActivityView(props: { source?: ActivitySource }) {
     const expired = !source().hasNewerNative?.() && source().olderDone() && source().events().length > 0
       && source().summary()?.history_truncated === true;
     const pane = paneStates(source(), s());
-    const summary = source().summary(), tool = String(summary?.current_tool || summary?.activity_summary || s()?.summary || "");
     resetTarget();
     holdSelection();
     motion.update(() => untrack(() => {
@@ -995,7 +1010,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
       setExpanded(reconcile(disclosures));
       setMore(reconcile(Object.fromEntries(Object.entries({ ...more, ...saved?.more }).filter(([key]) => content.has(key.slice(0, key.lastIndexOf("#")))))));
       setView("items", reconcile(items, { key: "id" }));
-      setView({ expired, loaded, pane, tool });
+      setView({ expired, loaded, pane });
       windowEvents = source().events();
       reading.changed(); end.changed();
     }));
@@ -1142,7 +1157,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
     const pinned = end.active();
     reading.remember();
     batch(() => { setLayoutHeld(false); flush(); });
-    if ((pinned || atEnd || latestAfterScroll) && !preview()) { latestAfterScroll = false; setFollowing(true); setUnseen(0); reading.reset(); end.pin(); }
+    if ((pinned || atEnd || latestAfterScroll) && !preview()) { latestAfterScroll = false; setFollowing(true); clearUnseen(); reading.reset(); end.pin(); }
     else reading.changed();
   });
   const reading = createActivityAnchor({
@@ -1365,7 +1380,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
     measuredContent.clear(); setMeasuring([]); setSelectionIndexes([]);
     heights.clear();
     virtualizer.measure();
-    setFollowing(!restoring()); setUnseen(0); reading.reset(); newest = undefined;
+    setFollowing(!restoring()); clearUnseen(); reading.reset(); newest = undefined;
     // Selection changes must place even when the next page has the same row count.
     if (restoring()) end.release(); else end.pin();
   };
@@ -1402,7 +1417,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
         const key = activityNearestRow(windowEvents, view.items.map(item => `item-${item.id}`), saved.seq);
         const offset = key === undefined ? undefined : measuredOffset(key);
         if (key === undefined || offset === undefined) {
-          batch(() => { setRestoring(undefined); setFollowing(true); setUnseen(0); });
+          batch(() => { setRestoring(undefined); setFollowing(true); clearUnseen(); });
           reading.reset(); end.pin();
           return;
         }
@@ -1442,15 +1457,18 @@ export function ActivityView(props: { source?: ActivitySource }) {
   createEffect(on(() => source().events(), (events) => {
     const last = events.at(-1)?.seq;
     if (newest !== undefined && last !== undefined && last > newest && !following()) {
-      let added = 0;
-      for (let i = events.length - 1; i >= 0 && (events[i].seq ?? -Infinity) > newest; i--) added++;
-      setUnseen((n) => n + added);
+      let visible = 0, detailed = 0;
+      for (let i = events.length - 1; i >= 0 && (events[i].seq ?? -Infinity) > newest; i--) {
+        const event = events[i];
+        if (isDetailedActivityEvent(event) || event.turn_origin === "keep_warm" || event.origin === "keep_warm") detailed++;
+        else visible++;
+      }
+      setUnseenEvents(previous => ({ visible: previous.visible + visible, detailed: previous.detailed + detailed }));
     }
     if (last !== undefined) newest = last;
   }));
 
   const scope = createMemo(() => source().attachmentScope?.(), undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const liveTool = () => view.tool;
   const states = () => view.pane;
   const fileSession = () => {
     const id = source().target()?.id;
@@ -1483,7 +1501,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
       <span class="sr-only" role="status">{mainComposer() && composer.queuedAnnouncement() ? tr("Queued in Zerus") : ""}</span>
       <Show when={!placed() && (showOpeningProgress() || openingControls())}>
         <div class="act-col" style={{ position: "absolute", inset: "0", "min-height": "0", "pointer-events": "none", "z-index": "1" }} role="status">
-          <div class="act-label eyebrow">{tr("Recorded activity — messages and tool excerpts")}</div>
+          <div class="act-label eyebrow">{tr("Recorded activity")}</div>
           {/* Placement waits for a first page, which a shell session and a
               stalled read never have: their states show here, above the
               hidden column and its scroller, and take clicks (zerus-soudn). */}
@@ -1547,7 +1565,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
               visible shows through the column that stays hidden until it is
               placed, so the loading heading was drawn twice (zerus-ig5q). */}
           <div class="act-label eyebrow" style={{ position: "relative", flex: "1", "min-width": "0" }}>
-            <span style={{ visibility: source().loadingOlder() ? "hidden" : "inherit" }}>{tr("Recorded activity — messages and tool excerpts")}</span>
+            <span style={{ visibility: source().loadingOlder() ? "hidden" : "inherit" }}>{tr("Recorded activity")}</span>
             <span class="act-older hint" style={{ position: "absolute", inset: "0", padding: "0", display: "flex", "align-items": "center", "justify-content": "center", "text-transform": "none", "letter-spacing": "normal", "font-weight": "normal", visibility: source().loadingOlder() ? "inherit" : "hidden" }} aria-hidden={!source().loadingOlder()}>{source().hasNewerNative?.() ? tr("Reading activity…") : tr("Reading earlier activity…")}</span>
           </div>
           <Show when={source().receiptError?.()}>{reason => <span role="status">{reason()}</span>}</Show>
@@ -1571,7 +1589,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
           </Show>
           <Show when={!states().archived} fallback={<div class="notice"><Icon name="archive" size={14} /><div>{tr("This conversation is archived.")}</div></div>}>
             <Show when={view.loaded || view.items.length} fallback={<ActivityPending source={source()} session={s()} />}>
-              <Show when={view.items.length} fallback={<div class="act-empty"><b>{empty().title}</b><p class="muted">{empty().text}</p></div>}>
+              <Show when={view.items.length} fallback={<Show when={!states().working}><div class="act-empty"><b>{empty().title}</b><p class="muted">{empty().text}</p></div></Show>}>
                 {/* Reserve the current virtual extent through range swaps. Without
                     it, a synchronous layout between removing rows and updating
                     spacers makes WebKit clamp scrollTop even during a gesture.
@@ -1603,9 +1621,6 @@ export function ActivityView(props: { source?: ActivitySource }) {
                   <div class="act-virtual-spacer" style={{ height: `${Math.max(0, virtualizer.getTotalSize() - (virtualItems().at(-1)?.end ?? 0))}px` }} />
                 </div>
               </Show>
-            </Show>
-            <Show when={states().working && liveTool()}>
-              <div class="act-live"><span class="typing"><i /><i /><i /></span>{tr("Agent is running")} <b class="mono ell">{liveTool()}</b></div>
             </Show>
             <Show when={states().attention}>
               <div class="notice warn"><Icon name="circle-alert" size={14} /><div><b>{captionText(s()?.caption ?? "")}.</b> {tr("Answer it in the agent's terminal or in the Zerus app; answering here arrives with the session actions.")}</div></div>

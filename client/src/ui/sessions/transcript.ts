@@ -91,6 +91,14 @@ export function messageRole(e: ActivityEvent): Role {
 /** Approvals and failures open their group and are never merged with others. */
 const attention = (e: ActivityEvent) => e.type === "PermissionRequest" || e.type === "PostToolUseFailure" || e.type === "StopFailure" || e.type === "Interrupt";
 
+const DETAIL_EVENTS = new Set([
+  "AgentThinking", "PreToolUse", "ToolProgress", "PostToolUse", "PostToolUseFailure", "CommandExecution",
+  "SessionStart", "SessionEnd", "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "TaskStarted",
+]);
+
+export const isDetailedActivityEvent = (e: ActivityEvent) =>
+  DETAIL_EVENTS.has(e.type ?? "") || (e.type === "Stop" && !messageRole(e));
+
 const openCodeCompaction = (e: ActivityEvent) => e.source === "opencode_native"
   && (e.type === "PreCompact" || e.type === "PostCompact" || e.type === "CompactFailure" || e.type === "CompactCancelled");
 
@@ -824,9 +832,9 @@ export function mergeRoutes(events: readonly ActivityEvent[], routes: readonly R
   return out;
 }
 
-function detachedHistory(summary?: Record<string, unknown>): TranscriptItem[] | undefined {
+function detachedHistory(summary?: Record<string, unknown>, detailed = true): TranscriptItem[] | undefined {
   if (summary?.inherited_history_detached === true && Array.isArray(summary.inherited_history)) {
-    return transcriptItems(summary.inherited_history);
+    return transcriptItems(summary.inherited_history, undefined, false, detailed);
   }
 }
 
@@ -853,7 +861,7 @@ function pingStop(events: readonly ActivityEvent[], from: number): number {
 }
 
 /** Journal identity stays intact in the store; only rendered rows adopt a send's key. */
-function transcriptItems(events: readonly ActivityEvent[], summary?: Record<string, unknown>, context = false): TranscriptItem[] {
+function transcriptItems(events: readonly ActivityEvent[], summary?: Record<string, unknown>, context = false, detailed = true): TranscriptItem[] {
   const items: TranscriptItem[] = context ? recordedContext(summary) : [];
   // A fork's history from its sources (zerus-b4qk): each source's rows under
   // its own label, then a marker where this session's own activity begins.
@@ -864,6 +872,8 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
   };
   for (let i = 0; i < events.length;) {
     const e = events[i];
+    const warm = e.turn_origin === "keep_warm" || e.origin === "keep_warm";
+    if (!detailed && !warm && isDetailedActivityEvent(e)) { i++; continue; }
     const id = typeof e.activity_display_key === "string" ? e.activity_display_key : eventKey(e);
     if (e.inherited_from !== source) {
       inherit();
@@ -885,7 +895,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       items.push({ id, kind: "receipt", at, sender: route.outcome === "not_sent" ? tr("Question not sent to %1", route.parent.split("/").at(-1) ?? route.parent) : route.outcome === "uncertain" ? tr("Question delivery to %1 uncertain", route.parent.split("/").at(-1) ?? route.parent) : route.role === "child" ? tr("Question sent to the parent session") : tr("Question from a child session"), route });
       i++; continue;
     }
-    if (e.turn_origin === "keep_warm" || e.origin === "keep_warm") {
+    if (warm) {
       // A keep-warm ping is not the person's message: its prompt, the reply
       // and its Stop are one dim row. An untagged provider copy of the reply
       // before the ping's Stop folds in too; a row without its prompt hides.
@@ -900,7 +910,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
         if (body && (n.origin === "keep_warm" || messageRole(n) === "assistant") && lines[lines.length - 1] !== body) lines.push(body);
         if (j === stop) { j++; break; }
       }
-      if (e.origin === "keep_warm") items.push({ id, kind: "warm", at, title: tr("Cache kept warm"), lines });
+      if (detailed && e.origin === "keep_warm") items.push({ id, kind: "warm", at, title: tr("Cache kept warm"), lines });
       i = j; continue;
     }
     if (e.type === "SessionCleared") {
@@ -1013,6 +1023,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     const group = [e];
     i++;
     while (i < events.length && group.length < GROUP_LIMIT && events[i].type !== "AgentThinking" && events[i].type !== "SessionCleared" && !routeOf(events[i]) && !(events[i] as QueueReceiptEvent)[CODEX_QUEUE_RECEIPT] && !openCodeCompaction(events[i])
+      && (detailed || !isDetailedActivityEvent(events[i]))
       && events[i].inherited_from === e.inherited_from
       && !messageRole(events[i]) && !attention(e) && !attention(events[i])) group.push(events[i++]);
     const tools: string[] = [];
@@ -1040,6 +1051,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
 
 type OutboxIdentity = Pick<OutboxItem, "run_id" | "conversation_id"> & { terminalOnly?: "queue" | "local" };
 interface OriginalChanges {
+  detailed?: boolean;
   removed?: readonly string[];
   removedNative?: readonly string[];
   terminalOnly?: readonly TerminalOutboxReceipt[];
@@ -1499,7 +1511,8 @@ export function createTranscriptProjection() {
     reset() { recent.clear(); bindings.clear(); outboxRequests.clear(); positions.clear(); directProofs.clear(); },
     build(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [],
       routes: readonly RouteActivity[] = [], outbox: readonly OutboxItem[] = [], changes: OriginalChanges = {}): TranscriptItem[] {
-      const detached = detachedHistory(summary);
+      const detailed = changes.detailed ?? true;
+      const detached = detachedHistory(summary, detailed);
       if (detached) return detached;
       const discarded = new Set(changes.removed);
       const nativeDiscarded = new Set(changes.removedNative);
@@ -1618,7 +1631,7 @@ export function createTranscriptProjection() {
         directClaude, summary, scope, remember, cached, prior);
       const timeline = mergeRoutes(files, routes);
       const verified = mergeCodexQueueReceipts(timeline, summary, [...local, ...missing], receiptFiles);
-      const items = transcriptItems(verified, summary, !provider.length);
+      const items = transcriptItems(verified, summary, !provider.length, detailed);
       // Waiting entries appear at the live end in FIFO order. Legacy
       // entries without a timestamp keep their place as well.
       for (const row of queued) items.push({ id: `local-${row.request_id}`, kind: "user", at: timeText(row.queued_at),

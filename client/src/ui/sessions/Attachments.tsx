@@ -20,14 +20,15 @@ const kib = (bytes: number) => tr("%1 KiB", Math.max(1, Math.ceil(bytes / 1024))
 const src = (a: AttachmentView) => (inTauri() ? convertFileSrc(a.path, "zerus-file") : "");
 const image = (a: AttachmentView) => a.mime.startsWith("image/");
 
-/** The chip's label: "{n} attached", or "{n}" in a narrow toolbar (Qt's short label). */
-export const attachedLabel = (n: number, compact: boolean) => (compact ? String(n) : tr("%1 attached", n));
-
-export function AttachmentsChip(props: { compact?: boolean }) {
+export function AttachmentsChip(props: { canPick: boolean }) {
   const items = () => composer.view()?.attachments ?? [];
   /** The rows' keys: a view's attachments are new objects every time, their references are not. */
   const references = createMemo(() => items().map((a) => a.reference), undefined, { equals: (a, b) => a.length === b.length && a.every((r, i) => r === b[i]) });
   const [open, setOpen] = createSignal(false);
+  const hasFiles = () => items().length > 0 || open();
+  const canPick = () => props.canPick && !!composer.view()?.attachments_available && !composer.locked();
+  const pickTitle = () => composer.view()?.attachments_available === false ? composer.view()!.attachments_reason
+    : tr("Attach files, paste an image, or drop files onto this session");
   const [preview, setPreview] = createSignal<number>();
   // The toolbar clips its overflow, so the list is placed in the viewport above
   // the chip; the preview takes the side with room for it, else goes above.
@@ -44,6 +45,11 @@ export function AttachmentsChip(props: { compact?: boolean }) {
     setPos({ left, bottom: innerHeight - r.top + 6, side: innerWidth - (left + 360) >= 344 ? "right" : left >= 344 ? "left" : "above" });
   };
   const close = (returnFocus = false) => { setOpen(false); setPreview(undefined); if (returnFocus) chip.focus(); };
+  const pick = () => {
+    if (!canPick()) return;
+    close(true);
+    void composer.attachFiles();
+  };
   const rows = () => [...(list?.querySelectorAll<HTMLElement>(".att-row") ?? [])];
   /** Qt closes the popover, then opens the file (MessageComposer::openAttachment). */
   const openFile = (index: number) => { close(); void composer.openAttachment(index); };
@@ -77,21 +83,26 @@ export function AttachmentsChip(props: { compact?: boolean }) {
   const current = () => { const i = preview(); return i === undefined ? undefined : items()[i]; };
   return (
     <span class="att-anchor">
-      <button ref={chip} type="button" class="tchip" classList={{ on: open() }} hidden={!items().length && !open()} aria-haspopup="dialog" aria-expanded={open()}
-        aria-label={tr("%1 attached", items().length)} title={items().map((a) => `${a.reference} ${a.name}`).join("\n")}
+      <button ref={chip} type="button" class="tchip cmp-attachments" classList={{ on: open(), accent: items().length > 0 }}
+        hidden={!props.canPick && !hasFiles()} disabled={!hasFiles() && !canPick()} aria-haspopup={hasFiles() ? "dialog" : undefined} aria-expanded={hasFiles() ? open() : undefined}
+        aria-label={hasFiles() ? tr("%1 attached", items().length) : tr("Attach files to message")}
+        title={hasFiles() ? items().map((a) => `${a.reference} ${a.name}`).join("\n") : pickTitle()}
         onClick={(e) => {
+          if (!hasFiles()) { pick(); return; }
           setPreview(undefined);
           arrowed = false;
           place();
           setOpen(!open());
           if (open()) queueMicrotask(() => (e.detail === 0 ? rows()[0] ?? list : list)?.focus({ preventScroll: true }));
         }}>
-        <Icon name="paperclip" size={13} />{attachedLabel(items().length, !!props.compact)}
+        <Icon name="paperclip" size={14} /><Show when={items().length}>{count => <span class="tabular">{count()}</span>}</Show>
       </button>
       <Show when={open()}>
         <div class={`att-pop pv-${pos().side}`} ref={list} tabindex="-1" role="dialog" aria-label={tr("Attachments")} data-shortcut-context="none" onKeyDown={onKey}
           style={{ left: `${pos().left}px`, bottom: `${pos().bottom}px` }}>
-          <div class="att-head"><b>{tr("Attachments")}</b><span class="dim">{tr("%1 of 8, up to 10 MiB each", items().length)}</span></div>
+          <div class="att-head"><b>{tr("Attachments")}</b><span class="dim">{tr("%1 of 8, up to 10 MiB each", items().length)}</span>
+            <Show when={props.canPick}><button type="button" class="btn small ghost" disabled={!canPick()} onClick={pick}>{tr("Attach files")}</button></Show>
+          </div>
           {/* Rows are keyed by their reference, so a new view (a minute tick) keeps them and their focus. */}
           <For each={references()}>{(reference, i) => {
             const a = keptItem(items, reference);
