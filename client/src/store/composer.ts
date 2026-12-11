@@ -37,6 +37,7 @@ export const MAX_TEXT_BYTES = 64 * 1024;
 /** Qt refuses a pasted image above this many pixels (MessageComposer.cpp:394; core `MAX_IMAGE_PIXELS`). */
 export const MAX_PIXELS = 32_000_000;
 export const TOO_LONG = trNoop("Message exceeds 64 KiB.");
+export const CHECKING_SESSION = trNoop("Checking the session…");
 /**
  * The draft store's refused-save error, `drafts::NOT_RECORDED` in client
  * core: the one core status text shown translated, since it tells the user
@@ -51,7 +52,7 @@ const COMPOSER_STATUS_SOURCES: readonly string[] = [
   trNoop("The compaction result is still unknown. Check Terminal."),
   QUEUE_SAVE_REFUSED,
   QUEUE_FULL,
-  trNoop("Checking the session…"),
+  CHECKING_SESSION,
   trNoop("This session cannot queue messages in Zerus. Wait for the agent to become ready."),
   trNoop("The original session changed. The draft is still in the editor."),
   trNoop("Queued in Codex"),

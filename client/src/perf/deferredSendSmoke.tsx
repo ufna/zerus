@@ -16,6 +16,7 @@ import "../ui/styles/base.css";
 import "../ui/styles/app.css";
 import "../ui/styles/detail.css";
 import "../ui/styles/client.css";
+import "../ui/styles/motion.css";
 
 const UNCONFIRMED = "Delivery is not confirmed by the desktop service. Check Terminal before retrying.";
 const STILL = "The desktop service is still sending this message. Its result appears here when it finishes.";
@@ -59,7 +60,7 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
   const check = (ok: boolean, label: string) => { if (!ok) failures.push(label); };
   const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
   for (const [index, width] of [880, 452, 360].entries()) {
-    const rev = draft.rev + index * 3;
+    const rev = draft.rev + index * 4;
     root.style.width = `${width}px`;
     apply({ ...draft, rev });
     await frame();
@@ -67,24 +68,36 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const send = q<HTMLButtonElement>(".cmp-send");
     const field = editor.getBoundingClientRect();
     const button = send.getBoundingClientRect();
+    const reference = q(".cmp-reference").getBoundingClientRect();
     const indicator = q(".cmp-work-indicator").getBoundingClientRect();
     const radius = Number.parseFloat(getComputedStyle(editor).borderTopLeftRadius);
     check(Math.abs(indicator.left - field.left - radius) < 1, `indicator inset at ${width}`);
     check(q(".cmp-elapsed").textContent?.startsWith("17m ") === true, `working time at ${width}`);
+    const dot = q(".cmp-work-indicator");
+    check(getComputedStyle(dot).animationName === "pulse" && getComputedStyle(dot).animationDuration === "1.4s", `working pulse at ${width}`);
+    document.documentElement.dataset.animateActivity = "0";
+    check(getComputedStyle(dot).animationName === "none", `stops pulse with activity animation disabled at ${width}`);
+    delete document.documentElement.dataset.animateActivity;
     const cache = q(".cmp-metrics .cache-chip"), context = q(".cmp-metrics > button");
     check(cache.textContent === "Cache ~46m" && context.textContent === "65% (165.2k/256k)" && cache !== context
       && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left, `full usage metrics at ${width}`);
-    apply({ ...draft, rev: rev + 1, sending: true, send_label: { source: "Sending…" } });
+    apply({ ...draft, rev: rev + 1, ordinary_send_block: "Checking the session…", can_send: false });
+    await frame();
+    check(!q(".cmp-draft-status") && send.title === "Checking the session…" && send.disabled
+      && editor.getBoundingClientRect().top === field.top && send.getBoundingClientRect().top === button.top, `session check geometry at ${width}`);
+    apply({ ...draft, rev: rev + 2, sending: true, send_label: { source: "Sending…" } });
     await frame();
     const sending = send.getBoundingClientRect();
     check(send.textContent === "Sending…" && button.width === sending.width && button.left === sending.left, `Send geometry at ${width}`);
-    apply({ ...draft, rev: rev + 2, attachments: [
+    apply({ ...draft, rev: rev + 3, attachments: [
       { name: "example.txt", mime: "text/plain", path: "/example/example.txt", reference: "[File #1]", bytes: 42, excerpt: "Example text" },
     ] });
     await frame();
     const attached = q<HTMLButtonElement>('.cmp-toolbar [aria-label="1 attached"]');
     const grip = q(".cmp-grip").getBoundingClientRect();
-    check(grip.width === 40 && grip.height === 4 && grip.bottom < field.top, `bare grip at ${width}`);
+    const boundary = q(".session-composer").getBoundingClientRect().top + 0.5;
+    check(grip.width === 40 && grip.height === 4 && Math.abs(grip.top + grip.height / 2 - boundary) < 0.5, `centered grip at ${width}`);
+    check(attached.textContent === "1" && q(".cmp-reference").getBoundingClientRect().left === reference.left, `fixed attachment slot at ${width}`);
     attached?.click();
     await frame();
     const pop = q(".att-pop");

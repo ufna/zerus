@@ -8,7 +8,7 @@ import { pageHidden } from "../../store/visibility";
 import { flag } from "../../store/settings";
 import { subagentOpen } from "../../store/ui";
 import { Icon } from "../lib/icons";
-import { composer } from "../../store/composer";
+import { CHECKING_SESSION, composer } from "../../store/composer";
 import { activity } from "../../store/session";
 import { suggestions, suggestedInput } from "../../store/suggestions";
 import { contentScale, selected } from "../../store/ui";
@@ -65,7 +65,6 @@ const STACKED_WIDTH = 520;
 const USUAL_STOP = () => tr("Interrupt the current turn, like Escape in Terminal. The session stays open; queued messages follow the agent's native behavior.");
 const CANCEL_SEND = () => tr("Cancel the pending send and unlock the message for editing. Compaction or startup continues; use Stop to interrupt the agent.");
 const CANCEL_LOCKED = () => tr("The desktop service is finishing this send; it can't be cancelled here.");
-const ATTACH = () => tr("Attach files, paste an image, or drop files onto this session");
 
 /**
  * The top grip shares the boundary with Activity. Drag up to grow the field,
@@ -321,6 +320,8 @@ export function Composer() {
   // They stay mounted and only hide, as Qt's setVisible: the editor's command, observer and flush need it.
   const input = () => v()?.input_visible !== false;
   const sendLabel = () => v()?.sending || v()?.waiting ? trText(v()!.send_label) : tr("Send");
+  const checkingCaption = () => tr("Checking the session…");
+  const checking = () => !status().error && (status().text === CHECKING_SESSION || status().text === checkingCaption());
   return (
     <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
       <ResizeHandle hidden={!input()} />
@@ -344,7 +345,7 @@ export function Composer() {
         onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
       <Show when={input() && composer.hint()}><div class="cmp-hint" role="status">{composer.hint()}</div></Show>
       <DeliveryHistoryHint view={v()} text={composer.text()} shown={input()} />
-      <Show when={input() && status().text}>
+      <Show when={input() && status().text && !checking()}>
         <div class="cmp-draft-status" classList={{ "cmp-status": !status().multiline, error: status().error, waiting: !status().error && !!v()?.waiting, dismissible: !!status().compactionNoticeId }}
           title={statusDetail()} aria-label={status().text}>
           <span role="status">{status().text}</span>
@@ -361,15 +362,12 @@ export function Composer() {
       )}</Show>
       <div class="cmp-toolbar">
         <div class="cmp-toolbar-tools">
-          <AttachmentsChip compact={compact()} />
+          <AttachmentsChip canPick={input()} />
           <span class="cmp-files" hidden={!input()}>
-            <button type="button" class="icon-btn cmp-attach" disabled={!v() || composer.locked() || !v()!.attachments_available} aria-label={tr("Attach files to message")}
-              title={v()?.attachments_available === false ? v()!.attachments_reason : ATTACH()}
-              onClick={() => { void composer.attachFiles(); }}><Icon name="paperclip" size={17} /></button>
             <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
               title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
           </span>
-          <VoiceToolbar voice={voice} compact={compact()} />
+          <VoiceToolbar voice={voice} />
           <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
             aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
             <Icon name={activityDetails() ? "eye" : "eye-off"} size={14} />
@@ -411,7 +409,7 @@ export function Composer() {
               onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
           </Show>
           <button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
-            title={v()?.waiting || (v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
+            title={v()?.waiting || (checking() ? checkingCaption() : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
             onClick={() => { void composer.send(); }}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>
         </div>
       </div>

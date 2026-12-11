@@ -20,13 +20,12 @@
    layers, so they win over the component styles. */
 
 /* Working sessions: the list's halo (cards, compact rows, strip tiles), the
-   project header's working count, status dots and the typing dots of "Agent is
-   running" in Activity. */
+   project header's working count and the status dots. */
 :root[data-animate-activity="0"] .sbadge.k-working .sb-mark::after,
 :root[data-animate-activity="0"] .gb-count.working,
 :root[data-animate-activity="0"] .status.working .dot,
 :root[data-animate-activity="0"] .state-dot.working,
-:root[data-animate-activity="0"] .typing i { animation: none; }
+:root[data-animate-activity="0"] .cmp-session-status.active .cmp-work-indicator { animation: none; }
 
 /* Reduce motion: the working indicators above, the Zerus mark, the loading
    shimmer and spinner, the connecting machine's ring, the recording chip, the
@@ -35,7 +34,7 @@
 :root[data-reduce-motion="1"] .gb-count.working,
 :root[data-reduce-motion="1"] .status.working .dot,
 :root[data-reduce-motion="1"] .state-dot.working,
-:root[data-reduce-motion="1"] .typing i,
+:root[data-reduce-motion="1"] .cmp-session-status.active .cmp-work-indicator,
 :root[data-reduce-motion="1"] .skeleton::before,
 :root[data-reduce-motion="1"] .busy-arc,
 :root[data-reduce-motion="1"] .su-spin,
@@ -67,7 +66,7 @@
 :root[data-motion-unfocused="1"] .gb-count.working,
 :root[data-motion-unfocused="1"] .status.working .dot,
 :root[data-motion-unfocused="1"] .state-dot.working,
-:root[data-motion-unfocused="1"] .typing i,
+:root[data-motion-unfocused="1"] .cmp-session-status.active .cmp-work-indicator,
 :root[data-motion-unfocused="1"] .skeleton::before,
 :root[data-motion-unfocused="1"] .busy-arc,
 :root[data-motion-unfocused="1"] .su-spin,

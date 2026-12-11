@@ -295,14 +295,14 @@
     transition: border-color var(--z-motion-fast), box-shadow var(--z-motion-fast); }
   .tv-composer:focus-within { border-color: var(--z-color-accent-muted); box-shadow: var(--z-shadow-focus-ring); }
   .tv-composer.disabled { opacity: .8; }
-  .cmp-resize { position: absolute; z-index: 1; inset-block-start: -10px; left: calc(50% - 28px); width: 56px; height: 16px;
+  .cmp-resize { position: absolute; z-index: 1; inset-block-start: -8.5px; left: calc(50% - 28px); width: 56px; height: 16px;
     display: grid; place-items: center; cursor: ns-resize; touch-action: none; user-select: none; border-radius: 5px; }
   .cmp-grip { width: 40px; height: 4px; border-radius: 2px; background: var(--z-color-grip); pointer-events: none; }
   .cmp-resize:hover .cmp-grip, .cmp-resize:focus-visible .cmp-grip, .cmp-resize.dragging .cmp-grip { background: var(--z-color-accent); }
   .cmp-status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 26px; margin-bottom: 4px; }
   .cmp-session-status { min-width: 0; padding-inline-start: var(--z-radius-xl); display: flex; align-items: center; gap: 7px; color: var(--z-color-text-2); font-size: var(--fs-xs); }
   .cmp-work-indicator { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--z-color-dim); }
-  .cmp-session-status.active .cmp-work-indicator { background: var(--z-color-status-working); }
+  .cmp-session-status.active .cmp-work-indicator { background: var(--z-color-status-working); animation: pulse 1.4s ease-in-out infinite; }
   .cmp-session-status.attention .cmp-work-indicator { background: var(--z-color-status-attention); }
   .cmp-session-status.error .cmp-work-indicator { background: var(--z-color-status-error); }
   .cmp-live-label { flex: 0 1 auto; min-width: 0; font-weight: 600; }
@@ -318,8 +318,10 @@
      thumbnail, "[Image #1] name" over its size, and a separate remove button;
      the 320 px preview sits beside the list. */
   .att-anchor { display: contents; }
+  .tchip.cmp-attachments { width: 36px; justify-content: center; gap: 3px; padding: 0; }
   .att-pop { position: fixed; z-index: 60; width: 360px; padding: 8px; border-radius: 10px; border: 1px solid var(--z-color-border); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); display: flex; flex-direction: column; gap: 2px; animation: rise var(--z-motion-base) var(--ease) both; }
   .att-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 6px 6px; font-size: var(--fs-xs); }
+  .att-head .btn { flex: none; }
   .att-row { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 4px 4px 6px; border-radius: 6px; cursor: pointer; outline: none; }
   .att-row:hover, .att-row:focus-visible { background: var(--z-color-hover); }
   .att-row:focus-visible { box-shadow: inset 0 0 0 1px var(--z-color-accent); }
@@ -348,8 +350,8 @@
   .composer.stacked .cmp-toolbar { grid-template-columns: minmax(0, 1fr); }
   .composer.stacked .cmp-actions { justify-content: safe flex-end; }
   .composer.compact .cmp-toolbar-tools { gap: 3px; }
-  .composer.compact .rec-slot:not(.rec) { width: 28px; justify-content: center; padding: 0; }
-  .composer.compact .rec-slot:not(.rec) .rec-label { display: none; }
+  .composer.compact .rec-slot { width: 28px; justify-content: center; padding: 0; }
+  .composer.compact .rec-slot .rec-label { display: none; }
   .composer.compact .cmp-live-detail { display: none; }
   .composer.stacked .cmp-elapsed { margin-inline-start: 1px; }
   .composer.stacked .cmp-session-status { gap: 4px; }
@@ -688,10 +690,11 @@ dialog.session-file { width: min(520px, calc(100vw - 32px)); max-width: calc(100
 }
 
 /* .9.38: Qt-only recording preview, between the mockup toolbar and editor. */
-.cmp-voice-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 14px; font-size: var(--fs-sm); }
+.cmp-voice-panel { position: absolute; z-index: 10; inset-inline-end: 0; bottom: calc(100% + 8px); width: min(460px, 100%); pointer-events: none; }
+.cmp-voice-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; font-size: var(--fs-sm);
+  border: 1px solid var(--z-color-border); border-radius: var(--z-radius-lg); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); pointer-events: auto; }
 .cmp-voice-preview > .field { flex: 1; min-width: 140px; width: auto; font-size: var(--fs-sm); }
-.cmp-voice-hint { margin: 4px 14px; font-size: var(--fs-sm); }
-.cmp-voice-round { width: 200px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; margin: 6px auto; background: var(--z-color-tile); }
+.cmp-voice-round { width: 200px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; margin: 6px 0 6px auto; background: var(--z-color-tile); pointer-events: auto; }
 .cmp-voice-round > img, .cmp-voice-round > video { display: block; width: 100%; height: 100%; object-fit: cover; }
 
 /* The mockup round player keeps its geometry while real frames decode. */
