@@ -10,7 +10,7 @@ const rotations = (count: number, body: (deg: number) => string) =>
   Array.from({ length: count }, (_, i) => body((360 / count) * i)).join("");
 
 const WORKING_FLOWER = rotations(6, (d) =>
-  `<path transform="rotate(${d} 12 12)" d="M12 12.5c-1.6-2.1-3.1-4.9-2.4-7.5.4-1.5 1.8-2.1 3-1.4 2.2 1.4 1.1 5.3-.6 8.9Z"/>`);
+  `<path transform="rotate(${d} 12 12)" d="M11.7 11.4C10.6 9.2 10.15 7 10.7 5.1c.31-1.08 1.19-1.62 1.94-1.06 1.13.85.51 4.24-.94 7.36Z"/>`);
 
 export function WorkingFlower() {
   return <svg class="cmp-working-flower" width="14" height="14" viewBox="0 0 24 24"

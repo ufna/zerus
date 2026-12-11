@@ -307,7 +307,7 @@
   .cmp-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--z-color-dim); }
   .cmp-session-status.attention .cmp-status-dot { background: var(--z-color-status-attention); }
   .cmp-session-status.error .cmp-status-dot { background: var(--z-color-status-error); }
-  .cmp-working-flower { color: var(--z-color-status-working); transform-box: view-box; transform-origin: center;
+  .cmp-working-flower { color: var(--z-color-status-working); opacity: .92; transform-box: view-box; transform-origin: center;
     animation: cmp-flower-turn 2.4s linear infinite, cmp-flower-pulse 1.2s ease-in-out infinite; }
   .cmp-live-label { flex: 0 1 auto; min-width: 0; font-weight: 600; }
   .cmp-live-detail { color: var(--z-color-dim); }
