@@ -2,6 +2,8 @@
 pub(crate) mod budget;
 mod inspection;
 mod claude_usage;
+mod zai_usage;
+pub(crate) mod usage_keys;
 mod model_defaults;
 mod codex_catalog;
 mod kimi_compaction;
@@ -387,7 +389,7 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
     let mut defaults = catalog.defaults;
     defaults.remove("agy");
     Ok(
-        json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true}),
+        json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true}),
     )
 }
 pub const AUTH_ENV: &[&str] = &[
@@ -653,6 +655,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
         "model-defaults"=>{println!("{}",model_defaults::set(config,args,dry)?);},
         "compact-on-expiry"=>{println!("{}",kimi_compaction::set(config,args,dry)?);},
         "set-key"=>{println!("{}",deepseek::set_key(config,args,dry)?);},
+        "usage-key"=>{println!("{}",usage_keys::dispatch(config,args,dry)?);},
         "install"=>return install::run(id,dry),
         "start"=>{
             if id!="native-opencode" {return Err(Error::new(1,"Only the native OpenCode account has a service to start"));}
@@ -798,7 +801,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             }
             return Ok(code);
         },
-        _=>return Err(Error::new(1,"usage: hgs account ls | add ID --provider codex|claude|kimi --label NAME | rm ID | login ID | permission-scope ID --scope account|computer | mark ID --color #RRGGBB|none --emoji EMOJI|none | favorite native-opencode --model PROVIDER/MODEL --favorite on|off --request-id UUID | models native-opencode [--location DIR]")),
+        _=>return Err(Error::new(1,"usage: hgs account ls | add ID --provider codex|claude|kimi --label NAME | rm ID | login ID | permission-scope ID --scope account|computer | mark ID --color #RRGGBB|none --emoji EMOJI|none | favorite native-opencode --model PROVIDER/MODEL --favorite on|off --request-id UUID | usage-key set zai --json | usage-key rm zai --revision R | models native-opencode [--location DIR]")),
     }
     Ok(0)
 }

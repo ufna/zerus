@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Private account-edit fixture. Never reads hgs state or credentials."""
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -20,6 +21,34 @@ if args[3] == "ls":
         for key in ("profiles", "removed_profiles"):
             if key in catalog:
                 catalog[key] = [p for p in catalog[key] if p["provider"] == provider]
+    print(json.dumps(catalog))
+    sys.exit()
+if args[3] == "usage-key":
+    # As the real CLI: the key arrives on stdin and is never in argv, and it
+    # lives outside accounts.json, so the catalog revision does not move. Only
+    # the row's `key_saved` tells that a key was saved or removed meanwhile.
+    if (root / "usage-key-refuses").exists():
+        # As the real CLI when Z.ai answers no plan for the key: nothing is
+        # saved and the row is left as it was.
+        print("Z.ai did not report a GLM Coding Plan for this key.", file=sys.stderr)
+        sys.exit(1)
+    row = next(p for p in catalog["subscriptions"] if p["id"] == args[5])
+    assert args[args.index("--revision") + 1] == catalog["revision"]
+    if args[4] == "set":
+        assert "--json" in args
+        body = json.load(sys.stdin)
+        assert body["api_key"] == "fixture-secret"
+        # The saved key's marker, as the real CLI prints it: the first 16
+        # hexadecimal characters of the SHA-256 of the key.
+        row.update(key_saved=True, label=body.get("label", ""),
+            usage_binding={"source": "zai", "credential": hashlib.sha256(body["api_key"].encode()).hexdigest()[:16]})
+    else:
+        # As the real CLI: a key that is already gone is no error either.
+        assert args[4] == "rm"
+        row.update(key_saved=False)
+        row.pop("label", None)
+        row.pop("usage_binding", None)
+    (root / "catalog.json").write_text(json.dumps(catalog))
     print(json.dumps(catalog))
     sys.exit()
 if args[3] == "add":

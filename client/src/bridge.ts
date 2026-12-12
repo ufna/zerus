@@ -793,6 +793,21 @@ export async function accountSetupApply(handle:string,values:AccountSetupValues)
   return invoke("account_setup_apply",{request:{handle,...values}});
 }
 export async function accountSetupClose(handle:string) {if(inTauri())await invoke("account_setup_close",{handle});}
+/** A usage-plan key dialog for one subscription row (`Subscription.key`); nothing changes until `usageKeyApply`. */
+export type UsageKeyAction="add"|"replace"|"remove";
+export interface UsageKeyView {handle:string;action:UsageKeyAction;id:string;name:string;label:string;machine:string}
+export interface UsageKeyValues {label?:string;api_key?:string}
+/** Notices are the core's prose, translated in the webview. */
+export interface UsageKeyResult {notices:Text[]}
+export async function usageKeyOpen(subscription:string,action:UsageKeyAction):Promise<UsageKeyView> {
+  if(!inTauri())throw new Error(DESKTOP_ONLY);
+  return invoke("account_usage_key_open",{subscription,action});
+}
+export async function usageKeyApply(handle:string,values:UsageKeyValues):Promise<UsageKeyResult> {
+  if(!inTauri())throw new Error(DESKTOP_ONLY);
+  return invoke("account_usage_key_apply",{request:{handle,...values}});
+}
+export async function usageKeyClose(handle:string) {if(inTauri())await invoke("account_usage_key_close",{handle});}
 export interface AccountDistributionMachine {key:string;machine:string;platform:string;version:string;blocked:string|null;present:boolean;saved:boolean}
 export interface AccountDistributionForm {handle:string;label:string;provider:string;machines:AccountDistributionMachine[];sources:{key:string;label:string}[]}
 export type AccountDistributionState="pending"|"working"|"added"|"needs-signin"|"failed"|"unknown";

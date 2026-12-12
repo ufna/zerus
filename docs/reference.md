@@ -7514,6 +7514,37 @@ limits. The private cache keeps at most 256 account snapshots, four known Claude
 windows each and no tokens or request history. Active cooldowns are never evicted
 to admit another account. Only expired entries can be replaced at capacity.
 
+A Claude account whose own `settings.json` sets `env.ANTHROPIC_BASE_URL` to a
+URL whose authority is `api.z.ai` (letter case aside; no port, userinfo or
+other host), with `env.ANTHROPIC_AUTH_TOKEN` or else `env.ANTHROPIC_API_KEY`
+holding a usable token, shows the GLM Coding Plan's 5-hour and weekly windows.
+A usable token is non-empty, at most 4096 bytes and free of whitespace and
+control characters. Only the account's own `settings.json` is read, so a
+project-level override of either setting is not detected. Zerus sends the
+token only to `https://api.z.ai/api/monitor/usage/quota/limit`, in the
+`Authorization` header of a curl request configured on stdin: it appears in
+no child argument, cache file, listing or command output. The endpoint is
+undocumented and may change. `status` describes the plan usage and
+`auth_status` Claude's own sign-in, which alone decides whether the account
+counts as signed in, in Accounts and in the Teams launch writer.
+
+The usage is one entry of `account-status/zai-usage.json`, with its lock file
+`zai-usage.lock` beside the Claude usage cache in the `hgs` configuration
+directory: private files, at most 256 entries, one per key and host, named by
+digests and holding no key, shared by every Claude account on this computer
+that carries the same key. A good reply is fresh for five minutes, so a key is
+requested once in that time. After HTTP 429 the next request waits for the
+later of `Retry-After` (seconds or an HTTP date; five minutes when absent or
+unreadable) and 60 seconds; after the service refuses the key (body `code`
+500 or 1001), 60 seconds; after an unknown outcome, the 300 seconds reserved
+before each request. The request runs under the lock, so accounts that
+refresh together make one request. When a read fails, the last windows stay
+with `status` `rate_limited` or `unavailable`; a key without a plan shows
+`unavailable` with the service's reason in `detail`; `auth_status` still says
+what Claude reports. `usage_binding` names the key by the start of its
+SHA-256 fingerprint, and the session footer drops its values when the marker
+changes or disappears.
+
 **Account marks.** Desktop session cards mark the session's recorded account
 with a colored circle holding the first letter or digit of the account's label:
 on collapsed rows before the title, and on expanded cards with the label in the
@@ -7616,6 +7647,66 @@ Codex prints in a browser on this computer. The connection has its own SSH
 session, never a shared master, so the forward ends with the sign-in. If port 1455
 is already in use here, for example by another Codex sign-in, SSH only warns, and
 the browser cannot finish until that sign-in ends.
+
+A Z.ai GLM Coding Plan key saved on a computer lives in a store of its own:
+`keys/usage/zai.json` in the `hgs` configuration directory, a private regular
+file of at most 8 KiB holding the key and the person's label. It is in no
+profile home, so account export and copy never include it, and no listing,
+reply or log prints the key.
+`hgs [@host] account usage-key set zai --json [--revision R]` reads
+`{"api_key": "…", "label": "…"}` from a stdin that is not a terminal; the
+label may be absent or empty. It refuses a request that is not an object
+whose only fields are those two, a key that is empty, over 4096 bytes or holds
+whitespace or a control character, and, when given and not empty, a label
+that is not 1–160 characters free of control characters; such a label is
+trimmed only after that check. It then asks Z.ai for the key's usage once,
+through the shared cache above, which answers without a request while it
+holds fresh usage for the key, and writes the file only when usage comes
+back. A key without a plan is refused with Z.ai's reason; a Z.ai that cannot
+be reached or is rate limiting leaves the previous key as it was.
+`hgs account usage-key rm zai --revision R` removes the file, and removing a
+key that is already gone is not an error. Both check a given revision against
+the catalog, as the other account edits do (a key never moves it), and print
+the account listing. That listing, `hgs account ls`, carries a top-level
+`subscriptions` array with one row per source: `id`, `name`, `host`,
+`key_saved`, and, when a key is saved, `label`, `usage_binding` and `usage`.
+`usage_binding` is the saved key's marker, the same object as on an inspection
+reply, there whether or not a snapshot is cached: a replaced key has no
+snapshot until its first read, and this field is what lets the GUI drop the
+previous key's windows at once. `usage` is the public snapshot (`status`, `windows`,
+`checked_at`, `attempted_at`, `retry_at`, `identity` with the plan, and its own
+`usage_binding`) that the shared cache holds for the saved key, or `null`. It
+makes no request. `hgs account ls --provider P` carries an
+empty `subscriptions`. `hgs account inspect --usage-key zai [--refresh]`
+answers the row's `id`, `kind` (`subscription`), `name` and `source` (`Z.ai`)
+with those same public usage fields, and takes no account or session.
+`--refresh` changes nothing: the cache keeps its intervals.
+
+An OpenCode session whose current model provider is `zai-coding-plan` binds to
+the saved key: `account inspect --session` reads the session through the
+running service and never starts it, and answers the plan's windows and tier
+with `source` "OpenCode" and the marker. A session on another provider keeps
+today's reply. When the service does not answer the reply is
+`status: "unavailable"` with `usage_binding: null` and is not cached. The
+bound reply is cached under a key that includes the source, never in the
+OpenCode account's entry; its signature includes the source and the key's
+SHA-256, so a replaced or removed key discards the previous windows.
+
+On the desktop, **Accounts** ends its list with a **Subscriptions** caption and
+one row per plan source of the filtered machines, saved key or none. A row
+shows the person's label for the key, or the plan's name without one; the
+plan's tier once Z.ai reports it; the computer; the plan's limit meters from
+the cached usage; and **No key** for a computer that has none. The rows follow
+the machine filter and hide while the search box has text. Picking one shows
+the plan, how its limits stand in the row's own words, and the actions on the
+key: **Add key** for a computer without one, **Replace…** and **Remove…**
+otherwise, each enabled only while that computer is online. Add and Replace
+open the API-key dialog for the computer's Z.ai Coding Plan key, with an
+optional name and the key; **Remove…** asks for confirmation and says what
+shows no limits until a key is saved again. A saved key's limits are read
+again every five minutes, through the same usage slots as an account's. The
+key itself is never shown: the row, the details and the dialog have only its
+name, and Replace starts from an empty key field.
 
 `accounts.json` stores metadata and selected permission modes; authorization stays
 in the profile's own directory. Managed profiles clear inherited API tokens;

@@ -54,6 +54,9 @@ pub enum Read {
     Accounts,
     /// `hgs [@host] account inspect ID --refresh`: one account's usage.
     AccountUsage { id: String },
+    /// `hgs [@host] account inspect --usage-key ID --refresh`: the usage of
+    /// one subscription, a saved usage-plan key.
+    SubscriptionUsage { id: String },
     /// `hgs [@host] account inspect --session NAME --refresh`: the usage of
     /// the account a session is bound to.
     SessionAccountUsage { name: String },
@@ -125,6 +128,7 @@ impl Read {
             Self::Projects
                 | Self::Accounts
                 | Self::AccountUsage { .. }
+                | Self::SubscriptionUsage { .. }
                 | Self::SessionAccountUsage { .. }
                 | Self::Recovery
                 | Self::Analytics { .. }
@@ -292,6 +296,19 @@ pub fn invocation(computer: &ComputerId, read: &Read) -> Result<Invocation, Read
             }
             (
                 arguments(computer, &["account", "inspect", id, "--refresh"]),
+                None,
+                timeout(25, 25, computer),
+            )
+        }
+        Read::SubscriptionUsage { id } => {
+            if !valid_id(id) {
+                return Err(bad("not a subscription ID"));
+            }
+            (
+                arguments(
+                    computer,
+                    &["account", "inspect", "--usage-key", id, "--refresh"],
+                ),
                 None,
                 timeout(25, 25, computer),
             )
@@ -507,6 +524,8 @@ fn required(read: &Read) -> &'static [(&'static str, bool)] {
         Read::Machines => &[("machines", true), ("revision", false)],
         Read::Accounts => &[("profiles", true), ("revision", false)],
         Read::Analytics { .. } => &[("schema", false)],
+        // The usage reads its `status`; a refusal is `{"error": …}` without one.
+        Read::SubscriptionUsage { .. } => &[("status", false)],
         _ => &[],
     }
 }
@@ -569,6 +588,13 @@ pub fn decode(read: &Read, exit: Exit) -> Result<Value, ReadError> {
     }
     if matches!(read, Read::Analytics { .. }) && object.get("schema") != Some(&json!(1)) {
         return Err(invalid("unknown analytics schema"));
+    }
+    if let Read::SubscriptionUsage { id } = read {
+        if object.get("kind").and_then(Value::as_str) != Some("subscription")
+            || object.get("id").and_then(Value::as_str) != Some(id.as_str())
+        {
+            return Err(invalid("not a subscription's usage"));
+        }
     }
     if *read == Read::Accounts {
         // An older computer can still advertise a native Antigravity account.
@@ -1616,6 +1642,19 @@ mod tests {
                 25,
             ),
             (
+                Read::SubscriptionUsage { id: "zai".into() },
+                peer(),
+                vec![
+                    "@studio",
+                    "account",
+                    "inspect",
+                    "--usage-key",
+                    "zai",
+                    "--refresh",
+                ],
+                25,
+            ),
+            (
                 Read::SessionAccountUsage {
                     name: "claude/sample-project/review".into(),
                 },
@@ -1700,6 +1739,14 @@ mod tests {
             &ComputerId::local(),
             Read::AccountUsage { id: String::new() }
         ));
+        assert!(refused(
+            &ComputerId::local(),
+            Read::SubscriptionUsage { id: "--all".into() }
+        ));
+        assert!(refused(
+            &ComputerId::local(),
+            Read::SubscriptionUsage { id: String::new() }
+        ));
         let range = |from: &str, through: &str| Read::Analytics {
             from: from.into(),
             through: through.into(),
@@ -1720,6 +1767,27 @@ mod tests {
             &ComputerId::local(),
             range("2026-10-28", "2026-10-28")
         ));
+    }
+
+    #[test]
+    fn a_subscription_usage_reply_must_be_that_subscription_s() {
+        let read = Read::SubscriptionUsage { id: "zai".into() };
+        assert!(decode(
+            &read,
+            code(r#"{"id":"zai","kind":"subscription","status":"ok"}"#)
+        )
+        .is_ok());
+        for reply in [
+            // Another kind and another id, then each fault on its own.
+            r#"{"id":"native-opencode","kind":"account","status":"configured"}"#,
+            r#"{"id":"zai","kind":"account","status":"configured"}"#,
+            r#"{"id":"other","kind":"subscription","status":"ok"}"#,
+            // No status, and a refusal.
+            r#"{"id":"zai","kind":"subscription"}"#,
+            r#"{"error":"No Z.ai GLM Coding Plan key is saved on this computer."}"#,
+        ] {
+            assert!(decode(&read, code(reply)).is_err(), "{reply}");
+        }
     }
 
     #[test]

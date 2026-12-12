@@ -205,11 +205,14 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] account permission-scope ID --scope account|computer [--revision REV]   share the permission mode across the account's computers, or keep it per computer
        hgs [@host] account mark ID [--color #RRGGBB|none] [--emoji EMOJI|none] [--if-unset] [--revision REV]   the account's color and emoji on session cards everywhere
        hgs [@host] account set-key native-dsh --json   save API key from private JSON stdin
+       hgs [@host] account usage-key set zai --json   save a usage key from private JSON stdin once Z.ai answers its plan
+       hgs [@host] account usage-key rm zai --revision REV   remove the saved usage key
        hgs [@host] account start native-opencode   start the shared OpenCode service if none runs; inspection never starts it
        hgs [@host] account favorite native-opencode --model PROVIDER/MODEL --favorite on|off --request-id UUID   star an OpenCode model on that computer
        hgs [@host] account models native-opencode [--location DIR]   every OpenCode model of that computer and folder as JSON; never starts OpenCode
        hgs [@host] account install codex|claude|kimi|dsh   install an agent in this terminal
        hgs [@host] account inspect --session SESSION [--refresh]
+       hgs [@host] account inspect --usage-key zai [--refresh]   the plan's limits of the saved usage key
        hgs account copy ID --from MACHINE --to MACHINE --as NEW_ID [--label NAME]
        hgs [@host] worktrees --path PATH [--refresh] [--json]   existing checkouts as JSON
        hgs [@host] git-status --path PATH --json   read-only checkout/publication status
@@ -5707,6 +5710,15 @@ mod tests {
         ), "{usage}");
         assert!(usage.contains(
             "\n       hgs [@host] account models native-opencode [--location DIR]   every OpenCode model of that computer and folder as JSON; never starts OpenCode\n"
+        ), "{usage}");
+    }
+
+    #[test]
+    fn usage_lists_the_usage_key_inspection() {
+        let usage = usage_text(true);
+        // The inspection of the saved key's limits sits beside the session inspection.
+        assert!(usage.contains(
+            "\n       hgs [@host] account inspect --usage-key zai [--refresh]   the plan's limits of the saved usage key\n"
         ), "{usage}");
     }
 
