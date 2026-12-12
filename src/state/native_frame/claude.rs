@@ -91,14 +91,25 @@ fn hint(row: &str) -> bool {
     key_hint::parse(row).is_some()
 }
 
+/// Whether the row closes a panel or names one of its options.
+fn panel_row(row: &str) -> bool {
+    rule(row) || marker(row) || numbered(row).is_some()
+}
+
 /// The hint that ends the row block `first..=last`: the row its text starts
-/// on, and its bindings. A hint never contains a rule, a marker row or a
-/// numbered row.
+/// on, and its bindings. A hint wraps after the separator, after a key or
+/// after `to`, so the rows above its last one join it while each ends inside
+/// a binding. A hint never contains a rule, a marker row or a numbered row.
 pub(super) fn hint_suffix(rows: &[String], first: usize, last: usize) -> Option<(usize, Hint)> {
-    if rows[first..=last].iter().any(|row| rule(row) || marker(row) || numbered(row).is_some()) {
+    if panel_row(&rows[last]) {
         return None;
     }
-    Some((last, key_hint::parse(&rows[last])?))
+    let mut start = last;
+    while start > first && key_hint::cut(&rows[start - 1]) && !panel_row(&rows[start - 1]) {
+        start -= 1;
+    }
+    let text = rows[start..=last].iter().map(|row| row.trim()).collect::<Vec<_>>().join(" ");
+    Some((start, key_hint::parse(&text)?))
 }
 
 /// The frame's first row, and whether its top is on screen: the row under
@@ -157,11 +168,36 @@ fn block(rows: &[String], last: usize) -> usize {
     (0..=last).rev().take_while(|&at| !rows[at].is_empty()).last().unwrap_or(last)
 }
 
+/// The last non-blank row before `before`, if any.
+fn above(rows: &[String], before: usize) -> Option<usize> {
+    (0..before).rev().find(|&at| !rows[at].is_empty())
+}
+
+/// The frame's last row, and the hint that ends the frame when it prints
+/// one. The screen ends with a key hint, or with a status row such as a
+/// retry countdown: one plain row across at least one blank row.
+fn bottom(rows: &[String], last: usize) -> Option<(usize, Option<(usize, Hint)>)> {
+    if let Some(hint) = hint_suffix(rows, block(rows, last), last) {
+        return Some((last, Some(hint)));
+    }
+    let status = block(rows, last) == last
+        && !panel_row(&rows[last])
+        && !hint(&rows[last]);
+    if !status {
+        return Some((last, None));
+    }
+    let end = above(rows, last)?;
+    Some((end, hint_suffix(rows, block(rows, end), end)))
+}
+
 pub(super) fn parse(screen: &str) -> Option<Frame> {
     let rows = rows(screen)?;
     let last = rows.len().checked_sub(1)?;
-    let (hint_top, hint) = hint_suffix(&rows, block(&rows, last), last)?;
-    let limit = (0..hint_top).rev().find(|&at| !rows[at].is_empty())?;
+    let (end, hint) = bottom(&rows, last)?;
+    let (limit, hint) = match &hint {
+        Some((hint_top, _)) => (above(&rows, *hint_top)?, hint),
+        None => (end, None),
+    };
     let marked = (0..=limit).rev().find(|&at| marker(&rows[at]))?;
     let list = list(&rows, marked, limit)?;
     let selected = list.selected?;
@@ -169,7 +205,7 @@ pub(super) fn parse(screen: &str) -> Option<Frame> {
         return None;
     }
     let (first, complete) = top(&rows, list.first)?;
-    if (first..=last).filter(|&at| marker(&rows[at])).count() != 1 {
+    if (first..=end).filter(|&at| marker(&rows[at])).count() != 1 {
         return None;
     }
     let mut text: Vec<String> = rows[first..list.first]
@@ -180,14 +216,21 @@ pub(super) fn parse(screen: &str) -> Option<Frame> {
     while text.last().is_some_and(String::is_empty) {
         text.pop();
     }
+    // A list alone under its rule is what a draft or a transcript looks like.
+    if text.is_empty() && hint.is_none() {
+        return None;
+    }
     let mut text = text.into_iter();
+    let title = text.next().unwrap_or_default();
+    // A blank row under the title is layout; the rows under it are text.
+    let body = text.skip_while(String::is_empty).chain(list.footer).collect();
     Some(Frame {
         kind: Kind::Choice,
-        title: text.next().unwrap_or_default(),
-        body: text.chain(list.footer).collect(),
+        title,
+        body,
         options: list.options,
         selected: Some(selected),
-        hint: Some(hint),
+        hint: hint.map(|(_, hint)| hint),
         complete,
         multi: false,
         editor: false,
