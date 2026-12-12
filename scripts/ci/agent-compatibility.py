@@ -57,7 +57,7 @@ AGENTS = {
         tarball='https://registry.npmjs.org/@anthropic-ai/claude-code-{target}/-/claude-code-{target}-{version}.tgz',
         metadata='https://registry.npmjs.org/@anthropic-ai/claude-code-{target}/{version}', published='{version}',
         members={'linux-x64': 'package/claude', 'darwin-arm64': 'package/claude', WINDOWS: 'package/claude.exe'},
-        coverage='input, dim prompt suggestions and draft preservation, questions, approvals, trust, resume, usage-limit and auto-mode choices, clear, compaction, session-only model settings and '
+        coverage='input, dim prompt suggestions and draft preservation, questions, approvals, trust, resume, usage-limit and auto-mode choices, the first-run security notice, clear, compaction, session-only model settings and '
                  'status line context capacity and the session-start task instructions',
         timeout=900,
         suites=['test_claude_input_native', 'test_claude_suggestions_native', 'test_busy_input_native.NativeBusyClaude', 'test_busy_input_native.NativeHookedImagesClaude', 'test_terminal_native_accept.NativeClaudeNext', 'test_clear_input_native.NativeClearInputClaude', 'test_claude_questions_native', 'test_claude_approval_native', 'test_claude_safety_native',
@@ -66,7 +66,8 @@ AGENTS = {
                 'test_claude_permission_native', 'test_task_context_native.NativeClaudeTaskContext',
                 'test_terminate_native.NativeClaudeTermination',
                 'test_claude_session_start_native.NativeClaudeSessionStartJSON',
-                'test_claude_theme_native.NativeClaudeTheme', 'test_claude_loops_native.NativeClaudeLoops'],
+                'test_claude_theme_native.NativeClaudeTheme', 'test_claude_notice_native.NativeClaudeNotice',
+                'test_claude_loops_native.NativeClaudeLoops'],
         windows=dict(suites=['test_windows_native_agents.NativeWindowsClaude',
                             'test_claude_session_start_native.NativeClaudeSessionStartJSON'], timeout=1200,
                      coverage=HOST_COVERAGE + '; exec-form answer channel for questions and approvals, Terminal answers, '
