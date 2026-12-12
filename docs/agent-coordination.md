@@ -157,7 +157,9 @@ is available. A failed preflight sends nothing and the requester continues.
 The binding ID pins the selection the requester prepared. An ordinary composer
 consultation uses `advisor session-turn` when `prepare` also returns
 `session_turn_ready: true`. Zerus checks the active native turn against the
-marked composer message at preparation and again at reservation. OpenCode uses the
+marked composer message at preparation and again at reservation. For Codex,
+local Desktop Send records the original request, and native queue sends also
+require Codex's client ID for the consumed input. OpenCode uses the
 `zerus_advisor` tool for scoped prepare, wait and guarded send operations in both
 roles. Only one reservation is allowed for each turn. The wait journal records
 the two-minute window and guarded delivery receipts. Settlement appears in Activity.

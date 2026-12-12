@@ -16,7 +16,7 @@ pub(super) mod rollback_backup;
 #[path = "store_startup.rs"]
 mod startup;
 
-pub const SCHEMA: i64 = super::person_mark::SCHEMA;
+pub const SCHEMA: i64 = super::advisor_input::SCHEMA;
 pub struct HandoffLock {
     _lock: platform::FileLock,
     root: PathBuf,
@@ -718,6 +718,12 @@ impl Store {
             let tx = db.transaction()?;
             super::person_mark::migrate(&tx)?;
             tx.pragma_update(None, "user_version", super::person_mark::SCHEMA)?;
+            tx.commit()?;
+        }
+        if version < super::advisor_input::SCHEMA {
+            let tx = db.transaction()?;
+            super::advisor_input::migrate(&tx)?;
+            tx.pragma_update(None, "user_version", super::advisor_input::SCHEMA)?;
             tx.commit()?;
         }
         // Opening Store follows acquisition of the real exclusive serve owner.
