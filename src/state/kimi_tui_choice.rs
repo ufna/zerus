@@ -80,7 +80,10 @@ pub(super) fn capture(record: &Value) -> Result<String> {
     }
     String::from_utf8(out).map_err(|_| "Invalid terminal text".into())
 }
-pub(super) fn identity(original: &Value) -> Result<Value> {
+/// The session's current record, once its run is still the one the caller
+/// read: the same process, pane, conversation and state. Whether the agent
+/// owns its terminal is `identity`'s to check; a panel can be shown without it.
+pub(super) fn identity_record(original: &Value) -> Result<Value> {
     let record = read_run(string(original, "name"), string(original, "run_id"))?
         .ok_or("Session run disappeared")?;
     terminating::check_mutation(&record)?;
@@ -101,8 +104,11 @@ pub(super) fn identity(original: &Value) -> Result<Value> {
     {
         return Err("Session identity changed; open Terminal".into());
     }
-    input::checked_terminal(&record, false)?;
     Ok(record)
+}
+
+pub(super) fn identity(original: &Value) -> Result<Value> {
+    identity_record(original).and_then(|record| input::checked_terminal(&record, false).map(|()| record))
 }
 // Claude Code 2.1.319's shared permission dialog and auto-default nudge
 // reject confirmation for 150 ms after first paint. Observe the SAME panel

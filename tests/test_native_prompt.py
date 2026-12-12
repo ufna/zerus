@@ -142,6 +142,9 @@ class PromptFixture(unittest.TestCase):
                            phase='unknown', activity='unknown', last_event_at=0)
         self.write_record()
         self.fixtures = Path(fixtures_dir)
+        # A committed frame is drawn whole: the theme chooser of the first run
+        # has 37 rows of text, more than the transport's pane of 30.
+        self.tmux('resize-window', '-t', self.pane, '-x', '240', '-y', '60')
 
     def frame(self, name):
         return (self.fixtures / name).read_text()
