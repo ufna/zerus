@@ -1547,7 +1547,7 @@ mod tests {
         ));
         assert!(!has_native_response_identity(
             &agy_record,
-            &json!({"source": "unknown_source"})
+            &json!({"source": agy_onboarding::SOURCE})
         ));
         assert!(startup_question_id("agy-trust:abc"));
     }
