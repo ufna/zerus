@@ -1252,7 +1252,10 @@ fn a_universal_card_is_answerable_and_translates_continue() {
     let form = question(universal(true));
     let view = card(&form, &AnswerDraft::default(), &ctx());
     let option = &view.forms[0].options[0];
-    assert_eq!((option.id.as_str(), option.enabled, option.checked), ("continue", true, false));
+    assert_eq!(
+        (option.id.as_str(), option.enabled, option.checked),
+        ("continue", true, false)
+    );
     // The label is Zerus's own catalog source, not the verbatim text the card carries.
     assert_eq!(option.label.source.as_ref(), "Continue");
     assert_eq!(option.label.english(), "Continue");
@@ -1261,7 +1264,8 @@ fn a_universal_card_is_answerable_and_translates_continue() {
 #[test]
 fn a_read_only_universal_card_lists_its_options() {
     let mut raw = universal(false);
-    raw["questions"][0]["options"] = json!([{"id":"1","label":"Opus"},{"id":"2","label":"Sonnet","description":"Fast"}]);
+    raw["questions"][0]["options"] =
+        json!([{"id":"1","label":"Opus"},{"id":"2","label":"Sonnet","description":"Fast"}]);
     let form = question(raw.clone());
     let view = card(&form, &AnswerDraft::default(), &ctx());
     assert_eq!(view.forms[0].options.len(), 2);

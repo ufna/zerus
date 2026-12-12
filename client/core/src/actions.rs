@@ -5477,11 +5477,13 @@ mod tests {
         let universal = json!({"question_id": format!("native-prompt:{hash}"), "question_hash": hash,
             "run_id": "run-1", "conversation_id": "", "source": "native_prompt",
             "answer_transport": "claude_tui", "can_answer": true});
-        let notice = || vec![questions::AnswerItem::Choice {
-            question_id: "prompt".into(),
-            selected_option_ids: vec!["continue".into()],
-            text: String::new(),
-        }];
+        let notice = || {
+            vec![questions::AnswerItem::Choice {
+                question_id: "prompt".into(),
+                selected_option_ids: vec!["continue".into()],
+                text: String::new(),
+            }]
+        };
         let action = Action::Answer {
             question: universal.clone(),
             answers: notice(),
