@@ -85,8 +85,6 @@ mod kimi_plan;
 mod kimi_trust;
 mod kimi_tui_choice;
 mod lifecycle;
-// Nothing reads it until the universal native prompt card (the second plan).
-#[allow(dead_code)]
 mod native_frame;
 mod native_prompt;
 #[cfg(all(test, unix))]

@@ -66,6 +66,52 @@ fn card(record: &Value, frame: &Frame, drivable: bool) -> Option<Value> {
             "multi_select":false,"allow_other":false,"options":options}]}))
 }
 
+/// Whether the card on screen is still the one to answer, and may be. The
+/// pane is read again: a frame with other words, or no frame, is another
+/// prompt, and nothing is sent to it.
+pub(super) fn available(record: &Value, question: &Value) -> Result<()> {
+    let record = kimi_tui_choice::identity(record)?;
+    shown(&record, question, &kimi_tui_choice::capture(&record)?)
+}
+
+/// The rule itself, over one screen: the frame must have the card's hash and
+/// take one Enter, and the card must be one that may be answered.
+fn shown(record: &Value, question: &Value, screen: &str) -> Result<()> {
+    let frame = native_frame::parse("claude", screen)
+        .filter(|frame| hash(record, &frame.fingerprint) == string(question, "question_hash"))
+        .ok_or("The agent's prompt changed; nothing was sent")?;
+    if question["can_answer"] != true || !frame.answerable() {
+        return Err("This prompt is read-only; answer it in Terminal".into());
+    }
+    Ok(())
+}
+
+/// Answer the card with the keys Terminal takes: the arrows that move the
+/// agent's own marker, then one Enter.
+pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Result<()> {
+    let options = question["questions"][0]["options"].as_array().ok_or("The prompt's options are missing")?;
+    let id = &answers[0]["selected_option_ids"][0];
+    let chosen = match id.as_str().and_then(|id| id.parse::<usize>().ok()) {
+        Some(number) if number >= 1 && number <= options.len() => number - 1,
+        _ if id == "continue" && options.iter().any(|option| option["id"] == "continue") => 0,
+        _ => return Err("Choose one of the prompt's options".into()),
+    };
+    kimi_tui_choice::answer_frame(record, question, chosen, options.len(), snapshot, acknowledged)
+}
+
+/// What the pane shows, for the native choice engine: the card's hash and
+/// the marked option of a frame that takes one Enter (`0` for a notice).
+fn snapshot(record: &Value, screen: &str) -> Option<(Value, usize)> {
+    let frame = native_frame::parse("claude", screen)?;
+    frame.answerable().then(|| (json!(hash(record, &frame.fingerprint)), frame.selected.unwrap_or(0)))
+}
+
+/// The frame is gone and something else is drawn. A blank screen, one that is
+/// still being redrawn, acknowledges nothing.
+fn acknowledged(screen: &str) -> bool {
+    !screen.trim().is_empty()
+}
+
 fn hash(record: &Value, fingerprint: &str) -> String {
     format!("{:x}", Sha256::digest(json!([record["run_id"], record["conversation_id"], record["pane"],
         record["pid"], record["process_start"], record["expected_id"], fingerprint]).to_string()))
@@ -168,6 +214,24 @@ mod tests {
         }
         assert_ne!(card(&record(), &frame(&NOTICE.replace("Learn more:", "Unrelated:")), true).unwrap()["question_hash"], notice["question_hash"]);
         assert_ne!(card(&record(), &frame(CUSTOM_KEY), true).unwrap()["question_hash"], notice["question_hash"]);
+    }
+    #[test]
+    fn a_changed_or_read_only_frame_refuses_the_answer() {
+        let notice = frame(NOTICE);
+        let question = card(&record(), &notice, true).unwrap();
+        assert!(shown(&record(), &question, NOTICE).is_ok());
+        // The same words in other rows are the same prompt.
+        let rewrapped = NOTICE.replace("only use it with code you trust", "only use it with\n   code you trust");
+        assert!(shown(&record(), &question, &rewrapped).is_ok());
+        let changed = |screen: &str| shown(&record(), &question, screen).unwrap_err().to_string();
+        assert_eq!(changed(&NOTICE.replace("Learn more:", "Unrelated:")), "The agent's prompt changed; nothing was sent");
+        assert_eq!(changed(COMPOSER), "The agent's prompt changed; nothing was sent");
+        // The same frame on a card that may not be answered, and a frame that takes no single Enter.
+        let parked = card(&record(), &notice, false).unwrap();
+        assert_eq!(shown(&record(), &parked, NOTICE).unwrap_err().to_string(), "This prompt is read-only; answer it in Terminal");
+        let picker = frame(PICKER);
+        let read_only = card(&record(), &picker, true).unwrap();
+        assert_eq!(shown(&record(), &read_only, PICKER).unwrap_err().to_string(), "This prompt is read-only; answer it in Terminal");
     }
     #[test]
     fn only_claude_before_a_conversation_gets_the_card() {

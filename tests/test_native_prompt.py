@@ -45,6 +45,10 @@ def label(row):
     return re.sub(r'^ *(❯ )?([0-9]{1,2}[.)] )?', '', row).strip()
 
 def options(rows):
+    # The rows the agent really highlights, one row number per line: a label that
+    # wraps onto the row under it is printed like an option, but is none.
+    if (root / 'selectable').exists():
+        return [int(row) for row in (root / 'selectable').read_text().split()]
     # The option rows of a frame that has a marker: its numbered rows, or else
     # the rows that start at the marker's label column in the group around it.
     found = [i for i, row in enumerate(rows) if marked(row)]
@@ -81,6 +85,10 @@ def render(*_):
             if n != selected and marked(rows[i]):
                 rows[i] = ' ' * indent(rows[i]) + '  ' + rows[i].lstrip(' ')[2:]
     os.write(1, ('\x1b[?2004h\x1b[2J\x1b[H' + '\r\n'.join(rows)).encode())
+    if (root / 'screen').exists() and (root / 'screen').read_text().strip() == 'composer':
+        # The cursor waits in the composer's input row, as Claude's own does:
+        # that is what tells Zerus the first message may be sent.
+        os.write(1, b'\x1b[2A\x1b[3G')
 
 signal.signal(signal.SIGUSR1, render)
 render()
@@ -115,6 +123,9 @@ finally:
 '''
 NOTICE = 'claude-security-notes-2.1.346-80x24.txt'
 CUSTOM_KEY = 'claude-custom-key-2.1.346-80x24.txt'
+# Claude Code 2.1.346 at 46 columns: the first label of the auto-mode offer wraps
+# onto the row under it, which starts at the label column like an option.
+WRAPPED = 'claude-auto-mode-wrapped-46-2.1.346.txt'
 class PromptFixture(unittest.TestCase):
     """A private terminal drawing one committed Claude frame, from `screen`."""
     script = fixtures.InputTransport.script
@@ -215,7 +226,8 @@ class UniversalCard(PromptFixture):
                          ('native_prompt', False, '', 'Answer this in Terminal.'))
         self.assertEqual([option['id'] for option in item['options']], ['1', '2', '3', '4', '5'])
         self.assertIn('waiting for your choice', self.inspect()['status_detail'])
-        self.answer(self.payload('3'), success=False)
+        refusal = self.answer(self.payload('3'), success=False)
+        self.assertIn('read-only', refusal)
         self.assertEqual(self.received(), b'')
 
     def test_the_reviewed_cards_keep_precedence(self):
@@ -229,15 +241,17 @@ class UniversalAnswer(PromptFixture):
     def test_the_notice_is_answered_with_one_enter_and_the_next_prompt_follows(self):
         card = self.card()
         (self.root / 'next').write_text(CUSTOM_KEY)
-        receipt = self.answer(self.payload('continue', card))
-        self.assertEqual((receipt['status'], receipt['transport'], receipt['question_id']), ('answered', 'claude_tui', card['question_id']))
+        payload = self.payload('continue', card)
+        receipt = self.answer(payload)
+        # The receipt is that of every terminal choice: it names no transport.
+        self.assertEqual((receipt['status'], receipt['question_id']), ('answered', card['question_id']))
         self.assertEqual((self.received(), (self.root / 'submitted').read_text()), (b'\r', 'continue'))
         following = self.card()
         self.assertEqual((following['source'], following['questions'][0]['question']),
                          ('native_prompt', 'Detected a custom API key in your environment'))
         self.assertNotEqual(following['question_id'], card['question_id'])
         # The first answer's receipt never reaches the second card.
-        self.assertEqual(self.answer(self.payload('continue', card)), receipt)
+        self.assertEqual(self.answer(payload), receipt)
         self.assertEqual(self.received(), b'\r')
 
     def test_a_frame_without_a_hint_is_answered_with_one_arrow_and_one_enter(self):
@@ -254,6 +268,24 @@ class UniversalAnswer(PromptFixture):
         self.assertEqual(self.answer(self.payload('2'))['status'], 'answered')
         self.assertEqual((self.received(), (self.root / 'submitted').read_text()), (b'\r', 'No (recommended)'))
 
+    def test_the_option_under_a_split_label_is_reached_and_the_fragment_is_not(self):
+        rows = self.frame(WRAPPED).rstrip('\n').split('\n')
+        self.assertEqual([rows[at].strip() for at in (17, 18, 19)],
+                         ['❯ Yes, set auto mode as my default', 'permission mode', 'No, keep manual mode'])
+        # The agent highlights its two real options only; the frame lists the fragment between them.
+        (self.root / 'selectable').write_text('17 19\n')
+        self.show_text(self.frame(WRAPPED), 'Make auto mode your default permission')
+        self.assertEqual([option['label'] for option in self.card()['questions'][0]['options']],
+                         ['Yes, set auto mode as my default', 'permission mode', 'No, keep manual mode'])
+        self.assertEqual(self.answer(self.payload('3'))['status'], 'answered')
+        self.assertEqual((self.received(), (self.root / 'submitted').read_text()), (b'\x1b[B\r', 'No, keep manual mode'))
+
+    def test_choosing_the_fragment_of_a_split_label_sends_no_enter(self):
+        (self.root / 'selectable').write_text('17 19\n')
+        self.show_text(self.frame(WRAPPED), 'Make auto mode your default permission')
+        self.assertIn('delivery uncertain', self.answer(self.payload('2'), success=False))
+        self.assertNotIn(b'\r', self.received())
+
     def test_a_rewrapped_frame_with_a_status_row_is_the_same_prompt(self):
         card = self.card()
         rewrapped = self.frame(NOTICE).replace('especially when running code.', 'especially when\n   running code.').rstrip('\n') + '\n\n\n Retry in 4s 12:03:02\n'
@@ -266,7 +298,7 @@ class UniversalAnswer(PromptFixture):
         card = self.card()
         self.show_text(self.frame(NOTICE).replace('Learn more:', 'Unrelated:'), 'Unrelated:')
         self.assertNotEqual(self.card()['question_id'], card['question_id'])
-        self.assertIn('prompt changed; nothing was sent', self.answer(self.payload('continue', card), success=False))
+        self.assertIn('no longer pending', self.answer(self.payload('continue', card), success=False))
         self.assertEqual(self.received(), b'')
 
     def test_a_prompt_that_closes_before_the_keys_sends_nothing(self):

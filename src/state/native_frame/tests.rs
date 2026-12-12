@@ -260,7 +260,7 @@ fn a_hint_directly_under_the_last_option_is_the_hint() {
 
 // Claude Code 2.1.346 at 46 columns (isolated capture): an unnumbered label wraps onto
 // the row under it, at the label column.
-const WRAPPED_OFFER: &str = "❯ Ask questions with the tool now.\n\n● Fixture complete.\n\n✻ Worked for 0s · done 2:17 PM\n\n──────────────────────────────────────────────\n  Make auto mode your default permission\n  mode?\n\n  Auto mode lets Claude handle permission\n  prompts automatically. Claude checks each\n  tool call for risky actions and prompt\n  injection before executing, runs the ones\n  it assesses as lower-risk, and blocks the\n  rest.\n\n  ❯ Yes, set auto mode as my default\n    permission mode\n    No, keep manual mode\n\n  enter to confirm · esc to decline\n";
+const WRAPPED_OFFER: &str = include_str!("../../../tests/fixtures/claude-auto-mode-wrapped-46-2.1.346.txt");
 
 #[test]
 fn a_wrapped_label_of_an_unnumbered_option_reads_as_another_option() {
@@ -456,7 +456,7 @@ fn a_tab_and_a_space_are_one_whitespace_run() {
     assert_eq!(parse("claude", &fixture(LIMITS).replace("  What do you want to do?", "\tWhat do you want to do?")).unwrap().fingerprint, choice.fingerprint);
 }
 
-const ANSWERABLE: [&str; 30] = [
+const ANSWERABLE: [&str; 31] = [
     "claude-approval-bash-2.1.341.txt", "claude-approval-denied-nudge.txt", "claude-approval-fetch-2.1.341.txt",
     "claude-approval-read-2.1.341.txt", "claude-auto-mode-2.1.341.txt", "claude-auto-mode-after-reply.txt",
     "claude-auto-mode-home-windows.txt", "claude-auto-mode-home.txt", "claude-auto-mode.txt",
@@ -467,6 +467,7 @@ const ANSWERABLE: [&str; 30] = [
     "claude-security-notes-first-run.txt", "claude-usage-limit-2.1.341.txt", "claude-usage-limit.txt",
     "claude-security-notes-2.1.346-80x24.txt", "claude-security-notes-2.1.346-80x14.txt", "claude-custom-key-2.1.346-80x24.txt",
     "claude-login-chooser-2.1.346-80x24.txt", "claude-login-chooser-2.1.346-60x18.txt", "claude-folder-trust-2.1.346-80x24.txt",
+    "claude-auto-mode-wrapped-46-2.1.346.txt",
 ];
 /// Read-only frames, each with the reason its Enter does not confirm: the flags, and `enter:` plus the action when the hint gives Enter another one.
 const READ_ONLY: [(&str, &str); 37] = [
@@ -628,20 +629,6 @@ fn reworded(screen: &str) -> Option<String> {
     let (index, letter) = rows[at].char_indices().rfind(|(_, character)| character.is_ascii_alphabetic())?;
     rows[at] = format!("{}{}{}", &rows[at][..index], if letter == 'z' { 'y' } else { 'z' }, &rows[at][index + 1..]);
     Some(screen_of(&rows))
-}
-
-fn recase(row: &str) -> String {
-    row.chars()
-        .map(|character| {
-            if character.is_ascii_uppercase() {
-                character.to_ascii_lowercase()
-            } else if character.is_ascii_lowercase() {
-                character.to_ascii_uppercase()
-            } else {
-                character
-            }
-        })
-        .collect()
 }
 
 /// The screen with each of its hint's rows changed; `None` when the frame
