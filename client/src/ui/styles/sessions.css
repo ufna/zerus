@@ -60,7 +60,7 @@
   .sp-foot .cleanup-review.attention { color: var(--z-color-accent); }
   .sp-foot .cleanup-review.warn { color: var(--z-color-warn); }
   .worktree-review-count { font-size: 10px; font-weight: 600; }
-  .sp-empty { flex: 1; }
+  .sp-empty { min-height: 100%; }
   .sp-paused { align-content: center; }
 
   /* Docked width handle (QSplitter handle, 8 px, transparent). */
@@ -75,6 +75,7 @@
   /* Virtual rows: absolutely placed, moved with transforms only. */
   .sp-scroll.keep-scroll, .strip-scroll.keep-scroll { overflow-anchor: none; }
   .vrow { position: absolute; top: 0; left: 0; right: 0; contain: layout style; }
+  .sp-exit-layer { position: absolute; inset-inline: 0; z-index: 1; overflow: clip; pointer-events: none; }
   .rowhit { position: absolute; inset: 0; cursor: default; }
   .rowhit, .group-band { user-select: none; -webkit-user-select: none; }
   /* Drag to organise (SessionList.cpp): a 2 px accent line between rows, or a

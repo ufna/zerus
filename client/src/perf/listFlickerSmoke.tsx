@@ -12,8 +12,11 @@ import { SessionList } from "../ui/sessions/SessionList";
 import { Inspector } from "../ui/sessions/Inspector";
 import { creationRowId } from "../ui/sessions/creations-ui";
 import { applyBatch } from "../store/catalog";
+import { defaultProject } from "../store/organization";
+import { receive } from "../store/session";
 import { creationAdmitted, creations } from "../store/creations";
 import { setInspectorOpen, setInspectorTab } from "../store/inspector";
+import { restoreSettings, setSetting } from "../store/settings";
 import { selectedKey, setSelectedKey } from "../store/ui";
 import type { AdvisorBinding } from "../bridge";
 import { emptyBatch, type Batch, type CreationCard, type ViewRow } from "../types";
@@ -175,6 +178,54 @@ async function lifecycle() {
     pendingTop: topAtLaunch, boundTop: scroller.scrollTop });
 }
 
+async function visibleChanges() {
+  const scroller = document.querySelector<HTMLElement>(".sp-scroll")!;
+  const live = (key: string) => scroller.querySelector<HTMLElement>(`.sp-rows > .vrow[data-key="${CSS.escape(`\n${key}`)}"]`);
+  const added = "run:visible-insert";
+  const anchorKey = "run:run-0";
+  scroller.scrollTop = 0;
+  scroller.focus();
+  await frame(); await frame();
+  const anchor = live(anchorKey);
+  check(!!anchor, "visible change fixture lost its anchor");
+  const before = anchor?.getBoundingClientRect().top ?? 0;
+  const insert = () => receive(batchOf({ upserts: [{ computer: "", key: added,
+    row: view(41, { run_id: "visible-insert", updated_at: now + 60 }) }],
+    groups: [{ computer: "", key: added, group: defaultProject(), rank: 0 }] }));
+  const archive = () => receive(batchOf({ removes: [{ computer: "", key: added, reason: null }] }));
+  const steady = () => scroller.isConnected && live(anchorKey) === anchor && document.activeElement === scroller
+    && getComputedStyle(anchor!).opacity === "1";
+
+  insert();
+  await frame(); await frame();
+  const entering = live(added);
+  check(!!entering && entering.getAnimations().length > 0, "visible insertion skipped its animation");
+  const intermediate = anchor?.getBoundingClientRect().top ?? 0;
+  check(steady(), "insertion repainted or replaced an unrelated row");
+  await sleep(260);
+  const inserted = anchor?.getBoundingClientRect().top ?? 0;
+  check(inserted > before + 2 && intermediate < inserted - 2, "the neighbour jumped straight to its next position");
+
+  archive();
+  await frame();
+  const departing = scroller.querySelector<HTMLElement>(".sp-exiting-row");
+  check(!live(added) && departing?.inert === true && departing.getAttribute("aria-hidden") === "true", "archive did not use a presentation-only exit row");
+  check(steady(), "archive repainted or replaced an unrelated row");
+  await sleep(260);
+  check(!scroller.querySelector(".sp-exiting-row") && steady(), "archive did not settle on the same scroller and row");
+  check(Math.abs((anchor?.getBoundingClientRect().top ?? 0) - before) <= 1, "archive left a gap by the old position");
+
+  await setSetting("workspace/reduceMotion", true, { persist: false });
+  insert();
+  await frame();
+  check(live(added)?.getAnimations().length === 0 && steady(), "reduced motion still animated insertion");
+  archive();
+  await frame();
+  check(!scroller.querySelector(".sp-exiting-row") && steady(), "reduced motion still animated archive");
+  restoreSettings();
+  cases.push({ name: "visible insertion, archive and reduced motion", before, intermediate, inserted });
+}
+
 async function details(host: HTMLElement) {
   const key = "run:run-2";
   const sessionId = "e263bd02-93e9-4eba-a0c2-85a408d72e50";
@@ -259,11 +310,20 @@ async function run() {
     applyBatch(batchOf({ computers: [{ computer: "", status: "live", attempt: 0 }] }));
   }, true);
 
+  await visibleChanges();
   await lifecycle();
   const inspectorHost = document.createElement("div");
   inspectorHost.className = "work";
   document.getElementById("root")!.append(inspectorHost);
   await details(inspectorHost);
+  const scroller = document.querySelector<HTMLElement>(".sp-scroll");
+  applyBatch(batchOf({ replaces: [{ computer: "", rows: [] }] }));
+  await frame();
+  check(!!scroller && document.querySelector(".sp-scroll") === scroller, "the empty list replaced the scroller");
+  check(scroller?.scrollTop === 0 && scroller.scrollHeight === scroller.clientHeight, "archive exit copies extended the empty scroll range");
+  applyBatch(batchOf({ upserts: rows("done").slice(0, 1) }));
+  await frame(); await frame();
+  check(document.querySelector(".sp-scroll") === scroller && snapshot().has("\nrun:run-0"), "the first new row replaced the scroller or did not render");
 
   const report = { failures, cases, userAgent: navigator.userAgent };
   document.body.textContent = JSON.stringify(report);
