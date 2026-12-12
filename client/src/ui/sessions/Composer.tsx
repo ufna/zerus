@@ -43,7 +43,7 @@ import { sameDraft, styleOfPlatform, withReference, type DraftBinding } from "./
 // controls are below it; the draft and action admission stay in the store.
 
 // Editor height at 100% content scale, 76-720 px, remembered per viewer.
-const EDITOR = { initial: 76, min: 76, max: 720 };
+const EDITOR = { initial: 114, min: 76, max: 720 };
 const HEIGHT_KEY = "zerus-client-editor-height";
 const savedHeight = (() => { try { return Number(localStorage.getItem(HEIGHT_KEY)) || 0; } catch { return 0; } })();
 // Reference an existing file loads with its first use (zerus-5wmh.13.5).

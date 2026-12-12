@@ -374,9 +374,13 @@ function outputOf(e: ActivityEvent): () => string {
 /** An operational event as an expanded tool row shows it; its output stays in the event. */
 function toolEvent(e: ActivityEvent): ToolEvent {
   const process = typeof e.process_id === "string" && e.process_id ? e.process_id : undefined;
+  const tool = e.tool?.toLowerCase();
+  const icon = tool === "read" || tool === "read_file" || tool === "view_image" ? "eye"
+    : tool === "edit" || tool === "write" || tool === "apply_patch" ? "pencil"
+    : tool === "bash" || tool === "exec_command" || e.type === "CommandExecution" ? "terminal" : "settings";
   return {
     label: `${eventTitle(e.type)}${e.tool ? ` / ${e.tool}` : ""}${childEvent(e) ? tr(" (subagent %1)", e.agent_id) : ""}`,
-    at: timeText(e.at), size: (e.detail ?? "").length, process, detail: outputOf(e),
+    icon, at: timeText(e.at), size: (e.detail ?? "").length, process, detail: outputOf(e),
   };
 }
 
@@ -404,7 +408,8 @@ function recordedContext(summary: Record<string, unknown> | undefined): Transcri
 
 const PROMPTS = new Set(["UserPromptSubmit", "UserPromptQueued", "TurnStarted"]);
 const OUTBOX_SOURCE = "zerus_outbox";
-const LOCAL_STAMP: Record<LocalMessage["status"], string> = { sending: trNoop("Sending…"), error: trNoop("Not sent"), sent: trNoop("Submitted to terminal") };
+const LOCAL_STAMP: Record<LocalMessage["status"], string> = { sending: trNoop("Sending…"), error: trNoop("Not sent"), sent: trNoop("Sent") };
+const TERMINAL_SUBMITTED = trNoop("Submitted to terminal");
 const OPENCODE_SOURCE = "opencode_native";
 const CLAUDE_OUTBOX_SOURCE = "zerus_claude_outbox";
 const DSH_OUTBOX_SOURCE = "zerus_dsh_outbox";
@@ -451,6 +456,7 @@ export function localItem(row: LocalMessage, summary?: Record<string, unknown>):
     id: row.id,
     stamp: failed && row.uncertain ? tr("Delivery not confirmed")
       : tr(row.status === "sent" && row.source === OPENCODE_SOURCE ? OPENCODE_SUBMITTED : LOCAL_STAMP[row.status] ?? LOCAL_STAMP.sent),
+    stampHint: row.status === "sent" && row.source !== OPENCODE_SOURCE ? tr(TERMINAL_SUBMITTED) : undefined,
     error: failed ? row.error : "",
     uncertain: failed && row.uncertain,
     actions,
@@ -970,13 +976,14 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       i++; continue;
     }
     if (e.type === "LocalMessage" && role === "user") {
-      // The stamp stands in for the time and the receipt (ActivityView.cpp:1053-1055).
+      // Use the original local submission time even while its status is changing.
       const row = e.local as LocalMessage;
-      items.push({ id: `local-${row.id}`, kind: "user", at: "", body: row.text, attachments: attachments(e), local: localItem(row, summary) });
+      items.push({ id: `local-${row.id}`, kind: "user", at, body: row.text, attachments: attachments(e), local: localItem(row, summary) });
       i++; continue;
     }
     if (role) {
       let receipt: string | undefined;
+      let receiptHint: string | undefined;
       let receiptUnconfirmed = false;
       let inbox: InboxItem | undefined;
       let displayTime = at;
@@ -989,7 +996,8 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
         receipt = receiptUnconfirmed ? tr("Delivery not confirmed") : tr("Sent");
       } else if (role === "user" && (codexTerminalReceiptId(e) || (e as DisplayEvent)[TERMINAL_ACK]
         || (e.source === "hgs_delivery" && (e.codex_terminal === true || e.claude_terminal === true || e.claude_queued_outbox === true)))) {
-        receipt = tr("Submitted to terminal");
+        receipt = tr("Sent");
+        receiptHint = tr(TERMINAL_SUBMITTED);
       } else if (delivery === "queued" || delivery === "not_delivered") {
         receipt = delivery === "queued" ? tr("Queued") : tr("Not delivered");
         const messageId = typeof e.message_id === "string" ? e.message_id : "";
@@ -1016,7 +1024,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       items.push({ id, kind: role === "user" ? "user" : "agent", at: displayTime, body: role === "user" ? ownMessageText(e) : e.detail ?? "",
         ...(role === "user" ? { bodyTruncated: ownMessageTruncated(e) } : {}),
         echoBody: typeof e.attachment_echo === "string" ? e.attachment_echo : undefined,
-        attachments: attachments(e), receipt, label, replies, ...(receiptUnconfirmed ? { receiptUnconfirmed } : {}), ...(inbox ? { inbox } : {}) });
+        attachments: attachments(e), receipt, ...(receiptHint ? { receiptHint } : {}), label, replies, ...(receiptUnconfirmed ? { receiptUnconfirmed } : {}), ...(inbox ? { inbox } : {}) });
       i++; continue;
     }
     // Adjacent operational events form one group; messages and attention stay boundaries.
@@ -1185,6 +1193,40 @@ function groupCodexBusyActivity(items: TranscriptItem[], events: readonly Activi
     requests.add(request);
   }
   return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;
+}
+
+/** Leave both identities and their statuses intact. An unbound, confirmed
+ * terminal receipt can stay available as a disclosure beside a unique
+ * nearby native prompt. Text proximity never establishes native delivery. */
+function compactCodexTransportCopies(items: TranscriptItem[], events: readonly ActivityEvent[],
+  receipts: readonly TerminalOutboxReceipt[], summary?: Record<string, unknown>, scope?: OutboxIdentity): TranscriptItem[] {
+  if (!receipts.length || !scope || scope.run_id !== summary?.run_id || scope.conversation_id !== summary?.conversation_id) return items;
+  const pending = new Map(receipts.map(receipt => [`local-${receipt.request_id}`, receipt]));
+  const originals = new Map<string, { id: string; at: number }[]>();
+  const shown = new Set(items.filter(item => item.kind === "user").map(item => item.id));
+  for (const item of items) {
+    const receipt = pending.get(item.id);
+    if (item.kind !== "user" || !(item as TerminalReceiptItem)[TERMINAL_RECEIPT] || item.codexBusyMatch || !item.body
+      || !receipt || receipt.run_id !== scope.run_id || receipt.conversation_id !== scope.conversation_id || receipt.attachments.length
+      || receipt.text !== item.body || typeof receipt.queued_at !== "number"
+      || !Number.isFinite(receipt.queued_at) || receipt.queued_at <= 0) continue;
+    const entry = { id: item.id, at: receipt.queued_at };
+    const same = originals.get(item.body);
+    if (same) same.push(entry); else originals.set(item.body, [entry]);
+  }
+  if (!originals.size) return items;
+  const unique = new Map<string, number>();
+  for (const event of events) {
+    if (event.type !== "UserPromptSubmit" || (event.source && event.source !== "journal")
+      || !event.codex_activity_turn || event.run_id !== scope.run_id || !exactOutboxScope(event, scope, summary)
+      || childEvent(event) || !ordinaryTurn(event) || event.inherited_from || event.activity_display_key || outboxReceiptId(event)
+      || event.message_text_truncated !== false || event.attachments?.length || !shown.has(eventKey(event))) continue;
+    const at = eventAt(event);
+    const matches = originals.get(ownMessageText(event))?.filter(receipt => at >= receipt.at && at - receipt.at <= 2) ?? [];
+    for (const receipt of matches) unique.set(receipt.id, (unique.get(receipt.id) ?? 0) + (matches.length === 1 ? 1 : 2));
+  }
+  return unique.size ? items.map(item => item.kind === "user" && unique.get(item.id) === 1
+    ? { ...item, compactTerminalReceipt: true } : item) : items;
 }
 /** Resolve a direct terminal receipt through the typed Claude transcript. */
 function directClaudePromptMatcher(events: readonly ActivityEvent[], summary: Record<string, unknown>) {
@@ -1640,7 +1682,7 @@ export function createTranscriptProjection() {
         const receipt: TerminalReceiptItem = {
           id: `local-${row.request_id}`, kind: "user", at: timeText(row.queued_at ?? undefined),
           body: row.text ?? row.preview, attachments: attachments({ attachments: row.attachments }),
-          receipt: tr("Submitted to terminal"), [TERMINAL_RECEIPT]: true,
+          receipt: tr("Sent"), receiptHint: tr(TERMINAL_SUBMITTED), [TERMINAL_RECEIPT]: true,
         };
         items.push(receipt);
       }
@@ -1681,7 +1723,7 @@ export function createTranscriptProjection() {
       const grouped = groupCodexBusyActivity(placed, verified, summary, scope, discarded);
       const projected = hideProvenClaudeCopies(grouped, verified, summary, [...local, ...missing], scope, remember);
       trimBindings();
-      return projected;
+      return compactCodexTransportCopies(projected, verified, terminalOnly, summary, scope);
     },
   };
 }
