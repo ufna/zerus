@@ -22,6 +22,13 @@ owner decision of 2026-10-11 (zerus-c3t8) that an unrecognized native chooser
 appears read-only and "Zerus never answers it". Reviewed panels keep every
 rule they have today.
 
+Section 8's frame model is planned in
+`docs/superpowers/plans/2026-12-12-native-frame-model.md` and the universal
+card of sections 9 and 10 in
+`docs/superpowers/plans/2026-12-12-universal-native-card.md`; section 8.10
+records the first plan's decisions and how its execution refined one of
+them (2026-12-12).
+
 ## 1. Problem and evidence
 
 Zerus shows the native text-UI prompts of Claude Code, Codex and Kimi in
@@ -574,6 +581,48 @@ panel has a hint, and the flags, with every whitespace run collapsed.
 Artwork, blank rows, line wrapping, the highlight, a status row after the
 frame and the hint's letter case are not part of it. The fingerprint changes
 when a word of what the person reads changes.
+
+### 8.10 As planned and as executed (2026-12-12)
+
+The frame model was planned in
+`docs/superpowers/plans/2026-12-12-native-frame-model.md` and executed
+inline on 2026-12-12; the plan's "As executed" section holds every ruling
+of the run. The plan made eight calls under section 18. The code keeps
+them:
+
+1. **The title is the first text row of the frame.** The row directly
+   above the options stays in the body.
+2. **A Claude frame that lost its rule or header to clipping is no
+   frame.** Every frame `parse` returns is `complete`. The field stays in
+   the model for the Codex and Kimi layouts (8.7 and 8.8).
+3. **Shown rows are trimmed, and the body keeps its blank rows**, so
+   paragraphs survive on the card. A blank row directly under the title is
+   layout and is dropped.
+4. **Any modifier combination is the key of an edit binding** (`ctrl+`,
+   `shift+`, `alt+`, `cmd+`, …, and `^x`).
+5. **A count row inside the options** (`↓ 3 more`, `▸ 2 more`) **is a row
+   of the option above it** and never a key hint, although it parses as
+   one.
+6. **The question panel is read-only by its tab row.** A frame whose
+   first non-blank row under its rule is `Ask` followed by two spaces or
+   by ` · ` sets `sectioned`. `Ask your admin first, then:` is an
+   ordinary title and stays answerable.
+7. **A title that wraps differently changes the fingerprint** when a word
+   moves between the title and the body.
+8. **The fingerprint joins the words of the body, and of each option's
+   description, with single spaces.**
+
+Execution refined 8.4 in one place. In an unnumbered list a label that
+wraps continues at the label column, where an option starts (Claude Code
+2.1.346 at 46 columns, pinned in the module's tests), so layout alone
+reads the continuation as another option; "at any indentation" holds for
+numbered lists only. The real options keep their indexes, and choosing
+the fragment is refused before any Enter, because the chooser re-parses
+after each arrow.
+
+Every committed Claude screen has a binding expectation in the module's
+tests: the frames one Enter answers, the read-only ones with the reason
+Enter does not confirm, and the screens that are no frame.
 
 ## 9. The universal card
 

@@ -57,7 +57,7 @@ Five inputs the tasks below do not exercise directly. Each has its test in the t
 - Consumes: `key_hint::parse`, `key_hint::Hint`, `key_hint::Binding`.
 - Produces: `pub(super) fn cut(row: &str) -> bool`; `Hint::edits(&self) -> bool`; `Hint::canonical(&self) -> String`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test]
@@ -91,12 +91,12 @@ fn the_canonical_form_joins_the_keys_and_the_action_of_each_binding() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs state::key_hint -- --test-threads=4`
 Expected: 3 failures (`cannot find function cut`, no method `edits`, no method `canonical`); the 8 existing tests pass.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `cut(row)` says whether the row ends inside a binding, so the row under it continues the hint (spec 8.2: after `·`, after a key token, or after `to` or `for`). The trimmed row ends with `·`; or its last `·`-separated segment is empty, is key tokens only, or ends with `to` or `for` (case-insensitive) behind zero or more key tokens. It uses the private `key`.
 
@@ -104,12 +104,12 @@ Expected: 3 failures (`cannot find function cut`, no method `edits`, no method `
 
 `canonical()` is each binding's keys joined by `/`, a colon, its action, joined by ` · `.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `cargo +1.100.1 test --locked --bin hgs state::key_hint -- --test-threads=4`
 Expected: `test result: ok. 11 passed; 0 failed`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/key_hint.rs
@@ -136,7 +136,7 @@ git commit -m "Read three more facts from a key hint"
   - `fn fingerprint(agent: &str, frame: &Frame) -> String` (private to `mod.rs`; Task 7 fills it)
   - in `claude.rs`: `fn parse(screen: &str) -> Option<Frame>`; helpers `rows`, `rule`, `dashed`, `header`, `decoration`, `marker`, `numbered`, `count`, `column`, `state`, `hint`, `hint_suffix`, `top`, `list` (`struct List { first: usize, options: Vec<FrameOption>, selected: Option<usize>, sectioned: bool, footer: Vec<String> }`), all `pub(super)` so `tests.rs` can use them.
 
-- [ ] **Step 1: Create the module and the test helpers**
+- [x] **Step 1: Create the module and the test helpers**
 
 `mod.rs`: the module doc (`//! One layout parser per agent reads a pane's text into the frame the agent shows. It reads layout only: no title, label or explanation is compared here.`), `mod claude;`, `#[cfg(test)] mod tests;`, the three types, `parse` and `fingerprint` returning an empty string for now. `claude.rs`: `pub(super) fn parse(_: &str) -> Option<Frame> { None }`.
 
@@ -191,7 +191,7 @@ fn choice(title: &str, body: &str, labels: &str, selected: usize, hint: &str) ->
 }
 ```
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 ```rust
 const LIMITS: &str = "claude-usage-limit-2.1.341.txt";
@@ -231,12 +231,12 @@ fn only_claude_has_a_layout() {
 }
 ```
 
-- [ ] **Step 3: Run them to verify they fail**
+- [x] **Step 3: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `a_numbered_choice…` and `the_frame_starts…` fail on `unwrap()` of `None`; the other two pass (a parser that returns `None` refuses everything).
 
-- [ ] **Step 4: Implement rows, the top boundary, the hint suffix and a numbered list**
+- [x] **Step 4: Implement rows, the top boundary, the hint suffix and a numbered list**
 
 `rows(screen)` returns `None` for a screen over `PLAIN_SCREEN_LIMIT` bytes or with a control character other than `\n` and `\t`; otherwise its lines with trailing whitespace removed and the trailing blank lines dropped.
 
@@ -252,12 +252,12 @@ Expected: `a_numbered_choice…` and `the_frame_starts…` fail on `unwrap()` of
 - `list(rows, marked, limit)`, the numbered form: walk up from the marked row to the row numbered 1 over numbered rows that each carry the next lower number (a second marker, a hint row or any other row between them is no list). Then walk from the row numbered 1 to `limit`: each numbered row must carry the next number, and the walk must reach `limit`; anything else between the options is no list in this task. Task 4 adds description rows, crossing and footer rows. The marked row gives `selected`.
 - `parse`: (1) `rows`. (2) The last non-blank row block; `hint_suffix` of it anchors a hinted frame (`hint_top`, `end`). A frame that prints no hint is no frame in this task; Task 3 adds it. (3) Marker rows at or above `end`: none → no frame in this task (Task 5 adds the notice). Take the bottom-most one. (4) `list(rows, marked, limit)` with `limit` the last non-blank row above the hint: the list must reach the bottom of the frame. (5) `selected` is set and there are 2 to 30 options. (6) `top(rows, list.first)`. (7) Exactly one marker row between the top and `end`. (8) The rows between the top and the first option, without their leading blank, header and decoration rows and their trailing blank rows: the first is the title, the rest the body, then the footer rows. Shown rows are trimmed. (9) `multi`, `editor` and `sectioned` stay `false` until Task 4 and Task 6. `complete` is `true`.
 
-- [ ] **Step 5: Run them to verify they pass**
+- [x] **Step 5: Run them to verify they pass**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `test result: ok. 4 passed; 0 failed`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/state/mod.rs src/state/native_frame
@@ -276,7 +276,7 @@ git commit -m "Read a choice under its rule as a native frame"
 - Consumes: Task 2.
 - Produces: the bottom rules of spec 8.3 and the title rule of spec 8.4, inside `claude::parse`. No signature changes.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 const PAUSED: &str = "⏺ Opus 5.5's safeguards stopped the response above · continuing once with that noted\n\n────────────────────────────────────────────────────────────\n Session paused\n\n  Opus 5.5's safeguards flagged this session. Edit and retry, or\n  continue with Opus 4.8.\n\n  Details: `[cyber]`\n\n  ❯ 1. Switch to Opus 4.8\n    2. Edit prompt and retry with Opus 5.5\n\n✻ Waiting for API response · will retry in 2m 40s · check your network\n";
@@ -331,12 +331,12 @@ fn a_screen_that_ends_with_the_composer_is_no_frame() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `a_hint_wrapped…`, `one_status_row…` and `a_frame_that_prints_no_hint…` fail (a wrapped hint, a status row and a frame without a hint are refused today); the two refusal tests pass already: they are guards.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `parse`:
 
@@ -344,12 +344,12 @@ In `parse`:
 - **Status row.** When the last non-blank block of the screen is one plain row — not a rule, a marker row, a numbered row or a hint row — and a blank row parts it from the block above, that row may be a status row: the frame then ends at the block above, and the hint suffix and the list are read against that end. It is one only when a frame results, because a hint ends the block above or the list reaches it. The rule does not ask how the block above ends: an unnumbered list ends with an unmarked option row.
 - **No hint.** When the screen's last block is a hint, or a status row stands over a hint, the frame is hinted. Otherwise it is not: the list must reach `end`, the last row of the screen, and the frame needs at least one non-blank row between its top and its first option.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `test result: ok. 9 passed; 0 failed`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/native_frame
@@ -368,7 +368,7 @@ git commit -m "Read the bottom of a native frame: wrapped hints, status rows and
 - Consumes: Task 2 and Task 3.
 - Produces: the option rules of spec 8.4. `List` gains nothing; `first` is the first option row.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 // Claude Code 2.1.296 at 92 columns, below assistant output (committed in `claude_approval.rs`).
@@ -477,12 +477,12 @@ fn a_hint_directly_under_the_last_option_is_the_hint() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: 4 of the 7 fail (unnumbered lists, the wrapped labels under a header top, description rows, crossing a rule and a blank row); `a_wrong_number_a_second_marker…`, `a_frame_has_between_two_and_thirty_options…` and `a_hint_directly_under_the_last_option…` pass already: they are guards.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - **Header top.** In `top`, when no rule stands above the first option: the first non-blank row of the screen is the welcome header and only blank rows precede it → the frame starts there. The leading blank, header and decoration rows are left out before the title is taken.
 - **Numbered form.** Walking up: a blank row is skipped; a rule is crossed only when the first non-blank row under it is the option numbered one less than the option below; any other row describes the option above it. Walking on: a blank row is skipped; a rule is crossed only when the first non-blank row under it is the next option, which sets `sectioned`; a non-blank row directly under an option row is that option's description; a row after a blank row that is neither the next option nor a hint row is a footer row.
@@ -491,12 +491,12 @@ Expected: 4 of the 7 fail (unnumbered lists, the wrapped labels under a header t
 - **Description and footer rows**: a non-blank row directly under a non-blank row continues what stands above it — an option row's description, or a footer row. A row after a blank row that is neither the next option nor a hint row starts the footer, in a hinted frame. A frame that prints no hint takes one status row after its options and nothing more.
 - **Count rows** are description rows, never hint rows (Decision 5): check `count(row)` before `hint(row)`. `count(row)`: the trimmed row is `↓`, `↑`, `▸` or `▾`, a space, digits, and ` more`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `test result: ok. 16 passed; 0 failed`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/native_frame
@@ -515,7 +515,7 @@ git commit -m "Read numbered and unnumbered option lists in a native frame"
 - Consumes: Task 2 and Task 3.
 - Produces: the notice of spec 8.5. No signature changes.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 const NOTICE: &str = "claude-security-notes-first-run.txt";
@@ -567,12 +567,12 @@ fn an_embedded_notice_above_a_composer_or_a_rule_is_not_a_frame() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: 5 of the 6 fail (no method `confirm`, no method `answerable`, and no notice is read); `a_notice_without_its_header…` may pass already.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `parse`, when no marker row stands at or above `end`, the frame is a notice when it is hinted, its hint's text begins with `press` (case-insensitive) and holds exactly one binding. The top is `top(rows, hint_top)`. The rows between the top and the hint, without their leading blank, header and decoration rows: the first is the title, the rest the body without trailing blank rows. An empty rest is allowed.
 
@@ -580,12 +580,12 @@ In `parse`, when no marker row stands at or above `end`, the frame is a notice w
 
 `Frame::answerable(&self) -> bool` (in `mod.rs`): `complete` and, for a notice, `confirm() == "continue"`; for a choice, not `multi`, not `editor`, not `sectioned`, and `confirm()` one of `select`, `confirm`, `continue`, `submit`, `choose` (reuse `key_hint::CONFIRMING`; make it `pub(super)`).
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `test result: ok. 22 passed; 0 failed`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/native_frame src/state/key_hint.rs
@@ -604,7 +604,7 @@ git commit -m "Read a notice and its confirming action as a native frame"
 - Consumes: Task 4 (`count`, `list`), Task 5 (`confirm`, `answerable`).
 - Produces: the flags of spec 8.4 and the two read-only rules of spec 8.6.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test]
@@ -679,12 +679,12 @@ fn a_hint_that_gives_enter_another_action_keeps_it() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: 5 of the 6 fail (`multi` and `editor` are never set, the tab row is not read, a count row ends the list); `a_hint_that_gives_Enter_another_action…` passes already.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `parse`:
 
@@ -692,12 +692,12 @@ In `parse`:
 - `multi`: a dashed rule among the option rows, or `state` on an option label. `editor`: `Hint::edits` of the hint.
 - **The question panel** (Decision 6): when the top is a rule and the first non-blank row under it begins with `Ask` followed by a space, `·` or the end of the row, `sectioned` is `true`.
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `test result: ok. 28 passed; 0 failed`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/native_frame
@@ -716,7 +716,7 @@ git commit -m "Read the flags of a native frame and its folded rows"
 - Consumes: Tasks 1 to 6.
 - Produces: `Frame::fingerprint` filled for every frame. The universal card hashes it with the run binding (second plan).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test]
@@ -906,21 +906,21 @@ fn refusing_mutations_give_no_frame() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `the_fingerprint_…` (both), `a_tab_and_a_space…` and `mutations_keep_recognition…` fail (every fingerprint is the empty string); the inventory and the two no-frame tests pass or show a fixture whose expectation is wrong. An expectation that is wrong is a ruling, not an edit of the list by hand: read the screen, find the rule it breaks, and ledger it.
 
-- [ ] **Step 3: Implement the fingerprint**
+- [x] **Step 3: Implement the fingerprint**
 
 `fingerprint(agent, frame)`: SHA-256 (lowercase hex) of the JSON text of `[agent, kind, title, body, options, hint, flags]` where `kind` is `"notice"` or `"choice"`, `title` and every body row have each whitespace run collapsed to one space (empty rows dropped) and the body rows are joined with one space, each option is `[label, description]` with the same treatment, `hint` is `Hint::canonical` or null, and `flags` is `[multi, editor, sectioned]`. `selected` is not part of it.
 
-- [ ] **Step 4: Run the whole module to verify it passes**
+- [x] **Step 4: Run the whole module to verify it passes**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `test result: ok. 35 passed; 0 failed`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/native_frame
@@ -934,16 +934,43 @@ git commit -m "Fingerprint a native frame and prove every committed Claude scree
 **Files:**
 - Modify: `docs/superpowers/specs/2026-12-11-universal-native-prompts-design.md` (a short "As planned" note under section 8 listing the eight decisions above; the status line names this plan).
 
-- [ ] **Step 1: Clippy and the unit tests of the crate**
+- [x] **Step 1: Clippy and the unit tests of the crate**
 
 Run: `cargo +1.100.1 clippy --locked --all-targets -- -D warnings && cargo +1.100.1 test --locked --bin hgs state:: -- --test-threads=4`
 Expected: clippy clean; `test result: ok. 2641 passed; 0 failed` (2606 today plus this plan's 35; no test fails).
 
-- [ ] **Step 2: The scripted neighbours**
+- [x] **Step 2: The scripted neighbours**
 
 Run: `cargo +1.100.1 build --locked`, then from `tests/`: `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest test_questions test_claude_trust test_claude_theme test_agent_hint_controls`
 Expected: `OK` for each module. Nothing reads a terminal differently, so a failure is a defect or a machine-load flake: rerun that module alone before ruling.
 
-- [ ] **Step 3: Commit and record**
+- [x] **Step 3: Commit and record**
 
 Add the spec note; commit `git commit -am "Record the frame model's decisions in the design"`. Append to this plan an "As executed" section with every ledgered `Ruling:` line verbatim (the convention of the three 2026-12-11 plans), then hand the branch to the final review of the executing skill.
+
+---
+
+## As executed (2026-12-12)
+
+The plan ran inline in one working tree, with the commit steps as written: one commit per task, plus one for the three clippy findings of Task 8. The module has 36 tests, not the plan's 35 (the wrapped-label test added under Task 4's ruling), and all 92 committed Claude screens match the inventory of Task 7. The `state::` unit tests count 2645 on the branch's base, not the 2606 the plan expected: main had moved under the plan.
+
+### Rulings, review fixes and deferred minors as recorded
+
+Every line with a decision from the execution ledger, verbatim; the ledger itself is not committed.
+
+- Task 2: Ruling: the brief's `labelled` screen replaced 40 `─`, which the usage-limit fixture does not contain (its rule is `▔`), so the check was vacuous — the test replaces `▔` with a rule that carries a label — cost if wrong: none (the test is stronger).
+- Task 2: Ruling: `key_hint::Hint` derives `Clone` — the brief's `Frame` derives `Clone` and holds a `Hint`, which did not — cost if wrong: none.
+- Task 2: Ruling: `mod native_frame` carries `#[allow(dead_code)]` with a comment until the second plan's card reads it — nothing constructs a frame in this plan, and CI's clippy (`-D warnings`, all targets) fails a module that is never read; the second plan removes the attribute — cost if wrong: one pull request in which a dead item would go unreported.
+- Task 2: Ruling: `rows` reads CRLF as a line ending before it refuses control characters — the reviewed Claude question parser is tested with CRLF screens, and the brief names only `\n` and `\t` — cost if wrong: a carriage return inside a row is refused (no frame), the conservative result.
+- Task 3: Ruling: the brief's two `nudged` lines of `one_status_row…` (a status row after the options of `claude-auto-mode.txt`, a frame without a hint) move to Task 4's RED step — that frame's options are unnumbered and Task 3 reads the numbered form only, so the brief's expected nine passes were unreachable — cost if wrong: none (Task 4 adds them before it implements the unnumbered form).
+- Task 3: Ruling: a blank row directly under the title is not part of the body — the brief's `paused` expectation starts the body at the first text row, while its step 8 names only the blank rows before the title — cost if wrong: a paragraph break right under a title is not shown.
+- Task 4: Ruling: the brief's `wrapped` screen expected the continuation of an unnumbered label to be that option's description — a real capture (Claude Code 2.1.346 at 46 columns, the auto-mode offer, taken through the native fixture on 2026-12-12 14:17) shows the continuation printed at the label column, where an option starts, and layout alone cannot tell them apart, so it reads as another option; the capture is pinned as `WRAPPED_OFFER` and the brief's assertion now expects three options — cost if wrong: a rare card lists a split option; the real options keep their indexes, and a choice of the fragment is refused before any Enter because `kimi_tui_choice::navigate` re-parses after each arrow and presses Enter only when the highlighted index is the chosen one.
+- Task 4: Ruling: `list` takes a fourth argument, `hinted` — the brief's footer rule ("in a hinted frame") and the frame without a hint ("one status row and nothing more") need it — cost if wrong: none.
+- Task 5: Ruling: a notice needs a title — a `press` row directly under its boundary, with no text between, is no frame — the brief allows an empty body but reads a title from the first text row, and a notice without text is not a prompt — cost if wrong: such a frame is not shown.
+- Task 6: Ruling: the tab row is `Ask` followed by two spaces or by ` · `, not by any one space as the brief's text says — the brief's own counter-example ("Ask your admin first, then:") must stay answerable — cost if wrong: a tab row parted by single spaces is not recognised and its panel reads as an ordinary choice.
+- Task 6: Ruling: committed screens lose their color escapes before they are parsed (`fixture` calls `unstyled`) — two Windows fixtures in the brief's list are styled captures and the parser reads plain text by design — cost if wrong: none.
+- Task 7: Ruling: the plan's inventory test chained `READ_ONLY.iter().map(|(name, _)| *name)`, which yields `&str` beside `&&str` and does not compile — the closure yields `name` — no cost: a type fix.
+- Task 7: Ruling: the plan's RED step expected `the_fingerprint_ignores…` and `a_tab_and_a_space…` to fail against the empty fingerprint; tests that assert equality cannot fail against a constant. I watched `the_fingerprint_ignores…` and the mutation test fail against a scratch fingerprint over the raw rows (a dropped blank row, the redrawn notice). `a_tab_and_a_space…` cannot fail against any fingerprint of the parsed frame, because `claude::text` already trims the title; it pins that contract for the second plan — cost if wrong: a test that proves less than its name says.
+- Task 7: Ruling: the plan listed `no Enter action` among the mutations that keep the fingerprint. The hint's bindings are part of the fingerprint (plan Task 7 Step 3), and for a notice the mutation removes the `press` binding that defines it. It now applies to choices only, keeps answerability and must change the fingerprint — cost if wrong: none for recognition; two prompts that differ only in their hint would share an identity if the plan's list were followed.
+- Task 7: Ruling: `refusing_mutations_give_no_frame` clipped "the top rule" by removing rows of `─`; the usage-limit fixture's rule is `▔`, so the screen stayed as it was. It removes the rows `claude::rule` reads — cost: none.
+- Task 7: Ruling: the mutation test skips a layout mutation that leaves one screen as it is (a frame with no body has nothing to re-wrap, one with no hint nothing to recase) and requires each of the seven layout mutations to change at least one committed screen — cost if wrong: a mutation that fits no committed screen is reported instead of passing untested.
