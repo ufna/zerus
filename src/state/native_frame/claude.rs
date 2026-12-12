@@ -82,7 +82,8 @@ pub(super) fn marker(row: &str) -> bool {
     row.trim_start().strip_prefix("❯ ").is_some_and(|label| !label.trim().is_empty())
 }
 
-/// An option row of a numbered list: its number and its label.
+/// An option row of a numbered list: its number and its label. Whitespace
+/// parts them, so a text that begins with a decimal (`2.5 GHz`) is no number.
 pub(super) fn numbered(row: &str) -> Option<(usize, &str)> {
     let row = row.trim();
     let row = row.strip_prefix("❯ ").unwrap_or(row);
@@ -90,7 +91,7 @@ pub(super) fn numbered(row: &str) -> Option<(usize, &str)> {
     if !(1..=2).contains(&digits) {
         return None;
     }
-    let label = row[digits..].strip_prefix(['.', ')'])?.trim();
+    let label = row[digits..].strip_prefix(['.', ')'])?.strip_prefix(char::is_whitespace)?.trim();
     (!label.is_empty()).then(|| (row[..digits].parse().unwrap(), label))
 }
 
@@ -209,12 +210,14 @@ fn footer_rows(rows: &[String], first: usize, limit: usize) -> Option<Vec<String
     (at == limit + 1).then_some(footer)
 }
 
-/// An option row: its label follows the marker and a fold glyph (`▾`, `▸`)
-/// that shows the list continues.
+/// An option row: its label follows the marker, a fold glyph (`▾`, `▸`) that
+/// shows the list continues, and the number a row of the unnumbered form may
+/// carry — the list is numbered and the marker is on another of its rows.
 fn push_option(options: &mut Vec<FrameOption>, option_rows: &mut Vec<usize>, rows: &[String], at: usize) {
     let text = rows[at].trim_start();
     let text = text.strip_prefix("❯ ").unwrap_or(text);
-    let label = ["▾", "▸"].iter().find_map(|glyph| text.strip_prefix(*glyph)).map(str::trim_start).unwrap_or(text);
+    let text = ["▾", "▸"].iter().find_map(|glyph| text.strip_prefix(*glyph)).map(str::trim_start).unwrap_or(text);
+    let label = numbered(text).map_or(text, |(_, label)| label);
     options.push(FrameOption { label: shown(label), description: Vec::new() });
     option_rows.push(at);
 }

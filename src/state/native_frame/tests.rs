@@ -363,6 +363,39 @@ fn the_question_panel_is_read_only_however_it_is_divided() {
     assert!(parse("claude", &other).unwrap().answerable());
 }
 #[test]
+fn an_option_row_of_the_unnumbered_form_reads_without_its_number() {
+    // The marker is on the question panel's Submit row, under numbered options.
+    let panel = parse("claude", &fixture("claude-question-tabs-one-multi-2.1.341.txt")).unwrap();
+    assert_eq!(labels(&panel), lines("[✔] Stable\n[ ] Preview\n[ ] Type something else\nSubmit"));
+    assert!(panel.multi && panel.sectioned && !panel.answerable());
+    let next = parse("claude", &fixture("claude-question-tabs-next-2.1.341.txt")).unwrap();
+    assert_eq!(labels(&next), lines("[ ] Unit\n[ ] Integration\n[ ] UI\n[ ] Type something else\nNext"));
+    assert!(next.multi && !next.answerable());
+    // The marked row is the editor of the last option, and its text is a draft:
+    // `3.` names no number, because no label follows it.
+    let draft = parse("claude", &fixture("claude-question-tabs-blank-lines-2.1.341.txt")).unwrap();
+    assert_eq!(labels(&draft), lines("Stable\nPreview\n3."));
+    assert!(!draft.multi && draft.editor && !draft.answerable());
+    let picker = parse("claude", &fixture("claude-model-picker-padded-expanded-2.1.327.txt")).unwrap();
+    assert_eq!(picker.options[1].label, "Fable 5.1 Most capable for your hardest and longest-running tasks");
+    assert_eq!(picker.options[6].label, "Opus 4.8 Best for everyday, complex tasks");
+}
+#[test]
+fn a_decimal_number_in_a_row_is_no_option_number() {
+    // A number and its label are parted by whitespace.
+    assert_eq!(claude::numbered("12) Done"), Some((12, "Done")));
+    for row in ["1.Foo", "2.5 GHz is fast", "3."] {
+        assert_eq!(claude::numbered(row), None, "{row}");
+    }
+    // A description that begins with a decimal stays a description.
+    let described = fixture(LIMITS).replace("  2. Stop and wait for limit to reset", "  2. Stop and wait for limit to reset\n     2.5 hours at most");
+    assert_eq!(parse("claude", &described).unwrap().options[1].description, vec!["2.5 hours at most".to_owned()]);
+    // A label of an unnumbered list that begins with a decimal keeps it.
+    const COMPACT: &str = "claude-folder-trust-2.1.341-compact.txt";
+    let decimal = fixture(COMPACT).replace("No, exit", "2.5 GHz is fast");
+    assert_eq!(labels(&parse("claude", &decimal).unwrap()), lines("2.5 GHz is fast\nYes, I trust this folder"));
+}
+#[test]
 fn a_count_row_under_an_option_stays_with_it() {
     let picker = parse("claude", &fixture("claude-model-picker-padded-expanded-2.1.327.txt")).unwrap();
     assert_eq!((picker.options.len(), picker.options[6].description.clone()), (7, vec!["↓ 3 more".to_owned()]));
@@ -452,8 +485,8 @@ const READ_ONLY: [(&str, &str); 37] = [
     ("claude-question-tabs-draft-lines-2.1.341.txt", "editor sectioned"), ("claude-question-tabs-other-2.1.341.txt", "editor sectioned"),
     ("claude-question-tabs-other-filled-2.1.341.txt", "editor sectioned"),
     ("claude-question-tabs-committed-2.1.341.txt", "sectioned"), ("claude-question-tabs-gutter-2.1.341.txt", "sectioned"),
-    ("claude-question-tabs-next-2.1.341.txt", "sectioned"), ("claude-question-tabs-one-2.1.341.txt", "sectioned"),
-    ("claude-question-tabs-one-multi-2.1.341.txt", "sectioned"), ("claude-question-tabs-review-2.1.341.txt", "sectioned"),
+    ("claude-question-tabs-next-2.1.341.txt", "multi sectioned"), ("claude-question-tabs-one-2.1.341.txt", "sectioned"),
+    ("claude-question-tabs-one-multi-2.1.341.txt", "multi sectioned"), ("claude-question-tabs-review-2.1.341.txt", "sectioned"),
     ("claude-question-tabs-review-long-2.1.341.txt", "sectioned"), ("claude-question-tabs-review-unanswered-2.1.341.txt", "sectioned"),
     ("claude-question-tabs-single-2.1.341.txt", "sectioned"),
 ];
