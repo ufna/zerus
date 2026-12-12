@@ -1,14 +1,14 @@
 import { createContext, createEffect, createSignal, onCleanup, Show, useContext } from "solid-js";
 import { composerCheckDelivery } from "../../bridge";
 import { tr } from "../../i18n";
-import type { ClearedWaiting, DeliveryObservation, SkipWaiting } from "../../types";
+import type { ClearedWaiting, DeliveryObservation, QueueBinding } from "../../types";
 import { composer } from "../../store/composer";
 import { setDetailTab } from "../../store/ui";
 import { askedTimeOf, zonedTimeOf } from "../lib/dates";
 import { Icon } from "../lib/icons";
-import type { OutboxItem } from "./types";
+import type { ActivityItem, OutboxItem } from "./types";
 
-export const OutboxScope = createContext<{ rows: () => readonly OutboxItem[]; done: () => void }>();
+export const OutboxScope = createContext<{ rows: () => readonly OutboxItem[]; inbox?: () => ActivityItem[]; done: () => void }>();
 
 const queuedDate = (at?: number) =>
   at !== undefined && at > 0 && at < 253_402_300_800 ? new Date(at * 1000) : undefined;
@@ -40,7 +40,7 @@ export function OutboxHeader(props: { item: OutboxItem; deliveryHint?: string })
 export function OutboxActions(props: { item: OutboxItem }) {
   const scope = useContext(OutboxScope);
   const [review, setReview] = createSignal<{
-    handle: number; requestId: string; skipScope?: string; skipBinding?: SkipWaiting; cleared?: ClearedWaiting;
+    handle: number; requestId: string; binding?: QueueBinding; skipScope?: string; skipBinding?: QueueBinding; cleared?: ClearedWaiting;
   }>();
   const [check, setCheck] = createSignal<{ scope: string; observation?: DeliveryObservation }>();
   let removeButton: HTMLButtonElement | undefined;
@@ -69,7 +69,8 @@ export function OutboxActions(props: { item: OutboxItem }) {
     const observed = await composerCheckDelivery(row.handle, row.request_id).catch(() => "unresolved" as const);
     if (activeCheck() === attempt) setCheck({ ...attempt, observation: observed });
   };
-  const removable = () => !!current() && !composer.operationLocked() && composer.waitingMessages()[0]?.state !== "reserved";
+  const removable = () => !!current() && !composer.operationLocked() && composer.waitingMessages()[0]?.state !== "reserved"
+    && !!(cleared() || skippable() || current()?.binding);
   const cleared = () => {
     const item = current();
     return item?.state === "waiting" ? composer.clearedWaitingBinding(item.handle, item.request_id) : undefined;
@@ -91,6 +92,7 @@ export function OutboxActions(props: { item: OutboxItem }) {
   const confirming = () => {
     const action = review(), item = current();
     return action && item?.handle === action.handle && item.request_id === action.requestId
+      && JSON.stringify(item.binding) === JSON.stringify(action.binding)
       && JSON.stringify(cleared()) === JSON.stringify(action.cleared)
       && (!action.skipScope || (action.skipBinding && skippable() === item && deliveryScope(item) === action.skipScope
         && JSON.stringify(composer.skipWaitingBinding(item.handle, item.request_id)) === JSON.stringify(action.skipBinding))) ? action : undefined;
@@ -112,8 +114,9 @@ export function OutboxActions(props: { item: OutboxItem }) {
       if (!bound.skipBinding) return;
       void composer.removeWaiting(bound.handle, bound.requestId,
         { kind: "skip_unknown", binding: bound.skipBinding, ...(restore ? { restore: true } : {}) });
-    } else {
-      void composer.removeWaiting(bound.handle, bound.requestId);
+    } else if (bound.binding) {
+      void composer.removeWaiting(bound.handle, bound.requestId,
+        { kind: "change", binding: bound.binding, action: { kind: "remove" } });
     }
   };
   return <>
@@ -156,7 +159,7 @@ export function OutboxActions(props: { item: OutboxItem }) {
           title={removalLabel()} aria-label={removalLabel()} onClick={() => {
             const item = current();
             if (item && removable()) setReview({ handle: item.handle, requestId: item.request_id,
-              cleared: cleared(),
+              binding: item.binding, cleared: cleared(),
               skipScope: skippable() === item ? deliveryScope(item) : undefined,
               skipBinding: skippable() === item ? composer.skipWaitingBinding(item.handle, item.request_id) : undefined });
           }}><Show when={skippable() || cleared()} fallback={<Icon name="trash" size={14} />}>{removalLabel()}</Show></button>

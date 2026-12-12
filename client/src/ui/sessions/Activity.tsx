@@ -920,7 +920,7 @@ export function paneStates(source: ActivitySource, s: Session | undefined) {
   };
 }
 
-export function ActivityView(props: { source?: ActivitySource }) {
+export function ActivityView(props: { source?: ActivitySource; children?: JSX.Element }) {
   const s = () => selected();
   const preview = shownSearchPreview;
   /** The live follow unless the detail passes another source (an archived row's). */
@@ -959,9 +959,17 @@ export function ActivityView(props: { source?: ActivitySource }) {
     if (!view || !row) return [];
     const queue = composer.waitingMessages();
     const head = queue[0];
+    const proof = view.queue_binding;
+    const binding = proof && proof.handle === view.handle && proof.key === view.key
+      && (view.queue_revision === undefined || proof.queue_revision === view.queue_revision)
+      && proof.target.computer === row.computer && proof.target.name === row.name
+      && proof.target.run_id === row.runId && proof.target.conversation_id === row.conversationId
+      && JSON.stringify(proof.queue) === JSON.stringify(queue.map(item => [item.request_id, item.state]))
+      && queue.every(item => !item.target_changed && item.run_id === row.runId && item.conversation_id === row.conversationId)
+      ? proof : undefined;
     return queue.map((item, index) => ({
       ...item,
-      handle: view.handle,
+      handle: view.handle, binding,
       can_check_delivery: index === 0 && row.cmd === "claude" && !row.parent
         && item.state === "unknown" && item.can_check_delivery === true
         && !item.target_changed && !!item.run_id && !!item.conversation_id
@@ -1484,8 +1492,14 @@ export function ActivityView(props: { source?: ActivitySource }) {
     if (!subagentOpen() && !primary) { sendIds = undefined; return; }
     const sends = newLocalSends(sendIds, [...rows.map((row) => row.id), ...queued.map((row) => row.request_id)]);
     sendIds = sends.baseline;
-    if (sends.added.length) jumpToLatest();
+    // Keep all queue IDs in the baseline through dispatch. A refresh or an
+    // edit can introduce a new ID while the person is reading older replies.
+    if (rows.some(row => sends.added.includes(row.id) && row.source !== "zerus_outbox"
+      && row.source !== "zerus_terminal_status")) jumpToLatest();
   }));
+  createEffect(on(createMemo(composer.queuedAnnouncement), queued => {
+    if (queued && mainComposer()) jumpToLatest();
+  }, { defer: true }));
   createEffect(on(preview, (match) => {
     ownNavigation.reset(); setOwnReveal(undefined); setOwnPivot(undefined);
     showingPreview = !!match;
@@ -1537,7 +1551,9 @@ export function ActivityView(props: { source?: ActivitySource }) {
   });
   return (
     <InboxScope.Provider value={inboxScope}>
-    <OutboxScope.Provider value={{ rows: outbox, done: () => { focusTranscript(); } }}>
+    <OutboxScope.Provider value={{ rows: outbox, done: () => { focusTranscript(); },
+      inbox: () => mainComposer() && s()?.cmd === "opencode"
+        ? built().filter((item): item is ActivityItem => item.kind === "user" && !!item.inbox && !item.inherited) : [] }}>
     <ActivitySession.Provider value={fileSession}>
     <ActivityLayoutHeld.Provider value={layoutHeld}>
     <div class="activity" style={{ position: "relative" }}>
@@ -1690,6 +1706,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
     </div>
     </ActivityLayoutHeld.Provider>
     </ActivitySession.Provider>
+    {props.children}
     </OutboxScope.Provider>
     </InboxScope.Provider>
   );

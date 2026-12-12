@@ -241,6 +241,7 @@ export interface LocalItem {
 /** The open composer that owns the exact queued request's actions. */
 export type OutboxItem = import("../../types").WaitingMessage & {
   handle: number;
+  binding?: import("../../types").QueueBinding;
   blockedBy?: { requestId: string; preview: string };
 };
 

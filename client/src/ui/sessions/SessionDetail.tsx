@@ -30,7 +30,6 @@ import { snapshotOf } from "./actions-ui";
 import { markEntry } from "./mark-entries";
 import { followViewedReplies } from "./viewed-reply";
 import { Composer } from "./Composer";
-import { QueuePanel } from "./QueuePanel";
 import { PendingZerusSubmission } from "./PendingZerusSubmission";
 import { HeldMessage } from "./HeldMessage";
 import { onCommand } from "../../store/shortcuts";
@@ -343,16 +342,17 @@ export function SessionDetail() {
                   <Match when={detailTab() === "activity"}>
                     <div class="activity-wrap" classList={{ "has-goal": !!goal().objective && !subagentOpen() }} style={columnStyle()}>
                       <Show when={goal().objective && !subagentOpen()}><button class="goal-pill" onClick={() => openInspector("plan")}><Icon name="circle-dot" size={13} /><b>{goal().caption}</b><span class="ell">{goal().objective}</span><span class="grow" /><span>{tr("Details")}</span><Icon name="chevron-right" size={12} /></button></Show>
-                      <ActivityView source={activitySourceFor(selected()!.key)} />
+                      <ActivityView source={activitySourceFor(selected()!.key)}>
                       {/* Child Activity stays read-only; its own composer opens only when the inspection supports send. */}
                       <Show when={!subagentOpen()}>
                         <Show when={signIn()}><div class="cmp-col"><div class="qcard">
                           <p class="qcard-body">{tr("Sign in to DeepSeek to start using this session. Complete sign-in in the official DeepSeek UI, then return here.")}</p>
                           <div class="qcard-actions"><button class="btn small" onClick={() => nativeRoute(selected())()}>{tr("Sign in to DeepSeek…")}</button></div>
                         </div></div></Show>
-                        <HeldMessage /><PendingZerusSubmission /><QueuePanel /><QuestionSlot />
+                        <HeldMessage /><PendingZerusSubmission /><QuestionSlot />
                       </Show>
                       <div class="cmp-col"><Composer /></div>
+                      </ActivityView>
                     </div>
                   </Match>
                   <Match when={detailTab() === "taskview"}><Suspense><TaskView /></Suspense></Match>

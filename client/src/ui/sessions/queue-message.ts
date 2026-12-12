@@ -2,7 +2,8 @@ import type { ActivityEvent, ComposerView, LocalMessage, QueueView } from "../..
 import type { AttachmentScope } from "../../store/activitySource";
 import type { FollowTarget } from "../../store/activity";
 import type { ActivityItem, Session } from "./types";
-import { attachments, receiptFiles } from "./transcript";
+import { CODEX_QUEUE_RECEIPT, mergeCodexQueueReceipts, type QueueReceiptEvent } from "./codex-queue-receipts";
+import { attachments, receiptFiles, timeText } from "./transcript";
 import { draftKey } from "../../store/draftKeys";
 import { tr } from "../../i18n";
 
@@ -229,4 +230,21 @@ export function queuePresentation(queue: QueueView, session: Session | undefined
   const scope: AttachmentScope | undefined = current ? { computer: session.computer, name: session.name,
     conversation_id: queue.conversation_id!, archive_id: null } : undefined;
   return { items: queuedMessages(queue, current ? view.local : [], host), scope };
+}
+
+/** Only this follow's current snapshot can prove membership. Receipt pages
+ * and the local accepted history keep their cards independently. */
+export function nativePending(session: Session, view: ComposerView, state: Record<string, unknown>,
+  inbox: ActivityItem[], currentInbox: ReadonlySet<string>): ActivityItem[] {
+  if (!session.runId || !session.conversationId || state.run_id !== session.runId
+    || state.conversation_id !== session.conversationId) return [];
+  if (session.cmd === "opencode") {
+    return inbox.filter(row => !!row.inbox && row.inbox.run === session.runId && row.inbox.conversation === session.conversationId
+      && currentInbox.has(row.inbox.messageId)).map(row => ({ ...row, local: undefined, outbox: undefined }));
+  }
+  if (session.cmd !== "codex" || !Array.isArray(state.codex_queued_messages)) return [];
+  const rows = mergeCodexQueueReceipts([], state, view.local, receiptFiles);
+  return rows.flatMap((row: QueueReceiptEvent) => row[CODEX_QUEUE_RECEIPT] && row.native_queue_state === "queued"
+    ? [{ id: `local-${row.request_id}`, kind: "receipt" as const, label: tr("Queued in Codex"), at: timeText(row.at),
+        body: row.detail, attachments: attachments(row) }] : []);
 }
