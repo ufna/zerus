@@ -1367,6 +1367,17 @@ It grants no answer, prompt or readiness proof. Unknown answerable cards still
 refuse, and a forever read-only panel times out. This does not prove that a native
 provider will expose a typed card; fresh native qualification is required.
 
+The agent-hint harness (`tests/test_agent_hint_native.py`) answers the first-run
+security notice only by its exact universal shape: source `native_prompt`, one
+item and one `continue` option. Any other answerable card it does not know still
+raises, and it waits on an identity-bound read-only universal card (`native_prompt`
+with an empty transport and the `Answer this in Terminal.` reason) as it waits on
+the read-only `startup_terminal_choice`. A new suite that launches official Claude
+with credentials keeps seeding `hasCompletedOnboarding`: such a profile never shows
+the notice. The notice itself is covered by `tests/test_claude_notice_native.py`:
+it launches the agent with no real credential and one pre-approved fixture key,
+and CI runs it with the other Claude suites on the latest release.
+
 Both qualification builds pass the per-command Cargo override
 `--config profile.dev.package.sha2.opt-level=3`. The candidate hgs and observer
 share that dependency profile; the real pre-feature hgs uses it as well. Normal

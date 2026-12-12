@@ -993,3 +993,11 @@ Every line with a decision from the execution ledger, verbatim; the ledger itsel
 - Final: minor (deferred): spec 8.10 omits the "a notice needs a title" refinement (Task 5's ruling).
 - Final: minor (deferred): `a_tab_and_a_space_are_one_whitespace_run` cannot fail against any fingerprint of the parsed frame (Task 7's ruling); its name promises more than it proves.
 - Final: note for the second plan: feed `parse` plain captures (the parser refuses escape sequences by design); never produce a card while `startup_choice::driven` holds; the titles of the 2.1.341 question panels are the tab strip; a future picker whose hint says `enter to select` parses as answerable, so the driven guard is what keeps it read-only.
+
+Refined by the second plan, `docs/superpowers/plans/2026-12-12-universal-native-card.md`,
+while it ran the notice scenario on the pinned releases: Claude Code 2.1.296 and
+2.1.314 print the first-run notice as `Press Enter to continue…`, and the grammar
+read the action `continue…`, so the notice was a read-only frame there. An
+action now loses the punctuation at its ends (spec 8.2). The inventory gained
+`claude-security-notes-2.1.314-80x24.txt` as its 32nd answerable screen (100
+committed Claude screens), and the module has 38 tests.

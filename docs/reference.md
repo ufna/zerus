@@ -3347,10 +3347,28 @@ Claude's workspace-trust panel is recognized with or without its blank rows.
 The workspace-trust, usage-limit and resume panels read their key hint in any
 letter case; Claude Code 2.1.341 prints it lowercase. The same trust text shown
 in a roomy and in a compact terminal is one request.
-Any other chooser before a conversation exists, such as a renamed option, an
-unreviewed update command, a panel for another folder or unrelated output above
-it, appears read-only with its visible text and **Open Terminal**. Zerus never
-answers it, and messages wait until it is answered in Terminal.
+Before the first conversation, a prompt Claude Code prints at the bottom of
+Terminal that no reviewed parser reads is one universal card (source
+`native_prompt`) with the agent's own title, text and options, read by layout.
+A reworded or re-wrapped prompt, and one with artwork or unrelated output above
+it, is still recognized; the only text Zerus adds is the **Continue** label of a
+notice. The card is answerable when the panel is complete, the session waits for
+its first message, the agent owns its Terminal and one Enter confirms the
+choice: a `Press Enter to continue` notice, or a list that is not divided by a
+rule, not a multi-select and not offered with an edit key, with a key hint or
+without. Answering sends only the arrows that move Claude's own highlight and
+one Enter, after the pane is read again and shows the same words. A divided
+list, the `/model` picker and a panel of a session that is not waiting for its
+first message appear read-only with **Open Terminal**; messages wait until they
+are answered in Terminal. A prompt taller than its pane and a panel that is no
+prompt yield no card. Claude Code 2.1.346 shows the theme chooser first. Without
+an API key it then offers the login chooser; with an API key the profile has not
+approved it asks about that key first; then come the security notice and last
+the workspace-trust panel, which keeps its reviewed card. The custom-key prompt,
+the security notice and the login chooser are universal cards. Codex and Kimi
+keep the read-only fallback for a chooser no reviewed parser reads, such as a
+renamed option or an unreviewed update command: it appears with its visible text
+and **Open Terminal**, and Zerus never answers it.
 
 Before the first turn, Claude's auto-mode prompt accepts absolute workspace paths
 and native `~/…` abbreviations that match the verified launch directory, also
