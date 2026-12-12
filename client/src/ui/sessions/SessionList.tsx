@@ -58,6 +58,7 @@ import { leaf, native } from "./paths";
 import { appendAccountChoices, bindingState, type AccountChoice } from "./scope-filters";
 import type { ClearControl, SessionRef } from "../../types";
 import { motionReduced } from "../motion";
+import { listMotion } from "./list-motion";
 import { composer } from "../../store/composer";
 import { composerClearControl } from "../../bridge";
 import { flag } from "../../store/settings";
@@ -147,7 +148,7 @@ function setRowCompact(key: string, compact: boolean) {
   const ghosts = compact ? [...card.querySelectorAll<HTMLElement>(DETAIL_LINES)].map((n) => n.cloneNode(true) as HTMLElement) : [];
   // Where every row is seen now, an earlier glide included; then that glide
   // gives way so the new one starts from the same place.
-  const seen = new Map([...document.querySelectorAll<HTMLElement>(".sp-scroll .vrow")].map((el) => [el, el.getBoundingClientRect().top]));
+  const seen = new Map([...document.querySelectorAll<HTMLElement>(".sp-scroll .vrow[data-key]")].map((el) => [el, el.getBoundingClientRect().top]));
   for (const a of glides) a.cancel();
   glides = [];
   clearTimeout(morphTimer);
@@ -498,6 +499,10 @@ function useRows(strip: boolean) {
   // A plain element, not a signal: a reactive getter makes the virtualizer
   // observe the box during render, before it is attached and sized.
   let scrollEl: HTMLElement | undefined;
+  const motion = listMotion(hold);
+  let play: (() => void) | undefined;
+  onCleanup(motion.cancel);
+  createEffect(() => { if (motionReduced()) motion.cancel(); });
   const rows = listRows;
   // A former parent may have one container in each project. Its logical
   // team key stays shared for collapse; each rendered row's id is already
@@ -515,18 +520,21 @@ function useRows(strip: boolean) {
       offset += height;
       return start;
     });
-    return { entries, indexOf, offsets, keyAt: (i: number) => entries[i]?.id ?? i };
+    return { entries, indexOf, offsets, total: offset, keyAt: (i: number) => entries[i]?.id ?? i };
   });
-  const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], folderFilter()]));
+  const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], folderFilter(), search().trim()]));
   let restoreOffset: number | undefined;
   // Capture from the old layout before the virtualizer updates the spacer.
   // WebKit can otherwise drop its anchor when an insert and removal share a batch.
   createComputed(on([layout, scope], ([next, scope], previous) => {
     restoreOffset = undefined;
-    const top = scrollEl?.scrollTop ?? 0;
-    if (!top || !scrollEl || !previous || previous[1] !== scope || stateFilter() === "archived") return;
+    play = undefined;
+    if (!previous || previous[1] !== scope) { motion.cancel(); return; }
     const old = previous[0];
-    if (old.entries.length === next.entries.length && old.entries.every(({ id }) => next.indexOf.has(id))) return;
+    if (old.entries.length === next.entries.length && old.entries.every(({ id }, index) => id === next.entries[index].id)) return;
+    if (scrollEl) play = motion.prepare(scrollEl, old.indexOf, next.indexOf);
+    const top = scrollEl?.scrollTop ?? 0;
+    if (!top || !scrollEl || stateFilter() === "archived") return;
     let first = 0;
     let end = old.entries.length;
     while (first < end) {
@@ -544,9 +552,7 @@ function useRows(strip: boolean) {
   }));
   const virtualizer = createVirtualizer({
     get count() { return layout().entries.length; },
-    // Only once it is in the page: a box observed while Solid is still creating
-    // it reports no size, and the list would stay empty (the scroller appears
-    // with the first rows, after the placeholder).
+    // A box observed before it is attached reports no size.
     getScrollElement: () => (scrollEl?.isConnected ? scrollEl : null),
     estimateSize: (i) => layout().entries[i]?.height ?? 94,
     // The function's identity invalidates cached measurements when a key or
@@ -558,24 +564,29 @@ function useRows(strip: boolean) {
     if (restoreOffset !== undefined && restoreOffset !== scrollEl?.scrollTop) {
       virtualizer.scrollToOffset(restoreOffset, { behavior: "instant" });
     }
+    if (play) queueMicrotask(play);
   }));
   const byId = createMemo(() => new Map(rows().map((r) => [r.id, r])));
   const items = createMemo(() => virtualizer.getVirtualItems());
-  // getVirtualItems() is one store array reconciled by index; reading its keys
-  // here tracks it, and an unchanged key list keeps every row's DOM node.
-  const keys = createMemo<string[]>(() => items().map((i) => String(i.key)), [], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
-  const startOf = createMemo(() => new Map(items().map((i) => [String(i.key), i.start])));
+  // The virtualizer supplies the range. Keys, offsets and spacer use one
+  // committed layout even while its observed range is catching up.
+  const keys = createMemo<string[]>(() => {
+    const entries = layout().entries;
+    return items().flatMap(({ index }) => entries[index] ? [entries[index].id] : []);
+  }, [], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
   const gitKeys = createMemo(() => keys().flatMap((id) => {
     const row = byId().get(id);
     return row?.type === "card" ? [row.session.key] : row?.type === "child" ? [row.parent.key] : [];
   }), [], { equals: (a, b) => a.length === b.length && a.every((key, i) => key === b[i]) });
-  // The scroller can be replaced (placeholder, then the list); observe the new box once it is in the page.
+  // Observe the box once it is attached, including when the window opens in search.
   const ref = (el: HTMLElement) => { scrollEl = el; requestAnimationFrame(() => virtualizer._willUpdate()); };
   const heights = createMemo(() => shape().map((r) => r.height));
   const offsets = () => layout().offsets;
   const indexOf = (id: string) => layout().indexOf.get(id);
   const heightOf = (id: string) => layout().entries[indexOf(id) ?? -1]?.height ?? 94;
-  return { ref, rows, virtualizer, byId, keys, gitKeys, startOf, offsets, heights, heightOf, indexOf };
+  const startOf = (id: string) => layout().offsets[indexOf(id) ?? -1] ?? 0;
+  const totalSize = () => layout().total;
+  return { ref, rows, virtualizer, byId, keys, gitKeys, startOf, offsets, heights, heightOf, indexOf, totalSize };
 }
 
 /** The panel slide in flight, and the timer that ends it. */
@@ -875,20 +886,21 @@ export function SessionList() {
         <Show when={folderFilter()}>{(folder) => <div class="filter-chips"><button class="fchip-sel" title={`${native(folder().path, folder().style)}${tr("\nClear folder filter")}`} onClick={clearFolderScope}>{tr("Folder: %1", leaf(folder().path, folder().style))}<Icon name="x" size={11} /></button></div>}</Show>
 
         <Show when={stateFilter() === "archived"}><ArchiveBar /></Show>
-        <Show when={search().trim()} fallback={<>
-          <Show when={catalog.order.length > 0 || creationCount() > 0 || stateFilter() === "archived"} fallback={<ListPlaceholder />}>
-            <div class="sp-scroll" classList={{ organizing: !!dragItem(), "keep-scroll": stateFilter() !== "archived" }} ref={list.ref} tabindex="0" onKeyDown={onKey} role="tree"
-              onDragOver={(e) => organizeOver(e, list)} onDrop={(e) => organizeDrop(e)} onDragLeave={(e) => { if (!(e.currentTarget as Element).contains(e.relatedTarget as Node)) setDrop(undefined); }}
-              aria-label={tr("Agent sessions; Ctrl-click to select several; drag to organize, left/right to collapse or expand a group")}>
-              <Show when={list.rows().length} fallback={<NoMatches />}>
-                <div role="presentation" style={{ height: `${list.virtualizer.getTotalSize()}px`, position: "relative" }}>
-                  <DropIndicator />
-                  <For each={list.keys()}>{(id) => <ListRow id={id} list={list} />}</For>
-                </div>
-              </Show>
+        <Show when={search().trim()} fallback={
+          <div class="sp-scroll" classList={{ organizing: !!dragItem(), "keep-scroll": stateFilter() !== "archived" }} ref={list.ref} tabindex="0" onKeyDown={onKey} role="tree"
+            onDragOver={(e) => organizeOver(e, list)} onDrop={(e) => organizeDrop(e)} onDragLeave={(e) => { if (!(e.currentTarget as Element).contains(e.relatedTarget as Node)) setDrop(undefined); }}
+            aria-label={tr("Agent sessions; Ctrl-click to select several; drag to organize, left/right to collapse or expand a group")}>
+            <div class="sp-rows" role="presentation" style={{ height: `${list.totalSize()}px`, position: "relative" }}>
+              <DropIndicator />
+              <For each={list.keys()}>{(id) => <ListRow id={id} list={list} />}</For>
             </div>
-          </Show>
-        </>}>
+            <Show when={!list.rows().length}>
+              <Show when={catalog.order.length > 0 || creationCount() > 0 || stateFilter() === "archived"} fallback={<ListPlaceholder />}>
+                <NoMatches />
+              </Show>
+            </Show>
+          </div>
+        }>
           <LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><SearchResults /></LazyBoundary>
         </Show>
         <Show when={!search().trim()}><SelectionBar /></Show>
@@ -1067,7 +1079,7 @@ async function openAdvisorSession(session: Session): Promise<void> {
 /** One virtual row, bound to its id: content updates in place while the row exists. */
 function ListRow(props: { id: string; list: RowSource }) {
   const row = () => props.list.byId().get(props.id);
-  const top = () => props.list.startOf().get(props.id) ?? 0;
+  const top = () => props.list.startOf(props.id);
   const expandedParentDepth = () => {
     const parent = row();
     return parent?.type === "card" && parent.expanded ? parent.depth ?? 0 : undefined;
@@ -1168,7 +1180,7 @@ function ListPlaceholder() {
       </div>
     }>
     <Show when={!waiting()} fallback={
-      <div class="sp-scroll">
+      <div>
         <For each={[0, 1, 2, 3, 4]}>
           {() => (
             <div class="skel-card">
@@ -1225,7 +1237,7 @@ function Strip(props: { onEnter: () => void; onToggle: () => void; onGitRows: (r
       </div>
       <div class="strip-scroll" classList={{ "keep-scroll": stateFilter() !== "archived" }} ref={list.ref}
         onDragOver={(e) => organizeOver(e, list)} onDrop={(e) => organizeDrop(e)} onDragLeave={(e) => { if (!(e.currentTarget as Element).contains(e.relatedTarget as Node)) setDrop(undefined); }}>
-        <div style={{ height: `${list.virtualizer.getTotalSize()}px`, position: "relative" }}>
+        <div class="sp-rows" style={{ height: `${list.totalSize()}px`, position: "relative" }}>
           <For each={list.keys()}>{(id) => <StripRow id={id} list={list} />}</For>
           <DropIndicator />
         </div>
@@ -1241,7 +1253,7 @@ export const stripChildStatus = (row: Extract<Row, { type: "child" }>) =>
 
 function StripRow(props: { id: string; list: RowSource }) {
   const row = () => props.list.byId().get(props.id);
-  const top = () => props.list.startOf().get(props.id) ?? 0;
+  const top = () => props.list.startOf(props.id);
   return (
     <div class="vrow" data-key={props.id} style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px` }}>
       <Show when={row()?.type === "header" ? (row() as Extract<Row, { type: "header" }>) : undefined}>{(h) => <StripBand row={h()} list={props.list} />}</Show>
