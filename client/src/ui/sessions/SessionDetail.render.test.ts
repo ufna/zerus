@@ -525,11 +525,12 @@ it.each(["en", "ru"] as const)("shows complete queued text in Activity and the i
     waiting_in_zerus: waiting };
   vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? initial : null);
   await open(row);
+  const queuedBodies = () => [...host.querySelectorAll(".act-outbox > .act-body > p:first-child")];
   await vi.waitFor(() => {
-    expect(host.querySelectorAll(".act-outbox-preview")).toHaveLength(2);
+    expect(queuedBodies()).toHaveLength(2);
     expect(host.querySelectorAll("[data-queue-index] [data-queue-request] button")).toHaveLength(2);
   });
-  expect([...host.querySelectorAll(".act-outbox-preview")].map(row => row.textContent)).toEqual(texts);
+  expect(queuedBodies().map(row => row.textContent)).toEqual(texts);
   const buttons = [...host.querySelectorAll<HTMLButtonElement>("[data-queue-index] [data-queue-request] button")];
   for (const [index, button] of buttons.entries()) {
     expect(button.querySelector(".irow-val")?.textContent).toBe(texts[index]);
@@ -617,7 +618,7 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   const visibleOrder = () => waitingRows().map(item => item.id);
   await vi.waitFor(() => expect(waitingRows()).toHaveLength(3));
   expect(visibleOrder()).toEqual(localQueue.map(item => `item-local-${item.request_id}`));
-  expect(waitingRows().map(item => item.querySelector(".act-outbox-preview")?.textContent)).toEqual(["same", "same", "third"]);
+  expect(waitingRows().map(item => item.querySelector(".act-body > p:first-child")?.textContent)).toEqual(["same", "same", "third"]);
   expect(waitingRows()[0].querySelector(".act-outbox-files")?.textContent).toContain("queue-fixture.txt");
   const firstTime = waitingRows()[0].querySelector("time")!;
   expect(firstTime.dateTime).toBe(new Date(localQueue[0].queued_at! * 1000).toISOString());
@@ -1002,7 +1003,7 @@ it.each(["en", "ru"] as const)("opens ordered OpenCode compaction reports in %s"
     { computer: "", key, kind: "replace", payload: { events } },
   ]);
   const reports = () => [...host.querySelectorAll<HTMLElement>(".act-notice")];
-  const button = (index: number) => reports()[index].querySelector("button")!;
+  const button = (index: number) => reports()[index].querySelector<HTMLButtonElement>("button[aria-expanded]")!;
   update(tool, running, native("PreCompact", "msg_compact1"));
   await vi.waitFor(() => expect(reports()).toHaveLength(1));
   expect(reports()[0].textContent).toContain(lang === "ru" ? "Сжатие контекста" : "Compacting context");
@@ -2060,7 +2061,8 @@ describe.each(["in-window", "out-of-window", "returning"] as const)("settled Cla
         const expected = unchanged ? [view.article.id] : [view.article.id, `item-r${view.request}`];
         expect([...host.querySelectorAll(".act-msg.k-user")].map(row => row.id), label).toEqual(expected);
         if (conflict) {
-          expect(conflict.querySelector(".act-receipt")?.textContent).toBe("Submitted to terminal");
+          expect(conflict.querySelector(".act-receipt")?.textContent).toBe("Sent");
+          expect(conflict.querySelector(".act-receipt")?.getAttribute("title")).toBe("Submitted to terminal");
           expect(conflict.querySelector(".att-card")?.textContent).toContain(receipt.attachments[0].name);
         }
         expect(await view.confirmFileTarget()).toBe(file);
@@ -2218,7 +2220,7 @@ it.each(["Resume", "Switch"])("keeps a proven Claude send reconciled across %s",
   expect(matchingRows()).toEqual([`item-local-${id}`]);
 });
 
-it("keeps busy Codex matching evidence behind the Activity header's details control", async () => {
+it("keeps busy Codex matching evidence in the outgoing status tooltip", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.matches(".act-scroll") ? 24_000 : 400;
   });
@@ -2240,7 +2242,8 @@ it("keeps busy Codex matching evidence behind the Activity header's details cont
   const match = { request_id: request, native_seq: 7, submitted_at: 100, has_files: false };
   const originalRow = () => host.querySelector(`#item-local-${request}`);
   const nativeRow = () => host.querySelector("#item-s7");
-  const disclosures = () => [...host.querySelectorAll<HTMLButtonElement>('header button[aria-label="Details"]')];
+  const statusTooltip = () => originalRow()?.querySelector(".act-receipt, .act-stamp")?.getAttribute("title");
+  const hasMatch = () => statusTooltip()?.includes("Codex input at") === true;
   let rev = 1;
   const frame = async (label: string, fields: Partial<ComposerView>, hasNative: boolean, matched: boolean, grouped: boolean) => {
     rev++;
@@ -2251,8 +2254,8 @@ it("keeps busy Codex matching evidence behind the Activity header's details cont
       } } },
     ] });
     await vi.waitFor(() => {
-      expect(Number(!!nativeRow()) + disclosures().length, label).toBe(Number(hasNative));
-      expect(disclosures(), label).toHaveLength(Number(grouped));
+      expect(Number(!!nativeRow()) + Number(hasMatch()), label).toBe(Number(hasNative));
+      expect(hasMatch(), label).toBe(grouped);
       expect(originalRow()?.textContent ?? "", label).not.toContain("Matched by text in the same Codex turn");
     });
     if (hasNative && !grouped) expect(nativeRow()?.querySelector(".act-receipt")?.textContent, label).toBe("Sent");
@@ -2276,12 +2279,11 @@ it("keeps busy Codex matching evidence behind the Activity header's details cont
   await frame("Unknown original appears", { local: [unknown] }, true, true, true);
   expect(originalRow()?.querySelector(".act-stamp")?.textContent).toBe("Delivery not confirmed");
   expect(originalRow()?.querySelector(".act-receipt")).toBeNull();
-  const [disclosure] = disclosures();
-  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-  disclosure.click();
-  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-  expect(originalRow()?.textContent).toContain("The match does not confirm delivery of the Zerus send.");
-  expect(originalRow()?.textContent).toContain("Codex input at");
+  expect(originalRow()?.querySelector('button[aria-label="Details"]')).toBeNull();
+  expect(originalRow()?.querySelectorAll(":scope > .act-body")).toHaveLength(1);
+  expect(statusTooltip()).toContain("The match does not confirm delivery of the Zerus send.");
+  expect(statusTooltip()).toContain("Codex input at");
+  expect(statusTooltip()).not.toContain(detail);
 
   await frame("Unknown original disappears", {}, true, true, false);
   expect(originalRow()).toBeNull();

@@ -1242,7 +1242,6 @@
   "Merge conflict recorded": "Записан конфликт слияния",
   "Merge into the integration branch": "Сливать в ветку интеграции",
   "Merging accepted work is %1.": "%1 сливать принятые результаты.",
-  "Message is truncated": "Сообщение обрезано",
   "Message preview unavailable in Terminal": "Терминал не показывает текст сообщения",
   "Message queued": "Сообщение в очереди",
   "Message table": "Таблица в сообщении",

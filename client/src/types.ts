@@ -423,6 +423,7 @@ export interface ActivityEvent {
   claude_queued_outbox?: boolean;
   codex_terminal?: boolean;
   codex_terminal_request_id?: string;
+  codex_activity_turn?: string;
   dsh_outbox?: boolean;
   dsh_request_id?: string;
   dsh_message_id?: string;

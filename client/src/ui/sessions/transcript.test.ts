@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildTranscript, mergeAttachmentMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
-import type { ActivityEvent, EventAttachment, LocalMessage } from "../../types";
+import { buildTranscript, mergeAttachmentMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, timeText, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
+import type { ActivityEvent, EventAttachment, LocalMessage, TerminalOutboxReceipt } from "../../types";
 import type { ActivityItem, MediaMessage } from "./types";
 import { cardTarget, rowScope } from "./attachment-card";
 import { translateWithCatalog } from "../../i18n";
@@ -124,7 +124,7 @@ describe("direct Claude attachments", () => {
     const restored = live.build([hook, ...tail], window);
     expect(restored).toEqual(replaced);
     const cold = createTranscriptProjection().build(tail, window);
-    expect(userRows(cold)).toMatchObject([{ id: `r${row.id}`, body: caption, receipt: "Submitted to terminal", attachments }]);
+    expect(userRows(cold)).toMatchObject([{ id: `r${row.id}`, body: caption, receipt: "Sent", receiptHint: "Submitted to terminal", attachments }]);
   });
 
   it("keeps changed file evidence separate when the hook returns across a 100-entry tail", () => {
@@ -213,7 +213,7 @@ it("keeps Claude's queued file receipt across reload without matching equal nati
   expect(original).toMatchObject({ attachment_request_id: request, attachments: [file] });
   const reload = buildTranscript([same], summary) as ActivityItem[];
   expect(reload.filter(item => item.attachments?.length)).toMatchObject([
-    { kind: "user", body: receipt.detail, receipt: "Submitted to terminal",
+    { kind: "user", body: receipt.detail, receipt: "Sent", receiptHint: "Submitted to terminal",
       attachments: [{ name: file.name, mime: file.mime, request_id: request, index: 0 }] },
   ]);
   expect(mergeAttachmentMessages([same, original], summary)).toHaveLength(2);
@@ -226,11 +226,11 @@ it("keeps Claude's queued file receipt across reload without matching equal nati
   for (const state of ["waiting", "reserved", "unknown"] as const) {
     const items = projection.build([same], summary, [], [], [{ ...pending, state }]) as ActivityItem[];
     expect(items.map(item => item.id)).toEqual(["s4", `local-${request}`]);
-    expect(items[1]).toMatchObject({ receipt: "Submitted to terminal" });
+    expect(items[1]).toMatchObject({ receipt: "Sent", receiptHint: "Submitted to terminal" });
   }
   const settled = projection.build([same], summary) as ActivityItem[];
   expect(settled.filter(item => item.attachments?.length)).toHaveLength(1);
-  expect(settled[1]).toMatchObject({ id: `local-${request}`, receipt: "Submitted to terminal" });
+  expect(settled[1]).toMatchObject({ id: `local-${request}`, receipt: "Sent", receiptHint: "Submitted to terminal" });
   expect(settled[1].outbox).toBeUndefined();
 });
 
@@ -260,18 +260,18 @@ it("only binds a queued Claude receipt to one exact scoped request and keeps amb
   for (const event of [unbound, foreign, otherConversation, unrelated]) {
     const reopened = buildTranscript([event], summary);
     expect(reopened).toMatchObject([
-      { body, receipt: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
+      { body, receipt: "Sent", receiptHint: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
       { id: "s4", body: raw },
     ]);
   }
   const competing = { ...hook, seq: 5, at: 12 };
   expect(buildTranscript([hook, competing], summary)).toMatchObject([
-    { body, receipt: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
+    { body, receipt: "Sent", receiptHint: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
     { id: "s4", body: raw }, { id: "s5", body: raw },
   ]);
   const terminalOnly = [{ ...scope, request_id: request, queued_at: 10, preview: body, attachments: [file] }];
   expect(createTranscriptProjection().build([hook, competing], summary, [], [], [], { terminalOnly })).toMatchObject([
-    { id: `local-${request}`, body, receipt: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
+    { id: `local-${request}`, body, receipt: "Sent", receiptHint: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
     { id: "s4", body: raw }, { id: "s5", body: raw },
   ]);
 });
@@ -489,19 +489,23 @@ describe("local message rows (ActivityView.cpp:665-720, 1053-1068)", () => {
 
   it("local rows follow Qt's stamps and buttons", () => {
     const items = buildTranscript([], {}, [local("sending"), local("error"), local("error", true), local("sent")]) as ActivityItem[];
-    expect(items.map((i) => i.local?.stamp)).toEqual(["Sending…", "Not sent", "Delivery not confirmed", "Submitted to terminal"]);
+    expect(items.map((i) => i.local?.stamp)).toEqual(["Sending…", "Not sent", "Delivery not confirmed", "Sent"]);
+    expect(items.at(-1)?.local?.stampHint).toBe("Submitted to terminal");
     expect(items[1].local?.actions).toEqual(["retry", "delete"]);
     expect(items[2].local?.actions).toEqual(["inspect", "delete"]);
     expect(items[2].local?.inspectLabel).toBe("Check Terminal");
     expect(buildTranscript([], { native_ui_available: true }, [local("error", true)])[0]).toMatchObject({ local: { inspectLabel: "Check native UI" } });
   });
 
-  it("only a failed row has buttons and an error line; the stamp stands in for the time", () => {
+  it("keeps the send time across statuses and shows recovery actions only on failure", () => {
     const items = buildTranscript([], {}, [local("sending"), local("sent"), local("error")]) as ActivityItem[];
+    const sentAt = timeText(local("sending").submitted_at);
     expect(items.map((i) => i.local?.actions)).toEqual([[], [], ["retry", "delete"]]);
     expect(items.map((i) => i.local?.error)).toEqual(["", "", "hgs: refused"]);
     expect(items.map((i) => [i.id, i.kind, i.at, i.body])).toEqual([
-      ["local-l-sending-false", "user", "", "hello"], ["local-l-sent-false", "user", "", "hello"], ["local-l-error-false", "user", "", "hello"],
+      ["local-l-sending-false", "user", sentAt, "hello"],
+      ["local-l-sent-false", "user", sentAt, "hello"],
+      ["local-l-error-false", "user", sentAt, "hello"],
     ]);
     expect(items.every((i) => i.receipt === undefined)).toBe(true);
   });
@@ -1245,8 +1249,8 @@ it("keeps submitted receipts chronological when their earlier Activity window is
     .toEqual(["s1", "s2", "local-first", "s3", "local-second"]);
   rows([reply(4, 140), reply(5, 150)]);
   expect(rows([reply(4, 140), reply(5, 150), reply(6, 160)])).toMatchObject([
-    { id: "local-first", receipt: "Submitted to terminal" },
-    { id: "local-second", receipt: "Submitted to terminal" },
+    { id: "local-first", receipt: "Sent", receiptHint: "Submitted to terminal" },
+    { id: "local-second", receipt: "Sent", receiptHint: "Submitted to terminal" },
     { id: "s4" }, { id: "s5" }, { id: "s6" },
   ]);
   expect(rows([reply(3, 120), reply(4, 140), reply(5, 150), reply(6, 160)]).map(row => row.id))
@@ -1273,20 +1277,20 @@ it("preserves an original with transport-only acknowledgement and leaves unrelat
   const unbound = { ...scope, type: "UserPromptSubmit", seq: 2, detail: "same", at: 210 };
   expect(projection.build([before], scope, [], [], [outbox]).map(item => item.id)).toEqual(["s1", "local-first"]);
   const accepted = { terminalOnly: [{ ...outbox, attachments: [] }] };
-  expect(projection.build([before], scope, [], [], [], accepted)[1]).toMatchObject({ id: "local-first", receipt: "Submitted to terminal" });
+  expect(projection.build([before], scope, [], [], [], accepted)[1]).toMatchObject({ id: "local-first", receipt: "Sent", receiptHint: "Submitted to terminal" });
   expect(projection.build([before, unbound], scope, [], [], [], accepted)).toMatchObject([
-    { id: "s1" }, { id: "local-first", receipt: "Submitted to terminal" }, { id: "s2", receipt: "Sent" },
+    { id: "s1" }, { id: "local-first", receipt: "Sent", receiptHint: "Submitted to terminal" }, { id: "s2", receipt: "Sent" },
   ]);
   projection.reset();
   expect(projection.build([before, unbound], scope, [], [], [], accepted)).toMatchObject([
-    { id: "s1" }, { id: "local-first", body: "same", receipt: "Submitted to terminal" }, { id: "s2", receipt: "Sent" },
+    { id: "s1" }, { id: "local-first", body: "same", receipt: "Sent", receiptHint: "Submitted to terminal" }, { id: "s2", receipt: "Sent" },
   ]);
   const transport = { ...unbound, seq: 3, source: "hgs_delivery", message_id: outbox.request_id };
   expect(projection.build([before, unbound, transport], scope, [], [], [], accepted)).toMatchObject([
-    { id: "s1" }, { id: "local-first", receipt: "Submitted to terminal" }, { id: "s2", receipt: "Sent" },
+    { id: "s1" }, { id: "local-first", receipt: "Sent", receiptHint: "Submitted to terminal" }, { id: "s2", receipt: "Sent" },
   ]);
   const bound = { ...unbound, seq: 4, claude_outbox_request_id: outbox.request_id, claude_prompt_id: "exact-prompt" };
-  const original = () => ({ id: "local-first", receipt: "Submitted to terminal" });
+  const original = () => ({ id: "local-first", receipt: "Sent", receiptHint: "Submitted to terminal" });
   const foreign = { ...bound, conversation_id: "successor" };
   expect(projection.build([before, unbound, transport, foreign], scope, [], [], [], accepted)[1]).toMatchObject(original());
   const conflict = { ...bound, seq: 5, claude_prompt_id: "conflicting-prompt" };
@@ -1329,18 +1333,21 @@ it("joins each confirmed Codex terminal original to its own prompt across Activi
   const rows = projection.build([], { ...summary, message_events: native }, locals, [], [], { terminalOnly, terminalScope: scope });
   expect(rows).toHaveLength(6);
   expect(rows).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: `local-${first}`, body, receipt: "Submitted to terminal",
+    expect.objectContaining({ id: `local-${first}`, body, receipt: "Sent", receiptHint: "Submitted to terminal",
       attachments: [expect.objectContaining({ request_id: first, name: file.name })] }),
-    expect.objectContaining({ id: `local-${second}`, body: "equal", receipt: "Submitted to terminal" }),
-    expect.objectContaining({ id: `local-${third}`, body: "equal", receipt: "Submitted to terminal" }),
+    expect.objectContaining({ id: `local-${second}`, body: "equal", receipt: "Sent", receiptHint: "Submitted to terminal" }),
+    expect.objectContaining({ id: `local-${third}`, body: "equal", receipt: "Sent", receiptHint: "Submitted to terminal" }),
     expect.objectContaining({ id: "s4", body: "equal", receipt: "Sent" }),
     expect.objectContaining({ id: "s5", body: "equal", receipt: "Sent" }),
     expect.objectContaining({ id: "local-unknown", local: expect.objectContaining({ uncertain: true, actions: ["inspect", "delete"] }) }),
   ]));
   const reopened = createTranscriptProjection().build(native, summary);
   expect(reopened).toHaveLength(native.length);
-  expect(reopened[0]).toMatchObject({ body, attachments: [{ request_id: first }], receipt: "Submitted to terminal" });
-  expect(reopened.slice(1).map(row => (row as ActivityItem).receipt)).toEqual([
+  expect(reopened[0]).toMatchObject({ body, attachments: [{ request_id: first }], receipt: "Sent", receiptHint: "Submitted to terminal" });
+  expect(reopened.slice(1).map(entry => {
+    const row = entry as ActivityItem;
+    return row.receiptHint ?? row.receipt;
+  })).toEqual([
     "Submitted to terminal", "Submitted to terminal", "Sent", "Sent",
   ]);
 });
@@ -1352,7 +1359,7 @@ it("keeps a Codex attachment receipt separate when the equal native prompt lacks
     detail: receipt.submitted_text, message_text: receipt.submitted_text };
   const summary = { ...scope, attachment_messages: [receipt] };
   expect(createTranscriptProjection().build([native], summary)).toMatchObject([
-    { body: receipt.detail, receipt: "Submitted to terminal", echoBody: undefined,
+    { body: receipt.detail, receipt: "Sent", receiptHint: "Submitted to terminal", echoBody: undefined,
       attachments: [{ request_id: receipt.message_id, index: 0 }] },
     { id: "s1", body: native.detail, receipt: "Sent", attachments: undefined },
   ]);
@@ -1421,12 +1428,34 @@ it("keeps distinct equal busy sends as distinct Activity rows in one native turn
   expect(rows).toHaveLength(4);
   for (const row of originals) {
     expect(rows.find(item => item.id === `local-${row.request_id}`)).toMatchObject({
-      body: row.preview, receipt: "Submitted to terminal", codexBusyMatch: { body: row.preview },
+      body: row.preview, receipt: "Sent", receiptHint: "Submitted to terminal", codexBusyMatch: { body: row.preview },
     });
   }
   const uncertain = rows.find(row => row.id === "local-uncertain");
   expect(uncertain).toMatchObject({ local: { uncertain: true, actions: ["inspect", "delete"] } });
   expect(uncertain).not.toHaveProperty("codexBusyMatch");
+});
+
+it("keeps one visible copy beside an unbound Codex terminal receipt without claiming delivery", () => {
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29b";
+  const receipt = { ...scope, request_id: request, text: "Check the build", preview: "Check the build", queued_at: 100, attachments: [] };
+  const native: ActivityEvent = { run_id: scope.run_id, type: "UserPromptSubmit", seq: 10, at: 100.44,
+    codex_activity_turn: "native-turn", detail: receipt.text, message_text: receipt.text, message_text_truncated: false };
+  const build = (events: ActivityEvent[], terminalOnly: TerminalOutboxReceipt[] = [receipt]) => createTranscriptProjection().build(events, scope,
+    [], [], [], { terminalOnly, terminalScope: scope });
+  const original = (rows: ReturnType<typeof build>) => rows.find(row => row.id === `local-${request}`);
+  const rows = build([native]);
+  expect(rows).toHaveLength(2);
+  expect(original(rows)).toMatchObject({ body: receipt.text, receipt: "Sent", receiptHint: "Submitted to terminal", compactTerminalReceipt: true });
+  expect(original(rows)).not.toHaveProperty("codexBusyMatch");
+  expect(rows.find(row => row.id === "s10")).toMatchObject({ body: receipt.text, receipt: "Sent" });
+  expect(original(build([]))).not.toHaveProperty("compactTerminalReceipt");
+  expect(original(build([{ ...native, at: 103 }]))).not.toHaveProperty("compactTerminalReceipt");
+  expect(original(build([{ ...native, run_id: "other-run" }]))).not.toHaveProperty("compactTerminalReceipt");
+  expect(original(build([native], [{ ...receipt, text: undefined }]))).not.toHaveProperty("compactTerminalReceipt");
+  expect(original(build([native, { ...native, seq: 11, at: 100.82 }]))).not.toHaveProperty("compactTerminalReceipt");
+  expect(original(build([native], [receipt, { ...receipt, request_id: "another-request" }]))).not.toHaveProperty("compactTerminalReceipt");
 });
 
 it("keeps the full bounded page of hydrated transport acknowledgements eligible for exact binding", () => {
@@ -1438,8 +1467,8 @@ it("keeps the full bounded page of hydrated transport acknowledgements eligible 
     seq: 42, detail: "equal", at: 201 };
   const rows = createTranscriptProjection().build([exact], scope, [], [], [], { terminalOnly });
   expect(rows).toHaveLength(64);
-  expect(rows[0]).toMatchObject({ id: "local-receipt-0", receipt: "Submitted to terminal" });
-  expect(rows[1]).toMatchObject({ id: "local-receipt-1", receipt: "Submitted to terminal" });
+  expect(rows[0]).toMatchObject({ id: "local-receipt-0", receipt: "Sent", receiptHint: "Submitted to terminal" });
+  expect(rows[1]).toMatchObject({ id: "local-receipt-1", receipt: "Sent", receiptHint: "Submitted to terminal" });
 });
 
 it("projects a direct terminal acknowledgement from the exact attachment receipt after the local row retires", () => {
@@ -1452,7 +1481,7 @@ it("projects a direct terminal acknowledgement from the exact attachment receipt
   const copy = { ...scope, type: "UserPromptSubmit", source: "hgs_delivery", message_id: original.id,
     detail: original.text, submitted_text: original.text, attachments: [file], at: original.submitted_at + 1 };
   expect(projection.build([manual], { ...scope, attachment_messages: [copy] })).toMatchObject([
-    { id: "local-original", body: original.text, receipt: "Submitted to terminal", attachments: [{ name: file.name }] },
+    { id: "local-original", body: original.text, receipt: "Sent", receiptHint: "Submitted to terminal", attachments: [{ name: file.name }] },
     { id: "s42", receipt: "Sent" },
   ]);
 });
@@ -1472,7 +1501,7 @@ it("moves the terminal acknowledgement without consuming independent equal nativ
   const terminalOnly = [{ ...scope, request_id: "original", preview: "equal", queued_at: 200,
     attachments: [{ name: "report.txt" }], delivery_in_composer: true }];
   const native = { ...scope, type: "UserPromptSubmit", seq: 1, detail: "equal", at: 201 };
-  const original = { id: "local-original", body: "equal", receipt: "Submitted to terminal",
+  const original = { id: "local-original", body: "equal", receipt: "Sent", receiptHint: "Submitted to terminal",
     attachments: [{ name: "report.txt" }] };
   expect(projection.build([], scope, [], [], [], { terminalOnly })).toMatchObject([original]);
   expect(projection.build([native], scope, [], [], [], { terminalOnly })).toMatchObject([original, { id: "s1" }]);

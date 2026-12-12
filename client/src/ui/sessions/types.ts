@@ -223,8 +223,9 @@ export interface ItemAttachment {
 export interface LocalItem {
   /** The row's id (its request id). */
   id: string;
-  /** "Sending…", "Not sent", "Delivery not confirmed" or "Submitted to terminal". */
+  /** "Sending…", "Not sent", "Delivery not confirmed" or "Sent". */
   stamp: string;
+  stampHint?: string;
   /** A failed row's error line. */
   error: string;
   uncertain: boolean;
@@ -255,6 +256,7 @@ export interface InboxItem {
 export interface ToolEvent {
   /** The event's title, tool and subagent, e.g. "Tool finished / Bash". */
   label: string;
+  icon?: "eye" | "pencil" | "terminal" | "settings";
   at: string;
   /** The output's length: a changed output changes the row without serializing it. */
   size: number;
@@ -299,6 +301,9 @@ export interface ActivityItem {
   sender?: string;
   /** Receipt line under a user message ("Sent", "Queued at this time"). */
   receipt?: string;
+  receiptHint?: string;
+  /** A transport-only receipt with text also present in nearby native history. */
+  compactTerminalReceipt?: boolean;
   receiptUnconfirmed?: boolean;
   /** Operational group that contains an attention event (approval, failure). */
   warn?: boolean;

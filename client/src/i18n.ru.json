@@ -2343,7 +2343,6 @@
   "Message exceeds 64 KiB.": "Сообщение превышает 64 КиБ.",
   "Message field height": "Высота поля сообщения",
   "Message from %1": "Сообщение от %1",
-  "Message is truncated": "Сообщение обрезано",
   "Message preview unavailable in Terminal": "Терминал не показывает текст сообщения",
   "Message queued": "Сообщение в очереди",
   "Message table": "Таблица в сообщении",

@@ -22,17 +22,18 @@ export const outboxStamp = (item: OutboxItem) => {
   }
 };
 
-export function OutboxHeader(props: { item: OutboxItem }) {
+export function OutboxHeader(props: { item: OutboxItem; deliveryHint?: string }) {
   return <>
-    <span class="act-stamp" classList={{ failed: props.item.state === "unknown" || props.item.state === "failed" }}
-      title={props.item.state === "waiting" && !props.item.target_changed && !props.item.blockedBy ? tr("Waiting for the agent to become ready") : undefined}>
-      {outboxStamp(props.item)}
-    </span>
     <Show when={queuedDate(props.item.queued_at)} fallback={<span class="act-time">{tr("Queue time unavailable")}</span>}>{(at) =>
       <time class="act-time" dateTime={at().toISOString()} title={tr("Queued in Zerus at %1", zonedTimeOf(at()))}>
         {askedTimeOf(at())}
       </time>
     }</Show>
+    <span class="act-stamp ell" classList={{ failed: props.item.state === "unknown" || props.item.state === "failed" }}
+      title={props.deliveryHint ?? (props.item.state === "waiting" && !props.item.target_changed && !props.item.blockedBy
+        ? tr("Waiting for the agent to become ready") : undefined)}>
+      {outboxStamp(props.item)}
+    </span>
   </>;
 }
 
