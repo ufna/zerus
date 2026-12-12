@@ -17,6 +17,7 @@ import { detailsFor, followedFor } from "../../store/actions";
 import { onCommand, platform } from "../../store/shortcuts";
 import { clipboardFiles, clipboardImage } from "../../bridge";
 import { pasteClipboardImage, pasteNative, pasteRoute, samePaste, type PasteBinding } from "./paste-files";
+import { isRetiredAgy } from "./types";
 import { actionEntries } from "./ActionDialogs";
 import { snapshotOf } from "./actions-ui";
 import { markReadChip, runMarkRead } from "./mark-entries";
@@ -304,9 +305,10 @@ export function Composer() {
     onCleanup(stop);
   });
 
+  const retired = () => isRetiredAgy(s(), details());
   const status = () => {
     const current = composer.status();
-    return s()?.cmd === "agy" && !current.text
+    return retired() && !current.text
       ? { ...current, text: tr("Antigravity integration has been retired from Zerus.") } : current;
   };
   const statusDetail = () => {
@@ -429,11 +431,11 @@ export function Composer() {
             <button type="button" class="icon-btn cmp-attach" aria-label={tr("Refresh this session")} title={`${tr("Refresh this session")}\n${v()!.session_status}`}
               disabled={composer.operationLocked()} onClick={() => { void composer.refresh(); }}><Icon name="refresh-cw" size={17} /></button>
           </Show>
-          <Show when={s()?.cmd !== "agy" && allowRetryShown(v(), composer.operationLocked())}>
+          <Show when={!retired() && allowRetryShown(v(), composer.operationLocked())}>
             <button type="button" class="btn ghost" title={tr("Check the terminal before sending again to avoid a duplicate message")}
               onClick={() => { void composer.allowRetry(); editor.focus(); }}><Icon name="refresh-cw" size={13} />{tr("Allow retry")}</button>
           </Show>
-          <Show when={!child() && s()?.cmd !== "agy"}><ModelSettingsButton /></Show>
+          <Show when={!child() && !retired()}><ModelSettingsButton /></Show>
           <Show when={!child() && act().stop.shown}>
             <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
               onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>

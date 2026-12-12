@@ -186,6 +186,7 @@ pub(super) fn summary(
     // may otherwise restore (zerus-63rru.70). Kimi, DeepSeek and OpenCode
     // keep today's decision and are not read here.
     let conversation = !restorable || recipes::conversation_persisted(record);
+    let agy_preview_off = string(record, "agent") == "agy" && !crate::agy_preview::enabled(&root());
     let decisions = [
         (
             "pause",
@@ -196,7 +197,7 @@ pub(super) fn summary(
         ),
         (
             "resume",
-            !archived && !live_pane && !changing && confirmed && recipe && !cleanup_pending,
+            !archived && !live_pane && !changing && confirmed && recipe && !cleanup_pending && !agy_preview_off,
         ),
         ("archive", !archived && !live_pane && !changing && confirmed && !cleanup_pending),
         ("rename", !changing && !native_pending),
@@ -206,7 +207,7 @@ pub(super) fn summary(
         ),
         ("terminate", !archived),
         (terminate::saved::ACTION, !archived && live_pane && !changing && terminate::saved::supported(record)),
-        ("restore", restorable && conversation),
+        ("restore", restorable && conversation && !agy_preview_off),
         ("forget", !changing && !restore_pending && !native_pending),
     ];
     let mut allowed = Vec::new();
@@ -219,9 +220,11 @@ pub(super) fn summary(
                 action.into(),
                 json!(if terminating { terminating::WAIT } else { match action {
                     "pause" => "Wait for a confirmed idle live session before pausing",
+                    "resume" if agy_preview_off => crate::agy_preview::INACTIVE_MESSAGE,
                     "resume" =>
                         "Resume requires a saved session and available native launch recipe",
                     "archive" => "Archive requires a stopped or paused confirmed session",
+                    "restore" if agy_preview_off => crate::agy_preview::INACTIVE_MESSAGE,
                     "restore" if !conversation => NO_CONVERSATION,
                     "restore" => "Restore requires an archive recipe and an unused session name",
                     "terminate" => "An archive has no running session to terminate",
@@ -336,7 +339,11 @@ fn validate(request: &Request, name: &str) -> Result<()> {
 }
 
 fn perform(request: &Request, name: &str, scope: &Scope) -> Result<()> {
-    if retired_agy::named(name) {
+    if request
+        .archive_id
+        .as_deref()
+        .map_or_else(|| retired_agy::exists(name), |id| retired_agy::archive_exists(name, id))
+    {
         return Err(retired_agy::RETIRED.into());
     }
     if request.action == "terminate_shell" {
@@ -962,5 +969,72 @@ mod tests {
                 "{agent}: {steps:?}"
             );
         }
+    }
+
+    #[test]
+    fn agy_preview_off_blocks_resume_and_restore_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::session_action::tests::agy_preview_gate_probe",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("HGS_STATE_DIR", dir.path().join("state"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn agy_preview_gate_probe() {
+        use std::fs;
+        let state_dir = root();
+        private_dir(&state_dir).unwrap();
+        let launch_dir = state_dir.parent().unwrap().to_string_lossy().into_owned();
+        let transcript = state_dir.parent().unwrap().join("transcript.jsonl");
+        fs::write(&transcript, b"{}\n").unwrap();
+        let record = json!({
+            "version": 1,
+            "agent": "agy",
+            "account_id": "native-agy",
+            "name": "agy/example/preview-gate",
+            "session_id": uuid::Uuid::new_v4().to_string(),
+            "run_id": uuid::Uuid::new_v4().to_string(),
+            "conversation_id": "cid-preview",
+            "conversation_state": "active",
+            "transcript": transcript,
+            "launch_dir": launch_dir,
+            "cwd": launch_dir,
+            "base": ["agy"],
+        });
+
+        let off = summary(&record, false, &None, None);
+        assert!(!off["allowed_actions"].as_array().unwrap().contains(&json!("resume")));
+        assert_eq!(off["action_reasons"]["resume"], crate::agy_preview::INACTIVE_MESSAGE);
+
+        let mut archived = record.clone();
+        archived["state"] = json!("archived");
+        archived["archive_id"] = json!(uuid::Uuid::new_v4().to_string());
+        let off_arch = summary(&archived, false, &None, Some(false));
+        assert!(!off_arch["allowed_actions"].as_array().unwrap().contains(&json!("restore")));
+        assert_eq!(off_arch["action_reasons"]["restore"], crate::agy_preview::INACTIVE_MESSAGE);
+
+        let preview_marker = state_dir.join("agy").join("preview");
+        fs::create_dir_all(preview_marker.parent().unwrap()).unwrap();
+        fs::write(&preview_marker, b"on\n").unwrap();
+        let on = summary(&record, false, &None, None);
+        assert!(on["allowed_actions"].as_array().unwrap().contains(&json!("resume")));
+        let on_arch = summary(&archived, false, &None, Some(false));
+        assert!(on_arch["allowed_actions"].as_array().unwrap().contains(&json!("restore")));
     }
 }

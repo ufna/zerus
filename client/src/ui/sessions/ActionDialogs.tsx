@@ -9,7 +9,7 @@ import { bindResumeTerminalConfirm } from "../../store/sessionTerminal";
 import { cancelRestoreFollow, forgetArchived, refreshArchiveWhenDone, restoreSession } from "../../store/restores";
 import type { MenuEntry } from "../../store/ui";
 import type { Details, Outcome } from "../../types";
-import type { Session } from "./types";
+import { isRetiredAgy, type Session } from "./types";
 import { FRESH_CHANGED, STATE_CHANGED, archiveNameOccupied, canStartStopped, FRESH_TIP, copyState, dialogReducer, freshCopy, freshEntry, freshStillValid, menuState, notificationsState, renameParts, renameProblem, forgetArchivedCopy, forgetCopy, forgetOpening, snapshotOf, terminateCopy, terminates, type ForgetScope, type ActionRow, type DialogEvent } from "./actions-ui";
 import type { BatchConfirmation, SelectionRow } from "./selection";
 import { childChoiceText, childHintText, childKillText, childLineText, childStayText, childStoppedText, killedByTerminate, stoppedChild, type ChildAction, type ChildOffer } from "./end-children";
@@ -136,10 +136,10 @@ export function switchEntry(s: Session): Item {
 /** Both menus share the inspected source and the one guarded Fork path. */
 export function forkEntry(s: Session, details?: Details): Item {
   const row = snapshotOf(s);
-  const available = s.cmd !== "agy" && sessionForks.available(row, details);
+  const available = !isRetiredAgy(s, details) && sessionForks.available(row, details);
   return { label: tr("Fork session…"), icon: "git-fork", disabled: !available,
     hint: details ? details.fork_reason || tr(FORK_HINT) : tr(FORK_CHECKING),
-    action: () => { if (s.cmd !== "agy" && details && sessionForks.available(row, details)) send({ type: "open", kind: "fork", row, details: { ...details } }); },
+    action: () => { if (!isRetiredAgy(s, details) && details && sessionForks.available(row, details)) send({ type: "open", kind: "fork", row, details: { ...details } }); },
   };
 }
 

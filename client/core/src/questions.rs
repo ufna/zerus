@@ -120,9 +120,10 @@ const AUTHORED: [&str; 7] = [
     "claude_native_question",
 ];
 /// Sources only Terminal can answer while the host cannot.
-const TERMINAL_ONLY: [&str; 10] = [
+const TERMINAL_ONLY: [&str; 11] = [
     "claude_tool_approval",
     "kimi_tool_approval",
+    "agy_tool_approval",
     "claude_terminal_choice",
     "claude_native_question",
     "claude_terminal_safety",

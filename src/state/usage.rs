@@ -105,9 +105,25 @@ fn buckets(source: &Value, provider: &str) -> Value {
                 ("cacheWriteTokens", "cache_write"),
             ],
         ),
+        "agy" => copy(
+            &mut out,
+            source,
+            &[
+                ("input_tokens", "uncached_input"),
+                ("cache_read_tokens", "cache_read"),
+                ("output_tokens", "output"),
+            ],
+        ),
         _ => {}
     }
-    if provider != "codex" {
+    if provider == "agy" {
+        if let Some(input) = sum(&out, &["uncached_input", "cache_read"]) {
+            out["input"] = json!(input);
+        }
+        if let Some(total) = sum(&out, &["input", "output"]) {
+            out["total"] = json!(total);
+        }
+    } else if provider != "codex" {
         if let Some(input) = sum(&out, &["uncached_input", "cache_read", "cache_write"]) {
             out["input"] = json!(input);
         }
@@ -261,6 +277,22 @@ fn observe(state: &mut Value, event: &Value, provider: &str, conversation: &str)
                 }
             }
         }
+        "agy" if string(event, "source") == "MODEL"
+            && string(event, "type") == "PLANNER_RESPONSE" =>
+        {
+            let model = string(event, "model");
+            if !model.is_empty() {
+                state["model"] = json!(model);
+            }
+            let step_id = event["step_index"].as_u64().map(|n| format!("step-{n}"));
+            let sample = buckets(event, provider);
+            if !sample.as_object().is_none_or(|o| o.is_empty()) {
+                accumulate(state, sample, step_id.as_deref());
+                if let Some(n) = number(&state["last"]["input"]) {
+                    state["context"]["used"] = json!(n);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -315,10 +347,14 @@ pub(super) fn scan(path: &Path, cache_path: &Path, provider: &str, conversation:
         .unwrap_or(Value::Null);
     let mut offset = number(&state["offset"]).unwrap_or(0);
     let stamp = json!([identity.modified, identity.modified_nanos]);
+    let agy_stale = provider == "agy"
+        && state["totals"]["uncached_input"].is_number()
+        && state["totals"]["total"].is_null();
     if state["version"] != 5
         || state["fingerprint"] != fingerprint
         || offset > meta.len()
         || (state["size"] == meta.len() && state["stamp"] != stamp)
+        || agy_stale
     {
         state = json!({"version":5,"fingerprint":fingerprint,"totals":{},"seen":{},"context":{},"skipping":false});
         offset = 0;
@@ -455,6 +491,13 @@ pub(super) fn read(record: &Value) -> Value {
                 .into_iter()
                 .next()
                 .ok_or("No native usage yet")?
+        } else if provider == "agy" {
+            if uuid::Uuid::parse_str(id).is_err() {
+                return Err("Native usage unavailable".into());
+            }
+            agy_statusline::normalize_transcript_path(string(record, "transcript"), id)
+                .filter(|p| p.is_absolute() && p.is_file())
+                .ok_or("Native transcript unavailable")?
         } else {
             if !["codex", "claude"].contains(&provider) || uuid::Uuid::parse_str(id).is_err() {
                 return Err("Native usage unavailable".into());
@@ -653,6 +696,21 @@ mod tests {
         let result = dsh(&projections);
         assert_eq!(result["totals"]["total"], 135);
         assert_eq!(result["context"]["used"], 145);
+
+        let mut agy_state = json!({"totals":{},"seen":{},"context":{}});
+        let agy_step = json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-high",
+            "input_tokens": 2421,
+            "cache_read_tokens": 7807,
+            "output_tokens": 76
+        });
+        observe(&mut agy_state, &agy_step, "agy", "cid");
+        assert_eq!(agy_state["totals"]["input"], 10228);
+        assert_eq!(agy_state["totals"]["total"], 10304);
+        assert_eq!(agy_state["context"]["used"], 10228);
     }
     #[test]
     fn incremental_cache_handles_partial_append_rotation_and_kimi_mirrors() {

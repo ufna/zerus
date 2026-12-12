@@ -683,12 +683,16 @@ fn kimi_completion_logged(db: &Connection, record: &Value, id: u64) -> Result<bo
 }
 
 pub(super) fn log_event(record: &Value, event: &Value) -> Result<()> {
-    log_event_with_send(record, event, None, None, None)
+    log_event_with_send(record, event, None, None, None, None)
 }
 
 pub(super) fn log_event_with_send(
-    record: &Value, event: &Value, claude_request: Option<&str>, kimi_request: Option<&str>,
+    record: &Value,
+    event: &Value,
+    claude_request: Option<&str>,
+    kimi_request: Option<&str>,
     codex_terminal_request: Option<&str>,
+    agy_terminal_request: Option<&str>,
 ) -> Result<()> {
     // Kimi's heartbeat and Claude's model switch change state, not Activity;
     // the model selector shows the switch.
@@ -730,6 +734,10 @@ pub(super) fn log_event_with_send(
     codex_busy::note_turn(record, event, &mut data);
     if let Some(request) = codex_terminal_request {
         data["codex_terminal_request_id"] = json!(request);
+        data["conversation_id"] = record["conversation_id"].clone();
+    }
+    if let Some(request) = agy_terminal_request {
+        data["agy_terminal_request_id"] = json!(request);
         data["conversation_id"] = record["conversation_id"].clone();
     }
     if record["agent"] == "claude" && event["hook_event_name"] == "UserPromptSubmit"
@@ -942,7 +950,7 @@ fn observed_summary(
     details: bool,
     replies: Option<&ListingReplies>,
 ) -> Value {
-    if record["backend"] == "agy" && !string(record, "archive_id").is_empty() {
+    if retired_agy::identity(record) {
         return retired_agy::row(record, None);
     }
     let mut output = normalized_activity(record, live_pane);
@@ -1099,7 +1107,7 @@ pub(super) fn terminal_chooser(record: &Value) -> Option<(Value, &'static str, &
         return None;
     }
     type Current = fn(&Value) -> Option<Value>;
-    let choosers: [(Current, &str, &str); 13] = [
+    let choosers: [(Current, &str, &str); 16] = [
         (claude_approval::current, "approval", "Claude is waiting for your tool or safety approval"),
         (claude_resume::current, "approval", "Claude is waiting for your conversation resume choice"),
         (claude_usage_limit::current, "input", "Claude is waiting for your usage-limit choice"),
@@ -1113,6 +1121,9 @@ pub(super) fn terminal_chooser(record: &Value) -> Option<(Value, &'static str, &
         (codex_goal_resume::current, "input", "Codex is waiting for your paused goal choice"),
         (kimi_trust::current, "approval", "Kimi is waiting for folder trust approval"),
         (kimi_cache_hint::current, "input", "Kimi is waiting for your context choice"),
+        (agy_onboarding::current, "input", "Antigravity is waiting for one-time color scheme setup in Terminal"),
+        (agy_trust::current, "approval", "Antigravity is waiting for folder trust approval"),
+        (agy_approval::current, "approval", "Antigravity is waiting for your tool approval"),
     ];
     choosers
         .into_iter()
@@ -1485,7 +1496,7 @@ pub(super) fn inspection_with(
     } else {
         read(name)?
     };
-    if archive_id.is_some() && record["backend"] == "agy" {
+    if retired_agy::identity(&record) {
         drop(_guard);
         return Ok(retired_agy::row(&record, Some(after.max(0) as u64)));
     }
@@ -1669,6 +1680,7 @@ pub(super) fn inspection_with(
         let mut usage = usage::read(&record);
         // Only for the model this inspection reports: a switch makes it stale.
         claude_statusline::apply(&record, string(&output, "model"), &mut usage);
+        agy_statusline::apply(&record, &mut usage);
         usage
     };
     output["session_clear"] = clear_context::event(&record).unwrap_or(Value::Null);
@@ -2249,8 +2261,13 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
                 json!({"name": tool, "detail": detail(event), "started": timestamp}),
             );
             record["activity"] = json!("busy");
-            record["phase"] = json!(if ["AskUserQuestion", "request_user_input", "AskUser"]
-                .contains(&tool.as_str())
+            record["phase"] = json!(if [
+                "AskUserQuestion",
+                "request_user_input",
+                "AskUser",
+                "ask_question",
+            ]
+            .contains(&tool.as_str())
             {
                 "input"
             } else {

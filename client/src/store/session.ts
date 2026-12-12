@@ -21,6 +21,7 @@ import { startScreens } from "./screens";
 import { documentVisibility, pageHidden } from "./visibility";
 import { processes, trackFollow, trackShown } from "./processes";
 import type { Batch, ComposerEvent, ProcessTarget } from "../types";
+import { isRetiredAgy } from "../ui/sessions/types";
 
 // Wires the stores together: batches go to the catalog, the grouping, the
 // followed Activity and the open composer, the selected session is the
@@ -126,7 +127,9 @@ createRoot(() => {
   createEffect(() => {
     const row = selected(), v = composer.view();
     const followed = row ? followedFor(row.key) : undefined;
-    const context = row && row.cmd !== "agy" && !subagentOpen() ? { row, details: followed?.value, online: !computerOffline(row.computer),
+    const retired = isRetiredAgy(row, followed?.value);
+    untrack(() => composer.setRetired(retired));
+    const context = row && !retired && !subagentOpen() ? { row, details: followed?.value, online: !computerOffline(row.computer),
       busy: updating(row.computer, row.name) || !!v?.sending || !!v?.waiting,
       answering: !!v?.question?.answering, inspectError: !!activity.error() || !!v?.inspect_error } : undefined;
     untrack(() => sessionModels.setContext(context));

@@ -168,6 +168,7 @@ export function toSession(computer: ComputerId, key: string, v: ViewRow, marks: 
     accountId: text(v.account_id),
     accountHome: text(v.account_home),
     accountReported: v.account_binding_reported ?? (typeof v.account_id === "string" || typeof v.account_home === "string"),
+    backend: optional(v.backend),
     // A row without a state is running, as Qt's HgsClient reads it.
     state: typeof v.state === "string" ? v.state : "running",
     tracked: !!v.tracked,
@@ -189,11 +190,11 @@ export function toSession(computer: ComputerId, key: string, v: ViewRow, marks: 
     cwdPath: text(v.cwd),
     cwdCanonical: text(v.cwd_canonical),
     gitRoot: text(v.git_root),
-    terminalSupported: v.terminal_supported ?? !["deepseek", "dsh", "opencode", "agy"].includes(text(v.agent)),
+    terminalSupported: v.terminal_supported ?? (v.backend !== "agy" && !["deepseek", "dsh", "opencode"].includes(text(v.agent))),
     terminalReported: !!v.terminal_reported,
     terminalAttachSupported: !!v.terminal_attach_supported,
     terminalAttachReported: !!v.terminal_attach_reported,
-    bulkLifecycle: v.bulk_lifecycle_supported ?? !["opencode", "agy"].includes(text(v.agent)),
+    bulkLifecycle: v.bulk_lifecycle_supported ?? (v.backend !== "agy" && text(v.agent) !== "opencode"),
     // The host's values the marks overlay reads.
     created: typeof v.created === "number" ? Math.trunc(v.created) : 0,
     fingerprint: text(v.attention_fingerprint),

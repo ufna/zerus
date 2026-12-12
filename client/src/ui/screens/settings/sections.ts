@@ -10,6 +10,7 @@ import { FilesSection } from "./Files";
 import { AnalyticsSection } from "./Analytics";
 import { ApprovalsSection } from "./Approvals";
 import { TeamsSection } from "./Teams";
+import { AntigravitySection } from "./Antigravity";
 import { WorktreesSection, refreshWorktrees } from "./Worktrees";
 import { MobileSection } from "./Mobile";
 import { ProcessesSection } from "./Processes";
@@ -25,7 +26,7 @@ import { trNoop } from "../../../i18n";
 
 export type SectionId =
   | "appearance" | "sessions" | "claude-gateway" | "recovery" | "processes" | "updates" | "mobile" | "files"
-  | "worktrees" | "approvals" | "teams" | "voice" | "keyboard" | "analytics" | "about";
+  | "worktrees" | "approvals" | "teams" | "antigravity" | "voice" | "keyboard" | "analytics" | "about";
 
 export interface Section {
   id: SectionId;
@@ -47,6 +48,7 @@ export const SECTIONS: readonly Section[] = [
   { id: "worktrees", label: "Worktrees", icon: "folder-git-2", component: WorktreesSection, refresh: refreshWorktrees },
   { id: "approvals", label: trNoop("Automatic approvals"), icon: "shield-check", component: ApprovalsSection },
   { id: "teams", label: trNoop("Agent Teams"), icon: "users", component: TeamsSection },
+  { id: "antigravity", label: trNoop("Antigravity"), icon: "sparkles", component: AntigravitySection },
   { id: "voice", label: trNoop("Voice input"), icon: "mic", component: VoiceSection, refresh: refreshVoice },
   { id: "keyboard", label: "Keyboard", icon: "keyboard", component: KeyboardSection },
   { id: "analytics", label: trNoop("Private analytics"), icon: "gauge", component: AnalyticsSection },

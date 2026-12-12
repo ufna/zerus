@@ -332,7 +332,7 @@ fn exact_input_identity(row: &ViewRow, target: (&str, &str), details: &Value) ->
 
 /// The native first message creates its own conversation on this exact run.
 pub(super) fn first_input_details(row: &ViewRow, details: &Value) -> bool {
-    row.agent == "codex"
+    matches!(row.agent.as_str(), "codex" | "agy")
         && row.conversation_id.as_deref().unwrap_or_default().is_empty()
         && row.session_id.as_deref().filter(|id| !id.is_empty())
             .is_none_or(|id| text(details, "session_id") == id)
@@ -2447,7 +2447,14 @@ impl Composers {
             .rows(&ctx.key)
             .iter()
             .find(|row| row.id == id && row.status == Status::Error)?;
-        if ctx.facts.cmd == "agy" {
+        if ctx.row.backend == "agy"
+            || ctx
+                .details
+                .as_deref()
+                .and_then(|d| d.get("backend"))
+                .and_then(Value::as_str)
+                == Some("agy")
+        {
             let (run, conversation) = ctx.action_identity();
             return (ctx.online
                 && !run.is_empty()

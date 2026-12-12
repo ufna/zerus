@@ -608,7 +608,7 @@ export function mergeLocal(events: readonly ActivityEvent[], local: readonly Loc
   return merged;
 }
 
-const PROVIDER_SOURCES = new Set(["codex_transcript", "claude_transcript", "kimi_wire"]);
+const PROVIDER_SOURCES = new Set(["codex_transcript", "claude_transcript", "kimi_wire", "agy_transcript"]);
 const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPromptQueued", "UserMessage", "TurnStarted", "QuestionAnswered", "AgentMessage", "Stop"]);
 
 /** The inspection keeps up to 100 main journal messages independently of its
@@ -697,6 +697,9 @@ function delayedClaudeCopies(
       if (from <= 0 || until <= from) continue;
       const inTurn = replies.filter(row => {
         const at = eventAt(row.event);
+        if (row.event.source === "agy_transcript") {
+          return at >= Math.floor(from) && at <= Math.ceil(until);
+        }
         return at > from && at <= until;
       });
       const [reply, other] = inTurn.filter(row => row.event.detail === event.detail);
@@ -708,7 +711,9 @@ function delayedClaudeCopies(
       if (message_phase !== undefined && message_phase !== "final" && message_phase !== "final_answer") continue;
       const when = eventAt(reply.event);
       const delay = until - when;
-      if (delay <= NEARBY_STOP_SECONDS || delay > DELAYED_CLAUDE_STOP_SECONDS
+      const maxDelay = reply.event.source === "agy_transcript" ? 600 : DELAYED_CLAUDE_STOP_SECONDS;
+      const minDelay = reply.event.source === "agy_transcript" ? -1 : NEARBY_STOP_SECONDS;
+      if (delay <= minDelay || delay > maxDelay
         || !ordinaryTurn(reply.event) || !completeBody(reply.event)) continue;
       if (inTurn.some(row => row !== reply && eventAt(row.event) >= when)) continue;
       if (copies.has(reply.insertedAt)) conflicts.add(reply.insertedAt);
@@ -751,10 +756,11 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
     const inheritedCodexPrompt = message.type === "UserPromptSubmit" && message.source === "codex_transcript" && !!message.inherited_from;
     if (!PROVIDER_SOURCES.has(message.source ?? "") || childEvent(message)
       || (message.type !== "AgentMessage" && !inheritedCodexPrompt
-        && !(message.type === "AgentThinking" && message.source === "claude_transcript"))) continue;
+        && !(message.type === "AgentThinking" && (message.source === "claude_transcript" || message.source === "agy_transcript")))) continue;
     // Even a provider copy already visible in the journal can be evidence
     // of a later reply. Record it before the display deduplication checks.
-    const claudeReply: ClaudeReply | undefined = message.type === "AgentMessage" && message.source === "claude_transcript"
+    const claudeReply: ClaudeReply | undefined = message.type === "AgentMessage"
+      && (message.source === "claude_transcript" || message.source === "agy_transcript")
       ? { event: message } : undefined;
     if (claudeReply) claudeReplies.push(claudeReply);
     const key = nativeKey(message);
@@ -1079,10 +1085,21 @@ function codexTerminalReceiptId(event: ActivityEvent): string | undefined {
     && request !== "00000000-0000-0000-0000-000000000000" ? request : undefined;
 }
 
+function agyTerminalReceiptId(event: ActivityEvent): string | undefined {
+  if (event.type !== "UserPromptSubmit" || (event.source && event.source !== "journal")
+    || childEvent(event) || !ordinaryTurn(event)
+    || typeof event.run_id !== "string" || !event.run_id
+    || typeof event.conversation_id !== "string" || !event.conversation_id) return undefined;
+  const request = event.agy_terminal_request_id;
+  return typeof request === "string"
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
+    && request !== "00000000-0000-0000-0000-000000000000" ? request : undefined;
+}
+
 function outboxReceiptId(event: ActivityEvent): string | undefined {
   if (event.inherited_from) return codexTerminalReceiptId(event);
   if (childEvent(event) || !ordinaryTurn(event) || messageRole(event) !== "user" || !PROMPTS.has(event.type ?? "")) return undefined;
-  const id = codexTerminalReceiptId(event) ?? (opencodePromptId(event) ? event.request_id
+  const id = codexTerminalReceiptId(event) ?? agyTerminalReceiptId(event) ?? (opencodePromptId(event) ? event.request_id
     : event.source === "hgs_delivery" ? event.message_id
     : event.type === "TurnStarted" && event.turn_origin === "user" && typeof event.kimi_request_id === "string"
       && Number.isSafeInteger(event.kimi_turn_id) && event.kimi_conversation_id === event.conversation_id
@@ -1096,9 +1113,14 @@ function outboxReceiptId(event: ActivityEvent): string | undefined {
 }
 
 function exactOutboxScope(event: ActivityEvent, target: OutboxIdentity, summary?: Record<string, unknown>): boolean {
-  return !!target.run_id && !!target.conversation_id
-    && (event.run_id ?? summary?.run_id) === target.run_id
-    && (event.conversation_id ?? summary?.conversation_id) === target.conversation_id;
+  if (!target.run_id || (event.run_id ?? summary?.run_id) !== target.run_id) return false;
+  const conversation = event.conversation_id ?? summary?.conversation_id;
+  if (!target.conversation_id) {
+    // A first-turn Antigravity message is sent before native conversation_id exists;
+    // its unique agy_terminal_request_id on the same run_id binds it to that first turn.
+    return !!agyTerminalReceiptId(event) && typeof conversation === "string" && !!conversation;
+  }
+  return conversation === target.conversation_id;
 }
 
 /** Use native evidence over a transport receipt. Two different native claims

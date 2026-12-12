@@ -104,7 +104,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         None
     };
     let switch_project = crate::swarm::SwitchProject::take(&name).filter(|_| allocation.is_some());
-    home_var(&agent)?;
+    optional_home_var(&agent)?;
     let experimental = crate::claude_gateway::is_recipe(&base);
     let gateway = if experimental {
         if agent != "claude"
@@ -346,7 +346,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             startup_kind,
             launch: nonempty_env("HGS_LAUNCH_ID"),
             account: nonempty_env("HGS_ACCOUNT_ID"),
-            home: nonempty_env(home_var(&agent)?),
+            home: optional_home_var(&agent)?.and_then(nonempty_env),
             session: allocation.as_ref().map(|allocation| allocation.session()),
         });
         if experimental {
@@ -429,6 +429,9 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
                 record["pending_settings"]["run_id"] = json!(token);
             }
             effort::restore_pending(&mut record)?;
+            if string(&record, "agent") == "agy" {
+                record.as_object_mut().unwrap().remove("pending_settings");
+            }
             if let Some(anchor) = previous.get("journal_name") {
                 record["journal_name"] = anchor.clone();
             }
@@ -604,6 +607,13 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         if let Some(settings) = claude_statusline::launch_settings(&base[0], &cwd, &[&base, &first]) {
             for argv in [&mut base, &mut first] {
                 claude_statusline::add_settings(argv, &settings);
+            }
+        }
+    }
+    if agent == "agy" && !experimental {
+        if let Some(settings) = agy_statusline::launch_settings(&token, &[&base, &first]) {
+            for argv in [&mut base, &mut first] {
+                agy_statusline::add_settings(argv, &settings);
             }
         }
     }
@@ -1275,10 +1285,9 @@ fn session_spec(
             nonempty_env("HGS_CLIENT").unwrap_or_else(|| "local".into()),
         ),
     ]);
-    environment.insert(
-        home_var(string(record, "agent"))?,
-        string(record, "agent_home").to_owned(),
-    );
+    if let Some(key) = optional_home_var(string(record, "agent"))? {
+        environment.insert(key, string(record, "agent_home").to_owned());
+    }
     Ok(backend::LaunchSpec {
         name: terminal,
         cwd: string(record, "launch_dir").to_owned(),
@@ -1401,10 +1410,18 @@ pub(super) fn restore_name_busy(name: &str) -> Result<bool> {
     Ok(live()?.contains_key(name) || storage::label_taken(name))
 }
 
+fn check_agy_preview(record: &Value) -> Result<()> {
+    if string(record, "agent") == "agy" && !crate::agy_preview::enabled(&root()) {
+        return Err(crate::agy_preview::INACTIVE_MESSAGE.into());
+    }
+    Ok(())
+}
+
 fn resume_archive(name: &str, id: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
     // A restore never creates the ID layout in P3a: it is written at its
     // label's path and needs a free label, whatever its archive says.
     let mut archived = archive::read_archive(name, id)?;
+    check_agy_preview(&archived)?;
     if archived["backend"] == "dsh" {
         return dsh::retirement::restore(&archived, dry, scope);
     }
@@ -1513,6 +1530,7 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         let mut stopped = Vec::new();
         for record in records()? {
             if !retired_agy::identity(&record)
+                && !(string(&record, "agent") == "agy" && !crate::agy_preview::enabled(&root()))
                 && !string(&record, "conversation_id").is_empty()
                 && !archive::equivalent(&record, &archived)
                 && !already_live(&record, &snapshot)?
@@ -1534,6 +1552,7 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         let slot = std::path::absolute(storage::record_path(&name)).map_err(|_| changed())?;
         let source = storage::selected_source::Snapshot::capture(&slot, &name).map_err(|_| changed())?;
         let record = source.record();
+        check_agy_preview(record)?;
         terminating::check_mutation(record)?;
         if already_live(record, &snapshot)? {
             if scope.is_some() {return Err("Session is already live; no resume was launched".into());}
@@ -1754,6 +1773,7 @@ pub(super) fn fresh(args: &[String], dry: bool) -> Result<i32> {
     // Prepare from the exact raw frame that was fingerprinted. Ordinary
     // read() adds native/process projections which are not stored evidence.
     let record = source.record();
+    check_agy_preview(record)?;
     refuse_unsettled_clear(record)?;
     if !AGENTS.contains(&string(record, "agent")) {
         return Err(format!("{name}: only Claude, Codex and Kimi sessions can start fresh"));

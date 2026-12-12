@@ -171,7 +171,6 @@ impl Screens {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|row| row["provider"] != "agy" && row["id"] != "native-agy")
                 .take(256)
                 .collect();
             shown.push(SetupHost {
@@ -203,7 +202,6 @@ impl Screens {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|r| r["provider"] != "agy" && r["id"] != "native-agy")
                     .filter_map(|r| r["id"].as_str().map(str::to_owned))
                     .take(256)
                     .collect(),
@@ -244,11 +242,13 @@ impl Screens {
             match kind {
                 SetupKind::Login
                     if !m.installed
-                        || !["codex", "claude", "kimi"].contains(&m.provider.as_str()) =>
+                        || !["codex", "claude", "kimi", "agy"].contains(&m.provider.as_str()) =>
                 {
                     return Err("Sign-in is unavailable for this account.".into())
                 }
-                SetupKind::Install if m.installed || m.provider == "opencode" => {
+                SetupKind::Install
+                    if m.installed || matches!(m.provider.as_str(), "opencode" | "agy") =>
+                {
                     return Err("An installer is unavailable for this account.".into())
                 }
                 SetupKind::Start

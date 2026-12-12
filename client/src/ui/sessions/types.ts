@@ -5,6 +5,12 @@ import type { NativeReadiness, ParentLinkOut, Reply } from "../../types";
 
 export type AgentKind = "claude" | "codex" | "kimi" | "deepseek" | "opencode" | "agy" | "sh";
 
+/** Whether a session row or its inspected details belong to a legacy retired Antigravity ACP record. */
+export const isRetiredAgy = (
+  s: { backend?: string } | undefined,
+  details?: { backend?: unknown } | null,
+): boolean => s?.backend === "agy" || details?.backend === "agy";
+
 /** Legacy rows without a process observation retain their existing meaning. */
 export const processMayBeLive = (state: string): boolean => state !== "exited" && state !== "unverified";
 
@@ -121,6 +127,8 @@ export interface Session {
   // row in the store would double the cost of reconciling a large catalog.
   /** The agent as the core reports it (`deepseek` for `dsh`); `agent` draws unknown agents as Claude. */
   cmd: string;
+  /** Native backend identifier (`"agy"` for legacy retired ACP records; undefined for PTY sessions). */
+  backend?: string;
   accountProvider?: string;
   accountId?: string;
   accountHome?: string;

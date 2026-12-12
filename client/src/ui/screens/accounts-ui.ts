@@ -89,7 +89,6 @@ export function visibleAccounts(view: AccountsView, machine: string, options: Ac
   const language = uiLanguage(), compare = new Intl.Collator(language, { numeric: true, sensitivity: "base" }).compare;
   const query = (options.query ?? "").trim().toLocaleLowerCase(language);
   return view.accounts.filter((a) => {
-    if (a.provider === "agy") return false;
     if (machine !== "*" && !a.members.some((m) => m.host === machine)) return false;
     if (options.provider && options.provider !== "*" && a.provider !== options.provider) return false;
     return !query || [a.label, providerName(a.provider), a.usage.identity.name, a.usage.identity.email,

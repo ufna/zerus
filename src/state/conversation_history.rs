@@ -529,6 +529,17 @@ fn paths(record: &Value) -> Result<Vec<PathBuf>> {
         return questions::wire_paths(record);
     }
     let id = string(record, "conversation_id");
+    if string(record, "agent") == "agy" {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Ok(vec![]);
+        }
+        if let Some(path) = agy_statusline::normalize_transcript_path(string(record, "transcript"), id) {
+            if path.is_absolute() && path.is_file() {
+                return Ok(vec![path]);
+            }
+        }
+        return Ok(vec![]);
+    }
     let path = PathBuf::from(string(record, "transcript"));
     if !["codex", "claude"].contains(&string(record, "agent"))
         || uuid::Uuid::parse_str(id).is_err()

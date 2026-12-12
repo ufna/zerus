@@ -655,7 +655,7 @@ fn command_row(agent: &str, row: &str, x: usize, command: &str) -> bool {
     let after=row.chars().skip(x).collect::<String>();
     match agent {
         "codex" => input::codex_prompt(before.trim()).is_some_and(|text|text.trim()==command) && after.trim().is_empty(),
-        "claude" => [format!("❯ {command}"),format!("> {command}")].iter().any(|prompt|prompt==before.replace('\u{a0}'," ").trim()) && after.trim().is_empty(),
+        "claude" | "agy" => [format!("❯ {command}"),format!("> {command}")].iter().any(|prompt|prompt==before.replace('\u{a0}'," ").trim()) && after.trim().is_empty(),
         // Kimi 2.1 shows an argument hint such as <instruction> after the command.
         "kimi" => before.trim()==format!("│ > {command}") && after.trim().strip_suffix('│').is_some_and(|hint|{
             let hint=hint.trim();
@@ -707,7 +707,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         input::checked_terminal(&record,true)?;
         record
     };
-    if record["pending_settings"].is_object() {return Err("Wait for the pending model settings before clearing context".into());}
+    if record["pending_settings"].is_object() && string(&record, "agent") != "agy" {return Err("Wait for the pending model settings before clearing context".into());}
     let path=absolute_root()?.join("clear_receipts").join(format!("{uuid}.json"));
     if path.exists() {return Err("This clear was already attempted. Check Terminal before trying again".into());}
     recovery::cancel_for_input(&record)?;

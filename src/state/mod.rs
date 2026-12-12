@@ -5,6 +5,10 @@
 mod answer_channel;
 mod agent_hint;
 pub(crate) mod advisor_settings;
+mod agy_approval;
+mod agy_onboarding;
+mod agy_statusline;
+mod agy_trust;
 pub(crate) mod retired_agy;
 mod archive;
 mod native_archive_store;
@@ -394,7 +398,7 @@ pub(crate) fn host_state_root() -> PathBuf {
 }
 
 pub(super) type Result<T> = std::result::Result<T, String>;
-pub(super) const AGENTS: &[&str] = &["claude", "codex", "kimi"];
+pub(super) const AGENTS: &[&str] = &["claude", "codex", "kimi", "agy"];
 
 /// The entry points other modules call fail first where this computer runs no
 /// local sessions (a Windows control console), as they always have there.
@@ -457,13 +461,17 @@ fn recorded_agent_home(record: &Value) -> PathBuf {
     let provider = string(record, "agent");
     let configured = string(record, "agent_home");
     if configured.is_empty() {
-        home().join(if provider == "kimi" {
-            ".kimi-code".into()
-        } else {
-            format!(".{provider}")
-        })
+        default_agent_home(provider)
     } else {
         PathBuf::from(configured)
+    }
+}
+
+pub(super) fn default_agent_home(agent: &str) -> PathBuf {
+    match agent {
+        "kimi" => home().join(".kimi-code"),
+        "agy" => home().join(".gemini").join("antigravity-cli"),
+        _ => home().join(format!(".{agent}")),
     }
 }
 
@@ -477,6 +485,13 @@ pub(super) fn home_var(agent: &str) -> Result<&'static str> {
         "codex" => Ok("CODEX_HOME"),
         "kimi" => Ok("KIMI_CODE_HOME"),
         _ => Err(format!("unsupported agent: {agent}")),
+    }
+}
+
+pub(super) fn optional_home_var(agent: &str) -> Result<Option<&'static str>> {
+    match agent {
+        "agy" => Ok(None),
+        _ => home_var(agent).map(Some),
     }
 }
 
@@ -1110,7 +1125,7 @@ pub fn fork_session(
 
 pub(crate) fn reference_details(name: &str, archive: &str, agent: &str) -> Result<Value> {
     local_sessions()?;
-    if archive.is_empty() && retired_agy::named(name) && agent.is_empty() {
+    if archive.is_empty() && retired_agy::exists(name) && agent.is_empty() {
         return retired_agy::inspect(name);
     }
     if archive.is_empty() && opencode::exists(name) {
@@ -1141,9 +1156,19 @@ fn matches_reference(reference: &crate::session_reference::Reference, record: &V
 pub(crate) fn resolve_reference(reference: &crate::session_reference::Reference) -> Result<String> {
     local_sessions()?;
     let _guard = lock(None)?;
-    let mut candidates = if reference.archive.is_empty() { records()? }
-        else if let Some(store) = native_archive_store::named(&reference.name) { store.by_id(&reference.archive)?.into_iter().collect() }
-        else { archive::records()? };
+    let mut candidates = if reference.archive.is_empty() {
+        records()?
+    } else if let Some(store) = native_archive_store::named(&reference.name) {
+        if let Some(row) = store.by_id(&reference.archive)? {
+            vec![row]
+        } else if native_archive_store::is_hybrid_legacy(&reference.name) {
+            archive::records()?
+        } else {
+            Vec::new()
+        }
+    } else {
+        archive::records()?
+    };
     if reference.archive.is_empty() { candidates.extend(dsh::snapshots()?); candidates.extend(opencode::snapshots()?); }
     let mut matching = candidates.iter().filter(|record| matches_reference(reference, record));
     let first = matching.next().ok_or("The referenced conversation is no longer bound to a saved session; it may have been cleared or forgotten")?;
@@ -2193,7 +2218,16 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
         return Err(retired_agy::RETIRED.into());
     }
     if let Some((name, rest)) = args.split_first().filter(|(name, _)| retired_agy::named(name)) {
-        if crate::cli::retired_agy_session_command(command) || matches!(command.as_str(), "inspect" | "exists") {
+        let retired = retired_agy::exists(name)
+            || (command == "inspect"
+                && rest
+                    .windows(2)
+                    .find(|pair| pair[0] == "--archive")
+                    .is_some_and(|pair| retired_agy::archive_exists(name, &pair[1])));
+        if retired
+            && (crate::cli::retired_agy_session_command(command)
+                || matches!(command.as_str(), "inspect" | "exists"))
+        {
             return retired_agy::dispatch(command, name, rest);
         }
     }
@@ -2264,6 +2298,9 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
     }
     if command == "statusline" {
         return claude_statusline::run();
+    }
+    if command == "agy-statusline" {
+        return agy_statusline::run();
     }
     if command == "voice" {
         return voice::dispatch(args);

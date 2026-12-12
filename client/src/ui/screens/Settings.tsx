@@ -4,13 +4,14 @@ import { Icon } from "../lib/icons";
 import { available, section, setSection, type SectionId } from "./settings/sections";
 import { tr } from "../../i18n";
 import { teams } from "../../store/teams";
+import { agyPreview } from "../../store/agyPreview";
 
 // Settings (tray/src/SettingsPage.h): a fixed section list and one scrollable
 // page at a time, at most 850 px wide, as in the approved mockup
 // (design/webui/src/screens/Settings.tsx). Up and Down move through the list.
 
 export function SettingsScreen() {
-  onMount(() => { void teams.recheck(); });
+  onMount(() => { void teams.recheck(); void agyPreview.recheck(); });
   let scroller!: HTMLDivElement;
   const open = (id: SectionId) => {
     setSection(id);

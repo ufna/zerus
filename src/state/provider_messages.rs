@@ -13,7 +13,20 @@ const LINE_BYTES: usize = 1024 * 1024;
 fn transcript(record: &Value) -> Option<(&str, &str, PathBuf)> {
     let agent = string(record, "agent");
     let id = string(record, "conversation_id");
-    if !["codex", "claude"].contains(&agent) || uuid::Uuid::parse_str(id).is_err() {
+    if uuid::Uuid::parse_str(id).is_err() {
+        return None;
+    }
+    if agent == "agy" {
+        let path = agy_statusline::normalize_transcript_path(string(record, "transcript"), id)?;
+        let matches_id = path
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy() == id)
+            || path
+                .file_name()
+                .is_some_and(|v| v.to_string_lossy().contains(id));
+        return (path.is_absolute() && matches_id && path.is_file()).then_some((agent, id, path));
+    }
+    if !["codex", "claude"].contains(&agent) {
         return None;
     }
     let path = PathBuf::from(string(record, "transcript"));
@@ -64,6 +77,8 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
     let mut messages = Vec::new();
     if agent == "claude" {
         messages.extend(claude_thinking(&event));
+    } else if agent == "agy" {
+        messages.extend(agy_thinking(&event));
     }
     if let Some((message, role)) = search::provider_event(agent, &event) {
         if role == "user" {
@@ -396,6 +411,29 @@ fn claude_thinking(event: &Value) -> Option<Value> {
         "at":search::timestamp(&event["timestamp"]),
         "message_id":format!("{}:thinking",string(event,"uuid")),"agent_id":"",
         "detail":journal::clipped(&json!(text),32_000)}))
+}
+
+fn agy_thinking(event: &Value) -> Option<Value> {
+    if string(event, "source") != "MODEL" || string(event, "type") != "PLANNER_RESPONSE" {
+        return None;
+    }
+    let text = string(event, "thinking").trim();
+    if text.is_empty() {
+        return None;
+    }
+    let step = event["step_index"]
+        .as_u64()
+        .map(|n| format!("agy-step-{n}:thinking"))
+        .unwrap_or_default();
+    let at = search::timestamp(&event["created_at"]);
+    Some(json!({
+        "type": "AgentThinking",
+        "source": "agy_transcript",
+        "at": if at > 0.0 && at.fract() == 0.0 { at + 0.90 } else { at },
+        "message_id": step,
+        "agent_id": "",
+        "detail": journal::clipped(&json!(text), 32_000),
+    }))
 }
 
 #[cfg(test)]

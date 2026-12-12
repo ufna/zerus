@@ -33,6 +33,7 @@ import { SessionUsageStrip } from "./ui/components/SessionUsageStrip";
 import type { BridgeMode } from "./bridge";
 import { installUiLanguage, tr, uiLanguage } from "./i18n";
 import { teams } from "./store/teams";
+import { agyPreview } from "./store/agyPreview";
 import { watchTeamNavigation } from "./ui/teams/lead-navigation";
 import { lazyView } from "./ui/lazy-view";
 import { LazyBoundary } from "./ui/lazy-boundary";
@@ -146,6 +147,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
   onMount(() => {
     // One read answers whether Teams are on for this computer; the entry points show only then.
     void teams.probe();
+    void agyPreview.probe();
     // Discovery and visibility belong to the application: a hidden window
     // pauses every Teams read, whether or not a Team tab was ever opened.
     const onVisibility = () => { void teams.hidden(document.hidden).catch(() => {}); };

@@ -23,6 +23,12 @@ pub(super) fn named(name: &str) -> Option<Store> {
     }
 }
 
+/// PTY `agy` sessions archive as ordinary JSON files in `archives/<id>.json`,
+/// while retired ACP `agy` archives remain in `RETIRED_AGY`.
+pub(super) fn is_hybrid_legacy(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(provider, _)| provider == "agy")
+}
+
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS archive_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS archive_rows (

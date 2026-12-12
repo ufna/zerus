@@ -684,6 +684,15 @@ fn signature_for(home: &Path, provider: &str, kimi: Option<&KimiProbe>) -> Strin
             }
         }
     }
+    if provider == "agy" {
+        fingerprint.update(b"agy-v1");
+        if let Some(exe) = super::agy_catalog::executable() {
+            fingerprint.update(exe.as_os_str().as_encoded_bytes());
+        }
+        if let Ok(bytes) = fs::read(home.join("installation_id")) {
+            fingerprint.update(&bytes);
+        }
+    }
     for name in [
         "auth.json",
         ".credentials.json",
@@ -901,6 +910,12 @@ pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
     let mut data = if profile.provider != "claude" && same && !refresh
         && now().saturating_sub(cached["data"]["checked_at"].as_u64().unwrap_or(0)) < 60
     {
+        if profile.provider == "agy"
+            && cached["data"]["status"] == "ok"
+            && !super::agy_catalog::has_models_cache(config)
+        {
+            let _ = super::agy_catalog::models(config);
+        }
         cached["data"].clone()
     } else {
         let mut data = match profile.provider.as_str() {
@@ -908,6 +923,7 @@ pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
             "claude" => claude(config, &home, native, if same { &cached["data"] } else { &Value::Null })?,
             "kimi" => inspect_kimi(&home, kimi.as_ref().expect("selected Kimi inspection")),
             "dsh" => dsh(&home),
+            "agy" => super::agy_catalog::inspect_usage(config),
             "opencode"=>json!({"status":"configured","source":"OpenCode","identity":{},"windows":[],"reason":"OpenCode uses its native inference-provider configuration; quota inspection is not available"}),
             _ => Value::Null,
         };

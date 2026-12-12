@@ -357,7 +357,14 @@ pub(crate) fn lookup(value: &Value) -> Result<Value> { lookup_scoped(value,false
 pub(crate) fn lookup_scoped(value: &Value, windows_mobile: bool) -> Result<Value> {
     let (name, id) = validate_lookup(value)?;
     let _guard = lock(None)?;
-    if native_archive_store::named(name).is_none() {
+    let native_only = if native_archive_store::named(name).is_none() {
+        false
+    } else if native_archive_store::is_hybrid_legacy(name) {
+        native_archive_store::RETIRED_AGY.contains(id)?
+    } else {
+        true
+    };
+    if !native_only {
         let path = archive::path(id)?;
         if !fs::symlink_metadata(&path).map_err(|e| e.to_string())?.file_type().is_file() {
             return Err("archive record is not a regular file".into());
@@ -552,7 +559,12 @@ fn encode_cursor(q: &Query, catalog: &str, at: f64, id: &str, newer: bool) -> Re
 }
 
 /// The archive records of listed rows: read under the catalog lock.
-fn records_of(db: &Connection, rows: &[Listed], limit: u64) -> IndexResult<Vec<Value>> {
+fn records_of(
+    db: &Connection,
+    rows: &[Listed],
+    limit: u64,
+    attached_aliases: &[&'static str],
+) -> IndexResult<Vec<Value>> {
     rows.iter()
         .take(limit as usize)
         .map(|(id, name, _)| {
@@ -561,7 +573,19 @@ fn records_of(db: &Connection, rows: &[Listed], limit: u64) -> IndexResult<Vec<V
                     .into_iter()
                     .find(|(kind, _, _)| *kind == provider)
             });
-            if let Some((_, alias, store)) = attached {
+            if let Some((kind, alias, store)) = attached {
+                if kind == "agy" {
+                    if attached_aliases.contains(&alias) {
+                        if let Some(row) = store
+                            .attached_by_id(db, alias, id)
+                            .map_err(|error| error.with_context(format_args!("{name}: cannot read archive {id}")))?
+                        {
+                            return archive::validate_native_body(name, Some(row))
+                                .map_err(|error| IndexError::from(format!("{name}: cannot read archive {id}: {error}")));
+                        }
+                    }
+                    return Ok(archive::read_archive_file(name, id)?);
+                }
                 return store
                     .attached_by_id(db, alias, id)
                     .and_then(|row| archive::validate_native_body(name, row).map_err(Into::into))
@@ -693,9 +717,10 @@ fn native_stores() -> [(&'static str, &'static str, native_archive_store::Store)
 
 /// One pinned view joins the bounded catalog pages without changing any
 /// legacy tables or mixing native providers into Windows mobile requests.
-fn attach_native(db: &Connection, mut catalog: String) -> IndexResult<String> {
+fn attach_native(db: &Connection, mut catalog: String) -> IndexResult<(String, Vec<&'static str>)> {
     let mut select = String::from("SELECT id, name, at, search FROM main.archive_rows");
     let mut changed = false;
+    let mut attached_aliases = Vec::new();
     for (_, alias, store) in native_stores() {
         if let Some(id) = store.attach(db, alias)? {
             select.push_str(&format!(" UNION ALL SELECT id, name, at, search FROM {alias}.archive_rows"));
@@ -705,12 +730,13 @@ fn attach_native(db: &Connection, mut catalog: String) -> IndexResult<String> {
                 query_hash(&format!("{catalog}\n{id}"))
             };
             changed = true;
+            attached_aliases.push(alias);
         }
     }
     if changed {
         sql(db.execute_batch(&format!("CREATE TEMP VIEW archive_rows AS {select}")))?;
     }
-    Ok(catalog)
+    Ok((catalog, attached_aliases))
 }
 
 fn page_with_bounds(
@@ -737,9 +763,11 @@ fn page_with_bounds(
         [],
         |r| r.get(0),
     ))?;
-    let catalog = if include_native {
+    let (catalog, attached_aliases) = if include_native {
         attach_native(&db, catalog)?
-    } else { catalog };
+    } else {
+        (catalog, Vec::new())
+    };
     let cursor = if q.cursor.is_empty() {
         None
     } else {
@@ -761,7 +789,7 @@ fn page_with_bounds(
         } else {
             w.rows.clone()
         };
-        let records = records_of(&db, &nearest, q.limit)?;
+        let records = records_of(&db, &nearest, q.limit, &attached_aliases)?;
         drop(db);
         drop(_guard); // Journal summaries never block live hooks or lifecycle writers.
         let mut sessions = sessions_of(&nearest, &records, marks, name_taken, replies)?;
@@ -836,7 +864,7 @@ fn page_with_bounds(
     } else {
         total
     };
-    let records = records_of(&db, &rows, q.limit)?;
+    let records = records_of(&db, &rows, q.limit, &attached_aliases)?;
     drop(db);
     drop(_guard); // Journal summaries never block live hooks or lifecycle writers.
     let sessions = sessions_of(&rows, &records, marks, name_taken, replies)?;
@@ -883,7 +911,7 @@ fn page_with_bounds(
 }
 
 fn supported_provider(provider: &Value) -> bool {
-    matches!(provider.as_str(),Some("codex"|"claude"|"kimi"))
+    matches!(provider.as_str(), Some("codex" | "claude" | "kimi" | "agy"))
 }
 /// The authoritative archive reader already rejects providers outside AGENTS
 /// before indexing/counting. Keep its bounded totals and cursors unchanged.

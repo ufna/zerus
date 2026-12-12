@@ -24,6 +24,7 @@ import { activityReadOnly, type ActivitySource } from "../../store/activitySourc
 import { archiveActivity } from "../../store/archiveActivity";
 import { catalog, computerOffline } from "../../store/catalog";
 import { copyIdentity, detailsFor, followedFor } from "../../store/actions";
+import { isRetiredAgy } from "./types";
 import { headerClearSlot, sessionIdentity } from "./actions-ui";
 import { actionEntries, copyEntries, freshActionEntry, switchEntry } from "./ActionDialogs";
 import { snapshotOf } from "./actions-ui";
@@ -105,7 +106,7 @@ function Header() {
   const act = createMemo(() => actionEntries(s(), details()));
   const copies = createMemo(() => copyEntries(s(), details()));
   const mark = createMemo(() => markEntry(s()));
-  const slot = () => headerClearSlot(!subagentOpen() && s().cmd !== "agy", s().state);
+  const slot = () => headerClearSlot(!subagentOpen() && !isRetiredAgy(s(), details()), s().state);
   const fresh = createMemo(() => freshActionEntry(s(), true));
   // Clear session goes through the composer's clear_context (Qt's clearContext): its dialog shows the identity it sends back.
   const clear = () => composer.view()?.clear;
@@ -199,9 +200,10 @@ createRoot(() => {
   // The inputs of terminal_status as one string: a row change that leaves them alone calls nothing.
   const inputs = createMemo(() => {
     const s = selected();
-    if (!s || s.cmd === "agy") return undefined;
+    if (!s) return undefined;
     const followed = followedFor(s.key);
     const details = detailsFor(s, !computerOffline(s.computer), followed);
+    if (isRetiredAgy(s, followed.value ?? details)) return undefined;
     return JSON.stringify([s.key, s.name, s.runId, s.terminalConversationId ?? s.conversationId, s.cmd, s.state, s.terminalSupported, s.terminalReported, s.terminalAttachSupported,
       s.terminalAttachReported, !computerOffline(s.computer), followed.value ?? details ?? null]);
   });
@@ -255,15 +257,16 @@ const teamTab = () => {
 
 const tabs = () => {
   const count = processes.view()?.count ?? 0;
+  const s = selected();
+  const retired = isRetiredAgy(s, s ? followedFor(s.key).value : undefined);
   const all = [
     { id: "activity" as const, label: tr("Activity"), show: true },
-    { id: "terminal" as const, label: tr("Terminal"), show: selected()?.cmd !== "agy" && !!terminalTexts()?.supported && !subagentOpen() },
-    { id: "native" as const, label: tr("Native UI"), show: selected()?.agent === "deepseek" && !subagentOpen() },
+    { id: "terminal" as const, label: tr("Terminal"), show: !retired && !!terminalTexts()?.supported && !subagentOpen() },
+    { id: "native" as const, label: tr("Native UI"), show: s?.agent === "deepseek" && !subagentOpen() },
     processesTab(flag("processes/enabled"), count),
     { id: "taskview" as const, label: tr("Task View"), show: detailTab() === "taskview" && !!selectedTask() },
     teamTab(),
   ];
-  const s = selected();
   return s ? detailTabs(s.key, all) : all;
 };
 

@@ -16,6 +16,33 @@ fn text(path: &Path) -> Option<String> {
 fn native(provider: &str, home: &Path, claude_native: &Path) -> Option<(&'static str, String)> {
     match provider {
         "opencode" => opencode::native(home),
+        "agy" => {
+            let raw = text(&home.join("settings.json"))?;
+            let data: Value = if raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&raw).ok()?
+            };
+            let tool_perm = data["toolPermission"].as_str().unwrap_or("");
+            if tool_perm == "always-proceed" {
+                return Some(("bypass", "Always-proceed tool permission".into()));
+            }
+            if tool_perm == "strict" {
+                return Some(("default", "Strict review for every tool".into()));
+            }
+            let agent_mode = match data.get("agentMode") {
+                Some(Value::String(s)) => s.as_str(),
+                None => "auto",
+                _ => return None,
+            };
+            Some(match agent_mode {
+                "auto" => ("auto", "Auto mode: edits and safe commands auto-approved".into()),
+                "accept-edits" => ("default", "Accept-edits mode: workspace edits auto-approved".into()),
+                "plan" => ("plan", "Plan mode".into()),
+                "" => ("default", "Default mode: prompts for edits and commands".into()),
+                other => ("unknown", other.into()),
+            })
+        }
         "claude" => {
             let data = claude_settings::preview(claude_native, home).ok()?;
             let mode = data["permissions"]["defaultMode"].as_str().unwrap_or("default");
@@ -73,5 +100,20 @@ mod tests {
         assert_eq!(native("claude",home,home).unwrap(),("bypass","bypassPermissions".into()));
         let bytes = fs::read(&path).unwrap();
         assert!(native("dsh",home,home).is_none()); assert_eq!(fs::read(&path).unwrap(),bytes);
+
+        // Antigravity settings.json mapping
+        let agy_home = tempfile::tempdir().unwrap();
+        let agy_settings = agy_home.path().join("settings.json");
+        assert_eq!(native("agy", agy_home.path(), home).unwrap().0, "auto");
+        fs::write(&agy_settings, r#"{"toolPermission":"always-proceed"}"#).unwrap();
+        assert_eq!(native("agy", agy_home.path(), home).unwrap().0, "bypass");
+        fs::write(&agy_settings, r#"{"toolPermission":"strict"}"#).unwrap();
+        assert_eq!(native("agy", agy_home.path(), home).unwrap().0, "default");
+        fs::write(&agy_settings, r#"{"agentMode":"accept-edits"}"#).unwrap();
+        assert_eq!(native("agy", agy_home.path(), home).unwrap().0, "default");
+        fs::write(&agy_settings, r#"{"agentMode":"plan"}"#).unwrap();
+        assert_eq!(native("agy", agy_home.path(), home).unwrap().0, "plan");
+        fs::write(&agy_settings, r#"{"agentMode":""}"#).unwrap();
+        assert_eq!(native("agy", agy_home.path(), home).unwrap().0, "default");
     }
 }
