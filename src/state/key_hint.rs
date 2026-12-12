@@ -77,11 +77,46 @@ impl Hint {
         self.action(key).is_some_and(|action| CONFIRMING.contains(&action))
     }
 
+    /// Whether a binding gives a modified key (`ctrl+g`, `shift+tab`, …) an
+    /// action that begins with `edit`.
+    pub fn edits(&self) -> bool {
+        self.bindings.iter().any(|binding| {
+            binding.action.starts_with("edit") && binding.keys.iter().any(|key| key.contains('+'))
+        })
+    }
+
+    /// The bindings in canonical form: each binding's keys joined by `/`, a
+    /// colon and its action, parted by ` · `. Two hints that differ only in
+    /// letter case or spacing have the same form.
+    pub fn canonical(&self) -> String {
+        self.bindings
+            .iter()
+            .map(|binding| format!("{}:{}", binding.keys.join("/"), binding.action))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
     fn named(&self, key: &str) -> Option<&Binding> {
         self.bindings
             .iter()
             .find(|binding| binding.keys.iter().any(|name| name == key))
     }
+}
+
+/// Whether a row ends inside a binding, so the row under it continues the
+/// same hint: after `·`, after a key token, or after `to` or `for`.
+pub(super) fn cut(row: &str) -> bool {
+    let row = row.trim();
+    if row.is_empty() {
+        return false;
+    }
+    if row.ends_with('·') {
+        return true;
+    }
+    let words: Vec<&str> = row.rsplit('·').next().unwrap_or(row).split_whitespace().collect();
+    let keys = words.iter().take_while(|word| key(word).is_some()).count();
+    let link = words.last().is_some_and(|word| word.eq_ignore_ascii_case("to") || word.eq_ignore_ascii_case("for"));
+    keys == words.len() || (link && keys == words.len() - 1)
 }
 
 /// The bindings of the hint, each trimmed; empty ones are dropped.
@@ -284,6 +319,35 @@ mod tests {
             "enter to expand"] {
             assert!(!parse(hint).unwrap().confirms("enter"), "{hint}");
         }
+    }
+    #[test]
+    fn a_row_that_ends_inside_a_binding_is_cut() {
+        // Ink wraps a hint after the separator, after a key, or after "to" or "for".
+        for row in ["enter to", "esc", "tab to amend ·", "tab to amend · esc to", "tab to amend · esc",
+            "tab to amend · for", "·", "enter to confirm · ↑/↓", "to", "for", "esc to", "↑/↓ for"] {
+            assert!(cut(row), "{row}");
+        }
+        for row in ["", "   ", "enter to confirm", "tab to amend · esc to cancel", "❯ 1. Yes",
+            "Do you want to proceed?", "to cancel", "ctrl+ to cancel", "Notes to", "first for"] {
+            assert!(!cut(row), "{row}");
+        }
+    }
+    #[test]
+    fn an_edit_binding_names_a_modified_key_and_an_edit_action() {
+        let legend = parse("↑/↓ to navigate · enter to select · ctrl+g to edit in VS Code · esc to cancel").unwrap();
+        assert!(legend.edits());
+        assert!(parse("^g to edit · Return to save").unwrap().edits());
+        assert!(parse("shift+tab to edit the answer · esc to cancel").unwrap().edits());
+        assert!(!parse("enter to edit the command · esc to cancel").unwrap().edits());
+        assert!(!parse("ctrl+g to open settings · esc to cancel").unwrap().edits());
+    }
+    #[test]
+    fn the_canonical_form_joins_the_keys_and_the_action_of_each_binding() {
+        let hint = parse("Enter to Confirm · ESC to cancel").unwrap();
+        assert_eq!(hint.canonical(), "enter:confirm · esc:cancel");
+        assert_eq!(parse("↑/↓ to navigate").unwrap().canonical(), "up/down:navigate");
+        assert_eq!(parse("Press Enter to continue").unwrap().canonical(), "enter:continue");
+        assert_eq!(parse("Tab/Arrow keys to navigate").unwrap().canonical(), "tab/arrow:keys to navigate");
     }
     #[test]
     fn text_that_is_not_a_key_hint_is_none() {
