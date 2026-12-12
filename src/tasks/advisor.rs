@@ -350,7 +350,8 @@ pub(crate) fn prepare(config: &Config, here: &str) -> Result<Value> {
     })();
     Ok(match candidate {
         Ok(advisor) => json!({"status":"ready", "advisor":advisor.name,
-            "producer_reference":advisor.reference,"advisor_binding_id":bound.id}),
+            "producer_reference":advisor.reference,"advisor_binding_id":bound.id,
+            "session_turn_ready":crate::state::advisor_turn(config, &caller).is_some()}),
         Err(reason) => json!({"status":"unavailable","reason":reason.to_string()}),
     })
 }

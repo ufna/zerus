@@ -2607,6 +2607,7 @@ class AdvisorConsultation(DeliveryFixture):
         ready = from_requester("task", "advisor-binding", "--json", body={"op": "prepare"})
         self.assertEqual((ready["status"], ready["advisor"], ready["advisor_binding_id"]),
                          ("ready", advisor, binding["id"]))
+        self.assertIs(ready["session_turn_ready"], False)
         self.assertEqual(cli("inspect", ready["producer_reference"], "--summary")["run_id"], advisor_run)
         requester = json.loads(self.record_path.read_text())
         # json.dumps encodes these scalars as surrogate pairs on CLI stdin.
@@ -2729,6 +2730,9 @@ class AdvisorConsultation(DeliveryFixture):
         self.assertIn("confirmed current turn", from_requester("wait", "begin", "--json", body=ordinary, ok=False))
         self.confirm()
         self.admit_composer_turn(cli, from_requester, binding["id"])
+        current = from_requester("task", "advisor-binding", "--json", body={"op": "prepare"})
+        self.assertEqual(current["status"], "ready")
+        self.assertIs(current["session_turn_ready"], True)
         turn_wait = from_requester("wait", "begin", "--json", body=ordinary)
         self.assertIn("Do not execute changes", turn_wait["advisor_request"]["text"])
         self.assertEqual(from_requester("wait", "begin", "--json", body=ordinary)["advisor_request"],

@@ -7,7 +7,9 @@ Requester
 
 1. Run `printf '%s\n' '{"op":"prepare"}' | hgs task advisor-binding --json`.
    Proceed independently unless `ready` and `advisor_binding_id` matches
-   the binding in your current instructions.
+   the binding in your current instructions. For `advisor session-turn`,
+   also require `session_turn_ready: true`. The current turn needs verified
+   composer delivery before it can reserve a consultation.
 2. Run `hgs wait begin --json` with a fresh UUID as `request_id`, the returned
    `producer_reference` and `advisor_binding_id`, and your question as
    `consultation_summary` (up to 8,000 characters). Use label
