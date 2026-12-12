@@ -44,6 +44,7 @@ mod inventory {
         ("kimi_folder_trust", NativePrompt),
         ("kimi_cache_hint", NativePrompt),
         ("startup_terminal_choice", NativePrompt),
+        ("native_prompt", NativePrompt),
         ("codex_async", Optional),
         ("kimi_wire", Routes),
         ("kimi_plan_review", NativePrompt),

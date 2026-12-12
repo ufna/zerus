@@ -84,6 +84,15 @@ class TrustFixture(unittest.TestCase):
         p.update(updates)
         return p
 
+    def payload_for(self, card, n, **updates):
+        # An answer to the universal card of what the pane shows: option `n` in screen order.
+        p = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                 expected_conversation_id='', question_id=card['question_id'],
+                 expected_question_hash=card['question_hash'],
+                 answers=[dict(question_id='prompt', selected_option_ids=[str(n)], text='')])
+        p.update(updates)
+        return p
+
     def redraw(self, file, value, expected):
         (self.root/file).write_text(value)
         os.kill(self.record['pid'], signal.SIGUSR1)
@@ -173,13 +182,22 @@ class FolderTrust(TrustFixture):
         before=self.received();self.assertEqual(self.answer(payload),receipt)
         self.assertEqual(self.received(),before)
 
-    def test_unknown_output_after_bitwarden_is_not_answerable(self):
+    def test_unrelated_output_above_the_trust_panel_is_one_answerable_universal_card(self):
         self.tmux('resize-window','-t','='+self.name+':','-x','120','-y','50')
         prefix='Bitwarden master password:\nunlock: SOPS_AGE_KEY loaded for this session.\nrun_claude: secrets unlocked → launching claude\nUnrelated command output\n'
         self.redraw('prelude',prefix,'Unrelated command output')
-        self.assertNotIn('Unrelated',question_fixtures.terminal_only(self,'Accessing workspace:')['questions'][0]['body'])
-        self.answer(self.payload(),success=False)
+        state=self.inspect();card=state['pending_questions'][0]
+        self.assertEqual((card['source'],card['can_answer'],state['phase']),('native_prompt',True,'input'))
+        body=card['questions'][0]['body']
+        self.assertIn('17 tool permissions',body)
+        self.assertNotIn('Unrelated',body);self.assertNotIn('SOPS_AGE_KEY',body)
+        self.assertEqual([o['id'] for o in card['questions'][0]['options']],['1','2'])
         self.assertEqual(self.received(),b'')
+        receipt=self.answer(self.payload_for(card,2))
+        self.assertEqual(receipt['status'],'answered')
+        # The marked option on screen is No; Yes is the second: one arrow and one Enter.
+        self.assertEqual((self.root/'submitted').read_text(),'Yes, I trust this folder')
+        self.assertEqual(self.received(),b'\x1b[B\r')
 
     def test_trust_waits_for_verified_input_after_native_startup_transition(self):
         (self.root/'transition-input').touch()
@@ -228,12 +246,18 @@ class FolderTrust(TrustFixture):
         self.answer(self.payload(),success=False)
         self.assertEqual(self.received(),b'')
 
-    def test_changed_folder_and_run_reject_without_input(self):
+    def test_a_panel_for_another_folder_is_a_universal_card_the_stale_answer_does_not_reach(self):
+        stale=self.card
         self.answer(self.payload(expected_run_id='other'),success=False)
         self.redraw('folder','/other/folder','/other/folder')
-        question_fixtures.terminal_only(self,'Accessing workspace:')
+        state=self.inspect();card=state['pending_questions'][0]
+        self.assertEqual((card['source'],card['question_id']),('native_prompt','native-prompt:'+card['question_hash']))
+        self.assertNotEqual(card['question_id'],stale['question_id'])
+        self.assertIn('/other/folder',card['questions'][0]['body'])
         self.answer(self.payload(),success=False)
         self.assertEqual(self.received(),b'')
+        self.assertEqual(self.answer(self.payload_for(card,2))['status'],'answered')
+        self.assertEqual(self.received(),b'\x1b[B\r')
 
     def test_missing_acknowledgement_is_not_retried(self):
         (self.root/'hold-dialog').touch();p=self.payload()

@@ -65,7 +65,7 @@ Five inputs the tasks below do not exercise directly. Each has its test in the t
 **Interfaces:**
 - Produces: six committed screens. `native_frame::parse` reads each as an answerable frame: two notices, two header-topped choices without a key hint, one rule-topped choice with a hint, one folder-trust panel.
 
-- [ ] **Step 1: Capture in an isolated profile**
+- [x] **Step 1: Capture in an isolated profile**
 
 Scratch scripts live outside the repository (`/tmp/cc-midsession/capture-startup.sh` and `capture-key.sh` of 2026-12-12; rewrite them if they are gone). Private HOME, private tmux socket, `env -i HOME=… TERM=xterm-256color LANG=C.UTF-8 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ANTHROPIC_API_KEY=… ANTHROPIC_BASE_URL=http://127.0.0.1:1 /opt/claude-code/bin/claude`, a pane of 80x24. Only the theme chooser is confirmed inside that profile, with one Enter after its last row is drawn.
 
@@ -77,14 +77,14 @@ Scratch scripts live outside the repository (`/tmp/cc-midsession/capture-startup
 
 Sanitize each capture before it enters the repository: trailing spaces stripped, trailing blank rows dropped, the private folder replaced by `/work/example`, the key shown only as Claude prints it (`sk-ant-…` and its last 20 characters, here a synthetic one). Never commit a `machineID`, `userID` or path of the capture.
 
-- [ ] **Step 2: Add them to the frame inventory**
+- [x] **Step 2: Add them to the frame inventory**
 
 In `src/state/native_frame/tests.rs`, add the six names to `ANSWERABLE` (`[&str; 30]`).
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `every_committed_claude_screen_matches_its_expected_frame` passes with 30 answerable, 37 read-only and 31 no-frame screens. A capture that the frame model reads differently is a ruling with its screen printed in the ledger, not an edit of the rule to fit.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add tests/fixtures/claude-security-notes-2.1.346-*.txt tests/fixtures/claude-custom-key-2.1.346-80x24.txt tests/fixtures/claude-login-chooser-2.1.346-*.txt tests/fixtures/claude-folder-trust-2.1.346-80x24.txt src/state/native_frame/tests.rs
@@ -108,7 +108,7 @@ git commit -m "Capture the first-run frames of Claude Code 2.1.346"
   - `pub(super) fn detail(question: &Value) -> &'static str`
   - private: `fn card(record: &Value, frame: &Frame, drivable: bool) -> Option<Value>`, `fn hash(record: &Value, fingerprint: &str) -> String`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `native_prompt.rs`:
 
@@ -228,12 +228,12 @@ mod tests {
 
 In `tests/fixtures/claude-model-picker-2.1.327.txt` the fifth option's label is read from the screen; if it is not `Opus 4.8`, use the label the screen prints and say so in the ledger.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_prompt -- --test-threads=4`
 Expected: the module does not compile (no `card`, no `detail`); then with empty stubs returning `None`, all 7 fail.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```rust
 //! The prompt an agent prints that no reviewed parser reads: one card with the
@@ -248,12 +248,12 @@ Expected: the module does not compile (no `card`, no `detail`); then with empty 
 
 The notice's hint row: the frame keeps the hint's bindings, not its row. Give `Frame` one more field for it — `hint_row: Option<String>`, the hint's rows joined with one space, trimmed — filled by `claude::parse` in the first plan's module (a five-line change there; its `Shape` does not compare it).
 
-- [ ] **Step 4: Run them to verify they pass**
+- [x] **Step 4: Run them to verify they pass**
 
 Run: `cargo +1.100.1 test --locked --bin hgs native_prompt -- --test-threads=4 && cargo +1.100.1 test --locked --bin hgs native_frame -- --test-threads=4`
 Expected: `7 passed` and `35 passed`, no failure.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/native_prompt.rs src/state/mod.rs src/state/startup_choice.rs src/state/native_frame
@@ -271,7 +271,7 @@ git commit -m "Turn a native frame into the universal card"
 - Consumes: `test_input.InputTransport` (private socket, record, `script`, `tmux`, `wait_for`, `received`), `test_questions.Questions` (`inspect`, `answer`), the fixtures of Task 1.
 - Produces: `PromptFixture` with `show(name, marker)`, `show_text(text, marker)`, `card()`, `payload(option)` and `payload_for(card, option)`; the test classes `UniversalCard` and `UniversalAnswer`.
 
-- [ ] **Step 1: Write the fixture and the tests**
+- [x] **Step 1: Write the fixture and the tests**
 
 ```python
 #!/usr/bin/env python3
@@ -395,6 +395,7 @@ CUSTOM_KEY = 'claude-custom-key-2.1.346-80x24.txt'
 
 The release in these names, in the fake's default screen and in the `show(...)` calls is the one Task 1 captured from.
 
+```python
 class PromptFixture(unittest.TestCase):
     """A private terminal drawing one committed Claude frame, from `screen`."""
     script = fixtures.InputTransport.script
@@ -567,12 +568,12 @@ class UniversalAnswer(PromptFixture):
         self.assertEqual(self.received(), b'\r')
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run (from `tests/`, after `cargo +1.100.1 build --locked`): `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest -v test_native_prompt 2>&1 | tail -60`
 Expected: every test fails or errors on the card (`startup_terminal_choice`, read-only, or no card for the frames without a hint); `self.received()` is `b''` throughout: nothing is sent by a tree without the feature.
 
-- [ ] **Step 3: Commit the harness with its failing tests**
+- [x] **Step 3: Commit the harness with its failing tests**
 
 ```bash
 git add tests/test_native_prompt.py
@@ -596,7 +597,7 @@ This task only shows the card. `hgs answer` keeps refusing the source (`this que
 - Consumes: Task 2 (`native_prompt::at`, `native_prompt::detail`).
 - Produces: `pub(super) fn identity_record(original: &Value) -> Result<Value>` in `kimi_tui_choice` — everything `identity` checks except `input::checked_terminal`; `identity` calls it and then the terminal check. Tasks 2's callers are unchanged.
 
-- [ ] **Step 1: Write the unit test that guards recognition**
+- [x] **Step 1: Write the unit test that guards recognition**
 
 ```rust
 #[test]
@@ -613,12 +614,12 @@ fn a_claude_prompt_is_recognized_by_its_layout() {
 
 `recognized` is compiled on Linux and macOS only (`#[cfg(any(target_os = "linux", target_os = "macos"))]`): put the test under the same `cfg`.
 
-- [ ] **Step 2: Run it**
+- [x] **Step 2: Run it**
 
 Run: `cargo +1.100.1 test --locked --bin hgs startup_choice -- --test-threads=4`
 Expected: it passes on today's tree too. It is a guard, not the red test: it must keep passing after Step 3 deletes the notice special case, which is what proves that the layout loses no recognition. The red tests of this task are the four `UniversalCard` tests of the harness (Task 3, Step 2).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - `kimi_tui_choice.rs`: move the body of `identity` up to the terminal check into `pub(super) fn identity_record(original: &Value) -> Result<Value>`; `identity` becomes `identity_record(original).and_then(|record| input::checked_terminal(&record, false).map(|()| record))`.
 - `startup_choice.rs`:
@@ -629,12 +630,12 @@ Expected: it passes on today's tree too. It is a guard, not the red test: it mus
 - `parent_link.rs`: `PERSON_ONLY_QUESTIONS: [&str; 6]` gains `"native-prompt:"`.
 - `question_route/tests.rs`: `("native_prompt", NativePrompt)` in `CLASSES`.
 
-- [ ] **Step 4: Run the unit tests and the card tests**
+- [x] **Step 4: Run the unit tests and the card tests**
 
 Run: `cargo +1.100.1 build --locked && cargo +1.100.1 test --locked --bin hgs startup_choice -- --test-threads=4`, then from `tests/`: `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest -v test_native_prompt.UniversalCard`
 Expected: the unit test passes; `Ran 4 tests … OK`. `hgs answer` still refuses the read-only card in `test_a_divided_list…`, by the source.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/state/startup_choice.rs src/state/kimi_tui_choice.rs src/state/parent_link.rs src/desktop/question_route/tests.rs
@@ -657,14 +658,14 @@ git commit -m "Show a Claude prompt no reviewed parser reads as the universal ca
   - `pub(super) fn answer_frame(record, question, chosen, option_count, parse, acknowledged) -> Result<()>` in `kimi_tui_choice`
   - `pub(super) fn available(record: &Value, question: &Value) -> Result<()>` and `pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Result<()>` in `native_prompt`
 
-- [ ] **Step 1: Tighten the read-only refusal and see the answer tests fail**
+- [x] **Step 1: Tighten the read-only refusal and see the answer tests fail**
 
 In `tests/test_native_prompt.py`, `test_a_divided_list_is_read_only_and_gets_no_key`: `refusal = self.answer(self.payload('3'), success=False)` and `self.assertIn('read-only', refusal)` (the helper returns the command's stderr).
 
 Run (from `tests/`): `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest -v test_native_prompt 2>&1 | tail -40`
 Expected: the 8 `UniversalAnswer` tests fail and `test_a_divided_list…` fails on `'read-only'`: every refusal reads `this question has no native response identity; open Terminal`. `self.received()` is `b''` in each: nothing is sent by a tree without the answer path.
 
-- [ ] **Step 2: Implement**
+- [x] **Step 2: Implement**
 
 - `kimi_tui_choice::answer_frame` calls `navigate` with: confirmation guard `CLAUDE_CONFIRMATION_GUARD`, `expect_exit` true (the agent may exit after Enter, and the drivable state may settle until the two-second deadline), `queued` true (the next prompt acknowledges the answered one), no navigation settle, no handoff.
 - `native_prompt.rs`:
@@ -673,12 +674,12 @@ Expected: the 8 `UniversalAnswer` tests fail and `test_a_divided_list…` fails 
   - `answer(record, question, answers)`: `chosen` is 0 for `continue`, else the option id minus one; `option_count` is the number of the card's options; `acknowledged(screen)` is `!screen.trim().is_empty()`.
 - `questions.rs`: `"native_prompt"` in the dispatch allowlist and in the `tui_choice` list; `native_prompt::available` in the availability chain; `native_prompt::answer` in the answer chain.
 
-- [ ] **Step 3: Run the whole harness**
+- [x] **Step 3: Run the whole harness**
 
 Run (from `tests/`, after `cargo +1.100.1 build --locked`): `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest -v test_native_prompt 2>&1 | tail -40`
 Expected: `Ran 12 tests … OK`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/state/kimi_tui_choice.rs src/state/native_prompt.rs src/state/questions.rs tests/test_native_prompt.py
@@ -697,7 +698,7 @@ git commit -m "Answer the universal card with the native choice engine"
 - Modify: `tests/test_agent_hint_controls.py` (tests of the two functions)
 - Test: `tests/test_native_prompt.py` (one more test)
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/test_native_prompt.py`:
 
@@ -902,12 +903,12 @@ class HintContract(PromptFixture):
 
 `payload_for(card, n)` on `TrustFixture` answers the universal card: `answers=[dict(question_id='prompt', selected_option_ids=[str(n)], text='')]` with that card's id and hash.
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run (from `tests/`): `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest test_agent_hint_controls test_claude_theme test_claude_trust test_native_prompt 2>&1 | tail -40`
 Expected: the three new `test_agent_hint_controls` tests fail (`unrecognized startup consent`, or a raised refusal where the harness should wait); `test_the_hint_contract_harness…` fails the same way; the rewritten theme and trust tests pass where the card is concerned (Tasks 4 and 5 are in) and are the regression record from here on.
 
-- [ ] **Step 3: Implement the harness**
+- [x] **Step 3: Implement the harness**
 
 `tests/test_agent_hint_native.py`:
 
@@ -915,12 +916,12 @@ Expected: the three new `test_agent_hint_controls` tests fail (`unrecognized sta
 - `readonly_startup_frame(card, binding)`: before the existing check, when `binding.get('agent') == 'claude'` and `card.get('source') == 'native_prompt'`, return `readonly_native_prompt(card, binding)`.
 - New `readonly_native_prompt(card, binding)`: the same identity checks as the existing function for run, agent_id, conversation, hash and bounds; `can_answer` false, `answer_transport` `''`, `tool_call_id` `native_prompt`, reason `Answer this in Terminal.`, id `native-prompt:<hash>`; one item with keys among `id, header, question, body, multi_select, allow_other, options`, `id` `prompt`, `header` `Terminal`, a non-empty `question` of at most 1024 characters, a `body` of at most 32768, at most 16 options, each a dict whose keys are `id, label` or `id, label, description`, all strings with the existing bounds (`id` 1 to 64, `label` and `description` 1 to 1024 characters).
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run (from `tests/`): `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest test_agent_hint_controls test_claude_theme test_claude_trust test_native_prompt test_questions 2>&1 | tail -12`
 Expected: `OK` for each module.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tests/test_agent_hint_native.py tests/test_agent_hint_controls.py tests/test_claude_theme.py tests/test_claude_trust.py tests/test_questions.py tests/test_native_prompt.py
@@ -939,7 +940,7 @@ git commit -m "Teach the harnesses the universal card"
 - Modify: `mobile/ios/ZerusKit/Sources/ZerusKit/Questions.swift`, `mobile/ios/Zerus/Conversation/QuestionCard.swift`
 - Test: `mobile/ios/ZerusKit/Tests/ZerusKitTests/QuestionsTests.swift`
 
-- [ ] **Step 1: Write the failing desktop core tests**
+- [x] **Step 1: Write the failing desktop core tests**
 
 `client/core/tests/questions.rs`:
 
@@ -988,23 +989,23 @@ fn a_body_refresh_keeps_a_universal_cards_form() {
 
 `client/core/src/desktop/question_route_tests.rs`: add `("question_id", json!("native-prompt:hash"))` to the list of refusals of the person-only test (the one that already refuses `("question_id", json!("kimi-cache:hash"))`): that test is Review Focus line 5.
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `cd client/core && cargo +1.100.1 test --locked --test questions --test actions universal; cargo +1.100.1 test --locked --lib native_prompt`
 Expected: the questions tests fail (`Continue` stays untranslated or `submit` is hidden for an unknown source), the actions test fails with `NOT_READY`, the route test fails.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - `questions.rs`: `TERMINAL_ONLY: [&str; 11]` and `REFRESHED: [&str; 4]` gain `"native_prompt"`; `const CONTINUE: &str = crate::source!("Continue");`; in the options map of `card`, the label is `Text::new(CONTINUE)` when `question.source == "native_prompt" && option.id == "continue"`, else `Text::verbatim(option.label.clone())`.
 - `actions.rs`: `startup_request` also accepts `source == "native_prompt" && transport == "claude_tui" && id == format!("native-prompt:{hash}")`.
 - `question_route.rs`: `PERSON_ONLY: [&str; 7]` gains `"native-prompt:"`.
 
-- [ ] **Step 4: Run the client checks**
+- [x] **Step 4: Run the client checks**
 
 Run: `cd client/core && cargo +1.100.1 test --locked` and `cd client && npm test -- i18n`
 Expected: all pass. `Continue` is in `client/src/i18n.ru.json` (line 1294) and in the English catalog, so the coverage tests pass without a catalog change.
 
-- [ ] **Step 5: iOS**
+- [x] **Step 5: iOS**
 
 In `Questions.swift` of `ZerusKit`:
 
@@ -1029,7 +1030,7 @@ In `QuestionsTests.swift`:
 
 Run: none on this machine (no Swift toolchain): CI compiles iOS for this pull request. Say so in the commit and the report.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add client/core/src/questions.rs client/core/src/actions.rs client/core/src/desktop/question_route.rs client/core/tests/questions.rs client/core/tests/actions.rs client/core/src/desktop/question_route_tests.rs mobile/ios/ZerusKit mobile/ios/Zerus
@@ -1045,7 +1046,7 @@ git commit -m "Answer the universal card from the desktop and read it literally 
 - Modify: `tests/test_claude_theme_native.py` (`launch` takes `profile_extra`; the login assertion)
 - Test: `tests/test_claude_notice_native.py`
 
-- [ ] **Step 1: Write the failing native scenario**
+- [x] **Step 1: Write the failing native scenario**
 
 `tests/test_claude_theme_native.py`: `profile={'theme':theme}` becomes `profile={**getattr(self,'profile_extra',{}),'theme':theme}`; the assertion that forbids onboarding and trust bypasses stays. In `confirm`, the last two lines become:
 
@@ -1127,12 +1128,12 @@ class NativeClaudeNotice(Base):
         self.assertEqual(self.keys(), [['send-keys', '-t', record['pane'], 'Enter']])
 ```
 
-- [ ] **Step 2: Run to verify it passes on the feature tree and fails without it**
+- [x] **Step 2: Run to verify it passes on the feature tree and fails without it**
 
 Run (from `tests/`, after `cargo +1.100.1 build --locked`): `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs HGS_CLAUDE_TEST_BIN=/opt/claude-code/bin/claude python3 -m unittest -v test_claude_notice_native test_claude_theme_native 2>&1 | tail -30`
 Expected: `OK`; the notice module runs its 2 tests. Not run red separately: on main the notice is the read-only `startup_terminal_choice` card that `tests/test_claude_theme.py` pins on the base tree, and the red of this feature is the scripted red of Task 3.
 
-- [ ] **Step 3: The native suites**
+- [x] **Step 3: The native suites**
 
 Run (from `tests/`), one at a time, in the background, each with `HGS_TEST_BIN=$PWD/../target/debug/hgs`:
 
@@ -1142,7 +1143,7 @@ Run (from `tests/`), one at a time, in the background, each with `HGS_TEST_BIN=$
 
 Check `claude --version` and `/var/log/pacman.log` first: a system upgrade can change the agent between two runs.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add tests/test_claude_notice_native.py tests/test_claude_theme_native.py
@@ -1158,7 +1159,7 @@ git commit -m "Answer the first-run security notice of official Claude Code from
 - Modify: `docs/superpowers/specs/2026-12-11-universal-native-prompts-design.md` (status line; section 9's first answerable condition; the D2 notes)
 - Modify: `docs/superpowers/plans/2026-12-12-native-frame-model.md`, `docs/superpowers/plans/2026-12-12-universal-native-card.md` ("As executed" sections)
 
-- [ ] **Step 1: Documentation**
+- [x] **Step 1: Documentation**
 
 `docs/reference.md`: replace the paragraph that begins `Any other chooser before a conversation exists` with one that states the universal card for Claude: its source, what it shows (the agent's own title, text and options; the label `Continue` is Zerus's), when it is answerable (a complete frame whose Enter confirms: a `Press Enter to continue` notice, or a choice that is not divided, multi-select or offered with an edit key, with a key hint or without), that a divided list, the `/model` picker and a panel of a session that is not a fresh first message are shown read-only with **Open Terminal**, and that Codex and Kimi keep the read-only fallback until D4. Keep the sentences on the Bitwarden and Keychain notices. Describe the 2.1.346 frames (theme, custom-key prompt, notice, trust; login chooser without credentials).
 
@@ -1166,16 +1167,68 @@ git commit -m "Answer the first-run security notice of official Claude Code from
 
 The spec: the status line becomes revision 5 (2026-12-12) naming both plans; section 9's first answerable condition loses `and prints a key hint`, which contradicted section 8.2, section 10 and the owner's third decision; section 9 gains the fresh-first-message condition (Decision 1); section 8.6's `Ask` sentence takes the exact form of the first plan's Decision 6.
 
-- [ ] **Step 2: Clippy and the unit tests**
+- [x] **Step 2: Clippy and the unit tests**
 
 Run: `cargo +1.100.1 clippy --locked --all-targets -- -D warnings && cargo +1.100.1 test --locked --bin hgs state:: -- --test-threads=4 && (cd client/core && cargo +1.100.1 clippy --locked --all-targets -- -D warnings && cargo +1.100.1 test --locked)`
 Expected: clippy clean twice; `state::` all passed (2641 before this plan plus its 8 tests); the core tests all pass.
 
-- [ ] **Step 3: The scripted neighbours**
+- [x] **Step 3: The scripted neighbours**
 
 Run (from `tests/`, after `cargo +1.100.1 build --locked`): `env -u HGS_SESSION -u HGS_RUN_ID HGS_TEST_BIN=$PWD/../target/debug/hgs python3 -m unittest test_native_prompt test_claude_theme test_agent_hint_controls test_accounts test_answer_channel test_answer_channel_termination_fence test_answer_observe test_claude_approval_guard test_claude_hook_caller test_claude_interrupt_fixture test_claude_marketplace_fixture test_claude_permission test_claude_permission_fixture test_claude_resume test_claude_trust test_clear_context test_codex_goal_resume test_codex_trust test_input test_listing_index test_model_api_fixture test_native_records test_pause test_questions test_recovery test_session_actions test_session_switch test_windows_native_agents test_windows_native_synchronization`
 Expected: the 747 tests and 28 skips of the 27 modules plus this plan's modules, and exactly 1 failure: `test_pause.SessionIdentity.test_a_fresh_launch_over_a_confirmed_session_is_a_new_session`, the caller proof refusing a command run from inside an agent session. Any other failure is a defect of this plan: a fake agent in another module whose screen the frame model now reads as a prompt.
 
-- [ ] **Step 4: Commit and record**
+- [x] **Step 4: Commit and record**
 
 Commit the documentation: `git commit -am "Document the universal card"`; append the "As executed" section with every ledgered `Ruling:` line verbatim, then hand the branch to the final review of the executing skill. The report names what was not run locally: iOS (no Swift toolchain), the Windows frames, and the opt-in agent-hint contract (`tests/test_agent_hint_native.py`, which runs in CI on the pinned releases after the `native-agent-hint` label).
+
+
+## As executed (2026-12-12)
+
+The plan ran inline in one working tree after the first plan's merge: one commit per task, one for a finding of Task 8 (`53e77b852`, an action of a key hint loses the punctuation at its ends), one for the two fixes of the final review (`e47752831`) and this record. The frame module has 38 tests and lists 100 committed Claude screens (32 answerable, 37 read-only, 31 none); the card module has 8; the scripted harness `tests/test_native_prompt.py` has 16. The final review by a fresh reviewer found Critical 0, Important 2 and Minor 5; both Important findings are fixed and the five minors are deferred below. Clippy is clean for `hgs` and for `client/core`; `state::` has 2658 unit tests; the client core's whole suite and the web client's i18n tests pass. On official Claude Code the seven prompt suites pass on 2.1.346, 2.1.314 and 2.1.296 (`Ran 94 tests … OK` each, before and after the grammar change), the notice scenario passes on the same three releases (2 tests each), and the theme suite passes on 2.1.314 while three of its nine tests fail on 2.1.346 by a change of the release (Task 8's fourth ruling). The plan's 29 scripted neighbour modules run with exactly the one expected refusal of the caller proof. Not run on this machine: iOS (no Swift toolchain), the Windows frames, the opt-in agent-hint contract.
+
+### Rulings, review fixes and deferred minors as recorded
+
+Every line with a decision from the execution ledger, verbatim; the ledger itself is not committed.
+
+- Task 1: Ruling: the six screens are the captures this session took in an isolated profile on 2026-12-12 at 02:08–02:10, not a new capture — the installed release is the same 2.1.346 (binary of 00:17) — cost if wrong: none; Task 8 runs the notice scenario against the live agent.
+- Task 2: Ruling: the brief's picker label (`Opus 4.8`) is not what `claude-model-picker-2.1.327.txt` prints; the test asserts the first option's label as the screen prints it (`Default (recommended) ✔ Use the default model (currently Opus 5.5) · $4/$20 per Mtok`), as the brief allows — cost if wrong: none.
+- Task 2: Ruling: the brief's hash test changed `conversation_id` and expected a card; `startup_choice::eligible` gives no card to a record that has a conversation, as the brief's next test pins. The field stays in the hash (spec 9) and leaves the test's list — cost if wrong: none; it is the same for every card this plan produces.
+- Task 2: Ruling: the last assertion of `only_claude_before_a_conversation_gets_the_card` unwrapped the parser's result for a notice above the composer, a screen that is no frame; it now asserts that the screen is no frame — cost if wrong: none.
+- Task 3: Ruling: the plan's Task 3 opened no code fence for the second half of `tests/test_native_prompt.py` (after the sentence about the release), so the brief script could not see the Task 4 heading — the opening fence is restored in the plan (commit with Task 3) — cost if wrong: none.
+- Task 4: Ruling: the brief says the guard `a_claude_prompt_is_recognized_by_its_layout` passes on today's tree; it fails there on the notice, because `recognized` is the generic parser alone and only `current`'s special case read the notice — so it was the red test of this task's `recognized` change (RED on the notice, GREEN after) — cost if wrong: none.
+- Task 4: Ruling: the harness pane of the transport is 30 rows and the first-run theme fixture has 37 rows of text, so the theme panel was scrolled off and no theme card could appear; `PromptFixture.setUp` resizes the pane to 240x60, so every committed frame is drawn whole — cost if wrong: none; the harness checks cards and answers, not the product's handling of a prompt taller than its pane (decision 9).
+- Task 5: Ruling: the plan did not list `startup_question_id` in `src/state/questions.rs`: an answer request may name no conversation only for a startup question id, so every answer was refused with "question identities are required" — `native-prompt:` joins the list — test the_answer_request_reader_requires_identities_but_a_startup_conversation RED → GREEN — cost if wrong: none.
+- Task 5: Ruling: the receipt of a universal card's answer is the existing terminal-choice receipt, which names no transport (the plan's Global Constraints and spec 10.4); the plan's harness asserted `receipt['transport']` — that part of the assertion is dropped — cost if wrong: none.
+- Task 5: Ruling: a card whose frame changed is refused by the dispatcher as "question is no longer pending; refresh before answering", before `available` runs; the plan's test expected `available`'s message there. The test asserts the refusal the CLI gives, and the rule of `available` is pinned by the unit test a_changed_or_read_only_frame_refuses_the_answer over a pure `shown(record, question, screen)` — cost if wrong: none.
+- Task 5: Ruling: `available` also refuses a card that was produced read-only (`can_answer` false) while the frame on screen takes one Enter — the brief's rule read the frame only; the client holds a card without an answer control — cost if wrong: an answer sent a moment after the terminal became drivable is refused until the client refreshes.
+- Task 5: Ruling: the engine's rule that one arrow moves the highlight exactly one listed row made the real option under a split label unreachable too (the harness proved it: "delivery uncertain" after one arrow), which the first plan's Task 4 ruling did not foresee — `navigate` takes `skips_rows`, true for the universal card only: after an arrow any highlight further toward the chosen index counts as arrived; Enter still follows only an observed highlight equal to the chosen index; every existing caller passes false — cost if wrong: an arrow that overshoots on a reviewed chooser, which none of them allows with this mode.
+- Task 5: Ruling: the wrapped capture of the first plan's `WRAPPED_OFFER` constant is committed as `tests/fixtures/claude-auto-mode-wrapped-46-2.1.346.txt`, because the harness needs it as a file; the Rust test includes it and the inventory counts 31 answerable — cost if wrong: none.
+- Task 5: Ruling: the harness's replay assertion built a new payload (a new request id) for its second call; a replay is the same payload, as the trust harness does — fixed — cost if wrong: none.
+- Task 5: Ruling: the harness's fake left the cursor after its last row; Zerus reports a sendable first message only when the cursor waits in the composer's input row (as the theme harness draws it), so the fake places it there for the composer — cost if wrong: none.
+- Task 6: Ruling: `terminal_only` of `tests/test_questions.py` stays: the brief calls its two uses in `test_claude_trust.py` its last, but `test_codex_trust.py` and `test_kimi_trust.py` still use it — cost if wrong: none.
+- Task 6: Ruling: the rewritten theme test expects the re-wrapped notice with its row indentation (`'only use it with\n    code you trust'`); the frame's shown rows are trimmed (spec 8.10, the first plan's decision 3), so the test asserts `'only use it with\ncode you trust'` — cost if wrong: none.
+- Task 6: Ruling: the rewritten trust tests expect one Enter alone for Yes; on the committed trust screen the marked option is `No, exit` and `Yes, I trust this folder` the second, so the universal card's answer is one arrow and one Enter (`b'\x1b[B\r'`) — cost if wrong: none.
+- Task 7: Ruling: the brief places the actions test in `client/core/tests/actions.rs`, "next to the test that answers a claude_usage_limit card without a conversation"; there is no such test there — the startup-request test is `actions::tests::answer_input_is_qts` in `client/core/src/actions.rs`, with a `claude_folder_trust` card, and the universal cases (an exact card accepted, the same card with another transport refused, a near-miss id refused) stand next to it — cost if wrong: none.
+- Task 7: Ruling: the brief's `assert_eq!((option.label.source.as_ref(), option.label.english()), ("Continue", "Continue"))` compares a `String` with a `&str`; it is two assertions — cost if wrong: none.
+- Task 8: Ruling: the brief's receipt assertion reads `transport`; the receipt of a universal card's answer is the terminal-choice receipt, which names no transport — the test asserts the receipt's `status` and `question_id` — cost if wrong: none.
+- Task 8: Ruling: the brief's `Base` is a subclass of the theme fixture and the loader collects it too, so the notice module ran 20 tests (the theme suite's nine, twice) where the plan expects its 2, and under the fixture-key profile the inherited `confirm` waits for a login chooser that never comes — the base shadows the theme fixture's test names with `None`, which the loader cannot call (a copy of its members breaks their zero-argument `super()`, as the first re-run showed) — cost if wrong: none; the notice scenario covers the theme-then-notice order itself.
+- Task 8: Ruling: the plan lists no CI suite for the new scenario; `'test_claude_notice_native.NativeClaudeNotice'` joins the Claude suites of `scripts/ci/agent-compatibility.py`, so the latest release runs it in CI (CLAUDE.md: native changes need real-agent coverage for the latest release) — test_claude_runs_its_first_run_notice_scenario_with_the_latest_release RED → GREEN; module 45 tests OK — cost if wrong: one more native scenario in CI's Claude job, about ten seconds.
+- Task 8: Ruling: the native theme suite's three dark-based tests fail on the installed 2.1.346 for a reason no build influences: the release marks `Auto (match terminal)` for a stored `theme: dark`, where 2.1.314 and 2.1.296 mark `Dark mode` (direct launch without hgs, 2026-12-12 17:00; `light`, `*-daltonized` and `*-ansi` are honoured). The plan's `OK` cannot hold there. The three tests are left as they are and reported with the six that pass: the theme suite is another deliverable's, and no stored value marks plain Dark mode on 2.1.346 — cost if wrong: the native theme suite stays red on 2.1.346 until its owner adapts it.
+- Task 8: Ruling: Claude Code 2.1.296 and 2.1.314 print the notice's hint as `Press Enter to continue…` and the first plan's grammar read the action `continue…`, so the notice was a read-only card on both releases (found by the notice scenario on 2.1.314, which the plan does not require). An action loses the punctuation at its ends (`key_hint::binding`), the 2.1.314 notice is committed as an answerable fixture and the three notices are one prompt — an_action_ends_before_its_punctuation, the inventory and the card test RED → GREEN; commit 53e77b852 — cost if wrong: an action whose meaning changes with punctuation at its end is read as the plain action; no committed screen has one.
+- Task 9: Ruling: `docs/reference.md` names no delivery (the brief's "until D4"): it says that Codex and Kimi keep the read-only fallback for a chooser no reviewed parser reads, which is what the reference reader can act on — cost if wrong: none; the spec and the plan carry the delivery names.
+- Final: fixed Review Focus 4 was half proven: the card under a terminal the agent does not own was tested only by passing `drivable=false` to the card builder, never through a live session — test_a_terminal_the_agent_does_not_own_shows_the_same_card_read_only: a scripted agent that leaves input mode while the notice stays on screen shows the same card read-only, its answer is refused with no key, and the same card takes one Enter once the agent owns its terminal again; RED against a mutation that requires the drivable terminal before the capture (the card vanishes, the fixture times out), GREEN on the tree; `tests/test_native_prompt` 16/16 (commit e47752831) — cost if wrong: none.
+- Final: fixed `docs/reference.md` said a prompt with unrelated output above it is recognized; that holds for a frame that begins with a rule (the workspace-trust panel, the custom-key prompt) and not for one that begins with its header at the top of the screen (the security notice, the login chooser give no card), as a probe through the harness showed and two scripted tests pin — the sentence says both (commit e47752831); a sentence has no test of its own — cost if wrong: none.
+- Final: minor (deferred): the catalog label `Continue` is keyed on `source == "native_prompt"` with the option id `continue`, so a card that claims the source with another label under that id would show Zerus's word; the CLI produces the card, and no such card is known.
+- Final: minor (deferred): `readonly_native_prompt` of the agent-hint harness caps a read-only card at 16 options where a frame lists up to 30, so such a screen raises instead of waiting (fail closed; Task 6's note).
+- Final: minor (deferred): `acknowledged` is any non-blank screen; a resize that clips the answered prompt between the Enter and the next capture acknowledges it, although that Enter was sent to the complete prompt.
+- Final: minor (deferred): `claude-security-notes-2.1.346-80x14.txt` and `claude-security-notes-2.1.346-80x24.txt` are identical (the notice fits 14 rows); a raw fixture cannot carry the comment that says so.
+- Final: minor (deferred): iOS `QuestionCard.swift` still renders its `otherDescription` branch as Markdown for a universal card; unreachable today, because the card's `allow_other` is false.
+- Final: Ruling: the frame model's parse rules and fingerprint are PR #2927's and were reviewed there; this range adds `Frame.hint_row`, one fixture and the punctuation rule — cost if wrong: none for this branch.
+- Final: Ruling: the three dark-based tests of the native theme suite fail on 2.1.346 by a change of the release; the suite stays as it is and its follow-up is filed before the merge (Task 8's fourth ruling) — cost if wrong: the suite stays red on 2.1.346 until its owner adapts it.
+- Final: Ruling: Windows was not run here; the range has no Windows-specific code, and CI's Windows job runs the pull request — cost if wrong: a Windows-only defect of the card shows in CI after the merge.
+- Final: Ruling: the opt-in agent-hint contract (`tests/test_agent_hint_native.py`) was not run here; CI runs it on the pinned releases after the `native-agent-hint` label, and its controls (`tests/test_agent_hint_controls.py`) pass — cost if wrong: a red hint workflow after the merge.
+- Final: Ruling: Android's rendering of the card was not verified on a device; its policies are allowlists (`authoredMarkdown`, `approvalSupported`), so a source they do not name renders literally and shows Send, as spec 13 says — cost if wrong: an Android-only defect found in use.
+- Final: Ruling: the cost of one capture and one parse per inspection was not measured; the startup fallback captured the pane on each poll before this branch, and the parse reads a screen bounded at 512 KiB — cost if wrong: slower listings on a computer with many Claude sessions waiting for their first message.
+- Final: Ruling: the one failure of the 29 scripted modules is the caller proof refusing a command run from inside this agent session; reported, never routed around — cost if wrong: none.
+- Final: note for D3: a prompt that begins with its header at the top of the screen (the notice, the login chooser) gives no card while anything is printed above it, where one that begins with a rule is recognized; `native_prompt::detail` names Claude; the continuation rows of a wrapped label are listed as options a person can pick (no Enter follows).
+- Final: fixed the format check of the desktop client core job failed on three lines of Task 7's tests: `cargo fmt` in `client/core`, the check RED → GREEN, the two tests still pass (commit 59c29bb7a); the root crate's own `cargo fmt --check` reports diffs across files main owns and is not a CI gate — cost if wrong: none.

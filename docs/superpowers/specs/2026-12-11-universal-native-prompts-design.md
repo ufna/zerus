@@ -1,11 +1,15 @@
 # Universal native prompts in Activity (design)
 
-Status: revision 4 (2026-12-11). The owner reviewed revision 3 in the
-author's session and decided three points (section 17): no new caller
-restriction, a trust panel for another folder is answerable, and a panel
-that prints no key hint is answered with Enter. Revision 4 records them.
-Revision 3 had answered the builder check: mid-session Claude panels keep
-the cards they have today, and section 14 says what proves each delivery.
+Status: revision 5 (2026-12-12). Both plans of D2 are executed for Claude
+before the first conversation: the frame model (section 8) and the universal
+card (sections 9 and 10). This revision records in the document what the two
+plans decided under section 18 (8.10 and 9.1). Revision 4 (2026-12-11) had
+recorded three points the owner decided after reading revision 3 in the
+author's session (section 17): no new caller restriction, a trust panel for
+another folder is answerable, and a panel that prints no key hint is answered
+with Enter. Revision 3 had answered the builder check: mid-session Claude
+panels keep the cards they have today, and section 14 says what proves each
+delivery.
 Author: session `claude/zerus-work-0d2cd4d7/zerus-zai`.
 Tasks: `zerus/T-hq1re8` (universal layer), `zerus/T-wd8oiy` (repair of the
 reviewed Claude choosers).
@@ -400,7 +404,10 @@ than tab.
 A hint row is one or more bindings, separated by `·` or by runs of two or
 more spaces, or written without separators when every binding begins with a
 key token (Codex: `enter submit  ^] skip  shift+→ main prompt`). A binding is
-one or more key tokens, an optional `to` or `for`, and free action text.
+one or more key tokens, an optional `to` or `for`, and free action text. An
+action has no punctuation at its ends: `Press Enter to continue…`, which Claude
+Code 2.1.296 to 2.1.314 print on the security notice, is the action `continue`,
+the same prompt as the `Press Enter to continue` of 2.1.346.
 
 Key tokens are compared ignoring letter case: `enter`, `↵`, `return`, `esc`,
 `escape`, `tab`, `space`, the arrows, alone or joined by `/` (`↑/↓`,
@@ -540,8 +547,10 @@ Each case comes from a committed fixture or a capture of 2.1.341.
   frame: it is shown read-only with every option, and it is never answered.
   Today's fallback shows it cut at the rule, with three of four options. The
   panel of 2.1.341 has no rule inside its options (section 7b): a frame whose
-  first row under its rule begins with `Ask` is that panel as well, shown the
-  same way.
+  first non-blank row under its rule begins with `Ask` followed by two or more
+  spaces, or by ` · ` (the forms `Ask  Release   Checks`, `Ask · Провайдер`),
+  is that panel as well, shown the same way. One space and a word is an
+  ordinary title (`Ask your admin first, then:`), which stays answerable.
 - **Transcript and scrolled views.** The parser reads only the rows between
   the nearest boundary and the bottom of the screen, so a marker in the
   transcript above a boundary never counts. A multi-line prompt echo could
@@ -652,6 +661,9 @@ produced a card for the session (section 11).
 The card is answerable when all of these hold:
 
 - the frame is complete;
+- the session waits for its first message (`input::first_message_candidate`):
+  a record that is resuming, being bound to a conversation or forking gets the
+  card read-only;
 - a notice: its one binding is Enter with the action `continue`
   (`Press Enter to continue` in any letter case);
 - a choice: it is neither `multi`, `editor` nor `sectioned`, and its
@@ -666,6 +678,52 @@ Terminal.`, which the clients already show for a read-only terminal card.
 A divided list is read-only even when the agent recorded no request: one
 Enter does not finish it. A frame without a key hint is answered like any
 other: the same arrows and the same single Enter.
+
+### 9.1 As planned and as executed (2026-12-12)
+
+The universal card was planned in
+`docs/superpowers/plans/2026-12-12-universal-native-card.md` and executed
+inline on 2026-12-12 after the frame model; the plan's "As executed"
+section holds every ruling of the run. The plan made nine calls under
+section 18. The code keeps them:
+
+1. **The card is answerable only for a fresh first message.**
+   `input::first_message_candidate(record)` joins the conditions above. A
+   record that is resuming, being bound to a conversation or forking gets
+   the card, read-only.
+2. **Claude's generic read-only fallback is replaced, not kept beside the
+   card.** The theme card keeps its reviewed parser first. A Claude panel
+   the frame model refuses yields no card.
+3. **A read-only universal card keeps the fallback's transport and option
+   shape:** `answer_transport` is `""` and each option is `{"id",
+   "label"}` plus `"description"` when the option has description rows.
+4. **`hgs answer` on a read-only universal card** fails with `This prompt
+   is read-only; answer it in Terminal` and sends nothing.
+5. **The notice's body ends with its hint row**, as the security-notice
+   card does. A choice's body is its text only.
+6. **Two scripted trust tests changed meaning**, as the owner decided
+   (17.2): a trust panel with unrelated output above it, and one for
+   another folder, are answerable universal cards. The stale answer still
+   reaches neither.
+7. **The iOS change is compiled by CI**, because the author's machine has
+   no Swift toolchain.
+8. **`clear_context::STARTUP_CHOICES` does not grow.** The universal card
+   exists only before a conversation; D3 revisits it.
+9. **A prompt taller than its pane yields no card**, as the fallback did.
+   Growing an unviewed pane for a clipped prompt is left to D3.
+
+Execution refined the answer engine in one place. One arrow may move the
+native highlight past a row: in an unnumbered list the continuation of a
+wrapped label is a row of the option it belongs to (8.10), so reaching the
+real option past its own fragment takes a mode the universal card passes
+and no reviewed chooser does. Enter still follows only an observed
+highlight equal to the chosen index.
+
+Execution refined 8.2 in one place. Claude Code 2.1.296 and 2.1.314 print
+the security notice's hint as `Press Enter to continue…`, and the first
+grammar read the action `continue…`, so the notice was a read-only card on
+those releases. An action now loses the punctuation at its ends, as it
+loses letter case and spacing; the three notices are one prompt.
 
 ## 10. Answering a universal card
 

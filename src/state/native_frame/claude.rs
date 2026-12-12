@@ -400,10 +400,13 @@ pub(super) fn parse(screen: &str) -> Option<Frame> {
         Some((hint_top, _)) => (above(&rows, *hint_top)?, hint),
         None => (end, None),
     };
-    match (0..=limit).rev().find(|&at| marker(&rows[at])) {
+    let hint_row = hint.as_ref().map(|(top, _)| rows[*top..=end].iter().map(|row| row.trim()).collect::<Vec<_>>().join(" "));
+    let mut frame = match (0..=limit).rev().find(|&at| marker(&rows[at])) {
         Some(marked) => choice(&rows, marked, limit, end, hint),
         None => notice(&rows, hint),
-    }
+    }?;
+    frame.hint_row = hint_row;
+    Some(frame)
 }
 
 /// The text rows between the frame's top and `stop`: trimmed, without the
@@ -437,6 +440,7 @@ fn notice(rows: &[String], hint: Option<(usize, Hint)>) -> Option<Frame> {
         options: Vec::new(),
         selected: None,
         hint: Some(hint),
+        hint_row: None,
         complete,
         multi: false,
         editor: false,
@@ -482,6 +486,7 @@ fn choice(rows: &[String], marked: usize, limit: usize, end: usize, hint: Option
         editor: hint.as_ref().is_some_and(Hint::edits),
         sectioned: list.sectioned || tabs,
         hint,
+        hint_row: None,
         fingerprint: String::new(),
     })
 }
