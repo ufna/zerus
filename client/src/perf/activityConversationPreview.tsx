@@ -96,8 +96,9 @@ async function run() {
     <header class="preview-title">release-review</header>
     <div class="detail-tabs preview-tabs"><strong>Activity</strong><span class="muted">Terminal</span><span class="muted">Details</span></div>
     <section class="activity-wrap" style={{ "--col": "800px" }}>
-      <ActivityView source={source} />
-      <div class="cmp-col"><Composer /></div>
+      <ActivityView source={source}>
+        <div class="cmp-col"><Composer /></div>
+      </ActivityView>
     </section>
   </>, root);
   const end = performance.now() + 5000;

@@ -321,6 +321,7 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   const refusal = { text: draft, text_epoch: 2, status: detail, status_error: true, local: [failed], earlier_input_held: true };
   publish({ ...refusal, previous_message_pending: true });
   await vi.waitFor(() => expect(localActions()).not.toBeNull());
+  host.querySelector<HTMLButtonElement>(".cmp-queue")!.click();
   expect(host.querySelector(".act-queue-source")?.textContent).toBe(labels.origin);
   expect(host.querySelector(".act-queue-text")?.textContent).toContain(helperBody);
   expect(host.querySelector(".act-queue-text")?.textContent).not.toContain("zerus://");
@@ -475,6 +476,7 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
     ...queue, ...clipped, enabled: clipped.can_send_now, label: "Send now",
   } });
   showState(3);
+  host.querySelector<HTMLButtonElement>(".cmp-queue")!.click();
   expect(submissionTime()).toBeNull(); // older host with the same queue
   expect(host.querySelector(".act-queue-text")?.textContent).not.toContain("zerus://");
   const before = surface();
@@ -485,6 +487,7 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   publish({ ...refusal, previous_message_pending: true, queue: {
     ...queue, ...clipped, enabled: clipped.can_send_now, label: "Send now",
   } });
+  if (!surface().queue) host.querySelector<HTMLButtonElement>(".cmp-queue")!.click();
   expect(surface().queue).toBe(before.queue);
   const iso = new Date(submitted.submitted_at * 1000).toISOString();
   expect(submissionTime()?.dateTime).toBe(iso);
@@ -718,7 +721,10 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   expect(firstRemoved).toHaveLength(0);
   watcher.disconnect();
 
-  const held = { ...staged, waiting_in_zerus: [
+  const binding = { key: initial.key, handle: initial.handle, target: { name: row.name, computer: "", run_id: row.run_id!, conversation_id: row.conversation_id! },
+    selection_epoch: 1, route_revision: 2, queue_revision: 3,
+    queue: [[localQueue[1].request_id, "unknown"], [localQueue[2].request_id, "waiting"]] } satisfies NonNullable<ComposerView["queue_binding"]>;
+  const held = { ...staged, queue_binding: binding, waiting_in_zerus: [
     { ...localQueue[1], state: "unknown" as const, can_check_terminal: true, delivery_in_composer: true }, localQueue[2],
   ] };
   put({ ...row, phase: "idle", activity: "idle" });
@@ -739,7 +745,7 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   const other = fixtureRow("Other session");
   const otherKey = draftKey({ computer: "", key: `run:${other.run_id}`, name: other.name,
     session_id: other.session_id, archive_id: null });
-  const reopened = { ...held, local: [], handle: held.handle + 2, text: "fourth draft still editable",
+  const reopened = { ...held, queue_binding: { ...binding, handle: held.handle + 2 }, local: [], handle: held.handle + 2, text: "fourth draft still editable",
     terminal_only_outbox: [{ ...localQueue[0], run_id: row.run_id!, conversation_id: row.conversation_id!, attachments: localQueue[0].attachments ?? [] }] };
   vi.mocked(bridge.composerOpen).mockImplementation(async (selection) =>
     selection?.key === `run:${row.run_id}` ? reopened
@@ -761,7 +767,8 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   removedView = { ...reopened, waiting_in_zerus: [reopened.waiting_in_zerus[0]] };
   confirm()!.click();
   await vi.waitFor(() => expect(waitingRows()).toHaveLength(1));
-  expect(removals).toEqual([{ handle: reopened.handle, request_id: localQueue[2].request_id }]);
+  expect(removals).toEqual([{ handle: reopened.handle, request_id: localQueue[2].request_id,
+    intent: { kind: "change", binding: reopened.queue_binding, action: { kind: "remove" } } }]);
   expect(editor().value).toBe("fourth draft still editable");
   const checkTerminal = () => [...host.querySelectorAll<HTMLButtonElement>(".act-scroll button")]
     .find(button => button.textContent?.trim() === labels.check);
@@ -915,6 +922,45 @@ it.each(["en", "ru"] as const)("renders only exact OpenCode inbox times in %s", 
   await vi.waitFor(() => expect(shown()).toEqual([expected(3), expected(7), unavailable]));
   update([inbox("msg_same", 7), inbox("msg_legacy", 8, false), inbox("msg_new", 9)]);
   await vi.waitFor(() => expect(shown()).toEqual([expected(7), unavailable, expected(9)]));
+});
+
+it("counts only the current OpenCode inbox and offers its existing removal capability", async () => {
+  const row = { ...fixtureRow(), agent: "opencode", name: "opencode/example/queue" };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(sessionComposer(row));
+  const key = (await open(row)).slice(1);
+  const scope = { run_id: row.run_id, conversation_id: row.conversation_id };
+  const replace = (delivery_state?: string) => activity.applyActivity([
+    { computer: "", key, kind: "replace", payload: { events: [
+      { ...scope, type: "UserPromptSubmit", source: "opencode_native", message_id: "msg_A", detail: "Keep this", delivery_state },
+      { ...scope, type: "UserPromptSubmit", source: "opencode_native", message_id: "msg_B", detail: "Other turn",
+        run_id: "previous", delivery_state: "queued" },
+    ] } },
+  ]);
+  const state = (rev: number) => activity.applyActivity([
+    { computer: "", key, kind: "state", payload: { rev, value: { ...scope, allowed_actions: ["remove_queued"] } } },
+  ]);
+  const chip = host.querySelector<HTMLButtonElement>(".cmp-queue")!;
+  const count = () => chip.querySelector("b")!.textContent;
+  const pop = () => host.querySelector<HTMLElement>(".queue-pop")!;
+  chip.click();
+  replace("queued");
+  expect(count()).toBe("1");
+  expect(pop().textContent).toContain("Keep this");
+  expect(pop().textContent).not.toContain("Other turn");
+  expect(pop().querySelector(".act-local-actions")).toBeNull();
+  state(2);
+  replace("not_delivered");
+  expect(pop().textContent).toContain("Not delivered");
+  expect(pop().querySelector(".act-local-actions button")?.textContent).toBe("Remove");
+  activity.applyActivity([false, true].map(ready => ({ computer: "", key, kind: "connection" as const, payload: { ready } })));
+  state(1);
+  expect(count()).toBe("0");
+  replace("queued");
+  expect(count()).toBe("1");
+  replace();
+  expect(count()).toBe("0");
+  replace("queued");
+  expect(count()).toBe("0");
 });
 
 it("keeps live Activity concise until detailed output is enabled", async () => {
@@ -2540,4 +2586,146 @@ it("keeps transient catalog delays silent and reports a prolonged delay or disco
   await flush();
   expect(host.textContent).toContain("is offline.");
   expect(host.textContent).not.toContain("List update delayed");
+});
+
+it("manages the selected Activity queue without borrowing the draft or counting historical receipts", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(480);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(340);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Queue");
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const draft = { ...sessionComposer(row), handle: 620, available: true, offers_outbox: true, text: "Keep my draft",
+    attachments: [{ name: "draft.txt", mime: "text/plain", reference: "[File #1]", bytes: 6, path: "", excerpt: "mine" }] };
+  const file = { name: "queue.txt", mime: "text/plain", reference: "[File #1]", bytes: 6 };
+  let entries: NonNullable<ComposerView["waiting_in_zerus"]> = ["First", "Second", "Third"].map((text, i) => ({
+    ...scope, text, preview: text, request_id: uuid(620 + i), state: "waiting", queued_at: 20 + i,
+    ...(i ? {} : { attachments: [file], previews: [{ excerpt: "sample" }] }),
+  }));
+  let revision = 1;
+  const snapshot = (): ComposerView => ({ ...draft, queue_revision: revision, waiting_in_zerus: entries, queue_binding: {
+    handle: draft.handle, key: draft.key, target: { name: row.name, computer: "", ...scope },
+    selection_epoch: 2, route_revision: 3, queue_revision: revision, queue: entries.map(e => [e.request_id, e.state]),
+  } });
+  vi.mocked(bridge.composerOpen).mockResolvedValue(snapshot());
+  const changes: string[] = [];
+  transport.composer = (name, args) => {
+    if (name !== "composer_remove_waiting") return;
+    const intent = args?.intent as import("../../types").WaitingRemovalIntent;
+    if (intent.kind !== "change") throw Error("Unexpected action");
+    expect(intent.binding).toEqual(snapshot().queue_binding);
+    const i = entries.findIndex(entry => entry.request_id === args?.request_id);
+    expect(i).toBeGreaterThanOrEqual(0);
+    changes.push(intent.action.kind);
+    const next = entries.slice();
+    if (intent.action.kind === "edit") next[i] = { ...next[i], request_id: uuid(650), text: intent.action.text };
+    else if (intent.action.kind === "remove") next.splice(i, 1);
+    else next.splice(i + (intent.action.kind === "earlier" ? -1 : 1), 0, ...next.splice(i, 1));
+    entries = next;
+    revision++;
+    return snapshot();
+  };
+  const key = (await open(row)).slice(1);
+  const chip = host.querySelector<HTMLButtonElement>(".cmp-queue")!;
+  const send = host.querySelector(".cmp-send");
+  const count = () => chip.querySelector("b")!.textContent;
+  const pop = () => host.querySelector<HTMLElement>(".queue-pop")!;
+  const order = () => [...pop().querySelectorAll(".queue-copy")].map(node => node.textContent);
+  const button = (label: string) => [...pop().querySelectorAll<HTMLButtonElement>("button")]
+    .find(el => (el.getAttribute("aria-label") ?? el.textContent) === label)!;
+  const editor = () => pop().querySelector<HTMLTextAreaElement>(".queue-edit")!;
+  expect(count()).toBe("3");
+  expect(chip.textContent).toBe("3");
+  expect(chip.getAttribute("aria-label")).toBe("Queue (3)");
+  expect(chip.querySelector("svg")).not.toBeNull();
+  expect(pop()).toBeNull();
+  chip.click();
+  expect(order()).toEqual(["First", "Second", "Third"]);
+  expect(pop().textContent).toContain("queue.txt");
+  expect(pop().textContent).toContain("sample");
+  button("Edit").click();
+  editor().value = "Edited";
+  editor().dispatchEvent(new Event("input", { bubbles: true }));
+  const admission = { ...scope, type: "CodexQueueReceipt", source: "hgs_delivery", transport: "codex_queue", status: "submitted",
+    request_id: uuid(660), message_id: uuid(660), native_queued_message_id: uuid(661), at: 25, detail: "Native",
+    attachments: [{ ...file, name: "native.txt", request_id: uuid(660), index: 0 }] };
+  const native = (rev: number, patch: Record<string, unknown>) => activity.applyActivity([{
+    computer: "", key, kind: "state", payload: { rev, value: { ...scope, codex_queued_messages: [{ ...admission, ...patch }] } },
+  }]);
+  native(2, {});
+  native(3, { native_queue_state: "queued" });
+  expect(count()).toBe("3");
+  native(4, { native_queue_state: "queued", codex_client_id: uuid(662) });
+  expect(count()).toBe("4");
+  expect(pop().querySelector(".act-queue")?.textContent).toContain("native.txt");
+  expect(editor().value).toBe("Edited");
+  button("Save").click();
+  await flush();
+  expect(order()).toEqual(["Edited", "Second", "Third"]);
+  expect(pop().textContent).toContain("sample");
+  expect(host.querySelectorAll(".act-scroll #item-local-" + uuid(620))).toHaveLength(0);
+  button("Move down").click();
+  await flush();
+  expect(order()).toEqual(["Second", "Edited", "Third"]);
+  pop().querySelectorAll<HTMLButtonElement>('[aria-label="Move up"]')[1].click();
+  await flush();
+  expect(order()).toEqual(["Edited", "Second", "Third"]);
+  button("Remove from Zerus queue…").click();
+  const stale = button("Remove queued message");
+  revision++;
+  receive({ ...emptyBatch(), composer: snapshot() });
+  stale.click();
+  expect(changes).toEqual(["edit", "later", "earlier"]);
+  button("Remove from Zerus queue…").click();
+  button("Remove queued message").click();
+  await flush();
+  expect(order()).toEqual(["Second", "Third"]);
+  expect(changes).toEqual(["edit", "later", "earlier", "remove"]);
+  expect(count()).toBe("3");
+  native(5, { native_queue_state: "consumed", codex_client_id: uuid(662) });
+  expect(count()).toBe("2");
+  expect(pop().querySelector(".act-queue")).toBeNull();
+  await vi.waitFor(() => expect(host.querySelector(".act-scroll")?.textContent).toContain("native.txt"));
+  expect(host.querySelectorAll(".act-scroll #item-local-" + uuid(660))).toHaveLength(1);
+  button("Edit").click();
+  const late = snapshot();
+  revision++;
+  entries = [{ ...entries[0], state: "reserved" }, entries[1]];
+  receive({ ...emptyBatch(), composer: { ...snapshot(), queue_binding: undefined } });
+  receive({ ...emptyBatch(), composer: late });
+  expect(button("Save").disabled).toBe(true);
+  button("Cancel").click();
+  const second = entries[0].request_id;
+  const originals = () => host.querySelectorAll(".act-scroll #item-local-" + second);
+  const original = originals()[0];
+  const handoff = { ...admission, request_id: second, message_id: second, native_queued_message_id: uuid(663),
+    detail: "Second", attachments: [], native_queue_state: "queued", codex_client_id: uuid(664) };
+  native(6, handoff);
+  expect(count()).toBe("2");
+  expect(order()).toEqual(["Third"]);
+  expect(pop().querySelector(".act-queue")?.textContent).toContain("Second");
+  expect(originals()).toHaveLength(1);
+  expect(originals()[0]).toBe(original);
+  entries = [{ ...entries[0], state: "unknown" }, entries[1]];
+  revision++;
+  receive({ ...emptyBatch(), composer: snapshot() });
+  expect(count()).toBe("2");
+  expect(pop().textContent).toContain("Delivery not confirmed");
+  expect(pop().querySelector("li")?.textContent).not.toContain("Edit");
+  entries = entries.slice(1);
+  revision++;
+  receive({ ...emptyBatch(), composer: snapshot() });
+  expect(count()).toBe("2");
+  expect(pop().querySelector(".act-queue")?.textContent).toContain("Second");
+  native(7, { ...handoff, native_queue_state: "consumed" });
+  expect(count()).toBe("1");
+  expect(pop().textContent).not.toContain("Second");
+  expect(originals()).toHaveLength(1);
+  expect(originals()[0]).toBe(original);
+  expect(original.textContent).toContain("Second");
+  expect(host.querySelector(".cmp-send")).toBe(send);
+  expect(host.querySelector<HTMLTextAreaElement>(".cmp-editor")!.value).toBe(draft.text);
+  expect(host.querySelector(".cmp-attachments")?.textContent).toContain("1");
+  pop().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(pop()).toBeNull();
+  expect(document.activeElement).toBe(chip);
 });

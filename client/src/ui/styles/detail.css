@@ -131,7 +131,7 @@
   .act-outbox-preview { margin: 0; overflow-wrap: anywhere; }
   .act-outbox-actions { margin-top: 2px; }
   .act-outbox-actions:has(> .icon-btn:only-child) { margin-top: 0; }
-  .act-outbox-actions .icon-btn { position: absolute; inset-inline-end: 9px; inset-block-start: 5px; }
+  .act-outbox .act-outbox-actions .icon-btn { position: absolute; inset-inline-end: 9px; inset-block-start: 5px; }
   .act-outbox-confirm { margin-top: 6px; font-size: var(--fs-sm); white-space: normal; }
   .act-outbox-confirm p { margin: 0; }
   .act-inbox-hint { margin-top: 6px; font-size: var(--fs-sm); color: var(--z-color-text-muted, inherit); white-space: pre-wrap; }
@@ -298,13 +298,36 @@
   .q-option small { color: var(--z-color-muted); font-size: var(--fs-xs); }
   .question-card footer { display: flex; align-items: center; gap: 10px; }
 
-  /* Pending outgoing messages share the reading column and stay distinct from sent Activity. */
-  .act-queue { width: min(var(--col), calc(100% - 32px)); margin: 0 auto 8px; padding: 8px 12px; flex-shrink: 0;
-    background: var(--z-color-surface); border: 1px dashed var(--z-color-accent-muted); border-radius: var(--z-radius-md); }
-  .act-queue-head { display: flex; align-items: center; gap: 8px; }
+  /* The queue occupies one fixed toolbar slot. Its contents never size Activity. */
+  .session-composer .tchip.cmp-queue { width: 50px; padding: 0 7px; justify-content: center; }
+  .cmp-queue b { min-width: 2ch; font-variant-numeric: tabular-nums; }
+  .att-pop.queue-pop { padding: 8px; font-size: var(--fs-sm); color: var(--z-color-text); white-space: normal; }
+  .queue-pop .att-head { align-items: center; padding: 0 3px 4px 6px; flex: none; }
+  .queue-scroll { overflow: auto; overscroll-behavior: contain; min-height: 0; overflow-wrap: anywhere; user-select: text; }
+  .queue-scroll ol { padding: 0; margin: 0; list-style: none; }
+  .queue-local, .act-queue { padding: 9px 6px; border-top: 1px solid var(--z-color-border); }
+  .queue-local header, .queue-row-actions, .act-queue-head { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .queue-local header { font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .queue-local header > span:first-child { min-width: 20px; padding: 2px 4px; background: var(--z-color-hover); border-radius: 4px;
+    text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .queue-row-actions .icon-btn:disabled { opacity: .35; }
+  .queue-local .act-stamp { margin-left: auto; color: var(--z-color-accent); }
+  .queue-local .act-stamp.failed { color: var(--z-color-warn); }
+  .queue-copy, .queue-edit { margin-block: 7px; line-height: 1.45; font-size: var(--fs-base); }
+  .queue-copy { max-height: 10em; overflow-y: auto; }
+  .queue-edit { display: block; width: 100%; min-height: 6em; resize: vertical; padding: 6px; border: 1px solid var(--z-color-border);
+    border-radius: 6px; color: var(--z-color-text); background: var(--z-color-field); font: inherit; }
+  .queue-pop .act-outbox-actions { margin: 0 0 0 auto; }
+  .queue-row-actions > :is(p, .act-outbox-confirm, [role=status]) { flex-basis: 100%; }
+  .queue-file { margin-block: 6px; display: flex; gap: 8px; align-items: center; padding: 6px 8px;
+    background: var(--z-color-hover); border-radius: 6px; color: var(--z-color-muted); font-size: var(--fs-xs); }
+  .queue-file > div { min-width: 0; }
+  .queue-file img { flex: none; width: 72px; height: 54px; object-fit: contain; }
+  .queue-excerpt { margin: 3px 0 0; max-height: 4em; overflow: auto; white-space: pre-wrap; }
+  .queue-pop .btn { max-width: 100%; height: auto; min-height: 24px; white-space: normal; }
   .act-queue-head b { color: var(--z-color-muted); font-weight: 600; }
   .act-queue-head > svg { color: var(--z-color-muted); flex-shrink: 0; }
-  .act-queue-text { max-height: 220px; overflow-y: auto; user-select: text; }
+  .act-queue-text { min-width: 0; }
   .act-queue-message { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--z-color-accent-muted); }
   .act-queue-source { color: var(--z-color-muted); overflow-wrap: anywhere; }
   .act-queue-meta { display: flex; flex-wrap: wrap; column-gap: 12px; }

@@ -22,6 +22,7 @@ import { snapshotOf } from "./actions-ui";
 import { markReadChip, runMarkRead } from "./mark-entries";
 import { ModelSettingsButton } from "./ModelSettings";
 import { DeliveryHistoryHint, hasDeliveryHistoryHint } from "./DeliveryHistoryHint";
+import { QueuePanel } from "./QueuePanel";
 import { AttachmentsChip } from "./Attachments";
 import { RecoveryChip } from "./RecoveryChip";
 import { SessionUsageChip, UsageLimitChip } from "./UsageChips";
@@ -392,6 +393,7 @@ export function Composer() {
       )}</Show>
       <div class="cmp-toolbar">
         <div class="cmp-toolbar-tools">
+          <Show when={!child() && !subagentOpen()}><QueuePanel /></Show>
           <AttachmentsChip canPick={input()} />
           <span class="cmp-files" hidden={!input()}>
             <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}

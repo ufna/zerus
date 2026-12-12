@@ -2816,8 +2816,26 @@ Messages can leave the queue while another session is selected or the editor is 
 20 MiB of files per session. The queue saves its messages and files separately
 from the editable draft so an older desktop can edit that draft during rollback.
 
-The native queue shown in Activity has its own **Send now** action. It
-operates only on the native queue already shown there. A refused or unknown
+The clock button beside the Activity composer always shows the pending
+count. Open **Queue** with this button to see each message, its
+files and its delivery state without leaving your reading position. The
+count includes unresolved Zerus entries and current provider queue entries.
+An acceptance receipt alone cannot establish current membership. When both
+views identify one original, it counts once. Plan & agents still links to
+the original waiting messages. Delivered messages and their files remain
+in Activity.
+
+For **Queued in Zerus**, use **Edit** to change the text in place, the arrows
+to swap adjacent waiting entries, or the trash button to review a removal.
+Editing keeps the files, enqueue time and position, assigns the changed text
+a fresh request ID and leaves the composer draft untouched. Zerus checks the
+original session, queue revision, order and delivery states before saving a
+change. A delivery reservation locks the queue. An unconfirmed entry keeps
+its review actions and cannot be edited or moved.
+
+Provider controls depend on the current native snapshot. OpenCode can offer
+**Remove** for a message marked **Not delivered**. A supported terminal
+queue has its own **Send now** action for the displayed snapshot. A refused or unknown
 delivery pauses the Zerus queue at that message. When delivery of the first
 message is unconfirmed, later waiting rows in Activity identify that message,
 even when the agent is ready. For OpenCode, Zerus can check

@@ -126,6 +126,13 @@ export function createActivity(port: ActivityPort) {
   // Transient status needs a state from the current follow. The transcript
   // can retain its last summary while a replacement follow starts.
   const [currentSummary, setCurrentSummary] = createSignal<Record<string, unknown> | undefined>();
+  // OpenCode supplies its inbox in the replacement window. Retained Activity
+  // cards across a reconnect cannot prove current membership.
+  const [currentInbox, setCurrentInbox] = createSignal<ReadonlySet<string>>(new Set());
+  function clearCurrent() {
+    setCurrentSummary(undefined);
+    setCurrentInbox(previous => previous.size ? new Set<string>() : previous);
+  }
   const [transcriptSummary, setTranscriptSummary] = createSignal<Record<string, unknown> | undefined>();
   const [displayKey, setDisplayKey] = createSignal<string | undefined>();
   const [inheritedRows, setInheritedRows] = createSignal<readonly InheritedRow[]>([]);
@@ -397,7 +404,7 @@ export function createActivity(port: ActivityPort) {
     observing = false;
     if (prev) void port.unfollow(prev.computer, prev.key).catch(() => {});
     batch(() => {
-      setCurrentSummary(undefined);
+      clearCurrent();
       if (continuing) {
         if (retained !== byKey) { byKey = new Map(retained); setEvents(ordered(byKey)); }
         resuming = { conversation, previous: new Map(retained), incoming: new Map(), page: false, confirmed: false };
@@ -436,7 +443,7 @@ export function createActivity(port: ActivityPort) {
   function followFailed(reason: unknown) {
     observing = false;
     batch(() => {
-      setCurrentSummary(undefined);
+      clearCurrent();
       setError(String(reason));
       setLoaded(true);
     });
@@ -475,7 +482,7 @@ export function createActivity(port: ActivityPort) {
     const mine = ++attempt;
     const current = () => target() === t && attempt === mine;
     observing = false;
-    setCurrentSummary(undefined);
+    clearCurrent();
     clearTimeout(firstPage);
     setStalled(false);
     const again = () => {
@@ -553,6 +560,17 @@ export function createActivity(port: ActivityPort) {
               const key = eventKey(e);
               incoming.set(key, opencodePromptId(e) ? withOpenCodeProof(incoming.get(key) ?? byKey.get(key), e) : e);
             }
+            if (observing && subscribed === t && t.name.startsWith("opencode/")) {
+              const pending = new Set<string>();
+              for (const row of incoming.values()) {
+                const id = opencodePromptId(row);
+                if (id && !row.inherited_from && (!row.run_id || row.run_id === t.runId)
+                  && (!row.conversation_id || row.conversation_id === t.conversationId)
+                  && (row.delivery_state === "queued" || row.delivery_state === "not_delivered")) pending.add(id);
+                if (pending.size >= 256) break;
+              }
+              setCurrentInbox(pending);
+            }
             if (resuming) {
               resuming.incoming = incoming;
               resuming.page = list.length > 0;
@@ -608,7 +626,7 @@ export function createActivity(port: ActivityPort) {
             // the last transcript visible until its native snapshot arrives.
             stateRev = -1;
             observing = p.ready === true && p.pending !== true;
-            setCurrentSummary(undefined);
+            clearCurrent();
             if (!p.pending) setError(p.ready ? undefined : tr("Activity is unavailable from the desktop service. Retry to reconnect."));
             if (!p.ready && !p.pending) {
               setLoaded(true);
@@ -620,7 +638,7 @@ export function createActivity(port: ActivityPort) {
           }
           case "ended":
             observing = false;
-            setCurrentSummary(undefined);
+            clearCurrent();
             setEnded(true);
             setLoaded(true);
             break;
@@ -640,7 +658,7 @@ export function createActivity(port: ActivityPort) {
     return { computer: t.computer, name: t.name, conversation_id: conversation, archive_id: null };
   };
 
-  return { target, displayKey, events, summary, currentSummary, transcriptSummary: displayedTranscript, nextReceiptCursor, loadEarlierReceipts, receiptLoading, receiptError, hasReceiptPage: () => !!receiptPage(), resetReceiptPage, ended, loaded,
+  return { target, displayKey, events, summary, currentSummary, currentInbox, transcriptSummary: displayedTranscript, nextReceiptCursor, loadEarlierReceipts, receiptLoading, receiptError, hasReceiptPage: () => !!receiptPage(), resetReceiptPage, ended, loaded,
     loadingOlder: () => loadingOlder() || inheritedLoading(), olderDone: () => (inheritedDetached() || olderDone()) && !hasEarlierNative(),
     hasEarlierNative, hasNewerNative, loadNewerNative, showLatestNative, inheritedError, error, stalled, retry, refresh, follow, loadOlder, applyActivity, attachmentScope };
 }

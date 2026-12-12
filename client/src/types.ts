@@ -989,7 +989,10 @@ export interface WaitingMessage {
   queued_at?: number;
   preview: string;
   text?: string;
-  /** Metadata only. Waiting file bytes never leave the native outbox. */
+  /** Whitespace-preserving source for the inline editor when display text differs. */
+  original_text?: string;
+  previews?: Pick<AttachmentView, "excerpt" | "image_size">[];
+  /** Metadata only. Images use a scoped zerus-file request. */
   attachments?: Pick<AttachmentView, "name" | "mime" | "reference" | "bytes">[];
   state: "waiting" | "reserved" | "unknown" | "failed";
   target_changed?: boolean;
@@ -997,8 +1000,8 @@ export interface WaitingMessage {
   can_check_delivery?: boolean;
   delivery_in_composer?: boolean;
 }
-/** Native snapshot for explicit Skip only; never a retry or offer permit. */
-export interface SkipWaiting {
+/** Native confirmation snapshot, never a retry or offer permit. */
+export interface QueueBinding {
   handle: number;
   key: string;
   target: Target;
@@ -1007,6 +1010,7 @@ export interface SkipWaiting {
   queue_revision: number;
   queue: [string, WaitingMessage["state"]][];
 }
+export type SkipWaiting = QueueBinding;
 export interface ClearedWaiting {
   handle: number;
   key: string;
@@ -1025,8 +1029,10 @@ export interface ClearedWaiting {
     successor?: string;
   };
 }
+export type QueueAction = { kind: "edit"; text: string } | { kind: "earlier" | "later" | "remove" };
 export type WaitingRemovalIntent =
-  | { kind: "skip_unknown"; binding: SkipWaiting; restore?: boolean }
+  | { kind: "change"; binding: QueueBinding; action: QueueAction; restore?: never }
+  | { kind: "skip_unknown"; binding: QueueBinding; restore?: boolean }
   | { kind: "cleared"; binding: ClearedWaiting; restore: boolean };
 export type DeliveryObservation = "accepted" | "no_input" | "unresolved";
 export interface TerminalOutboxReceipt {
@@ -1057,7 +1063,9 @@ export interface ComposerView {
   offers_native_queue?: boolean;
   ordinary_send_block?: string;
   waiting_in_zerus?: WaitingMessage[];
-  skip_waiting?: SkipWaiting;
+  queue_revision?: number;
+  queue_binding?: QueueBinding;
+  skip_waiting?: QueueBinding;
   cleared_waiting?: ClearedWaiting;
   terminal_only_outbox?: TerminalOutboxReceipt[];
   attachments_available: boolean; attachments_reason: string; session_status: string; session_status_error: boolean; session_blocks_input: boolean;
