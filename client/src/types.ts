@@ -670,6 +670,14 @@ export interface Account {
 }
 export interface AccountHost { computer: ComputerId; name: string; label: string; online: boolean }
 export interface BindingEvidence { host: ComputerId; provider: string; id: string; home: string; group: string }
+export type SubscriptionState = "no-key" | "checking" | "offline" | "ready" | "rate-limited" | "unavailable";
+/** A usage-plan key of one computer, with the plan's limits; `key_saved` tells whether the key is there. */
+export interface Subscription {
+  /** The computer id, U+001F and the plan's source id: what a usage-key dialog opens with. */
+  key: string; host: ComputerId; machine: string; online: boolean;
+  id: string; name: string; label: string; key_saved: boolean;
+  state: SubscriptionState; detail: Text | null; usage: Usage;
+}
 export interface AccountsView {
   /** Current and removed profiles; evidence only, not extra account choices. */
   binding_evidence?: BindingEvidence[];
@@ -681,6 +689,8 @@ export interface AccountsView {
   pending: number; loaded_machines: number; busy: boolean; notices: string[]; no_hosts: string | null;
   /** Accounts left out by the per-view bound. */
   truncated: number;
+  /** Usage-plan keys of every computer; an older snapshot has none. */
+  subscriptions?: Subscription[];
 }
 export interface MachineRow { alias: string; enabled: boolean; source: string; inherited: boolean; hostname: string; user: string; port: number | null; identity_file: string; origin: string }
 export interface MachineConnection { hostname: string; user: string; port: number | null; identity_file: string; enabled: boolean }

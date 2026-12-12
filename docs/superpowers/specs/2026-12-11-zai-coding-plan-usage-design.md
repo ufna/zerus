@@ -305,8 +305,14 @@ leaves the retained reply as it is. Every other case keeps today's rule.
   account listing.
 - `hgs account ls` adds a top-level `subscriptions` array with one row per
   source in the table: `id`, `name`, `host`, `key_saved`, `label` when saved,
-  and `usage` with the public snapshot from the shared cache when one exists
+  `usage_binding` when saved (amended on 2026-12-12 while delivery 2 ran), and
+  `usage` with the public snapshot from the shared cache when one exists
   for the saved key. It makes no request, like the rest of the listing.
+  `usage_binding` is the saved key's marker, the same object as on an
+  inspection reply and there whatever the usage status and whether or not a
+  snapshot is cached; the snapshot inside `usage` keeps its own. A replaced
+  key has no snapshot until its first read, so only this field lets the GUI
+  core see the new key at once and drop the previous key's windows.
 - `hgs account inspect --usage-key zai [--refresh]` returns that source's
   usage through the shared cache, as `{"id", "kind": "subscription", "name",
   "source": "Z.ai", "status", "windows", "identity", "checked_at",
@@ -347,7 +353,10 @@ leaves the retained reply as it is. Every other case keeps today's rule.
 - Accounts gets a **Subscriptions** block beside the agent accounts of each
   computer. It shows one row per source from `account ls`: the plan name and
   the person's label, the plan tier, the meters from the cached usage, and
-  the key state. A row without a key offers **Add key**; a row with one offers
+  the key state (amended on 2026-12-12 while delivery 2 ran: the row's title
+  is the person's label, or the plan's name without one, and the plan tier
+  is its own line under it, since with one source the plan's name never
+  differs). A row without a key offers **Add key**; a row with one offers
   **Replace**, **Remove** and the usual Refresh usage. The five-minute refresh
   runs `account inspect --usage-key ID --refresh` through the existing usage
   slots.
@@ -361,6 +370,12 @@ leaves the retained reply as it is. Every other case keeps today's rule.
   this computer and is not given to any agent." Remove asks for confirmation.
 - The key travels from the dialog to the `hgs` child's stdin only, as the
   DeepSeek key does, through a GUI core call beside `set_key`.
+- An edit is pinned to the row as the dialog opened it (added on 2026-12-12
+  while delivery 2 ran): the saved key's marker as the dialog opened it, and
+  before the key reaches a child the fresh listing must carry that same
+  marker for a Replace or a Remove, and no saved key for an Add. A key
+  replaced from a terminal or by another Zerus in between is refused as
+  changed, never overwritten or removed unseen.
 - Phones stay read-only and unchanged.
 
 ## Delivery

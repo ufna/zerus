@@ -846,6 +846,15 @@ fn cache_path(config: &Config, id: &str, home: &Path) -> PathBuf {
         Sha256::digest(format!("{}:{id}", home.display()).as_bytes())
     ))
 }
+// The entry of a session bound to a plan: beside the account's own, with the
+// source in front of the account and home, so the plan's windows never stand
+// in the account's own entry. No key is any part of the name.
+fn bound_path(config: &Config, id: &str, home: &Path, source: &usage_keys::Source) -> PathBuf {
+    config.dir.join("account-status").join(format!(
+        "{:x}.json",
+        Sha256::digest(format!("usage:{}:{}:{id}", source.id, home.display()).as_bytes(),)
+    ))
+}
 
 // Catalog loading remains read-only and does not contact providers. A cached
 // identity is usable only for the same home and unchanged file credentials.
@@ -979,12 +988,108 @@ fn retain_cached_identity(data: &mut Value, cached: &Value, current_signature: &
     }
 }
 
+// The plan a session spends and the saved key it binds to. Only an OpenCode
+// session's context names the source (`usage_source`: the id its binding read
+// from the provider of the session's current model). A source outside the
+// table, or one without a usable saved key, binds nothing, as does every
+// other provider.
+struct SessionPlan {
+    source: &'static usage_keys::Source,
+    key: usage_keys::SavedKey,
+}
+
+fn session_plan(config: &Config, provider: &str, context: Option<&Value>) -> Option<SessionPlan> {
+    if provider != "opencode" {
+        return None;
+    }
+    let source = usage_keys::source(context?["usage_source"].as_str()?)?;
+    let key = usage_keys::get(config, source.id)?;
+    Some(SessionPlan { source, key })
+}
+
+// Whether the OpenCode service did not answer which plan the session spends:
+// the context then holds `usage_source: null`. A context without the field is
+// a session on another provider, whose reply is known.
+fn binding_unknown(provider: &str, context: Option<&Value>) -> bool {
+    provider == "opencode" && context.is_some_and(|c| c.get("usage_source") == Some(&Value::Null))
+}
+
+// The signature of a bound session's reply: the account's own, the source and
+// the key by its public fingerprint. A replaced key discards the cached
+// windows at once, and the key itself never reaches the signature or the
+// cache that stores it.
+fn bound_signature(signature: &str, plan: &SessionPlan) -> String {
+    let fingerprint = zai_usage::fingerprint(&plan.key.api_key);
+    let bound = json!(["usage", signature, plan.source.id, fingerprint]);
+    format!("{:x}", Sha256::digest(bound.to_string().as_bytes()))
+}
+
+// The OpenCode reply. A session bound to a plan shows the plan, from the
+// shared snapshot; one the service did not answer about says so and names no
+// plan. The account, and a session on another provider, keep the reply that
+// says the configuration is native.
+fn opencode(
+    config: &Config,
+    plan: Option<&SessionPlan>,
+    unknown: bool,
+    seed: &Value,
+) -> Result<Value> {
+    let mut result = json!({"status":"configured","source":"OpenCode","identity":{},"windows":[]});
+    if let Some(plan) = plan {
+        result["status"] = json!("unavailable");
+        attach_zai(config, &mut result, seed, &plan.key.api_key)?;
+    } else if unknown {
+        result["status"] = json!("unavailable");
+        result["usage_binding"] = Value::Null;
+        result["reason"] = json!(
+            "OpenCode did not answer, so the plan this session spends could not be determined"
+        );
+    } else {
+        result["reason"] = json!("OpenCode uses its native inference-provider configuration; quota inspection is not available");
+    }
+    Ok(result)
+}
+
+// A reply and the signature it holds for, in a private file that replaces
+// `path` whole: a reader never meets a half-written status.
+fn store_status(config: &Config, path: &Path, signature: &str, data: &Value) -> Result<()> {
+    let cache_dir = config.dir.join("account-status");
+    private_dir(&cache_dir)?;
+    let mut f = tempfile::NamedTempFile::new_in(&cache_dir)?;
+    platform::make_private(f.as_file())?;
+    f.write_all(
+        json!({"signature":signature,"data":data})
+            .to_string()
+            .as_bytes(),
+    )?;
+    platform::persist(f, path).map_err(|_| Error::new(1, "Could not cache account status."))?;
+    Ok(())
+}
+
 pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
+    if let Some(at) = args.iter().position(|s| s == "--usage-key") {
+        // A usage key source's usage: no account, no session.
+        if arg(args, "--session").is_some() || args.get(1).is_some_and(|s| !s.starts_with('-')) {
+            return Err(Error::new(
+                1,
+                "account inspect --usage-key takes no account or session.",
+            ));
+        }
+        let id = args.get(at + 1).map(String::as_str).unwrap_or("");
+        return usage_keys::inspect(config, id);
+    }
     let session = arg(args, "--session");
     let context = session
         .map(crate::state::account_context)
         .transpose()
         .map_err(|e| Error::new(1, e))?;
+    inspect_with(config, args, context)
+}
+
+// `inspect` once its session context is resolved: what the session's binding
+// answered about the session, or None for an account on its own.
+fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Result<Value> {
+    let session = arg(args, "--session");
     let id = if let Some(c) = &context {
         if c["id"].as_str().is_some_and(|s| !s.is_empty()) {
             text(c, "id")
@@ -1014,10 +1119,24 @@ pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
         }
     }
     let kimi = (profile.provider == "kimi").then(|| KimiProbe::load(&home));
+    let plan = session_plan(config, &profile.provider, context.as_ref());
+    let unknown = binding_unknown(&profile.provider, context.as_ref());
+    // A bound session has a signature and an entry of its own.
     let signature = signature_for(&home, &profile.provider, kimi.as_ref());
-    let cache_dir = config.dir.join("account-status");
-    let cache_path = cache_path(config, &id, &home);
-    let cached = claude_usage::read_cache(&cache_path)?;
+    let signature = match &plan {
+        Some(plan) => bound_signature(&signature, plan),
+        None => signature,
+    };
+    let path = match &plan {
+        Some(plan) => bound_path(config, &id, &home, plan.source),
+        None => cache_path(config, &id, &home),
+    };
+    // A binding the service did not answer about has no entry to reuse.
+    let cached = if unknown {
+        Value::Null
+    } else {
+        claude_usage::read_cache(&path)?
+    };
     let refresh = args.iter().any(|s| s == "--refresh");
     let same = cached["signature"] == signature
         && kimi.as_ref().is_none_or(|probe| probe.grant.is_ok());
@@ -1033,7 +1152,12 @@ pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
             "claude" => claude(config, &home, native, if same { &cached["data"] } else { &Value::Null })?,
             "kimi" => inspect_kimi(&home, kimi.as_ref().expect("selected Kimi inspection")),
             "dsh" => dsh(&home),
-            "opencode"=>json!({"status":"configured","source":"OpenCode","identity":{},"windows":[],"reason":"OpenCode uses its native inference-provider configuration; quota inspection is not available"}),
+            "opencode" => opencode(
+                config,
+                plan.as_ref(),
+                unknown,
+                if same { &cached["data"] } else { &Value::Null },
+            )?,
             _ => Value::Null,
         };
         if kimi.as_ref().is_some_and(|probe| probe.grant.is_ok()) {
@@ -1061,16 +1185,9 @@ pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
         if data.get("checked_at").is_none() {
             data["checked_at"] = json!(now());
         }
-        private_dir(&cache_dir)?;
-        let mut f = tempfile::NamedTempFile::new_in(&cache_dir)?;
-        platform::make_private(f.as_file())?;
-        f.write_all(
-            json!({"signature":signature,"data":data})
-                .to_string()
-                .as_bytes(),
-        )?;
-        platform::persist(f, cache_path)
-            .map_err(|_| Error::new(1, "Could not cache account status."))?;
+        if !unknown {
+            store_status(config, &path, &signature, &data)?;
+        }
         data
     };
     if let Some(data) = data.as_object_mut() {
@@ -2473,6 +2590,37 @@ printf '\n429'
         }
     }
 
+    #[test]
+    fn inspect_usage_key_takes_no_account_or_session() {
+        let root = tempfile::tempdir().unwrap();
+        let config = inspection_config(root.path());
+        let run = |words: &[&str]| {
+            inspect(
+                &config,
+                &words.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+            .unwrap_err()
+            .message
+        };
+        for words in [
+            ["inspect", "native-opencode", "--usage-key", "zai"].as_slice(),
+            ["inspect", "--usage-key", "zai", "--session", "claude/p/t"].as_slice(),
+        ] {
+            assert_eq!(
+                run(words),
+                "account inspect --usage-key takes no account or session."
+            );
+        }
+        assert_eq!(
+            run(&["inspect", "--usage-key"]),
+            "Choose a usage key source: zai."
+        );
+        assert_eq!(
+            run(&["inspect", "--usage-key", "zai"]),
+            "No Z.ai GLM Coding Plan key is saved on this computer."
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_claude_account_on_zai_shows_the_plan_whatever_claude_reports_about_sign_in() {
@@ -2789,5 +2937,183 @@ printf '\n429'
         settings("account-a", 3);
         fs::remove_file(home.join(".credentials.json")).unwrap();
         assert_ne!(signature(home, "claude"), first);
+    }
+
+    // `ZAI_SETTINGS_REPLY` exists on Unix only, as the tests around it.
+    #[cfg(unix)]
+    #[test]
+    fn a_bound_opencode_session_shows_the_plan_and_never_writes_the_account_s_entry() {
+        let _lock = curl_lock();
+        let root = tempfile::tempdir().unwrap();
+        let config = inspection_config(root.path());
+        usage_keys::set(
+            &config,
+            "zai",
+            &usage_keys::SavedKey {
+                api_key: "synthetic-zai-key".into(),
+                label: String::new(),
+            },
+        )
+        .unwrap();
+        // The shared cache's own clock, not a fixed second: `attach_zai` reads
+        // the entry with `now`, and only a fresh entry keeps the bound
+        // inspections below from making a request.
+        zai_usage::get(&config.dir, "synthetic-zai-key", &Value::Null, now, || {
+            zai_usage::Reply::Usage(zai_usage::parse(ZAI_SETTINGS_REPLY.as_bytes()).unwrap())
+        })
+        .unwrap();
+        let session = || {
+            ["inspect", "native-opencode", "--session", "opencode/p/t"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        };
+        let context = |source: Value| json!({"provider":"opencode","id":"native-opencode","home":"","run_id":"run-1","usage_source":source});
+        let entries = || {
+            fs::read_dir(config.dir.join("account-status"))
+                .unwrap()
+                .count()
+        };
+
+        let bound = inspect_with(&config, &session(), Some(context(json!("zai")))).unwrap();
+        assert_eq!(
+            (bound["status"].clone(), bound["source"].clone()),
+            (json!("ok"), json!("OpenCode"))
+        );
+        assert_eq!(bound["identity"]["plan"], "GLM Coding Plan Max");
+        assert_eq!(
+            bound["usage_binding"]["credential"],
+            &zai_usage::fingerprint("synthetic-zai-key")[..16]
+        );
+        assert_eq!(
+            (bound["session"].clone(), bound["run_id"].clone()),
+            (json!("opencode/p/t"), json!("run-1"))
+        );
+        assert!(
+            !bound.to_string().contains("synthetic-zai-key"),
+            "the reply carries the key"
+        );
+        let home = PathBuf::from(text(&bound, "home"));
+        let zai = usage_keys::source("zai").unwrap();
+        assert!(
+            bound_path(&config, "native-opencode", &home, zai).exists(),
+            "cached under a key of its own"
+        );
+        let entry = fs::read_to_string(bound_path(&config, "native-opencode", &home, zai)).unwrap();
+        assert!(
+            !entry.contains("synthetic-zai-key"),
+            "the bound entry carries the key"
+        );
+        assert!(
+            !cache_path(&config, "native-opencode", &home).exists(),
+            "never in the account's own entry"
+        );
+        assert_ne!(
+            bound_signature(
+                "s",
+                &SessionPlan {
+                    source: zai,
+                    key: usage_keys::get(&config, "zai").unwrap(),
+                }
+            ),
+            bound_signature(
+                "s",
+                &SessionPlan {
+                    source: zai,
+                    key: usage_keys::SavedKey {
+                        api_key: "another".into(),
+                        label: String::new(),
+                    },
+                }
+            )
+        );
+
+        // Inspected again inside the minute, the session is answered from the
+        // entry of its own: an edit written into that entry is what the second
+        // reply holds, and no file is added to the shared cache's directory.
+        let path = bound_path(&config, "native-opencode", &home, zai);
+        let mut edited = claude_usage::read_cache(&path).unwrap();
+        edited["data"]["identity"]["plan"] = json!("Edited on disk");
+        fs::write(&path, edited.to_string()).unwrap();
+        let before_again = entries();
+        let again = inspect_with(&config, &session(), Some(context(json!("zai")))).unwrap();
+        assert_eq!(
+            again["identity"]["plan"], "Edited on disk",
+            "a second inspection was not answered from the bound entry"
+        );
+        assert_eq!(again["status"], "ok");
+        assert_eq!(
+            again["usage_binding"]["credential"],
+            bound["usage_binding"]["credential"]
+        );
+        assert_eq!(
+            entries(),
+            before_again,
+            "a second inspection added an entry"
+        );
+
+        // Another provider: today's reply, which replaces the plan in the footer.
+        let other = inspect_with(
+            &config,
+            &session(),
+            Some(json!({"provider":"opencode","id":"native-opencode","home":"","run_id":"run-1"})),
+        )
+        .unwrap();
+        assert_eq!(other["status"], "configured");
+        assert!(other.get("usage_binding").is_none());
+
+        // Review Focus 3: the service did not answer.
+        let before = entries();
+        let silent = inspect_with(&config, &session(), Some(context(Value::Null))).unwrap();
+        assert_eq!(
+            (silent["status"].clone(), silent["usage_binding"].clone()),
+            (json!("unavailable"), Value::Null)
+        );
+        assert!(silent["windows"].as_array().unwrap().is_empty());
+        assert_eq!(
+            entries(),
+            before,
+            "an undetermined binding is cached nowhere"
+        );
+        let own = claude_usage::read_cache(&cache_path(&config, "native-opencode", &home)).unwrap();
+        assert_eq!(
+            own["data"]["status"], "configured",
+            "an undetermined binding never reaches the account's own entry"
+        );
+
+        // The OpenCode account itself keeps saying Configured.
+        let account = inspect_with(
+            &config,
+            &["inspect", "native-opencode"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(account["status"], "configured");
+        assert!(account.get("usage_binding").is_none());
+        let stored = claude_usage::read_cache(&cache_path(
+            &config,
+            "native-opencode",
+            PathBuf::from(text(&account, "home")).as_path(),
+        ))
+        .unwrap();
+        assert_eq!(stored["data"]["status"], "configured");
+
+        // The key was removed since: the bound entry is never served again,
+        // the session answers today's reply from the account's own entry.
+        assert!(usage_keys::remove(&config, "zai").unwrap());
+        let gone = inspect_with(&config, &session(), Some(context(json!("zai")))).unwrap();
+        assert_eq!(
+            (gone["status"].clone(), gone["source"].clone()),
+            (json!("configured"), json!("OpenCode"))
+        );
+        assert!(gone.get("usage_binding").is_none());
+        assert!(
+            bound_path(&config, "native-opencode", &home, zai).exists(),
+            "the old entry stays on disk; without a saved key no reply is looked up there"
+        );
+        assert!(cache_path(&config, "native-opencode", &home).exists());
     }
 }

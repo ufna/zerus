@@ -158,8 +158,9 @@ pub(super) fn url() -> String {
 }
 
 // The public projection of an entry, the only shape this module answers or
-// writes to disk. A seed reply contributes nothing but these fields.
-fn snapshot(value: &Value) -> Value {
+// writes to disk. A seed reply contributes nothing but these fields, and a
+// plan that carries the key is no plan.
+fn snapshot(value: &Value, secret: &str) -> Value {
     let windows: Vec<_> = value["windows"]
         .as_array()
         .into_iter()
@@ -195,7 +196,7 @@ fn snapshot(value: &Value) -> Value {
     let checked_at = (!windows.is_empty())
         .then(|| value["checked_at"].as_u64())
         .flatten();
-    json!({"status":status,"windows":windows,"plan":bounded(&value["plan"]),
+    json!({"status":status,"windows":windows,"plan":stored_plan(&value["plan"], secret),
         "detail":bounded(&value["detail"]),"checked_at":checked_at,
         "attempted_at":value["attempted_at"].as_u64(),"retry_at":value["retry_at"].as_u64()})
 }
@@ -213,6 +214,21 @@ fn bounded(value: &Value) -> Value {
     }
 }
 
+// The plan of an entry as it is stored, or no plan when the key is in its
+// text: server text never reaches the cache with the key in it, for the plan
+// as for the detail. The key is looked for in the whole text, so a key that
+// the cut of `bounded` would shorten leaves no start of itself, and in the
+// stored text, where no control character splits it any more.
+fn stored_plan(value: &Value, secret: &str) -> Value {
+    let stored = bounded(value);
+    let carries = |text: &Value| text.as_str().is_some_and(|text| text.contains(secret));
+    if carries(value) || carries(&stored) {
+        Value::Null
+    } else {
+        stored
+    }
+}
+
 /// One snapshot per key on this computer, with the intervals, the lock and the
 /// entry limit of the Claude cache: every account that shows the plan shares
 /// it, so the key is asked once. No history grows.
@@ -227,12 +243,12 @@ pub(super) fn get(
     private_dir(&dir)?;
     let _lock = claude_usage::lock(&dir, STEM)?;
     let now = clock();
-    // The key stays at hand under its own name, to keep it out of a detail
-    // the service sent; the entry is named by its cache key.
+    // The key stays at hand under its own name, to keep it out of a detail or
+    // a plan that carries it; the entry is named by its cache key.
     let secret = key;
     let key = cache_key(key);
     let mut entries = claude_usage::entries(&dir, STEM)?;
-    let mut data = snapshot(entries.get(&key).unwrap_or(seed));
+    let mut data = snapshot(entries.get(&key).unwrap_or(seed), secret);
     if claude_usage::ready_at(&data) > now {
         return Ok(data);
     }
@@ -289,15 +305,64 @@ pub(super) fn get(
         // changes.
         Reply::Unavailable => {}
     }
-    data = snapshot(&data);
+    data = snapshot(&data, secret);
     entries.insert(key, data.clone());
     claude_usage::store(&dir, STEM, &entries)?;
     Ok(data)
 }
 
-// The one request this module makes. The key travels only in curl's private
-// stdin configuration, never in argv.
+/// The snapshot the shared cache holds for `key`, as [`get`] left it; `None`
+/// when the cache has none for the key, cannot be read, or holds an entry that
+/// is no snapshot. No request is made and nothing is written.
+pub(super) fn cached(config_dir: &Path, key: &str) -> Option<Value> {
+    claude_usage::entries(&config_dir.join("account-status"), STEM)
+        .ok()?
+        .remove(&cache_key(key))
+        .filter(Value::is_object)
+}
+
+/// What a listing shows of a snapshot: its status, windows and times, the
+/// plan it names under `identity`, and the marker of `key`. An empty plan
+/// names none. Nothing else of the snapshot leaves through here: never the
+/// key, the stored `plan` field or the service's `detail`.
+pub(super) fn public(snapshot: &Value, key: &str) -> Value {
+    let mut shown = json!({});
+    for field in [
+        "status",
+        "windows",
+        "checked_at",
+        "attempted_at",
+        "retry_at",
+    ] {
+        if let Some(value) = snapshot.get(field) {
+            shown[field] = value.clone();
+        }
+    }
+    let mut identity = json!({});
+    if let Some(plan) = snapshot["plan"].as_str().filter(|plan| !plan.is_empty()) {
+        identity["plan"] = json!(plan);
+    }
+    shown["identity"] = identity;
+    shown["usage_binding"] = marker(key);
+    shown
+}
+
+// The one request this module makes, read by its own readers. The key travels
+// only in curl's private stdin configuration, never in argv.
 pub(super) fn http(url: &str, key: &str) -> Reply {
+    http_from(url, key, parse, refusal)
+}
+
+/// `http` read through the two readers of a source table row in place of this
+/// module's own. A row's readers keep the contract of `parse` and `refusal`:
+/// usage is numbers only, and a refusal reader answers a detail it has already
+/// cut and cleaned, as the one `get` compares with the whole key.
+pub(super) fn http_from(
+    url: &str,
+    key: &str,
+    parser: fn(&[u8]) -> Option<Value>,
+    refusal: fn(&[u8]) -> Option<String>,
+) -> Reply {
     use inspection::HttpReply;
     if !usable(key) {
         return Reply::Unavailable;
@@ -323,7 +388,7 @@ pub(super) fn http(url: &str, key: &str) -> Reply {
                     detail
                 }
             });
-            parse(&body)
+            parser(&body)
                 .map(Reply::Usage)
                 .or_else(|| detail.map(Reply::Refused))
                 .unwrap_or(Reply::Unavailable)
@@ -663,6 +728,48 @@ mod tests {
     }
 
     #[test]
+    fn cached_reads_without_a_request_and_public_shapes_a_snapshot_for_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(cached(dir.path(), "key-a").is_none());
+        assert!(
+            !dir.path().join("account-status").exists(),
+            "reading the cache creates nothing"
+        );
+        let first = get(dir.path(), "key-a", &Value::Null, || 100, usage).unwrap();
+        assert_eq!(cached(dir.path(), "key-a"), Some(first.clone()));
+        assert!(cached(dir.path(), "key-b").is_none());
+        assert_eq!(
+            public(&first, "key-a"),
+            json!({
+                "status": "ok", "windows": first["windows"].clone(),
+                "identity": {"plan": "GLM Coding Plan Max"},
+                "checked_at": 100, "attempted_at": 100, "retry_at": null,
+                "usage_binding": {"source": SOURCE, "credential": &fingerprint("key-a")[..16]},
+            })
+        );
+        let mut bare = first.clone();
+        bare["plan"] = Value::Null;
+        assert_eq!(public(&bare, "key-a")["identity"], json!({}));
+        // An empty plan names none, as an absent one does.
+        bare["plan"] = json!("");
+        assert_eq!(public(&bare, "key-a")["identity"], json!({}), "{bare}");
+        bare.as_object_mut().unwrap().remove("plan");
+        assert_eq!(public(&bare, "key-a")["identity"], json!({}), "{bare}");
+        assert!(!public(&first, "key-a").to_string().contains("key-a"));
+        fs::write(dir.path().join("account-status/zai-usage.json"), "[]").unwrap();
+        assert!(
+            cached(dir.path(), "key-a").is_none(),
+            "an unreadable cache is no snapshot and no error"
+        );
+        // An entry that is not a snapshot is no snapshot, like none at all.
+        stored(dir.path(), "key-c", Value::Null);
+        assert!(
+            cached(dir.path(), "key-c").is_none(),
+            "a stored null is no snapshot"
+        );
+    }
+
+    #[test]
     fn a_rate_limited_reply_keeps_the_last_windows_and_their_age() {
         let dir = tempfile::tempdir().unwrap();
         let first = get(dir.path(), "key-a", &Value::Null, || 100, usage).unwrap();
@@ -822,6 +929,59 @@ mod tests {
             !saved.contains("has no coding plan"),
             "the text around the key is dropped with it"
         );
+    }
+
+    #[test]
+    fn a_plan_that_carries_the_key_is_stored_as_no_plan() {
+        // Server text never reaches the cache with the key in it, for the plan
+        // as for the detail: from a reply, and from a seed, which is stored
+        // before the request. The later replies put the key past the cut of
+        // `bounded`, and behind a control character that `bounded` removes.
+        let key = "synthetic-plan-key";
+        for plan in [
+            format!("GLM Coding Plan {key}"),
+            format!("{}{key}", "x".repeat(150)),
+            "GLM Coding Plan synthetic-\u{1}plan-key".to_owned(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut usage = parse(CREDIT_REPLY.as_bytes()).unwrap();
+            usage["plan"] = json!(plan);
+            let answer = get(
+                dir.path(),
+                key,
+                &Value::Null,
+                || 100,
+                || Reply::Usage(usage),
+            )
+            .unwrap();
+            assert_eq!(answer["status"], "ok");
+            assert_eq!(answer["plan"], Value::Null, "{plan}");
+            assert_eq!(public(&answer, key)["identity"], json!({}));
+            let saved =
+                fs::read_to_string(dir.path().join("account-status/zai-usage.json")).unwrap();
+            assert!(!saved.contains(key), "the cache holds the key");
+        }
+        // A seed supplies a plan too, and is stored before the request: the
+        // reservation is on disk while the request runs.
+        let dir = tempfile::tempdir().unwrap();
+        let seed = json!({"status": "unavailable", "plan": format!("GLM Coding Plan {key}")});
+        let answer = get(
+            dir.path(),
+            key,
+            &seed,
+            || 100,
+            || {
+                let saved =
+                    fs::read_to_string(dir.path().join("account-status/zai-usage.json")).unwrap();
+                assert!(
+                    !saved.contains(key),
+                    "the cache holds the key while the request runs"
+                );
+                Reply::Unavailable
+            },
+        )
+        .unwrap();
+        assert_eq!(answer["plan"], Value::Null);
     }
 
     #[test]
@@ -1053,6 +1213,63 @@ mod tests {
         worker.join().unwrap();
         assert!(matches!(http(&url, ""), Reply::Unavailable));
         assert!(matches!(http(&url, "bad\nkey"), Reply::Unavailable));
+    }
+
+    #[test]
+    fn http_from_reads_each_reply_through_the_readers_the_row_names() {
+        use std::net::TcpListener;
+        let _lock = crate::accounts::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let refused = r#"{"code":500,"msg":"no coding plan","success":false}"#;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/api/monitor/usage/quota/limit",
+            server.local_addr().unwrap()
+        );
+        let worker = std::thread::spawn(move || {
+            for body in [CREDIT_REPLY, refused, CREDIT_REPLY, refused] {
+                let (mut stream, _) = server.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8; 1];
+                    if stream.read_exact(&mut byte).is_err() {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        // A row whose parser answers None: a body that `parse` accepts is no usage.
+        assert_eq!(
+            http_from(&url, "synthetic-zai-key", |_| None, refusal),
+            Reply::Unavailable
+        );
+        // The same row still reads the service's reason through its refusal reader.
+        assert_eq!(
+            http_from(&url, "synthetic-zai-key", |_| None, refusal),
+            Reply::Refused("no coding plan".into())
+        );
+        // The readers of the table's own row answer as `http` does.
+        assert!(matches!(
+            http_from(&url, "synthetic-zai-key", parse, refusal),
+            Reply::Usage(_)
+        ));
+        // A row whose refusal reader answers None keeps no reason from a refusal.
+        assert_eq!(
+            http_from(&url, "synthetic-zai-key", parse, |_| None),
+            Reply::Unavailable
+        );
+        worker.join().unwrap();
     }
 
     #[test]

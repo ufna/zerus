@@ -15,7 +15,7 @@
 - Store: `keys/usage/zai.json` under the hgs configuration directory, `{"api_key", "label"}`, private regular file, at most 8 KiB, in no profile home.
 - Source table, one row: `zai` — "Z.ai GLM Coding Plan" from vendor "Z.ai", `https://api.z.ai`, reply parser and refusal reader `zai_usage::{parse, refusal}`, OpenCode provider `zai-coding-plan`.
 - Commands: `hgs account usage-key set zai --json [--revision R]` (stdin that is not a terminal), `hgs account usage-key rm zai --revision R`; both take the catalog revision and print the listing. `hgs account inspect --usage-key zai [--refresh]` takes no account or session.
-- `account ls` gains top-level `subscriptions`: `id`, `name`, `host`, `key_saved`, `label` when saved, `usage` (public snapshot or `null`). It makes no request.
+- `account ls` gains top-level `subscriptions`: `id`, `name`, `host`, `key_saved`, `label` when saved, `usage` (public snapshot or `null`). It makes no request. Amended while the plan ran (ruling D2-P32): a row with a saved key also carries `usage_binding`, the saved key's marker, whatever the usage status and whether or not a snapshot is cached.
 - Binding outcomes: bound (plan usage, `source` "OpenCode"); another provider (today's reply, no marker); service silent (`status: "unavailable"`, `usage_binding: null`). The bound reply is cached under a key including the source, never in the OpenCode account's entry; signature includes source and the key's SHA-256.
 - The key travels GUI → `hgs` child stdin only: in no argv, log, cache, listing, command output, connector projection or frontend payload.
 - The catalog revision hashes `accounts.json` only (`src/accounts.rs:124-126`), and a usage key lives in `keys/usage/zai.json`: a key edit never moves the revision. Every guard on a usage-key edit therefore also checks the row's `key_saved`, in the GUI core and in Tauri, and the test fake of Task 8 behaves like the real CLI.
@@ -46,15 +46,15 @@
 **Interfaces:**
 - Consumes (delivery 1): `zai_usage::{SOURCE, cache_key, marker, usable}`, `claude_usage::entries(dir, stem)`; `deepseek::{read_private, write_private}`; `private_dir` (`src/accounts.rs:232`).
 - Produces:
-  - In `zai_usage.rs`: `pub(super) fn cached(config_dir: &Path, key: &str) -> Option<Value>` — the stored snapshot of that key; `None` when the cache has none or cannot be read. Makes no request.
-  - `pub(super) fn public(snapshot: &Value, key: &str) -> Value` — `{status, windows, identity, checked_at, attempted_at, retry_at, usage_binding}`; `identity` is `{"plan": …}` only when the snapshot names a plan. Never the key, the raw `plan` field or `detail`.
+  - In `zai_usage.rs`: `pub(super) fn cached(config_dir: &Path, key: &str) -> Option<Value>` — the stored snapshot of that key; `None` when the cache holds no object for the key or cannot be read. Makes no request and writes nothing.
+  - `pub(super) fn public(snapshot: &Value, key: &str) -> Value` — `{status, windows, identity, checked_at, attempted_at, retry_at, usage_binding}`; `identity` is `{"plan": …}` only when the snapshot names a non-empty plan. Never the key, the raw `plan` field or `detail`.
   - In `usage_keys.rs`:
     - `pub(crate) struct Source { pub(super) id: &'static str, pub(super) name: &'static str, pub(super) vendor: &'static str, pub(super) host: &'static str, pub(super) parser: fn(&[u8]) -> Option<Value>, pub(super) refusal: fn(&[u8]) -> Option<String>, pub(super) providers: &'static [&'static str] }` (the fields are `pub(super)` because Task 4's `inspection.rs` reads `source.id`) and `static SOURCES: [Source; 1]`.
     - `pub(super) fn source(id: &str) -> Option<&'static Source>`
     - `pub(crate) fn any_saved(config: &Config) -> bool`
     - `pub(crate) fn bound_source(config: &Config, provider: &str) -> Option<&'static str>` — the source whose `providers` contain `provider`, only when its key is saved.
     - `pub(super) struct SavedKey { pub api_key: String, #[serde(default)] pub label: String }`, `Deserialize, Serialize`, `deny_unknown_fields`.
-    - `pub(super) fn get(config: &Config, id: &str) -> Option<SavedKey>`, `set(config, id, key: &SavedKey) -> Result<()>`, `remove(config, id) -> Result<bool>` (false when none was saved), `rows(config) -> Vec<Value>` (not `listing`: `use super::*` brings `accounts::listing` into the module, and a function of that name would hide it).
+    - `pub(super) fn get(config: &Config, id: &str) -> Option<SavedKey>`, `set(config, id, key: &SavedKey) -> Result<()>`, `remove(config, id) -> Result<bool>` (false when none was saved; `get`, `set` and `remove` answer nothing or the source error for an id outside the table, and `remove` checks before it builds a path), `rows(config) -> Vec<Value>` (not `listing`: `use super::*` brings `accounts::listing` into the module, and a function of that name would hide it).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -211,7 +211,8 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr().cast(), 0o600) }, 0);
         assert!(get(&config, "zai").is_none(), "a special file, read without blocking");
         fs::remove_file(&file).unwrap();
-        fs::write(&file, format!(r#"{{"api_key":"{}","label":""}}"#, "k".repeat(8200))).unwrap();
+        // Valid JSON with a usable key: only the size limit refuses this one.
+        fs::write(&file, format!(r#"{{"api_key":"{KEY}","label":""}}{}"#, " ".repeat(8200))).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(get(&config, "zai").is_none(), "over 8 KiB");
         for body in [r#"{"api_key":"k","label":"","other":1}"#, "{not json", r#"{"api_key":"bad key","label":""}"#] {
@@ -232,7 +233,7 @@ Expected: FAIL to compile, `unresolved module usage_keys`, no `cached`.
 
 `pub(crate) mod usage_keys;` after `mod zai_usage;`. The module is `pub(crate)` because Task 3's `state::opencode` asks it `any_saved` and `bound_source`; everything else in it stays `pub(super)`.
 
-In `zai_usage.rs`: `cached` is `claude_usage::entries(&config_dir.join("account-status"), "zai-usage").ok()?.remove(&cache_key(key))`. `public` builds `{status, windows, identity, checked_at, attempted_at, retry_at, usage_binding: marker(key)}` from the snapshot, copying only fields that exist.
+In `zai_usage.rs`: `cached` is `claude_usage::entries(&config_dir.join("account-status"), "zai-usage").ok()?.remove(&cache_key(key)).filter(Value::is_object)`. `public` builds `{status, windows, identity, checked_at, attempted_at, retry_at, usage_binding: marker(key)}` from the snapshot, copying only fields that exist. One rule of delivery 1 (`get` stores no detail that carries the key) is extended to the plan: a plan that carries the key is stored as null, in one place (`stored_plan`), for a reply and for a seed alike.
 
 In `usage_keys.rs` (`use super::*;`):
 
@@ -240,7 +241,7 @@ In `usage_keys.rs` (`use super::*;`):
 - `path(config, id)` is `config.dir.join("keys").join("usage").join(format!("{id}.json"))`.
 - `get`: `source(id)?`, then `deepseek::read_private(&path, 8192)`, and `None` unless `zai_usage::usable(&saved.api_key)`.
 - `set`: `source(id)` or the error "Choose a usage key source: zai."; `private_dir` on `keys` and on `keys/usage`; `deepseek::write_private`.
-- `remove`: `fs::remove_file`, `Ok(false)` for `NotFound`.
+- `remove`: `source(id)` or the error `set` answers, then `fs::remove_file`, `Ok(false)` for `NotFound`.
 - `rows`: one row per source in table order, from `get`; `label` is present whenever a key is saved, `usage` is `zai_usage::cached(&config.dir, &key.api_key).map(|s| zai_usage::public(&s, &key.api_key))` or `null`.
 
 - [ ] **Step 4: Run the tests to verify they pass**
@@ -468,6 +469,8 @@ In `inspection.rs`, at the head of `inspect`:
     }
 ```
 
+**Amendments while the task ran (the ledger's rulings D2-P25 and D2-P26):** `zai_usage::http_from(url, key, parser, refusal)` is the request with a source row's two readers, and `http(url, key)` wraps it with `parse` and `refusal`; `verify(config, source, url, key)` and `save(config, source, args, url, terminal, bytes)` take the row `dispatch` validated (the tests' `save(…)` calls pass `source("zai").unwrap()`), so the table's function columns are read and no attribute silences them. When the shared cache answers without a request, a snapshot with a non-empty `detail` answers the refusal sentence, and only one without a detail says the key was not answered. The inspection test's two word lists are slices (`.as_slice()`).
+
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `CARGO_TARGET_DIR=/tmp/zerus-dc0b9fdd-target/cli cargo test --locked --bin hgs -- accounts:: </dev/null`
@@ -523,7 +526,7 @@ git commit -m "feat(accounts): usage-key commands and the subscriptions listing"
             ("GET /api/session/ses_A", 200, json!({"data": {"id": "ses_B", "location": {"directory": "/x"}, "model": {"providerID": "zai-coding-plan"}}})),
             ("GET /api/session/ses_A", 200, json!({"data": {"id": "ses_A", "location": {"directory": "/elsewhere"}, "model": {"providerID": "zai-coding-plan"}}})),
         ] {
-            assert_eq!(get(step, &maps), UsagePlan::Unknown, "{step:?}");
+            assert_eq!(get(step.clone(), &maps), UsagePlan::Unknown, "{step:?}");
         }
     }
 
@@ -612,6 +615,8 @@ git add src/state/opencode.rs
 git commit -m "feat(opencode): bind a session to a saved Coding Plan key"
 ```
 
+**Amendments while the task ran (the ledger's ruling D2-P34):** the test line above moves `step` and then borrows it, so it reads `get(step.clone(), &maps)`. Three of the assertions above pinned nothing and are strengthened: `context(UsagePlan::Unknown)` is asserted as an explicit null (`get("usage_source") == Some(&Value::Null)`) and `UsagePlan::None` as an absent field; the legacy-binding case runs with a key saved in the temporary config (asserted through `usage_keys::any_saved`) and the no-saved-key case with none, so that each guard alone can answer `None`; both records carry a `conversation_id` and a `cwd`, so that a service asked anyway answers `Unknown`.
+
 ---
 
 ### Task 4: Bound sessions in account inspection
@@ -680,7 +685,7 @@ git commit -m "feat(opencode): bind a session to a saved Coding Plan key"
         let account = inspect_with(&config, &["inspect", "native-opencode"].iter().map(|s| s.to_string()).collect::<Vec<_>>(), None).unwrap();
         assert_eq!(account["status"], "configured");
         assert!(account.get("usage_binding").is_none());
-        let stored = claude_usage::read_cache(&cache_path(&config, "native-opencode", Path::from(text(&account, "home")).as_path())).unwrap();
+        let stored = claude_usage::read_cache(&cache_path(&config, "native-opencode", PathBuf::from(text(&account, "home")).as_path())).unwrap();
         assert_eq!(stored["data"]["status"], "configured");
 
         // The key was removed since: the bound entry is never served again,
@@ -743,6 +748,10 @@ git add src/accounts/inspection.rs docs/reference.md
 git commit -m "feat(accounts): show the Coding Plan of a bound OpenCode session"
 ```
 
+**Amendment while the plan ran (the ledger's rulings D2-P31 and D2-P32):** `usage_keys::rows` gives a row with a saved key a top-level `usage_binding`, `zai_usage::marker(&key.api_key)`: the saved key's marker, there whether or not `usage` holds a snapshot, which keeps its own marker or `null`. A row without a key has no such field. Pin it in `src/accounts/usage_keys.rs`'s tests: the row of a saved key with no cached snapshot carries the marker and no key text; a row without a key carries no `usage_binding`. The connector fixture `listing()` in `services/mobile/connector/tests/account_subscriptions.rs` carries the row's top-level marker as well, and its test still passes. The key-store paragraph of `docs/reference.md` already describes the field; this task's own paragraph goes between that paragraph and the Subscriptions paragraph.
+
+**Amendment while the task ran (the ledger's ruling D2-P38):** the test line that reads the account's own entry uses `PathBuf::from(text(&account, "home")).as_path()`, since `Path::from(text(…))` answers no `PathBuf` where the line needs one; the test takes the lock the file's other tests take when they read the environment (`let _lock = curl_lock();` first); and it asserts that the bound reply and the file of its cache entry hold no key text.
+
 ---
 
 ### Task 5: The connector forwards none of it
@@ -777,38 +786,85 @@ fn subscriptions_keys_and_markers_never_reach_the_phone() {
     let mut cache = accounts::AccountCache::default();
     cache.apply_catalog(accounts::catalog(&raw), NOW);
     let view = cache.view(NOW).to_string();
-    for withheld in ["synthetic-zai-key", "0123456789abcdef", "GLM Coding Plan", "subscriptions", "api.z.ai", "usage_binding"] {
+    for withheld in [
+        "synthetic-zai-key",
+        "0123456789abcdef",
+        "GLM Coding Plan",
+        "subscriptions",
+        "api.z.ai",
+        "usage_binding",
+    ] {
         assert!(!view.contains(withheld), "{withheld}: {view}");
     }
+    assert_eq!(cache.view(NOW)["available"], true);
     assert!(cache.view(NOW)["accounts"].as_array().unwrap().is_empty());
-    let launch = accounts::launch_catalog(&raw).unwrap().to_string();
-    assert!(!launch.contains("synthetic-zai-key") && !launch.contains("0123456789abcdef"), "{launch}");
-    // Handed a subscription's usage directly, the usage projection still drops the marker.
-    let usage = accounts::usage(&raw["subscriptions"][0]["usage"]);
+    let launch = accounts::launch_catalog(&raw).unwrap();
+    assert!(
+        !launch.to_string().contains("synthetic-zai-key")
+            && !launch.to_string().contains("0123456789abcdef"),
+        "{launch}"
+    );
+    assert!(launch["accounts"].as_array().unwrap().is_empty());
+    // Handed a usage object that carries both, the usage projection drops the
+    // marker and the key.
+    let mut handed = raw["subscriptions"][0]["usage"].clone();
+    handed["api_key"] = json!("synthetic-zai-key");
+    let usage = accounts::usage(&handed);
     assert!(usage.get("usage_binding").is_none());
     assert!(!usage.to_string().contains("synthetic-zai-key"));
 }
 
-// Delivery 1: for a Claude account on the plan `status` describes the plan's
-// usage and `auth_status` the sign-in. The connector takes `status` unless
-// `auth_status` is signed in or out, and the marker never crosses, so it
-// cannot tell the two apart: in a Keychain state the phone reads "unknown".
-// This pins today's behavior; whether the connector should read `auth_status`
-// for every known state is the owner's decision.
-#[test]
-fn a_plan_bound_account_in_a_keychain_state_reads_unknown_on_a_phone() {
-    let raw = json!({"revision": "r1", "subscriptions": [], "profiles": [{
-        "id": "native-claude", "provider": "claude", "installed": true,
+// Delivery 1: for a Claude account on the plan, `status` is the usage status
+// of the plan and `auth_status` the sign-in. The launch catalog takes `status`
+// unless `auth_status` is signed in or out, and the marker never crosses, so in
+// a Keychain state it reads "unknown". The heartbeat snapshot shows the plan's
+// usage and no sign-in state. Both tests pin today's behavior and do not claim
+// it is right; whether the connector should read `auth_status` for every known
+// state is the owner's decision.
+fn plan_bound_listing() -> Value {
+    json!({"revision": "r1", "subscriptions": [], "profiles": [{
+        "id": "native-claude", "provider": "claude", "label": "Claude", "installed": true,
         "account_status": {"status": "ok", "auth_status": "credentials_locked",
+            "api_key": "synthetic-zai-key",
             "windows": [{"id": "five_hour", "used_percent": 42, "window_minutes": 300}],
             "identity": {"plan": "GLM Coding Plan Max"},
-            "usage_binding": {"source": "zai", "credential": "0123456789abcdef"}}}]});
+            "usage_binding": {"source": "zai", "credential": "0123456789abcdef"}}}]})
+}
+
+#[test]
+fn a_plan_bound_account_in_a_keychain_state_reads_unknown_in_the_launch_catalog() {
+    let launch = accounts::launch_catalog(&plan_bound_listing()).unwrap();
+    let account = &launch["accounts"][0];
+    assert_eq!(account["auth_status"], "unknown");
+    assert_eq!(
+        account["usage"]["windows"].as_array().unwrap().len(),
+        1,
+        "the plan's windows still reach the phone"
+    );
+    assert!(!launch.to_string().contains("0123456789abcdef"), "{launch}");
+    assert!(
+        !launch.to_string().contains("synthetic-zai-key"),
+        "{launch}"
+    );
+    assert!(account["usage"].get("usage_binding").is_none());
+}
+
+#[test]
+fn a_plan_bound_account_s_plan_usage_reaches_the_heartbeat_snapshot_without_a_sign_in_state() {
     let mut cache = accounts::AccountCache::default();
-    cache.apply_catalog(accounts::catalog(&raw), NOW);
+    cache.apply_catalog(accounts::catalog(&plan_bound_listing()), NOW);
     let view = cache.view(NOW);
-    assert_eq!(view["accounts"][0]["auth_status"], "unknown");
-    assert_eq!(view["accounts"][0]["usage"]["windows"].as_array().unwrap().len(), 1, "the plan's windows still reach the phone");
+    let account = &view["accounts"][0];
+    assert_eq!(account["usage"]["status"], "ok");
+    assert!(account.get("auth_status").is_none());
+    assert_eq!(
+        account["usage"]["windows"].as_array().unwrap().len(),
+        1,
+        "the plan's windows still reach the phone"
+    );
     assert!(!view.to_string().contains("0123456789abcdef"), "{view}");
+    assert!(!view.to_string().contains("synthetic-zai-key"), "{view}");
+    assert!(account["usage"].get("usage_binding").is_none());
 }
 ```
 
@@ -843,7 +899,7 @@ git commit -m "test(connector): subscriptions and usage keys never reach a phone
 - Produces:
   - `Read::SubscriptionUsage { id: String }`: per computer, `account inspect --usage-key ID --refresh` after `valid_id`; decode requires an object that carries `status` (present, whatever its type), `kind` "subscription" and the requested `id`.
   - `UsageRef` gains `pub subscription: bool`.
-  - `pub fn subscription_ref(host: &ComputerId, raw: &Value) -> Option<UsageRef>`: `home` and `provider` empty; `auth_revision` is the listing's `usage.usage_binding.credential` when it is 16 hex characters, else `"none"`. `"none"` is what a new key and a replaced key whose snapshot is gone both read as: `ensure_usage` drops the slot's data once a later listing carries the credential, so each new key costs one extra inspect and shows a seeded row in between. Accepted.
+  - `pub fn subscription_ref(host: &ComputerId, raw: &Value) -> Option<UsageRef>`: `home` and `provider` empty; `auth_revision` is the listing's `usage.usage_binding.credential` when it is 16 hex characters, else `"none"`. `"none"` is what a new key and a replaced key whose snapshot is gone both read as: `ensure_usage` drops the slot's data once a later listing carries the credential, so each new key costs one extra inspect and shows a seeded row in between. Accepted. (Superseded while Task 7 was reviewed, by ruling D2-P32: the revision is the saved key's marker from the row's top-level `usage_binding`, with the snapshot's marker only as the fallback of a listing without that field. The accepted delay let the previous key's reply stay in the row until the five-minute read whenever the reply had been filed under `"none"`; see Task 7's amendments.)
   - `refs` appends, after each host's profiles, a ref per subscription row with `key_saved == true`; `None` for a row without an id.
   - `finish_catalog` keeps a host's subscription slots while the catalog lists the row (a listing without `subscriptions` drops them, as it drops the profiles it no longer lists); `finish_usage` replaces a retained reply also when `replaces_plan(old, new)` says so.
 
@@ -1073,6 +1129,8 @@ git add client/core/src/views/accounts.rs client/src/i18n.next-ru.json client/sr
 git commit -m "feat(core): project subscriptions into their own rows"
 ```
 
+**Amendments from the task's review (the ledger's rulings D2-P30, D2-P32 and D2-P33):** a row whose `key_saved` is missing or is not a boolean is a malformed row and adds none, like a row that is not an object or has no id. A row with a saved key carries `usage_binding` at its top level, the saved key's marker, whether or not `usage` holds a snapshot: `subscription_ref` takes the ref's revision from that field and falls back to the marker inside `usage`. So the replaced key of the brief's test is a new listing whose row carries another marker and `usage: null`: the previous reply is dropped and a read is queued at once, with no slot cleared by hand, and the row reads `checking` until that read answers. The closing assertion on the marker is made after the first `subscriptions(…)` as well, where the listing's snapshot and the ref carry it.
+
 ---
 
 ### Task 8: Core usage-key calls
@@ -1106,7 +1164,7 @@ if args[3] == "usage-key":
         assert body["api_key"] == "fixture-secret"
         row.update(key_saved=True, label=body.get("label", ""))
     else:
-        assert args[4] == "rm" and row["key_saved"]
+        assert args[4] == "rm"
         row.update(key_saved=False)
         row.pop("label", None)
     (root / "catalog.json").write_text(json.dumps(catalog))
@@ -1132,7 +1190,7 @@ In `setup.rs` tests:
         assert!(host.usage_key_call(&saved, "zai", "", "fixture-secret", true).is_ok(), "Replace needs a row with a key");
         assert_eq!(host.remove_usage_key_call(&json!({"revision":"r1","profiles":[]}), "zai").unwrap_err(), "Update hgs on this machine to manage usage keys.");
         let remove = host.remove_usage_key_call(&saved, "zai").unwrap();
-        assert_eq!(&remove.args[remove.args.len() - 4..], ["usage-key", "rm", "zai", "--revision"]);
+        assert_eq!(&remove.args[remove.args.len() - 5..], ["usage-key", "rm", "zai", "--revision", "r1"]);
         assert_eq!(remove.stdin, None);
     }
 ```
@@ -1197,6 +1255,9 @@ Expected: PASS.
 git add client/core/src/account_actions/setup.rs client/core/tests/support/fake_hgs_account_edits.py client/core/tests/account_actions.rs
 git commit -m "feat(core): save and remove a usage key on the catalog writer"
 ```
+
+**Amendment while the plan ran (the consequence of ruling D2-P32 for the fake):** a row the fake answers after `set` carries `usage_binding`, `{"source": "zai", "credential": <the first 16 hexadecimal characters of the SHA-256 of the key>}`, as the real CLI prints it, and `rm` removes that field with `label`. The integration test's expected row after Add carries the marker for "fixture-secret". The commands below run from the worktree root with `--manifest-path <worktree>/client/core/Cargo.toml`, never through `cd`. The unit test's last assertion on the Remove call reads the last five words (`["usage-key", "rm", "zai", "--revision", "r1"]`), since the builder the brief gives ends with the revision (ruling D2-P39). The tests also pin that a row that is missing, duplicated or carries a `key_saved` that is not the boolean the action needs answers `CHANGED` (ruling D2-P40). The fake's `rm` does not assert that a key is saved, as the real CLI, for which a key that is already gone is no error (ruling D2-P44); the integration test runs a Replace through the call between the Add and the Remove (the logged verbs are `["ls","usage-key","ls","ls","usage-key","ls","usage-key","ls"]`, the Replace's call at index 4 and the Remove's at 6).
+**Amendment after the final whole-change review (the ledger's rulings D2-P47 and D2-P52):** the builders and the calls take the pinned marker of the saved key in place of the `replace` flag: `usage_key_call(&self, catalog, id, label, key, binding: Option<&str>)`, `remove_usage_key_call(&self, catalog, id, binding)`, `set_usage_key(&self, hgs, id, label, key, binding)` and `remove_usage_key(&self, hgs, id, binding)`. `usage_key_marker(host, catalog, id)` is the one lookup of the row: `Ok(None)` for a row without a key, the credential of the saved key's marker otherwise (the one `views::accounts::subscription_ref` reads), the update sentence for a listing without `subscriptions`, and `CHANGED` for a missing or duplicated row, a `key_saved` that is not a boolean and a saved key whose row names no valid credential. `verify_usage_key_row` compares it with the pinned marker, so a key replaced from a terminal or by another Zerus since the dialog opened is refused with `CHANGED` on the fresh listing, before the key reaches an `Invocation`; a Remove is always pinned to a saved key (`None` is `CHANGED`). The unit tests `a_key_replaced_since_the_dialog_is_never_overwritten_or_removed` and `usage_key_marker_reads_the_saved_key_s_credential` pin it, and the integration test of the first name runs it through the fake for Replace, Remove and Add: the fake's `catalog.json` is rewritten under the same revision and the log holds only the fresh reads. The fake also refuses when a file named `usage-key-refuses` lies beside it: `usage-key set` then prints Z.ai's sentence on stderr and exits 1, as the real CLI does for a key without a plan.
 
 ---
 
@@ -1364,6 +1425,9 @@ git add client/src-tauri/src/screens/account_edits/usage_keys.rs client/src-taur
 git commit -m "feat(tauri): usage-key edits on the catalog writer"
 ```
 
+**Amendments while the plan ran (the ledger's rulings D2-P32, D2-P10 and the lanes' landed state):** Step 1 is one `npm --prefix <worktree>/client run build` from the worktree root — no `npm ci`, since `node_modules` is installed and nothing may be installed — because `client/dist` must be the webview as the working tree holds it. Every command below runs from the worktree root with `--manifest-path <worktree>/client/src-tauri/Cargo.toml`, never through `cd`. A saved row of a fixture carries `usage_binding` at its top level as the CLI prints it since D2-P32 (`with_subscriptions` adds it for a saved row). The test `a_saved_subscription_is_inspected_through_the_usage_slots` also pins that the hub's forced refresh, the one the header's **Refresh accounts** starts, reads a saved subscription at once inside the five minutes. The three commands take the handle the store passes: `account_usage_key_close` drops exactly the plan of that handle, and no handle is served twice. `Plan` gains `binding: Option<String>` (ruling D2-P43): the credential of the saved key's marker the row carried when the dialog opened, `None` when the row had no key. `usage_key_open` reads it from the hub's row; `usage_key_apply` answers `CHANGED` when the row's marker is another one now, before any child runs, so that a key replaced from a terminal or by another Zerus in between is neither overwritten nor removed unseen. The test `usage_key_edits_follow_the_row_and_share_the_admission` pins it: a Replace opened on a saved row is refused with `CHANGED` once the row carries another marker, although `key_saved` is still true. An `Invocation` of `usage_key_call` carries the key on its stdin and derives `Debug`: it is never printed with `{:?}` or `%?`.
+**Amendment after the final whole-change review (the ledger's rulings D2-P47, D2-P48 and D2-P52):** the hub keeps no copy of the row lookup. `usage_key_open` pins `usage_key_marker(&row.host, catalog, &row.id)` and refuses with `CHANGED` when its presence disagrees with the `key_saved` of the row the view showed (the catalog can refresh between the two reads). The closure of `usage_key_apply` and `execute` pass `plan.binding.as_deref()` to the core's builders and calls, which refuse on the fresh listing, so the closure no longer compares the marker itself. `account_usage_key_close` calls `Screens::usage_key_close(handle)`. The module's tests also pin: the plan queue keeps the last eight plans (`the_plan_queue_keeps_the_last_eight_plans`); an evicted, closed or foreign handle starts no child (`a_closed_or_foreign_handle_never_starts_a_child`); a listing without `subscriptions` at apply answers "Update hgs on this machine to manage usage keys." and releases the admission (`an_older_hgs_is_named_at_apply`); the Remove handle is consumed once; and a refused key leaves the row as it was (`a_refused_key_leaves_the_row_as_it_was`): the fake's `usage-key set` exits 1, the error carries its sentence, the row keeps its state and empty label, the log holds the fresh read and the one `set`, and the next Add succeeds. The fake-backed tests share one helper that links the fake into its directory instead of copying it.
+
 ---
 
 ### Task 10: Webview bridge and store
@@ -1405,6 +1469,9 @@ The refusal text is hgs's or the core's own sentence, as `accountSetup` reports 
     - `close(handle?)`: a handle other than the prompt's leaves the prompt as it is; otherwise the generation moves, the prompt is dropped and `port.close` is called for its handle. `clearNotice()` sets `notice` back to `null`.
     - Singleton `accountUsageKeys = createAccountUsageKeys({open:usageKeyOpen,apply:usageKeyApply,close:usageKeyClose,error:text=>notify("error",text,true)})`.
 - [ ] **Step 4:** `(cd client && npm run check && npm test)` — PASS.
+**Amendment after the screen was first rendered (the ledger's ruling D2-P45):** `confirm` no longer drops the prompt before it applies. The dialog stays while the key is applied, as the account-setup dialog does, so its saving state and disabled fields are seen; busy alone makes a handle submit once. The prompt is dropped after nothing is busy, so that the dialog's cleanup can focus the button it opened from. The rule above ("The prompt is dropped first, so a handle is submitted once") is superseded; the five test cases stand, and two more pin the prompt staying while the key is applied and a removal applying only its confirmation with no key.
+**Amendment after the final whole-change review (the ledger's ruling D2-P52):** the store exports `applied`, false from `open` and true once the apply of the dialog that is still open succeeded (a refused apply leaves it false). The dialog's cleanup uses it to place the keyboard focus: after an applied Add or Remove the row changes its actions and removes the button the dialog opened from, in the desktop app usually a moment after the dialog closed, so the focus goes to the subscription's row in the Subscriptions list, which stays; otherwise it returns to that button. `applied is true only after this dialog's own apply succeeded` pins the signal.
+
 - [ ] **Step 5: Commit**
 
 ```bash
@@ -1420,7 +1487,10 @@ git commit -m "feat(web): usage-key bridge and store"
 
 **Decisions:** The block is its own list at the end of the left pane's `.acct-scroll`, under a "Subscriptions" caption: one `.acct-row.acct-sub-row` per row, following the machine filter and hidden while the search box has text. Picking one shows `SubscriptionDetail` in the main pane. The dialog is a sibling component rendering the API-key variant's markup (`dialog.dlg`, `key-round` head, password `TextInput`, Cancel and "Save on %1").
 
-- [ ] **Step 1: Add the Russian sources**, then regenerate: "Subscriptions" → "Подписки"; "Add key" → "Добавить ключ"; "Replace…" → "Заменить…"; "No key" → "Без ключа"; "Z.ai Coding Plan key on %1" → "Ключ Z.ai Coding Plan на %1"; "Sessions that use the Z.ai Coding Plan show its limits. The key stays on this computer and is not given to any agent." → "Сессии, использующие Z.ai Coding Plan, показывают его лимиты. Ключ остаётся на этом компьютере и не передаётся агентам."; "Name (optional)" → "Имя (необязательно)"; "Remove the Z.ai Coding Plan key on %1" → "Удалить ключ Z.ai Coding Plan на %1"; "Remove the saved key from %1?" → "Удалить сохранённый ключ на %1?"; "Sessions that use the Z.ai Coding Plan on %1 show no limits until a key is saved again.\n\nOpenCode and other tools keep their own keys. Zerus only forgets the copy it saved." → "Сессии, использующие Z.ai Coding Plan на %1, не показывают лимиты, пока ключ не будет сохранён заново.\n\nOpenCode и другие инструменты сохраняют свои ключи. Zerus забывает только сохранённую им копию."; "Remove key" → "Удалить ключ"; "Plan usage" → "Лимиты плана"; "One quota is shared by every tool and computer that uses this plan." → "Одна квота общая для всех инструментов и компьютеров, которые используют этот план." ("Remove…", "Save on %1", "Saving on %1…", "API key", "Cancel", "Plan: %1" exist.)
+**Amendments before the task ran (the ledger's ruling D2-P11 and the landed store of Task 10):** the dialog is a sibling of the existing API-key dialog and repeats only the key form's own rows; that dialog is not refactored. `client/src/store/accountUsageKeys.ts` exports the singleton `accountUsageKeys` with `prompt()`, `busy()`, `notice()`, `close(handle?)`, `confirm(values, handle)`, `clearNotice()` and `open(subscription, action, origin)`; `open` is busy while the admission is in flight, and `notice` is a `Text` or `null` that the detail shows the way the account-setup notice is shown. The two notice sources "Z.ai Coding Plan key saved on %1." and "Z.ai Coding Plan key removed from %1." are the Tauri hub's, and Task 9 adds their Russian sources: this task shows a notice it is given and adds no source for it. Every row has `label` and `usage`, and `detail` is a `Text` or `null`. The commands below run from the repository root as `npm --prefix <worktree>/client …`, never through `cd`.
+**Amendment after the final whole-change review (the ledger's rulings D2-P51 and D2-P52):** the dialog takes `applied: () => boolean` beside `busy`, and `Accounts.tsx` passes `accountUsageKeys.applied`; its cleanup focuses the picked subscription's row in the list (`.acct-sub-row[aria-current='true']`) after an applied Add or Remove, or when the button it opened from is already gone, and otherwise that button. In the Remove variant "Remove key" and its Cancel are disabled while busy, as the Add and Replace variant's buttons are. The tooltip of a session of OpenCode whose limits could not be read ends with "The limits of this OpenCode session could not be read." in place of the sentence about a native account page, which this delivery made reachable for OpenCode (`stateText` in `client/src/ui/lib/usage.ts`; Russian "Не удалось прочитать лимиты этой сессии OpenCode."); its summary stays "limits n/a" and the rest of the tooltip is unchanged. Tests: `while busy the remove variant disables both its buttons and removes nothing`, `after an applied add or remove the focus goes to the subscription's row in the list`, `a replace returns the focus to its button`, `an origin that is already gone hands the focus to the list row`, `after add the focus rests on the subscription's row in the list` (on the real Accounts screen), and `an_opencode_session_whose_limits_could_not_be_read_says_so` in `client/src/ui/lib/usage.test.ts`.
+
+- [ ] **Step 1: Add the Russian sources**, then regenerate: "Subscriptions" → "Подписки"; "Add key" → "Добавить ключ"; "Replace…" → "Заменить…"; "No key" → "Без ключа"; "Z.ai Coding Plan key on %1" → "Ключ Z.ai Coding Plan на %1"; "Sessions that use the Z.ai Coding Plan show its limits. The key stays on this computer and is not given to any agent." → "Сессии, использующие Z.ai Coding Plan, показывают его лимиты. Ключ остаётся на этом компьютере и не передаётся агентам."; "Name (optional)" → "Имя (необязательно)"; "Remove the Z.ai Coding Plan key on %1" → "Удалить ключ Z.ai Coding Plan на %1"; "Remove the saved key from %1?" → "Удалить сохранённый ключ на %1?"; "Sessions that use the Z.ai Coding Plan on %1 show no limits until a key is saved again.\n\nOpenCode and other tools keep their own keys. Zerus only forgets the copy it saved." → "Сессии, использующие Z.ai Coding Plan на %1, не показывают лимиты, пока ключ не будет сохранён заново.\n\nOpenCode и другие инструменты сохраняют свои ключи. Zerus забывает только сохранённую им копию."; "Remove key" → "Удалить ключ"; "Plan usage" → "Лимиты плана"; "One quota is shared by every tool and computer that uses this plan." → "Одна квота на все инструменты и компьютеры, которые используют этот план." ("Remove…", "Save on %1", "Saving on %1…", "API key", "Cancel", "Plan: %1" exist.)
 - [ ] **Step 2: Write the failing tests.**
   - Screen test (mocks as in `Accounts.balance.render.test.ts`): a view with one `no-key` subscription renders a `.acct-sub-row` with the plan name and "No key"; clicking it sets `aria-current`, shows "No key is saved on arch." and an actions row equal to `["Add key"]`. A saved subscription whose label is "Work" and whose usage is `ready` with `identity.plan` "GLM Coding Plan Max" shows "Work" as its title and the tier "GLM Coding Plan Max" on the row's next line, and not the plan name "Z.ai GLM Coding Plan"; it offers `["Replace…","Remove…"]`, a "Plan usage" panel with the plan, and a `.acct-row-usage` meter. A saved subscription with an empty label shows the plan name in the title's place, with the tier beside it all the same.
   - Dialog test (as `AccountSetupDialog.render.test.ts`): the key variant titles "Z.ai Coding Plan key on arch", carries the body text, `#ak-name` and `#ak-key`, and submits `{label, api_key}` with the handle, then clears the key field. The remove variant shows the confirmation text, focuses Cancel, and only its "Remove key" button calls `confirm`.
@@ -1442,12 +1512,14 @@ git commit -m "feat(web): Subscriptions list on Accounts"
 
 ### Task 12: Whole-change checks
 
-- [ ] **Step 1:** Formatter: `cargo fmt --check` for the core (`cd client/core`), the Tauri crate and the connector (each with `--manifest-path`) — no output. The CLI crate is not formatter-clean at `main` and CI does not run the formatter on it: `rustfmt --edition 2021 --check src/accounts/zai_usage.rs src/accounts/claude_usage.rs src/accounts/usage_keys.rs` prints nothing, and `rustfmt --edition 2021 --check --config skip_children=true <file> | grep -c '^Diff in'` prints no more than before delivery 2 for `src/accounts.rs` (40), `src/accounts/inspection.rs` (33), `src/state/opencode.rs` (98) and `src/cli.rs` (135). Then clippy with `-D warnings --all-targets --locked` for the CLI, the core, the Tauri crate and the connector, each under its `CARGO_TARGET_DIR` — no warnings.
+- [ ] **Step 1:** Formatter: `cargo fmt --check` for the core (`cd client/core`) and the connector (with `--manifest-path`) — no output. The Tauri crate is not formatter-clean at `main` (331 differences): its `src/lib.rs` keeps its 2, and `src/screens.rs`, `src/screens/account_edits.rs`, `src/screens/account_edits/setup.rs` and the new `src/screens/account_edits/usage_keys.rs` are clean and stay so (`rustfmt --edition 2021 --check --config skip_children=true <file>` prints nothing). The CLI crate is not formatter-clean at `main` either, and CI does not run the formatter on it: `rustfmt --edition 2021 --check src/accounts/zai_usage.rs src/accounts/claude_usage.rs src/accounts/usage_keys.rs` prints nothing, and `rustfmt --edition 2021 --check --config skip_children=true <file> | grep -c '^Diff in'` prints no more than before delivery 2 for `src/accounts.rs` (40), `src/accounts/inspection.rs` (33), `src/state/opencode.rs` (98) and `src/cli.rs` (135). Then clippy with `-D warnings --all-targets --locked` for the CLI, the core, the Tauri crate and the connector, each under its `CARGO_TARGET_DIR` — no warnings.
 - [ ] **Step 2:** `python3 scripts/ci/check-source.py && python3 scripts/check-ui-separators.py && python3 client/scripts/generate-i18n-catalog.py --check` — exit 0.
 - [ ] **Step 3:** `CARGO_TARGET_DIR=/tmp/zerus-dc0b9fdd-target/cli cargo test --locked -- accounts:: state::opencode::tests </dev/null` — PASS.
 - [ ] **Step 4:** `(cd client/core && CARGO_TARGET_DIR=/tmp/zerus-dc0b9fdd-target/core cargo test --locked </dev/null)`, the Tauri `--lib` run of Task 9 and the connector test of Task 5 — PASS.
 - [ ] **Step 5:** `(cd client && npm run check && npm test)` — PASS.
 - [ ] **Step 6:** `rm -rf -- /tmp/zerus-dc0b9fdd-target` — gone. No commit of its own.
+
+**Amendment after the final whole-change review:** the review found one Important gap and several Minor ones; one fix wave closed them in a Zerus sub-session on the decokazan account (the owner's instruction of 2026-12-12: fix work runs in such sub-sessions, not in the controller's own in-process subagents). Its changes are recorded above under Tasks 8 to 11 and in the ledger as rulings D2-P47 to D2-P53. The help of `hgs` lists `account inspect --usage-key zai [--refresh]` next to `account inspect --session SESSION [--refresh]`, with `usage_lists_the_usage_key_inspection`.
 
 ---
 
