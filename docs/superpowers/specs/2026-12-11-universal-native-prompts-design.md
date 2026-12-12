@@ -651,7 +651,7 @@ produced a card for the session (section 11).
 
 The card is answerable when all of these hold:
 
-- the frame is complete and prints a key hint;
+- the frame is complete;
 - a notice: its one binding is Enter with the action `continue`
   (`Press Enter to continue` in any letter case);
 - a choice: it is neither `multi`, `editor` nor `sectioned`, and its
