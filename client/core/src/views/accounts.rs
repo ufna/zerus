@@ -441,7 +441,14 @@ fn member(
     machine: &str,
 ) -> (MemberState, Text, bool) {
     use MemberState::*;
-    let status = u.status.as_str();
+    // A plan-bound reply's `status` describes the plan's usage, so only
+    // `auth_status` speaks for the account's own sign-in: plan usage never
+    // makes an account signed in.
+    let status = if u.plan_bound {
+        u.auth_status.as_str()
+    } else {
+        u.status.as_str()
+    };
     let signed_in = status == "ok" || status == "expired" || u.auth_status == "signed_in";
     let m = || machine.to_owned();
     let (state, detail) = if !online {
@@ -817,6 +824,16 @@ fn named(label: &str) -> bool {
     !label.is_empty() && label != "Default account" && label != "Native DeepSeek account"
 }
 
+/// Whether the account is signed out. A plan-bound reply's `status` describes
+/// the plan's usage, so there `auth_status` alone speaks for the sign-in.
+fn signed_out(u: &Usage) -> bool {
+    (if u.plan_bound {
+        u.auth_status.as_str()
+    } else {
+        u.status.as_str()
+    }) == "signed_out"
+}
+
 /// AccountCatalog::key, with or without the account ID.
 fn identity_key(p: &Profile, with_account: bool) -> String {
     let identity = &p.usage.identity;
@@ -826,7 +843,7 @@ fn identity_key(p: &Profile, with_account: bool) -> String {
     } else {
         ""
     };
-    if p.usage.status == "signed_out" || (email.is_empty() && account.is_empty()) {
+    if signed_out(&p.usage) || (email.is_empty() && account.is_empty()) {
         return format!("profile:{}", p.key);
     }
     let who = if account.is_empty() {
@@ -908,10 +925,7 @@ pub fn group(profiles: &[Profile]) -> Vec<Account> {
     let mut known: HashMap<String, BTreeSet<String>> = HashMap::new();
     for p in profiles {
         let identity = &p.usage.identity;
-        if identity.account_id.is_empty()
-            || identity.email.is_empty()
-            || p.usage.status == "signed_out"
-        {
+        if identity.account_id.is_empty() || identity.email.is_empty() || signed_out(&p.usage) {
             continue;
         }
         known
@@ -1457,6 +1471,51 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_out_plan_bound_profile_with_an_email_stays_its_own_row() {
+        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        // With the account ID of the e-mail's account row, and with the e-mail alone.
+        for identity in [
+            json!({"email": "person@example.com", "account_id": "acct-1"}),
+            json!({"email": "person@example.com"}),
+        ] {
+            let mut state = with_inspects();
+            let mut reply = json!({"id": "native-claude", "home": "/home/example/.claude",
+                "provider": "claude", "status": "ok", "auth_status": "signed_out",
+                "usage_binding": marker, "windows": [{"id": "five_hour", "used_percent": 20}],
+                "balances": []});
+            reply["identity"] = identity.clone();
+            inspected(
+                &mut state,
+                "",
+                "native-claude",
+                "/home/example/.claude",
+                "b1",
+                reply,
+            );
+            let view = project(
+                &[entry("", "live", 0)],
+                &state,
+                &mut AccountsDisplay::default(),
+            );
+            let row = |id: &str| {
+                view.accounts
+                    .iter()
+                    .find(|a| a.members.iter().any(|m| m.id == id))
+                    .unwrap()
+            };
+            let own = row("native-claude");
+            assert_eq!(own.label, "person@example.com", "{identity}");
+            assert_eq!(own.members.len(), 1, "{identity}");
+            assert_eq!(
+                row("claude-work").members.len(),
+                1,
+                "the signed-out profile does not join the e-mail's account row"
+            );
+            assert_eq!(own.members[0].state, MemberState::SignedOut);
+        }
+    }
+
+    #[test]
     fn member_states_and_texts_follow_qt() {
         use MemberState::*;
         let member = |view: &AccountsView, id: &str| -> Profile {
@@ -1573,6 +1632,32 @@ mod tests {
         let mut console = entry("", "live", 0);
         console.local_sessions = false;
         assert!(!online(&console) && reachable(&console));
+    }
+
+    #[test]
+    fn plan_usage_does_not_make_a_signed_out_account_signed_in() {
+        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let bound = usage::usage(
+            &json!({"status": "ok", "auth_status": "signed_out", "usage_binding": marker}),
+        );
+        assert!(bound.plan_bound);
+        let row = member(true, true, "claude", &bound, "studio");
+        assert_eq!(row.0, MemberState::SignedOut);
+        assert!(!row.2);
+        let signed_in = usage::usage(
+            &json!({"status": "ok", "auth_status": "signed_in", "usage_binding": marker}),
+        );
+        assert_eq!(
+            member(true, true, "claude", &signed_in, "studio").0,
+            MemberState::Ready
+        );
+        assert!(member(true, true, "claude", &signed_in, "studio").2);
+        let other = usage::usage(&json!({"status": "ok", "provider": "kimi"}));
+        assert!(!other.plan_bound);
+        assert!(
+            member(true, true, "kimi", &other, "studio").2,
+            "unchanged for every other provider"
+        );
     }
 
     #[test]

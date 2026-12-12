@@ -2,6 +2,7 @@
 pub(crate) mod budget;
 mod inspection;
 mod claude_usage;
+mod zai_usage;
 mod model_defaults;
 mod codex_catalog;
 mod kimi_compaction;

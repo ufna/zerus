@@ -104,6 +104,8 @@ impl SessionUsageState {
 
     /// Files one reply. A mismatched or unavailable reply keeps the last good
     /// values and marks the refresh failed, as AccountUsageStore::finish does.
+    /// Values of another Claude account, of another plan key or of no plan are
+    /// not last good values: an unavailable reply replaces them as well.
     pub fn finish(
         &mut self,
         target: &SessionUsageRef,
@@ -124,10 +126,13 @@ impl SessionUsageState {
                 .is_some_and(|data| text(data, "status") == "unavailable");
         slot.failed = failed;
         if let Some(data) = reply.filter(|_| matches) {
-            let changed = slot
-                .data
-                .as_ref()
-                .is_some_and(|old| super::usage::changed_claude_account(old, &data));
+            // The retained reply's windows may belong to an account or a plan
+            // this session no longer uses: the reply that says so is kept
+            // although it failed.
+            let changed = slot.data.as_ref().is_some_and(|old| {
+                super::usage::changed_claude_account(old, &data)
+                    || super::usage::replaces_plan(old, &data)
+            });
             if !failed || slot.data.is_none() || changed {
                 slot.data = Some(data);
             }
@@ -282,5 +287,131 @@ mod tests {
         assert!(state.order.len() <= RETAINED);
         assert!(state.slots.len() <= RETAINED);
         assert!(state.current().is_some());
+    }
+
+    fn zai() -> Value {
+        json!({"source": "zai", "credential": "0123456789abcdef"})
+    }
+
+    fn plan_reply() -> Value {
+        json!({"status": "ok", "provider": "claude", "usage_binding": zai(),
+            "windows": [{"id": "five_hour", "used_percent": 20}]})
+    }
+
+    #[test]
+    fn another_plan_or_no_plan_replaces_the_retained_plan_even_when_unavailable() {
+        // No binding, another key, and a source this version does not know.
+        for reply in [
+            json!({"status": "unavailable", "provider": "claude"}),
+            json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "zai", "credential": "ffffffffffffffff"}}),
+            json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "other-vendor", "credential": "0123456789abcdef"}}),
+        ] {
+            let mut state = SessionUsageState::default();
+            let mut slots = AccountsState::default();
+            let target = target("run-1");
+            state.follow(Some(target.clone()));
+            state.finish(&target, Some(plan_reply()), &mut slots);
+            state.finish(&target, Some(reply), &mut slots);
+            let view = state.view(true);
+            assert!(view.windows.is_empty() && view.refresh_error);
+        }
+    }
+
+    #[test]
+    fn the_same_plan_keeps_last_good_values_and_an_undetermined_binding_changes_nothing() {
+        let mut state = SessionUsageState::default();
+        let mut slots = AccountsState::default();
+        let target = target("run-1");
+        state.follow(Some(target.clone()));
+        state.finish(&target, Some(plan_reply()), &mut slots);
+        state.finish(
+            &target,
+            Some(json!({"status": "unavailable", "provider": "claude", "usage_binding": zai()})),
+            &mut slots,
+        );
+        assert_eq!(state.view(true).windows.len(), 1);
+        assert!(state.view(true).refresh_error);
+        state.finish(
+            &target,
+            Some(json!({"status": "unavailable", "provider": "opencode", "usage_binding": null})),
+            &mut slots,
+        );
+        assert_eq!(state.view(true).windows.len(), 1);
+        assert!(state.view(true).refresh_error);
+    }
+
+    #[test]
+    fn a_marker_of_a_source_this_version_does_not_know_keeps_last_good_values() {
+        // Review Focus 5: the footer treats every marker object as a plan marker.
+        let marker = json!({"source": "other", "credential": "ffffffffffffffff"});
+        let retained = json!({"status": "ok", "provider": "claude", "usage_binding": marker,
+            "windows": [{"id": "five_hour", "used_percent": 20}]});
+        // The same marker on a failed refresh keeps the window.
+        let mut state = SessionUsageState::default();
+        let mut slots = AccountsState::default();
+        let run = target("run-1");
+        state.follow(Some(run.clone()));
+        state.finish(&run, Some(retained.clone()), &mut slots);
+        state.finish(
+            &run,
+            Some(json!({"status": "unavailable", "provider": "claude", "usage_binding": marker})),
+            &mut slots,
+        );
+        let view = state.view(true);
+        assert_eq!(view.windows.len(), 1);
+        assert!(view.windows[0].used == 20.0);
+        assert!(view.refresh_error);
+        // Another marker, or none, replaces the retained values, as for a known source.
+        for reply in [
+            json!({"status": "unavailable", "provider": "claude"}),
+            json!({"status": "unavailable", "provider": "claude",
+                "usage_binding": {"source": "other", "credential": "0000000000000000"}}),
+        ] {
+            let mut state = SessionUsageState::default();
+            let mut slots = AccountsState::default();
+            let run = target("run-1");
+            state.follow(Some(run.clone()));
+            state.finish(&run, Some(retained.clone()), &mut slots);
+            state.finish(&run, Some(reply), &mut slots);
+            let view = state.view(true);
+            assert!(view.windows.is_empty() && view.refresh_error);
+        }
+    }
+
+    #[test]
+    fn the_same_plan_keeps_its_windows_when_a_failed_refresh_came_without_a_seed() {
+        let marker = zai();
+        let mut state = SessionUsageState::default();
+        let mut slots = AccountsState::default();
+        let target = target("run-1");
+        state.follow(Some(target.clone()));
+        state.finish(
+            &target,
+            Some(
+                json!({"status": "ok", "provider": "claude", "auth_status": "signed_in",
+                "identity": {"email": "person@example.test", "plan": "GLM Coding Plan Max"},
+                "usage_binding": marker, "windows": [{"id": "five_hour", "used_percent": 20}]}),
+            ),
+            &mut slots,
+        );
+        // Claude's own tier stands in for the plan name: the same marker on
+        // both replies says it is the same plan, so the retained reply stays.
+        let mut seedless = json!({"status": "unavailable", "provider": "claude",
+            "auth_status": "signed_in",
+            "identity": {"email": "person@example.test", "plan": "max"},
+            "usage_binding": marker, "windows": []});
+        state.finish(&target, Some(seedless.clone()), &mut slots);
+        let view = state.view(true);
+        assert_eq!(view.windows.len(), 1);
+        assert!(view.refresh_error);
+        assert_eq!(view.identity.plan, "GLM Coding Plan Max");
+        // Control: the same reply for another e-mail is another account, and
+        // its values replace the retained ones.
+        seedless["identity"]["email"] = json!("other@example.test");
+        state.finish(&target, Some(seedless), &mut slots);
+        let view = state.view(true);
+        assert!(view.windows.is_empty());
+        assert_eq!(view.identity.email, "other@example.test");
+        assert!(view.refresh_error);
     }
 }

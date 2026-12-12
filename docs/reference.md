@@ -7514,6 +7514,37 @@ limits. The private cache keeps at most 256 account snapshots, four known Claude
 windows each and no tokens or request history. Active cooldowns are never evicted
 to admit another account. Only expired entries can be replaced at capacity.
 
+A Claude account whose own `settings.json` sets `env.ANTHROPIC_BASE_URL` to a
+URL whose authority is `api.z.ai` (letter case aside; no port, userinfo or
+other host), with `env.ANTHROPIC_AUTH_TOKEN` or else `env.ANTHROPIC_API_KEY`
+holding a usable token, shows the GLM Coding Plan's 5-hour and weekly windows.
+A usable token is non-empty, at most 4096 bytes and free of whitespace and
+control characters. Only the account's own `settings.json` is read, so a
+project-level override of either setting is not detected. Zerus sends the
+token only to `https://api.z.ai/api/monitor/usage/quota/limit`, in the
+`Authorization` header of a curl request configured on stdin: it appears in
+no child argument, cache file, listing or command output. The endpoint is
+undocumented and may change. `status` describes the plan usage and
+`auth_status` Claude's own sign-in, which alone decides whether the account
+counts as signed in, in Accounts and in the Teams launch writer.
+
+The usage is one entry of `account-status/zai-usage.json`, with its lock file
+`zai-usage.lock` beside the Claude usage cache in the `hgs` configuration
+directory: private files, at most 256 entries, one per key and host, named by
+digests and holding no key, shared by every Claude account on this computer
+that carries the same key. A good reply is fresh for five minutes, so a key is
+requested once in that time. After HTTP 429 the next request waits for the
+later of `Retry-After` (seconds or an HTTP date; five minutes when absent or
+unreadable) and 60 seconds; after the service refuses the key (body `code`
+500 or 1001), 60 seconds; after an unknown outcome, the 300 seconds reserved
+before each request. The request runs under the lock, so accounts that
+refresh together make one request. When a read fails, the last windows stay
+with `status` `rate_limited` or `unavailable`; a key without a plan shows
+`unavailable` with the service's reason in `detail`; `auth_status` still says
+what Claude reports. `usage_binding` names the key by the start of its
+SHA-256 fingerprint, and the session footer drops its values when the marker
+changes or disappears.
+
 **Account marks.** Desktop session cards mark the session's recorded account
 with a colored circle holding the first letter or digit of the account's label:
 on collapsed rows before the title, and on expanded cards with the label in the
