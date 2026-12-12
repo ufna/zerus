@@ -412,6 +412,7 @@
   .tv-composer .cmp-status { min-width: 0; font-size: var(--fs-xs); color: var(--z-color-dim); }
   .cmp-send { flex: none; width: clamp(112px, 11em, 152px); justify-content: center; }
   .cmp-send > svg { flex: none; }
+  .cmp-send.outbox-reserved:disabled { opacity: 1; cursor: progress; }
   .cmp-stop { flex: none; min-width: 70px; justify-content: center; }
   .composer.compact .cmp-stop { min-width: 32px; padding-inline: 5px; }
   .composer.compact .cmp-stop > span { display: none; }

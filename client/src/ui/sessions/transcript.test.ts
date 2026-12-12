@@ -1257,6 +1257,25 @@ it("keeps submitted receipts chronological when their earlier Activity window is
     .toEqual(["local-first", "s3", "local-second", "s4", "s5", "s6"]);
 });
 
+it("places a delayed native reply before an outgoing card with a later time", () => {
+  const projection = createTranscriptProjection();
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const first: ActivityEvent = { ...scope, type: "UserPromptSubmit", seq: 1, at: 110, detail: "Continue" };
+  const reply: ActivityEvent = { source: "claude_transcript", type: "AgentMessage", message_id: "reply",
+    at: 120, detail: "I resumed the work." };
+  const second = { ...scope, handle: 1, request_id: "second", state: "waiting" as const, queued_at: 130,
+    text: "Progress?", preview: "Progress?", attachments: [] };
+  const bodies = (rows: ReturnType<typeof projection.build>) => rows.map(row => "body" in row ? row.body : undefined);
+  expect(bodies(projection.build([first], scope, [], [], [second]))).toEqual(["Continue", "Progress?"]);
+
+  const history = { ...scope, provider_messages: [reply] };
+  expect(bodies(projection.build([first], history, [], [], [second])))
+    .toEqual(["Continue", "I resumed the work.", "Progress?"]);
+  const sent = projection.build([first], history, [], [], [], { terminalOnly: [second] });
+  expect(bodies(sent)).toEqual(["Continue", "I resumed the work.", "Progress?"]);
+  expect(sent[2]).toMatchObject({ id: "local-second", receipt: "Sent" });
+});
+
 it.each(["newer reply", "recorded context"] as const)("inserts the restored queue before later traffic starting with %s", start => {
   const projection = createTranscriptProjection();
   const scope = { run_id: "run", conversation_id: "conversation", ...(start === "recorded context" ? { prompt: "Recorded" } : {}) };

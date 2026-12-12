@@ -195,14 +195,24 @@ async function run() {
       request_id: pending.id, run_id: pending.run_id, conversation_id: pending.conversation_id, queued_at: pending.submitted_at,
       state: "waiting", preview: pending.text, text: pending.text, attachments: files,
     };
-    composer.apply({ ...view, rev: 2, waiting_in_zerus: [waiting] });
+    const nextDraft = { ...view, text_epoch: 2, text: "The next draft", offers_outbox: true };
+    composer.apply({ ...nextDraft, rev: 2, waiting_in_zerus: [waiting] });
     const queued = await watch("Queued", outgoing);
     const original = outgoing();
-    composer.apply({ ...view, rev: 3, waiting_in_zerus: [{ ...waiting, state: "reserved" }] });
+    const send = root.querySelector<HTMLButtonElement>(".cmp-send")!;
+    const sendAppearance = () => {
+      const style = getComputedStyle(send), rect = send.getBoundingClientRect();
+      return [style.opacity, style.backgroundColor, style.color, rect.x, rect.y, rect.width, rect.height].join("/");
+    };
+    const beforeReservation = sendAppearance();
+    if (send.disabled) failures.push("Send accepts a draft while the earlier message is waiting");
+    composer.apply({ ...nextDraft, rev: 3, waiting_in_zerus: [{ ...waiting, state: "reserved" }] });
     await watch("Checking delivery", outgoing, queued?.height);
     if (outgoing().querySelector(".act-stamp")?.textContent?.trim() !== "Checking delivery")
       failures.push("The reserved card shows the delivery check");
-    composer.apply({ ...view, rev: 4, local: [pending] });
+    if (!send.disabled || sendAppearance() !== beforeReservation)
+      failures.push("Send stays in place and keeps its appearance during the reservation");
+    composer.apply({ ...view, rev: 4, text_epoch: 3, local: [pending] });
     await watch("Sending", outgoing, queued?.height);
     const bubble = outgoing().querySelector(".act-body")!;
     const before = bubble.getBoundingClientRect();

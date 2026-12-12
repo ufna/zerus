@@ -321,6 +321,7 @@ export function Composer() {
   // They stay mounted and only hide, as Qt's setVisible: the editor's command, observer and flush need it.
   const input = () => v()?.input_visible !== false;
   const sendLabel = () => v()?.sending || v()?.waiting ? trText(v()!.send_label) : tr("Send");
+  const outboxReserved = () => composer.sendAvailability() === "outbox-reserved";
   const checkingCaption = () => tr("Checking the session…");
   const checking = () => !status().error && (status().text === CHECKING_SESSION || status().text === checkingCaption());
   const historyHint = () => hasDeliveryHistoryHint(v(), composer.text());
@@ -438,7 +439,9 @@ export function Composer() {
               onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
           </Show>
           <button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
-            title={v()?.waiting || (checking() ? checkingCaption() : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
+            aria-busy={outboxReserved() || undefined} classList={{ "outbox-reserved": outboxReserved() }}
+            title={v()?.waiting || (outboxReserved() ? tr("Sending…") : checking() ? checkingCaption()
+              : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
             onClick={() => { void composer.send(); }}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>
         </div>
       </div>
