@@ -99,6 +99,9 @@ fn a_hint_wrapped_onto_three_rows_is_one_hint() {
 fn one_status_row_may_follow_the_hint_or_the_options_across_a_blank_row() {
     let screen = fixture(LIMITS);
     assert_eq!(shape(&parse("claude", &format!("{screen}\n\n Retry in 4s 12:03:02")).unwrap()), plain());
+    // A status row after the options of a frame that prints no hint.
+    let nudged = fixture("claude-auto-mode.txt");
+    assert_eq!(shape(&parse("claude", &format!("{nudged}\n\n Retry in 4s 12:03:02")).unwrap()), shape(&parse("claude", &nudged).unwrap()));
     let paused = parse("claude", PAUSED).unwrap();
     assert_eq!(shape(&paused), Shape { title: "Session paused".into(), body: lines("Opus 5.5's safeguards flagged this session. Edit and retry, or\ncontinue with Opus 4.8.\n\nDetails: `[cyber]`"), labels: lines("Switch to Opus 4.8\nEdit prompt and retry with Opus 5.5"), hint: None, ..plain() });
 }
@@ -128,3 +131,127 @@ fn a_screen_that_ends_with_the_composer_is_no_frame() {
     assert!(parse("claude", "").is_none());
     assert!(parse("claude", " \n\n").is_none());
 }
+
+// Claude Code 2.1.296 at 92 columns, below assistant output (committed in `claude_approval.rs`).
+const MODEL_SWITCH: &str = "⏺ Checking the panel:\n\n────────────────────────────────────────────────────────────\n ☐ Model switch\n\n│ Switch models and keep going whenever this happens?\n\n❯ 1. Switch automatically\n     Continue on the other model now\n  2. Stay\n     Stop here without switching\n  3. Type something.\n────────────────────────────────────────────────────────────\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n\n✻ Waiting for API response · will retry in 0s · check your network\n";
+// Claude Code 2.1.341 at 80x24: a rule-topped panel with unnumbered options (isolated capture).
+const CUSTOM_KEY: &str = "Welcome to Claude Code v2.1.341\n\n\n────────────────────────────────────────────────────────────\n  Detected a custom API key in your environment\n\n  ANTHROPIC_API_KEY: sk-ant-...fixture\n\n  Do you want to use this API key?\n\n    Yes\n  ❯ No (recommended)\n\n  enter to confirm · esc to cancel\n\n";
+// Claude Code 2.1.341 at 60x18 without credentials: no rule, no key hint.
+const LOGIN: &str = "Welcome to Claude Code v2.1.341\n\n Claude Code can be used with your Claude subscription or\n billed based on API usage through your Console account.\n\n Select login method:\n\n ❯ 1. Claude account with subscription · Individual, Team,\n      or Enterprise\n   2. Anthropic Console account · API usage billing\n   3. 3rd-party platform · Bedrock, Microsoft Foundry,\n      Google Vertex AI\n\n\n\n\n";
+const SINGLE: &str = "claude-question-single.txt";
+
+#[test]
+fn an_unnumbered_list_is_the_rows_at_the_marked_row_s_label_column() {
+    let frame = parse("claude", CUSTOM_KEY).unwrap();
+    assert_eq!(shape(&frame), choice("Detected a custom API key in your environment",
+        "ANTHROPIC_API_KEY: sk-ant-...fixture\n\nDo you want to use this API key?", "Yes\nNo (recommended)", 1, "enter:confirm · esc:cancel"));
+    assert_eq!(frame.options[1].description, Vec::<String>::new());
+    let trust = parse("claude", &fixture("claude-folder-trust-2.1.341-compact.txt")).unwrap();
+    assert_eq!((trust.title.as_str(), labels(&trust), trust.selected),
+        ("Accessing workspace:", vec!["No, exit".to_owned(), "Yes, I trust this folder".to_owned()], Some(0)));
+    assert_eq!(trust.body.last().unwrap(), "Security guide");
+}
+#[test]
+fn a_wrapped_label_stays_with_its_option() {
+    let login = parse("claude", LOGIN).unwrap();
+    assert_eq!(shape(&login), Shape { kind: Kind::Choice,
+        title: "Claude Code can be used with your Claude subscription or".into(),
+        body: lines("billed based on API usage through your Console account.\n\nSelect login method:"),
+        labels: lines("Claude account with subscription · Individual, Team,\nAnthropic Console account · API usage billing\n3rd-party platform · Bedrock, Microsoft Foundry,"),
+        selected: Some(0), hint: None, multi: false, editor: false, sectioned: false });
+    let described = |frame: &Frame| frame.options.iter().map(|o| (o.label.clone(), o.description.clone())).collect::<Vec<_>>();
+    assert_eq!(described(&login), [
+        ("Claude account with subscription · Individual, Team,".to_owned(), vec!["or Enterprise".to_owned()]),
+        ("Anthropic Console account · API usage billing".to_owned(), vec![]),
+        ("3rd-party platform · Bedrock, Microsoft Foundry,".to_owned(), vec!["Google Vertex AI".to_owned()]),
+    ]);
+}
+#[test]
+fn a_row_under_an_option_is_its_description_at_any_indentation() {
+    let frame = parse("claude", &fixture(SINGLE)).unwrap();
+    let described = |frame: &Frame| frame.options.iter().map(|o| (o.label.clone(), o.description.clone())).collect::<Vec<_>>();
+    assert_eq!(described(&frame), [
+        ("Stable".to_owned(), vec!["Use stable build".to_owned()]),
+        ("Preview".to_owned(), vec!["Use preview build".to_owned()]),
+        ("Type something.".to_owned(), vec![]),
+        ("Chat about this".to_owned(), vec![]),
+    ]);
+    // A status row after the hint and a rule inside the options: every option is read.
+    let switched = parse("claude", MODEL_SWITCH).unwrap();
+    assert_eq!(shape(&switched), Shape { title: "☐ Model switch".into(),
+        body: lines("│ Switch models and keep going whenever this happens?"),
+        labels: lines("Switch automatically\nStay\nType something.\nChat about this"),
+        hint: Some("enter:select · up/down:navigate · esc:cancel".into()), sectioned: true, ..choice("", "", "", 0, "") });
+    assert_eq!(described(&switched), [
+        ("Switch automatically".to_owned(), vec!["Continue on the other model now".to_owned()]),
+        ("Stay".to_owned(), vec!["Stop here without switching".to_owned()]),
+        ("Type something.".to_owned(), vec![]),
+        ("Chat about this".to_owned(), vec![]),
+    ]);
+    // A label that wraps in an unnumbered list continues at the label column. To a reader of layout alone that is another option row (see WRAPPED_OFFER).
+    let wrapped = CUSTOM_KEY.replace("  ❯ No (recommended)", "  ❯ No\n    (recommended)");
+    assert_eq!(described(&parse("claude", &wrapped).unwrap()), [
+        ("Yes".to_owned(), vec![]), ("No".to_owned(), vec![]), ("(recommended)".to_owned(), vec![])]);
+}
+#[test]
+fn a_blank_row_or_a_rule_inside_a_numbered_list_is_crossed_only_to_the_next_option() {
+    let frame = parse("claude", &fixture(SINGLE)).unwrap();
+    assert!(frame.sectioned);
+    assert_eq!(frame.options.len(), 4);
+    assert_eq!(frame.options[3].label, "Chat about this");
+    // A rule or a blank row that is not followed by the next option ends the list before the frame's bottom.
+    let screen = fixture(SINGLE);
+    assert!(parse("claude", &screen.replace("  4. Chat about this", "  5. Chat about this")).is_none());
+    // Rows after the options across a blank row belong to no option: they end the body.
+    let last = "  3. Wait here, then continue automatically at Dec 16, 12:44am\n\n";
+    let footer = fixture(LIMITS).replace(last, "  3. Wait here, then continue automatically at Dec 16, 12:44am\n\n Notes apply\n See the guide\n");
+    let frame = parse("claude", &footer).unwrap();
+    assert_eq!(frame.body, ["Notes apply".to_owned(), "See the guide".to_owned()]);
+    assert_eq!(frame.options[2].description, Vec::<String>::new());
+    // A frame that prints no hint takes one status row after its options, and nothing more.
+    let two = PAUSED.replace("\n\n✻ Waiting for API response · will retry in 2m 40s · check your network\n", "\n\n Notes apply\n See the guide\n");
+    assert!(parse("claude", &two).is_none());
+}
+#[test]
+fn a_wrong_number_a_second_marker_or_a_missing_highlight_is_no_frame() {
+    let screen = fixture(LIMITS);
+    for changed in [screen.replace("  2. Stop", "  3. Stop"), screen.replace("  2. Stop", "❯ 2. Stop"),
+        screen.replace("❯ 1. Ask", "  1. Ask"), screen.replace("  3. Wait", "❯ 3. Wait")] {
+        assert!(parse("claude", &changed).is_none(), "{changed}");
+    }
+}
+#[test]
+fn a_frame_has_between_two_and_thirty_options() {
+    let panel = |count: usize| {
+        let options = (1..=count)
+            .map(|n| if n == 1 { format!("❯ {n}. Option {n}") } else { format!("  {n}. Option {n}") })
+            .collect::<Vec<_>>().join("\n");
+        format!("{RULE}\n Choose\n\n{options}\n\n enter to select · esc to cancel\n")
+    };
+    assert!(parse("claude", &panel(1)).is_none());
+    assert_eq!(parse("claude", &panel(2)).unwrap().options.len(), 2);
+    assert_eq!(parse("claude", &panel(30)).unwrap().options.len(), 30);
+    assert!(parse("claude", &panel(31)).is_none());
+}
+#[test]
+fn a_hint_directly_under_the_last_option_is_the_hint() {
+    let screen = fixture(LIMITS).replace("  3. Wait here, then continue automatically at Dec 16, 12:44am\n\n", "  3. Wait here, then continue automatically at Dec 16, 12:44am\n");
+    assert_eq!(shape(&parse("claude", &screen).unwrap()), plain());
+}
+
+// Claude Code 2.1.346 at 46 columns (isolated capture): an unnumbered label wraps onto
+// the row under it, at the label column.
+const WRAPPED_OFFER: &str = "❯ Ask questions with the tool now.\n\n● Fixture complete.\n\n✻ Worked for 0s · done 2:17 PM\n\n──────────────────────────────────────────────\n  Make auto mode your default permission\n  mode?\n\n  Auto mode lets Claude handle permission\n  prompts automatically. Claude checks each\n  tool call for risky actions and prompt\n  injection before executing, runs the ones\n  it assesses as lower-risk, and blocks the\n  rest.\n\n  ❯ Yes, set auto mode as my default\n    permission mode\n    No, keep manual mode\n\n  enter to confirm · esc to decline\n";
+
+#[test]
+fn a_wrapped_label_of_an_unnumbered_option_reads_as_another_option() {
+    // Layout alone cannot tell the continuation from an option: both start at
+    // the label column. The card lists the fragment as its own option; the
+    // native highlight skips it, so a choice of it is never confirmed.
+    let frame = parse("claude", WRAPPED_OFFER).unwrap();
+    assert_eq!(shape(&frame), Shape { title: "Make auto mode your default permission".into(),
+        body: lines("mode?\n\nAuto mode lets Claude handle permission\nprompts automatically. Claude checks each\ntool call for risky actions and prompt\ninjection before executing, runs the ones\nit assesses as lower-risk, and blocks the\nrest.\n"),
+        labels: lines("Yes, set auto mode as my default\npermission mode\nNo, keep manual mode\n"), selected: Some(0), hint: Some("enter:confirm · esc:decline".into()), ..choice("", "", "", 0, "") });
+}
+
+

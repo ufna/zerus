@@ -116,7 +116,13 @@ pub(super) fn hint_suffix(rows: &[String], first: usize, last: usize) -> Option<
 /// the nearest rule above the first option. Anything above that rule is
 /// transcript or launcher output.
 pub(super) fn top(rows: &[String], first_option: usize) -> Option<(usize, bool)> {
-    (0..first_option).rev().find(|&at| rule(&rows[at])).map(|at| (at + 1, true))
+    if let Some(at) = (0..first_option).rev().find(|&at| rule(&rows[at])) {
+        return Some((at + 1, true));
+    }
+    // Without a rule, the welcome header closes off the screen when nothing
+    // but blank rows precedes it.
+    let first = (0..rows.len()).find(|&at| !rows[at].is_empty())?;
+    header(&rows[first]).then(|| (first, true))
 }
 
 /// The options of one list that reaches the bottom of the frame.
@@ -128,34 +134,178 @@ pub(super) struct List {
     pub footer: Vec<String>,
 }
 
-/// The numbered list around the marked row: numbered from 1 without a gap,
-/// from the row numbered 1 to `limit`.
-pub(super) fn list(rows: &[String], marked: usize, limit: usize) -> Option<List> {
-    let mut first = marked;
-    loop {
-        let number = numbered(&rows[first])?.0;
-        if number == 1 {
-            break;
-        }
-        first = first.checked_sub(1)?;
-        if numbered(&rows[first]).map(|(number, _)| number) != Some(number - 1) || marker(&rows[first]) {
+/// The number of columns before a row's text.
+pub(super) fn column(row: &str) -> usize {
+    row.len() - row.trim_start_matches(' ').len()
+}
+
+/// The list around the marked row. It must reach `limit`, the last row of
+/// the frame; a frame that prints a hint may end its list with footer rows.
+pub(super) fn list(rows: &[String], marked: usize, limit: usize, hinted: bool) -> Option<List> {
+    if numbered(&rows[marked]).is_some() {
+        numbered_list(rows, marked, limit, hinted)
+    } else {
+        unnumbered_list(rows, marked, limit, hinted)
+    }
+}
+
+/// The first non-blank row under `at`, not beyond `limit`.
+fn under(rows: &[String], at: usize, limit: usize) -> Option<usize> {
+    (at + 1..=limit).find(|&at| !rows[at].is_empty())
+}
+
+/// The rows of a list's footer, from its first row: they follow the options
+/// across a blank row, belong to no option and must end the frame.
+fn footer_rows(rows: &[String], first: usize, limit: usize) -> Option<Vec<String>> {
+    let mut footer = Vec::new();
+    let mut at = first;
+    while at <= limit && !rows[at].is_empty() {
+        if rule(&rows[at]) || hint(&rows[at]) {
             return None;
+        }
+        footer.push(rows[at].trim().to_owned());
+        at += 1;
+    }
+    (at == limit + 1).then_some(footer)
+}
+
+fn push_option(options: &mut Vec<FrameOption>, option_rows: &mut Vec<usize>, rows: &[String], at: usize) {
+    let text = rows[at].trim_start();
+    let label = text.strip_prefix("❯ ").unwrap_or(text);
+    options.push(FrameOption { label: shown(label), description: Vec::new() });
+    option_rows.push(at);
+}
+
+fn push_description(options: &mut [FrameOption], row: &str) -> Option<()> {
+    Some(options.last_mut()?.description.push(row.trim().to_owned()))
+}
+
+/// The numbered list around the marked row: numbered from 1 without a gap.
+/// A row directly under an option describes it. A blank row or a rule is
+/// crossed only to the next option; crossing a rule divides the options.
+fn numbered_list(rows: &[String], marked: usize, limit: usize, hinted: bool) -> Option<List> {
+    let mut first = marked;
+    let mut sectioned = false;
+    while numbered(&rows[first])?.0 > 1 {
+        let expected = numbered(&rows[first])?.0 - 1;
+        let mut at = first.checked_sub(1)?;
+        loop {
+            if rows[at].is_empty() {
+                at = above(rows, at)?;
+            }
+            if rule(&rows[at]) {
+                // A rule is crossed only to the previous option.
+                at = above(rows, at)?;
+                sectioned = true;
+                if numbered(&rows[at]).map(|(number, _)| number) != Some(expected) {
+                    return None;
+                }
+            }
+            if numbered(&rows[at]).map(|(number, _)| number) == Some(expected) {
+                first = at;
+                break;
+            }
+            // Any other row describes the option above it, which stands
+            // directly above: across a blank row only an option or a rule may.
+            at = at.checked_sub(1)?;
+            if rows[at].is_empty() {
+                return None;
+            }
         }
     }
     let mut options = Vec::new();
+    let mut option_rows = Vec::new();
+    let mut footer = Vec::new();
+    let mut after_blank = false;
     let mut at = first;
-    loop {
-        let (number, label) = numbered(&rows[at])?;
-        if number != options.len() + 1 {
-            return None;
+    while at <= limit {
+        let row = &rows[at];
+        if row.is_empty() {
+            after_blank = true;
+            at += 1;
+            continue;
         }
-        options.push(FrameOption { label: shown(label), description: Vec::new() });
-        if at == limit {
+        if let Some((number, label)) = numbered(row) {
+            // Once the footer starts, no option follows.
+            if number != options.len() + 1 || !footer.is_empty() {
+                return None;
+            }
+            options.push(FrameOption { label: shown(label), description: Vec::new() });
+            option_rows.push(at);
+        } else if rule(row) {
+            // A rule inside the list is crossed only to the next option.
+            let next = under(rows, at, limit)?;
+            if numbered(&rows[next]).map(|(number, _)| number) != Some(options.len() + 1) {
+                return None;
+            }
+            sectioned = true;
+            at = next;
+            continue;
+        } else if after_blank {
+            // A row after a blank row that is neither the next option nor a
+            // hint row starts the footer, in a frame that prints a hint.
+            if !hinted {
+                return None;
+            }
+            footer = footer_rows(rows, at, limit)?;
             break;
+        } else if !footer.is_empty() {
+            footer.push(row.trim().to_owned());
+        } else {
+            push_description(&mut options, row)?;
+        }
+        after_blank = false;
+        at += 1;
+    }
+    Some(List { first, options, selected: option_rows.iter().position(|&at| at == marked), sectioned, footer })
+}
+
+/// The unnumbered list around the marked row: the contiguous non-blank rows
+/// whose text starts no further left than the marked row's label. A row
+/// whose label starts at that column is an option; a row further in
+/// describes the option above it. So a label that wraps onto the row under
+/// it reads as another option.
+fn unnumbered_list(rows: &[String], marked: usize, limit: usize, hinted: bool) -> Option<List> {
+    let label_column = column(&rows[marked]) + 2;
+    let at_label = |at: usize| column(&rows[at]) + if marker(&rows[at]) { 2 } else { 0 } == label_column;
+    let in_list = |at: usize| column(&rows[at]) >= label_column && !rule(&rows[at]);
+    let mut first = marked;
+    while first > 0 && in_list(first - 1) && !rows[first - 1].is_empty() && !hint(&rows[first - 1]) {
+        first -= 1;
+    }
+    // The row before the first option describes nothing.
+    if !at_label(first) {
+        return None;
+    }
+    let mut options = Vec::new();
+    let mut option_rows = Vec::new();
+    // The marked row's own column is its marker's; its label starts two columns further in.
+    for at in first..marked {
+        if at_label(at) {
+            push_option(&mut options, &mut option_rows, rows, at);
+        } else {
+            push_description(&mut options, &rows[at])?;
+        }
+    }
+    push_option(&mut options, &mut option_rows, rows, marked);
+    let mut at = marked + 1;
+    while at <= limit && in_list(at) {
+        if at_label(at) {
+            push_option(&mut options, &mut option_rows, rows, at);
+        } else {
+            push_description(&mut options, &rows[at])?;
         }
         at += 1;
     }
-    Some(List { first, options, selected: Some(marked - first), sectioned: false, footer: Vec::new() })
+    let footer = if at > limit {
+        Vec::new()
+    } else if hinted {
+        // Across the blank row under the options only the footer follows.
+        footer_rows(rows, under(rows, at, limit)?, limit)?
+    } else {
+        return None;
+    };
+    Some(List { first, options, selected: option_rows.iter().position(|&at| at == marked), sectioned: false, footer })
 }
 
 /// A label as the person reads it: its whitespace collapsed.
@@ -199,7 +349,7 @@ pub(super) fn parse(screen: &str) -> Option<Frame> {
         None => (end, None),
     };
     let marked = (0..=limit).rev().find(|&at| marker(&rows[at]))?;
-    let list = list(&rows, marked, limit)?;
+    let list = list(&rows, marked, limit, hint.is_some())?;
     let selected = list.selected?;
     if !(2..=30).contains(&list.options.len()) {
         return None;
@@ -234,7 +384,7 @@ pub(super) fn parse(screen: &str) -> Option<Frame> {
         complete,
         multi: false,
         editor: false,
-        sectioned: false,
+        sectioned: list.sectioned,
         fingerprint: String::new(),
     })
 }
