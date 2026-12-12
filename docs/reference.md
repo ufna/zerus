@@ -3350,8 +3350,11 @@ in a roomy and in a compact terminal is one request.
 Before the first conversation, a prompt Claude Code prints at the bottom of
 Terminal that no reviewed parser reads is one universal card (source
 `native_prompt`) with the agent's own title, text and options, read by layout.
-A reworded or re-wrapped prompt, and one with artwork or unrelated output above
-it, is still recognized; the only text Zerus adds is the **Continue** label of a
+A reworded or re-wrapped prompt is still recognized, and so is one that begins
+with a rule, such as the workspace-trust panel, with artwork or unrelated output
+above it. One that begins with its own header at the top of the screen, such as
+the security notice or the login chooser, yields no card while anything is
+printed above it. The only text Zerus adds is the **Continue** label of a
 notice. The card is answerable when the panel is complete, the session waits for
 its first message, the agent owns its Terminal and one Enter confirms the
 choice: a `Press Enter to continue` notice, or a list that is not divided by a

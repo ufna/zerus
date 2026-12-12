@@ -84,7 +84,9 @@ def render(*_):
                 rows[i] = ' ' * (indent(rows[i]) - 2) + '❯ ' + rows[i].lstrip(' ')
             if n != selected and marked(rows[i]):
                 rows[i] = ' ' * indent(rows[i]) + '  ' + rows[i].lstrip(' ')[2:]
-    os.write(1, ('\x1b[?2004h\x1b[2J\x1b[H' + '\r\n'.join(rows)).encode())
+    # Leaving input mode (`\x1b[?2004l`) is what the terminal looks like while a
+    # child process holds it: the panel stays on screen and cannot take keys.
+    os.write(1, (b'\x1b[?2004l' if (root / 'parked-terminal').exists() else b'\x1b[?2004h') + b'\x1b[2J\x1b[H' + '\r\n'.join(rows).encode())
     if (root / 'screen').exists() and (root / 'screen').read_text().strip() == 'composer':
         # The cursor waits in the composer's input row, as Claude's own does:
         # that is what tells Zerus the first message may be sent.
@@ -229,6 +231,39 @@ class UniversalCard(PromptFixture):
         refusal = self.answer(self.payload('3'), success=False)
         self.assertIn('read-only', refusal)
         self.assertEqual(self.received(), b'')
+
+    def test_a_terminal_the_agent_does_not_own_shows_the_same_card_read_only(self):
+        answerable = self.card()
+
+        seen = []
+
+        def card_where(can_answer):
+            # `wait_for` returns nothing: the found card is kept here.
+            cards = self.inspect()['pending_questions']
+            seen[:] = [cards[0]] if cards and cards[0]['can_answer'] is can_answer else []
+            return bool(seen)
+
+        # The notice stays on screen while the terminal cannot take keys.
+        (self.root / 'parked-terminal').touch()
+        os.kill(self.record['pid'], signal.SIGUSR1)
+        self.wait_for(lambda: card_where(False))
+        parked = seen[0]
+        self.assertEqual((parked['source'], parked['can_answer'], parked['answer_transport'], parked['answer_unavailable_reason']),
+                         ('native_prompt', False, '', 'Answer this in Terminal.'))
+        self.assertEqual((parked['question_id'], parked['question_hash'], parked['questions'][0]['options']),
+                         (answerable['question_id'], answerable['question_hash'], []))
+        # A read-only notice lists no option, so the answer is refused before any key.
+        refused = self.answer(self.payload('continue', parked), success=False)
+        self.assertRegex(refused, 'read-only|unknown or duplicate answer option')
+        self.assertEqual(self.received(), b'')
+        # The same prompt takes the answer once the agent owns its terminal again.
+        (self.root / 'parked-terminal').unlink()
+        os.kill(self.record['pid'], signal.SIGUSR1)
+        self.wait_for(lambda: card_where(True))
+        live = seen[0]
+        self.assertEqual((live['question_id'], live['answer_transport']), (parked['question_id'], 'claude_tui'))
+        self.assertEqual(self.answer(self.payload('continue', live))['status'], 'answered')
+        self.assertEqual(self.received(), b'\r')
 
     def test_the_reviewed_cards_keep_precedence(self):
         self.show('claude-folder-trust-2.1.346-80x24.txt', 'Accessing workspace:')
