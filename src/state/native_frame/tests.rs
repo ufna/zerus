@@ -392,3 +392,452 @@ fn a_hint_that_gives_enter_another_action_keeps_it() {
     }
 }
 
+#[test]
+fn the_fingerprint_ignores_what_the_person_does_not_read() {
+    let notice = parse("claude", &fixture(NOTICE)).unwrap();
+    let redrawn = fixture(NOTICE).replace("█████▓▓░", "░░░░░░")
+        .replace("only use it with code you trust", "only use it with\n    code you trust");
+    assert_eq!(parse("claude", &redrawn).unwrap().fingerprint, notice.fingerprint);
+    let choice = parse("claude", &fixture(LIMITS)).unwrap();
+    for changed in [hinted("  ENTER TO CONFIRM · ESC TO CANCEL"), hinted("  enter to confirm   esc to cancel"),
+        format!("{}\n\n Retry in 4s 12:03:02", fixture(LIMITS)), fixture(LIMITS).replace("❯ 1. Ask", "  1. Ask").replace("  2. Stop", "❯ 2. Stop")] {
+        assert_eq!(parse("claude", &changed).unwrap().fingerprint, choice.fingerprint, "{changed}");
+    }
+}
+#[test]
+fn the_fingerprint_changes_with_a_word_or_a_binding() {
+    let notice = parse("claude", &fixture(NOTICE)).unwrap();
+    assert_ne!(parse("claude", &fixture(NOTICE).replace("Learn more:", "Unrelated:")).unwrap().fingerprint, notice.fingerprint);
+    let choice = parse("claude", &fixture(LIMITS)).unwrap();
+    for changed in [fixture(LIMITS).replace("Stop and wait", "Stop and waita"), fixture(LIMITS).replace("12:44am", "12:45am"),
+        hinted("  Enter to save · Esc to cancel"), hinted("")] {
+        assert_ne!(parse("claude", &changed).unwrap().fingerprint, choice.fingerprint, "{changed}");
+    }
+    assert_ne!(notice.fingerprint, choice.fingerprint);
+    // The same panel with another folder is another prompt.
+    assert_ne!(parse("claude", &fixture("claude-folder-trust.txt")).unwrap().fingerprint, parse("claude", &fixture("claude-folder-trust-windows.txt")).unwrap().fingerprint);
+}
+#[test]
+fn a_tab_and_a_space_are_one_whitespace_run() {
+    let choice = parse("claude", &fixture(LIMITS)).unwrap();
+    assert_eq!(parse("claude", &fixture(LIMITS).replace("  What do you want to do?", "\tWhat do you want to do?")).unwrap().fingerprint, choice.fingerprint);
+}
+
+const ANSWERABLE: [&str; 24] = [
+    "claude-approval-bash-2.1.341.txt", "claude-approval-denied-nudge.txt", "claude-approval-fetch-2.1.341.txt",
+    "claude-approval-read-2.1.341.txt", "claude-auto-mode-2.1.341.txt", "claude-auto-mode-after-reply.txt",
+    "claude-auto-mode-home-windows.txt", "claude-auto-mode-home.txt", "claude-auto-mode.txt",
+    "claude-bash-safety-2.1.341.txt", "claude-bash-safety.txt", "claude-folder-trust-2.1.341-compact.txt",
+    "claude-folder-trust-2.1.341.txt", "claude-folder-trust-windows.txt", "claude-folder-trust.txt",
+    "claude-question-review-gutter.txt", "claude-question-review-windows-2.1.332.txt", "claude-question-review.txt",
+    "claude-resume-2.1.341.txt", "claude-resume.txt", "claude-safety-workflow-2.1.341.txt",
+    "claude-security-notes-first-run.txt", "claude-usage-limit-2.1.341.txt", "claude-usage-limit.txt",
+];
+/// Read-only frames, each with the reason its Enter does not confirm: the flags, and `enter:` plus the action when the hint gives Enter another one.
+const READ_ONLY: [(&str, &str); 37] = [
+    ("claude-model-picker-2.1.326.txt", "enter:set as default"), ("claude-model-picker-2.1.327.txt", "enter:save"),
+    ("claude-model-picker-padded-2.1.327.txt", "enter:save"), ("claude-model-picker-padded-expanded-2.1.327.txt", "enter:collapse"),
+    ("claude-model-picker-served-2.1.326.txt", "enter:set as default"), ("claude-model-picker-served-2.1.327.txt", "enter:save"),
+    ("claude-model-picker-windows.txt", "enter:set as default"),
+    ("claude-question-folded-80x24-2.1.346.txt", "multi sectioned"), ("claude-question-tall-80x30-2.1.346.txt", "multi sectioned"),
+    ("claude-question-multi.txt", "multi sectioned"), ("claude-question-multi-windows.txt", "multi sectioned"),
+    ("claude-question-multi-selected.txt", "multi sectioned"), ("claude-question-multi-selected-windows.txt", "multi sectioned"),
+    ("claude-question-other.txt", "editor sectioned"), ("claude-question-other-windows.txt", "editor sectioned"),
+    ("claude-question-other-filled.txt", "editor sectioned"),
+    ("claude-question-revisit-committed-windows.txt", "sectioned"), ("claude-question-single.txt", "sectioned"),
+    ("claude-question-single-windows.txt", "sectioned"),
+    ("claude-question-tabs-30-2.1.341.txt", "multi editor sectioned"), ("claude-question-tabs-60-2.1.341.txt", "multi editor sectioned"),
+    ("claude-question-tabs-80-other-2.1.341.txt", "multi editor sectioned"), ("claude-question-tabs-multi-2.1.341.txt", "multi sectioned"),
+    ("claude-question-tabs-80x24-other-2.1.341.txt", "editor sectioned"), ("claude-question-tabs-blank-lines-2.1.341.txt", "editor sectioned"),
+    ("claude-question-tabs-draft-lines-2.1.341.txt", "editor sectioned"), ("claude-question-tabs-other-2.1.341.txt", "editor sectioned"),
+    ("claude-question-tabs-other-filled-2.1.341.txt", "editor sectioned"),
+    ("claude-question-tabs-committed-2.1.341.txt", "sectioned"), ("claude-question-tabs-gutter-2.1.341.txt", "sectioned"),
+    ("claude-question-tabs-next-2.1.341.txt", "sectioned"), ("claude-question-tabs-one-2.1.341.txt", "sectioned"),
+    ("claude-question-tabs-one-multi-2.1.341.txt", "sectioned"), ("claude-question-tabs-review-2.1.341.txt", "sectioned"),
+    ("claude-question-tabs-review-long-2.1.341.txt", "sectioned"), ("claude-question-tabs-review-unanswered-2.1.341.txt", "sectioned"),
+    ("claude-question-tabs-single-2.1.341.txt", "sectioned"),
+];
+const NONE: [&str; 31] = [
+    "claude-approval-denied.txt", "claude-approval-running-tip.txt", "claude-approval-running.txt", "claude-approval-starting.txt",
+    "claude-composer-blank-cut-2.1.327.txt", "claude-composer-blank-hidden-below-2.1.327.txt",
+    "claude-composer-blank-hidden-below-under-2.1.327.txt", "claude-composer-blank-message.txt", "claude-composer-blank-short-2.1.327.txt",
+    "claude-composer-draft-2.1.327.txt", "claude-composer-empty-2.1.327.txt", "claude-composer-empty-7-rows-2.1.327.txt",
+    "claude-composer-empty-8-rows-2.1.327.txt", "claude-composer-empty-windows.txt", "claude-composer-hidden-below-2.1.326.txt",
+    "claude-composer-pasted-7-rows-2.1.327.txt", "claude-composer-pasted-8-rows-2.1.327.txt", "claude-composer-placeholder-8-rows-2.1.327.txt",
+    "claude-composer-scrolled-2.1.326.txt", "claude-composer-scrolled-both-2.1.326.txt", "claude-composer-scrolled-both-2.1.327.txt",
+    "claude-composer-scrolled-busy-2.1.326.txt", "claude-composer-scrolled-history-2.1.326.txt", "claude-composer-scrolled-message.txt",
+    "claude-composer-scrolled-moved-2.1.326.txt", "claude-composer-scrolled-stop-2.1.326.txt", "claude-effort-panel-2.1.327.txt",
+    "claude-question-clipped-80x24.txt", "claude-question-tabs-clipped-80x24-2.1.341.txt", "claude-safety-clipped-2.1.341.txt",
+    "claude-theme-first-run.txt",
+];
+fn reason(frame: &Frame) -> String {
+    let mut reason = Vec::new();
+    if frame.multi { reason.push("multi".to_owned()); }
+    if frame.editor { reason.push("editor".to_owned()); }
+    if frame.sectioned { reason.push("sectioned".to_owned()); }
+    if frame.kind == Kind::Choice && frame.hint.is_some() && !key_hint::CONFIRMING.contains(&frame.confirm()) {
+        reason.push(format!("enter:{}", frame.confirm()));
+    }
+    reason.join(" ")
+}
+
+#[test]
+fn every_committed_claude_screen_matches_its_expected_frame() {
+    let mut seen = Vec::new();
+    for entry in std::fs::read_dir(FIXTURES).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("claude-") && name.ends_with(".txt")) { continue; }
+        let frame = parse("claude", &fixture(&name));
+        if ANSWERABLE.contains(&name.as_str()) {
+            let frame = frame.unwrap_or_else(|| panic!("{name}: no frame"));
+            assert!(frame.complete && frame.answerable(), "{name}");
+        } else if let Some((_, why)) = READ_ONLY.iter().find(|(listed, _)| *listed == name) {
+            let frame = frame.unwrap_or_else(|| panic!("{name}: no frame"));
+            assert!(!frame.answerable(), "{name}");
+            assert_eq!(reason(&frame), *why, "{name}");
+        } else {
+            assert!(NONE.contains(&name.as_str()), "{name} is not listed");
+            assert!(frame.is_none(), "{name}: {:?}", frame.map(|f| f.title));
+        }
+        seen.push(name);
+    }
+    assert_eq!(seen.len(), ANSWERABLE.len() + READ_ONLY.len() + NONE.len());
+    for listed in ANSWERABLE.iter().chain(READ_ONLY.iter().map(|(name, _)| name)).chain(NONE.iter()) {
+        assert!(seen.iter().any(|name| name == listed), "{listed} is not a committed fixture");
+    }
+}
+
+/// Where a screen's frame is: its rows, the frame's top and last row, its
+/// hint's rows, its first option row and its marked row.
+struct Place {
+    rows: Vec<String>,
+    top: usize,
+    end: usize,
+    hint: Option<(usize, usize)>,
+    first: Option<usize>,
+    marked: Option<usize>,
+    limit: usize,
+}
+
+fn block_start(rows: &[String], last: usize) -> usize {
+    (0..=last).rev().take_while(|&at| !rows[at].is_empty()).last().unwrap_or(last)
+}
+
+fn before(rows: &[String], at: usize) -> Option<usize> {
+    (0..at).rev().find(|&at| !rows[at].is_empty())
+}
+
+/// The first option row of the list around the marked row.
+fn first_option(rows: &[String], marked: usize) -> usize {
+    let mut first = marked;
+    if claude::numbered(&rows[marked]).is_some() {
+        while let Some(number) = claude::numbered(&rows[first]).map(|(number, _)| number).filter(|number| *number > 1) {
+            let over = first - 1;
+            let previous = claude::numbered(&rows[over]).map(|(number, _)| number) == Some(number - 1);
+            if previous || (!rows[over].is_empty() && !claude::rule(&rows[over])) {
+                first = over;
+            } else {
+                break;
+            }
+        }
+    } else {
+        let label_column = claude::column(&rows[marked]) + 2;
+        while first > 0 && !rows[first - 1].is_empty() && claude::column(&rows[first - 1]) >= label_column && !claude::rule(&rows[first - 1]) {
+            first -= 1;
+        }
+    }
+    first
+}
+
+fn place(screen: &str) -> Option<Place> {
+    let rows = claude::rows(screen)?;
+    let last = rows.len().checked_sub(1)?;
+    let hint_at = |last: usize| claude::hint_suffix(&rows, block_start(&rows, last), last).map(|(start, _)| (start, last));
+    let (end, hint) = match hint_at(last) {
+        Some(hint) => (last, Some(hint)),
+        None => {
+            // One plain row across a blank row may be a status row.
+            let plain = block_start(&rows, last) == last
+                && !claude::rule(&rows[last])
+                && !claude::marker(&rows[last])
+                && claude::numbered(&rows[last]).is_none()
+                && !claude::count(&rows[last])
+                && key_hint::parse(&rows[last]).is_none();
+            match plain.then(|| before(&rows, last)).flatten().map(|end| (end, hint_at(end))) {
+                Some(found) => found,
+                None => (last, None),
+            }
+        }
+    };
+    let limit = match hint {
+        Some((start, _)) => before(&rows, start)?,
+        None => end,
+    };
+    let marked = (0..=limit).rev().find(|&at| claude::marker(&rows[at]));
+    let first = marked.map(|marked| first_option(&rows, marked));
+    let top = claude::top(&rows, first.or(hint.map(|(start, _)| start))?)?.0;
+    Some(Place { rows, top, end, hint, first, marked, limit })
+}
+
+fn screen_of(rows: &[String]) -> String {
+    let mut screen = rows.join("\n");
+    screen.push('\n');
+    screen
+}
+
+/// The last ASCII letter of the frame's first marker or numbered row becomes `z`.
+fn reworded(screen: &str) -> Option<String> {
+    let place = place(screen)?;
+    let mut rows = place.rows.clone();
+    let at = (place.top..rows.len()).find(|&at| claude::marker(&rows[at]) || claude::numbered(&rows[at]).is_some())?;
+    let (index, letter) = rows[at].char_indices().filter(|(_, character)| character.is_ascii_alphabetic()).next_back()?;
+    rows[at] = format!("{}{}{}", &rows[at][..index], if letter == 'z' { 'y' } else { 'z' }, &rows[at][index + 1..]);
+    Some(screen_of(&rows))
+}
+
+fn recase(row: &str) -> String {
+    row.chars()
+        .map(|character| {
+            if character.is_ascii_uppercase() {
+                character.to_ascii_lowercase()
+            } else if character.is_ascii_lowercase() {
+                character.to_ascii_uppercase()
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// The screen with each of its hint's rows changed; `None` when the frame
+/// prints no hint.
+fn hint_changed(screen: &str, change: impl Fn(&str) -> String) -> Option<String> {
+    let place = place(screen)?;
+    let (start, end) = place.hint?;
+    let mut rows = place.rows.clone();
+    for row in &mut rows[start..=end] {
+        *row = change(row);
+    }
+    Some(screen_of(&rows))
+}
+
+fn swap_case(character: char) -> char {
+    if character.is_ascii_uppercase() {
+        character.to_ascii_lowercase()
+    } else if character.is_ascii_lowercase() {
+        character.to_ascii_uppercase()
+    } else {
+        character
+    }
+}
+
+/// Every ASCII letter of the hint's rows swaps its case.
+fn hint_recased(screen: &str) -> Option<String> {
+    hint_changed(screen, |row| row.chars().map(swap_case).collect())
+}
+
+/// Each separator of the hint's rows becomes two spaces.
+fn hint_reseparated(screen: &str) -> Option<String> {
+    hint_changed(screen, |row| row.replace(" · ", "  "))
+}
+
+/// The blank rows inside the frame, above its last row, are dropped.
+fn blank_rows_removed(screen: &str) -> Option<String> {
+    let place = place(screen)?;
+    let stop = place.hint.map_or(place.end, |(_, end)| end);
+    let rows = place
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(at, row)| row.is_empty() && *at > place.top && *at < stop)
+        .map(|(at, _)| at)
+        .collect::<Vec<_>>();
+    let mut kept = place.rows.clone();
+    for at in rows.iter().rev() {
+        kept.remove(*at);
+    }
+    Some(screen_of(&kept))
+}
+
+fn wrapped(indent: &str, words: &[&str], width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in words {
+        if !line.is_empty() && indent.len() + line.len() + 1 + word.len() > width {
+            lines.push(format!("{indent}{line}"));
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(format!("{indent}{line}"));
+    }
+    lines
+}
+
+/// Each paragraph of the body is wrapped at `width` columns, with the
+/// indentation of its first row. A notice's body ends at its hint.
+fn rewrapped(screen: &str, width: usize) -> Option<String> {
+    let place = place(screen)?;
+    let rows = &place.rows;
+    let stop = place.first.or(place.hint.map(|(start, _)| start))?;
+    let title = (place.top..stop).find(|&at| !rows[at].is_empty() && !claude::header(&rows[at]) && !claude::decoration(&rows[at]))?;
+    let mut out = rows[..=title].to_vec();
+    let mut at = title + 1;
+    while at < stop {
+        if rows[at].is_empty() {
+            out.push(String::new());
+            at += 1;
+            continue;
+        }
+        let indent = " ".repeat(claude::column(&rows[at]));
+        let mut words = Vec::new();
+        while at < stop && !rows[at].is_empty() {
+            words.extend(rows[at].split_whitespace());
+            at += 1;
+        }
+        out.extend(wrapped(&indent, &words, width));
+    }
+    out.extend_from_slice(&rows[stop..]);
+    Some(screen_of(&out))
+}
+
+/// The marker moves to the first other option row, printed two columns
+/// further left so that the label stays where it is; the row it leaves gets
+/// two spaces instead.
+fn highlight_moved(screen: &str) -> Option<String> {
+    let place = place(screen)?;
+    let marked = place.marked?;
+    let rows = &place.rows;
+    let label_column = claude::column(&rows[marked]) + 2;
+    let is_option = |at: usize| {
+        if claude::numbered(&rows[marked]).is_some() {
+            claude::numbered(&rows[at]).is_some()
+        } else {
+            !claude::count(&rows[at]) && claude::column(&rows[at]) + if claude::marker(&rows[at]) { 2 } else { 0 } == label_column
+        }
+    };
+    let other = (place.first?..=place.limit).find(|&at| at != marked && is_option(at))?;
+    let indent = claude::column(&rows[other]);
+    if indent < 2 {
+        return None;
+    }
+    let unmarked = rows[marked].replacen("❯ ", "  ", 1);
+    let mut changed = rows.clone();
+    changed[marked] = unmarked;
+    changed[other] = format!("{}❯ {}", &rows[other][..indent - 2], &rows[other][indent..]);
+    Some(screen_of(&changed))
+}
+
+/// The hint's rows and the blank row above them are dropped.
+fn hint_removed(screen: &str) -> Option<String> {
+    let place = place(screen)?;
+    let (start, end) = place.hint?;
+    let mut rows = place.rows.clone();
+    rows.drain(start..=end);
+    if start > 0 && rows.get(start - 1).is_some_and(String::is_empty) {
+        rows.remove(start - 1);
+    }
+    Some(screen_of(&rows))
+}
+
+/// The frame prints a hint that gives Enter no action, in place of its own.
+fn without_enter(screen: &str) -> Option<String> {
+    const OTHER: &str = "  tab to amend · esc to cancel";
+    let place = place(screen)?;
+    let rows = &place.rows;
+    let changed = match place.hint {
+        Some((start, end)) => {
+            let mut changed = rows[..start].to_vec();
+            changed.push(OTHER.to_owned());
+            changed.extend_from_slice(&rows[end + 1..]);
+            changed
+        }
+        None => {
+            let mut changed = rows.clone();
+            changed.push(String::new());
+            changed.push(OTHER.to_owned());
+            changed
+        }
+    };
+    Some(screen_of(&changed))
+}
+
+#[test]
+fn mutations_keep_recognition_and_only_words_change_the_fingerprint() {
+    const LAYOUT: [&str; 7] =
+        ["letter case", "separator", "blank rows", "re-wrapped", "re-wrapped wide", "status row", "highlight"];
+    let mut applied = Vec::new();
+    for name in ANSWERABLE {
+        let screen = fixture(name);
+        let frame = parse("claude", &screen).unwrap();
+        let class = |changed: &str, what: &str| {
+            let other = parse("claude", changed).unwrap_or_else(|| panic!("{name}: {what}"));
+            assert_eq!((other.kind, other.answerable()), (frame.kind, frame.answerable()), "{name}: {what}");
+            other.fingerprint
+        };
+        let choice = frame.kind == Kind::Choice;
+        let same = vec![
+            ("letter case", hint_recased(&screen)),
+            ("separator", hint_reseparated(&screen)),
+            ("blank rows", blank_rows_removed(&screen)),
+            ("re-wrapped", rewrapped(&screen, 40)),
+            ("re-wrapped wide", rewrapped(&screen, 200)),
+            ("status row", Some(format!("{screen}\n\n Retry in 4s 12:03:02"))),
+            ("highlight", if choice { highlight_moved(&screen) } else { None }),
+        ];
+        for (what, changed) in same.into_iter().filter_map(|(what, changed)| Some((what, changed?))) {
+            // A mutation that leaves this screen as it is proves nothing about it.
+            if changed == screen {
+                continue;
+            }
+            applied.push(what);
+            assert_eq!(class(&changed, what), frame.fingerprint, "{name}: {what}");
+        }
+        // The hint's bindings are part of what the person reads: a hint that
+        // gives Enter no action leaves a choice answerable, by the agent's
+        // convention, and changes its identity. A notice is its one `press`
+        // binding, so the mutation does not apply to it.
+        if choice && frame.hint.as_ref().map(|hint| hint.canonical()).as_deref() != Some("tab:amend · esc:cancel") {
+            let other = class(&without_enter(&screen).unwrap(), "no Enter action");
+            assert_ne!(other, frame.fingerprint, "{name}: no Enter action");
+        }
+        assert_ne!(class(&reworded(&screen).unwrap(), "a word"), frame.fingerprint, "{name}: a word");
+        if choice && frame.hint.is_some() {
+            assert_ne!(class(&hint_removed(&screen).unwrap(), "hint removed"), frame.fingerprint, "{name}: hint removed");
+        }
+    }
+    for what in LAYOUT {
+        assert!(applied.contains(&what), "{what} changed no committed screen");
+    }
+}
+
+#[test]
+fn a_prompt_echo_above_the_composer_or_a_fold_indicator_is_no_frame() {
+    let panel = fixture(LIMITS);
+    let body = panel.trim_end();
+    let composer = format!("\n{RULE}\n❯\u{a0}\n{RULE}\n  ? for shortcuts\n");
+    for screen in [format!("{body}{composer}"), format!("{body}\n\n─── ↓ 1 more ───\n  context left\n"),
+        format!("{}\n\n{body}{composer}", fixture(NOTICE).trim_end())] {
+        assert!(parse("claude", &screen).is_none(), "{screen}");
+    }
+}
+#[test]
+fn refusing_mutations_give_no_frame() {
+    let screen = fixture(LIMITS);
+    for (what, changed) in [
+        ("clipped top rule", screen.lines().filter(|row| !claude::rule(row)).collect::<Vec<_>>().join("\n")),
+        ("two rows after the hint", format!("{screen}\n\n Retry in 4s\n more")),
+        ("composer under the panel", format!("{screen}\n{RULE}\n❯\u{a0}\n{RULE}\n  ? for shortcuts\n")),
+        ("second marker", screen.replace("  2. Stop", "❯ 2. Stop")),
+        ("one option", screen
+            .replace("    2. Stop and wait for limit to reset\n", "")
+            .replace("    3. Wait here, then continue automatically at Dec 16, 12:44am\n", "")),
+        ("gap in the numbering", screen.replace("  2. Stop", "  3. Stop")),
+    ] {
+        assert!(parse("claude", &changed).is_none(), "{what}");
+    }
+}

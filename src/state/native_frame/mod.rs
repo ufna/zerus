@@ -7,6 +7,8 @@ mod claude;
 mod tests;
 
 use super::key_hint;
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
 /// What the agent shows: a notice to read on, or a choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +81,39 @@ pub(super) fn parse(agent: &str, screen: &str) -> Option<Frame> {
     Some(Frame { fingerprint: fingerprint(agent, &frame), ..frame })
 }
 
-/// The identity of everything the person reads in the frame.
-fn fingerprint(_agent: &str, _frame: &Frame) -> String {
-    String::new()
+/// The rows as the person reads them: each whitespace run is one space,
+/// blank rows are gone, and the rest follow each other parted by one space.
+fn words(rows: &[String]) -> String {
+    rows.iter()
+        .map(|row| row.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|row| !row.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The identity of everything the person reads in the frame: its agent, its
+/// kind, its words, its options, its key bindings and its flags. Layout never
+/// changes it: spacing, wrapping, blank rows, the letter case of a hint and
+/// the marked option are left out.
+fn fingerprint(agent: &str, frame: &Frame) -> String {
+    let kind = match frame.kind {
+        Kind::Notice => "notice",
+        Kind::Choice => "choice",
+    };
+    let options = frame.options.iter().map(|option| [option.label.clone(), words(&option.description)]).collect::<Vec<_>>();
+    format!(
+        "{:x}",
+        Sha256::digest(
+            json!([
+                agent,
+                kind,
+                words(std::slice::from_ref(&frame.title)),
+                words(&frame.body),
+                options,
+                frame.hint.as_ref().map(key_hint::Hint::canonical),
+                [frame.multi, frame.editor, frame.sectioned],
+            ])
+            .to_string()
+        )
+    )
 }
