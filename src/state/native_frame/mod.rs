@@ -37,6 +37,8 @@ pub(super) struct Frame {
     pub selected: Option<usize>,
     /// The key bindings the frame prints.
     pub hint: Option<key_hint::Hint>,
+    /// The hint's rows as the person reads them, joined with one space.
+    pub hint_row: Option<String>,
     /// Whether the top of the frame is on screen.
     pub complete: bool,
     /// An option carries a state glyph, or a dashed separator divides the options.

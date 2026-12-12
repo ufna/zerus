@@ -88,6 +88,9 @@ mod lifecycle;
 // Nothing reads it until the universal native prompt card (the second plan).
 #[allow(dead_code)]
 mod native_frame;
+// Nothing shows the card until the startup fallback produces it (Task 4 of the second plan).
+#[allow(dead_code)]
+mod native_prompt;
 #[cfg(all(test, unix))]
 pub(crate) mod resume_settlement_fixture;
 mod kimi_launch;

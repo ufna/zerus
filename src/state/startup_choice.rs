@@ -212,7 +212,7 @@ fn driven(record: &Value) -> bool {
     !matches!(lock_until(&native_input(record), std::time::Instant::now()), Ok(Some(_)))
 }
 
-fn eligible(record: &Value) -> bool {
+pub(super) fn eligible(record: &Value) -> bool {
     AGENTS.contains(&string(record, "agent"))
         && record["run_identity_version"] == 1
         && record["supervisor"].is_object()
