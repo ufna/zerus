@@ -37,7 +37,7 @@ pub(super) struct Binding {
 }
 
 /// A key hint: its bindings in the order the agent printed them.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Hint {
     pub bindings: Vec<Binding>,
 }
