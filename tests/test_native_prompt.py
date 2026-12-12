@@ -320,3 +320,19 @@ class UniversalAnswer(PromptFixture):
         (self.root / 'exit-on-enter').touch()
         self.assertEqual(self.answer(self.payload('continue'))['status'], 'answered')
         self.assertEqual(self.received(), b'\r')
+
+
+class HintContract(PromptFixture):
+    def test_the_hint_contract_harness_answers_the_notice_and_waits_on_a_read_only_frame(self):
+        import test_agent_hint_native as hint
+        record = dict(agent='claude', conversation_id=None, run_id=self.run_id)
+        card = self.card()
+        key, answered, answer = hint.startup_answer(self.inspect(), record, set())
+        self.assertEqual(key, (self.run_id, card['question_id'], card['question_hash']))
+        self.assertEqual((answered['source'], answer), ('native_prompt', dict(question_id='prompt', selected_option_ids=['continue'], text='')))
+        self.show('claude-model-picker-2.1.327.txt', 'Select model')
+        self.assertIsNone(hint.startup_answer(self.inspect(), record, set()))
+        # A universal choice the harness does not know is never answered.
+        self.show(CUSTOM_KEY, 'custom API key')
+        with self.assertRaises(AssertionError):
+            hint.startup_answer(self.inspect(), record, set())
