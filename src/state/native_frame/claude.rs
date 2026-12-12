@@ -5,8 +5,10 @@ use super::{Frame, FrameOption, Kind};
 use crate::state::key_hint::{self, Hint};
 use crate::state::kimi_tui_choice::PLAIN_SCREEN_LIMIT;
 
-/// The characters Claude Code draws a rule with.
+/// The characters Claude Code draws a rule with, and those it draws a dashed
+/// separator with: a separator divides sections inside one panel.
 const RULES: [char; 4] = ['─', '▔', '═', '━'];
+const DASHES: [char; 3] = ['╌', '╍', '┄'];
 /// The shortest run of line-drawing characters that draws a rule.
 const RULE_LENGTH: usize = 20;
 
@@ -35,6 +37,12 @@ pub(super) fn rows(screen: &str) -> Option<Vec<String>> {
 /// long enough that a label printed inside the rule still leaves it one.
 pub(super) fn rule(row: &str) -> bool {
     lined(row, &RULES)
+}
+
+/// A dashed separator: drawn like a rule, but it divides sections inside one
+/// panel and is no boundary.
+pub(super) fn dashed_rule(row: &str) -> bool {
+    lined(row, &DASHES)
 }
 
 fn lined(row: &str, characters: &[char]) -> bool {
@@ -86,9 +94,37 @@ pub(super) fn numbered(row: &str) -> Option<(usize, &str)> {
     (!label.is_empty()).then(|| (row[..digits].parse().unwrap(), label))
 }
 
+/// A count row: `↓ 3 more`, `▸ 2 more`. It folds options and stays with the
+/// option above it; it never reads as a key hint.
+pub(super) fn count(row: &str) -> bool {
+    let row = row.trim();
+    let Some(rest) = ["↓", "↑", "▸", "▾"].iter().find_map(|mark| row.strip_prefix(mark)) else {
+        return false;
+    };
+    let Some(digits) = rest.strip_prefix(' ') else {
+        return false;
+    };
+    let length = digits.bytes().take_while(u8::is_ascii_digit).count();
+    length > 0 && &digits[length..] == " more"
+}
+
+/// A label that carries its own option state: a state glyph, or a bracketed one.
+pub(super) fn state(label: &str) -> bool {
+    let label = label.trim_start();
+    ["☐", "☒", "☑", "◇", "◆", "◻", "◼", "●", "○", "◉", "✔"].iter().any(|glyph| label.starts_with(glyph))
+        || ["[ ]", "[x]", "[X]", "[✔]", "[✓]"].iter().any(|bracket| label.starts_with(bracket))
+}
+
+/// The tab row of Claude's question panel: its first tab is named `Ask`, and
+/// the names are parted by two spaces or by a dot.
+pub(super) fn tab_row(row: &str) -> bool {
+    let row = row.trim();
+    row.starts_with("Ask  ") || row.starts_with("Ask · ")
+}
+
 /// The row is a key hint.
 fn hint(row: &str) -> bool {
-    key_hint::parse(row).is_some()
+    !count(row) && key_hint::parse(row).is_some()
 }
 
 /// Whether the row closes a panel or names one of its options.
@@ -101,7 +137,7 @@ fn panel_row(row: &str) -> bool {
 /// after `to`, so the rows above its last one join it while each ends inside
 /// a binding. A hint never contains a rule, a marker row or a numbered row.
 pub(super) fn hint_suffix(rows: &[String], first: usize, last: usize) -> Option<(usize, Hint)> {
-    if panel_row(&rows[last]) {
+    if panel_row(&rows[last]) || count(&rows[last]) {
         return None;
     }
     let mut start = last;
@@ -113,8 +149,9 @@ pub(super) fn hint_suffix(rows: &[String], first: usize, last: usize) -> Option<
 }
 
 /// The frame's first row, and whether its top is on screen: the row under
-/// the nearest rule above the first option. Anything above that rule is
-/// transcript or launcher output.
+/// the nearest rule above the first option, or else the welcome header when
+/// nothing but blank rows precedes it. Anything above a rule is transcript
+/// or launcher output.
 pub(super) fn top(rows: &[String], first_option: usize) -> Option<(usize, bool)> {
     if let Some(at) = (0..first_option).rev().find(|&at| rule(&rows[at])) {
         return Some((at + 1, true));
@@ -130,7 +167,10 @@ pub(super) struct List {
     pub first: usize,
     pub options: Vec<FrameOption>,
     pub selected: Option<usize>,
+    /// A full rule divides the options.
     pub sectioned: bool,
+    /// A dashed separator stands inside the options.
+    pub dashed: bool,
     pub footer: Vec<String>,
 }
 
@@ -169,14 +209,18 @@ fn footer_rows(rows: &[String], first: usize, limit: usize) -> Option<Vec<String
     (at == limit + 1).then_some(footer)
 }
 
+/// An option row: its label follows the marker and a fold glyph (`▾`, `▸`)
+/// that shows the list continues.
 fn push_option(options: &mut Vec<FrameOption>, option_rows: &mut Vec<usize>, rows: &[String], at: usize) {
     let text = rows[at].trim_start();
-    let label = text.strip_prefix("❯ ").unwrap_or(text);
+    let text = text.strip_prefix("❯ ").unwrap_or(text);
+    let label = ["▾", "▸"].iter().find_map(|glyph| text.strip_prefix(*glyph)).map(str::trim_start).unwrap_or(text);
     options.push(FrameOption { label: shown(label), description: Vec::new() });
     option_rows.push(at);
 }
 
-fn push_description(options: &mut [FrameOption], row: &str) -> Option<()> {
+fn push_description(options: &mut [FrameOption], row: &str, dashed: &mut bool) -> Option<()> {
+    *dashed |= dashed_rule(row);
     Some(options.last_mut()?.description.push(row.trim().to_owned()))
 }
 
@@ -216,6 +260,7 @@ fn numbered_list(rows: &[String], marked: usize, limit: usize, hinted: bool) -> 
     let mut options = Vec::new();
     let mut option_rows = Vec::new();
     let mut footer = Vec::new();
+    let mut dashed = false;
     let mut after_blank = false;
     let mut at = first;
     while at <= limit {
@@ -252,12 +297,12 @@ fn numbered_list(rows: &[String], marked: usize, limit: usize, hinted: bool) -> 
         } else if !footer.is_empty() {
             footer.push(row.trim().to_owned());
         } else {
-            push_description(&mut options, row)?;
+            push_description(&mut options, row, &mut dashed)?;
         }
         after_blank = false;
         at += 1;
     }
-    Some(List { first, options, selected: option_rows.iter().position(|&at| at == marked), sectioned, footer })
+    Some(List { first, options, selected: option_rows.iter().position(|&at| at == marked), sectioned, dashed, footer })
 }
 
 /// The unnumbered list around the marked row: the contiguous non-blank rows
@@ -279,21 +324,24 @@ fn unnumbered_list(rows: &[String], marked: usize, limit: usize, hinted: bool) -
     }
     let mut options = Vec::new();
     let mut option_rows = Vec::new();
+    let mut dashed = false;
+    // A count row stays with the option above it, at whatever column it starts.
+    let is_option = |at: usize| at_label(at) && !count(&rows[at]);
     // The marked row's own column is its marker's; its label starts two columns further in.
     for at in first..marked {
-        if at_label(at) {
+        if is_option(at) {
             push_option(&mut options, &mut option_rows, rows, at);
         } else {
-            push_description(&mut options, &rows[at])?;
+            push_description(&mut options, &rows[at], &mut dashed)?;
         }
     }
     push_option(&mut options, &mut option_rows, rows, marked);
     let mut at = marked + 1;
     while at <= limit && in_list(at) {
-        if at_label(at) {
+        if is_option(at) {
             push_option(&mut options, &mut option_rows, rows, at);
         } else {
-            push_description(&mut options, &rows[at])?;
+            push_description(&mut options, &rows[at], &mut dashed)?;
         }
         at += 1;
     }
@@ -305,7 +353,7 @@ fn unnumbered_list(rows: &[String], marked: usize, limit: usize, hinted: bool) -
     } else {
         return None;
     };
-    Some(List { first, options, selected: option_rows.iter().position(|&at| at == marked), sectioned: false, footer })
+    Some(List { first, options, selected: option_rows.iter().position(|&at| at == marked), sectioned: false, dashed, footer })
 }
 
 /// A label as the person reads it: its whitespace collapsed.
@@ -405,11 +453,18 @@ fn choice(rows: &[String], marked: usize, limit: usize, end: usize, hint: Option
     if (first..=end).filter(|&at| marker(&rows[at])).count() != 1 {
         return None;
     }
+    // Claude's question panel divides its options with a rule. The panel of
+    // 2.1.341 has none: its tab row under the top rule names that panel too,
+    // and one Enter does not finish it.
+    let tabs = first > 0 && rule(&rows[first - 1]) && rows[first..list.first].iter().find(|row| !row.is_empty()).is_some_and(|row| tab_row(row));
     let text = text(rows, first, list.first);
     // A list alone under its rule is what a draft or a transcript looks like.
     if text.is_empty() && hint.is_none() {
         return None;
     }
+    // An option's state glyph, or a dashed separator among the options, marks a
+    // multi-select; a glyph in the frame's text marks nothing.
+    let multi = list.dashed || list.options.iter().any(|option| state(&option.label));
     let mut text = text.into_iter();
     Some(Frame {
         kind: Kind::Choice,
@@ -418,11 +473,11 @@ fn choice(rows: &[String], marked: usize, limit: usize, end: usize, hint: Option
         body: text.skip_while(String::is_empty).chain(list.footer).collect(),
         options: list.options,
         selected: Some(selected),
-        hint,
         complete,
-        multi: false,
-        editor: false,
-        sectioned: list.sectioned,
+        multi,
+        editor: hint.as_ref().is_some_and(Hint::edits),
+        sectioned: list.sectioned || tabs,
+        hint,
         fingerprint: String::new(),
     })
 }

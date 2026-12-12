@@ -2,7 +2,26 @@ use super::*;
 use crate::state::kimi_tui_choice;
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 const RULE: &str = "────────────────────────────────────────────────────";
-fn fixture(name: &str) -> String { std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap() }
+/// A committed screen without its color escapes: the parser reads plain text.
+fn fixture(name: &str) -> String {
+    unstyled(&std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap())
+}
+fn unstyled(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\x1b') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        // A CSI sequence runs from `[` to its final byte, `@` to `~`.
+        let Some(sequence) = rest.strip_prefix('[') else { break };
+        match sequence.find(|c: char| ('@'..='~').contains(&c)) {
+            Some(end) => rest = &sequence[end + 1..],
+            None => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
 fn lines(text: &str) -> Vec<String> { text.lines().map(String::from).collect() }
 fn labels(frame: &Frame) -> Vec<String> { frame.options.iter().map(|option| option.label.clone()).collect() }
 
@@ -301,3 +320,75 @@ fn an_embedded_notice_above_a_composer_or_a_rule_is_not_a_frame() {
     assert!(parse("claude", &format!("{notice}\n{RULE}\n❯\u{a0}\n{RULE}\n  ? for shortcuts\n")).is_none());
     assert_eq!(parse("claude", &format!("{notice}\n{}", fixture(LIMITS))).unwrap().title, "What do you want to do?");
 }
+
+#[test]
+fn option_state_or_a_dashed_rule_marks_a_multi_select_frame() {
+    let multi = parse("claude", &fixture("claude-question-multi.txt")).unwrap();
+    assert!(multi.multi && multi.sectioned && !multi.answerable());
+    let marked = parse("claude", &fixture("claude-question-tabs-multi-2.1.341.txt")).unwrap();
+    assert!(marked.multi && !marked.answerable());
+    // The same choice with a state glyph on one option.
+    let glyph = fixture(LIMITS).replace("❯ 1. Ask", "❯ 1. [ ] Ask");
+    let frame = parse("claude", &glyph).unwrap();
+    assert!(frame.multi && !frame.answerable());
+    assert_eq!(frame.options[0].label, "[ ] Ask your admin for more usage");
+    // A dashed separator inside the options divides sections of one multi-select; it is not a full rule.
+    let dashed = fixture(LIMITS).replace("    2. Stop", &format!("{}\n    2. Stop", "╌".repeat(20)));
+    let frame = parse("claude", &dashed).unwrap();
+    assert!(frame.multi && !frame.sectioned && !frame.answerable());
+    assert_eq!(frame.options[0].description, vec!["╌".repeat(20)]);
+    // A dashed rule in the body, as the fetch approval prints around its request, marks nothing.
+    assert!(!parse("claude", &fixture("claude-approval-fetch-2.1.341.txt")).unwrap().multi);
+    // The title's own glyph is not an option's.
+    assert!(!parse("claude", MODEL_SWITCH).unwrap().multi);
+}
+#[test]
+fn an_edit_binding_marks_an_editor_frame() {
+    let editor = parse("claude", &fixture("claude-question-other.txt")).unwrap();
+    assert!(editor.editor && !editor.answerable());
+    assert_eq!(editor.hint.as_ref().unwrap().canonical(), "enter:select · tab/arrow:keys to navigate · ctrl+g:edit in vs code · esc:cancel");
+    let plain = fixture(LIMITS).replace("  enter to confirm · esc to cancel", "  enter to confirm · ctrl+g to edit · esc to cancel");
+    assert!(parse("claude", &plain).unwrap().editor);
+}
+#[test]
+fn the_question_panel_is_read_only_however_it_is_divided() {
+    for name in ["claude-question-single.txt", "claude-question-single-windows.txt", "claude-question-revisit-committed-windows.txt",
+        "claude-question-tabs-single-2.1.341.txt", "claude-question-tabs-one-2.1.341.txt", "claude-question-tabs-next-2.1.341.txt",
+        "claude-question-tabs-review-2.1.341.txt", "claude-question-tall-80x30-2.1.346.txt"] {
+        let frame = parse("claude", &fixture(name)).unwrap_or_else(|| panic!("{name}"));
+        assert!(frame.sectioned && !frame.answerable(), "{name}");
+    }
+    // The word alone, in a title of its own, is not that row.
+    let other = fixture(LIMITS).replace("  What do you want to do?", "  Ask your admin first, then:");
+    assert!(parse("claude", &other).unwrap().answerable());
+}
+#[test]
+fn a_count_row_under_an_option_stays_with_it() {
+    let picker = parse("claude", &fixture("claude-model-picker-padded-expanded-2.1.327.txt")).unwrap();
+    assert_eq!((picker.options.len(), picker.options[6].description.clone()), (7, vec!["↓ 3 more".to_owned()]));
+    assert_eq!(picker.options[0].label, "More models");
+    let folded = parse("claude", &fixture("claude-question-folded-80x24-2.1.346.txt")).unwrap();
+    assert_eq!((folded.options.len(), folded.options[1].description.last().unwrap().as_str(), folded.sectioned), (2, "↓ 3 more", true));
+}
+#[test]
+fn enter_confirms_by_convention_when_no_hint_names_it() {
+    let paused = parse("claude", PAUSED).unwrap();
+    assert_eq!((paused.confirm(), paused.answerable()), ("confirm", true));
+    // Claude's Bash safety panel prints `Esc to cancel · Tab to amend`; Enter still confirms.
+    let safety = parse("claude", &fixture("claude-bash-safety-2.1.341.txt")).unwrap();
+    assert_eq!((safety.confirm(), safety.answerable()), ("confirm", true));
+    let no_enter = parse("claude", &hinted("  tab to amend · esc to cancel")).unwrap();
+    assert_eq!((no_enter.confirm(), no_enter.answerable()), ("confirm", true));
+}
+#[test]
+fn a_hint_that_gives_enter_another_action_keeps_it() {
+    for (hint, action) in [("  Enter to exit · Esc to cancel", "exit"), ("  enter to accept · esc to cancel", "accept"),
+        ("  ENTER TO SAVE · ESC TO CANCEL", "save"), ("  ↵ to decline · esc to confirm", "decline")] {
+        let frame = parse("claude", &hinted(hint)).unwrap();
+        assert_eq!((frame.confirm(), frame.answerable()), (action, false), "{hint}");
+    }
+    for hint in ["  Enter to select · Esc to cancel", "  enter to submit · esc to cancel", "  Enter to choose · esc to cancel"] {
+        assert!(parse("claude", &hinted(hint)).unwrap().answerable(), "{hint}");
+    }
+}
+
