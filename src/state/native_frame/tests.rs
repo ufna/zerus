@@ -456,7 +456,7 @@ fn a_tab_and_a_space_are_one_whitespace_run() {
     assert_eq!(parse("claude", &fixture(LIMITS).replace("  What do you want to do?", "\tWhat do you want to do?")).unwrap().fingerprint, choice.fingerprint);
 }
 
-const ANSWERABLE: [&str; 24] = [
+const ANSWERABLE: [&str; 30] = [
     "claude-approval-bash-2.1.341.txt", "claude-approval-denied-nudge.txt", "claude-approval-fetch-2.1.341.txt",
     "claude-approval-read-2.1.341.txt", "claude-auto-mode-2.1.341.txt", "claude-auto-mode-after-reply.txt",
     "claude-auto-mode-home-windows.txt", "claude-auto-mode-home.txt", "claude-auto-mode.txt",
@@ -465,6 +465,8 @@ const ANSWERABLE: [&str; 24] = [
     "claude-question-review-gutter.txt", "claude-question-review-windows-2.1.332.txt", "claude-question-review.txt",
     "claude-resume-2.1.341.txt", "claude-resume.txt", "claude-safety-workflow-2.1.341.txt",
     "claude-security-notes-first-run.txt", "claude-usage-limit-2.1.341.txt", "claude-usage-limit.txt",
+    "claude-security-notes-2.1.346-80x24.txt", "claude-security-notes-2.1.346-80x14.txt", "claude-custom-key-2.1.346-80x24.txt",
+    "claude-login-chooser-2.1.346-80x24.txt", "claude-login-chooser-2.1.346-60x18.txt", "claude-folder-trust-2.1.346-80x24.txt",
 ];
 /// Read-only frames, each with the reason its Enter does not confirm: the flags, and `enter:` plus the action when the hint gives Enter another one.
 const READ_ONLY: [(&str, &str); 37] = [
