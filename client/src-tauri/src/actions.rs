@@ -1437,20 +1437,37 @@ pub async fn dispatch_as(
     action: Action,
     request_id: String,
 ) -> Result<Outcome, String> {
+    dispatch_composer_as(state, target, action, request_id, None).await
+}
+
+pub(crate) async fn dispatch_composer_as(
+    state: &Actions,
+    target: Target,
+    action: Action,
+    request_id: String,
+    service: Option<Arc<crate::desktop_service::Service>>,
+) -> Result<Outcome, String> {
     if crate::desktop_service::mode() && matches!(action, Action::MarkRead { .. }) {
         return Err("Read marks are unavailable until the background service is ready.".into());
     }
     if blocked() {
         return Ok(failed(REPLAY_NEEDS_HGS));
     }
+    let service = service.filter(|_| matches!(action, Action::Send { agent_id: None, .. }));
+    let original = target.clone();
     dispatch_with_plan(
         state,
         target,
         action,
         request_id,
-        |hgs, inv, read| match read {
-            Some(read) => read.run(hgs, inv),
-            None => run(hgs, inv),
+        move |hgs, inv, read| {
+            if let (Some(service), Some(id), Some(stdin)) = (&service, &inv.request_id, &inv.stdin) {
+                crate::desktop_service::deferred_send::advisor_input(Some(service.clone()), &original, id, stdin);
+            }
+            match read {
+                Some(read) => read.run(hgs, inv),
+                None => run(hgs, inv),
+            }
         },
         None,
     )
@@ -1466,6 +1483,7 @@ pub(crate) async fn dispatch_outbox_as(
     action: Action,
     request_id: String,
     admission: crate::composer::OutboxAdmission,
+    service: Option<Arc<crate::desktop_service::Service>>,
 ) -> Result<Option<Outcome>, String> {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1476,6 +1494,7 @@ pub(crate) async fn dispatch_outbox_as(
         return Err("Expected a guarded Send.".into());
     }
     let probe = session_selector::probe(&target.computer);
+    let composer_target = target.clone();
     let request = request_id.clone();
     let unoffered = Arc::new(AtomicBool::new(false));
     let was_unoffered = Arc::clone(&unoffered);
@@ -1490,6 +1509,9 @@ pub(crate) async fn dispatch_outbox_as(
             }
             if inv.request_id.as_deref() != Some(request.as_str()) {
                 return zerus_client_core::Exit::StartFailed("Guarded Send changed.".into());
+            }
+            if let Some(stdin) = &inv.stdin {
+                crate::desktop_service::deferred_send::advisor_input(service.clone(), &composer_target, &request, stdin);
             }
             let admission = admission.clone();
             let unoffered = Arc::clone(&unoffered);

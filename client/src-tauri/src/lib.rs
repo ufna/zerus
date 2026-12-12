@@ -1020,12 +1020,14 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                         // threads, never on an async worker.
                         dispatch: {
                             let actions = app.state::<actions::Actions>().inner().clone();
+                            let composer_app = app.handle().clone();
                             std::sync::Arc::new(
                                 move |target: zerus_client_core::Target,
                                       action: zerus_client_core::Action,
                                       id: String| {
-                                    tauri::async_runtime::block_on(actions::dispatch_as(
+                                    tauri::async_runtime::block_on(actions::dispatch_composer_as(
                                         &actions, target, action, id,
+                                        composer_app.state::<commands::AppState>().desktop_service(),
                                     ))
                                 },
                             )
@@ -1037,9 +1039,11 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 let composers = app.state::<composer::Composers>();
                 app.state::<actions::Actions>().on_writes(composers.changed_hook());
                 let actions = app.state::<actions::Actions>().inner().clone();
+                let outbox_app = app.handle().clone();
                 composers.set_outbox_dispatch(std::sync::Arc::new(move |target, action, id, admission| {
                     tauri::async_runtime::block_on(actions::dispatch_outbox_as(
                         &actions, target, action, id, admission,
+                        outbox_app.state::<commands::AppState>().desktop_service(),
                     ))
                 }));
                 composers.set_outbox_status(std::sync::Arc::new(actions::check_outbox_receipt));
@@ -1071,9 +1075,11 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                                 Ok(hold) => std::sync::Arc::new(hold),
                                 Err(detail) => return zerus_client_core::Outcome::Failed { detail },
                             };
-                            desktop_service::termination_outcome::verified_send(
-                                sending.state::<commands::AppState>().desktop_service(),
-                                target, session, checkpoint, stdin, hold)
+                            let service = sending.state::<commands::AppState>().desktop_service();
+                            if target.clear.is_none() {
+                                desktop_service::deferred_send::advisor_input(service.clone(), &bound, &checkpoint.request_id, stdin);
+                            }
+                            desktop_service::termination_outcome::verified_send(service, target, session, checkpoint, stdin, hold)
                         }),
                     });
                 }

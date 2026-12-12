@@ -29,6 +29,7 @@ pub(crate) const FIELD: &str = "person_turn";
 /// The last request that started (or could no longer start) a person turn:
 /// one message starts at most one.
 const SPENT: &str = "person_turn_spent";
+const ADVISOR_CODEX_TURN: &str = "advisor_codex_turn";
 
 /// What the record held before the hook's own activity update.
 pub(super) struct Before {
@@ -240,13 +241,14 @@ pub(crate) fn delivered(record: &Value, receipt: &Value, native: &Value) -> bool
 /// The indexed record's current turn key. Keep the existing string format
 /// for wait deduplication, including a Kimi wire turn's decimal ID.
 pub(super) fn advisor_identity(record: &Value) -> Option<String> {
-    let turn = &record[FIELD];
     if !cfg!(any(target_os = "linux", target_os = "macos")) || record["main_done"] != false
         || string(record, "run_id").is_empty() || string(record, "conversation_id").is_empty()
-        || turn["run_id"] != record["run_id"] || turn["conversation_id"] != record["conversation_id"]
     {
         return None;
     }
+    let active_codex = &record[ADVISOR_CODEX_TURN];
+    let turn = if record["agent"] == "codex" && active_codex.is_object() { active_codex } else { &record[FIELD] };
+    if turn["run_id"] != record["run_id"] || turn["conversation_id"] != record["conversation_id"] { return None; }
     let native = &turn["native_turn"];
     match string(record, "agent") {
         "claude" => native.as_str().filter(|id| receipt_index::claude_prompt_uuid(id)).map(str::to_owned),
@@ -258,18 +260,22 @@ pub(super) fn advisor_identity(record: &Value) -> Option<String> {
 
 pub(super) fn advisor_scope(config: &crate::config::Config, record: &Value) -> Option<Value> {
     let identity = advisor_identity(record)?;
+    if record["agent"] == "codex" && input::acceptance::advisor_codex_composer(config, record, &identity) {
+        return Some(json!(identity));
+    }
     let turn = &record[FIELD];
     let (request, receipt, mark) = marked_pending(config, record)?;
     let now_ms = (now() * 1000.0) as i64;
     let native = &turn["native_turn"];
     if turn["request_id"] != request || turn["admitted_at"] != mark.at
+        || (record["agent"] == "codex" && native.as_str() != Some(&identity))
         || !(0..=crate::desktop::person_mark::TURN_MS).contains(&(now_ms - mark.at))
         || receipt["status"] != "submitted" || !receipt["sender"].is_null() {
         return None;
     }
     let confirmed = match string(record, "agent") {
         "claude" => delivered(record, &receipt, native),
-        "codex" => input::acceptance::advisor_codex_turn(record, &receipt, native),
+        "codex" => receipt["transport"] == "terminal" && input::acceptance::advisor_codex_turn(record, &receipt, native),
         "kimi" => input::acceptance::advisor_kimi_turn(record, &receipt, native),
         _ => false,
     };
@@ -294,6 +300,11 @@ pub(super) fn observe(record: &mut Value, event: &Value, before: &Before) {
     }
     if !prompt_event(kind) || !main_event(record, event) {
         return;
+    }
+    if record["agent"] == "codex" && kind == "UserPromptSubmit" {
+        record[ADVISOR_CODEX_TURN] = native_identity("codex", event).map_or(Value::Null, |turn| json!({
+            "run_id": record["run_id"], "conversation_id": record["conversation_id"], "native_turn": turn,
+        }));
     }
     let Ok(config) = crate::config::Config::load() else {
         end(record);

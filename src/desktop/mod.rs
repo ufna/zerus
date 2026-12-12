@@ -79,6 +79,7 @@ mod swarm_windows;
 pub(crate) mod compact_to_send;
 pub(crate) mod deferred_answer;
 pub(crate) mod deferred_send;
+pub(crate) mod advisor_input;
 /// The resume-then-send leaf (zerus-5wmh.66.4.9, slice 3).
 pub(crate) mod session_resume;
 pub(crate) mod task_message;
@@ -1224,6 +1225,12 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                                     ),
                                 }
                             }
+                            (Some(authority), _) if authority.operation() == "advisor_composer_input" => {
+                                match authority.into_request(&mut frontend_order) {
+                                    Ok(permit) => advisor_input::register(&location, &mut store, &epoch, permit),
+                                    Err(_) => frontend_refused(hello.request.as_ref(), "frontend_identity_expired"),
+                                }
+                            }
                             (Some(authority), Some(runtime)) => {
                                 match authority.into_request(&mut frontend_order) {
                                     Ok(request) if request.operation() == "activation_wait" => {
@@ -1582,6 +1589,7 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                                         | "task_message"
                                         | "task_message_input_release"
                                         | "deferred_send"
+                                        | "advisor_composer_input"
                                         | "deferred_answer"
                                         | "compact_to_send"
                                         | "session_resume"
