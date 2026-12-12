@@ -539,6 +539,30 @@ it.each(["en", "ru"] as const)("shows complete queued text in Activity and the i
   }
 });
 
+it("keeps Send steady while the earlier queued message has a delivery reservation", async () => {
+  const row = fixtureRow("Queue delivery in progress");
+  const queued = { request_id: uuid(98950), run_id: row.run_id!, conversation_id: row.conversation_id!,
+    state: "waiting" as const, queued_at: 100, preview: "Earlier message", attachments: [] };
+  const initial = { ...sessionComposer(row), available: true, offers_outbox: true, text: "A new draft", waiting_in_zerus: [queued] };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? initial : null);
+  await open(row);
+  const send = () => host.querySelector<HTMLButtonElement>(".cmp-send")!;
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  const button = send();
+  receive({ ...emptyBatch(), composer: { ...initial, rev: initial.rev + 1,
+    waiting_in_zerus: [{ ...queued, state: "reserved" }] } });
+  expect(send()).toBe(button);
+  expect(button.disabled).toBe(true);
+  expect(button.classList.contains("outbox-reserved")).toBe(true);
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(button.textContent).toBe("Send");
+
+  receive({ ...emptyBatch(), composer: { ...initial, rev: initial.rev + 2 } });
+  expect(send()).toBe(button);
+  expect(button.disabled).toBe(false);
+  expect(button.classList.contains("outbox-reserved")).toBe(false);
+});
+
 it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in %s", async (lang) => {
   transport.language = lang;
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);

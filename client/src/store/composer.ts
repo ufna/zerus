@@ -263,9 +263,12 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
   };
   const directSendEnabled = () => canSubmitDraft() && !ordinaryInputHeld() && waitingMessages().length === 0;
   /** Send chooses between immediate submission and the durable local queue in Rust. */
-  const sendEnabled = () => !view()?.ordinary_send_block && (view()?.offers_outbox
-    ? canSubmitDraft() && waitingMessages()[0]?.state !== "reserved"
-    : directSendEnabled());
+  const sendAvailability = createMemo(() => {
+    const offersOutbox = view()?.offers_outbox;
+    if (view()?.ordinary_send_block || !(offersOutbox ? canSubmitDraft() : directSendEnabled())) return "unavailable";
+    return offersOutbox && waitingMessages()[0]?.state === "reserved" ? "outbox-reserved" : "ready";
+  });
+  const sendEnabled = () => sendAvailability() === "ready";
   /** Qt adds the push action to this message field only (MessageComposer.cpp:841-853). */
   const pushEnabled = () => !retiredSession() && !closing() && opening() === 0 && !!view() && !view()?.subagent && view()?.input_visible !== false;
   /** The old session's queue must not remain actionable while its successor opens. */
@@ -544,7 +547,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
   }
 
   return {
-    view, text, selection, dialog, locked, operationLocked, ordinaryInputHeld, sendEnabled, pushEnabled, queue, held: heldNow, hint,
+    view, text, selection, dialog, locked, operationLocked, ordinaryInputHeld, sendEnabled, sendAvailability, pushEnabled, queue, held: heldNow, hint,
     waitingMessages, removeWaiting, skipWaitingBinding, clearedWaitingBinding, removedWaiting, opening: () => opening() > 0,
     queuedAnnouncement: () => queuedAnnouncement() !== undefined && queuedAnnouncement() === handle(),
     /** The status line: Qt's order, with the composer's own error and the typed length. */

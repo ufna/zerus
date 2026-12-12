@@ -1695,11 +1695,12 @@ export function createTranscriptProjection() {
         trimBindings();
         return groupCodexBusyActivity(items, verified, summary, scope, discarded);
       }
-      // Include inherited Watch rows in native occurrence-time provenance.
+      // Native transcript rows have occurrence times even without journal
+      // sequence numbers. They also anchor outgoing rows inserted around them.
       const journalTimes = new Map(provider.filter(event => opencodePromptId(event)
-        || (eventAt(event) > 0 && !!event.inherited_from && PROVIDER_SOURCES.has(event.source ?? ""))
+        || (eventAt(event) > 0 && PROVIDER_SOURCES.has(event.source ?? ""))
         || (Number.isSafeInteger(event.seq) && event.seq! > 0
-          && (!event.source || event.source === "journal" || PROVIDER_SOURCES.has(event.source) || event.source === "dsh_native"
+          && (!event.source || event.source === "journal" || event.source === "dsh_native"
             || (event.source === "zerus_advisor" && event.type === "Notification"
               && (event.advisor_assignment || event.advisor_consultation)))))
         .map(event => [keyFor(event, eventKey(event)), eventAt(event)]));
