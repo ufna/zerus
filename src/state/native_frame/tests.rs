@@ -456,7 +456,7 @@ fn a_tab_and_a_space_are_one_whitespace_run() {
     assert_eq!(parse("claude", &fixture(LIMITS).replace("  What do you want to do?", "\tWhat do you want to do?")).unwrap().fingerprint, choice.fingerprint);
 }
 
-const ANSWERABLE: [&str; 31] = [
+const ANSWERABLE: [&str; 32] = [
     "claude-approval-bash-2.1.341.txt", "claude-approval-denied-nudge.txt", "claude-approval-fetch-2.1.341.txt",
     "claude-approval-read-2.1.341.txt", "claude-auto-mode-2.1.341.txt", "claude-auto-mode-after-reply.txt",
     "claude-auto-mode-home-windows.txt", "claude-auto-mode-home.txt", "claude-auto-mode.txt",
@@ -466,6 +466,7 @@ const ANSWERABLE: [&str; 31] = [
     "claude-resume-2.1.341.txt", "claude-resume.txt", "claude-safety-workflow-2.1.341.txt",
     "claude-security-notes-first-run.txt", "claude-usage-limit-2.1.341.txt", "claude-usage-limit.txt",
     "claude-security-notes-2.1.346-80x24.txt", "claude-security-notes-2.1.346-80x14.txt", "claude-custom-key-2.1.346-80x24.txt",
+    "claude-security-notes-2.1.314-80x24.txt",
     "claude-login-chooser-2.1.346-80x24.txt", "claude-login-chooser-2.1.346-60x18.txt", "claude-folder-trust-2.1.346-80x24.txt",
     "claude-auto-mode-wrapped-46-2.1.346.txt",
 ];

@@ -169,10 +169,18 @@ fn binding(part: &str) -> Option<Binding> {
     {
         words.next();
     }
+    let action = words.map(|word| word.to_lowercase()).collect::<Vec<_>>().join(" ");
     Some(Binding {
         keys,
-        action: words.map(|word| word.to_lowercase()).collect::<Vec<_>>().join(" "),
+        action: action.trim_matches(punctuation).to_owned(),
     })
+}
+
+/// The punctuation an action does not begin or end with. Claude Code 2.1.296
+/// to 2.1.314 print the first-run notice as `Press Enter to continue…`, where
+/// 2.1.346 prints `Press Enter to continue`.
+fn punctuation(character: char) -> bool {
+    character.is_ascii_punctuation() || matches!(character, '…' | '‘' | '’' | '“' | '”' | '„' | '‹' | '›' | '«' | '»' | '–' | '—')
 }
 
 /// The canonical keys one word names: one key, or the members of a group
@@ -319,6 +327,25 @@ mod tests {
             "enter to expand"] {
             assert!(!parse(hint).unwrap().confirms("enter"), "{hint}");
         }
+    }
+    #[test]
+    fn an_action_ends_before_its_punctuation() {
+        // Claude Code 2.1.296 to 2.1.314 print the first-run notice as `Press Enter to continue…`.
+        for row in ["Press Enter to continue…", "Press Enter to continue.", "Enter to select! · Esc to cancel…",
+            "↑/↓ to navigate · enter to “choose” · esc to cancel"] {
+            let hint = parse(row).unwrap();
+            assert!(hint.confirms("enter"), "{row}");
+            if row.contains("esc") {
+                assert!(hint.binds("esc", "cancel"), "{row}");
+            }
+        }
+        assert!(parse("Enter to select · Esc to cancel.").unwrap().binds("esc", "cancel"));
+        assert_eq!(parse("Press Enter to continue…").unwrap().canonical(), "enter:continue");
+        assert_eq!(parse("Press Enter to continue").unwrap().canonical(), "enter:continue");
+        // Punctuation inside an action and another meaning stay.
+        assert_eq!(parse("Enter to save, then exit").unwrap().action("enter"), Some("save, then exit"));
+        assert!(!parse("Enter to exit…").unwrap().confirms("enter"));
+        assert!(!parse("Enter to continue to settings").unwrap().confirms("enter"));
     }
     #[test]
     fn a_row_that_ends_inside_a_binding_is_cut() {

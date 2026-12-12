@@ -122,6 +122,7 @@ mod tests {
     use super::*;
     const NOTICE: &str = include_str!("../../tests/fixtures/claude-security-notes-first-run.txt");
     const NOTICE_2_1_346: &str = include_str!("../../tests/fixtures/claude-security-notes-2.1.346-80x24.txt");
+    const NOTICE_2_1_314: &str = include_str!("../../tests/fixtures/claude-security-notes-2.1.314-80x24.txt");
     const CUSTOM_KEY: &str = include_str!("../../tests/fixtures/claude-custom-key-2.1.346-80x24.txt");
     const LOGIN: &str = include_str!("../../tests/fixtures/claude-login-chooser-2.1.346-80x24.txt");
     const PICKER: &str = include_str!("../../tests/fixtures/claude-model-picker-2.1.327.txt");
@@ -139,10 +140,13 @@ mod tests {
 
     #[test]
     fn the_security_notice_is_one_answerable_card_with_a_continue_option() {
-        for (screen, expected_body) in [
-            (NOTICE_2_1_346, "1. Claude can make mistakes.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code.\n\n2. Due to prompt injection risks, only use it with code you trust\nLearn more: https://code.claude.com/docs/en/security"),
+        let mut fingerprints = Vec::new();
+        for (screen, expected_body, hint_row) in [
+            (NOTICE_2_1_346, "1. Claude can make mistakes.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code.\n\n2. Due to prompt injection risks, only use it with code you trust\nLearn more: https://code.claude.com/docs/en/security", "Press Enter to continue"),
+            // 2.1.296 to 2.1.314 end the hint with an ellipsis: the same prompt.
+            (NOTICE_2_1_314, "1. Claude can make mistakes.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code.\n\n2. Due to prompt injection risks, only use it with code you trust\nLearn more: https://code.claude.com/docs/en/security", "Press Enter to continue…"),
             // The 2.1.332 fixture prints no blank row between its two items.
-            (NOTICE, "1. Claude can make mistakes.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code.\n2. Due to prompt injection risks, only use it with code you trust\nLearn more: https://code.claude.com/docs/en/security"),
+            (NOTICE, "1. Claude can make mistakes.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code.\n2. Due to prompt injection risks, only use it with code you trust\nLearn more: https://code.claude.com/docs/en/security", "Press Enter to continue"),
         ] {
             let card = card(&record(), &frame(screen), true).unwrap();
             assert_eq!(card["question_id"], format!("native-prompt:{}", string(&card, "question_hash")));
@@ -154,9 +158,13 @@ mod tests {
                 ("prompt", "Terminal", "Security notes:"));
             assert_eq!(item["options"], json!([{"id":"continue","label":"Continue"}]));
             assert_eq!((item["multi_select"].clone(), item["allow_other"].clone()), (json!(false), json!(false)));
-            assert_eq!(string(item, "body"), format!("{expected_body}\n\nPress Enter to continue"));
+            assert_eq!(string(item, "body"), format!("{expected_body}\n\n{hint_row}"));
             assert_eq!(detail(&card), "Claude is waiting for you to continue");
+            fingerprints.push(string(&card, "question_hash").to_owned());
         }
+        // The same words are one prompt across the three releases.
+        assert_eq!(fingerprints.len(), 3);
+        assert!(fingerprints.iter().all(|fingerprint| fingerprint == &fingerprints[0]), "{fingerprints:?}");
     }
     #[test]
     fn a_choice_lists_the_native_options_in_screen_order() {
