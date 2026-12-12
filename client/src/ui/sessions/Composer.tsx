@@ -149,7 +149,6 @@ export function Composer() {
   };
   const online = () => !computerOffline(s().computer);
   const details = createMemo(() => detailsFor(s(), online(), followedFor(s().key)));
-  const retired = () => isRetiredAgy(s(), details());
   createEffect(() => {
     const view = v(), row = s(), d = details();
     voice.follow(view ? { handle: view.handle, key: view.key, visible: !pageHidden() && !subagentOpen() && view.input_visible,

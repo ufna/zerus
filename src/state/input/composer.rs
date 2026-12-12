@@ -300,8 +300,9 @@ mod tests {
             read(&record("agy"), &bright_draft, 7, 1),
             Composer::Text("/help".into())
         );
+        let mention = "@README.md";
         let colored_draft = format!(
-            "{rule}\n\x1b[38;5;111m>\x1b[39m \x1b[38;5;111m@README.md\x1b[39m\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
+            "{rule}\n\x1b[38;5;111m>\x1b[39m \x1b[38;5;111m{mention}\x1b[39m\n{rule}\n? for shortcuts   auto · Gemini 4 Neon · high\n"
         );
         assert_eq!(
             read(&record("agy"), &colored_draft, 12, 1),
