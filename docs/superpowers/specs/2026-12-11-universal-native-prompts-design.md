@@ -324,6 +324,27 @@ Acceptance: with official Claude Code 2.1.341 the four native suites pass
 manifest's pinned releases. Fixtures captured from 2.1.341 join the committed
 ones, which stay.
 
+### 7b.1 Claude Code 2.1.346 (found 2026-12-12)
+
+The frame of 2.1.346 is the frame of 2.1.341, with two changes:
+
+- In a pane too short for every option, the options of a long list fold
+  under a gray count row (`↓ 3 more`; `↑ 2 more` once the list scrolled).
+  The panel stays whole, so it is not clipped and its legend shows, where
+  2.1.341 drew the same question taller than the pane. A page with a count
+  row is refused with the not-fully-visible reason, and a pane no client
+  views grows for it as for a clipped panel; the committed tall question
+  shows every option again from 30 rows at 80 columns.
+- After the usage-limit choice `Wait here`, Claude Code asks the provider
+  once more on its own, exactly as after a person's keys; 2.1.341 and
+  earlier send nothing. The failed turn is not submitted again.
+
+Acceptance: the seven prompt suites pass on 2.1.346 as on the pinned
+releases. `tests/fixtures/claude-question-folded-80x24-2.1.346.txt` and
+`claude-question-tall-80x30-2.1.346.txt` join the committed fixtures. The
+frame model of section 8 reads a count row as part of the Claude question
+frame.
+
 ## 8. The frame model
 
 A new module (suggested `src/state/native_frame/`) owns one layout parser per

@@ -425,6 +425,26 @@ fn panel_bottom(rows: &[String]) -> bool {
 pub(super) fn clipped(screen: &str) -> bool {
     panel_rows(screen).is_some_and(|rows| panel_bottom(&rows) && panel_top(&rows).is_none())
 }
+/// A count row under which Claude Code 2.1.346 folds the options of a list
+/// too long for its pane (`↓ 3 more`; `↑ 2 more` once the list scrolled).
+fn fold_row(row: &str) -> bool {
+    row.strip_prefix(['↓', '↑'])
+        .and_then(|rest| rest.strip_prefix(' '))
+        .and_then(|rest| rest.strip_suffix(" more"))
+        .is_some_and(|count| !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
+}
+/// A question panel with options folded under a count row: every option shows
+/// again once the pane is tall enough.
+pub(super) fn folded(screen: &str) -> bool {
+    panel_rows(screen).is_some_and(|rows| {
+        panel_top(&rows).is_some() && rows.iter().any(|row| fold_row(row))
+    })
+}
+/// A question panel whose rows do not all show, so a pane no client views
+/// grows until the agent redraws it: taller than its pane, or folded.
+pub(super) fn partly_hidden(screen: &str) -> bool {
+    clipped(screen) || folded(screen)
+}
 /// A question panel whose top and bottom both show. A panel of 2.1.341 ends
 /// with its legend: its review controls alone are not its bottom.
 pub(super) fn complete(screen: &str) -> bool {
@@ -464,6 +484,9 @@ fn parse(screen: &str, card: &Value) -> Result<Panel> {
     }
     let rows = &rows[start + 1..];
     let styled = &styled[start + 1..];
+    if rows.iter().any(|row| fold_row(row)) {
+        return Err("Claude's question is not fully visible. Open Terminal to check it.".into());
+    }
     // The tab names of 2.1.341 may wrap onto the rows under the first of them.
     let skip = if layout == Layout::Tabs {
         rows.iter().take_while(|row| !row.is_empty()).count()
@@ -1285,9 +1308,9 @@ fn submit_review<T: Transport>(io: &mut T, card: &Value, wanted: &[String]) -> R
     io.key("Enter")
 }
 
-/// Grow the pane no client views until this recorded question's clipped panel
-/// shows completely (`question_terminal::fit_unviewed`); the exact match in
-/// `available` still decides. Only a question listing calls it.
+/// Grow the pane no client views until this recorded question's clipped or
+/// folded panel shows every row (`question_terminal::fit_unviewed`); the exact
+/// match in `available` still decides. Only a question listing calls it.
 pub(super) fn fit(record: &Value, card: &Value) {
     if string(card, "source") != "hook"
         || record["pending_questions"]
@@ -1300,7 +1323,7 @@ pub(super) fn fit(record: &Value, card: &Value) {
         return;
     };
     if let Ok(screen) = Native::capture(&current) {
-        question_terminal::fit_unviewed(&current, screen, Native::capture, clipped, complete);
+        question_terminal::fit_unviewed(&current, screen, Native::capture, partly_hidden, complete);
     }
 }
 pub(super) fn available(record: &Value, card: &Value) -> Result<()> {
@@ -2369,6 +2392,65 @@ mod tests {
         include_str!("../../tests/fixtures/claude-question-tabs-80x24-other-2.1.341.txt");
     const TABS_CLIPPED: &str =
         include_str!("../../tests/fixtures/claude-question-tabs-clipped-80x24-2.1.341.txt");
+    const FOLDED_346: &str = include_str!("../../tests/fixtures/claude-question-folded-80x24-2.1.346.txt");
+    const TALL_346: &str = include_str!("../../tests/fixtures/claude-question-tall-80x30-2.1.346.txt");
+    // The native suite's tall question: one multi-select question whose
+    // descriptions wrap in an 80-column pane.
+    fn tall() -> Value {
+        let items: Value = serde_json::from_str(r#"
+[
+ {
+  "question": "Which release should we prepare?",
+  "header": "Провайдер",
+  "multiSelect": true,
+  "options": [
+   {
+    "label": "API-ключи",
+    "description": "Любой провайдер из списка (Z.AI, OpenRouter, DeepSeek и другие): ввести, заменить или удалить ключ на выбранной машине. Дополнительные поля провайдер описывает сам."
+   },
+   {
+    "label": "Вход через браузер",
+    "description": "Подписки: показываем ссылку и код, вход выполняется в своём браузере, даже если машина удалённая. Для этого нужен запущенный сервер на той машине."
+   },
+   {
+    "label": "Свои адреса",
+    "description": "Свой совместимый адрес (локальная модель, корпоративный прокси): URL, ключ и список моделей, которые появятся в выборе модели. Адрес проверяется перед сохранением: неподдерживаемый протокол отмечается рядом с провайдером, а изменение вступает в силу после перезапуска на выбранной машине и сохраняется в её журнале настроек."
+   },
+   {
+    "label": "Копировать на другую машину",
+    "description": "Перенести уже настроенного провайдера с одной машины на другую без повторного ввода ключа, с подтверждением на обеих сторонах. Перенос затрагивает только выбранного провайдера, сохраняет адреса и ключи остальных машин и записывает в журнал время, источник и результат переноса, чтобы администратор мог проверить каждую копию позднее."
+   }
+  ]
+ }
+]"#)
+        .unwrap();
+        json!({"questions":questions::normalize(&items).unwrap(),"tool_call_id":"toolu_native_fixture"})
+    }
+    #[test]
+    fn a_folded_question_of_2_1_346_is_not_fully_visible_until_the_pane_grows() {
+        let tall = tall();
+        // In a short pane Claude Code 2.1.346 folds the options under count rows
+        // instead of drawing the panel taller than the pane: top and legend show.
+        assert!(complete(FOLDED_346) && !clipped(FOLDED_346));
+        assert!(folded(FOLDED_346), "{FOLDED_346}");
+        assert!(partly_hidden(FOLDED_346));
+        assert_eq!(
+            parse(FOLDED_346, &tall).unwrap_err(),
+            "Claude's question is not fully visible. Open Terminal to check it."
+        );
+        // After the pane grew every option shows, and the page reads like 2.1.341's.
+        assert!(!folded(TALL_346) && !partly_hidden(TALL_346) && complete(TALL_346));
+        assert!(matches!(parse(TALL_346, &tall).unwrap(),
+            Panel::Question { index: 0, focused: 0, checked, other, empty_other: false, caret: None }
+            if checked.is_empty() && other == "Type something else"), "{TALL_346}");
+        // The older frame's clipped page and every complete page are not folded.
+        assert!(!folded(TABS_CLIPPED));
+        for screen in [TABS_SINGLE, TABS_MULTI, TABS_REVIEW, TABS_80_OTHER] {
+            assert!(!folded(screen) && !partly_hidden(screen), "{screen}");
+        }
+        // A count row alone is no panel.
+        assert!(!folded("    ↓ 3 more\n\n  esc to cancel\n"));
+    }
     #[test]
     fn the_2_1_341_frame_runs_from_its_rule_to_its_legend() {
         for screen in [TABS_SINGLE, TABS_ONE, TABS_MULTI, TABS_REVIEW, TABS_80_OTHER] {
