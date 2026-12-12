@@ -395,6 +395,7 @@ CUSTOM_KEY = 'claude-custom-key-2.1.346-80x24.txt'
 
 The release in these names, in the fake's default screen and in the `show(...)` calls is the one Task 1 captured from.
 
+```python
 class PromptFixture(unittest.TestCase):
     """A private terminal drawing one committed Claude frame, from `screen`."""
     script = fixtures.InputTransport.script
