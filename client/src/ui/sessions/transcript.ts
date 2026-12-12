@@ -1708,6 +1708,10 @@ export function createTranscriptProjection() {
       for (const event of verified) {
         const key = eventKey(event);
         const display = typeof event.activity_display_key === "string" ? event.activity_display_key : key;
+        if ((event as QueueReceiptEvent)[CODEX_QUEUE_RECEIPT]) {
+          displayTimes.set(display, eventAt(event));
+          continue;
+        }
         if (event.source === "hgs_delivery") {
           if (event.message_id && display === key) {
             const proof = prior.get(event.message_id);
