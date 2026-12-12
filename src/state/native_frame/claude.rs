@@ -348,17 +348,16 @@ pub(super) fn parse(screen: &str) -> Option<Frame> {
         Some((hint_top, _)) => (above(&rows, *hint_top)?, hint),
         None => (end, None),
     };
-    let marked = (0..=limit).rev().find(|&at| marker(&rows[at]))?;
-    let list = list(&rows, marked, limit, hint.is_some())?;
-    let selected = list.selected?;
-    if !(2..=30).contains(&list.options.len()) {
-        return None;
+    match (0..=limit).rev().find(|&at| marker(&rows[at])) {
+        Some(marked) => choice(&rows, marked, limit, end, hint),
+        None => notice(&rows, hint),
     }
-    let (first, complete) = top(&rows, list.first)?;
-    if (first..=end).filter(|&at| marker(&rows[at])).count() != 1 {
-        return None;
-    }
-    let mut text: Vec<String> = rows[first..list.first]
+}
+
+/// The text rows between the frame's top and `stop`: trimmed, without the
+/// blank, welcome and decoration rows that lead and the blank rows that trail.
+fn text(rows: &[String], first: usize, stop: usize) -> Vec<String> {
+    let mut text: Vec<String> = rows[first..stop]
         .iter()
         .skip_while(|row| row.is_empty() || header(row) || decoration(row))
         .map(|row| row.trim().to_owned())
@@ -366,21 +365,60 @@ pub(super) fn parse(screen: &str) -> Option<Frame> {
     while text.last().is_some_and(String::is_empty) {
         text.pop();
     }
+    text
+}
+
+/// A notice: text to read on, and `press` with one key.
+fn notice(rows: &[String], hint: Option<(usize, Hint)>) -> Option<Frame> {
+    let (hint_top, hint) = hint?;
+    if !rows[hint_top].trim_start().to_lowercase().starts_with("press") || hint.bindings.len() != 1 {
+        return None;
+    }
+    let (first, complete) = top(rows, hint_top)?;
+    let mut text = text(rows, first, hint_top).into_iter();
+    let title = text.next()?;
+    Some(Frame {
+        kind: Kind::Notice,
+        title,
+        // A blank row under the title is layout; the rows under it are text.
+        body: text.skip_while(String::is_empty).collect(),
+        options: Vec::new(),
+        selected: None,
+        hint: Some(hint),
+        complete,
+        multi: false,
+        editor: false,
+        sectioned: false,
+        fingerprint: String::new(),
+    })
+}
+
+/// A choice: one marked option of one list that reaches the bottom of the frame.
+fn choice(rows: &[String], marked: usize, limit: usize, end: usize, hint: Option<(usize, Hint)>) -> Option<Frame> {
+    let hint = hint.map(|(_, hint)| hint);
+    let list = list(rows, marked, limit, hint.is_some())?;
+    let selected = list.selected?;
+    if !(2..=30).contains(&list.options.len()) {
+        return None;
+    }
+    let (first, complete) = top(rows, list.first)?;
+    if (first..=end).filter(|&at| marker(&rows[at])).count() != 1 {
+        return None;
+    }
+    let text = text(rows, first, list.first);
     // A list alone under its rule is what a draft or a transcript looks like.
     if text.is_empty() && hint.is_none() {
         return None;
     }
     let mut text = text.into_iter();
-    let title = text.next().unwrap_or_default();
-    // A blank row under the title is layout; the rows under it are text.
-    let body = text.skip_while(String::is_empty).chain(list.footer).collect();
     Some(Frame {
         kind: Kind::Choice,
-        title,
-        body,
+        title: text.next().unwrap_or_default(),
+        // A blank row under the title is layout; the rows under it are text.
+        body: text.skip_while(String::is_empty).chain(list.footer).collect(),
         options: list.options,
         selected: Some(selected),
-        hint: hint.map(|(_, hint)| hint),
+        hint,
         complete,
         multi: false,
         editor: false,

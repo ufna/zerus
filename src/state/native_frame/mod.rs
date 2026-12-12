@@ -47,6 +47,29 @@ pub(super) struct Frame {
     pub fingerprint: String,
 }
 
+impl Frame {
+    /// What Enter does in this frame: the action its hint gives Enter. A
+    /// frame that prints no hint, or whose hint gives Enter no action,
+    /// confirms by the agent's convention.
+    pub fn confirm(&self) -> &str {
+        self.hint.as_ref().and_then(|hint| hint.action("enter")).unwrap_or("confirm")
+    }
+
+    /// Whether one Enter submits this frame: it continues a notice, or it
+    /// confirms the highlighted option of a choice that needs no other key.
+    pub fn answerable(&self) -> bool {
+        if !self.complete {
+            return false;
+        }
+        match self.kind {
+            Kind::Notice => self.confirm() == "continue",
+            Kind::Choice => {
+                !self.multi && !self.editor && !self.sectioned && key_hint::CONFIRMING.contains(&self.confirm())
+            }
+        }
+    }
+}
+
 /// The frame an agent shows at the bottom of a pane's plain text.
 pub(super) fn parse(agent: &str, screen: &str) -> Option<Frame> {
     let frame = match agent {

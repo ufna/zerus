@@ -254,4 +254,50 @@ fn a_wrapped_label_of_an_unnumbered_option_reads_as_another_option() {
         labels: lines("Yes, set auto mode as my default\npermission mode\nNo, keep manual mode\n"), selected: Some(0), hint: Some("enter:confirm · esc:decline".into()), ..choice("", "", "", 0, "") });
 }
 
+const NOTICE: &str = "claude-security-notes-first-run.txt";
+const NOTICE_BODY: &str = "1. Claude can make mistakes.
+You're responsible for Claude's actions and should always
+review them, especially when running code.
+2. Due to prompt injection risks, only use it with code you trust
+Learn more: https://code.claude.com/docs/en/security";
 
+#[test]
+fn a_notice_is_the_welcome_header_a_title_and_press_enter() {
+    let frame = parse("claude", &fixture(NOTICE)).unwrap();
+    assert_eq!(shape(&frame), Shape { kind: Kind::Notice, title: "Security notes:".into(), body: lines(NOTICE_BODY),
+        labels: vec![], selected: None, hint: Some("enter:continue".into()), multi: false, editor: false, sectioned: false });
+    assert!(frame.complete);
+}
+#[test]
+fn a_notice_under_a_rule_is_complete_and_keeps_its_paragraphs() {
+    let frame = parse("claude", &format!("{RULE}\n\n Security notes:\n\n {NOTICE_BODY}\n\n Press Enter to continue\n\n")).unwrap();
+    assert_eq!(shape(&frame), shape(&parse("claude", &fixture(NOTICE)).unwrap()));
+}
+#[test]
+fn a_notice_without_its_header_or_rule_on_screen_is_no_frame() {
+    // The same notice in a pane of ten rows.
+    let clipped = format!("\n {NOTICE_BODY}\n\n Press Enter to continue\n\n");
+    assert!(parse("claude", &clipped).is_none());
+    assert!(parse("claude", &format!("launcher output\n{}", fixture(NOTICE))).is_none());
+}
+#[test]
+fn a_notice_whose_enter_does_not_continue_is_read_only() {
+    for (hint, action) in [("Press Enter to open settings", "open settings"), ("press enter to ACCEPT", "accept"),
+        ("Press Enter to exit", "exit"), ("Press Enter to save", "save")] {
+        let frame = parse("claude", &fixture(NOTICE).replace("Press Enter to continue", hint)).unwrap();
+        assert_eq!((frame.kind, frame.confirm(), frame.answerable()), (Kind::Notice, action, false), "{hint}");
+    }
+    assert!(parse("claude", &fixture(NOTICE).replace("Press Enter to continue", "press ENTER to Continue")).unwrap().answerable());
+}
+#[test]
+fn a_hint_that_is_not_press_with_one_binding_is_no_notice() {
+    for hint in ["Press Enter to continue · Esc to quit", "Enter to continue", "Press to continue", ""] {
+        assert!(parse("claude", &fixture(NOTICE).replace("Press Enter to continue", hint)).is_none(), "{hint}");
+    }
+}
+#[test]
+fn an_embedded_notice_above_a_composer_or_a_rule_is_not_a_frame() {
+    let notice = fixture(NOTICE);
+    assert!(parse("claude", &format!("{notice}\n{RULE}\n❯\u{a0}\n{RULE}\n  ? for shortcuts\n")).is_none());
+    assert_eq!(parse("claude", &format!("{notice}\n{}", fixture(LIMITS))).unwrap().title, "What do you want to do?");
+}

@@ -45,7 +45,7 @@ pub(super) struct Hint {
 /// The actions by which an agent says that a key confirms the choice on
 /// screen. Any other action (`save`, `decline`, `expand`, …) is another
 /// meaning, and a panel that prints it is not confirmed by that key.
-const CONFIRMING: [&str; 5] = ["select", "confirm", "continue", "submit", "choose"];
+pub(super) const CONFIRMING: [&str; 5] = ["select", "confirm", "continue", "submit", "choose"];
 
 /// The text as one key hint, or `None` when it is not one. A hint is one or
 /// more bindings, separated by `·` or by two or more spaces. Every binding
