@@ -590,7 +590,7 @@ fn reworded(screen: &str) -> Option<String> {
     let place = place(screen)?;
     let mut rows = place.rows.clone();
     let at = (place.top..rows.len()).find(|&at| claude::marker(&rows[at]) || claude::numbered(&rows[at]).is_some())?;
-    let (index, letter) = rows[at].char_indices().filter(|(_, character)| character.is_ascii_alphabetic()).next_back()?;
+    let (index, letter) = rows[at].char_indices().rfind(|(_, character)| character.is_ascii_alphabetic())?;
     rows[at] = format!("{}{}{}", &rows[at][..index], if letter == 'z' { 'y' } else { 'z' }, &rows[at][index + 1..]);
     Some(screen_of(&rows))
 }

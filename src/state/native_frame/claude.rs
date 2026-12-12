@@ -159,7 +159,7 @@ pub(super) fn top(rows: &[String], first_option: usize) -> Option<(usize, bool)>
     // Without a rule, the welcome header closes off the screen when nothing
     // but blank rows precedes it.
     let first = (0..rows.len()).find(|&at| !rows[at].is_empty())?;
-    header(&rows[first]).then(|| (first, true))
+    header(&rows[first]).then_some((first, true))
 }
 
 /// The options of one list that reaches the bottom of the frame.
@@ -221,7 +221,8 @@ fn push_option(options: &mut Vec<FrameOption>, option_rows: &mut Vec<usize>, row
 
 fn push_description(options: &mut [FrameOption], row: &str, dashed: &mut bool) -> Option<()> {
     *dashed |= dashed_rule(row);
-    Some(options.last_mut()?.description.push(row.trim().to_owned()))
+    options.last_mut()?.description.push(row.trim().to_owned());
+    Some(())
 }
 
 /// The numbered list around the marked row: numbered from 1 without a gap.
