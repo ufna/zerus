@@ -67,6 +67,7 @@ mod hooks;
 #[cfg(unix)]
 pub(crate) use hooks::{codex_hook_definition, codex_hook_group, install_codex_hooks};
 mod hook_caller;
+mod command_guard;
 pub(crate) mod hook_health;
 mod input;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
