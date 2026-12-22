@@ -427,6 +427,21 @@ fn start_in(
     {
         return Err(SOURCE_CHANGED.into());
     }
+    // A native fork may itself be continuing an older account switch.
+    // Review its bounded replay window outside the state writer.
+    let (recovery, _guard) = if switch.is_none() && record["agent"] == "codex" {
+        drop(_guard);
+        let recovery = switch::transfer::recovery(&record)?;
+        let guard = lock(None)?;
+        if let Some(selected) = &source {
+            selected.check(name)?;
+        } else if archive::read_archive(name, archive_id.ok_or(SOURCE_CHANGED)?)? != record {
+            return Err(SOURCE_CHANGED.into());
+        }
+        (recovery, guard)
+    } else {
+        (None, _guard)
+    };
     let snapshot = live()?;
     let live_pane = archive_id.is_none() && terminal_live(&snapshot, &record)?;
     let restored = switch.as_ref().and_then(|switch| switch.restored);
@@ -516,7 +531,11 @@ fn start_in(
     // A previous Switch may have left a shorter copy at the original ID.
     // Only the native fork uses the private snapshot. Source guards, journal
     // lineage and the handoff continue to identify the actual original.
-    let snapshot_id = switch.as_ref().and_then(|s| s.transfer.snapshot_id());
+    let transfer = switch.as_ref().map(|s| s.transfer).or(recovery.as_deref());
+    let snapshot_id = transfer.and_then(|t| t.snapshot_id());
+    if let Some(plan) = transfer {
+        plan.warn_recovery();
+    }
     let native_parent = snapshot_id.unwrap_or_else(|| string(record, "conversation_id"));
     let argv = fork_argv(record, new_id.as_deref().or(snapshot_id)).map_err(kept)?;
     let hint_environment = crate::config::agent_hint_environment(&agent);
@@ -631,16 +650,21 @@ fn start_in(
         // A history can span many GiB. Never block every other session's
         // hooks on the scan, copy, fsync or verification. At both publication
         // and launch admit only the original selection and terminal layout.
-        let (copied, _launch_guard) = if let Some(switch) = &switch {
-            let selected = source.as_ref().ok_or(SOURCE_CHANGED)?;
+        let (copied, _launch_guard) = if let Some(transfer) = transfer {
             drop(_guard);
-            let (copied, guard) = switch::transfer::copy_guarded(switch.transfer, || {
+            let (copied, guard) = switch::transfer::copy_guarded(transfer, || {
                 let guard = lock(None)?;
-                selected.check(name)?;
-                let current = read(name)?;
+                let current = if let Some(selected) = &source {
+                    selected.check(name)?;
+                    read(name)?
+                } else {
+                    let current = archive::read_archive(name, archive_id.ok_or(SOURCE_CHANGED)?)?;
+                    if archived.as_ref() != Some(&current) { return Err(SOURCE_CHANGED.into()); }
+                    current
+                };
                 if let Some(scope) = scope { scope.check(&current)?; }
                 let snapshot = live()?;
-                let still_live = terminal_live(&snapshot, &current)?;
+                let still_live = archive_id.is_none() && terminal_live(&snapshot, &current)?;
                 if still_live != live_pane || snapshot.contains_key(&spec.name) {
                     return Err(SOURCE_CHANGED.into());
                 }
@@ -657,13 +681,18 @@ fn start_in(
                 } else if storage::label_taken(&target) {
                     return Err("The Switch target is now occupied; the original was kept".into());
                 }
-                let config = crate::config::Config::load().map_err(|e| e.to_string())?;
-                let (_, home) = crate::accounts::launch_home(&config, &switch.account.id, &agent)
-                    .map_err(|e| e.message)?;
-                if home != switch.account.recorded_home || !Path::new(&spec.cwd).is_dir() {
-                    return Err(SOURCE_CHANGED.into());
+                if !Path::new(&spec.cwd).is_dir() { return Err(SOURCE_CHANGED.into()); }
+                if let Some(account) = account {
+                    let config = crate::config::Config::load().map_err(|e| e.to_string())?;
+                    let (_, home) = crate::accounts::launch_home(&config, &account.id, &agent)
+                        .map_err(|e| e.message)?;
+                    if home != account.recorded_home { return Err(SOURCE_CHANGED.into()); }
                 }
-                switch_preflight(&current, &snapshot, still_live, restored)?;
+                if archive_id.is_none() {
+                    switch_preflight(&current, &snapshot, still_live, restored)?;
+                } else {
+                    recipes::verify_history(&current, true)?;
+                }
                 Ok(guard)
             })?;
             (Some(copied), guard)

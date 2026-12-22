@@ -5,7 +5,8 @@ use crate::state::codex_fork_history::{self, End, Source};
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 
-const MISSING: &str = "Cannot switch because part of the inherited Codex history is missing or invalid. The original was kept.";
+const MISSING: &str =
+    "Part of the inherited Codex history is missing or invalid. The original was kept.";
 
 pub(super) fn resolve(
     record: &Value,
@@ -26,13 +27,18 @@ pub(super) fn resolve(
     if chain.unavailable || !first.ends_with(b"\n") {
         return Err(MISSING.into());
     }
+    let local = leaf.source == leaf.target;
     for mut parent in chain.sources.into_iter().rev() {
         let stamp = regular_stamp(&parent.file, budget)?;
         let bytes = cut(&mut parent, budget)?;
         if bytes == 0 || bytes > stamp.bytes || regular(&parent.path, budget)?.1 != stamp {
             return Err(MISSING.into());
         }
-        let target = target_path(record, target_home, &parent.path)?;
+        let target = if local {
+            parent.path.clone()
+        } else {
+            target_path(record, target_home, &parent.path)?
+        };
         let prepared = prepare(
             parent.path,
             (parent.file, stamp),
@@ -40,14 +46,28 @@ pub(super) fn resolve(
             Some(bytes),
             budget,
         )?;
-        prepared.validate(budget)?;
+        if !local {
+            prepared.validate(budget)?;
+        }
         leaf.ancestors.push(prepared);
     }
+    let checkpoint = replay::check(record, target_home, leaf, budget)?;
     if let Some(old) = leaf
         .destination
         .filter(|stamp| stamp.bytes < leaf.source_stamp.bytes)
     {
-        leaf.snapshot = Some(snapshot(leaf, id, first, old, budget)?);
+        leaf.snapshot = Some(snapshot(leaf, id, &first, old, budget)?);
+    }
+    if let Some(checkpoint) = checkpoint {
+        if !local && leaf.snapshot.is_none() {
+            leaf.validate(budget)?;
+        }
+        let mut snapshot = match leaf.snapshot.take() {
+            Some(existing) => existing,
+            None => fresh(leaf, id, &first)?,
+        };
+        snapshot.checkpoint = checkpoint;
+        leaf.snapshot = Some(snapshot);
     }
     Ok(())
 }
@@ -88,6 +108,7 @@ fn cut(source: &mut Source, budget: &Budget) -> Result<u64> {
 pub(super) struct Snapshot {
     pub(super) id: String,
     header: Vec<u8>,
+    pub(super) checkpoint: Vec<u8>,
 }
 
 /// A failed bootstrap may have left an older exact copy. Never replace
@@ -96,7 +117,7 @@ pub(super) struct Snapshot {
 fn snapshot(
     leaf: &mut Prepared,
     id: &str,
-    first: Vec<u8>,
+    first: &[u8],
     old: Stamp,
     budget: &Budget,
 ) -> Result<Snapshot> {
@@ -117,15 +138,23 @@ fn snapshot(
     if last[0] != b'\n' {
         return Err(conflict.into());
     }
+    fresh(leaf, id, first)
+}
+
+fn fresh(leaf: &mut Prepared, id: &str, first: &[u8]) -> Result<Snapshot> {
+    let conflict = "Could not create a private Codex history snapshot. The original was kept.";
+    if !session_id::canonical(id) {
+        return Err(conflict.into());
+    }
     let fresh = uuid::Uuid::new_v4().to_string();
-    let mut expected: Value = serde_json::from_slice(&first).map_err(|_| conflict)?;
+    let mut expected: Value = serde_json::from_slice(first).map_err(|_| conflict)?;
     expected["payload"]["id"] = json!(fresh);
     if expected["payload"]["session_id"] == id {
         expected["payload"]["session_id"] = json!(fresh);
     }
     // Preserve native byte offsets and refuse any substitution outside the
     // two identity fields. Never search or replace text in messages.
-    let header = std::str::from_utf8(&first)
+    let header = std::str::from_utf8(first)
         .map_err(|_| conflict)?
         .replace(id, &fresh)
         .into_bytes();
@@ -146,7 +175,11 @@ fn snapshot(
     }
     leaf.target = path;
     leaf.destination = None;
-    Ok(Snapshot { id: fresh, header })
+    Ok(Snapshot {
+        id: fresh,
+        header,
+        checkpoint: vec![],
+    })
 }
 
 /// Retain the source digest for Archive's original-file check, independently
@@ -180,6 +213,11 @@ pub(super) fn stream(
             Ok(())
         },
     )?;
+    if let (Some(snapshot), Some(hash)) = (&prepared.snapshot, &mut hash) {
+        out.write_all(&snapshot.checkpoint)
+            .map_err(|e| e.to_string())?;
+        hash.update(&snapshot.checkpoint);
+    }
     let transferred = hash.map_or_else(|| before.clone(), |hash| format!("{:x}", hash.finalize()));
     Ok((before, transferred))
 }
@@ -235,6 +273,43 @@ mod tests {
             .unwrap()
             .write_all(b"{\"later\":true}\n")
             .unwrap();
+    }
+
+    #[test]
+    fn a_foreign_checkpoint_in_a_parent_is_recovered_only_through_its_fork_cut() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let (root, mut cut) = rollout(home, ROOT, 0, Value::Null);
+        let (leaf, _) = rollout(home, LEAF, 2, Value::Null);
+        let header = |path| -> Value {
+            let data = fs::read_to_string(path).unwrap();
+            serde_json::from_str(data.lines().next().unwrap()).unwrap()
+        };
+        let mut parent = header(&root);
+        parent["payload"]["model_provider"] = json!("previous");
+        let compact = json!({"type":"compacted","ordinal":1,"payload":{"replacement_history":[
+            {"type":"compaction","encrypted_content":"opaque"}
+        ]}});
+        let prefix = format!("{parent}\n{compact}\n");
+        cut["end_byte_offset"] = json!(prefix.len());
+        let later = json!({"type":"compacted","ordinal":2,"payload":{"replacement_history":[]}});
+        fs::write(&root, format!("{prefix}{later}\n")).unwrap();
+        let mut child = header(&leaf);
+        child["payload"]["history_base"] = cut;
+        child["payload"]["forked_from_id"] = json!(ROOT);
+        child["payload"]["model_provider"] = json!("openai");
+        child["timestamp"] = json!("2026-01-01T10:00:00.000Z");
+        fs::write(&leaf, format!("{child}\n")).unwrap();
+        let record =
+            json!({"agent":"codex","conversation_id":LEAF,"agent_home":home,"transcript":leaf});
+        let original = fs::read(&root).unwrap();
+        let prepared = recovery(&record).unwrap().unwrap();
+        let published = copy(&prepared).unwrap();
+        assert_eq!(fs::read(&root).unwrap(), original);
+        let data = fs::read_to_string(published.path).unwrap();
+        let last: Value = serde_json::from_str(data.lines().next_back().unwrap()).unwrap();
+        assert_eq!(last["ordinal"], 3);
+        assert_eq!(last["payload"]["replacement_history"], json!([]));
     }
 
     #[test]

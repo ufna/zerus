@@ -1595,6 +1595,12 @@ pub fn classify(target: &Target, action: &Action, invocation: &Invocation, exit:
             _ => uncertain(failure_detail(exit)),
         },
         Action::Switch { .. } => classify_switch(exit),
+        Action::Fork { .. } => match exit {
+            Exit::Code { code: 0, stderr, .. } if recovered_codex_history(&stderr) => {
+                done(json!({"recent_text_only":true}), None)
+            }
+            exit => classify_write(exit, false),
+        },
         Action::TerminateShell { .. } => crate::end_action::Captured {
             target: target.clone(),
             action: action.clone(),
@@ -2669,6 +2675,14 @@ fn classify_read(target: &Target, exit: Exit) -> Outcome {
 /// Switch may have started its exact target without verifying readiness or exit.
 pub const SWITCH_STARTUP_UNKNOWN: i32 = 75;
 
+/// Only HGS's complete warning is a recovery receipt. Never display arbitrary
+/// successful stderr as a trusted status message.
+pub const CODEX_RECOVERY_NOTICE: &str = "Codex history contains incompatible or incomplete items. Continuing with recent text only. The original history is unchanged.";
+
+fn recovered_codex_history(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.strip_prefix("hgs: ") == Some(CODEX_RECOVERY_NOTICE))
+}
+
 /// A switch that stopped abnormally may already have archived the session or
 /// started its successor. A completed switch reports whether the conversation
 /// continues with the other account (`moved`) or a new agent studies it (`studied`).
@@ -2690,15 +2704,16 @@ fn classify_switch(exit: Exit) -> Outcome {
         Exit::Code {
             code: 0,
             ref stdout,
-            ..
+            ref stderr,
         } => {
             let moved = String::from_utf8_lossy(stdout).lines().any(|line| {
                 line.starts_with("hgs: switched ") && line.ends_with(" with its conversation")
             });
-            done(
-                json!({"conversation": if moved { "moved" } else { "studied" }}),
-                None,
-            )
+            let mut receipt = json!({"conversation": if moved { "moved" } else { "studied" }});
+            if moved && recovered_codex_history(stderr) {
+                receipt["recent_text_only"] = json!(true);
+            }
+            done(receipt, None)
         }
         exit => classify_write(exit, false),
     }
@@ -4403,6 +4418,20 @@ mod tests {
         assert_eq!(
             classify(&target(""), &switch(None, true), &inv, moved),
             done(json!({"conversation":"moved"}), None)
+        );
+        let recovered = || Exit::Code {
+            code: 0,
+            stdout: b"hgs: switched codex/p/x to codex/p/y with its conversation\n".to_vec(),
+            stderr: format!("hgs: {CODEX_RECOVERY_NOTICE}\n"),
+        };
+        assert_eq!(
+            classify(&target(""), &switch(None, true), &inv, recovered()),
+            done(json!({"conversation":"moved", "recent_text_only":true}), None)
+        );
+        let fork = Action::Fork { tag: "next".into(), archive_id: None };
+        assert_eq!(
+            classify(&target(""), &fork, &inv, recovered()),
+            done(json!({"recent_text_only":true}), None)
         );
         let studied = ok("hgs: started kimi/p/x\nhgs: switched claude/p/x to kimi/p/x\n");
         assert_eq!(

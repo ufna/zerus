@@ -1081,6 +1081,54 @@ class StartupFixture(test_pause.Harness):
         self.assertEqual(sum(row['texts'][-1:] == [text] for row in self.server.requests), 1)
 
 class NativeCodexStartup(StartupFixture):
+    def test_recover_foreign_compaction_before_native_fork_and_resume(self):
+        self.launch()
+        self.deliver_first()
+        self.until('Expected a title', lambda: len(self.server.requests) >= 2)
+        path = Path(self.binding(self.name)['transcript'])
+        self.pause_settled_original()
+        rows = completed_rollout_events(path)
+        rows[0]['payload']['model_provider'] = 'previous'
+        extra = [
+            dict(type='compacted', payload=dict(message='', replacement_history=[
+                dict(type='message', role='user', content=[dict(type='input_text', text='Earlier fixture text')]),
+                dict(type='compaction', encrypted_content='opaque-fixture-summary')])),
+            dict(type='response_item', payload=dict(type='reasoning', summary=[],
+                                                    encrypted_content='opaque-fixture-thinking')),
+        ]
+        for row in extra:
+            row.update(timestamp=rows[-1]['timestamp'], ordinal=rows[-1]['ordinal'] + 1)
+            rows.append(row)
+        history = b''.join(json.dumps(row).encode() + b'\n' for row in rows)
+        path.write_bytes(history)
+        requests = list(self.server.raw_requests)
+        resume = subprocess.run([str(test_pause.HGS), 'resume', self.name, '-d'], env=self.env,
+                                text=True, capture_output=True, timeout=20)
+        self.assertNotEqual(resume.returncode, 0)
+        self.assertIn('Fork it', resume.stderr)
+        fork = subprocess.run([str(test_pause.HGS), 'fork', self.name, '-n', 'safe', '-d'], env=self.env,
+                              text=True, capture_output=True, timeout=20)
+        self.assertEqual(fork.returncode, 0, fork.stderr)
+        self.assertIn('recent text only', fork.stderr)
+        self.assertEqual(requests, self.server.raw_requests)
+        self.name = 'codex/p/safe'
+        self.run_id = self.until('Missing fork binding', lambda: self.binding(self.name).get('run_id'))
+        self.deliver_first('First message after recovery.')
+        self.pause_settled_original()
+        self.hgs('resume', self.name, '-d')
+        self.until('Repaired fork should resume', lambda: self.inspect().get('resume_message_can_send'))
+        text = 'Second message after recovery.'
+        result = self.message(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.until('Resumed turn should finish', lambda: self.turn_completed(text))
+        turns = [json.dumps(req['input']) for req in self.server.raw_requests[len(requests):]
+                 if not title_request(req)]
+        self.assertEqual(len(turns), 2)
+        for turn in turns:
+            self.assertIn('Earlier fixture text', turn)
+            self.assertNotIn('opaque-fixture-', turn)
+        self.assertEqual(path.read_bytes(), history)
+
     def message(self, text):
         record = self.binding(self.name)
         payload = dict(request_id=str(uuid.uuid4()), expected_run_id=record['run_id'],
@@ -1624,6 +1672,38 @@ exec {tmux} "$@"
 
     def test_archive_switch_of_a_paginated_fork(self):
         self.switch_paginated_fork(stale=False)
+
+    def test_account_switch_omits_foreign_encrypted_history_on_the_wire(self):
+        self.launch()
+        self.deliver_first()
+        self.until('Expected a title', lambda: len(self.server.requests) >= 2)
+        source = self.binding(self.name)
+        path = Path(source['transcript'])
+        self.pause_settled_original()
+        last = completed_rollout_events(path)[-1]
+        item = dict(type='response_item', timestamp=last['timestamp'], ordinal=last['ordinal'] + 1,
+                    payload=dict(type='reasoning', summary=[], encrypted_content='opaque-fixture-marker'))
+        with path.open('a') as out:
+            out.write(json.dumps(item) + '\n')
+        history = path.read_bytes()
+        self.hgs('account', 'add', 'next', '--provider', 'codex')
+        profile = self.root / 'cfg/accounts/next'
+        config = (self.native_home / 'config.toml').read_text()
+        (profile / 'config.toml').write_text(config.replace('fixture', 'second'))
+        requests = list(self.server.raw_requests)
+        result = self.switch_source(self.name, source, 'continued')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('recent text only', result.stderr)
+        self.assertEqual(requests, self.server.raw_requests)
+        self.name = 'codex/p/continued'
+        self.run_id = self.binding(self.name)['run_id']
+        self.deliver_first('Continue on the second provider.')
+        turns = [json.dumps(req['input']) for req in self.server.raw_requests[len(requests):]
+                 if not title_request(req)]
+        self.assertEqual(len(turns), 1)
+        self.assertIn('Synthetic first native message.', turns[0])
+        self.assertNotIn('opaque-fixture-marker', turns[0])
+        self.assertEqual(path.read_bytes(), history)
 
     def test_archive_switch_of_a_paginated_fork_with_a_stale_target_copy(self):
         self.switch_paginated_fork(stale=True)
