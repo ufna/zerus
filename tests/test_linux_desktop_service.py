@@ -31,6 +31,8 @@ class Manager:
         self.fragment = ""
         self.dropins = ""
         self.state_override = None
+        self.installation = {}
+        self.upgrade = None
         self.lifecycle = {"abi": installer.ABI, "configuration": "a" * 64, "ipc_ready": True,
                           "mode": "passive",
                           "phase": "serving", "pid": 4321, "epoch": "33333333-3333-4333-8333-333333333333", "generation": 1,
@@ -128,7 +130,8 @@ class Manager:
             self.test.assertEqual(env["HGS_STATE_DIR"], self.test.scope["HGS_STATE_DIR"])
             if self.during_probe:
                 self.during_probe()
-            return json.dumps({"lifecycle": self.lifecycle})
+            return json.dumps({"lifecycle": self.lifecycle, "cli_installation": self.installation,
+                               "executable_upgrade": self.upgrade})
         self.test.assertEqual(args[:2], ["systemctl", "--user"])
         action = args[2]
         if action == "show":
@@ -790,6 +793,151 @@ class LinuxDesktopService(ReviewControls, unittest.TestCase):
         actions = self.manager.actions()
         self.assertLess(actions.index("import-environment"), actions.index("restart"))
         self.assertNotIn("enable", actions)
+
+    def replacement_state(self, pid=None):
+        state = "active\nSubState=running" if pid else "activating\nSubState=auto-restart"
+        return (f"LoadState=loaded\nActiveState={state}\nMainPID={pid or 0}\n"
+                f"FragmentPath={self.destination}\nDropInPaths=\n")
+
+    def test_refresh_follows_disconnect_and_systemd_restart_without_a_second_restart(self):
+        self.instance().install()
+        request = str(uuid.uuid4())
+        original = self.instance("background").install(activation_id=request)
+        previous = self.instance().ownership()
+        self.hgs.write_bytes(b"new CLI\n")
+        self.manager.calls.clear()
+        now = 0.0
+        def disconnected():
+            self.manager.during_probe = None
+            self.manager.state_override = self.replacement_state()
+            raise installer.Refusal("hgs: desktop service disconnected")
+        self.manager.during_probe = disconnected
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+            if now >= 10:
+                self.manager.state_override = self.replacement_state(8765)
+                self.manager.lifecycle.update(pid=8765, generation=2, epoch=str(uuid.uuid4()),
+                                              ipc_ready=now >= 11, phase="serving" if now >= 11 else "unavailable")
+                self.manager.installation["disk"] = "current"
+
+        with patch.object(installer.time, "monotonic", lambda: now), patch.object(installer.time, "sleep", advance), \
+                patch.object(installer.os.path, "samefile", return_value=True) as image:
+            instance = self.instance()
+            instance.install(refresh=True)
+        self.assertGreaterEqual(now, 11)
+        image.assert_called_once_with("/proc/8765/exe", str(self.hgs))
+        self.assertEqual(set(self.manager.actions()), {"show"})
+        self.assertEqual(instance.ownership(), dict(previous, binary_sha256=instance.binary))
+        self.assertEqual(instance.activation_result(request), original)
+
+    def test_refresh_already_in_auto_restart_waits_only_before_the_original_action(self):
+        self.instance().install()
+        self.hgs.write_bytes(b"new CLI\n")
+        self.manager.state_override = self.replacement_state()
+        self.manager.calls.clear()
+        def ready(_):
+            self.manager.state_override = None
+        def lost_reply():
+            raise installer.Refusal("hgs: desktop service disconnected")
+        self.manager.after_action = ("restart", lost_reply)
+        with patch.object(installer.time, "sleep", ready), self.assertRaisesRegex(installer.Refusal, "disconnected"):
+            self.instance().install(refresh=True)
+        self.assertEqual(self.manager.actions().count("restart"), 1)
+        self.assertTrue(self.instance().ownership()["pending_restart"])
+
+    def test_auto_restart_between_the_status_reply_and_the_pid_recheck(self):
+        self.instance().install()
+        self.hgs.write_bytes(b"new CLI\n")
+        self.manager.calls.clear()
+        def retiring():
+            self.manager.during_probe = None
+            self.manager.state_override = self.replacement_state()
+        def restarted(_):
+            self.manager.state_override = self.replacement_state(8765)
+            self.manager.lifecycle.update(pid=8765, generation=2, epoch=str(uuid.uuid4()))
+            self.manager.installation["disk"] = "current"
+        self.manager.during_probe = retiring
+        with patch.object(installer.time, "sleep", restarted), \
+                patch.object(installer.os.path, "samefile", return_value=True) as image:
+            self.instance().install(refresh=True)
+        image.assert_called_once_with("/proc/8765/exe", str(self.hgs))
+        self.assertEqual(set(self.manager.actions()), {"show"})
+
+    def test_stalled_auto_restart_expires_without_writing_or_starting(self):
+        self.instance().install()
+        self.hgs.write_bytes(b"new CLI\n")
+        instance = self.instance()
+        previous = instance.record_path.read_bytes()
+        self.manager.state_override = self.replacement_state()
+        self.manager.calls.clear()
+        now = 0.0
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+        with patch.object(installer.time, "monotonic", lambda: now), patch.object(installer.time, "sleep", advance), \
+                self.assertRaisesRegex(installer.Refusal, "replacement"):
+            instance.install(refresh=True)
+        self.assertEqual(now, 20)
+        self.assertEqual(instance.record_path.read_bytes(), previous)
+        self.assertEqual(set(self.manager.actions()), {"show"})
+
+    def test_refresh_rechecks_ownership_and_readiness_after_the_old_reader_drains(self):
+        self.instance().install()
+        record = self.instance().record_path
+        previous = record.read_bytes()
+        lifecycle = self.manager.lifecycle.copy()
+        for change, reason in (("unit", "custom"), ("drop-in", "drop-ins"), ("cli", "CLI changed"),
+                               ("configuration", "configuration"), ("mode", "mode mismatch"),
+                               ("pid", "PID/readiness"), ("stopped", "stopped")):
+            with self.subTest(change=change):
+                self.destination.write_text(self.preview["definition"])
+                self.hgs.write_bytes(b"new CLI\n")
+                self.manager.calls.clear()
+                self.manager.active = True
+                self.manager.dropins = ""
+                self.manager.lifecycle = lifecycle.copy()
+                self.manager.upgrade = {"code": "hgs_replaced", "state": "draining"}
+                def drained(_):
+                    self.manager.upgrade = None
+                    if change == "unit":
+                        self.destination.write_text("custom definition")
+                    elif change == "drop-in":
+                        self.manager.dropins = "/custom.conf"
+                    elif change == "cli":
+                        self.hgs.write_bytes(b"another CLI\n")
+                    elif change == "stopped":
+                        self.manager.active = False
+                    else:
+                        self.manager.lifecycle[change] = {"configuration": "b" * 64, "mode": "background", "pid": 8765}[change]
+                with patch.object(installer.time, "sleep", drained), self.assertRaisesRegex(installer.Refusal, reason):
+                    self.instance().install(refresh=True)
+                self.assertEqual(record.read_bytes(), previous)
+                self.assertEqual(set(self.manager.actions()), {"show"})
+
+    def test_only_a_managed_cli_change_can_wait_for_systemd_auto_restart(self):
+        self.instance().install()
+        self.manager.calls.clear()
+        self.manager.state_override = self.replacement_state()
+        with self.assertRaisesRegex(installer.Refusal, "state"):
+            self.instance().install(refresh=True)
+        self.hgs.write_bytes(b"new CLI\n")
+        with self.assertRaisesRegex(installer.Refusal, "state"):
+            self.instance().install()
+        self.manager.state_override = self.replacement_state().replace("auto-restart", "start-pre")
+        with self.assertRaisesRegex(installer.Refusal, "state"):
+            self.instance().install(refresh=True)
+        self.assertEqual(set(self.manager.actions()), {"show"})
+
+    def test_current_disk_hint_alone_cannot_skip_a_backend_update(self):
+        self.instance().install()
+        self.hgs.write_bytes(b"new CLI\n")
+        self.manager.installation["disk"] = "current"
+        self.manager.calls.clear()
+        with patch.object(installer.os.path, "samefile", return_value=False):
+            self.instance().install(refresh=True)
+        self.assertEqual(self.manager.actions().count("restart"), 1)
 
     def test_argv_upgrade_restarts_the_managed_backend(self):
         self.instance().install()
