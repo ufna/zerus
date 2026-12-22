@@ -873,6 +873,7 @@
   "Close these programs, then choose Check again. Zerus never stops them on its own.": "Закройте эти программы, затем нажмите «Проверить снова». Zerus никогда не останавливает их сам.",
   "Codex": "Codex",
   "Codex can also save trust for the installed Zerus hooks on the launching account. Project hooks still require review.": "Codex также сможет сохранить доверие к установленным хукам Zerus для аккаунта запуска. Хуки проекта требуют отдельного подтверждения.",
+  "Codex could only restore recent text from %1. The original history is unchanged.": "Из %1 удалось восстановить только недавние текстовые сообщения. Исходная история сохранена.",
   "Codex hook trust recorded before start for Zerus's own and the team's committed hooks": "Доверие к хукам Codex записано до запуска для собственных хуков Zerus и хуков из коммита команды",
   "Codex hook trust was requested; it was not confirmed": "Доверие к хукам Codex запрошено, но не подтверждено",
   "Codex input at %1": "Ввод в Codex в %1",

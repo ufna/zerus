@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 mod ancestry;
 mod destination;
+mod replay;
 use crate::state::repositories::directory::Directory;
 
 const IO_TIME: Duration = Duration::from_secs(10);
@@ -283,9 +284,53 @@ impl Prepared {
         self.prefix.unwrap_or(self.source_stamp.bytes)
     }
 
+    fn checkpoint_len(&self) -> u64 {
+        self.snapshot.as_ref().map_or(0, |s| s.checkpoint.len() as u64)
+    }
+
+    pub(in crate::state) fn warn_recovery(&self) {
+        if self.checkpoint_len() > 0 {
+            eprintln!("hgs: {}", replay::WARNING);
+        }
+    }
+
     pub(in crate::state) fn snapshot_id(&self) -> Option<&str> {
         self.snapshot.as_ref().map(|snapshot| snapshot.id.as_str())
     }
+}
+
+/// A same-account fork can also inherit a foreign window from an older
+/// Switch. Pin its existing parents in place. Only a new snapshot may be
+/// published, and only after the caller revalidates the launch.
+pub(in crate::state) fn recovery(record: &Value) -> Result<Option<Box<Prepared>>> {
+    let id = string(record, "conversation_id");
+    let source = Path::new(string(record, "transcript"));
+    if record["agent"] != "codex" || !session_id::canonical(id)
+        || !codex_fork_history::named(source, id) || !source.is_file()
+    {
+        return Ok(None);
+    }
+    let account = if string(record, "agent_home").is_empty() {
+        home().join(".codex")
+    } else {
+        PathBuf::from(string(record, "agent_home"))
+    };
+    let account = crate::platform::canonical(&account).map_err(|e| e.to_string())?;
+    let path = crate::platform::canonical(source).map_err(|e| e.to_string())?;
+    if !(path.starts_with(account.join("sessions")) || path.starts_with(account.join("archived_sessions"))) {
+        return Ok(None);
+    }
+    let budget = &Budget::new(None);
+    let mut leaf = prepare(path.clone(), regular(source, budget)?, path, None, budget)?;
+    ancestry::resolve(record, &account, &mut leaf, budget)?;
+    Ok((leaf.checkpoint_len() != 0).then(|| Box::new(leaf)))
+}
+
+pub(in crate::state) fn check_resume(record: &Value) -> Result<()> {
+    if recovery(record)?.is_some() {
+        return Err("Cannot safely resume this exact Codex conversation. Fork it to continue with recent text only. The original history is unchanged.".into());
+    }
+    Ok(())
 }
 
 /// Only a missing/unlocatable source permits the documented study-prompt
@@ -399,6 +444,9 @@ pub(in crate::state) fn copy_guarded<G>(
         Ok(guard)
     };
     for ancestor in &prepared.ancestors {
+        if ancestor.source == ancestor.target {
+            continue;
+        }
         let (mut copy, guard) = transfer(ancestor, |_| admit_parent(), |_| Ok(()), admit_parent, &created)?;
         drop(guard);
         created.append(&mut copy.created_dirs);
@@ -407,10 +455,14 @@ pub(in crate::state) fn copy_guarded<G>(
     let check = || {
         let guard = admit()?;
         let budget = &Budget::new(None);
-        for (ancestor, published) in prepared.ancestors.iter().zip(&parents) {
+        let mut published = parents.iter();
+        for ancestor in &prepared.ancestors {
             ancestor.directory.verify()?;
             if regular(&ancestor.source, budget)?.1 != ancestor.source_stamp
-                || regular(&published.path, budget)?.1 != published.identity
+                || (ancestor.source != ancestor.target && {
+                    let copy = published.next().ok_or("Missing inherited Codex history")?;
+                    regular(&copy.path, budget)?.1 != copy.identity
+                })
             {
                 return Err("Inherited Codex history changed before launch".into());
             }
@@ -607,7 +659,7 @@ fn transfer<G>(
                 identity,
                 bytes: metadata.len(),
             };
-            if original.bytes != prepared.copy_len() {
+            if Some(original.bytes) != prepared.copy_len().checked_add(prepared.checkpoint_len()) {
                 return Err("the staged conversation length changed".into());
             }
             if source_digest()? != before {

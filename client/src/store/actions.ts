@@ -198,6 +198,12 @@ export function createActions(
     }
     if (!options.delay && action.kind !== "interrupt" && updating(target.computer, target.name)) return failed("busy");
     const { out, busy } = await call(target, action, options.cleanupId, options.delay, options.folder);
+    // Fork suppresses the generic success notice while waiting for the new
+    // session row. Lost context still needs its own visible warning.
+    if (!busy && (action.kind === "fork" || action.kind === "switch") && out.outcome === "done"
+      && (out.receipt as { recent_text_only?: boolean } | null)?.recent_text_only === true) {
+      notify("warn", tr("Codex could only restore recent text from %1. The original history is unchanged.", row.name), true);
+    }
     if (!busy) { if (options.quiet) reportCleanup(out, row, false); else report(action, out, row, !!options.cleanupId, options.noticeKey, options.folder?.choice === "review" ? options.folder.root : undefined); }
     return out;
   }

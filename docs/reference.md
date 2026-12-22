@@ -4333,7 +4333,25 @@ If an earlier Switch left a shorter copy of the current paginated Codex
 conversation, Zerus checks that it matches the beginning of the original
 through a complete record. It leaves the shorter copy untouched and forks a
 new private snapshot with its own native ID. Divergent copies refuse the switch.
-A native fork then starts there with the
+
+For paginated Codex histories, Fork and same-computer Switch check up to the
+last 8 MiB across the selected parent cuts. A compaction replaces the earlier
+model context. An unknown turn referenced by a response item, an unmatched
+tool call or output, or encrypted reasoning or compaction from another model
+provider can make that context unsafe to reuse. In those cases Zerus warns
+and writes a new private snapshot with a final Codex compaction. Its model
+context contains up to 128 recent complete user and assistant text messages
+in order, limited to 128 KiB of text. It can start empty. The original files
+and the earlier activity in the snapshot remain intact. A display-only event
+with a missing turn, a large journal or an HTTP error alone never triggers
+this recovery.
+
+Resume and Restore must reopen the exact conversation. If the check finds
+that a new snapshot is needed, they stop before launch and suggest Fork.
+Use `hgs fork SESSION -n NEW_TAG -d` to continue separately. Zerus never
+retries a rejected message automatically.
+
+A successful account switch starts a native fork with the
 session's own recipe (model, permissions and folder stay) and the other
 account, named as `hgs fork` names it, and its Activity shows the earlier
 history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with

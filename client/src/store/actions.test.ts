@@ -107,6 +107,17 @@ describe("perform", () => {
     });
   });
 
+  it("warns about partial Codex context even on a quiet fork", async () => {
+    await createRoot(async (dispose) => {
+      const row = { agent: "codex", name: "codex/p/example" };
+      const a = setup(rowOut(row));
+      mocked.runAction.mockResolvedValue({ outcome: "done", receipt: { recent_text_only: true }, cleanup: null });
+      await a.perform(session(row), { kind: "fork", tag: "next", archive_id: null }, { quiet: true });
+      expect(a.notices()).toMatchObject([{ tone: "warn", sticky: true, text: expect.stringContaining("recent text from codex/p/example") }]);
+      dispose();
+    });
+  });
+
   it("binds Switch to the conversation shown when its dialog opened", async () => {
     await createRoot(async (dispose) => {
       const a = setup();

@@ -1584,6 +1584,7 @@ fn resume_archive(name: &str, id: &str, dry: bool, scope: Option<&session_action
     }
     refuse_unsettled_clear(&archived)?;
     recipes::verify_history(&archived, true)?;
+    switch::transfer::check_resume(&archived)?;
     if let Some(scope)=scope {scope.check(&archived)?;}
     {
         let _guard = lock(None)?;
@@ -1715,6 +1716,7 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         }
         refuse_unsettled_clear(record)?;
         recipes::verify_history(record, true)?;
+        switch::transfer::check_resume(record)?;
         let restore_id = nonempty_value(record, "restore_archive_id");
         let new_run=uuid::Uuid::new_v4().to_string();
         let spec = resume_spec(record, &new_run, restore_id.as_deref(), dry)?;
