@@ -149,6 +149,10 @@ pub fn block_reason_with_readiness(
             "Waiting for the agent to finish starting. Open Terminal to check login or setup.",
         );
     }
+    // A minimal Watch frame has conversation identity but no process verdict.
+    if details["stream_truncated"] == true && text(details, "runtime_state").is_empty() {
+        return block("Refresh the session before sending.");
+    }
     if text(details, "runtime_state") != "live"
         || (!verified && text(details, "process_state") != "running")
     {
@@ -1016,6 +1020,19 @@ mod tests {
             clear(&mut facts, &mut details);
         }
         assert_eq!(block_reason(&facts, details.as_ref()), None);
+    }
+
+    #[test]
+    fn a_minimal_activity_snapshot_does_not_report_a_stopped_agent_or_allow_input() {
+        let (facts, _) = ready();
+        let partial = json!({"run_id":"run-1","conversation_id":"conv-1","tracked":true,
+            "stream_truncated":true,"provider_messages":[{"type":"AgentMessage","detail":"Working"}]});
+        for verified in [false, true] {
+            assert_eq!(
+                block_reason_with_readiness(&facts, Some(&partial), verified).as_deref(),
+                Some("Refresh the session before sending.")
+            );
+        }
     }
 
     #[test]

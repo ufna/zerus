@@ -84,6 +84,89 @@ async function read(scroller: HTMLElement, top: number) {
   await vi.advanceTimersByTimeAsync(250); await settle();
 }
 
+const tools = (start: number): ActivityEvent[] => Array.from({ length: 100 }, (_, i) =>
+  ({ seq: start + i, type: "PostToolUse", tool: "Bash", detail: "Hidden output" }));
+
+it("fills a sparse concise view with older conversation without revealing routine tools", async () => {
+  const view = mount();
+  view.setRows(tools(500));
+  view.setSummary({ message_events: [own(20), own(30), own(40)] });
+  view.loadOlder.mockImplementation(() => view.setLoadingOlder(true));
+  await settle();
+  expect(view.scroller.querySelectorAll(".act-msg.k-user")).toHaveLength(3);
+  expect(view.loadOlder).toHaveBeenCalledExactlyOnceWith();
+  batch(() => { view.setRows([...tools(400), ...tools(500)]); view.setLoadingOlder(false); });
+  await settle();
+  expect(view.loadOlder).toHaveBeenCalledTimes(2);
+  batch(() => { view.setRows([...events(300, 6), ...tools(400), ...tools(500)]); view.setLoadingOlder(false); });
+  await settle();
+  expect(view.loadOlder).toHaveBeenCalledTimes(2);
+  expect(view.scroller.textContent).toContain("Reply 305");
+  expect(view.scroller.textContent).not.toContain("Hidden output");
+  expect(following()).toBe(true);
+  expect(view.scroller.scrollTop).toBe(view.scroller.scrollHeight - 400);
+});
+
+it("bounds automatic history reads even when every earlier page is hidden", async () => {
+  const view = mount();
+  view.setRows(tools(1000));
+  view.setSummary({});
+  view.loadOlder.mockImplementation(() => view.setLoadingOlder(true));
+  await settle();
+  for (let seq = 900; seq >= 500; seq -= 100) {
+    batch(() => { view.setRows([...tools(seq), ...view.source.events()]); view.setLoadingOlder(false); });
+    await settle();
+  }
+  expect(view.loadOlder).toHaveBeenCalledTimes(3);
+  view.host.querySelector<HTMLButtonElement>(".act-read-older")!.click();
+  expect(view.loadOlder).toHaveBeenCalledTimes(4);
+});
+
+it("waits for the initial summary and stops on a page that did not move back", async () => {
+  const view = mount();
+  view.setRows(tools(500));
+  await settle();
+  expect(view.loadOlder).not.toHaveBeenCalled();
+  view.loadOlder.mockImplementation(() => view.setLoadingOlder(true));
+  view.setSummary({});
+  await settle();
+  expect(view.loadOlder).toHaveBeenCalledTimes(1);
+  batch(() => { view.setRows([...tools(500), ...tools(600)]); view.setLoadingOlder(false); });
+  await settle();
+  expect(view.loadOlder).toHaveBeenCalledTimes(1);
+});
+
+it("follows the oldest journal row when live replies and earlier pages arrive out of order", async () => {
+  const view = mount();
+  const live = { type: "AgentMessage", source: "codex_transcript", detail: "Working" };
+  view.setRows([live, ...tools(500)]);
+  view.setSummary({});
+  view.loadOlder.mockImplementation(() => view.setLoadingOlder(true));
+  await settle();
+  expect(view.loadOlder).toHaveBeenCalledTimes(1);
+  batch(() => { view.setRows([...view.source.events(), ...tools(400)]); view.setLoadingOlder(false); });
+  await settle();
+  expect(view.loadOlder).toHaveBeenCalledTimes(2);
+});
+
+it("uses the separate reply window before deciding whether older rows are needed", async () => {
+  const view = mount();
+  view.setRows(tools(500));
+  view.setSummary({ provider_messages: events(300, 10) });
+  await settle();
+  expect(view.scroller.textContent).toContain("Reply 309");
+  expect(view.loadOlder).not.toHaveBeenCalled();
+});
+
+it("does not automatically page past the live window into inherited history", async () => {
+  const view = mount();
+  view.source.hasEarlierNative = () => true;
+  view.setRows(tools(500));
+  view.setSummary({});
+  await settle();
+  expect(view.loadOlder).not.toHaveBeenCalled();
+});
+
 it("restores each session's reading row after switching, including new events while away", async () => {
   const view = mount(); await settle();
   const first = view.target();

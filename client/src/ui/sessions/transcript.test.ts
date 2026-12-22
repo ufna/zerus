@@ -1001,6 +1001,23 @@ describe("keep-warm ping turns", () => {
   const PING = "[Zerus keep-warm] Reply with exactly OK and do nothing else.";
   const row = (seq: number, type: string, detail: string, extra: Partial<ActivityEvent> = {}): ActivityEvent => ({ seq, type, at: 1_793_000_000 + seq, detail, agent_id: "", ...extra });
 
+  it.each([false, true])("keeps failures separate from the ping with detailed output %s", (detailed) => {
+    const ping = { turn_origin: "keep_warm" };
+    const project = createTranscriptProjection();
+    const items = project.build([
+      row(1, "UserPromptSubmit", PING, { ...ping, origin: "keep_warm" }),
+      row(2, "PostToolUseFailure", "Read failed", { ...ping, tool: "Read" }),
+      row(3, "StopFailure", "Usage limit reached", ping),
+      row(4, "UserPromptSubmit", "Next task"),
+    ], undefined, [], [], [], { detailed });
+    expect(items).toMatchObject([
+      ...(detailed ? [{ kind: "warm", title: "Keep cache warm", lines: [PING] }] : []),
+      { kind: "tool", warn: true, body: "Read failed" },
+      { kind: "tool", warn: true, body: "Usage limit reached" },
+      { kind: "user", body: "Next task" },
+    ]);
+  });
+
   it("folds the ping, its reply and its Stop into one dim row", () => {
     const items = buildTranscript([
       row(1, "UserPromptSubmit", "Fix the tests"), row(2, "Stop", "Done."),
@@ -1025,6 +1042,19 @@ describe("keep-warm ping turns", () => {
 });
 
 describe("tool rows (ActivityView.cpp:1105-1140, zerus-5wmh.13.8.1)", () => {
+  it("keeps context compaction failures out of ordinary tool groups", () => {
+    const items = buildTranscript([
+      { seq: 1, type: "PostToolUse", tool: "Read" },
+      { seq: 2, type: "CompactFailure", detail: "No space left" },
+      { seq: 3, type: "PreToolUse", tool: "Write" },
+    ]);
+    expect(items).toMatchObject([
+      { kind: "tool", warn: false },
+      { kind: "tool", warn: true, title: "Context compaction failed", body: "No space left" },
+      { kind: "tool", warn: false },
+    ]);
+  });
+
   // The preview as it was: the whole text flattened, then cut.
   const before = (text: string) => {
     const flat = text.replace(/\s+/g, " ").trim();

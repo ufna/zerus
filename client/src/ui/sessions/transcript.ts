@@ -90,11 +90,14 @@ export function messageRole(e: ActivityEvent): Role {
   return "";
 }
 
-/** Approvals and failures open their group and are never merged with others. */
-const attention = (e: ActivityEvent) => e.type === "PermissionRequest" || e.type === "PostToolUseFailure" || e.type === "StopFailure" || e.type === "Interrupt";
+/** Failures stay visible on their own, even during a keep-warm turn. */
+const failure = (e: ActivityEvent) => e.type === "PostToolUseFailure" || e.type === "StopFailure" || e.type === "CompactFailure";
+const attention = (e: ActivityEvent) => failure(e) || e.type === "PermissionRequest" || e.type === "Interrupt";
+export const foldsIntoKeepWarm = (e: ActivityEvent) =>
+  (e.turn_origin === "keep_warm" || e.origin === "keep_warm") && !failure(e);
 
 const DETAIL_EVENTS = new Set([
-  "AgentThinking", "PreToolUse", "ToolProgress", "PostToolUse", "PostToolUseFailure", "CommandExecution",
+  "AgentThinking", "PreToolUse", "ToolProgress", "PostToolUse", "CommandExecution",
   "SessionStart", "SessionEnd", "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "TaskStarted",
 ]);
 
@@ -913,7 +916,11 @@ export function buildTranscript(given: readonly ActivityEvent[], summary?: Recor
 function pingStop(events: readonly ActivityEvent[], from: number): number {
   for (let k = from + 1; k < events.length; k++) {
     const event = events[k];
-    if (event.turn_origin === "keep_warm") { if (event.type === "Stop") return k; continue; }
+    if (event.turn_origin === "keep_warm") {
+      if (event.type === "Stop") return k;
+      if (event.type === "StopFailure") return -1;
+      continue;
+    }
     if (messageRole(event) === "user") return -1;
   }
   return -1;
@@ -932,7 +939,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
   };
   for (let i = 0; i < events.length;) {
     const e = events[i];
-    const warm = e.turn_origin === "keep_warm" || e.origin === "keep_warm";
+    const warm = foldsIntoKeepWarm(e);
     if (!detailed && !warm && isDetailedActivityEvent(e)) { i++; continue; }
     const id = typeof e.activity_display_key === "string" ? e.activity_display_key : eventKey(e);
     if (e.inherited_from !== source) {
@@ -964,13 +971,14 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       let j = i;
       for (; j < events.length; j++) {
         const n = events[j];
-        const tagged = n.turn_origin === "keep_warm" || n.origin === "keep_warm";
-        if (!tagged && !(stop >= 0 && j < stop && messageRole(n) === "assistant")) break;
+        if (!foldsIntoKeepWarm(n) && !(stop >= 0 && j < stop && messageRole(n) === "assistant")) break;
         const body = (n.detail ?? "").trim();
         if (body && (n.origin === "keep_warm" || messageRole(n) === "assistant") && lines[lines.length - 1] !== body) lines.push(body);
         if (j === stop) { j++; break; }
       }
-      if (detailed && e.origin === "keep_warm") items.push({ id, kind: "warm", at, title: tr("Cache kept warm"), lines });
+      if (detailed && e.origin === "keep_warm") {
+        items.push({ id, kind: "warm", at, title: stop >= 0 ? tr("Cache kept warm") : tr("Keep cache warm"), lines });
+      }
       i = j; continue;
     }
     if (e.type === "SessionCleared") {

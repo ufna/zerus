@@ -39,13 +39,14 @@ import { activity, processesTarget } from "../../store/session";
 import { orderedRows } from "../../store/catalog";
 import { desktopService } from "../../store/desktopService";
 import { flag, num, setSetting } from "../../store/settings";
+import { seqOf, TAIL } from "../../store/activity";
 import { shellSession, type ActivitySource, type AttachmentScope } from "../../store/activitySource";
 import { composer, draftKey } from "../../store/composer";
 import { terminal } from "../../store/terminal";
 import type { ActivityEvent, LocalMessage } from "../../types";
 import { animationFrames, createActivityEnd, newLocalSends } from "./activity-end";
 import { replyVisible } from "../../store/viewedReply";
-import { buildTranscript, createActivityProjections, isDetailedActivityEvent, VOICE_STATE_LABEL, voiceStateDetail, voiceStateIssue } from "./transcript";
+import { buildTranscript, createActivityProjections, foldsIntoKeepWarm, isDetailedActivityEvent, VOICE_STATE_LABEL, voiceStateDetail, voiceStateIssue } from "./transcript";
 import { DELETE_TEXT, DELETE_TITLE, retryReason, routeInspect } from "./local-actions";
 import { NOT_DELIVERED_HINT } from "./inbox-actions";
 import { createInboxRemoveScope, InboxRemove, RemoveQueuedDialog, type InboxRemovePorts, type InboxRemoveScope } from "./InboxRemove";
@@ -842,6 +843,7 @@ function Item(props: {
 
 /** Within this distance of the top, scrolling reads the previous page. */
 const OLDER_EDGE = 120;
+const OPENING_HISTORY_PAGES = 3;
 
 // The jump to the latest activity (ActivityView.cpp 1607-1636): whether the
 // view follows the newest item, how many events arrived since it stopped,
@@ -1111,6 +1113,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   /** The guidance an empty Activity shows (ActivityView.cpp:1145-1150). */
   const empty = createMemo(() => emptyActivity(source().summary(), !!s()?.tracked));
   let olderQueued = false;
+  let openingPages = 0, openingOldest = Infinity;
   // Keep a named row and its offset while the end pin is released.
   const selectionInside = () => {
     const selection = document.getSelection();
@@ -1521,6 +1524,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     const saved = activityPositions.get(target);
     setRestoring(saved && !saved.following ? saved : undefined);
     restoredPage = false; windowEvents = [];
+    openingPages = 0; openingOldest = Infinity;
     // An explicit session switch ends its old selection. Do this before the
     // first new projection, so a held range cannot defer a cached first page.
     if (selectionInside()) document.getSelection()?.removeAllRanges();
@@ -1537,6 +1541,40 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (restoring()) end.release(); else end.pin();
   };
   createEffect(on(displayTarget, resetTarget));
+  // A full journal tail can shrink to a few messages in concise mode.
+  // Without a scrollbar the usual near-top gesture cannot fetch older rows.
+  // Wait for the summary (it has its own message window) and measured layout.
+  createEffect(() => {
+    const shown = source();
+    const target = displayTarget();
+    if (!target || !placed() || !view.loaded || !following() || restoring() || preview()
+      || activityDetails() || layoutHeld() || measuring().length || subagentOpen()
+      || openingPages >= OPENING_HISTORY_PAGES || !shown.summary() || shown.error() || shown.ended()
+      || shown.hasEarlierNative?.() || shown.hasNewerNative?.() || !readsOlder(shown)) return;
+    const events = shown.events();
+    if (events.length < TAIL) return;
+    // Live transcript messages have no journal seq. Mixed windows retain
+    // arrival order, so earlier pages may appear after the newest rows.
+    let oldest = Infinity, journalRows = 0;
+    for (const event of events) {
+      const seq = seqOf(event);
+      if (seq === undefined) continue;
+      oldest = Math.min(oldest, seq);
+      journalRows++;
+    }
+    if (journalRows < TAIL || oldest <= 1 || oldest >= openingOldest) return;
+    const frame = requestAnimationFrame(() => {
+      if (target !== displayTarget() || !scroller.clientHeight || motion.active() || selectionInside()) return;
+      if (scroller.scrollHeight > scroller.clientHeight + 1) {
+        openingPages = OPENING_HISTORY_PAGES;
+        return;
+      }
+      openingOldest = oldest;
+      openingPages++;
+      shown.loadOlder();
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
   createEffect(() => {
     const saved = restoring();
     if (!saved || !view.loaded || measuring().length || !markdownReady()) return;
@@ -1618,7 +1656,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       let visible = 0, detailed = 0;
       for (let i = events.length - 1; i >= 0 && (events[i].seq ?? -Infinity) > newest; i--) {
         const event = events[i];
-        if (isDetailedActivityEvent(event) || event.turn_origin === "keep_warm" || event.origin === "keep_warm") detailed++;
+        if (isDetailedActivityEvent(event) || foldsIntoKeepWarm(event)) detailed++;
         else visible++;
       }
       setUnseenEvents(previous => ({ visible: previous.visible + visible, detailed: previous.detailed + detailed }));
