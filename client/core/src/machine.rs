@@ -218,7 +218,10 @@ mod tests {
         );
         let large = json!({"file":"sessions/large.json","code":"record_too_large"});
         let meta = MachineMeta::project(&json!({"session_issues":[large.clone()]}));
-        assert_eq!(serde_json::to_value(meta).unwrap()["session_issues"], json!([large]));
+        assert_eq!(
+            serde_json::to_value(meta).unwrap()["session_issues"],
+            json!([large])
+        );
         assert_eq!(MachineMeta::project(&json!({})).session_issues, None);
         assert_eq!(
             MachineMeta::project(&json!({"session_issues":[]})).session_issues,
