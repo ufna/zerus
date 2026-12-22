@@ -9,7 +9,7 @@ pub(super) mod migration;
 mod pages;
 
 fn directory(create: bool) -> Result<Directory> {
-    let parent = Directory::open(&crate::platform::canonical(&root()).map_err(|e| e.to_string())?)?;
+    let parent = Directory::open(&crate::platform::canonical(root()).map_err(|e| e.to_string())?)?;
     let dir = if create {
         parent.ensure_child("session-detail")?
     } else {
