@@ -64,6 +64,8 @@ export const anyUnmuted = (rows: readonly Pick<SelectionRow, "muted">[]) => rows
 /** Compact and Expand only change the presentation, so a running batch does not block them. */
 export const presentation = (a: SelectionAction) => a === "compact" || a === "expand";
 
+type SelectionCount = (a: SelectionAction) => { count: number; stopAndArchive?: boolean };
+
 export interface SelectionTool {
   action: SelectionAction;
   icon: string;
@@ -81,18 +83,19 @@ export interface SelectionTool {
  * 0. `unmuted` says whether any selected session is unmuted (`anyUnmuted`);
  * `moveRefusal` why the organization takes no edit now (zerus-5wmh.18.1).
  */
-export function barTools(count: (a: SelectionAction) => number, selected: number, batchRunning: boolean, unmuted = true, moveRefusal?: string): SelectionTool[] {
+export function barTools(count: SelectionCount, selected: number, batchRunning: boolean, unmuted = true, moveRefusal?: string): SelectionTool[] {
   const tools: SelectionTool[] = [];
   for (const action of SELECTION_ACTIONS) {
-    const n = count(action);
+    const { count: n, stopAndArchive } = count(action);
     if (n <= 0 || hiddenBell(action, unmuted)) continue;
     // Move waits for a lifecycle batch on the selection, then for project sync.
     const blocked = action === "move" ? (batchRunning ? tr(MOVE_WAIT) : moveRefusal) : undefined;
+    const label = selectionText(stopAndArchive ? "stop_and_archive" : action);
     tools.push({
       action,
-      icon: SELECTION_ICONS[action],
-      text: `${selectionText(action)} (${n})`,
-      hint: blocked ?? selectedText(TOOL_HINT, "%2 — %3 of %n selected session", "%2 — %3 of %n selected sessions", selected, selectionText(action), n),
+      icon: stopAndArchive ? "archive" : SELECTION_ICONS[action],
+      text: stopAndArchive ? tr("Stop and archive (%1)…", n) : `${label} (${n})`,
+      hint: blocked ?? selectedText(TOOL_HINT, "%2 — %3 of %n selected session", "%2 — %3 of %n selected sessions", selected, label, n),
       count: n,
       enabled: action === "move" ? !blocked : presentation(action) || !batchRunning,
       danger: action === "forget" || action === "terminate",
@@ -134,7 +137,7 @@ export function toolMenuEntries(tools: readonly SelectionTool[], run: (a: Select
   return entries;
 }
 
-export function selectionMenu(count: (a: SelectionAction) => number, selected: number, batchRunning: boolean, run: (a: SelectionAction) => void, deselect: () => void, unmuted = true, moveRefusal?: string): MenuEntry[] {
+export function selectionMenu(count: SelectionCount, selected: number, batchRunning: boolean, run: (a: SelectionAction) => void, deselect: () => void, unmuted = true, moveRefusal?: string): MenuEntry[] {
   return [
     { heading: selectedText(HEADING, "%n selected session", "%n selected sessions", selected) },
     ...toolMenuEntries(barTools(count, selected, batchRunning, unmuted, moveRefusal), run, deselect),

@@ -47,6 +47,7 @@ export function actionVerb(c: EndCapture) {
 }
 // One session, then several; the toast title and its cancel notices.
 const ongoing = {
+  StopAndArchive: [trNoop("Stopping and archiving session"), trNoop("Stopping and archiving %1 sessions")],
   Archive: [trNoop("Archiving session"), trNoop("Archiving %1 sessions")],
   Terminate: [trNoop("Terminating session"), trNoop("Terminating %1 sessions")],
   Stop: [trNoop("Stopping session"), trNoop("Stopping %1 sessions")],
@@ -55,6 +56,7 @@ const ongoing = {
 };
 // Cancelled by Undo, then because the session changed.
 const cancelled = {
+  StopAndArchive: [trNoop("Stop and archive cancelled"), trNoop("Stop and archive cancelled because the session changed.")],
   Archive: [trNoop("Archive cancelled"), trNoop("Archive cancelled: the session changed.")],
   Terminate: [trNoop("Terminate cancelled"), trNoop("Terminate cancelled: the session changed.")],
   Stop: [trNoop("Stop cancelled"), trNoop("Stop cancelled: the session changed.")],
@@ -70,7 +72,8 @@ export function createEndActions(port: EndPort, notices: NoticeBus, uuid: () => 
     if (pending.size >= 5) { [...pending.values()].at(-1)?.note(tr(FIVE)); return; }
     const release = claimEnds(captures);
     if (!release) return;
-    const id = uuid(), verb = actionVerb(captures[0]);
+    const id = uuid();
+    const verb = captures.every(c => c.action.kind === "terminate") ? "StopAndArchive" : actionVerb(captures[0]);
     const key = options.key ?? (captures.length === 1 ? sessionNoticeKey(captures[0].target.computer, captures[0].target.name) : `end-batch:${id}`);
     const reportError = (error: unknown) => {
       const changed = String(error) === "The session state changed. Open its actions again.";

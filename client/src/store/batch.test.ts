@@ -247,17 +247,16 @@ describe("the queue", () => {
 });
 
 describe("Forget and Terminate", () => {
-  it("ask first with Qt's copy; Cancel runs nothing", async () => {
+  it("names the applicable stop and archive action before confirmation and does nothing on cancel", async () => {
     await createRoot(async (dispose) => {
       const a = setup([rowOut("a"), rowOut("b", { state: "paused" })], { confirm: false });
       await a.run("terminate", a.listed("a", "b"));
       expect(a.confirm).toHaveBeenCalledTimes(1);
       expect(a.confirm.mock.calls[0][0]).toEqual({
-        title: "Terminate",
-        text: "Terminate 1 selected sessions?\n\nRunning processes will stop. Tracked Codex, Claude and Kimi conversations are kept in Archive; native conversation history is kept."
-          + "\n\n1 unavailable or inapplicable sessions will be left as they are.",
+        title: "Stop and archive selected sessions?",
+        text: "Running processes will stop for 1 of 2 selected sessions. The conversations will be kept in Archive.",
         details: ["box / claude/p/a"],
-        confirm: "Terminate 1 sessions",
+        confirm: "Stop and archive",
       });
       expect(mocked.runAction).not.toHaveBeenCalled();
       expect(a.notices()).toEqual([]);
@@ -276,7 +275,26 @@ describe("Forget and Terminate", () => {
         [expect.objectContaining({ name: "claude/p/b" }), { kind: "kill" }],
         [expect.objectContaining({ name: "claude/p/c" }), { kind: "terminate" }],
       ]);
+      expect(a.confirm.mock.calls[0][0]).toMatchObject({
+        title: "Terminate selected sessions?", confirm: "Terminate", text: expect.stringContaining("1 will have no archive in Zerus."),
+        details: ["box / claude/p/a", "box / claude/p/b (no archive)", "box / claude/p/c"],
+      });
       expect(a.texts()).toEqual(["Terminate: 3 of 3 completed."]);
+      dispose();
+    });
+  });
+
+  it("never downgrades a confirmed stop and archive to kill after a catalog change", async () => {
+    await createRoot(async (dispose) => {
+      const a = setup([rowOut("a"), rowOut("b")]);
+      a.confirm.mockImplementationOnce(async () => {
+        a.applyBatch(batchOf({ upserts: [rowOut("b", { tracked: false })] }));
+        return true;
+      });
+      mocked.runAction.mockResolvedValue(done());
+      await a.run("terminate", a.listed("a", "b"));
+      expect(mocked.runAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "claude/p/a" }), { kind: "terminate" });
+      expect(a.texts()[0]).toContain("Stop and archive: 1 of 2 completed.");
       dispose();
     });
   });
@@ -311,7 +329,7 @@ describe("Forget and Terminate", () => {
       await run;
       expect(mocked.runAction).toHaveBeenCalledTimes(1);
       expect(mocked.runAction).toHaveBeenCalledWith(expect.objectContaining({ name: "claude/p/a" }), { kind: "terminate" });
-      expect(a.texts()).toEqual(["Terminate: 1 of 2 completed. 1 failed or changed; refresh before retrying.\nbox / claude/p/b: session changed or is unavailable"]);
+      expect(a.texts()).toEqual(["Stop and archive: 1 of 2 completed. 1 failed or changed; refresh before retrying.\nbox / claude/p/b: session changed or is unavailable"]);
       dispose();
     });
   });
@@ -762,7 +780,7 @@ describe("a parent's chosen child sessions (zerus-sa9qn.17)", () => {
       await calls.answer(done());
       await ending;
       expect(mocked.runAction).toHaveBeenCalledTimes(3);
-      expect(a.texts()).toEqual(["Child sessions of claude/p/lead\nTerminate: 1 of 3 completed. 1 failed or changed, 1 unknown; refresh before retrying.\nterminate claude/p/a: refused\nterminate claude/p/b: lost"]);
+      expect(a.texts()).toEqual(["Child sessions of claude/p/lead\nStop and archive: 1 of 3 completed. 1 failed or changed, 1 unknown; refresh before retrying.\nterminate claude/p/a: refused\nterminate claude/p/b: lost"]);
       vi.advanceTimersByTime(60_000); await flush();
       expect(mocked.runAction).toHaveBeenCalledTimes(3);
       dispose();

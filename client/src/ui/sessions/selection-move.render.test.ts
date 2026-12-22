@@ -18,7 +18,7 @@ import { OrganizationDialogs } from "./OrganizationDialogs";
 import { applyBatch } from "../../store/catalog";
 import { applyGrouping } from "../../store/organization";
 import { emptyBatch, type GroupingOut } from "../../types";
-import { setMulti, setPage, setStripMode } from "../../store/ui";
+import { menu, setMenu, setMulti, setPage, setStripMode } from "../../store/ui";
 
 let dispose: (() => void) | undefined;
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -37,6 +37,7 @@ function mount(ready: boolean, stopped = false) {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
   setPage("sessions"); setStripMode(false);
   const data = rows();
+  for (const { row } of data.replaces[0].rows) Object.assign(row, { tracked: true });
   if (stopped) for (const { row } of data.replaces[0].rows) Object.assign(row, { state: "stopped", git_worktree: true, git_root: row.cwd });
   applyBatch(data);
   applyGrouping({ ...emptyBatch(), grouping: grouping(ready) });
@@ -45,6 +46,23 @@ function mount(ready: boolean, stopped = false) {
   dispose = render(() => [createComponent(SessionList, {}), createComponent(OrganizationDialogs, {}), createComponent(ActionDialogs, {})], host);
   return { host, move: () => [...host.querySelectorAll<HTMLButtonElement>(".selection-bar button")].find((b) => b.dataset.text?.startsWith("Move to project")) };
 }
+
+it("offers Stop and archive through overflow and confirms both running sessions", async () => {
+  const { host } = mount(true);
+  await settle();
+  host.querySelector<HTMLButtonElement>('.selection-bar [aria-haspopup="menu"]')!.click();
+  const entry = menu()!.items.find(e => "label" in e && e.label === "Stop and archive (2)…");
+  expect(entry).toMatchObject({ icon: "archive", danger: true, disabled: false });
+  setMenu(undefined);
+  if (entry && "label" in entry) entry.action?.();
+  await settle();
+  const dialog = host.querySelector<HTMLDialogElement>("dialog[open]")!;
+  expect(dialog.textContent).toContain("Stop and archive selected sessions?");
+  expect(dialog.textContent).toContain("2 of 2 selected sessions");
+  expect(dialog.querySelector(".dlg-foot .solid-danger")?.textContent).toBe("Stop and archive");
+  dialog.querySelector<HTMLButtonElement>("[data-initial]")!.click(); await settle();
+  expect(dialog.open).toBe(false);
+});
 
 it("emphasizes archive over deletion and offers working folder choices before starting a batch", async () => {
   const { host } = mount(true, true);

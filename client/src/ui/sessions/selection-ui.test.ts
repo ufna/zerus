@@ -3,10 +3,10 @@ import { ARCHIVE_ACTIONS_BOUND, barTools, countable, selectionMenu, toolMenuEntr
 import { SELECTION_ACTIONS, type SelectionAction } from "./selection";
 import { resolveIcon } from "../lib/icons";
 
-const counts = (c: Partial<Record<SelectionAction, number>>) => (a: SelectionAction) => c[a] ?? 0;
+const counts = (c: Partial<Record<SelectionAction, number>>) => (a: SelectionAction) => ({ count: c[a] ?? 0 });
 
 describe("Move to project for a selection (zerus-5wmh.18.1)", () => {
-  const counts = (n: number) => (a: SelectionAction) => (a === "move" ? n : 0);
+  const counts = (n: number) => (a: SelectionAction) => ({ count: a === "move" ? n : 0 });
   it("is enabled while project editing is ready and no lifecycle batch runs", () => {
     const [move] = barTools(counts(3), 3, false, true, undefined);
     expect([move.action, move.enabled, move.hint]).toEqual(["move", true, "Move to project — 3 of 3 selected sessions"]);

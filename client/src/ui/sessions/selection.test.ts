@@ -191,10 +191,10 @@ describe("confirmationCopy", () => {
   const two = [row({ machine: "box" }, "run:a"), row({ name: "claude/proj/b", machine: "mac" }, "run:b")];
   it("asks to terminate the targets", () => {
     expect(confirmationCopy("terminate", two, 2)).toEqual({
-      title: "Terminate",
-      text: "Terminate 2 selected sessions?\n\nRunning processes will stop. Tracked Codex, Claude and Kimi conversations are kept in Archive; native conversation history is kept.",
+      title: "Stop and archive selected sessions?",
+      text: "Running processes will stop for 2 of 2 selected sessions. The conversations will be kept in Archive.",
       details: ["box / claude/proj/a", "mac / claude/proj/b"],
-      confirm: "Terminate 2 sessions",
+      confirm: "Stop and archive",
     });
   });
   it("asks to forget saved entries without bindings", () => {
@@ -212,7 +212,7 @@ describe("confirmationCopy", () => {
       "Forget 1 selected sessions?\n\nOpenCode sessions: only Zerus forgets them; their conversations stay in OpenCode.");
   });
   it("counts the selected rows it leaves as they are", () => {
-    expect(confirmationCopy("terminate", two, 5).text.endsWith("\n\n3 unavailable or inapplicable sessions will be left as they are.")).toBe(true);
+    expect(confirmationCopy("terminate", two, 5).text).toContain("2 of 5 selected sessions");
     expect(confirmationCopy("forget", two, 3).text.endsWith("\n\n1 unavailable or inapplicable sessions will be left as they are.")).toBe(true);
   });
   it("words Clear archive, loaded or not", () => {

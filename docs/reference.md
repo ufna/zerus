@@ -235,9 +235,15 @@ listed for it; choosing it opens the session and asks the same confirmation.
 
 A session row's right-click menu keeps Mark needs attention, Mute, Compact/Expand
 row, Open terminal, Open folder, Copy connect command, Copy session ID, Clear, Rename,
-Move to project and Terminate. Paused and archived rows keep the corresponding
-available actions, such as Start fresh, Copy restore command and Forget.
-Multi-selection keeps its batch menu.
+Move to project and **Stop and archive** for a running session that Zerus can
+archive. Paused and archived rows keep the corresponding available actions,
+such as Start fresh, Copy restore command and Forget.
+
+With several sessions selected, **Stop and archive (2)…** stops the two
+eligible sessions and keeps their conversations in Archive. The count
+includes only sessions the action can stop. If any of those sessions cannot
+be archived, the action is **Terminate**. The confirmation shows how many
+will have no archive and identifies them under **Show details**.
 
 **Open folder** opens the local session's working directory in the file
 manager without switching sessions or resuming a saved session. Zerus checks

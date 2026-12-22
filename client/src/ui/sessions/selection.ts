@@ -1,5 +1,5 @@
 import type { Action } from "../../types";
-import { allowedOp, forgetsBindingOnly, snapshotOf, type ActionRow } from "./actions-ui";
+import { allowedOp, archivesOnTerminate, forgetsBindingOnly, snapshotOf, type ActionRow } from "./actions-ui";
 import { processMayBeLive, type Session } from "./types";
 import { trNoop, tr } from "../../i18n";
 
@@ -22,7 +22,10 @@ export const SELECTION_ACTIONS: readonly SelectionAction[] = ["mark_read", "revi
  */
 export const MOVE_WAIT = trNoop("Wait for the current action to finish.");
 
-const TEXT: Record<SelectionAction, string> = {
+// This label describes a terminate call. It is never a separate command.
+type SelectionLabel = SelectionAction | "stop_and_archive";
+const TEXT: Record<SelectionLabel, string> = {
+  stop_and_archive: trNoop("Stop and archive"),
   mark_read: trNoop("Mark as read"),
   review_later: trNoop("Mark needs attention"),
   mute: trNoop("Mute notifications"),
@@ -38,7 +41,7 @@ const TEXT: Record<SelectionAction, string> = {
 };
 
 /** Qt's selectionActionText. */
-export const selectionText = (a: SelectionAction) => tr(TEXT[a]);
+export const selectionText = (a: SelectionLabel) => tr(TEXT[a]);
 
 /** A selected row: the action fields plus what Needs attention reads. A catalog row is one. */
 export type SelectionRow = ActionRow & Pick<Session, "status" | "reviewLater">;
@@ -154,15 +157,27 @@ export function archiveConfirmation(targets: readonly ActionRow[], selected: num
  */
 export function confirmationCopy(a: "forget" | "terminate", targets: readonly ActionRow[], selected: number, clearArchive?: { paged: boolean }): BatchConfirmation {
   const n = targets.length;
+  if (a === "terminate") {
+    const withoutArchive = targets.reduce((n, row) => archivesOnTerminate(row) ? n : n + 1, 0);
+    const allArchived = withoutArchive === 0;
+    return {
+      title: allArchived ? tr("Stop and archive selected sessions?") : tr("Terminate selected sessions?"),
+      text: allArchived
+        ? tr("Running processes will stop for %1 of %2 selected sessions. The conversations will be kept in Archive.", n, selected)
+        : tr("Zerus will stop %1 of %2 selected sessions. %3 will have no archive in Zerus. The agents keep their own conversation history.", n, selected, withoutArchive),
+      details: targets.map(t => archivesOnTerminate(t)
+        ? `${t.machine} / ${t.name}` : tr("%1 / %2 (no archive)", t.machine, t.name)),
+      confirm: selectionText(allArchived ? "stop_and_archive" : "terminate"),
+    };
+  }
   const action = selectionText(a);
   let text = clearArchive
     ? clearArchive.paged
       ? tr("Remove %1 loaded archived sessions in the current date and machine scope? Unloaded entries are kept.", n)
       : tr("Remove %1 archived sessions from HGS on the selected machines?", n)
     : `${action} ${n} selected sessions?`;
-  const bindings = a === "forget" ? targets.filter(forgetsBinding).length : 0;
-  if (a === "terminate") text += "\n\nRunning processes will stop. Tracked Codex, Claude and Kimi conversations are kept in Archive; native conversation history is kept.";
-  else if (bindings < n) {
+  const bindings = targets.filter(forgetsBinding).length;
+  if (bindings < n) {
     text += bindings
       ? "\n\nThese saved or archived entries are removed. Other live sessions and native conversation history are kept."
       : "\n\nOnly these saved or archived entries are removed. Live sessions and native conversation history are kept.";
@@ -193,15 +208,14 @@ export function selectionCall(s: ActionRow, a: WriteAction): SelectionCall {
     case "forget":
       if (forgetsBinding(s)) return { operation: `forget ${s.name}`, call: { kind: "forget_binding" } };
       return archived ? { operation: `forget archive ${s.name}`, archive: "forget" } : { operation: `kill ${s.name}`, call: { kind: "forget" } };
-    case "terminate": {
-      const keepArchive = s.tracked && s.backend !== "agy" && ["codex", "claude", "kimi", "qwen", "hermes", "cursor", "agy"].includes(s.cmd);
-      return keepArchive ? { operation: `terminate ${s.name}`, call: { kind: "terminate" } } : { operation: `kill ${s.name}`, call: { kind: "kill" } };
-    }
+    case "terminate": return archivesOnTerminate(s)
+      ? { operation: `terminate ${s.name}`, call: { kind: "terminate" } }
+      : { operation: `kill ${s.name}`, call: { kind: "kill" } };
   }
 }
 
 /** The info notice before each call. */
-export const progressText = (a: SelectionAction, i: number, n: number) => `${selectionText(a)}: ${i} / ${n}…`;
+export const progressText = (a: SelectionLabel, i: number, n: number) => `${selectionText(a)}: ${i} / ${n}…`;
 
 /** An item whose row changed, went away or no longer applies. */
 export const changedText = (s: Pick<ActionRow, "machine" | "name">) => `${s.machine} / ${s.name}: session changed or is unavailable`;
@@ -213,8 +227,8 @@ export const restoreLimitText = (s: Pick<ActionRow, "name">) => `${s.name}: earl
 export const SHOWN_ERRORS = 3;
 
 /** The end notice; sticky (and an error) when any item failed. */
-export function summaryText(a: SelectionAction, done: number, total: number, failed: number, errors: readonly string[], unknown = 0): { text: string; failed: boolean } {
-  let text = `${selectionText(a)}: ${done} of ${total} completed.`;
+export function summaryText(a: SelectionLabel, done: number, total: number, failed: number, errors: readonly string[], unknown = 0): { text: string; failed: boolean } {
+  let text = tr("%1: %2 of %3 completed.", selectionText(a), done, total);
   if (failed || unknown) {
     const counts = [failed ? `${failed} failed or changed` : "", unknown ? `${unknown} unknown` : ""].filter(Boolean).join(", ");
     text += ` ${counts}; refresh before retrying.\n${errors.slice(0, SHOWN_ERRORS).join("\n")}`;

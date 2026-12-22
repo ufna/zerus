@@ -361,6 +361,25 @@ describe("session context targeting", () => {
     expect(sessionFolderStatus).not.toHaveBeenCalled(); expect(inspectSession).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { tracked: true, allowed: ["terminate"], label: "Stop and archive (2)…", icon: "archive" },
+    { tracked: false, allowed: ["terminate"], label: "Terminate (2)", icon: "stop" },
+    { tracked: false, allowed: ["rename"], label: "Stop and archive (1)…", icon: "archive" },
+  ])("labels only the applicable Codex stops as $label", ({ tracked, allowed, label, icon }) => {
+    const rows = ["one", "two"].map((tag, i) => ({
+      computer: "", key: `run:${tag}`,
+      row: { name: `codex/example/${tag}`, agent: "codex", state: "running", status: "ready",
+        run_id: tag, conversation_id: `conversation-${tag}`, tracked: i === 0 || tracked, allowed_actions: i === 0 ? ["terminate"] : allowed },
+    }));
+    applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], upserts: rows });
+    const [open, target] = rows.map(r => toSession(r.computer, r.key, r.row));
+    setSelectedKey(open.key); setMulti(open.key, true); setMulti(target.key, true);
+    sessionContextMenu(contextEvent(), target);
+    expect(menuItem(label)).toMatchObject({ icon, danger: true, disabled: false });
+    expect(labels(menu()!.items).filter(t => /^(Stop and archive|Terminate)/.test(t))).toEqual([label]);
+    expect(runAction).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("preserves the existing multi-selection menu (strip=%s)", (strip) => {
     const [open, target] = contextRows(); setStripMode(strip); setSelectedKey(open.key);
     setMulti(open.key, true); setMulti(target.key, true);

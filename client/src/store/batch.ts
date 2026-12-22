@@ -4,7 +4,7 @@ import { catalog as appCatalog, computerFresh, computerOffline, type CatalogStat
 import { archiveError, dismiss as appDismiss, notify as appNotify, pendingNotifications as appPendingNotifications, perform as appPerform, performComputer as appPerformComputer, setMute as appSetMute, updating as appUpdating, type Notice } from "./actions";
 import { markNeedsAttention as appMarkNeedsAttention, markRead as appMarkRead } from "./marks";
 import { compactRows, needsAttention, setCompactRows } from "./ui";
-import { archiveNameOccupied, liveNameIndex, nameKey, notificationsState, snapshotOf, type ActionRow } from "../ui/sessions/actions-ui";
+import { archiveNameOccupied, archivesOnTerminate, liveNameIndex, nameKey, notificationsState, snapshotOf, type ActionRow } from "../ui/sessions/actions-ui";
 import {
   archiveConfirmation, canKeepOnArchive, changedText, confirmationCopy, markSummary, muteSummary, muteUnavailableText, progressText, restoreLimitText, sameInstance, selectionApplies, selectionCall,
   selectionSnapshot, summaryText, SHOWN_ERRORS, type BatchAnswer, type BatchConfirmation, type MuteOutcome, type SelectionAction, type SelectionRow, type WriteAction,
@@ -201,6 +201,7 @@ export function createBatch(deps: BatchDeps) {
       return;
     }
 
+    const label = a === "terminate" && targets.every(archivesOnTerminate) ? "stop_and_archive" : a;
     const execute = async (refs?: EndReference[], noticeKey?: string) => {
       setRunning(true);
       let done = 0;
@@ -218,10 +219,15 @@ export function createBatch(deps: BatchDeps) {
           // Each item on its own: a hook or call that throws fails this item only, and is never retried.
           try {
             const live = current(original);
-            if (!live || !sameInstance(live, original) || !appliesNow(live)) { fail(changedText(original)); continue; }
+            // Never replace a confirmed stop and archive with a kill after a refresh.
+            if (!live || !sameInstance(live, original) || !appliesNow(live)
+              || (a === "terminate" && archivesOnTerminate(live) !== archivesOnTerminate(original))) {
+              fail(changedText(original));
+              continue;
+            }
             // One progress line at a time, as Qt's single notice.
             if (progress !== undefined) deps.dismiss(progress);
-            progress = deps.notify("info", progressText(a, done + failed + unknown + 1, targets.length), false, noticeKey);
+            progress = deps.notify("info", progressText(label, done + failed + unknown + 1, targets.length), false, noticeKey);
             const row = snapshotOf(live);
             // A stale Git badge must never silently drop Keep on a terminal archive.
             const out = await call(row, a, refs?.[at], keepFolders && canKeepOnArchive(original));
@@ -255,7 +261,7 @@ export function createBatch(deps: BatchDeps) {
             ...errors,
           ].filter(Boolean).join("\n"),
         }
-        : summaryText(a, done, targets.length, failed, errors, unknown);
+        : summaryText(label, done, targets.length, failed, errors, unknown);
       deps.notify(summary.failed ? "error" : "info", options.heading ? `${options.heading}\n${summary.text}` : summary.text, summary.failed, noticeKey);
       // Qt refreshes the archive when the batch is over (SessionsWindow.cpp 1916).
       try { deps.archive()?.refresh(); } catch { /* the summary stands; a refresh is only a read */ }

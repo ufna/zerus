@@ -9,9 +9,14 @@ vi.mock("../../i18n", async (original) => {
 import { barTools, selectionMenu } from "./selection-ui";
 import type { SelectionAction } from "./selection";
 
-const only = (action: SelectionAction, n: number) => (a: SelectionAction) => (a === action ? n : 0);
+const only = (action: SelectionAction, n: number) => (a: SelectionAction) => ({ count: a === action ? n : 0 });
 
 describe("the selection hints in Russian (zerus-wi352)", () => {
+  it("uses the same stop and archive wording in the menu and the selection hint", () => {
+    const [tool] = barTools(a => ({ count: a === "terminate" ? 2 : 0, stopAndArchive: a === "terminate" }), 3, false);
+    expect(tool.text).toBe("Остановить и архивировать (2)…");
+    expect(tool.hint).toBe("Остановить и архивировать — 2 из 3 выбранных сессий");
+  });
   it("translates the whole enabled Move hint, with the plural form of the selection", () => {
     expect(barTools(only("move", 2), 2, false, true).map((t) => t.hint)).toEqual(["Переместить в проект — 2 из 2 выбранных сессий"]);
     expect(barTools(only("move", 1), 1, false, true).map((t) => t.hint)).toEqual(["Переместить в проект — 1 из 1 выбранной сессии"]);
