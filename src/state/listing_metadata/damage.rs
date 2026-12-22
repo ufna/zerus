@@ -1,4 +1,4 @@
-//! A malformed, completely read file is display evidence only, never a binding.
+//! Stable file diagnostics are display evidence only, never a binding.
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -59,10 +59,18 @@ pub(super) fn legacy_route_absent(root: &Directory, key: &Key) -> anyhow::Result
 }
 
 pub(super) fn encode(key: &Key) -> anyhow::Result<String> {
+    issue(key, "invalid_json")
+}
+
+pub(super) fn oversized(key: &Key) -> anyhow::Result<String> {
+    issue(key, "record_too_large")
+}
+
+fn issue(key: &Key, code: &str) -> anyhow::Result<String> {
     key.validate()?;
     let damaged = Issue {
         file: key.0.clone(),
-        code: "invalid_json".into(),
+        code: code.into(),
     };
     let digest = storage::label_key(&serde_json::to_string(&damaged)?);
     Ok(serde_json::to_string(&Envelope {
@@ -78,7 +86,7 @@ pub(super) fn decode(key: &Key, value: Value) -> anyhow::Result<Value> {
     anyhow::ensure!(
         envelope.kind == "damaged-binding-v1"
             && envelope.damaged.file == key.0
-            && envelope.damaged.code == "invalid_json"
+            && matches!(envelope.damaged.code.as_str(), "invalid_json" | "record_too_large")
             && envelope.digest == storage::label_key(&serde_json::to_string(&envelope.damaged)?),
         "Invalid damaged display evidence"
     );

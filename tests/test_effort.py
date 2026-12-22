@@ -169,6 +169,7 @@ class EffortTransport(unittest.TestCase):
         p=self.payload();p['expected_run_id']='stale';self.change(p,False)
         p=self.payload('/exit');self.change(p,False)
         self.assertIn('Ultra',self.change(self.payload('ultra'),False))
+        self.assertIn('unavailable', self.change(self.payload('persistent'), False))
         self.assertEqual(self.received(),b'')
 
     def test_no_confirmation_never_retries_or_claims_change(self):

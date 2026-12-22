@@ -128,9 +128,18 @@ impl Store {
             if bytes + source.len() + seed.len() + stamp.len() > BYTES {
                 break;
             }
-            bytes += source.len() + seed.len() + stamp.len();
             let key = Key(source.to_owned());
             let mut value = model::display_decode(&key, seed)?;
+            // A tiny deferred header can expand to a full roster summary.
+            // Reserve room on listing pages before advancing the cursor.
+            let mut charge = source.len() + seed.len() + stamp.len();
+            if !check_live && model::deferred(&value["record"]) {
+                charge = charge.max(128 << 10);
+            }
+            if bytes + charge > BYTES {
+                break;
+            }
+            bytes += charge;
             if value.get("damaged").is_some() {
                 damage::legacy_route_absent(&self.root, &key)?;
             }

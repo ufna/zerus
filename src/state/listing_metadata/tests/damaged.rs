@@ -46,6 +46,30 @@ fn a_stable_invalid_json_binding_is_display_only_and_does_not_hide_healthy_rows(
 }
 
 #[test]
+fn over_limit_sources_use_only_stable_metadata_and_never_grant_identity() {
+    let root = fixture();
+    let large = damaged_path(root.path());
+    let file = std::fs::File::create(&large).unwrap();
+    file.set_len(storage::ID_RECORD_BYTES + 1).unwrap();
+    drop(file);
+    let key = Key::at(root.path(), &large).unwrap();
+    let encoded = damage::oversized(&key).unwrap();
+    assert!(Seed::decode(&key, &encoded).is_err());
+    let step = repair_to_end(root.path());
+    assert!(step.complete);
+    assert_eq!(step.bytes, 0);
+    let store = Store::open(root.path()).unwrap();
+    let page = store.page(None).unwrap();
+    assert!(page.fresh);
+    let source = &page.rows[0].1;
+    assert_eq!(source["damaged"]["code"], "record_too_large");
+    assert!(source.get("record").is_none());
+    fs::create_dir(root.path().join("name_routes")).unwrap();
+    fs::write(root.path().join("name_routes").join(&key.0), "{}").unwrap();
+    assert!(store.page(None).is_err());
+}
+
+#[test]
 fn replacing_even_byte_identical_damaged_data_invalidates_the_display_cut() {
     let root = fixture();
     let damaged = damaged_path(root.path());

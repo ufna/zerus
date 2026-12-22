@@ -636,11 +636,13 @@ base_url = "https://provider.example.test/v1"
 auth = {{command = {json.dumps(str(self.bin/'codex'))}}}
 ''')
         catalog.write_text(json.dumps({'models': [{'slug': 'custom', 'visibility': 'list',
-            'supported_reasoning_levels': [{'effort': 'high'}], 'private': 'DO-NOT-EXPOSE'}]}))
+            'supported_reasoning_levels': [{'effort': 'high'}, {'effort': 'persistent'}], 'private': 'DO-NOT-EXPOSE'}]}))
         settings = json.loads(self.run_hgs('account', 'model-settings', 'work').stdout)
-        self.assertEqual([(m['id'], m['effort_options']) for m in settings['models']], [('custom', ['high'])])
+        self.assertEqual([(m['id'], m['effort_options']) for m in settings['models']], [('custom', ['high', 'persistent'])])
         self.assertNotIn('DO-NOT-EXPOSE', json.dumps(settings))
-        self.run_hgs('account', 'model-defaults', 'work', '--model', 'custom', '--effort', 'high')
+        self.run_hgs('account', 'model-defaults', 'work', '--model', 'custom', '--effort', 'persistent')
+        saved = json.loads(self.run_hgs('account', 'model-settings', 'work').stdout)
+        self.assertEqual(saved['defaults'], dict(model='custom', effort='persistent'))
         (home/'models_cache.json').write_text('{"models":[{"slug":"other"}]}')
         catalog.unlink()
         self.assertEqual(json.loads(self.run_hgs('account', 'model-settings', 'work').stdout)['models'], [])

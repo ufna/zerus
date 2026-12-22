@@ -1014,7 +1014,11 @@ fn observed_summary(
         });
     let tool = last_tool.map(|tool| string(tool, "name")).unwrap_or("");
     let detail = last_tool.map(|tool| string(tool, "detail")).unwrap_or("");
-    let telemetry = telemetry::summary(record, &output, tool, detail);
+    let telemetry = if replies.is_some() {
+        telemetry::project(record, &output, tool, detail, true)
+    } else {
+        telemetry::summary(record, &output, tool, detail)
+    };
     extend_summary(&mut output, telemetry);
     extend_summary(&mut output, json!({"tracked": true, "run_id":record["run_id"], "worktree_owner_id":record["worktree_owner"]["id"], "model": string(record, "model"),
         "cwd":record["cwd"].as_str().unwrap_or_else(||string(record,"launch_dir")), "cwd_source":if live_pane {"hook"} else {"saved"},
@@ -2226,7 +2230,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
     for field in ["effort", "reasoning_effort", "thinking_effort"] {
         // Claude hooks report the turn's applied effort as {"level": ...}.
         let value = event[field].as_str().or(event[field]["level"].as_str());
-        if let Some(value) = value.filter(|value| effort::valid(value)) {
+        if let Some(value) = value.filter(|value| effort::valid_for(string(record, "agent"), value)) {
             record["effort"] = json!(value);
         }
     }

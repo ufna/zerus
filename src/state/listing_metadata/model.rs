@@ -45,7 +45,9 @@ impl Key {
         let (folder, leaf) = source.rsplit_once('/').unwrap_or(("", source));
         anyhow::ensure!(
             !source.starts_with('/')
-                && leaf.strip_suffix(".json").is_some_and(|stem| Self::valid_binding(folder, stem)),
+                && leaf
+                    .strip_suffix(".json")
+                    .is_some_and(|stem| Self::valid_binding(folder, stem)),
             "Invalid display source"
         );
         Ok((folder, leaf))
@@ -99,6 +101,50 @@ impl Seed {
             record.get("layout_transition").is_none(),
             "Legacy identity transition requires canonical reconciliation"
         );
+        #[allow(unused_mut)]
+        let Some(mut public) = Self::compact(record) else {
+            return Self::deferred(key, record);
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if public["_listing"]["live_public"] == true {
+            use process_index::pins::{FIELD, Pin};
+            if let Some(pin) = Pin::display_seed(record) {
+                public[FIELD] = serde_json::to_value(pin)?;
+            }
+            public["_listing"]["process_pin_checked"] = json!(true);
+            let extended = Self::envelope(&public)?;
+            if extended.len() <= SEED_BYTES {
+                return Ok(extended);
+            }
+            // This optional evidence must never invalidate a previously
+            // representable seed. Keep the legacy shape at the byte boundary.
+            public.as_object_mut().unwrap().remove(FIELD);
+            public["_listing"]
+                .as_object_mut()
+                .unwrap()
+                .remove("process_pin_checked");
+        }
+        let encoded = Self::envelope(&public)?;
+        if encoded.len() > SEED_BYTES {
+            // Escaping, keys and envelope overhead count against the wire bound.
+            return Self::deferred(key, record);
+        }
+        Ok(encoded)
+    }
+
+    // Capacity is the only reason for None. Never turn identity, layout,
+    // serialization or source errors into permission to use a partial row.
+    fn compact(record: &Value) -> Option<Value> {
+        // Check cardinality before walking the roster for classification.
+        for field in ROSTERS {
+            if record[field]
+                .as_object()
+                .is_some_and(|entries| entries.len() > 128)
+            {
+                return None;
+            }
+        }
+        let mut remaining = SEED_BYTES;
         let mut out = serde_json::Map::new();
         for key in [
             "version",
@@ -191,7 +237,7 @@ impl Seed {
             "permission_mode",
         ] {
             if let Some(value) = record.get(key) {
-                bounded(value)?;
+                charge(value, &mut remaining)?;
                 out.insert(key.into(), value.clone());
             }
         }
@@ -205,7 +251,7 @@ impl Seed {
         let recovery_needs_canonical = if let Some(value) = record.get("recovery_user_text") {
             let fits = match value.as_str() {
                 Some(text) => text.len() <= SEED_BYTES / 2,
-                None => bounded(value).is_ok(),
+                None => charge(value, &mut remaining).is_some(),
             };
             if fits {
                 out.insert("recovery_user_text".into(), value.clone());
@@ -254,7 +300,7 @@ impl Seed {
             ),
         ] {
             if record.get(key).is_some() {
-                out.insert(key.into(), selected(&record[key], fields)?);
+                out.insert(key.into(), selected(&record[key], fields, &mut remaining)?);
             }
         }
         for key in ["prompt", "last_message"] {
@@ -289,7 +335,7 @@ impl Seed {
             ),
         ] {
             if record[key].is_object() {
-                out.insert(key.into(), selected(&record[key], fields)?);
+                out.insert(key.into(), selected(&record[key], fields, &mut remaining)?);
             }
         }
         let mut child_detail_needs_canonical = false;
@@ -341,19 +387,12 @@ impl Seed {
             ),
         ] {
             if let Some(values) = record[key].as_object() {
-                // Long Codex turns can have more outstanding calls than fit
-                // in a display seed. Do not iterate or copy an unbounded map.
-                if key == "active_tools" && values.len() > 128 {
-                    defer_roster(&mut out, key);
-                    continue;
-                }
-                anyhow::ensure!(
-                    values.len() <= 128,
-                    "Display child/tool set exceeds its bound"
-                );
                 let mut result = serde_json::Map::new();
                 for (id, value) in values {
-                    anyhow::ensure!(id.len() <= 2048, "Display identity exceeds its bound");
+                    if id.len() > 2048 {
+                        return None;
+                    }
+                    remaining = remaining.checked_sub(id.len())?;
                     let child = if key == "subagents"
                         && value["detail"]
                             .as_str()
@@ -369,9 +408,9 @@ impl Seed {
                             .copied()
                             .filter(|field| *field != "detail")
                             .collect::<Vec<_>>();
-                        selected(value, &fields)?
+                        selected(value, &fields, &mut remaining)?
                     } else {
-                        selected(value, fields)?
+                        selected(value, fields, &mut remaining)?
                     };
                     result.insert(id.clone(), child);
                 }
@@ -389,51 +428,66 @@ impl Seed {
         // overlay; it is never performed by a publisher or from cached pins.
         journal::repair_kimi_main(&mut public);
         journal::repair_claude_internal(&mut public);
-        let encode = |public: &Value| -> anyhow::Result<String> {
-            // Reuse the exact bytes covered by the digest in the stored seed.
-            #[derive(Serialize)]
-            struct Envelope {
-                digest: String,
-                record: Box<serde_json::value::RawValue>,
-                version: u64,
-            }
-            let record = serde_json::value::to_raw_value(public)?;
-            Ok(serde_json::to_string(&Envelope {
-                digest: storage::label_key(record.get()),
-                record,
-                version: SEED_VERSION,
-            })?)
-        };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if public["_listing"]["live_public"] == true {
-            use process_index::pins::{FIELD, Pin};
-            if let Some(pin) = Pin::display_seed(record) {
-                public[FIELD] = serde_json::to_value(pin)?;
-            }
-            public["_listing"]["process_pin_checked"] = json!(true);
-            let extended = encode(&public)?;
-            if extended.len() <= SEED_BYTES {
-                return Ok(extended);
-            }
-            // This optional evidence must never invalidate a previously
-            // representable seed. Keep the legacy shape at the byte boundary.
-            public.as_object_mut().unwrap().remove(FIELD);
-            public["_listing"].as_object_mut().unwrap().remove("process_pin_checked");
+        Some(public)
+    }
+
+    fn deferred(key: &Key, record: &Value) -> anyhow::Result<String> {
+        // Keep only the identity and routing evidence needed before the
+        // verified read. No actions, partial child sets or guessed statuses.
+        let mut remaining = SEED_BYTES;
+        let mut header = selected(
+            record,
+            &[
+                "version",
+                "layout",
+                "name",
+                "agent",
+                "backend",
+                "session_id",
+                "run_id",
+                "conversation_id",
+                "terminal_name",
+                "pane",
+                "rename_shadow",
+            ],
+            &mut remaining,
+        )
+        .ok_or_else(|| anyhow::anyhow!("Display identity exceeds its bound"))?;
+        if retired_agy::identity(record) {
+            header["account_id"] = record["account_id"].clone();
         }
-        let mut encoded = encode(&public)?;
-        // Even a small roster can exceed the aggregate byte budget.
-        for key in ["subagents", "active_tools"] {
-            if encoded.len() > SEED_BYTES && public[key].as_object().is_some_and(|map| !map.is_empty()) {
-                defer_roster(public.as_object_mut().unwrap(), key);
-                encoded = encode(&public)?;
-            }
-        }
+        anyhow::ensure!(key.matches(&header), "Display header identity changed");
+        header["_listing"] = json!({
+            "projection_deferred": true, "requires_canonical": true, "live_public": false,
+            "exit_candidate": record["paused"] != true && (record["phase"] == "ended"
+                || record["completion_reason"] == "clean_exit"
+                || record["completion_reason"] == archive::EMPTY_CODEX_EXIT
+                || archive::known_exit(record))
+        });
+        let encoded = Self::envelope(&header)?;
         anyhow::ensure!(
             encoded.len() <= SEED_BYTES,
-            "Display seed exceeds its bound"
+            "Display identity exceeds its bound"
         );
         Ok(encoded)
     }
+
+    fn envelope(public: &Value) -> anyhow::Result<String> {
+        // Reuse the exact bytes covered by the digest in the stored seed.
+        #[derive(Serialize)]
+        struct Envelope {
+            digest: String,
+            record: Box<serde_json::value::RawValue>,
+            version: u64,
+        }
+        let record = serde_json::value::to_raw_value(public)?;
+        Ok(serde_json::to_string(&Envelope {
+            digest: storage::label_key(record.get()),
+            record,
+            version: SEED_VERSION,
+        })?)
+    }
+
     pub fn decode(key: &Key, encoded: &str) -> anyhow::Result<Value> {
         anyhow::ensure!(
             encoded.len() <= SEED_BYTES,
@@ -456,20 +510,23 @@ impl Seed {
     }
 }
 
-// Never publish a partial set as the actual roster. Listing reads the
-// complete binding through the same bounded, verified overlay as before.
-fn defer_roster(out: &mut serde_json::Map<String, Value>, key: &str) {
-    out.remove(key);
-    let classification = out.get_mut("_listing").expect("projector classification");
-    classification[format!("{key}_deferred")] = json!(true);
-    classification["requires_canonical"] = json!(true);
-    classification["live_public"] = json!(false);
+const ROSTERS: [&str; 3] = ["active_tools", "subagents", "subagent_groups"];
+
+pub(super) fn deferred(record: &Value) -> bool {
+    let classification = &record["_listing"];
+    // Existing v4 snapshots can have a roster-specific marker.
+    classification["projection_deferred"] == true
+        || classification["active_tools_deferred"] == true
+        || classification["subagents_deferred"] == true
 }
 
 // Only the display-page reader accepts the distinct damaged-file envelope.
 // Canonical and selected-binding readers keep Seed::decode's binding contract.
 pub(super) fn display_decode(key: &Key, encoded: &str) -> anyhow::Result<Value> {
-    anyhow::ensure!(encoded.len() <= SEED_BYTES, "Display seed exceeds its bound");
+    anyhow::ensure!(
+        encoded.len() <= SEED_BYTES,
+        "Display seed exceeds its bound"
+    );
     key.validate()?;
     let value: Value = serde_json::from_str(encoded)?;
     if value.get("damaged").is_some() {
@@ -478,23 +535,25 @@ pub(super) fn display_decode(key: &Key, encoded: &str) -> anyhow::Result<Value> 
         Seed::checked_value(key, value)
     }
 }
-fn selected(value: &Value, fields: &[&str]) -> anyhow::Result<Value> {
+fn selected(value: &Value, fields: &[&str], remaining: &mut usize) -> Option<Value> {
     let mut result = serde_json::Map::new();
     for field in fields {
         if let Some(value) = value.get(*field) {
-            bounded(value)?;
+            charge(value, remaining)?;
             result.insert((*field).into(), value.clone());
         }
     }
-    Ok(Value::Object(result))
+    Some(Value::Object(result))
 }
-fn bounded(value: &Value) -> anyhow::Result<()> {
-    fn visit(v: &Value, bytes: &mut usize, nodes: &mut usize, depth: usize) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            depth <= 8 && *nodes > 0,
-            "Display field exceeds its structural bound"
-        );
-        *nodes -= 1;
+
+// Bound work before cloning repeated fields. The final serialized envelope
+// is independently checked, including JSON escaping and structural bytes.
+fn charge(value: &Value, remaining: &mut usize) -> Option<()> {
+    fn visit(v: &Value, bytes: &mut usize, nodes: &mut usize, depth: usize) -> Option<()> {
+        if depth > 8 {
+            return None;
+        }
+        *nodes = nodes.checked_sub(1)?;
         let length = match v {
             Value::String(s) => s.len(),
             Value::Array(a) => {
@@ -505,18 +564,19 @@ fn bounded(value: &Value) -> anyhow::Result<()> {
             }
             Value::Object(o) => {
                 for (k, v) in o {
-                    anyhow::ensure!(k.len() <= *bytes, "Display field exceeds its byte bound");
-                    *bytes -= k.len();
+                    *bytes = bytes.checked_sub(k.len())?;
                     visit(v, bytes, nodes, depth + 1)?;
                 }
                 0
             }
             _ => 8,
         };
-        anyhow::ensure!(length <= *bytes, "Display field exceeds its byte bound");
-        *bytes -= length;
-        Ok(())
+        *bytes = bytes.checked_sub(length)?;
+        Some(())
     }
     let mut bytes = FIELD_BYTES;
-    visit(value, &mut bytes, &mut 256, 0)
+    let mut nodes = 256;
+    visit(value, &mut bytes, &mut nodes, 0)?;
+    *remaining = remaining.checked_sub(FIELD_BYTES - bytes + 256 - nodes)?;
+    Some(())
 }

@@ -49,7 +49,7 @@ fn session_issues(meta: &Value) -> Option<Vec<SessionIssue>> {
         .map(|value| {
             let file = value.get("file")?.as_str()?;
             let code = value.get("code")?.as_str()?;
-            (code == "invalid_json"
+            (matches!(code, "invalid_json" | "record_too_large")
                 && !file.is_empty()
                 && file.len() <= 256
                 && file.ends_with(".json")
@@ -216,6 +216,9 @@ mod tests {
             serde_json::to_value(&meta).unwrap()["session_issues"],
             json!([issue])
         );
+        let large = json!({"file":"sessions/large.json","code":"record_too_large"});
+        let meta = MachineMeta::project(&json!({"session_issues":[large.clone()]}));
+        assert_eq!(serde_json::to_value(meta).unwrap()["session_issues"], json!([large]));
         assert_eq!(MachineMeta::project(&json!({})).session_issues, None);
         assert_eq!(
             MachineMeta::project(&json!({"session_issues":[]})).session_issues,

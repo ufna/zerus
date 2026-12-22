@@ -61,7 +61,8 @@ impl Reconcile {
             // Only likely completed bindings are scheduled; canonical guards
             // recheck every fact under the original state writer protocol.
             let hint = &seed["record"];
-            if hint["phase"] != "ended"
+            if hint["_listing"]["exit_candidate"] != true
+                && hint["phase"] != "ended"
                 && hint["completion_reason"] != "clean_exit"
                 && hint["completion_reason"] != archive::EMPTY_CODEX_EXIT
                 && !archive::known_exit(hint)

@@ -69,6 +69,8 @@ class NativeCodexInput(unittest.TestCase):
     native_features = 'mentions_v2=false\n'
 
     def setUp(self):
+        if self._testMethodName == 'test_persistent_effort_on_custom_catalog':
+            self.native_model = 'gpt-6.3-astra'
         self.server = recording_server(self)
         self.provider_url = f'http://127.0.0.1:{self.server.server_port}/v1'
         if self._testMethodName in (
@@ -83,7 +85,42 @@ class NativeCodexInput(unittest.TestCase):
     def screen(self):
         return self.tmux('capture-pane', '-p', '-t', self.pane)
 
+    def test_persistent_effort_on_custom_catalog(self):
+        config = self.native_home / 'config.toml'
+        before = config.read_bytes()
+        self.record.update(model=self.native_model, phase='idle', activity='idle', active_tools={})
+        self.write_record()
+        # A resumed rollout can show "default". Start with the explicit picker,
+        # then exercise the native order in both directions.
+        for command, effort in [('settings', 'persistent'), ('effort', 'xhigh'), ('effort', 'persistent')]:
+            request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                           expected_conversation_id=self.conversation_id, effort=effort)
+            if command == 'settings':
+                request['model'] = self.native_model
+            result = subprocess.run([str(test_input.HGS), command, self.name, '--json'],
+                                    input=json.dumps(request), env=self.env, text=True,
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr + self.screen())
+            self.assertIn('GPT-6.3-Astra ' + effort, self.screen())
+            self.assertEqual(json.loads(self.record_path.read_text())['effort'], effort)
+        self.assertEqual(config.read_bytes(), before)
+
     def prepare_native_hooks(self):
+        if self._testMethodName == 'test_persistent_effort_on_custom_catalog':
+            bundled = json.loads(subprocess.check_output(
+                [os.environ['HGS_CODEX_TEST_BIN'], 'debug', 'models', '--bundled'],
+                env=dict(self.env, CODEX_HOME=str(self.native_home)), cwd=self.root, timeout=20))
+            model = bundled['models'][0]
+            levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+            model.update(slug=self.native_model, display_name='GPT-6.3-Astra', visibility='list',
+                         supported_reasoning_levels=[dict(effort=e, description=e) for e in levels])
+            catalog = self.native_home / 'models.json'
+            catalog.write_text(json.dumps({'models': [model]}))
+            config = self.native_home / 'config.toml'
+            route = config.read_text().replace('[model_providers.fixture]\n',
+                '[model_providers.fixture]\nauth={command="/bin/echo", args=["fixture"]}\n')
+            config.write_text('model_catalog_json=' + json.dumps(str(catalog)) + '\n' + route)
+            return
         if self._testMethodName in (
             'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
             'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',

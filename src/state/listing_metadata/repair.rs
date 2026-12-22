@@ -730,10 +730,24 @@ fn observe_binding(
     };
     let path = parent.path.join(name);
     let (stamp, length) = store::version_and_length(&file)?;
-    anyhow::ensure!(
-        length <= storage::ID_RECORD_BYTES,
-        "Display source exceeds the saved-record bound"
-    );
+    if length > storage::ID_RECORD_BYTES {
+        // Size comes from the same pinned regular file as the stamp. Never
+        // open a body outside the saved-record contract or reuse a writer's
+        // projection for it. A replacement must be observed from scratch.
+        damage::legacy_route_absent(&store.root, key)?;
+        checked(parent.verify_listing())?;
+        let current = checked(parent.open_existing_optional(name))?
+            .ok_or_else(|| anyhow::anyhow!("Oversized display source disappeared"))?;
+        anyhow::ensure!(
+            store::version(&file)? == stamp && store::version(&current)? == stamp,
+            "Oversized display source changed"
+        );
+        return Ok(Observation::Known {
+            seed: Some(damage::oversized(key)?),
+            stamp: Some(stamp),
+            shadow: false,
+        });
+    }
     let cached = if allow_cached && census.as_ref().is_none_or(|page| page.has_sources) {
         cached_source(store, key, &stamp)?
     } else {

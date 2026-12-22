@@ -1360,7 +1360,7 @@ fn codex_model_footer(footer: &str, model: Option<&str>) -> bool {
     let mut words = label.split_whitespace();
     words.next().is_some_and(|word| word.eq_ignore_ascii_case(model))
         && words.next().is_some_and(|effort| {
-            ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&effort)
+            ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].contains(&effort)
         })
         && words.next().is_none()
 }

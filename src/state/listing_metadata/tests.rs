@@ -796,8 +796,8 @@ fn corrupt_disabled_busy_or_oversized_advisory_state_never_fails_or_replays_cano
             root.path()
                 .join("listing-metadata/coverage-lost.json")
                 .is_file(),
-            failure != "disabled",
-            "{failure}: explicit disablement must not write coverage markers"
+            !matches!(failure, "disabled" | "oversized"),
+            "{failure}: disabled or representable changes must not mark a gap"
         );
         drop(held);
     }

@@ -326,13 +326,19 @@ impl std::fmt::Display for ListingDeadline {
 
 impl std::error::Error for ListingDeadline {}
 
-fn watch_page_boundary(
+fn page_boundary(
     query: &Query<'_>,
+    cut: Option<&coverage::Cut>,
     preceding: Option<&str>,
     error: anyhow::Error,
 ) -> anyhow::Result<pages::Cursor> {
-    if let Some((cut, source)) = query.watch.zip(preceding).filter(|_| error.is::<OverlayLimit>()) {
-        return Ok(cut.resume_after(source));
+    if let Some(source) = preceding.filter(|_| !query.mobile && error.is::<OverlayLimit>()) {
+        if let Some(walk) = query.watch {
+            return Ok(walk.resume_after(source));
+        }
+        if let Some(cut) = cut {
+            return Ok(pages::Cursor::after_cut(cut, source));
+        }
     }
     Err(error)
 }
@@ -910,8 +916,8 @@ pub(in crate::state) fn merge(
         let mut total_bytes = 0;
         let mut canonical_bytes = 0;
         let mut canonical_files = 0;
-        // Full/mobile snapshots retain original canonical semantics for the
-        // bounded live inventory. Explicit page/deferred proof stays at 16.
+        // Each indexed batch owns a bounded overlay budget. Mobile keeps
+        // the original aggregate budget across the entire observation.
         let overlay_files = if query.paged {
             16
         } else {
@@ -924,6 +930,12 @@ pub(in crate::state) fn merge(
         let native_until = until.min(Instant::now() + Duration::from_secs(1));
         loop {
             anyhow::ensure!(Instant::now() < until, ListingDeadline);
+            if indexed && !query.paged && !query.mobile {
+                // Earlier batches have been projected and dropped. Continue
+                // the same cut with its original deadline and all witnesses.
+                canonical_bytes = 0;
+                canonical_files = 0;
+            }
             let (batch, mut next) = if let Some(reader) = reader {
                 let limit = if query.paged { query.page_size } else { 128 };
                 let page = if let Some(walk) = query.watch {
@@ -969,8 +981,7 @@ pub(in crate::state) fn merge(
                     let stamp = seed["native_stamp"].as_str().ok_or_else(|| {
                         anyhow::anyhow!(source!("Missing public native version"))
                     })?;
-                    if seed["record"]["_listing"]["subagents_deferred"] != true
-                        && seed["record"]["_listing"]["active_tools_deferred"] != true
+                    if !model::deferred(&seed["record"])
                         && checks.matches(source, stamp)?
                     {
                         Some(witnesses.push(source, stamp, None, witness_limit)?)
@@ -982,7 +993,7 @@ pub(in crate::state) fn merge(
                                 Some(witnesses.push(source, &stamp, Some(&seed["record"]), witness_limit)?)
                             }
                             Err(error) => {
-                                next = Some(watch_page_boundary(query, preceding, error)?);
+                                next = Some(page_boundary(query, cut.as_ref(), preceding, error)?);
                                 break;
                             }
                         }
@@ -1073,7 +1084,7 @@ pub(in crate::state) fn merge(
                             Ok(())
                         });
                         if let Err(error) = projected {
-                            next = Some(watch_page_boundary(query, preceding, error)?);
+                            next = Some(page_boundary(query, cut.as_ref(), preceding, error)?);
                             witnesses.discard();
                             break;
                         }
@@ -1102,7 +1113,7 @@ pub(in crate::state) fn merge(
                             witnesses.canonical(witness.unwrap(), stamp, &seed["record"], witness_limit)?;
                         }
                         Err(error) => {
-                            next = Some(watch_page_boundary(query, preceding, error)?);
+                            next = Some(page_boundary(query, cut.as_ref(), preceding, error)?);
                             witnesses.discard();
                             break;
                         }
@@ -1207,6 +1218,9 @@ pub(in crate::state) fn merge(
             }
             extend_rows(&mut rows, &mut counts, query, checked(dsh::listing_records(&deepseek, native_until))?);
             extend_rows(&mut rows, &mut counts, query, checked(opencode::listing_records(&opencode, native_until))?);
+            // Charge only the public representation. History and selected
+            // model settings may be much larger than an entire response page.
+            public_listing::project(&mut rows[start_count..]);
             // Watch returns one bounded page per call and checks the exact
             // assembled response below. Only ordinary listings accumulate.
             if query.watch.is_none() {
@@ -1248,18 +1262,27 @@ pub(in crate::state) fn merge(
         // For Watch, every published parent is already in the complete walk.
         // Public pages still need their own off-page lookup.
         if query.paged && query.watch.is_none() {
+            // Many sub-sessions can share a large parent on a different page.
+            // Retain only the facts used by parent_link::decorate for this
+            // page. The parent read has its own byte budget and shares the
+            // page's file, deadline and final verification limits.
+            let mut parent_bytes = 0;
+            let mut parents = BTreeMap::new();
             for row in &mut rows {
-                let Some(link) = row
-                    .get("parent")
-                    .filter(|parent| parent.is_object())
-                    .cloned()
-                else {
+                let Some(link) = row.get("parent").filter(|parent| parent.is_object()) else {
                     continue;
                 };
                 let reader = reader.unwrap();
-                let parent = reader.cut_parent(&link)?;
                 let mut pair = Vec::new();
-                if let Some((source, seed)) = parent {
+                let id = string(link, "session_id");
+                let key = if id.is_empty() {
+                    ("conversation", string(link, "conversation_id").to_owned())
+                } else {
+                    ("session", id.to_owned())
+                };
+                if let Some(parent) = parents.get(&key) {
+                    pair.push(Value::clone(parent));
+                } else if let Some((source, seed)) = reader.cut_parent(link)? {
                     let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing parent source version"))?;
                     let parent = if seed["record"]["_listing"]["requires_canonical"] == true
                         || !reader.source_matches(&source, stamp)?
@@ -1268,7 +1291,7 @@ pub(in crate::state) fn merge(
                             &root,
                             &source,
                             &seed,
-                            (&mut canonical_bytes, &mut canonical_files),
+                            (&mut parent_bytes, &mut canonical_files),
                             16,
                             until,
                             allow_newer,
@@ -1293,7 +1316,14 @@ pub(in crate::state) fn merge(
                             observed
                         }
                     };
-                    pair.push(observed);
+                    let facts = json!({
+                        "session_id": observed["session_id"],
+                        "conversation_id": observed["conversation_id"],
+                        "state": observed["state"],
+                        "process_state": observed["process_state"],
+                    });
+                    parents.insert(key, facts.clone());
+                    pair.push(facts);
                 } else if let Some(archived) = archived.iter().find(|candidate| {
                     !string(&link, "session_id").is_empty()
                         && candidate["session_id"] == link["session_id"]
@@ -1303,9 +1333,9 @@ pub(in crate::state) fn merge(
                 }) {
                     pair.push(archived.clone());
                 }
-                pair.push(row.clone());
+                pair.push(std::mem::take(row));
                 parent_link::decorate(&mut pair);
-                row["parent"] = pair.pop().unwrap()["parent"].clone();
+                *row = pair.pop().unwrap();
             }
         }
         if query.counts {
