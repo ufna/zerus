@@ -173,7 +173,7 @@ pub(super) fn wait_for_chooser(output: &mut Value, reason: &str) {
     }
 }
 
-fn fork_argv(record: &Value, new_id: Option<&str>) -> Result<Vec<String>> {
+pub(super) fn fork_argv(record: &Value, new_id: Option<&str>) -> Result<Vec<String>> {
     let agent = string(record, "agent");
     let mut argv = recipes::resume_argv(
         agent,

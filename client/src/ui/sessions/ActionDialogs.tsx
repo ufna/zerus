@@ -31,6 +31,7 @@ import { captureUntrackedShell, untrackedShell, UNVERIFIED_SHELL } from "../../s
 import type { Action } from "../../types";
 
 const ForkDialog = lazy(() => import("./ForkDialog"));
+const MoveComputerDialog = lazy(() => import("./MoveComputerDialog"));
 const SwitchDialog = lazy(() => import("./SwitchDialog"));
 
 // The guarded session actions: the entries both menus share, the Rename,
@@ -143,6 +144,19 @@ export function switchEntry(s: Session): Item {
   return { label: tr("Switch agent or account…"), icon: "user-round-cog", disabled: !available,
     hint: tr("Continue this work in a new session with another agent or account"),
     action: () => { if (available) send({ type: "open", kind: "switch", row }); },
+  };
+}
+
+export function moveComputerEntry(s: Session): Item {
+  const row = snapshotOf(s);
+  const supported = row.cmd === "claude" || row.cmd === "codex";
+  const available = supported && !!row.runId && (row.state !== "running" || s.status === "ready")
+    && switchAvailable(row, !computerOffline(s.computer), updating(s.computer, s.name));
+  return { label: tr("Move to another computer…"), icon: "monitor", disabled: !available,
+    hint: !supported ? tr("Moving history is available for Claude and Codex.")
+      : available ? tr("Continue the conversation on another computer with the same or a different account")
+      : tr("Wait for a ready or saved conversation before moving."),
+    action: () => { if (available) send({ type: "open", kind: "move_computer", row }); },
   };
 }
 
@@ -721,16 +735,17 @@ export function ActionDialogs() {
     });
   });
   const terminate = () => open()?.kind === "terminate";
-  const wide = () => open()?.kind === "fork" || open()?.kind === "switch";
+  const wide = () => open()?.kind === "fork" || open()?.kind === "switch" || open()?.kind === "move_computer";
   const isAlert = () => !!open() && open()?.kind !== "rename" && !wide();
   return (
     <dialog class="dlg" classList={{ "terminate-dialog": terminate() }} ref={el}
       role={isAlert() ? "alertdialog" : "dialog"} aria-labelledby="action-dlg-title"
       aria-describedby={terminate() ? "action-dlg-machine action-dlg-body" : isAlert() ? "action-dlg-body" : undefined}
-      style={{ width: terminate() ? undefined : wide() ? "480px" : "460px" }}
+      style={{ width: terminate() ? undefined : open()?.kind === "move_computer" ? "550px" : wide() ? "480px" : "460px" }}
       onClose={e => { if (!e.currentTarget.open) closeDialog(); }}>
       <Show when={open()} keyed>
         {(p) => (p.kind === "fork" ? <ForkDialog row={p.row} details={p.details} close={closeDialog} />
+          : p.kind === "move_computer" ? <MoveComputerDialog row={p.row} close={closeDialog} />
           : p.kind === "switch" ? <SwitchDialog row={p.row} close={closeDialog} /> : p.kind === "rename" ? <RenameDialog row={p.row} close={closeDialog} />
           : p.kind === "fresh" ? <FreshDialog row={p.row} close={closeDialog} /> : p.kind === "forget" ? <ForgetDialog row={p.row} bound={p.bound} close={closeDialog} />
           : p.kind === "batch" ? <BatchDialog copy={p.copy} answer={p.answer} close={closeDialog} /> : p.kind === "terminate" ? <TerminateDialog row={p.row} close={closeDialog} />

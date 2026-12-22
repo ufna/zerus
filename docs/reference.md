@@ -4194,6 +4194,45 @@ retain the `+` uncertainty marker. OpenCode child sessions are not shown in this
 version ([OpenCode controls](opencode.md#controls-and-limits)). Inspection reports native
 tracking evidence without changing reply/read identities or restarting agents.
 
+<a id="move-session"></a>
+
+**Move to another computer…** is beside **Switch agent or account…** in
+the session and header menus. For a Ready or saved Claude or Codex session,
+choose a connected session host, an account there, a name and a working
+folder. Profiles that Accounts identifies as the same login are marked
+**Same account**. You can pick another profile. A matching local profile
+name alone never selects a login. Install and sign in to the agent on the
+destination first. The destination uses its own settings and trust prompts.
+Zerus does not transfer account credentials.
+
+* **Use an existing folder** copies the native conversation history only.
+  Choose an existing folder on the destination. It need not use Git.
+* **Include Git changes** requires a Git root on each computer. The destination
+  repository must already have the source commit. Fetch it first if necessary.
+  Zerus creates a separate detached worktree beside that repository and applies
+  staged and unstaged changes separately, including up to 256 regular untracked
+  files. Ignored untracked files stay behind. Review new files for secrets
+  before moving. Resolve conflicts and move submodule changes separately.
+  Patches together may occupy up to 32 MiB. Both existing checkouts and their
+  branches stay in place. The new worktree is retained for manual management.
+
+**Pause and move** checks both computer identities, the source run and
+conversation, and the destination profile and folder before pausing a live
+source. The original remains in Saved, with its files. The destination starts
+a native fork with its own session identity. Codex workspace metadata in the
+imported copy points to the chosen folder. Messages and historical tool output
+can still mention paths on the old computer. History is limited to 256 MiB,
+with a 32 MiB record limit for Codex. Running processes, pending input, drafts
+and machine-local files referenced by messages stay on the original computer.
+
+The desktop runs `hgs swarm move-session --json` on its own computer, using
+the configured SSH connections even for a move between two peers. Update
+`hgs` on all participating computers first. A move never submits a new prompt.
+If startup is unconfirmed, check the destination session and its Terminal for
+trust or login prompts. After an interrupted transfer check both computers and
+any newly created worktree before trying again. Zerus never retries a move
+automatically.
+
 <a id="switch-session"></a>
 
 **Switch agent or account…** (the session's context menu and its header menu)

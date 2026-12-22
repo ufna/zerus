@@ -50,7 +50,7 @@ export const errorText = (error: unknown) => (typeof error === "string" ? error 
  * it they have no target. The other actions name the session only.
  */
 export function targetOf(s: Pick<ActionRow, "computer" | "name" | "runId" | "conversationId">, kind: Action["kind"]): Target | undefined {
-  const identity = kind === "interrupt" || kind === "mark_read" || kind === "terminate" || kind === "stop_saved" || kind === "forget_binding" || kind === "compact_context" || kind === "switch";
+  const identity = kind === "interrupt" || kind === "mark_read" || kind === "terminate" || kind === "stop_saved" || kind === "forget_binding" || kind === "compact_context" || kind === "switch" || kind === "move_computer";
   if (identity && (!s.runId || (kind !== "terminate" && !s.conversationId))) return undefined;
   return { computer: s.computer, name: s.name, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" };
 }
@@ -113,6 +113,17 @@ export function createActions(
       return;
     }
     if (action.kind === "forget_binding") { notify("info", tr("Zerus forgot %1. The conversation stays in OpenCode.", row.name)); return; }
+    if (action.kind === "move_computer") {
+      const computer = action.destination || tr("This computer");
+      if (out.outcome === "uncertain") {
+        notify("warn", tr("The move of %1 did not report back. Check both computers before trying again.", row.name), true);
+        return;
+      }
+      const result = out.receipt as { name: string; confirmed: boolean; folder: string };
+      if (result.confirmed) notify("info", tr("Continued as %1 on %2. The original is saved.", result.name, computer));
+      else notify("warn", tr("Check %1 on %2 to finish starting the agent. The original is saved. Do not repeat the move.", result.name, computer), true);
+      return;
+    }
     if (action.kind === "switch") {
       // A switch that did not report back is never repeated.
       if (out.outcome === "uncertain") { notify("warn", tr("The switch of %1 did not report back. Check its sessions before trying again.", row.name), true); return; }
@@ -174,7 +185,7 @@ export function createActions(
     const live = catalog.rows[row.key];
     const target = targetOf(row, action.kind);
     if (!live || !target || (row.runId && live.runId !== row.runId)
-      || ((action.kind === "compact_context" || action.kind === "stop_saved" || action.kind === "switch")
+      || ((action.kind === "compact_context" || action.kind === "stop_saved" || action.kind === "switch" || action.kind === "move_computer")
         && (!online(row.computer) || live.conversationId !== row.conversationId))
       || (action.kind === "stop_saved" && !sameEnd(row, live))) {
       if (!options.quiet) notify("info", tr(CHANGED));

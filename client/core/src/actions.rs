@@ -149,6 +149,19 @@ pub enum Action {
         #[serde(default)]
         archive_id: Option<String>,
     },
+    /// The local coordinator verifies both computers before pausing the source.
+    MoveComputer {
+        source_machine: String,
+        destination: String,
+        destination_machine: String,
+        agent: String,
+        source_account: String,
+        account_id: String,
+        auth_revision: String,
+        tag: String,
+        folder: String,
+        changes: bool,
+    },
     /// `hgs switch NAME --agent A [--account ID] -n TAG [--keep]
     /// [--expected-run-id R]`: the session's work continues in a new session
     /// with another agent or account; the session is archived unless kept.
@@ -766,6 +779,52 @@ pub fn invocation(
                 ]);
             }
             (args, None, 60, 90, None)
+        }
+        Action::MoveComputer {
+            source_machine,
+            destination,
+            destination_machine,
+            agent,
+            source_account,
+            account_id,
+            auth_revision,
+            tag,
+            folder,
+            changes,
+        } => {
+            if target.computer == *destination
+                || source_machine == destination_machine
+                || !matches!(agent.as_str(), "codex" | "claude")
+                || [
+                    &target.run_id,
+                    &target.conversation_id,
+                    source_machine,
+                    destination_machine,
+                    source_account,
+                    account_id,
+                    auth_revision,
+                    folder,
+                    tag,
+                ]
+                .iter()
+                .any(|v| v.trim().is_empty())
+            {
+                return Err("Refresh the session and choose another computer and account.".into());
+            }
+            if let Some(problem) = tag_problem(tag) {
+                return Err(problem.into());
+            }
+            let input = json!({"request_id":request_id,"source":target.computer,"source_machine":source_machine,
+                "destination":destination,"destination_machine":destination_machine,
+                "name":target.name,"run_id":target.run_id,"conversation_id":target.conversation_id,
+                "agent":agent,"source_account":source_account,"account_id":account_id,
+                "auth_revision":auth_revision,"tag":tag,"folder":folder,"changes":changes});
+            return Ok(Invocation {
+                args: vec!["swarm".into(), "move-session".into(), "--json".into()],
+                stdin: Some(input.to_string().into_bytes()),
+                timeout: Duration::from_secs(320),
+                request_id: Some(request_id.into()),
+            });
         }
         Action::Switch {
             agent,
@@ -1495,6 +1554,37 @@ pub fn classify(target: &Target, action: &Action, invocation: &Invocation, exit:
         }
         Action::MarkRead { .. } => classify_read(target, exit),
         Action::Archive | Action::Terminate => classify_write(exit, true),
+        Action::MoveComputer {
+            destination_machine,
+            agent,
+            tag,
+            ..
+        } => match exit {
+            Exit::Code {
+                code: 0, stdout, ..
+            } => {
+                let value: Value = serde_json::from_slice(&stdout).unwrap_or_default();
+                if invocation
+                    .request_id
+                    .as_ref()
+                    .is_some_and(|id| value["request_id"] == *id)
+                    && value["destination_machine"] == *destination_machine
+                    && value["name"].as_str().is_some_and(|name| {
+                        name.starts_with(&format!("{agent}/")) && name.ends_with(&format!("/{tag}"))
+                    })
+                    && ["run_id", "session_id", "folder"]
+                        .iter()
+                        .all(|key| value[*key].as_str().is_some_and(|s| !s.is_empty()))
+                    && value["confirmed"].is_boolean()
+                {
+                    done(value, None)
+                } else {
+                    uncertain("The move did not return a matching receipt.")
+                }
+            }
+            Exit::Code { .. } | Exit::StartFailed(_) => failed(failure_detail(exit)),
+            _ => uncertain(failure_detail(exit)),
+        },
         Action::Switch { .. } => classify_switch(exit),
         Action::TerminateShell { .. } => crate::end_action::Captured {
             target: target.clone(),
@@ -4135,6 +4225,53 @@ mod tests {
         ] {
             assert_eq!(classify(&t, &stage, &inv, exit), failed(detail));
         }
+    }
+
+    #[test]
+    fn move_is_always_coordinated_locally_and_requires_a_bound_receipt() {
+        let t = target("source");
+        let action = Action::MoveComputer {
+            source_machine: "machine-a".into(),
+            destination: "other".into(),
+            destination_machine: "machine-b".into(),
+            agent: "claude".into(),
+            source_account: "native-claude".into(),
+            account_id: "work".into(),
+            auth_revision: "v1".into(),
+            tag: "review".into(),
+            folder: "/work/project with spaces".into(),
+            changes: true,
+        };
+        let inv = invocation(&t, &action, "unique").unwrap();
+        assert_eq!(inv.args, ["swarm", "move-session", "--json"]);
+        let input: Value = serde_json::from_slice(inv.stdin.as_ref().unwrap()).unwrap();
+        assert_eq!(input["source"], "source");
+        assert_eq!(input["destination_machine"], "machine-b");
+        assert_eq!(input["run_id"], t.run_id);
+        assert_eq!(input["conversation_id"], t.conversation_id);
+        assert_eq!(input["folder"], "/work/project with spaces");
+        assert_eq!(input["changes"], true);
+        assert!(invocation(&target("other"), &action, "unique").is_err());
+        let mut receipt = json!({"name":"claude/project/review","run_id":"new-run","session_id":"new-session","folder":"/work/folder","confirmed":false,"request_id":"unique","destination_machine":"machine-b"});
+        let report = |value: &Value| {
+            classify(
+                &t,
+                &action,
+                &inv,
+                exit0(&serde_json::to_vec(value).unwrap(), ""),
+            )
+        };
+        assert_eq!(report(&receipt), done(receipt.clone(), None));
+        receipt["request_id"] = json!("another");
+        assert!(matches!(report(&receipt), Outcome::Uncertain { .. }));
+        assert!(matches!(
+            classify(&t, &action, &inv, Exit::TimedOut),
+            Outcome::Uncertain { .. }
+        ));
+        assert_eq!(
+            classify(&t, &action, &inv, exit(1, b"", "No such folder")),
+            failed("No such folder")
+        );
     }
 
     #[test]

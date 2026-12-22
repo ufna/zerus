@@ -249,6 +249,7 @@ pub(crate) mod person_turn;
 mod recipes;
 mod rename;
 mod switch;
+pub(crate) mod move_session;
 mod resume_input;
 mod scan_cache;
 mod schedules;

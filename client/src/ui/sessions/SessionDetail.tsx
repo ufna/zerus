@@ -29,7 +29,7 @@ import { catalog, computerOffline } from "../../store/catalog";
 import { copyIdentity, detailsFor, followedFor } from "../../store/actions";
 import { isRetiredAgy } from "./types";
 import { headerClearSlot, sessionIdentity } from "./actions-ui";
-import { actionEntries, sessionEndEntries, copyEntries, freshActionEntry, switchEntry } from "./ActionDialogs";
+import { actionEntries, sessionEndEntries, copyEntries, freshActionEntry, switchEntry, moveComputerEntry } from "./ActionDialogs";
 import { snapshotOf } from "./actions-ui";
 import { markEntry } from "./mark-entries";
 import { followViewedReplies } from "./viewed-reply";
@@ -138,6 +138,7 @@ function Header() {
     act().rename,
     act().fork,
     switchEntry(s()),
+    moveComputerEntry(s()),
     { separator: true },
     copies().command,
     copies().name,
