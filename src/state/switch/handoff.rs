@@ -147,7 +147,8 @@ impl Handoff {
         let attempt = self.attempt.as_mut().ok_or("Switch has no recorded attempt")?;
         if !attempt.complete {
             if attempt.proof.is_none() {
-                match attempt.target.observe() {
+                let bytes = attempt.frontier.as_ref().map_or(0, transfer::Frontier::bytes);
+                match attempt.target.observe(bytes) {
                     startup::Outcome::Ready(ready) => {
                         let terminal = attempt.target.recheck(&ready).and_then(|record| terminal_id(&record))
                             .map_err(|error| attempt.pending(&error))?;

@@ -1,4 +1,4 @@
-//! A bounded private conversation copy into the selected account. Publication
+//! A streaming private conversation copy into the selected account. Publication
 //! never replaces an existing destination, including one that arrived late.
 use super::*;
 use sha2::{Digest, Sha256};
@@ -6,7 +6,6 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 mod destination;
 
-const CONVERSATION_BYTES: u64 = 256 << 20;
 const IO_TIME: Duration = Duration::from_secs(10);
 
 pub(in crate::state) fn supported(agent: &str) -> bool {
@@ -71,11 +70,46 @@ pub(in crate::state) fn target_path(
     }
 }
 
-fn time_left(until: Instant) -> Result<()> {
-    if Instant::now() >= until {
-        return Err("conversation validation exceeded its time limit".into());
+/// Switch reads exactly the admitted regular file, in bounded chunks. Only
+/// completed I/O extends its stall deadline. Move has an independent wire
+/// protocol and must keep its absolute deadline and per-file transport cap.
+pub(in crate::state) struct Budget {
+    until: std::cell::Cell<Instant>,
+    wire_limit: Option<u64>,
+}
+
+impl Budget {
+    fn new(wire_limit: Option<u64>) -> Self {
+        Self { until: std::cell::Cell::new(Instant::now() + IO_TIME), wire_limit }
     }
-    Ok(())
+
+    pub(in crate::state) fn for_move(max_bytes: u64) -> Self {
+        Self::new(Some(max_bytes))
+    }
+
+    fn check(&self) -> Result<()> {
+        if Instant::now() >= self.until.get() {
+            return Err("conversation validation exceeded its time limit".into());
+        }
+        Ok(())
+    }
+
+    fn progress(&self) -> Result<()> {
+        self.check()?;
+        if self.wire_limit.is_none() {
+            self.until.set(Instant::now() + IO_TIME);
+        }
+        Ok(())
+    }
+
+    fn admit(&self, len: u64) -> Result<()> {
+        if let Some(max) = self.wire_limit {
+            if len > max {
+                return Err(format!("conversation exceeds the {} MiB move limit", max >> 20));
+            }
+        }
+        self.check()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,79 +119,60 @@ struct Stamp {
     bytes: u64,
 }
 
-fn regular(path: &Path, until: Instant) -> Result<(std::fs::File, Stamp)> {
-    time_left(until)?;
+fn regular(path: &Path, budget: &Budget) -> Result<(std::fs::File, Stamp)> {
+    budget.check()?;
     let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err("a conversation must be a regular file, never a link or special file".into());
     }
-    if metadata.len() > CONVERSATION_BYTES {
-        return Err("conversation exceeds the 256 MiB copy limit".into());
-    }
+    budget.admit(metadata.len())?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     let file = crate::platform::no_follow(&mut options)
         .open(path)
         .map_err(|e| e.to_string())?;
-    let (identity, metadata) =
-        crate::platform::FileIdentity::with_metadata(&file).map_err(|e| e.to_string())?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.len() > CONVERSATION_BYTES
-    {
-        return Err("the conversation file changed before it could be read".into());
-    }
-    time_left(until)?;
-    Ok((
-        file,
-        Stamp {
-            identity,
-            bytes: metadata.len(),
-        },
-    ))
+    let stamp = regular_stamp(&file, budget)?;
+    Ok((file, stamp))
 }
 
-/// No-follow, size-bounded streaming with deadline checks around every chunk,
+/// No-follow, snapshot-length streaming with deadline checks around every chunk,
 /// plus an open-object and final path witness. No full history is held in RAM.
 pub(in crate::state) fn read_regular(
     path: &Path,
-    until: Instant,
+    budget: &Budget,
     mut consume: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<String> {
     read_opened(
-        regular(path, until)?,
-        until,
-        || regular(path, until),
+        regular(path, budget)?,
+        budget,
+        || regular(path, budget),
         &mut consume,
     )
-    .map(|(digest, _)| digest)
 }
 
 fn read_opened(
     (mut file, before): (std::fs::File, Stamp),
-    until: Instant,
+    budget: &Budget,
     reopen: impl FnOnce() -> Result<(std::fs::File, Stamp)>,
     consume: &mut impl FnMut(&[u8]) -> Result<()>,
-) -> Result<(String, Stamp)> {
+) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
     while total < before.bytes {
-        time_left(until)?;
+        budget.check()?;
         let remaining = (before.bytes - total).min(buffer.len() as u64) as usize;
         let count = file
             .read(&mut buffer[..remaining])
             .map_err(|e| e.to_string())?;
-        time_left(until)?;
+        budget.check()?;
         if count == 0 {
             break;
         }
         total += count as u64;
-        if total > before.bytes || total > CONVERSATION_BYTES {
-            return Err("the conversation grew while it was read".into());
-        }
         consume(&buffer[..count])?;
         hasher.update(&buffer[..count]);
+        budget.progress()?;
     }
     let (identity, metadata) =
         crate::platform::FileIdentity::with_metadata(&file).map_err(|e| e.to_string())?;
@@ -169,57 +184,50 @@ fn read_opened(
     {
         return Err("the conversation changed while it was read".into());
     }
-    time_left(until)?;
-    Ok((format!("{:x}", hasher.finalize()), before))
+    budget.check()?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
-pub(in crate::state) fn digest(path: &Path, until: Instant) -> Result<String> {
-    read_regular(path, until, |_| Ok(()))
+pub(in crate::state) fn digest(path: &Path, budget: &Budget) -> Result<String> {
+    read_regular(path, budget, |_| Ok(()))
 }
 
-fn fingerprint(path: &Path, until: Instant) -> Result<(String, Stamp)> {
-    read_opened(regular(path, until)?, until, || regular(path, until), &mut |_| Ok(()))
+// Never start a second pass over an unadmitted replacement, including
+// a file that has grown since the previous pass.
+fn digest_pinned(
+    stamp: Stamp,
+    budget: &Budget,
+    open: impl Fn() -> Result<(std::fs::File, Stamp)>,
+) -> Result<String> {
+    let opened = open()?;
+    if opened.1 != stamp {
+        return Err("the conversation changed between checks".into());
+    }
+    read_opened(opened, budget, open, &mut |_| Ok(()))
 }
 
 fn regular_at(
     directory: &crate::state::repositories::directory::Directory,
     name: &str,
-    until: Instant,
+    budget: &Budget,
 ) -> Result<(std::fs::File, Stamp)> {
-    time_left(until)?;
+    budget.check()?;
     let file = destination::open(directory, name, false)?;
-    let stamp = regular_stamp(&file, until)?;
+    let stamp = regular_stamp(&file, budget)?;
     Ok((file, stamp))
 }
 
-fn regular_stamp(file: &std::fs::File, until: Instant) -> Result<Stamp> {
+fn regular_stamp(file: &std::fs::File, budget: &Budget) -> Result<Stamp> {
     let (identity, metadata) =
         crate::platform::FileIdentity::with_metadata(file).map_err(|e| e.to_string())?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.len() > CONVERSATION_BYTES
-    {
-        return Err(
-            "a conversation must be a bounded regular file, never a link or special file".into(),
-        );
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("a conversation must be a regular file, never a link or special file".into());
     }
-    time_left(until)?;
+    budget.admit(metadata.len())?;
     Ok(Stamp {
         identity,
         bytes: metadata.len(),
     })
-}
-fn digest_at(
-    directory: &crate::state::repositories::directory::Directory,
-    name: &str,
-    until: Instant,
-) -> Result<(String, Stamp)> {
-    read_opened(
-        regular_at(directory, name, until)?,
-        until,
-        || regular_at(directory, name, until),
-        &mut |_| Ok(()),
-    )
 }
 
 #[derive(Debug)]
@@ -233,21 +241,31 @@ pub(in crate::state) enum Admission {
 #[derive(Debug)]
 pub(in crate::state) struct Prepared {
     source: PathBuf,
+    source_stamp: Stamp,
+    _source_file: std::fs::File,
+    wire_limit: Option<u64>,
     target: PathBuf,
     destination: Option<Stamp>,
     _destination_file: Option<std::fs::File>,
     directory: destination::Destination,
 }
 
+impl Prepared {
+    #[cfg(target_os = "linux")]
+    pub(super) fn bytes(&self) -> u64 {
+        self.source_stamp.bytes
+    }
+}
+
 /// Only a missing/unlocatable source permits the documented study-prompt
 /// fallback. Unsafe objects, conflicting destinations and failed validation
 /// refuse before pause/archive, instead of silently choosing another action.
 pub(in crate::state) fn check(record: &Value, target_home: &Path) -> Result<Admission> {
-    check_until(record, target_home, Instant::now() + IO_TIME)
+    check_with(record, target_home, &Budget::new(None))
 }
 
-fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Admission> {
-    time_left(until)?;
+pub(in crate::state) fn check_with(record: &Value, target_home: &Path, budget: &Budget) -> Result<Admission> {
+    budget.check()?;
     let id = string(record, "conversation_id");
     if id.is_empty() {
         return Err("the session has no confirmed conversation to move".into());
@@ -262,17 +280,15 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
             "the conversation file is unavailable",
         ));
     }
-    match std::fs::symlink_metadata(&source) {
+    let (source_file, source_stamp) = match std::fs::symlink_metadata(&source) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Admission::Unavailable(
                 "the conversation file is unavailable",
             ))
         }
         Err(error) => return Err(error.to_string()),
-        Ok(_) => {
-            regular(&source, until)?;
-        }
-    }
+        Ok(_) => regular(&source, budget)?,
+    };
     let target = target_path(record, target_home, &source)?;
     if target == source {
         return Ok(Admission::Unavailable(
@@ -286,23 +302,29 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
         Ok(_) => {
-            let (file, original) = regular(&target, until)?;
+            let (file, original) = regular(&target, budget)?;
             destination_file = Some(file);
-            if digest(&target, until)? != digest(&source, until)? {
+            if original.bytes != source_stamp.bytes
+                || digest_pinned(original, budget, || regular(&target, budget))?
+                    != digest_pinned(source_stamp, budget, || regular(&source, budget))?
+            {
                 return Err(
                     "the target account already has a different copy of this conversation".into(),
                 );
             }
-            if regular(&target, until)?.1 != original {
+            if regular(&target, budget)?.1 != original {
                 return Err("the destination changed during preflight".into());
             }
             Some(original)
         }
     };
     directory.verify()?;
-    time_left(until)?;
+    budget.check()?;
     Ok(Admission::Ready(Box::new(Prepared {
         source,
+        source_stamp,
+        _source_file: source_file,
+        wire_limit: budget.wire_limit,
         target,
         destination,
         _destination_file: destination_file,
@@ -310,15 +332,18 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
     })))
 }
 
-pub(in crate::state) fn copy(prepared: &Prepared, admit: impl FnOnce() -> Result<()>) -> Result<Copy> {
-    if prepared.destination.is_some() {
-        // Reuse has no publication. Finish verifying the existing copy
-        // before admitting the launch.
-        let copied = copy_prepared(prepared, |_| Ok(()), |_| Ok(()))?;
-        admit()?;
-        return Ok(copied);
-    }
-    copy_prepared(prepared, |_| admit(), |_| Ok(()))
+/// Keep the state writer only over publication and the actual launch. The
+/// caller revalidates its selection under each fresh guard. Both files and
+/// their directory pins stay in custody until the final guard is acquired.
+pub(in crate::state) fn copy_guarded<G>(
+    prepared: &Prepared,
+    admit: impl Fn() -> Result<G>,
+) -> Result<(Copy, G)> {
+    transfer(prepared, |_| admit(), |_| Ok(()), &admit)
+}
+
+pub(in crate::state) fn copy(prepared: &Prepared) -> Result<Copy> {
+    copy_guarded(prepared, || Ok(())).map(|(copy, ())| copy)
 }
 
 /// The copied conversation in the target account, with the evidence needed to
@@ -356,13 +381,39 @@ pub(in crate::state) struct Frontier {
 
 #[cfg(target_os = "linux")]
 impl Frontier {
-    pub(super) fn verify(&self, record: &Value) -> Result<()> {
-        if Path::new(string(record, "transcript")) != self.path
-            || fingerprint(&self.path, Instant::now() + IO_TIME)? != self.fingerprint
+    pub(super) fn bytes(&self) -> u64 {
+        self.fingerprint.1.bytes
+    }
+
+    /// Hash outside Root. Keep the exact file open and bind the digest to
+    /// its Linux change time as well as its identity, length and mtime.
+    /// Pause and Archive can then check it cheaply under their writer lock.
+    pub(super) fn pin(&self) -> Result<impl Fn(&Value) -> Result<()> + '_> {
+        use std::os::unix::fs::MetadataExt;
+        let changed = "The original conversation changed after it was copied";
+        let budget = &Budget::new(None);
+        let (file, stamp) = regular(&self.path, budget)?;
+        let version = || -> Result<_> {
+            let m = file.metadata().map_err(|e| e.to_string())?;
+            Ok((m.ctime(), m.ctime_nsec()))
+        };
+        let before = version()?;
+        if stamp != self.fingerprint.1
+            || digest_pinned(stamp, budget, || regular(&self.path, budget))? != self.fingerprint.0
+            || version()? != before
         {
-            return Err("The original conversation changed after it was copied".into());
+            return Err(changed.into());
         }
-        Ok(())
+        Ok(move |record: &Value| {
+            let metadata = file.metadata().map_err(|e| e.to_string())?;
+            if Path::new(string(record, "transcript")) != self.path
+                || (metadata.ctime(), metadata.ctime_nsec()) != before
+                || regular(&self.path, &Budget::new(None))?.1 != stamp
+            {
+                return Err(changed.into());
+            }
+            Ok(())
+        })
     }
 }
 
@@ -376,11 +427,11 @@ impl Copy {
         if !self.created {
             return;
         }
-        let until = Instant::now() + IO_TIME;
+        let budget = &Budget::new(None);
         let Ok(file) = destination::open_for_removal(&self.directory, &self.name) else {
             return;
         };
-        if regular_stamp(&file, until) == Ok(self.identity)
+        if regular_stamp(&file, budget) == Ok(self.identity)
             && crate::platform::verify_private_file(&file).is_ok_and(|private| private)
         {
             let _ = destination::remove(file);
@@ -408,32 +459,46 @@ fn copy_before_publish(
     }
 }
 
+#[cfg(test)]
 fn copy_prepared(
     prepared: &Prepared,
     before_publish: impl FnOnce(&Path) -> Result<()>,
     before_verify: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Copy> {
-    let until = Instant::now() + IO_TIME;
+    transfer(prepared, before_publish, before_verify, || Ok(())).map(|(copy, ())| copy)
+}
+
+fn transfer<G>(
+    prepared: &Prepared,
+    before_publish: impl FnOnce(&Path) -> Result<G>,
+    before_verify: impl FnOnce(&Path) -> Result<()>,
+    before_launch: impl FnOnce() -> Result<G>,
+) -> Result<(Copy, G)> {
+    let budget = &Budget::new(prepared.wire_limit);
     let source = &prepared.source;
     let target = &prepared.target;
-    let (before, _source_stamp) = fingerprint(source, until)?;
+    let opened = regular(source, budget)?;
+    if opened.1 != prepared.source_stamp {
+        return Err("the conversation changed after preflight".into());
+    }
+    let source_digest = || digest_pinned(prepared.source_stamp, budget, || regular(source, budget));
     let held = prepared.directory.open()?;
     #[cfg(unix)]
     let mut publishing = false;
-    let copy = (|| -> Result<Copy> {
+    let copy = (|| -> Result<(Copy, G)> {
         let directory = held.last().unwrap_or_else(|| prepared.directory.anchor());
         let name = target
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("Invalid conversation filename")?;
+        let target_digest = |stamp| digest_pinned(stamp, budget, || regular_at(directory, name, budget));
         let mut retained = None;
-        let expected = if let Some(original) = prepared.destination {
-            if regular_at(directory, name, until)?.1 != original
-                || digest_at(directory, name, until)? != (before.clone(), original)
-            {
+        let (before, expected) = if let Some(original) = prepared.destination {
+            let before = source_digest()?;
+            if target_digest(original)? != before {
                 return Err("the preflight destination changed before copying".into());
             }
-            original
+            (before, original)
         } else {
             // Do not adopt even an identical late arrival. Publication below is
             // still atomically no-replace if an arrival races this observation.
@@ -441,12 +506,11 @@ fn copy_prepared(
                 return Err("a conversation destination appeared after preflight".into());
             }
             let mut staging = destination::Staging::create(directory)?;
-            let copied = read_regular(source, until, |bytes| {
+            // Establish the digest while writing. An independent source
+            // pass below must agree before these private bytes can appear.
+            let before = read_opened(opened, budget, || regular(source, budget), &mut |bytes| {
                 staging.file.write_all(bytes).map_err(|e| e.to_string())
             })?;
-            if copied != before {
-                return Err("the conversation changed while it was copied".into());
-            }
             staging.file.flush().map_err(|e| e.to_string())?;
             staging.file.sync_all().map_err(|e| e.to_string())?;
             let (identity, metadata) = crate::platform::FileIdentity::with_metadata(&staging.file)
@@ -455,31 +519,39 @@ fn copy_prepared(
                 identity,
                 bytes: metadata.len(),
             };
-            if digest(source, until)? != before {
+            if original.bytes != prepared.source_stamp.bytes {
+                return Err("the staged conversation length changed".into());
+            }
+            if source_digest()? != before {
                 return Err("the conversation changed while it was copied".into());
             }
             prepared.directory.verify()?;
             for directory in &held {
                 directory.verify()?;
             }
-            before_publish(target)?;
-            time_left(until)?;
+            let _publishing_guard = before_publish(target)?;
+            if regular(source, budget)?.1 != prepared.source_stamp {
+                return Err("the conversation changed before publication".into());
+            }
             // Publication can have succeeded even if its final checks fail.
             // Leave the destination tree intact once publication has started.
             #[cfg(unix)]
             { publishing = true; }
             staging.publish(name)?;
             retained = Some(staging);
-            original
+            (before, original)
         };
         before_verify(target)?;
-        if digest(source, until)? != before || digest_at(directory, name, until)? != (before.clone(), expected)
-        {
+        if source_digest()? != before || target_digest(expected)? != before {
             // Retain both the original and any replacement on uncertainty.
             return Err(
                 "the conversation changed while it was copied; inspect both accounts before retrying"
                     .into(),
             );
+        }
+        let guard = before_launch()?;
+        if regular(source, budget)?.1 != prepared.source_stamp {
+            return Err("the original conversation changed before launch".into());
         }
         // The admitted handle or the actual staged writer stays alive through
         // final name/object verification; same-byte replacements never stand in.
@@ -487,7 +559,7 @@ fn copy_prepared(
         for directory in &held {
             directory.verify()?;
         }
-        if regular_at(directory, name, until)?.1 != expected {
+        if regular_at(directory, name, budget)?.1 != expected {
             return Err("The original conversation destination changed at completion".into());
         }
         if let Some(staging) = &retained {
@@ -495,18 +567,18 @@ fn copy_prepared(
         }
         drop(retained);
 
-        time_left(until)?;
-        Ok(Copy {
+        budget.check()?;
+        Ok((Copy {
             path: target.clone(),
             created: prepared.destination.is_none(),
             identity: expected,
             #[cfg(target_os = "linux")]
-            source: Frontier { path: source.clone(), fingerprint: (before, _source_stamp) },
+            source: Frontier { path: source.clone(), fingerprint: (before, prepared.source_stamp) },
             #[cfg(windows)]
             directory: crate::state::repositories::directory::Directory::open(&directory.path)?,
             #[cfg(windows)]
             name: name.to_owned(),
-        })
+        }, guard))
     })();
     #[cfg(unix)]
     if !publishing {
@@ -532,7 +604,7 @@ mod tests {
         };
         assert!(!home.exists(), "preflight must not create the target home");
         let original_parent = prepared.directory.anchor().object().unwrap();
-        assert_eq!(copy(&prepared, || Ok(())).unwrap().path, prepared.target);
+        assert_eq!(copy(&prepared).unwrap().path, prepared.target);
         assert_eq!(
             prepared.directory.anchor().object().unwrap(),
             original_parent
@@ -575,28 +647,96 @@ mod tests {
     }
 
     #[test]
-    fn conversation_validation_has_a_byte_and_time_bound() {
+    fn switch_reads_only_the_pinned_length_and_rejects_growth_and_late_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("c1.jsonl");
+        let initial = 2 * 64 * 1024 + 17;
+        std::fs::write(&source, vec![b'x'; initial]).unwrap();
+        let mut received = 0;
+        let mut writer = std::fs::OpenOptions::new().append(true).open(&source).unwrap();
+        let result = read_regular(&source, &Budget::new(None), |chunk| {
+            assert!(chunk.len() <= 64 * 1024);
+            if received == 0 {
+                writer.write_all(b"later").unwrap();
+            }
+            received += chunk.len();
+            Ok(())
+        });
+        assert_eq!(received, initial);
+        assert!(result.unwrap_err().contains("changed"));
+        let record = json!({"agent":"codex","conversation_id":"c1","transcript":source});
+        let home = root.path().join("next");
+        let Admission::Ready(prepared) = check(&record, &home).unwrap() else { panic!() };
+        writer.write_all(b"new turn").unwrap();
+        assert!(copy(&prepared).unwrap_err().contains("changed"));
+        assert!(!prepared.target.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn frontier_rejects_in_place_edits_even_when_size_and_mtime_are_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("c1.jsonl");
+        std::fs::write(&source, b"before").unwrap();
+        let record = json!({"agent":"codex","conversation_id":"c1","transcript":source});
+        let copied = copy_checked(&record, &root.path().join("next")).unwrap();
+        let verify = copied.source.pin().unwrap();
+        verify(&record).unwrap();
+        let mtime = source.metadata().unwrap().modified().unwrap();
+        let mut writer = std::fs::OpenOptions::new().write(true).open(&source).unwrap();
+        // Wait for a new ctime tick on filesystems with coarse timestamps.
+        use std::os::unix::fs::MetadataExt;
+        let change = || {
+            let m = source.metadata().unwrap();
+            (m.ctime(), m.ctime_nsec())
+        };
+        let old = change();
+        let until = Instant::now() + Duration::from_secs(2);
+        writer.write_all(b"edited").unwrap();
+        while change() == old && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            writer.set_modified(mtime).unwrap();
+        }
+        writer.set_modified(mtime).unwrap();
+        assert!(verify(&record).is_err());
+        assert!(copied.source.pin().is_err());
+    }
+
+    #[test]
+    fn switch_pins_large_files_but_move_keeps_its_wire_and_time_limits() {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("c1.jsonl");
         let file = std::fs::File::create(&source).unwrap();
-        file.set_len(CONVERSATION_BYTES + 1).unwrap();
+        file.set_len((256 << 20) + 1).unwrap();
         let record =
             json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
         let next = root.path().join("next");
-        assert!(check(&record, &next).unwrap_err().contains("256 MiB"));
+        assert!(matches!(check(&record, &next).unwrap(), Admission::Ready(_)));
+        let wire = Budget::for_move(256 << 20);
+        assert!(check_with(&record, &next, &wire).unwrap_err().contains("256 MiB"));
+        assert!(digest(&source, &wire).unwrap_err().contains("move limit"));
         assert!(!next.exists());
         drop(file);
         std::fs::write(&source, "original").unwrap();
         let mut chunks = 0;
-        let until = Instant::now();
-        assert!(read_regular(&source, until, |_| {
+        let local = Budget::new(None);
+        let first = local.until.get() - Duration::from_secs(2);
+        local.until.set(first);
+        let hard = wire.until.get();
+        local.progress().unwrap();
+        wire.progress().unwrap();
+        assert!(local.until.get() > first);
+        assert_eq!(wire.until.get(), hard);
+        local.until.set(Instant::now());
+        assert!(local.progress().is_err());
+        assert!(read_regular(&source, &local, |_| {
             chunks += 1;
             Ok(())
         })
         .unwrap_err()
         .contains("time limit"));
         assert_eq!(chunks, 0);
-        assert!(check_until(&record, &next, until)
+        assert!(check_with(&record, &next, &local)
             .unwrap_err()
             .contains("time limit"));
         assert!(!next.exists());
@@ -640,7 +780,7 @@ mod tests {
         };
         std::fs::create_dir_all(prepared.target.parent().unwrap()).unwrap();
         std::fs::write(&prepared.target, "original").unwrap();
-        assert!(copy(&prepared, || Ok(()))
+        assert!(copy(&prepared)
             .unwrap_err()
             .contains("appeared after preflight"));
         assert_eq!(std::fs::read(&prepared.target).unwrap(), b"original");
@@ -872,7 +1012,7 @@ mod tests {
         let moved = root.path().join("original-directory");
         std::fs::rename(parent, &moved).unwrap();
         std::fs::create_dir(parent).unwrap();
-        assert!(copy(&prepared, || Ok(())).is_err(), "redirected directory must refuse");
+        assert!(copy(&prepared).is_err(), "redirected directory must refuse");
         assert!(!target.exists(), "replacement directory received a copy");
         assert_eq!(std::fs::read(&source).unwrap(), b"original");
     }
@@ -1087,7 +1227,7 @@ mod tests {
             // private leaf by handle and publish the replacement under that pin.
             let reader = fresh.directory.read_private(&fresh.name).unwrap();
             assert_eq!(
-                regular_stamp(&reader, Instant::now() + IO_TIME).unwrap(),
+                regular_stamp(&reader, &Budget::new(None)).unwrap(),
                 fresh.identity
             );
             let moved = fresh

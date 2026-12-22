@@ -841,6 +841,11 @@ pub fn invocation(
             if let Some(problem) = tag_problem(tag) {
                 return Err(problem.into());
             }
+            // Same-agent Switch can stream a multi-GiB local history on
+            // the selected computer. Keep a separate outer watchdog for
+            // an unresponsive filesystem, CLI or peer.
+            let continuation = matches!(agent.as_str(), "codex" | "claude")
+                && name.split('/').next() == Some(agent.as_str());
             let mut args = vec![
                 "switch".to_owned(),
                 name,
@@ -861,7 +866,11 @@ pub fn invocation(
                 "--expected-conversation-id".to_owned(),
                 target.conversation_id.clone(),
             ]);
-            (args, None, 90, 120, None)
+            if continuation {
+                (args, None, 900, 930, None)
+            } else {
+                (args, None, 90, 120, None)
+            }
         }
         Action::CompactContext => {
             if target.run_id.is_empty() || target.conversation_id.is_empty() {
@@ -4282,6 +4291,16 @@ mod tests {
             tag: "next".into(),
             archive,
         };
+        let continuation = Action::Switch {
+            agent: "claude".into(),
+            account_id: Some("next".into()),
+            tag: "next".into(),
+            archive: false,
+        };
+        for (host, copy, study) in [("", 900, 90), ("mac", 930, 120)] {
+            assert_eq!(invocation(&target(host), &continuation, "u").unwrap().timeout.as_secs(), copy);
+            assert_eq!(invocation(&target(host), &switch(None, false), "u").unwrap().timeout.as_secs(), study);
+        }
         for field in ["run", "conversation"] {
             let mut missing = target("");
             if field == "run" {

@@ -1385,12 +1385,12 @@ class NativeCodexStartup(StartupFixture):
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux Codex Switch observer')
 class NativeCodexArchiveSwitch(StartupFixture):
-    def switch_source(self, name, source, tag, *, account='next'):
+    def switch_source(self, name, source, tag, *, account='next', timeout=28):
         argv = [str(test_pause.HGS), 'switch', name, '--agent', 'codex', '--account', account, '-n', tag]
         if source is not None:
             argv += ['--expected-run-id', source['run_id'],
                      '--expected-conversation-id', source['conversation_id']]
-        return subprocess.run(argv, env=self.env, text=True, capture_output=True, timeout=28)
+        return subprocess.run(argv, env=self.env, text=True, capture_output=True, timeout=timeout)
 
     def switch_journal(self):
         directory = self.root / 'state/switch-handoffs'
@@ -1621,6 +1621,43 @@ exec {tmux} "$@"
 
     def test_archive_switch_waits_and_transfers_the_original_name(self):
         self.archive_switch('ready')
+
+    def test_archive_switch_with_a_half_gibibyte_rollout(self):
+        self.launch()
+        self.deliver_first()
+        self.until('Expected the original message and its automatic title',
+                   lambda: len(self.server.requests) >= 2)
+        requests = list(self.server.requests)
+        source = self.binding(self.name)
+        history = Path(source['transcript'])
+        self.hgs('account', 'add', 'next', '--provider', 'codex')
+        profile = self.root / 'cfg/accounts/next'
+        config = (self.native_home / 'config.toml').read_text()
+        (profile / 'config.toml').write_text(config.replace('hooks=true', 'hooks=false'))
+        # Valid native events with an ignored extension keep model context small.
+        event = dict(timestamp='2026-12-22T00:00:00.000Z', type='event_msg',
+                     payload=dict(type='token_count', info=None, rate_limits=None,
+                                  fixture='x' * (256 << 10)))
+        line = (json.dumps(event) + '\n').encode()
+        with history.open('ab') as out:
+            for _ in range(2048):
+                out.write(line)
+
+        def digest(path):
+            with path.open('rb') as f:
+                return hashlib.file_digest(f, 'sha256').digest()
+
+        before = digest(history)
+        result = self.switch_source(self.name, source, self.name.split('/')[-1], timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('hgs: archived ' + self.name, result.stdout)
+        [copy] = (profile / 'sessions').rglob(history.name)
+        self.assertEqual(digest(copy), before)
+        self.assertEqual(digest(history), before)
+        current = self.binding(self.name)
+        self.assertEqual((current['account_id'], current['fork_parent_id']),
+                         ('next', source['conversation_id']))
+        self.assertEqual(self.server.requests, requests)
 
     def test_archive_switch_waits_and_uses_the_explicit_name(self):
         self.archive_switch('ready', 'next-name')

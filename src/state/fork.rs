@@ -623,22 +623,48 @@ fn start_in(
         }
         println!("{}", backend::current().describe(&backend::DryRun::Start(&spec)));
     } else {
-        // A live agent can start a job while history is being staged, even
-        // under Root. Refuse while only the private staging file exists.
-        let copied = switch.as_ref().map(|switch| {
-            switch::transfer::copy(switch.transfer, || {
-                if let Some(proof) = restored {
-                    if let Some(source) = &source {
-                        source.check(name)?;
-                    }
-                    let current = read(name)?;
-                    let live_pane = terminal_live(&live()?, &current)?;
-                    let current = proof.check(&current, live_pane)?;
-                    return check_background_work(Some(&current));
+        // A history can span many GiB. Never block every other session's
+        // hooks on the scan, copy, fsync or verification. At both publication
+        // and launch admit only the original selection and terminal layout.
+        let (copied, _launch_guard) = if let Some(switch) = &switch {
+            let selected = source.as_ref().ok_or(SOURCE_CHANGED)?;
+            drop(_guard);
+            let (copied, guard) = switch::transfer::copy_guarded(switch.transfer, || {
+                let guard = lock(None)?;
+                selected.check(name)?;
+                let current = read(name)?;
+                if let Some(scope) = scope { scope.check(&current)?; }
+                let snapshot = live()?;
+                let still_live = terminal_live(&snapshot, &current)?;
+                if still_live != live_pane || snapshot.contains_key(&spec.name) {
+                    return Err(SOURCE_CHANGED.into());
                 }
-                check_background_work(live_source.as_ref())
-            })
-        }).transpose()?;
+                if creation {
+                    if !launch_identity::writer_enabled_here() {
+                        return Err(launch_identity::WRITER_CLOSED.into());
+                    }
+                    #[cfg(unix)]
+                    storage::owner_transfer::refuse_pending(&current)?;
+                    let layout = launch_identity::Layout::for_creation(&target, snapshot.contains_key(&target))?;
+                    if layout.count(&allocation) != count {
+                        return Err(SOURCE_CHANGED.into());
+                    }
+                } else if storage::label_taken(&target) {
+                    return Err("The Switch target is now occupied; the original was kept".into());
+                }
+                let config = crate::config::Config::load().map_err(|e| e.to_string())?;
+                let (_, home) = crate::accounts::launch_home(&config, &switch.account.id, &agent)
+                    .map_err(|e| e.message)?;
+                if home != switch.account.recorded_home || !Path::new(&spec.cwd).is_dir() {
+                    return Err(SOURCE_CHANGED.into());
+                }
+                switch_preflight(&current, &snapshot, still_live, restored)?;
+                Ok(guard)
+            })?;
+            (Some(copied), guard)
+        } else {
+            (None, _guard)
+        };
         #[cfg(target_os = "linux")]
         if let Some((handoff, _, _)) = switch.as_mut().and_then(|s| s.handoff.as_mut()) {
             handoff.admit(copied.as_ref().ok_or("Switch copy proof is unavailable")?)?;
