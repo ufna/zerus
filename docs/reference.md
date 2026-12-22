@@ -2578,6 +2578,13 @@ line and **Show report** for the full Markdown, and a message from another
 Claude session a **Message from** notice with its full text. Search and the
 session's last request ignore all three.
 
+Activity keeps tool, response and context compaction failures visible as separate
+entries even with **Detailed output** off. This includes failures during a
+keep-warm turn. When a full journal page leaves the concise view too short to
+scroll, Activity reads up to three earlier pages in the background. It stops
+when the view scrolls or a read makes no progress. **Read earlier activity**
+remains available for manual paging.
+
 The owner-only `events.sqlite3` journal sits with session records on the agent host
 and retains about 50,000 events per machine. Excerpts can contain project data.
 Pause/resume continues the same conversation journal. Selected Activity normally
@@ -12140,8 +12147,13 @@ rows. Only one such restart a minute skips the delay; another within that minute
 waits like any failure.
 
 A frame is at most 1 MiB including its newline. An event too large for a frame
-is cut with `"truncated": true`, and an oversized summary loses the oldest items
-of its largest lists, named in `stream_truncated`; `inspect` returns them whole.
+is cut with `"truncated": true`. An oversized summary drops the redundant
+`active_tools` map first, then trims the oldest items of its largest lists.
+`stream_truncated` names the affected fields. If the remaining fields alone
+exceed the budget, a minimal frame with `stream_truncated: true` keeps identity,
+the complete Codex receipt page with its continuation when it fits, and as much
+recent conversation as space permits. This frame cannot establish that the agent
+has stopped or that it can receive input. `inspect` returns the full summary.
 The outgoing queue holds 4 MiB. When the client reads slowly, catalog changes
 and summaries coalesce per key. When the queue overflows, the topic receives
 `gap` (`overflow`) and a fresh snapshot once the client catches up. Control lines

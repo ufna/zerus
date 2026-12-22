@@ -258,11 +258,61 @@ pub(super) fn shrink_event(event: &mut Value, limit: usize) {
     }
 }
 
-/// Fits a summary in `limit` encoded bytes: the largest lists lose their oldest
-/// half until it fits, and `stream_truncated` names them. A client reads the
-/// whole summary with `hgs inspect`.
+/// If even the non-list fields overflow, keep the receipt page and the two
+/// display windows. Never infer live readiness from this partial state.
+fn minimal_state(value: &mut Value, limit: usize) -> Value {
+    let keep = |key: &str| value.get(key).cloned().unwrap_or(Value::Null);
+    let mut minimal = json!({"name":keep("name"),"run_id":keep("run_id"),"conversation_id":keep("conversation_id"),
+        "tracked":keep("tracked"),"stream_truncated":true});
+    // Dropping any single receipt would strand it behind the continuation.
+    if let (Some(rows), Some(cursor)) =
+        (value.get("codex_queued_messages"), value.get("codex_queue_projection"))
+    {
+        minimal["codex_queued_messages"] = rows.clone();
+        minimal["codex_queue_projection"] = cursor.clone();
+        if encoded_len(&minimal) > limit {
+            let fields = minimal.as_object_mut().unwrap();
+            fields.remove("codex_queued_messages");
+            fields.remove("codex_queue_projection");
+        }
+    }
+    for key in ["message_events", "provider_messages"] {
+        if let Some(rows) = value.get_mut(key).filter(|rows| rows.is_array()) {
+            minimal[key] = rows.take();
+        }
+    }
+    minimal
+}
+
+/// Fit one Watch frame. The current tool has its own summary, so shed the
+/// redundant tool map before cutting conversation history.
 pub(super) fn shrink_state(value: &mut Value, limit: usize) {
+    if encoded_len(value) <= limit {
+        return;
+    }
     let mut cut_lists = Vec::new();
+    if value["active_tools"].as_object().is_some_and(|tools| !tools.is_empty()) {
+        value.as_object_mut().unwrap().remove("active_tools");
+        cut_lists.push("active_tools".to_owned());
+        value["stream_truncated"] = json!(cut_lists);
+    }
+    // Detect an oversized fixed part before destructively trimming the lists.
+    // Otherwise an unrelated large field consumes every last visible reply.
+    let size = encoded_len(value);
+    if size <= limit {
+        return;
+    }
+    let trimmable = |key: &str, rows: &Value| {
+        !matches!(key, "codex_queued_messages" | "stream_truncated")
+            && rows.as_array().is_some_and(|items| !items.is_empty())
+    };
+    let removable: usize = value.as_object().into_iter().flatten()
+        .filter(|(key, rows)| trimmable(key, rows))
+        .map(|(_, rows)| encoded_len(rows) - 2)
+        .sum();
+    if size - removable > limit {
+        *value = minimal_state(value, limit);
+    }
     for _ in 0..64 {
         if encoded_len(value) <= limit {
             break;
@@ -270,10 +320,7 @@ pub(super) fn shrink_state(value: &mut Value, limit: usize) {
         let Some(object) = value.as_object_mut() else { break };
         let largest = object
             .iter()
-            .filter(|(key, value)| {
-                key.as_str() != "codex_queued_messages"
-                    && value.as_array().is_some_and(|items| !items.is_empty())
-            })
+            .filter(|(key, rows)| trimmable(key, rows))
             .map(|(key, value)| (key.clone(), encoded_len(value)))
             .max_by_key(|(_, len)| *len);
         let Some((key, _)) = largest else { break };
@@ -281,30 +328,18 @@ pub(super) fn shrink_state(value: &mut Value, limit: usize) {
             let drop = items.len().div_ceil(2);
             items.drain(..drop);
         }
-        if !cut_lists.contains(&key) {
+        if value["stream_truncated"] != true && !cut_lists.contains(&key) {
             cut_lists.push(key);
+            value["stream_truncated"] = json!(cut_lists);
         }
     }
     if encoded_len(value) > limit {
-        let keep = |key: &str| value.get(key).cloned().unwrap_or(Value::Null);
-        let mut minimal = json!({"name":keep("name"),"run_id":keep("run_id"),"conversation_id":keep("conversation_id"),
-            "tracked":keep("tracked"),"stream_truncated":true});
-        // This byte-bounded page and its signed continuation are indivisible.
-        // Dropping any row would strand it behind the continuation.
-        if let (Some(rows), Some(cursor)) =
-            (value.get("codex_queued_messages"), value.get("codex_queue_projection"))
-        {
-            minimal["codex_queued_messages"] = rows.clone();
-            minimal["codex_queue_projection"] = cursor.clone();
-            if encoded_len(&minimal) > limit {
-                let fields = minimal.as_object_mut().unwrap();
-                fields.remove("codex_queued_messages");
-                fields.remove("codex_queue_projection");
-            }
-        }
-        *value = minimal;
-    } else if !cut_lists.is_empty() {
-        value["stream_truncated"] = json!(cut_lists);
+        *value = minimal_state(value, limit);
+        // The bounded trim loop exhausted its budget or even the empty
+        // array keys would crowd out the indivisible receipt page.
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("message_events");
+        fields.remove("provider_messages");
     }
 }
 
@@ -402,6 +437,42 @@ mod tests {
             assert_eq!(summary["codex_queued_messages"], rows);
             assert_eq!(summary["codex_queue_projection"], page);
         }
+    }
+
+    #[test]
+    fn a_large_tool_map_cannot_displace_the_conversation_or_session_status() {
+        let messages = json!([{"type":"UserPromptSubmit","seq":5,"detail":"Progress?"}]);
+        let replies = json!([{"type":"AgentMessage","detail":"Running tests"}]);
+        let mut state = json!({"name":"codex/p/t","run_id":"r","conversation_id":"c","tracked":true,
+            "runtime_state":"live","process_state":"running","current_tool":"Bash",
+            "active_tools":{"tool":{"detail":"x".repeat(4_000)}},
+            "message_events":messages,"provider_messages":replies});
+        shrink_state(&mut state, 1_000);
+        assert!(encoded_len(&state) <= 1_000);
+        assert_eq!(state["stream_truncated"], json!(["active_tools"]));
+        assert_eq!(state["runtime_state"], "live");
+        assert_eq!(state["process_state"], "running");
+        assert_eq!(state["current_tool"], "Bash");
+        assert_eq!(state["message_events"], messages);
+        assert_eq!(state["provider_messages"], replies);
+    }
+
+    #[test]
+    fn minimal_state_preserves_recent_messages_alongside_the_receipt_page() {
+        let mut state = json!({"name":"codex/p/t","run_id":"r","conversation_id":"c","tracked":true,
+            "prompt":"x".repeat(4_000),"runtime_state":"live","process_state":"running",
+            "codex_queued_messages":[{"at":2,"detail":"offer"}],"codex_queue_projection":{"next_cursor":"signed"},
+            "message_events":[{"type":"UserPromptSubmit","seq":5,"detail":"Progress?"}],
+            "provider_messages":[{"type":"AgentMessage","detail":"x".repeat(2_000)},
+                {"type":"AgentMessage","detail":"Running tests"}]});
+        shrink_state(&mut state, 1_000);
+        assert!(encoded_len(&state) <= 1_000);
+        assert_eq!(state["stream_truncated"], true);
+        assert_eq!(state["message_events"][0]["seq"], 5);
+        assert_eq!(state["provider_messages"], json!([{"type":"AgentMessage","detail":"Running tests"}]));
+        assert_eq!(state["codex_queued_messages"][0]["detail"], "offer");
+        assert_eq!(state["codex_queue_projection"]["next_cursor"], "signed");
+        assert!(state.get("runtime_state").is_none());
     }
 
     #[test]

@@ -1114,6 +1114,8 @@ it("keeps live Activity concise until detailed output is enabled", async () => {
       { seq: 4, type: "PostToolUse", tool: "Bash", detail: "Internal result" },
       { seq: 5, type: "AgentMessage", detail: "Agent reply" },
       { seq: 6, type: "PermissionRequest", tool: "Write", detail: "Needs approval" },
+      { seq: 7, type: "PostToolUseFailure", tool: "Write", detail: "Disk full" },
+      { seq: 8, type: "PostToolUse", tool: "Write", detail: "Internal retry result" },
     ] } },
     { computer: "", key, kind: "state", payload: { rev: 2, value: {
       run_id: row.run_id, conversation_id: row.conversation_id, current_tool: "Live tool", activity: "tool",
@@ -1140,6 +1142,9 @@ it("keeps live Activity concise until detailed output is enabled", async () => {
     expect(host.querySelector(".cmp-live-detail")).toBeNull();
   });
   const reply = scroller.querySelector(".act-msg.k-agent");
+  const failure = () => [...scroller.querySelectorAll(".act-tools.warn")].filter(row => row.textContent?.includes("Tool failed / Write"));
+  expect(failure()).toHaveLength(1);
+  expect(failure()[0].textContent).toContain("Disk full");
   expect(scroller.querySelector(".act-thinking, .act-tools:not(.warn)")).toBeNull();
   expect(copied()).not.toContain("Internal");
 
@@ -1149,6 +1154,7 @@ it("keeps live Activity concise until detailed output is enabled", async () => {
   const thinking = () => scroller.querySelector<HTMLButtonElement>(".act-thinking button");
   await vi.waitFor(() => expect(thinking()?.getAttribute("aria-expanded")).toBe("false"));
   expect(scroller.textContent).toContain("1 tool call");
+  expect(failure()).toHaveLength(1);
   expect(host.querySelector(".cmp-live-detail")?.textContent).toBe("Live tool");
   expect(copied()).not.toContain("Internal reasoning");
   thinking()!.click();
@@ -1159,6 +1165,7 @@ it("keeps live Activity concise until detailed output is enabled", async () => {
   expect(flag("workspace/activityDetailedOutput")).toBe(false);
   await vi.waitFor(() => expect(thinking()).toBeNull());
   expect(scroller.querySelector(".act-msg.k-agent")).toBe(reply);
+  expect(failure()).toHaveLength(1);
   expect(copied()).not.toContain("Internal");
   details.click();
   await vi.waitFor(() => expect(thinking()?.getAttribute("aria-expanded")).toBe("false"));
