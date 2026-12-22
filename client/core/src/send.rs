@@ -402,6 +402,14 @@ pub fn start_question(session: &Session, context: &str) -> StartQuestion {
             options: options.into_iter().take(1).collect(),
         };
     }
+    if !session.resumable && session.conversation_id.is_empty() {
+        return StartQuestion {
+            title: crate::text!("Start the session to send?"),
+            text,
+            informative: crate::text!("Zerus has no confirmed conversation to resume. Start fresh opens a new conversation in the same folder with the same account and model."),
+            options: options.into_iter().filter(|option| option.enabled).collect(),
+        };
+    }
     StartQuestion {
         title: crate::text!("Start the session to send?"),
         text,
@@ -617,12 +625,15 @@ impl StartSend {
         {
             return Step::Cancelled(CHANGED.into());
         }
-        let same_conversation = conversation == self.session.conversation_id;
-        let unexpected = if self.choice == StartChoice::Fresh {
-            same_conversation
-        } else {
-            !conversation.is_empty() && !same_conversation
-        };
+        // Two empty IDs never prove that the new run reopened the old
+        // conversation. Only the verified first-message prompt below can
+        // admit input while the new conversation is still unknown.
+        let unexpected = !conversation.is_empty()
+            && if self.choice == StartChoice::Fresh {
+                conversation == self.session.conversation_id
+            } else {
+                conversation != self.session.conversation_id
+            };
         if unexpected {
             return Step::Cancelled(
                 "The agent opened an unexpected conversation. Your draft was kept without sending."
@@ -1176,6 +1187,58 @@ mod continuation_tests {
             cleanup: None,
         });
         start
+    }
+
+    #[test]
+    fn sending_before_the_first_conversation_offers_only_a_fresh_start() {
+        let session = Session {
+            conversation_id: String::new(),
+            resumable: false,
+            ..stopped()
+        };
+        assert!(can_start_stopped(&session, false));
+        let question = start_question(&session, "");
+        assert_eq!(question.options.len(), 1);
+        assert_eq!(question.options[0].choice, StartChoice::Fresh);
+        assert!(question.options[0].enabled);
+        assert!(question
+            .informative
+            .english()
+            .contains("no confirmed conversation"));
+        let (mut start, _) = StartSend::begin(
+            &session,
+            Some(&session),
+            false,
+            StartChoice::Fresh,
+            draft(),
+            &draft(),
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(
+            start.prepared(true, Some(&session), None, false),
+            Step::Run(Action::StartFresh)
+        );
+        start.start_finished(&Outcome::Done {
+            receipt: Value::Null,
+            cleanup: None,
+        });
+        let mut details = ready("run-1", "");
+        details["first_message_can_send"] = json!(true);
+        assert_eq!(
+            start.inspected(&details, &draft(), false, false, 1.0),
+            Step::Idle
+        );
+        details = ready("run-2", "");
+        assert_eq!(
+            start.inspected(&details, &draft(), false, false, 2.0),
+            Step::Idle
+        );
+        details["first_message_can_send"] = json!(true);
+        assert!(matches!(
+            start.inspected(&details, &draft(), false, false, 3.0),
+            Step::Send { run_id, conversation_id, .. } if run_id == "run-2" && conversation_id.is_empty()
+        ));
     }
 
     #[test]

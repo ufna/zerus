@@ -708,7 +708,7 @@ fn saved_row(record: &Value, shared: &SavedInputs<'_>, counts: bool) -> Value {
     fields.entry("state").or_insert_with(|| {
         json!(if record["paused"] == true { "paused" } else { "stopped" })
     });
-    fields.entry("resumable").or_insert(Value::Bool(true));
+    fields.entry("resumable").or_insert_with(|| json!(!string(record, "conversation_id").is_empty()));
     if !counts {
         read_marks::enrich_listing(
             &mut row,
@@ -1091,8 +1091,12 @@ pub(in crate::state) fn merge(
                         continue;
                     }
                 }
+                if terminal_live(&snapshot, &record).unwrap_or(false) {
+                    continue;
+                }
                 if string(&record, "conversation_id").is_empty()
-                    || terminal_live(&snapshot, &record).unwrap_or(false)
+                    && !record["_listing"]["saved_before_first_message"].as_bool()
+                        .unwrap_or_else(|| lifecycle::saved_before_first_message(&record))
                 {
                     continue;
                 }

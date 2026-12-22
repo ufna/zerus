@@ -1540,6 +1540,24 @@ it.each([
   })]);
 });
 
+it("offers only a guarded fresh start when the saved session has no confirmed conversation", async () => {
+  const row = { ...fixtureRow(), state: "stopped", status: "paused", conversation_id: null,
+    process_state: "exited", resumable: false, allowed_actions: ["rename", "terminate", "forget"] };
+  await open(row);
+  expect(host.querySelector('.dh-actions [aria-label="Resume session"]')).toBeNull();
+  const writes = recordSessionActions();
+  host.querySelector<HTMLButtonElement>('.dh-actions [aria-label="Start fresh…"]')!.click();
+  await flush();
+  expect(host.querySelector("#action-dlg-body")?.textContent).toContain("no confirmed conversation to resume");
+  expect(writes).toEqual([]);
+  host.querySelector<HTMLButtonElement>('dialog[aria-labelledby="action-dlg-title"] button.solid-danger')!.click();
+  await flush();
+  expect(writes).toEqual([expect.objectContaining({
+    target: { computer: "", name: row.name, run_id: row.run_id, conversation_id: "" },
+    action: { kind: "start_fresh" },
+  })]);
+});
+
 it("keeps the context button in place and confirms Start fresh for the selected stopped session", async () => {
   const row = fixtureRow();
   await open(row);

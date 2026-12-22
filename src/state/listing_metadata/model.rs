@@ -292,6 +292,12 @@ impl Seed {
                 || record["agent"]=="kimi" || record["subagents"].as_object().is_some_and(|children|children.values().any(|child| ["working","finished"].contains(&string(child,"state")))),
             "system_prompt":journal::system_prompt(string(record,"prompt")).is_some(),
         }));
+        // The recipe is private. Cache only the display decision for launches
+        // that might need a Saved row before their first native event.
+        if record["startup_kind"] == "new" && string(record, "conversation_id").is_empty() {
+            out.get_mut("_listing").unwrap()["saved_before_first_message"] =
+                json!(lifecycle::saved_before_first_message(record));
+        }
         for (key, fields) in [
             ("pending_settings", &["request_id", "model", "effort"][..]),
             (
@@ -518,6 +524,9 @@ pub(super) fn deferred(record: &Value) -> bool {
     classification["projection_deferred"] == true
         || classification["active_tools_deferred"] == true
         || classification["subagents_deferred"] == true
+        // Older v4 seeds stripped the recipe without recording the decision.
+        || (record["startup_kind"] == "new" && string(record, "conversation_id").is_empty()
+            && !classification["saved_before_first_message"].is_boolean())
 }
 
 // Only the display-page reader accepts the distinct damaged-file envelope.

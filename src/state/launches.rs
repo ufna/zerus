@@ -42,7 +42,7 @@ const LISTED: usize = 32;
 /// conversation reports how: the desktop's own startup time, after which its
 /// placeholder no longer says "Starting…". What the screen of a run that
 /// lasted longer showed last is not why it could not start.
-const STARTUP: Duration = Duration::from_secs(120);
+pub(super) const STARTUP: Duration = Duration::from_secs(120);
 /// What an ended launch keeps of its screen: its last lines.
 const LINES: usize = 8;
 const BYTES: usize = 2048;

@@ -901,7 +901,8 @@ fn merge_listing_archives_inner(
                 continue;
             }
         }
-        if string(&record, "conversation_id").is_empty() {
+        let resumable = !string(&record, "conversation_id").is_empty();
+        if !resumable && !lifecycle::saved_before_first_message(&record) {
             continue;
         }
         // Only the session's own launch still starting keeps its saved row
@@ -914,7 +915,7 @@ fn merge_listing_archives_inner(
         let mut session = json!({"name": name, "cmd": record["agent"],
             "project": parts.get(1), "tag": parts.get(2), "attached": 0, "clients": [],
             "created": record["created"], "state": if record["paused"].as_bool().unwrap_or(false) {"paused"} else {"stopped"},
-            "resumable": true});
+            "resumable": resumable});
         let Value::Object(summary) = journal::listing_summary(&record, false, None, replies) else {
             unreachable!("listing summaries are objects")
         };
