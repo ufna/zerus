@@ -1496,8 +1496,7 @@ impl Worker {
                     || text(&operation, "launch_id") != session.launch_id
                     || text(&operation, "host") != host
                     || text(&operation, "cmd") != session.cmd
-                    || text(&operation, "tag")
-                        != session.name.splitn(3, '/').nth(2).unwrap_or_default()
+                    || !session.matches_tag(text(&operation, "tag"))
                 {
                     continue;
                 }
@@ -2437,6 +2436,7 @@ mod tests {
     fn session(launch: &str) -> BindingSession {
         BindingSession {
             launch_id: launch.into(),
+            session_id: String::new(),
             cmd: "codex".into(),
             name: "codex/repo/created".into(),
             state: "running".into(),
@@ -4446,6 +4446,35 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_title_binds_the_new_address_only_with_its_own_session_id() {
+        let fake = Fake::new();
+        let host = fake.host();
+        let id = admitted(&host, plan());
+        state(&host, &id, "confirming");
+        let launch = text(&operation(&host, &id), "launch_id").to_owned();
+        let mut next = session(&launch);
+        let sid = uuid::Uuid::new_v4().to_string();
+        next.name = creation::addressed_name(&next.name, &sid).unwrap();
+        next.session_id = uuid::Uuid::new_v4().to_string();
+        let listing = |row| BindingListing {
+            online: true,
+            sessions: vec![session("another-launch"), row],
+            ..Default::default()
+        };
+        check(&host, &fake, &id, listing(next.clone()));
+        assert_eq!(text(&operation(&host, &id), "state"), "confirming");
+        assert!(lock(&fake.probe.bound).is_empty());
+        next.session_id = sid;
+        check(&host, &fake, &id, listing(next.clone()));
+        state(&host, &id, "bound");
+        wait("the duplicate title's address", || {
+            !lock(&fake.probe.bound).is_empty()
+        });
+        assert_eq!(*lock(&fake.probe.bound), [next.name]);
+        fake.stop(host);
+    }
+
+    #[test]
     fn mismatched_offline_archived_or_missing_rows_do_not_bind_or_relaunch() {
         let fake = Fake::new();
         let host = fake.host();
@@ -5075,6 +5104,7 @@ mod tests {
             listing.sessions,
             [BindingSession {
                 launch_id: "b".into(),
+                session_id: String::new(),
                 cmd: "codex".into(),
                 name: "codex/p/b".into(),
                 state: "running".into()

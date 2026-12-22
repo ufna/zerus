@@ -1057,10 +1057,9 @@ class StartupFixture(test_pause.Harness):
     def inspect(self):
         return json.loads(self.hgs('inspect', self.name))
 
-    def deliver_first(self):
+    def deliver_first(self, text='Synthetic first native message.'):
         self.until('Fresh native composer must accept its first message',
                    lambda: self.inspect().get('first_message_can_send'))
-        text = 'Synthetic first native message.'
         request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
                        expected_conversation_id='', text=text)
         argv = [str(test_pause.HGS), 'send', self.name, '--json']
@@ -1142,6 +1141,32 @@ class NativeCodexStartup(StartupFixture):
     def test_fresh_native_launch_reaches_its_first_turn_through_the_real_hooks(self):
         self.launch()
         self.deliver_first()
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'Unix terminal addresses')
+    def test_second_launch_with_the_same_title_delivers_to_its_own_codex(self):
+        self.launch()
+        self.deliver_first()
+        first = self.name
+        original = self.binding(first)
+        launch = str(uuid.uuid4())
+        output = self.hgs('codex', 'p', '--new', '-n', 'startup', '-d',
+                          '--launch-id', launch, '--account', 'native-codex', '--',
+                          '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust')
+        self.name = output.split('hgs: started ')[-1].strip()
+        self.assertNotEqual(first, self.name)
+        self.run_id = self.until('Second supervisor', lambda: self.binding(self.name).get('run_id'))
+        second = self.binding(self.name)
+        self.assertEqual(second['launch_id'], launch)
+        self.assertEqual(self.name, first + '--sid-' + second['session_id'])
+        self.assertNotEqual(self.run_id, original['run_id'])
+        text = 'Only the second session should receive this message.'
+        self.deliver_first(text)
+        self.assertNotEqual(self.binding(self.name)['conversation_id'], original['conversation_id'])
+        self.assertEqual(sum(r['texts'][-1:] == [text] for r in self.server.requests), 1)
+        first_view = json.loads(self.hgs('inspect', '--session-id', original['session_id']))
+        self.assertEqual(first_view['run_id'], original['run_id'])
+        self.assertNotIn(text, json.dumps(first_view['events']))
+        self.assertIn(text, json.dumps(self.inspect()['events']))
 
     def test_first_native_turn_after_terminal_resize(self):
         config = self.native_home / 'config.toml'

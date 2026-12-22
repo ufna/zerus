@@ -160,6 +160,24 @@ pub fn canonical_uuid(text: &str) -> bool {
     uuid_digits(text) == Some(text) && !text.chars().any(|c| c.is_ascii_uppercase())
 }
 
+/// A separate terminal address lets older peers and hooks keep using an exact
+/// name even when more than one session has the same user-facing title.
+/// Only the owning session can shorten its address for presentation.
+pub fn addressed_name(name: &str, session_id: &str) -> Option<String> {
+    if !canonical_uuid(session_id) {
+        return None;
+    }
+    let address = format!("{name}--sid-{session_id}");
+    crate::desktop::creation_launch::session_name(&address).then_some(address)
+}
+
+pub fn addressed_tag<'a>(name: &'a str, session_id: &str) -> Option<&'a str> {
+    let tag = name.splitn(3, '/').nth(2)?;
+    let (title, id) = tag.rsplit_once("--sid-")?;
+    (id == session_id && canonical_uuid(id) && crate::actions::tag_problem(title).is_none())
+        .then_some(title)
+}
+
 /// A repository address the journal may keep: anything without `://`, or a
 /// URL with no password, query or fragment and no user name except over
 /// ssh.
@@ -759,9 +777,19 @@ pub fn creation_directory(exit: Exit, verified: bool) -> Result<Value, String> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BindingSession {
     pub launch_id: String,
+    pub session_id: String,
     pub cmd: String,
     pub name: String,
     pub state: String,
+}
+
+impl BindingSession {
+    /// Completing a creation also requires the exact launch, computer and
+    /// agent. Never accept a display field, prefix or partial ID as evidence.
+    pub fn matches_tag(&self, tag: &str) -> bool {
+        let actual = self.name.splitn(3, '/').nth(2).unwrap_or_default();
+        actual == tag || addressed_tag(&self.name, &self.session_id) == Some(tag)
+    }
 }
 
 /// A launch that ended before it acquired a listed session (HgsClient.cpp:279).
@@ -832,6 +860,7 @@ pub fn binding_listing(exit: Exit) -> Result<BindingListing, String> {
             .filter(|row| row.is_object())
             .map(|row| BindingSession {
                 launch_id: text(row, "launch_id").into(),
+                session_id: text(row, "session_id").into(),
                 cmd: text(row, "cmd").into(),
                 name: text(row, "name").into(),
                 state: row

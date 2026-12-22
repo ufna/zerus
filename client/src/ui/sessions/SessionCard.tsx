@@ -1,3 +1,4 @@
+import { shortSessionId } from "./session-address";
 import { sessionTitle } from "../../store/rename";
 import { statusMotion } from "./row-motion";
 import { advisorBinding, type AdvisorBinding } from "../../bridge";
@@ -606,6 +607,7 @@ export function SessionCard(props: {
             the crossed bell right after it (owner, 2026-11-08). */}
         <Show when={!s().discovered && s().parent?.state === "live" && !props.fromParent}><SupervisedMark session={s()} /></Show>
         <span class="sc-title ell" style={titleReserve(sessionTitle(s()), 72)} title={s().name}>{sessionTitle(s())}</span>
+        <Show when={shortSessionId(s())}>{(id) => <small class="session-address-id" title={s().name}>{id()}</small>}</Show>
         <FavoriteMark session={s()} />
         <AdvisorMark session={s()} onOpen={props.onOpenAdvisor} />
         <Show when={s().muted}><Icon name="mute" size={14} class="sc-mute" /></Show>
@@ -827,6 +829,7 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
       <Show when={!s().discovered && s().parent?.state === "live"}><SupervisedMark session={s()} /></Show>
       <span class="sc-title ell" title={described.title()} onPointerEnter={described.enter} onPointerLeave={described.leave}>{sessionTitle(s())}</span>
       <span class="cc-title-marks">
+        <Show when={shortSessionId(s())}>{(id) => <small class="session-address-id" title={s().name}>{id()}</small>}</Show>
         <FavoriteMark session={s()} />
         <AdvisorMark session={s()} onOpen={props.onOpenAdvisor} />
         <Show when={s().muted}><Icon name="mute" size={14} class="sc-mute" /></Show>

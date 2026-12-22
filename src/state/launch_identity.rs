@@ -3,6 +3,7 @@
 use super::*;
 
 pub(crate) mod helper;
+pub(crate) mod address;
 
 /// Distinct from the creation request's HGS_LAUNCH_ID. An old caller may
 /// inherit HGS_SESSION_ID, so that variable alone cannot allocate a new row.

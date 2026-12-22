@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { toSession } from "../../store/catalog";
+import { shortSessionId, visibleName } from "./session-address";
 import {
-  canStartStopped, headerClearSlot, sessionIdentity, copyState, detailsFromInspection, freshCopy, freshEntry, freshStillValid, identityOk, notificationsState, notificationsStillAllowed, dialogReducer, menuItemActivates, menuState, renameParts, renameProblem, snapshotOf, tagProblem, terminal, terminalAfterResume, terminateCopy, forgetCopy, forgetsBindingOnly, forgetOpening, forgetArchivedCopy, archiveNameOccupied, liveNameIndex, nameKey,
+  canStartStopped, headerClearSlot, sessionIdentity, copyState, detailsFromInspection, freshCopy, freshEntry, freshStillValid, identityOk, notificationsState, notificationsStillAllowed, dialogReducer, menuItemActivates, menuState, renameAddress, renameParts, renameProblem, snapshotOf, tagProblem, terminal, terminalAfterResume, terminateCopy, forgetCopy, forgetsBindingOnly, forgetOpening, forgetArchivedCopy, archiveNameOccupied, liveNameIndex, nameKey,
 } from "./actions-ui";
 import fixture from "../../../core/tests/fixtures/action-rows.json";
 import type { Details, ViewRow } from "../../types";
@@ -297,6 +298,21 @@ describe("terminateCopy", () => {
 });
 
 describe("rename", () => {
+  it("uses the full durable ID for a repeated title and edits only the visible text", () => {
+    const sid = "a0b1c2d3-0123-4000-8000-0123456789ab";
+    const first = row({ name: "codex/proj/Review", agent: "codex", tracked: true });
+    const second = { ...first, key: "another", name: "codex/proj/Other", sessionId: sid };
+    const address = renameAddress("Review", second, [first])!;
+    expect(address).toBe(first.name + "--sid-" + sid);
+    expect(renameProblem("Review", second, [first])).toBeUndefined();
+    const shared = { ...second, name: address };
+    expect(renameProblem("Review", second, [first, { ...shared, key: "blocked" }])).toBe("This name is already in use on box.");
+    expect(visibleName(shared)).toBe(first.name);
+    expect(shortSessionId(shared)).toBe("a0b1c2d3");
+    expect(renameAddress("Next", shared, [])).toBe("codex/proj/Next--sid-" + sid);
+    expect(visibleName({ ...shared, sessionId: sid.slice(0, -1) + "0" })).toBe(address);
+    expect(shortSessionId({ ...shared, sessionId: undefined })).toBe("");
+  });
   it("edits only the tag after the agent and project", () => {
     expect(renameParts("claude/proj/a")).toEqual({ prefix: "claude/proj/", tag: "a" });
     expect(renameParts("claude/proj")).toEqual({ prefix: "claude/proj/", tag: "" });
