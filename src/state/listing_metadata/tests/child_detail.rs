@@ -3,11 +3,21 @@ use super::*;
 #[test]
 fn large_tool_sets_defer_to_the_verified_binding_without_clipping() {
     let mut value = record();
-    let key = Key(format!("{}.json", storage::label_key(string(&value, "name"))));
+    let key = Key(format!(
+        "{}.json",
+        storage::label_key(string(&value, "name"))
+    ));
     for (count, size, deferred) in [(128, 1200, false), (129, 1200, true), (128, 3000, true)] {
-        value["active_tools"] = Value::Object((0..count).map(|i| {
-            (format!("call-{i}"), json!({"started":i, "name":"Bash", "detail":"x".repeat(size)}))
-        }).collect());
+        value["active_tools"] = Value::Object(
+            (0..count)
+                .map(|i| {
+                    (
+                        format!("call-{i}"),
+                        json!({"started":i, "name":"Bash", "detail":"x".repeat(size)}),
+                    )
+                })
+                .collect(),
+        );
         let encoded = Seed::encode(&key, &value).unwrap();
         assert!(encoded.len() <= model::SEED_BYTES);
         let seed = Seed::decode(&key, &encoded).unwrap();
@@ -15,7 +25,7 @@ fn large_tool_sets_defer_to_the_verified_binding_without_clipping() {
         assert_eq!(projected["run_id"], value["run_id"]);
         if deferred {
             assert!(projected.get("active_tools").is_none());
-            assert_eq!(projected["_listing"]["active_tools_deferred"], true);
+            assert_eq!(projected["_listing"]["projection_deferred"], true);
             assert_eq!(projected["_listing"]["requires_canonical"], true);
             assert_eq!(projected["_listing"]["live_public"], false);
         } else {
@@ -40,11 +50,14 @@ fn an_oversized_child_roster_does_not_block_a_complete_listing_cut() {
     parent["subagents"] = Value::Object(
         (0..32)
             .map(|index| {
-                (format!("child-{index}"), json!({
-                    "state": "finished",
-                    "reply_id": format!("reply-{index}"),
-                    "detail": "界".repeat(4_000)
-                }))
+                (
+                    format!("child-{index}"),
+                    json!({
+                        "state": "finished",
+                        "reply_id": format!("reply-{index}"),
+                        "detail": "界".repeat(4_000)
+                    }),
+                )
             })
             .collect(),
     );
@@ -59,15 +72,23 @@ fn an_oversized_child_roster_does_not_block_a_complete_listing_cut() {
     let page = Store::open(root.path()).unwrap().page(None).unwrap();
     assert!(page.fresh);
     assert_eq!(page.rows.len(), 2);
-    assert!(page.rows.iter().any(|(_, seed)| seed["record"]["name"] == healthy["name"]));
+    assert!(
+        page.rows
+            .iter()
+            .any(|(_, seed)| seed["record"]["name"] == healthy["name"])
+    );
 
-    let (_, seed) = page.rows.iter().find(|(source, _)| source == &key.0).unwrap();
+    let (_, seed) = page
+        .rows
+        .iter()
+        .find(|(source, _)| source == &key.0)
+        .unwrap();
     let projected = &seed["record"];
     assert_eq!(projected["session_id"], parent["session_id"]);
     assert_eq!(projected["run_id"], parent["run_id"]);
     assert_eq!(projected["conversation_id"], parent["conversation_id"]);
     assert!(projected.get("subagents").is_none());
-    assert_eq!(projected["_listing"]["subagents_deferred"], true);
+    assert_eq!(projected["_listing"]["projection_deferred"], true);
     assert_eq!(projected["_listing"]["requires_canonical"], true);
     assert_eq!(projected["_listing"]["live_public"], false);
     assert_eq!(fs::read_to_string(source).unwrap(), original);
@@ -111,22 +132,64 @@ fn long_native_child_replies_are_canonical_only_without_changing_the_text() {
 }
 
 #[test]
-fn canonical_child_detail_admission_does_not_widen_other_compact_fields() {
-    let mut value = record();
+fn all_projection_limits_preserve_a_verified_header_without_partial_rows() {
+    let base = record();
     let key = Key(format!(
         "{}.json",
-        storage::label_key(string(&value, "name"))
+        storage::label_key(string(&base, "name"))
     ));
-    for field in ["prompt", "description", "detail"] {
-        value["subagents"] = json!({"child":{field:if field == "detail" {
-            json!(["x".repeat(16_385)])
-        } else { json!("x".repeat(16_385)) }}});
-        assert!(
-            Seed::encode(&key, &value).is_err(),
-            "{field} lost its original bound"
-        );
+    let check = |value: &Value| {
+        let encoded = Seed::encode(&key, value).unwrap();
+        assert!(encoded.len() <= model::SEED_BYTES);
+        let seed = Seed::decode(&key, &encoded).unwrap();
+        let header = &seed["record"];
+        assert!(model::deferred(header));
+        assert_eq!(header["_listing"]["requires_canonical"], true);
+        assert_eq!(header["_listing"]["live_public"], false);
+        for field in ["session_id", "name", "conversation_id", "run_id", "pane"] {
+            assert_eq!(header[field], base[field]);
+        }
+        for field in ["goal", "subagents", "active_tools", "subagent_groups"] {
+            assert!(header.get(field).is_none());
+        }
+    };
+    for field in ["subagents", "active_tools", "subagent_groups"] {
+        let mut value = base.clone();
+        value[field] = Value::Object((0..10_000).map(|i| (i.to_string(), json!({}))).collect());
+        check(&value);
+        value[field] = json!({"i".repeat(2049): {}});
+        check(&value);
+        value[field] = json!({"child":{"detail":["x".repeat(16_385)]}});
+        check(&value);
     }
-    value["subagents"] = json!({});
-    value["active_tools"] = json!({"tool":{"detail":"x".repeat(16_385)}});
+    let mut value = base.clone();
+    for field in ["prompt", "description", "model"] {
+        value["subagents"] = json!({"child":{field:"x".repeat(16_385)}});
+        check(&value);
+    }
+    value = base.clone();
+    for field in [
+        json!("x".repeat(16_385)),
+        json!(vec![0; 257]),
+        json!([[[[[[[[[0]]]]]]]]]),
+    ] {
+        value["goal"] = field;
+        check(&value);
+    }
+    value = base.clone();
+    value["pending_settings"] = json!({"model":"x".repeat(20_000)});
+    check(&value);
+    value = base.clone();
+    for field in ["goal", "last_error", "completion", "error"] {
+        value[field] = json!("\u{1}".repeat(16_384));
+    }
+    check(&value);
+    value["layout_transition"] = json!(true);
     assert!(Seed::encode(&key, &value).is_err());
+    value["name"] = json!("codex/example/wrong");
+    value.as_object_mut().unwrap().remove("layout_transition");
+    assert!(Seed::encode(&key, &value).is_err());
+    for flag in ["active_tools_deferred", "subagents_deferred"] {
+        assert!(model::deferred(&json!({"_listing":{flag:true}})));
+    }
 }

@@ -1027,7 +1027,7 @@ fn live_display_row(
     session
         .as_object_mut()
         .ok_or("invalid session")?
-        .extend(summary.as_object().ok_or("invalid summary")?.clone());
+        .append(summary.as_object_mut().ok_or("invalid summary")?);
     let questions = read_marks::pending_questions(&record, session, true, shared.budget);
     let pending = questions
         .as_ref()

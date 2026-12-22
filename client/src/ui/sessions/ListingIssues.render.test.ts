@@ -55,3 +55,14 @@ it("drops stale, unrelated-machine and resolved diagnostics", async () => {
   applyBatch({ ...emptyBatch(), machines: [{ computer: "", machine: { host: "fixture" } as MachineMeta }] });
   await settle(); expect(host.querySelector(".sp-listing-issues")).toBeNull();
 });
+
+it("reports oversized files without claiming corruption or creating an action target", async () => {
+  publish("live", [{ file: FILE, code: "record_too_large" }]);
+  dispose = render(() => createComponent(SessionList, {}), host); await settle();
+  const notice = host.querySelector(".sp-listing-issues")!;
+  expect(notice.textContent).toContain(FILE);
+  expect(notice.textContent).toContain("16 MiB");
+  expect(notice.textContent).not.toContain("damaged");
+  expect(notice.querySelectorAll("button,a,[data-key]").length).toBe(0);
+  expect(catalog.order).toEqual([KEY]);
+});

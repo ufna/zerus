@@ -443,6 +443,116 @@ class ListingIndex(unittest.TestCase):
         self.ready()
         self.assertEqual(capture(), legacy)
 
+    def test_large_projections_are_pageable_and_preserve_the_original_bindings(self):
+        from test_watch import Stream
+
+        original = {}
+        for n in range(10):
+            record, path = self.saved(n)
+            record.update(last_event_at=123, recovery_user_text='private' * 240_000,
+                          subagents={f'child-{i}': dict(name=f'worker-{i}', state='finished',
+                                      updated=i, detail='sample' * 40) for i in range(1200)},
+                          subagent_groups={str(i): dict(total_count=1) for i in range(500)})
+            record['subagents']['z-question'] = dict(name='Needs input', state='input',
+                                                    updated=0, attention_id='question')
+            if n == 0:
+                parent = record
+            else:
+                record['parent'] = dict(schema=1, machine='11111111-1111-4111-8111-111111111111',
+                                        host='example', name=parent['name'], session_id=parent['session_id'],
+                                        run_id=parent['run_id'], conversation_id=parent['conversation_id'],
+                                        source='manual', at=1)
+            original[path] = json.dumps(record).encode()
+            path.write_bytes(original[path])
+        healthy, healthy_path = self.saved(100)
+        original[healthy_path] = healthy_path.read_bytes()
+        self.ready(timeout=20)
+
+        def verify(rows):
+            self.assertEqual(len(rows), len(original))
+            self.assertEqual({row['name'] for row in rows},
+                             {json.loads(data)['name'] for data in original.values()})
+            for row in rows:
+                if row['name'] == healthy['name']:
+                    continue
+                if row['name'] != parent['name']:
+                    self.assertEqual(row['parent']['session_id'], parent['session_id'])
+                    self.assertEqual(row['parent']['state'], 'saved')
+                self.assertEqual(row['subagent_total_count'], 1201)
+                self.assertEqual(row['subagent_completed_count'], 1200)
+                self.assertTrue(row['subagents_truncated'])
+                self.assertLessEqual(len(row['subagents']), 256)
+                self.assertEqual(row['subagents']['z-question']['attention_id'], 'question')
+                self.assertNotIn('recovery_user_text', row)
+
+        verify(self.complete()['sessions'])
+        pages, cursor = [], None
+        for _ in range(len(original)):
+            extra = ('--cursor', cursor) if cursor else ()
+            page = self.complete('--paged', '--page-size', '64', *extra)
+            pages.append(page['sessions'])
+            cursor = page['listing_page']['next_cursor']
+            if cursor is None:
+                break
+        self.assertIsNone(cursor)
+        self.assertGreater(len(pages), 1)
+        verify([row for page in pages for row in page])
+        stream = Stream(self, executable=HGS)
+        try:
+            _, items = self.watch_snapshot(stream)
+            verify([item['row'] for item in items])
+        finally:
+            stream.close()
+        for path, data in original.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_overlay_budget_advances_after_a_verified_prefix(self):
+        parent, path = self.saved(0)
+        parent['goal_progress'] = 'x' * (9 << 20)
+        path.write_text(json.dumps(parent))
+        for n in range(1, 4):
+            record, path = self.saved(n)
+            record.update(goal_progress='x' * ((9 << 20) if n == 1 else 30_000),
+                          parent=dict(schema=1, machine='11111111-1111-4111-8111-111111111111',
+                                      host='example', name=parent['name'], session_id=parent['session_id'],
+                                      run_id=parent['run_id'], conversation_id=parent['conversation_id'],
+                                      source='manual', at=1))
+            path.write_text(json.dumps(record))
+        self.ready(timeout=20)
+        listing = self.complete()
+        self.assertEqual(len(listing['sessions']), 4)
+        first = self.complete('--paged')
+        second = self.complete('--paged', '--cursor', first['listing_page']['next_cursor'])
+        self.assertTrue(second['listing_page']['complete'])
+        rows = first['sessions'] + second['sessions']
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(len({row['run_id'] for row in rows}), 4)
+        for row in rows:
+            if row['name'] != parent['name']:
+                self.assertEqual(row['parent']['state'], 'saved')
+
+    def test_oversized_saved_file_is_diagnostic_and_recovers_on_replacement(self):
+        healthy, _ = self.saved(1)
+        large, path = self.saved(2)
+        with path.open('r+b') as out:
+            out.truncate((16 << 20) + 1)
+        self.ready()
+        listing = self.complete()
+        self.assertEqual([row['name'] for row in listing['sessions']], [healthy['name']])
+        self.assertEqual(listing['session_issues'], [{'file': path.name, 'code': 'record_too_large'}])
+        self.assertEqual(path.stat().st_size, (16 << 20) + 1)
+        replacement = self.root / 'replacement'
+        replacement.write_text(json.dumps(large))
+        replacement.replace(path)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            listing = self.complete()
+            if len(listing['sessions']) == 2:
+                break
+            time.sleep(.05)
+        self.assertEqual({row['name'] for row in listing['sessions']}, {healthy['name'], large['name']})
+        self.assertNotIn('session_issues', listing)
+
     def test_indexed_watch_damaged_revision_refreshes_catalog_meta(self):
         from test_watch import Stream
 

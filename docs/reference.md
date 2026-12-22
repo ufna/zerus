@@ -10505,13 +10505,18 @@ cache entry, the worker can still reuse a verified record from a canonical
 writer. Existing databases keep their layout. Upgrading requires no
 cache reset or manual rebuild.
 
-A filename-valid binding with completely read, stable malformed JSON is a
-display diagnostic, not an unknown census gap. Other session rows remain
-available. `ls --json` and watch `catalog.meta` include `session_issues`, at most
-16 `{file, code}` entries with a state-relative filename and `invalid_json` code;
-the CLI also names the file on stderr. The desktop shows this notice beside
-the healthy session list. These entries have no session identity or actions,
-never enter canonical admission or reconciliation, and do not repair the file.
+A filename-valid binding with completely read, stable malformed JSON yields
+an `invalid_json` display diagnostic. The indexed worker also reports
+`record_too_large` when a regular saved binding exceeds 16 MiB. It checks the
+opened file, its path, version and legacy route without reading the oversized
+body. This limit applies to one saved binding, independently of transcript
+length. A replacement is observed again on the next change.
+
+Other session rows remain available. `ls --json` and watch `catalog.meta`
+include `session_issues`, at most 16 `{file, code}` entries with state-relative
+filenames. The desktop shows a notice beside the healthy session list. These
+entries have no session identity or actions, never enter canonical admission
+or reconciliation, and leave the file untouched.
 Shared state JSON is not a session binding. Unknown I/O, incomplete membership,
 pending publication and a changed record identity still refuse a complete
 display cut. A damaged legacy key also requires proven absence of its
@@ -10573,24 +10578,38 @@ additional observations under that same byte ceiling. `listing_page` contains AB
 `session-listing-metadata-v1`, `coverage: ready`, `generation`, `complete` and
 `next_cursor`. Continue with the exact opaque `--cursor`; an expired/replaced
 cut requires a fresh first page. Parent point reads share a 512-KiB query budget.
+A page reuses the same verified parent observation for siblings. Reading
+parent bodies has a separate 16-MiB budget under the page's original file
+count, deadline and final version checks.
 Known ordinary live Claude/Codex rows use their versioned public display projection
 only after the exact generation/native versions and a complete ordinary composer
 are observed. This display-only path never reconciles records or constructs native
 answer/admission proof. Private, approval, startup, unknown, Kimi and native-child
-overlays retain exact fresh canonical selection: at most 256 files for a full
-ordinary/mobile listing, or 16 for explicit pages. Both retain the shared 16-MiB
-canonical byte budget, independent 16-MiB/256-entry indirect observation budget,
-and original response deadline. First-page deferred live ownership still needs
-its original fresh canonical proof and shares the unchanged 16-file page budget.
-A native child's reply is bounded in characters and can exceed the compact
-projection's 16-KiB per-field byte limit. In that case only the internal child
-detail hint is absent, and the row requires the original canonical overlay.
-The saved reply and reply/attention identities stay intact; public rows and
-selected inspection keep their existing roster preview and status semantics.
-This does not enlarge the seed, overlay or response budgets.
-A file ceiling is not a promise that arbitrarily large or slow records fit these
-unchanged byte/time limits. A limit or late freshness failure refuses the whole
-body; no row is silently degraded or omitted. Unknown native state
+overlays retain exact fresh canonical selection. Each indexed batch reads at
+most 16 MiB of canonical records, with up to 256 files for an ordinary batch
+or 16 for an explicit page. A batch that fills up after a verified prefix can
+continue from that exact source in the same cut. A full desktop listing walks
+these batches under the original deadline, response bound and final source
+checks. Mobile keeps the aggregate 256-file and 16-MiB limit. Indirect reads
+keep their independent 16-MiB and 256-entry budget. First-page deferred live
+ownership still needs its original fresh proof within the 16-file page budget.
+
+The 256-KiB display seed bounds repeated index work. Its 128-entry limit
+per tool, child or group map and 16-KiB field limit govern the cache. When a
+map, key, field, nested structure or serialized projection does not fit, a
+checked identity header requests the full canonical binding before any row
+can be displayed. A long native child reply alone can omit only its detail
+hint and also requires a canonical read. Identity, checksum and layout failures
+still refuse publication. Old roster-specific markers remain readable.
+
+List rows count the full observed roster and keep the six newest eligible
+previews. They carry up to 256 whole child entries within 64 KiB, prioritizing
+approvals, other requests and running work. `subagents_truncated: true` signals
+that the list omitted entries. Read marks use the full set of requests.
+Long tool and activity text is shortened for display. Oversized attention
+identities use a stable digest on list rows. Selected inspection and saved
+records retain their original data. A late freshness failure or exhausted
+response budget still refuses the body. Unknown native state
 remains unknown. Display rows, stamps and tombstones grant no caller, lifecycle,
 confirmation, custody or cleanup authority. Automatic archive reconciliation
 uses bounded background candidates and fresh canonical process/run/archive

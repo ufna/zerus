@@ -172,7 +172,7 @@ pub(super) fn unavailable() -> Value {
         "subagent_previews":[],"activity_summary":"Status unavailable","activity_detail":""})
 }
 
-fn children(record: &Value) -> Value {
+fn children(record: &Value, listing: bool) -> Value {
     let mut result = unavailable();
     let observed = record["last_event_at"].as_f64().unwrap_or(0.0) > 0.0;
     let children = record["subagents"].as_object();
@@ -189,12 +189,16 @@ fn children(record: &Value) -> Value {
             return result;
         };
         let now = super::now();
-        let mut previews:Vec<_>=groups.iter().filter(|(profile,group)|group["active_count"].as_u64().unwrap_or(0)>0 && !quiet_revived(record, profile, now))
-            .map(|(profile,group)|json!({"id":format!("profile:{profile}"),"label":profile,
-                "state":"working","detail":journal::clipped(&group["detail"],240),"current_tool":"","group":true,
-                "active_count":group["active_count"],"completed_count":group["completed_count"],
-                "total_count":group["total_count"],"updated":group["updated"]})).collect();
-        newest(&mut previews);
+        let mut previews = Vec::new();
+        for (profile, group) in groups {
+            if group["active_count"].as_u64().unwrap_or(0) > 0 && !quiet_revived(record, profile, now) {
+                preview(&mut previews, json!({"id":format!("profile:{profile}"),"label":profile,
+                    "state":"working","detail":journal::clipped(&group["detail"],240),"current_tool":"","group":true,
+                    "active_count":group["active_count"],"completed_count":group["completed_count"],
+                    "total_count":group["total_count"],"updated":group["updated"]}));
+            }
+        }
+        finish_previews(&mut previews);
         for (key, field) in [
             ("active_count", "subagent_active_count"),
             ("completed_count", "subagent_completed_count"),
@@ -226,17 +230,27 @@ fn children(record: &Value) -> Value {
     let mut unknown = record["subagents_ended_pruned"].as_u64().unwrap_or(0);
     let mut previews = Vec::new();
     let mut roster = serde_json::Map::new();
+    // Count the entire roster, but only materialize bounded candidates
+    // for ordinary work and history. All requests reach the attention
+    // signature and human-request checks before final wire projection.
+    let mut candidates = [0; 4];
     if let Some(children) = children {
         for (id, child) in children {
             if !listed(record, child) {
                 continue;
             }
-            roster.insert(id.clone(), json!({"name":string(child,"name"),
-                "state":string(child,"state"),"display_state":child["display_state"],"attention_id":child["attention_id"],
-                "provider":child.get("provider").unwrap_or(&record["agent"]),"external":child["external"],"model":child["model"],"reply_id":child["reply_id"],
-                "detail":journal::clipped(&child["detail"],240),
-                "current_tool":string(child,"current_tool"),"updated":child["updated"],
-                "completion_source":child["completion_source"],"tracking_evidence":child["tracking_evidence"],"process_state":child["process_state"]}));
+            let rank = public_listing::priority(child) as usize;
+            if !listing || rank < 2 || candidates[rank] < public_listing::MAX_CHILDREN {
+                candidates[rank] += 1;
+                roster.insert(id.clone(), json!({"name":string(child,"name"),
+                    "state":string(child,"state"),"display_state":child["display_state"],"attention_id":child["attention_id"],
+                    "provider":child.get("provider").unwrap_or(&record["agent"]),"external":child["external"],"model":child["model"],"reply_id":child["reply_id"],
+                    "detail":journal::clipped(&child["detail"],240),
+                    "current_tool":string(child,"current_tool"),"updated":child["updated"],
+                    "completion_source":child["completion_source"],"tracking_evidence":child["tracking_evidence"],"process_state":child["process_state"]}));
+            } else {
+                result["subagents_truncated"] = json!(true);
+            }
             let state = if string(child, "display_state") == "unknown" {
                 "unknown"
             } else {
@@ -248,12 +262,12 @@ fn children(record: &Value) -> Value {
                 _ => unknown += 1,
             }
             if state != "finished" {
-                previews.push(json!({"id":id,"label":string(child,"name"),"state":state,
+                preview(&mut previews, json!({"id":id,"label":string(child,"name"),"state":state,
                 "detail":journal::clipped(&child["detail"],240),"current_tool":string(child,"current_tool"),"updated":child["updated"]}));
             }
         }
     }
-    newest(&mut previews);
+    finish_previews(&mut previews);
     if profiles && external {
         if let Some(groups) = groups {
             active += groups
@@ -289,7 +303,7 @@ fn children(record: &Value) -> Value {
     result["subagent_unknown_count"] = json!(unknown);
     result["subagent_total_count"] = json!(active + completed + unknown);
     result["subagent_previews"] = json!(previews);
-    result["subagents"] = json!(roster);
+    result["subagents"] = Value::Object(roster);
     // The counts stay numeric for every reader; this separate number says how
     // many listed children may still run but cannot be bound, which the Teams
     // reader treats as unsettled. Other readers ignore it.
@@ -303,7 +317,10 @@ fn children(record: &Value) -> Value {
     result
 }
 
-fn newest(previews: &mut Vec<Value>) {
+// Keep at most six candidates throughout the scan, including for large
+// native rosters. Preserve updated until the last candidate is ranked.
+fn preview(previews: &mut Vec<Value>, entry: Value) {
+    previews.push(entry);
     previews.sort_by(|a, b| {
         b["updated"]
             .as_f64()
@@ -312,6 +329,9 @@ fn newest(previews: &mut Vec<Value>) {
             .then_with(|| string(a, "id").cmp(string(b, "id")))
     });
     previews.truncate(6);
+}
+
+fn finish_previews(previews: &mut [Value]) {
     for preview in previews {
         preview.as_object_mut().unwrap().remove("updated");
     }
@@ -332,7 +352,17 @@ pub(super) fn summary(
     current_tool: &str,
     tool_detail: &str,
 ) -> Value {
-    let mut result = children(record);
+    project(record, activity, current_tool, tool_detail, false)
+}
+
+pub(super) fn project(
+    record: &Value,
+    activity: &Value,
+    current_tool: &str,
+    tool_detail: &str,
+    listing: bool,
+) -> Value {
+    let mut result = children(record, listing);
     let live = string(activity, "runtime_state") == "live";
     if !live {
         let active = result["subagent_active_count"].as_u64().unwrap_or(0);
@@ -434,6 +464,30 @@ pub(super) fn remaining_work() -> Vec<(&'static str, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_native_rosters_keep_exact_counts_newest_previews_and_full_inspection() {
+        let mut record = json!({"agent":"codex","subagents":{}});
+        for i in 0..1000 {
+            record["subagents"][format!("worker-{i}")] =
+                json!({"state":"working","updated":i,"name":format!("Worker {i}")});
+        }
+        record["subagents"]["z-question"] = json!({"state":"working","display_state":"approval","attention_id":"request"});
+        let activity = json!({"runtime_state":"live","activity":"busy","phase":"working"});
+        let full = summary(&record, &activity, "", "");
+        assert_eq!(full["subagents"].as_object().unwrap().len(), 1001);
+        let mut listed = project(&record, &activity, "", "", true);
+        public_listing::project(std::slice::from_mut(&mut listed));
+        assert_eq!(listed["subagent_total_count"], 1001);
+        assert_eq!(listed["subagent_active_count"], 1001);
+        assert_eq!(listed["subagent_counts_complete"], true);
+        assert_eq!(listed["subagents_truncated"], true);
+        assert_eq!(listed["subagents"]["z-question"]["attention_id"], "request");
+        assert_eq!(listed["subagent_previews"], full["subagent_previews"]);
+        assert_eq!(listed["subagent_previews"][0]["id"], "worker-999");
+        assert_eq!(listed["subagent_previews"].as_array().unwrap().len(), 6);
+        assert!(listed["subagents"].as_object().unwrap().len() <= public_listing::MAX_CHILDREN);
+    }
 
     #[test]
     fn pending_input_summary_is_provider_independent_and_changes_only_the_label() {

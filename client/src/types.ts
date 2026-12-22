@@ -614,7 +614,7 @@ export interface MachineMetrics {
 export interface LocalHost { state: string | null; pid: number | null; protocol: number | null; conpty: string | null; integrity: string | null; windows_session: number | null; error: string | null }
 export interface MachineMeta {
   /** Display-only saved-file diagnostics; never session/action targets. */
-  session_issues?: { file: string; code: "invalid_json" }[];
+  session_issues?: { file: string; code: "invalid_json" | "record_too_large" }[];
   machine_id?: string;
   host: string | null;
   hgs_version: string | null;
