@@ -994,6 +994,36 @@ pub(super) fn unconfirmed_fresh(record: &Value) -> bool {
         })
 }
 
+/// Display only. The terminal must be absent and Start fresh still rechecks
+/// the selected binding, launch recipe and process identities at execution.
+pub(super) fn saved_before_first_message(record: &Value) -> bool {
+    if record["completion_reason"] == archive::EMPTY_CODEX_EXIT
+        || record["resume_pending"] == true
+        || ["pausing", "terminating", "original_owner", "restore_archive_id", "clear_context_request"]
+            .iter().any(|key| record.get(*key).is_some())
+        || !session_id::canonical(string(record, "session_id"))
+        || string(record, "launch_dir").is_empty()
+        || !unconfirmed_fresh(record)
+    {
+        return false;
+    }
+    // A user pause or a previously established session survives even when
+    // the latest run never reached its first hook.
+    if record["paused"] == true || !string(record, "model").is_empty()
+        || record["cleared_conversations"].as_array().is_some_and(|ids| !ids.is_empty())
+    {
+        return true;
+    }
+    // A project wrapper may exit without ever starting the agent. Preserve
+    // quick startup failure diagnostics in ended_launches. A direct agent
+    // interrupted by terminal loss or a signal can be started again.
+    record["base"][0] == record["agent"]
+        && (record["completion_reason"].is_null()
+            || record["completion_reason"] == "signal"
+            || record["created"].as_f64().zip(record["exited_at"].as_f64())
+                .is_some_and(|(start, end)| end - start > launches::STARTUP.as_secs_f64()))
+}
+
 fn pause_one(target: &mut PauseTarget, scope: Option<&session_action::Scope>) -> Result<()> {
     let record = &target.record;
     #[cfg(target_os = "linux")]
@@ -2126,6 +2156,36 @@ mod fresh_pause_tests {
             "run_id":"original","pid":43,"process_start":"original-agent-birth","supervisor":{"pid":42,"start":"original-birth"},
             "startup_kind":"new","conversation_id":null,"activity":"unknown","phase":"unknown",
             "base":["codex","--no-alt-screen"],"launch_dir":"/fixture"})
+    }
+
+    #[test]
+    fn saved_before_the_first_message_distinguishes_interruption_from_failed_startup() {
+        let mut record = fresh();
+        record["session_id"] = json!("11111111-1111-4111-8111-111111111111");
+        record["created"] = json!(1000);
+        assert!(saved_before_first_message(&record)); // terminal lost
+        record["completion_reason"] = json!("unconfirmed_exit");
+        record["exited_at"] = json!(1001);
+        assert!(!saved_before_first_message(&record));
+        record["exited_at"] = json!(2000);
+        assert!(saved_before_first_message(&record));
+        record["completion_reason"] = json!("signal");
+        assert!(saved_before_first_message(&record));
+        for (field, value) in [
+            ("base", json!(["run_codex.sh"])),
+            ("completion_reason", json!(archive::EMPTY_CODEX_EXIT)),
+            ("session_id", Value::Null),
+            ("resume_pending", json!(true)),
+            ("restore_archive_id", json!("pending")),
+            ("terminating", json!({})),
+            ("expected_id", json!("pending")),
+            ("input_pending_at", json!(1)),
+            ("pid", json!(42)),
+        ] {
+            let mut changed = record.clone();
+            changed[field] = value;
+            assert!(!saved_before_first_message(&changed), "{field}");
+        }
     }
 
     #[test]

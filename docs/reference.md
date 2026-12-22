@@ -226,6 +226,11 @@ regular transcript file. If either is missing the archive explains that the
 session ended before its first message (zerus-wyrqg). The archive summary
 checks the file with one metadata read. Restore checks again.
 
+If you paused the session before its first message or its terminal disappeared,
+look in **Saved**. Choose **Start fresh…** to open a new conversation with the
+same session name, folder, account and model. Until the agent confirms a
+conversation, **Resume** is unavailable and **Resume all** skips this row.
+
 The session list context menu offers **Clear session…** for a live session
 where a stopped one offers **Start fresh…**. For a session that is not open, it
 becomes available once that session's own inspection confirms the conversation
@@ -549,7 +554,8 @@ account environment setup. A custom `run_kimi.sh` keeps its own argument
 contract and is never invoked a second time for help; `--bare` selects the
 native Kimi launch behavior described here.
 
-A failed launch before conversation confirmation is not a Saved session.
+If a project launcher fails before it starts the agent, or an agent fails
+during startup without a confirmed conversation, check the launch error.
 Repeat the same command without `--fresh`. The diagnostic attempt is preserved in
 `attempts/`, and native history is retained. Old untracked sessions cannot be safely
 paused: launch the intended conversation with its explicit native ID to bind it.
@@ -1625,6 +1631,15 @@ interactive Codex launch exits successfully before any hook or input, Zerus
 archives the launch without a conversation ID and keeps its working folder.
 An unconfirmed project launcher exit, a failed startup or a pending resume
 does not qualify.
+
+An interrupted interactive launch can keep its **Saved** row even before
+the first native event. Zerus checks the supervised launch and its original
+settings. It keeps an explicit pause, evidence of an established session,
+or a directly started agent that lost its terminal, received a signal or ran
+past the two-minute startup window. These rows have `resumable: false`.
+Use **Start fresh…** or `hgs resume SESSION --fresh -d --expected-run-id RUN`
+with the listed run ID. This keeps the session ID and checks the selected
+run again before starting. It never submits a first message automatically.
 
 ```sh
 hgs archive codex/my-project/review                 # stopped sessions only

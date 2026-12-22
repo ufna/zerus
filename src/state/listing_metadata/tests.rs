@@ -250,6 +250,26 @@ fn record() -> Value {
 }
 
 #[test]
+fn an_interrupted_first_launch_keeps_only_the_saved_decision_in_the_index() {
+    let key = Key(format!("{}.json", storage::label_key("codex/example/one")));
+    let mut launch = record();
+    launch.as_object_mut().unwrap().extend(json!({
+        "conversation_id":null,"run_identity_version":1,"startup_kind":"new",
+        "supervisor":{"pid":40},"pid":41,"process_start":"agent birth",
+        "base":["codex","--model","private-model"],"launch_dir":"/fixture",
+        "activity":"unknown","phase":"unknown","completion_reason":"signal"
+    }).as_object().unwrap().clone());
+    let encoded = Seed::encode(&key, &launch).unwrap();
+    assert!(!encoded.contains("private-model"));
+    let mut decoded = Seed::decode(&key, &encoded).unwrap();
+    let seed = &mut decoded["record"];
+    assert_eq!(seed["_listing"]["saved_before_first_message"], true);
+    assert!(!model::deferred(seed));
+    seed["_listing"].as_object_mut().unwrap().remove("saved_before_first_message");
+    assert!(model::deferred(seed), "an earlier v4 projection needs its original recipe");
+}
+
+#[test]
 fn display_seed_preserves_the_original_envelope_and_digest_bytes() {
     let key = Key(format!("{}.json", storage::label_key("codex/example/one")));
     let mut value = record();

@@ -488,10 +488,12 @@ export function freshEntry(s: ActionRow, online: boolean, updating: boolean, bat
   return { enabled: canStartStopped(s, online, updating, batchRunning), hint: FRESH_HINT };
 }
 
-export function freshCopy(s: Pick<ActionRow, "name" | "machine">): { title: string; text: string; confirm: string } {
+export function freshCopy(s: Pick<ActionRow, "name" | "machine" | "conversationId" | "resumable">): { title: string; text: string; confirm: string } {
   return {
     title: tr("Start fresh?"),
-    text: tr("Start %1 on %2 with a new conversation?\n\nThe agent starts in the same folder with the same account and model, without the current conversation context. Earlier messages stay readable in Activity and in the agent’s native history, but Resume will no longer continue them.", s.name, s.machine),
+    text: !s.conversationId && !s.resumable
+      ? tr("Start %1 on %2 with a new conversation?\n\nZerus has no confirmed conversation to resume. The agent will start in the same folder with the same account and model.", s.name, s.machine)
+      : tr("Start %1 on %2 with a new conversation?\n\nThe agent starts in the same folder with the same account and model, without the current conversation context. Earlier messages stay readable in Activity and in the agent’s native history, but Resume will no longer continue them.", s.name, s.machine),
     confirm: tr("Start fresh"),
   };
 }

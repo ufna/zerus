@@ -6,6 +6,7 @@ import unittest
 import uuid
 
 import test_pause
+import test_watch
 
 
 @unittest.skipUnless(test_pause.TMUX, "tmux is required for isolated lifecycle tests")
@@ -21,9 +22,9 @@ class FreshLifecycle(test_pause.Harness):
             self.script(agent, source)
         (self.root / "hold-hooks").touch()
 
-    def cold(self, agent, tag):
+    def cold(self, agent, tag, *extra):
         name = f"{agent}/p/{tag}"
-        self.hgs(agent, "p", "-n", tag, "-d")
+        self.hgs(agent, "p", "-n", tag, "-d", *extra)
         self.wait(lambda: self.binding(name).get("pid") not in
                   (None, self.binding(name).get("supervisor", {}).get("pid")))
         record = self.binding(name)
@@ -173,6 +174,58 @@ class FreshLifecycle(test_pause.Harness):
         self.assertTrue(paused["paused"])
         self.assertEqual(paused["run_id"], original["run_id"])
         self.assertIsNone(paused["conversation_id"])
+        self.assert_fresh_only(test_pause.Archive.rows(self, name), original, "paused")
+
+    def assert_fresh_only(self, rows, original, state):
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["state"], state)
+        for key in ("name", "session_id", "run_id", "cwd"):
+            self.assertEqual(row[key], original[key], key)
+        self.assertTrue(row["tracked"])
+        self.assertFalse(row.get("conversation_id"))
+        self.assertFalse(row["resumable"])
+        self.assertNotIn("resume", row["allowed_actions"])
+        self.assertNotIn("archive", row["allowed_actions"])
+
+    def test_terminal_loss_before_first_message_keeps_a_guarded_fresh_start(self):
+        launch = str(uuid.uuid4())
+        name, original = self.cold("codex", "interrupted", "--new", "--launch-id", launch,
+                                   "--", "--model", "example-model")
+        self.t("kill-session", "-t", "=" + name)
+        test_pause.Archive.wait_stopped(self, name)
+        rows = test_pause.Archive.rows(self, name)
+        self.assert_fresh_only(rows, original, "stopped")
+        self.assertEqual(rows[0]["launch_id"], launch)
+        if sys.platform.startswith("linux"):
+            self.wait(lambda: json.loads(self.hgs("listing-index", "status", "--json"))["state"] == "ready")
+            page = json.loads(self.hgs("ls", "--local", "--json", "--no-archives", "--paged", "--page-size", "1"))
+            self.assert_fresh_only(page["sessions"], original, "stopped")
+            self.assertNotIn(launch, [row["launch_id"] for row in page.get("ended_launches", [])])
+        info = json.loads(self.hgs("inspect", name))
+        self.assertFalse(info["first_message_can_send"])
+        self.assertIn("Start fresh", info["first_message_reason"])
+        stream = test_watch.Stream(self)
+        try:
+            page = stream.next(lambda f: f["t"] == "snapshot" and f["topic"] == "catalog")
+            self.assert_fresh_only([item["row"] for item in page["items"]], original, "stopped")
+            self.assertEqual(stream.close(), 0)
+        finally:
+            stream.stop()
+        self.hgs("resume", name, "-d", rc=1)
+        self.hgs("resume", "--all", "-d")
+        self.hgs("resume", name, "--fresh", "-d", "--expected-run-id", str(uuid.uuid4()), rc=1)
+        self.assertEqual(self.binding(name)["run_id"], original["run_id"])
+        (self.root / "hold-hooks").unlink()
+        self.hgs("resume", name, "--fresh", "-d", "--expected-run-id", original["run_id"])
+        self.wait(lambda: self.binding(name).get("conversation_id"))
+        current = self.binding(name)
+        self.assertNotEqual(current["run_id"], original["run_id"])
+        for key in ("session_id", "journal_name", "launch_dir", "account_id", "base"):
+            self.assertEqual(current[key], original[key], key)
+        rows = test_pause.Archive.rows(self, name)
+        self.assertEqual([row["run_id"] for row in rows], [current["run_id"]])
+        self.assertTrue(rows[0]["resumable"])
 
     def test_a_launch_prompt_is_not_treated_as_a_pre_input_idle_session(self):
         name = "codex/p/launch-prompt"

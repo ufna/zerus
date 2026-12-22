@@ -165,6 +165,8 @@ pub(super) fn first_message_summary(record: &Value, live_pane: bool) -> Value {
             .to_owned()
     } else if !first_message_candidate(record) {
         "Waiting for the agent to confirm the requested conversation. Open Terminal to finish startup.".to_owned()
+    } else if !live_pane && lifecycle::saved_before_first_message(record) {
+        "No conversation was confirmed. Choose Start fresh to start this session again.".to_owned()
     } else if !live_pane {
         "The agent is not running. Open Terminal to finish startup.".to_owned()
     } else {
