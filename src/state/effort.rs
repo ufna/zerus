@@ -52,6 +52,16 @@ pub(super) fn valid(value: &str) -> bool {
     LEVELS.contains(&value)
 }
 
+pub(super) fn valid_for(agent: &str, value: &str) -> bool {
+    valid(value) || (agent == "codex" && value == "persistent")
+}
+
+// Request syntax is checked before looking up the session. Both execution
+// paths still require the level in the selected model's provider catalog.
+fn request_level(value: &str) -> bool {
+    valid(value) || value == "persistent"
+}
+
 #[derive(Clone, Default, Debug)]
 struct Settings {
     model: String,
@@ -95,7 +105,7 @@ fn event_settings(agent: &str, event: &Value) -> Option<(String, String)> {
     }
     Some((
         model.into(),
-        if valid(effort) {
+        if valid_for(agent, effort) {
             effort.into()
         } else {
             String::new()
@@ -466,7 +476,7 @@ fn footer(agent: &str, model: &str, screen: &str) -> Option<String> {
                 continue;
             };
             let value = tail.split_whitespace().next()?;
-            if valid(value) {
+            if valid_for(agent, value) {
                 return Some(value.into());
             }
         }
@@ -616,6 +626,23 @@ pub(crate) fn codex_cache_info(home: &Path) -> CodexCacheInfo {
     }
 }
 
+// The native picker and hotkeys walk regular choices (including Persistent)
+// before advanced choices, even when the catalog lists Persistent last.
+fn codex_levels(entry: &Value) -> Vec<String> {
+    let mut levels: Vec<_> = entry["supported_reasoning_levels"]
+        .as_array().into_iter().flatten()
+        .filter_map(|level| level["effort"].as_str())
+        .filter(|level| valid_for("codex", level))
+        .map(str::to_owned)
+        .collect();
+    levels.sort_by_key(|level| match level.as_str() {
+        "max" => 1,
+        "ultra" => 2,
+        _ => 0,
+    });
+    levels
+}
+
 fn options(record: &Value, model: &str) -> Vec<String> {
     match string(record, "agent") {
         "codex" => {
@@ -629,15 +656,7 @@ fn options(record: &Value, model: &str) -> Vec<String> {
                         .iter()
                         .find(|entry| string(entry, "slug").eq_ignore_ascii_case(model))
                 })
-                .and_then(|entry| entry["supported_reasoning_levels"].as_array())
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(|value| value["effort"].as_str())
-                        .filter(|value| valid(value))
-                        .map(str::to_owned)
-                        .collect()
-                })
+                .map(codex_levels)
                 .unwrap_or_default()
         }
         "kimi" => {
@@ -839,21 +858,7 @@ fn catalog(record: &Value) -> Vec<ModelOption> {
                 } else {
                     id
                 };
-                let mut efforts: Vec<String> = entry["supported_reasoning_levels"]
-                    .as_array()
-                    .map(|v| {
-                        v.iter()
-                            .filter_map(|v| v["effort"].as_str())
-                            .filter(|v| valid(v))
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                efforts.sort_by_key(|v| match v.as_str() {
-                    "max" => 1,
-                    "ultra" => 2,
-                    _ => 0,
-                });
+                let mut efforts = codex_levels(entry);
                 if id.starts_with("codex-auto-") {
                     efforts.retain(|e| e != "ultra");
                 }
@@ -1597,6 +1602,7 @@ fn codex_select_row(
 fn effort_label(value: &str) -> &str {
     match value {
         "xhigh" => "Extra high",
+        "persistent" => "Persistent",
         "none" => "None",
         "minimal" => "Minimal",
         "low" => "Low",
@@ -2271,7 +2277,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         .to_string();
     if request.expected_run_id.is_empty()
         || request.expected_conversation_id.is_empty()
-        || !valid(&request.effort)
+        || !request_level(&request.effort)
     {
         return Err("a confirmed session identity and supported effort are required".into());
     }
@@ -2337,20 +2343,12 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     {
         return Err("the current provider effort is not visible; open Terminal".into());
     }
-    let mut levels = options(&record, &current.model);
+    let levels = options(&record, &current.model);
     if string(&record, "agent") == "codex" && request.effort == "ultra" {
         return Err("Ultra requires the explicit advanced reasoning picker in Terminal".into());
     }
     if levels.len() > 16 || !levels.contains(&request.effort) || current.effort.is_empty() {
         return Err("effort is unavailable for the active model; refresh or use Terminal".into());
-    }
-    // Codex walks regular choices followed by advanced choices (Max, Ultra).
-    if string(&record, "agent") == "codex" {
-        levels.sort_by_key(|v| match v.as_str() {
-            "max" => 1,
-            "ultra" => 2,
-            _ => 0,
-        });
     }
     let mut receipt = json!({"request_id":id,"name":name,"digest":digest,"status":"in_progress", "run_id":request.expected_run_id,"conversation_id":request.expected_conversation_id,"effort":request.effort,"model":current.model,"scope":"session","at":now()});
     atomic(&receipt_path, &receipt.to_string())?;
@@ -2566,7 +2564,7 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
         || request
             .effort
             .as_deref()
-            .is_some_and(|v| !v.is_empty() && !valid(v))
+            .is_some_and(|v| !v.is_empty() && !request_level(v))
     {
         return Err(
             "confirmed session identity and a supported model or effort are required".into(),
@@ -2939,7 +2937,7 @@ pub(super) fn resume_argv(record: &Value, mut args: Vec<String>) -> Vec<String> 
         }
         args.extend(["--model".into(), model.into()]);
         if string(record, "agent") == "codex" {
-            if let Some(effort) = settings["effort"].as_str().filter(|v| valid(v)) {
+            if let Some(effort) = settings["effort"].as_str().filter(|v| valid_for("codex", v)) {
                 args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
             }
         }
@@ -3429,14 +3427,17 @@ auth={command="/bin/false"}
     fn account_catalog_and_resume_override_are_scoped() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("models_cache.json"),json!({"models":[
-            {"slug":"available","display_name":"Available model","supported_reasoning_levels":[{"effort":"low"},{"effort":"unknown-level"},{"effort":"ultra"}]},
+            {"slug":"available","display_name":"Available model","supported_reasoning_levels":[{"effort":"low"},{"effort":"unknown-level"},{"effort":"ultra"},{"effort":"persistent"}]},
             {"slug":"hidden","visibility":"hide","supported_reasoning_levels":[]}
         ]}).to_string()).unwrap();
-        let mut record = json!({"agent":"codex","agent_home":root.path(),"resume_settings":{"model":"available","effort":"low"}});
+        let mut record = json!({"agent":"codex","agent_home":root.path(),"resume_settings":{"model":"available","effort":"persistent"}});
         let models = catalog(&record);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "available");
-        assert_eq!(models[0].efforts, vec!["low", "ultra"]);
+        assert_eq!(models[0].efforts, vec!["low", "persistent", "ultra"]);
+        assert_eq!(options(&record, "available"), models[0].efforts);
+        assert!(!valid_for("claude", "persistent"));
+        assert_eq!(footer("codex", "local", "Local persistent · /fixture").as_deref(), Some("persistent"));
         let args = vec![
             "codex",
             "resume",
@@ -3465,7 +3466,7 @@ auth={command="/bin/false"}
                 "--model",
                 "available",
                 "-c",
-                "model_reasoning_effort=\"low\""
+                "model_reasoning_effort=\"persistent\""
             ]
         );
         record["archive_id"] = json!("archived");

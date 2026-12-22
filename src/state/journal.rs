@@ -2226,7 +2226,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
     for field in ["effort", "reasoning_effort", "thinking_effort"] {
         // Claude hooks report the turn's applied effort as {"level": ...}.
         let value = event[field].as_str().or(event[field]["level"].as_str());
-        if let Some(value) = value.filter(|value| effort::valid(value)) {
+        if let Some(value) = value.filter(|value| effort::valid_for(string(record, "agent"), value)) {
             record["effort"] = json!(value);
         }
     }

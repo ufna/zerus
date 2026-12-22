@@ -161,19 +161,12 @@ pub(super) fn execute(owner: &Arc<owner::Owner>) -> Result<Vec<u8>> {
     {
         return Err("the current provider effort is not visible; open Terminal".into());
     }
-    let mut levels = options(&initial, &current.model);
+    let levels = options(&initial, &current.model);
     if string(&initial, "agent") == "codex" && request.effort == "ultra" {
         return Err("Ultra requires the explicit advanced reasoning picker in Terminal".into());
     }
     if levels.len() > 16 || !levels.contains(&request.effort) || current.effort.is_empty() {
         return Err("effort is unavailable for the active model; refresh or use Terminal".into());
-    }
-    if string(&initial, "agent") == "codex" {
-        levels.sort_by_key(|value| match value.as_str() {
-            "max" => 1,
-            "ultra" => 2,
-            _ => 0,
-        });
     }
     let digest = format!("{:x}", Sha256::digest(&frame.raw));
     let mut receipt = json!({"request_id":frame.request_id,"name":name,"digest":digest,

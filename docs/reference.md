@@ -3881,6 +3881,11 @@ typed key and returned to its empty prompt leaves nothing unconfirmed, so anothe
 change or a message can follow, including a new session's first message. When the
 agent has not reacted to a typed key, further changes and messages wait for its
 next native event: finish or cancel the change in Terminal and send a message there.
+Codex exposes Persistent when the selected account's model advertises
+`persistent`. It is a regular choice before the advanced Max and Ultra levels.
+Launch defaults and resume arguments use the same provider value. A live
+change stays local to the session and requires confirmation in the native footer.
+
 Codex Ultra's double-chevron composer remains an ordinary input field: a
 confirmed session-only change permits another effort choice, messaging and
 context clearing with the same identity and draft checks. Earlier unconfirmed

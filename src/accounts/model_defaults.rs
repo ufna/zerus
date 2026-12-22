@@ -56,6 +56,7 @@ const DSH_EFFORTS: [&str; 4] = ["off", "low", "high", "max"];
 fn valid_effort(provider: &str, effort: &str) -> bool {
     effort.is_empty()
         || match provider {
+            "codex" if effort == "persistent" => true,
             "codex" | "claude" => [
                 "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
             ]
@@ -401,6 +402,12 @@ fn apply_argv(provider: &str, defaults: &Defaults, argv: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_is_a_codex_only_default() {
+        assert!(valid_effort("codex", "persistent"));
+        assert!(!valid_effort("claude", "persistent"));
+        assert!(!valid_effort("kimi", "persistent"));
+    }
     #[test]
     fn deepseek_defaults_are_one_native_route_and_a_native_effort() {
         let accepted = |id: &str, model: &str, effort: &str| {
