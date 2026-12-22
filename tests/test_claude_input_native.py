@@ -55,8 +55,8 @@ class NativeClaudeInput(unittest.TestCase):
             return {}
         import copy
         from claude_catalog_fixture import CatalogFixture
-        from test_claude_settings_native import CATALOG, EFFORTS
-        catalog = copy.deepcopy(CATALOG)
+        from test_claude_settings_native import SERVED_CATALOG, EFFORTS
+        catalog = copy.deepcopy(SERVED_CATALOG)
         catalog['catalog']['config']['models'].append(dict(
             id='claude-fable-5-2', name='Fable 5.2', short_name='Fable', section='overflow',
             thinking=dict(type='effort', effort_options=EFFORTS)))

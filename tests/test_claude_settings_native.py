@@ -22,11 +22,21 @@ import test_input as fixtures
 import test_claude_questions_native as native
 
 EFFORTS = [dict(id=value) for value in ['low', 'medium', 'high', 'xhigh', 'max']]
-CATALOG = dict(version=2, fetchedAt=0, staleAt=0, catalog=dict(surface='cc', state={}, config=dict(id='cc', models=[
-    dict(id='claude-opus-5-5', name='Opus 5.5', short_name='Opus', section='main', thinking=dict(type='effort', effort_options=EFFORTS)),
-    dict(id='claude-fable-5-1', name='Fable 5.1', short_name='Fable', section='main', thinking=dict(type='effort', effort_options=EFFORTS)),
-    dict(id='claude-sonnet-5-5', name='Sonnet 5.5', short_name='Sonnet', section='main', thinking=dict(type='effort', effort_options=EFFORTS)),
-    dict(id='claude-haiku-5-5', name='Haiku 5.5', short_name='Haiku', section='main', thinking=dict(type='effort', effort_options=EFFORTS))])))
+
+
+# The loopback server deliberately places Fable 5.2 in the overflow section.
+# Claude Code 2.1.355 offers it on the main screen in the offline picker.
+def catalog(opus, fable, sonnet):
+    models = [dict(id='claude-' + name.lower() + '-' + version.replace('.', '-'),
+                   name=f'{name} {version}', short_name=name, section='main',
+                   thinking=dict(type='effort', effort_options=EFFORTS))
+              for name, version in [('Opus', opus), ('Fable', fable), ('Sonnet', sonnet), ('Haiku', '5.5')]]
+    return dict(version=2, fetchedAt=0, staleAt=0, catalog=dict(surface='cc', state={}, config=dict(id='cc', models=models)))
+
+
+SERVED_CATALOG = catalog(opus='5.5', fable='5.1', sonnet='5.5')
+NATIVE_CATALOG = catalog(opus='5.6', fable='5.2', sonnet='5.6')
+NATIVE_OPUS = 'claude-opus-5-6'
 
 
 @unittest.skipUnless(native.CLAUDE, 'Set HGS_CLAUDE_TEST_BIN for isolated native model settings coverage')
@@ -49,8 +59,9 @@ class NativeClaudeSettings(unittest.TestCase):
         work.mkdir()
         self.config = self.root / '.claude'
         (self.config / 'cache/model-catalog').mkdir(parents=True)
-        self.catalog = copy.deepcopy(CATALOG)
         served = '_served_' in self._testMethodName
+        self.catalog = copy.deepcopy(SERVED_CATALOG if served else NATIVE_CATALOG)
+        initial_model = 'claude-opus-5-5' if served else NATIVE_OPUS
         if served:
             self.catalog['catalog']['config']['models'].extend([
                 dict(id=model, name=label, short_name='Fable', section='overflow',
@@ -83,8 +94,8 @@ class NativeClaudeSettings(unittest.TestCase):
                 dict(common, type='user', uuid=first, parentUuid=None,
                      message=dict(role='user', content='Synthetic earlier request.')),
                 dict(common, type='assistant', uuid=str(uuid.uuid4()), parentUuid=first,
-                     requestedModel='claude-opus-5-5', effort='medium',
-                     message=dict(id='fixture-reply', type='message', role='assistant', model='claude-opus-5-5',
+                     requestedModel=initial_model, effort='medium',
+                     message=dict(id='fixture-reply', type='message', role='assistant', model=initial_model,
                                   content=[dict(type='text', text='Synthetic earlier reply.')],
                                   stop_reason='end_turn', stop_sequence=None,
                                   usage=dict(input_tokens=10, output_tokens=50,
@@ -92,7 +103,7 @@ class NativeClaudeSettings(unittest.TestCase):
                 dict(type='cost-state', sessionId=self.conversation_id, totalCostUSD=0.01, totalAPIDuration=1000,
                      totalAPIDurationWithoutRetries=1000, totalToolDuration=0, totalLinesAdded=0, totalLinesRemoved=0,
                      totalDuration=2000, startTime=int(time.time() * 1000) - 5000,
-                     modelUsage={'claude-opus-5-5': dict(inputTokens=10, outputTokens=50, cacheReadInputTokens=0,
+                     modelUsage={initial_model: dict(inputTokens=10, outputTokens=50, cacheReadInputTokens=0,
                                                          cacheCreationInputTokens=5000, webSearchRequests=0, costUSD=0.01)},
                      hasUnknownModelCost=False)]) + '\n')
         self.socket = self.root / 'socket'
@@ -155,7 +166,7 @@ class NativeClaudeSettings(unittest.TestCase):
         self.record_path = self.state / (hashlib.sha256(self.name.encode()).hexdigest() + '.json')
         self.record = dict(version=1, name=self.name, agent='claude', run_id=self.run_id,
                            conversation_id=self.conversation_id, transcript=str(self.transcript),
-                           agent_home=str(self.config), model='claude-opus-5-5', effort='medium',
+                           agent_home=str(self.config), model=initial_model, effort='medium',
                            launch_dir=str(work), pane=self.pane, pid=pid, process_start=start,
                            activity='idle', phase='idle', active_tools={}, subagents={}, last_event_at=time.time())
         self.write_record()
@@ -200,17 +211,17 @@ class NativeClaudeSettings(unittest.TestCase):
         info = self.inspect()
         self.assertTrue(info['settings_change_supported'], info['settings_change_reason'])
         before = self.settings_file.read_bytes()
-        self.assertEqual(self.change('claude-sonnet-5-5', 'high')['status'], 'applied')
-        self.assertEqual(self.receipts(), ['<local-command-stdout>Set model to `Sonnet 5.5` for this session only with `high` effort</local-command-stdout>'])
+        self.assertEqual(self.change('claude-sonnet-5-6', 'high')['status'], 'applied')
+        self.assertEqual(self.receipts(), ['<local-command-stdout>Set model to `Sonnet 5.6` for this session only with `high` effort</local-command-stdout>'])
         keys = self.keys()
         self.assertEqual(keys[0], ['-l', '/model'])
         self.assertEqual(keys[-1], ['s'])
         self.assertNotIn(['Enter'], keys[2:])
         self.assertIn('● high · /effort', self.screen())
         info = self.inspect()
-        self.assertEqual((info['model'], info['effort']), ('claude-sonnet-5-5', 'high'))
+        self.assertEqual((info['model'], info['effort']), ('claude-sonnet-5-6', 'high'))
         # Effort alone, on the session's own row of the picker.
-        self.assertEqual(self.change('claude-sonnet-5-5', 'low')['status'], 'applied')
+        self.assertEqual(self.change('claude-sonnet-5-6', 'low')['status'], 'applied')
         self.assertIn('○ low · /effort', self.screen())
         self.assertEqual(self.inspect()['effort'], 'low')
         self.assertEqual(self.settings_file.read_bytes(), before)
@@ -219,7 +230,7 @@ class NativeClaudeSettings(unittest.TestCase):
         self.record.update(activity='busy', phase='working')
         self.write_record()
         choice = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
-                      expected_conversation_id=self.conversation_id, model='claude-sonnet-5-5', effort='high')
+                      expected_conversation_id=self.conversation_id, model='claude-sonnet-5-6', effort='high')
         scheduled = self.run_hgs('settings', self.name, '--json', payload=choice)
         self.assertEqual(scheduled.returncode, 0, scheduled.stderr)
         self.assertEqual(json.loads(scheduled.stdout)['apply_when'], 'ready')
@@ -252,9 +263,9 @@ class NativeClaudeSettings(unittest.TestCase):
         record, path, legacy = identity.moved_record(self, self.name, self.record)
         self.record, self.record_path = record, path
         record = settings_contract.change_and_replay(self, self.name, record, path,
-                                                    'claude-sonnet-5-5', 'high', self.attempts)
+                                                    'claude-sonnet-5-6', 'high', self.attempts)
         self.assertTrue(self.transcript.exists(), '/model did not create its genuine transcript')
-        self.assertEqual(self.receipts(), ['<local-command-stdout>Set model to `Sonnet 5.5` for this session only with `high` effort</local-command-stdout>'])
+        self.assertEqual(self.receipts(), ['<local-command-stdout>Set model to `Sonnet 5.6` for this session only with `high` effort</local-command-stdout>'])
         self.assertEqual(self.keys()[0], ['-l', '/model'])
         self.assertEqual(self.keys()[-1], ['s'])
         self.assertEqual(self.settings_file.read_bytes(), before)
