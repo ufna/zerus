@@ -23,7 +23,7 @@ pub const MAX_BYTES: usize = 1024 * 1024;
 /// The most daily buckets one summary may hold.
 pub const MAX_BUCKETS: usize = 1080;
 /// The most computers one view reads and counts.
-pub const MAX_COMPUTERS: usize = 32;
+pub const MAX_COMPUTERS: usize = 256;
 /// Daily buckets per page.
 pub const PAGE_SIZE: usize = 50;
 /// The most a `--help` probe may print.

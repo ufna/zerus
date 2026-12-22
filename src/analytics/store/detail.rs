@@ -4,7 +4,9 @@ use super::*;
 use serde::Deserialize;
 
 const PAGE: usize = 1024;
-pub(super) const MAX_MIB: i64 = 1024;
+// Keep the v1 MiB wire format, including existing smaller policies.
+const DEFAULT_MIB: i64 = 16 * 1024;
+pub(super) const MAX_MIB: i64 = 128 * 1024;
 const REPORT_SCAN: usize = 8192;
 const CREATE: &str = "
 CREATE TABLE IF NOT EXISTS detail_policy(
@@ -126,7 +128,7 @@ fn status(tx: &Connection, now: i64) -> Result<Value> {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
     let pages: i64 = tx.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-    let mut result = json!({"epoch":epoch,"daily":on,"retention":retention,"enabled":false,"days":retention.min(14),"mib":64,"entries":0,"bytes":4096*pages,"now":now});
+    let mut result = json!({"epoch":epoch,"daily":on,"retention":retention,"enabled":false,"days":retention.min(14),"mib":DEFAULT_MIB,"max_mib":MAX_MIB,"entries":0,"bytes":4096*pages,"now":now});
     if exists(tx)? {
         let policy=tx.query_row("SELECT enabled,since,days,mib,entries,trimmed,salt,evicted FROM detail_policy",[],|r|Ok(json!({
             "enabled":on&&r.get::<_,bool>(0)?,"since":r.get::<_,i64>(1)?,"days":r.get::<_,i64>(2)?.min(retention),
@@ -159,9 +161,18 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
     let Some(mut db) = Store::open(&root.join("analytics"), initialize, write)? else {
         ensure!(!write, "Enable private analytics first");
         return Ok(
-            json!({"epoch":NIL_EPOCH,"daily":false,"enabled":false,"days":14,"retention":90,"mib":64,"bytes":0,"entries":0,"now":now,"rows":[]}),
+            json!({"epoch":NIL_EPOCH,"daily":false,"enabled":false,"days":14,"retention":90,"mib":DEFAULT_MIB,"max_mib":MAX_MIB,"bytes":0,"entries":0,"now":now,"rows":[]}),
         );
     };
+    // Change journal mode only on explicit setup, never from a report or
+    // an observer. Readers can then hold a page snapshot without blocking
+    // a non-waiting writer at commit. Keep full commit durability.
+    if initialize {
+        // Do not change the mode on a declined or stale policy edit.
+        // Another process may still be using a legacy rollback journal.
+        // In that case keep collecting and retry on the next startup.
+        let _ = db.db.execute_batch("PRAGMA journal_mode=WAL;");
+    }
     let tx = db.db.transaction_with_behavior(if write {
         TransactionBehavior::Immediate
     } else {
@@ -191,8 +202,8 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
             }
             tx.execute_batch(CREATE)?;
             tx.execute(
-                "INSERT INTO detail_policy(id,enabled,since,days,mib,salt) VALUES(1,1,?,?,64,?)",
-                params![now, retention.min(14), uuid()],
+                "INSERT INTO detail_policy(id,enabled,since,days,mib,salt) VALUES(1,1,?,?,?,?)",
+                params![now, retention.min(14), DEFAULT_MIB, uuid()],
             )?;
         }
         Request::Status => return Ok(before),
@@ -213,11 +224,30 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
                 "Refresh settings and confirm"
             );
             tx.execute_batch(CREATE)?;
-            tx.execute("INSERT INTO detail_policy(id,enabled,since,days,mib,salt) VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,days=excluded.days,mib=excluded.mib,since=excluded.since",params![enabled,now,days,mib,uuid()])?;
-            tx.execute("DELETE FROM detail_context", [])?;
-            // A shortened policy takes effect immediately, including after a later extension.
-            tx.execute("DELETE FROM detail WHERE at<?", [now - days * DAY])?;
-            tx.execute("DELETE FROM detail WHERE id IN (SELECT id FROM detail ORDER BY at DESC,id DESC LIMIT -1 OFFSET ?)",[limit(mib)])?;
+            let toggle = before["enabled"] != enabled;
+            tx.execute("INSERT INTO detail_policy(id,enabled,since,days,mib,salt) VALUES(1,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,days=excluded.days,mib=excluded.mib,
+                since=CASE WHEN enabled=excluded.enabled THEN since ELSE excluded.since END",
+                params![enabled,now,days,mib,uuid()])?;
+            if toggle {
+                tx.execute("DELETE FROM detail_context", [])?;
+            }
+            // Growing a budget must be constant work and preserve baselines.
+            // A confirmed reduction must still survive a later extension.
+            let old_days = before["days"].as_i64().unwrap_or(days);
+            if old_days != days {
+                tx.execute(
+                    "DELETE FROM detail WHERE at<?",
+                    [now - days.min(old_days) * DAY],
+                )?;
+            }
+            let n: i64 = tx.query_row("SELECT entries FROM detail_policy", [], |r| r.get(0))?;
+            if n > limit(mib) {
+                tx.execute(
+                    "DELETE FROM detail WHERE id IN (SELECT id FROM detail ORDER BY at,id LIMIT ?)",
+                    [n - limit(mib)],
+                )?;
+            }
         }
         Request::Clear { epoch, confirm } => {
             ensure!(
@@ -255,7 +285,11 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
             let (high, start, id, floor) = if let Some(c) = cursor {
                 ensure!(
                     out["epoch"] == c.epoch
-                        && out["evicted"] == c.evicted
+                        && (out["evicted"] == c.evicted
+                            || (bins.is_some()
+                                && out["trimmed"]
+                                    .as_i64()
+                                    .is_some_and(|t| t <= from.max(c.floor))))
                         && c.floor <= floor
                         && c.floor >= floor - if bins.is_some() { 300_000 } else { 60_000 }
                         && c.at >= from
@@ -264,6 +298,9 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
                         && c.high >= c.id,
                     "Usage changed, refresh"
                 );
+                // Keep one identity across pages if maintenance has
+                // only removed observations strictly before this report.
+                out["evicted"] = json!(c.evicted);
                 (c.high, c.at, c.id, c.floor)
             } else {
                 let high: i64 =
@@ -685,7 +722,7 @@ mod tests {
         assert_eq!(first["enabled"], true);
         assert_eq!(first["since"], now);
         assert_eq!(first["days"], 14);
-        assert_eq!(first["mib"], 64);
+        assert_eq!(first["mib"], DEFAULT_MIB);
         let again = initialize(now + 123);
         for k in ["epoch", "salt", "since"] {
             assert_eq!(first[k], again[k]);
@@ -729,6 +766,57 @@ mod tests {
             assert_eq!(first["retention"], 3);
             assert_eq!(first["days"], 3);
             assert_eq!(first.get("salt").is_some(), enabled);
+        }
+    }
+
+    #[test]
+    fn growth_preserves_context_and_does_not_walk_the_retained_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let now = 100 * DAY;
+        let initial = handle(root, json!({"action":"initialize"}), now).unwrap();
+        let store = Store::open(&root.join("analytics"), false, true)
+            .unwrap()
+            .unwrap();
+        store
+            .db
+            .execute("UPDATE detail_policy SET mib=64", [])
+            .unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO detail_context VALUES(zeroblob(32),zeroblob(32),'','',?,1,3)",
+                [now],
+            )
+            .unwrap();
+        // 64K observations across 256 sessions. Abort on any unexpected eviction.
+        store.db.execute("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<65536)
+            INSERT INTO detail(at,provider,session,account,model,input) SELECT ?,'codex',printf('%064x', i%256),'','gpt-6',1 FROM seq", [now]).unwrap();
+        store.db.execute_batch("CREATE TRIGGER keep_detail BEFORE DELETE ON detail BEGIN SELECT RAISE(ABORT,'eviction'); END;").unwrap();
+        let updated = handle(
+            root,
+            json!({"action":"configure","epoch":initial["epoch"],"confirm":true,
+            "enabled":true,"days":14,"mib":MAX_MIB}),
+            now + 500,
+        )
+        .unwrap();
+        assert_eq!(updated["entries"], 65536);
+        assert_eq!(updated["since"], now);
+        assert_eq!(updated["salt"], initial["salt"]);
+        assert_eq!(updated["mib"], MAX_MIB);
+        assert!(store
+            .db
+            .query_row("SELECT continuous FROM detail_context", [], |r| r
+                .get::<_, bool>(0))
+            .unwrap());
+        let mut req = json!({"action":"read","from":now,"until":now+1,"bins":[now,now+1]});
+        for page in 1..=8 {
+            let response = handle(root, req.clone(), now + 500).unwrap();
+            let rows = response["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 256);
+            assert!(rows.iter().all(|row| row[5] == 32));
+            assert_eq!(response["next"].is_null(), page == 8);
+            req["cursor"] = response["next"].clone();
         }
     }
 

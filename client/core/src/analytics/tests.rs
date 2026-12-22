@@ -275,8 +275,8 @@ fn a_fleet_keeps_one_snapshot_per_computer_and_epoch() {
         .map(|o| o.route)
         .collect();
     assert_eq!(routes, ["other", "route-a"]);
-    // Only the first 32 routes are counted.
-    let mut many: Vec<Observation> = (0..33)
+    // Count at most the configured route limit.
+    let mut many: Vec<Observation> = (0..=MAX_COMPUTERS)
         .map(|n| {
             let mut o = stale.clone();
             Arc::make_mut(o.agent.as_mut().unwrap()).machine_id =
@@ -284,7 +284,7 @@ fn a_fleet_keeps_one_snapshot_per_computer_and_epoch() {
             o
         })
         .collect();
-    assert_eq!(unique_computers(&many).len(), 32);
+    assert_eq!(unique_computers(&many).len(), MAX_COMPUTERS);
     many.truncate(3);
     assert_eq!(unique_computers(&many).len(), 3);
 }
@@ -486,12 +486,12 @@ fn a_retired_epoch_never_revives_with_a_new_timestamp() {
     next.source_epoch = "40000000-0000-4000-8000-000000000001".into();
     next.generated_at = original.generated_at + 1000.0;
     assert!(!guard.accept(&next));
-    // At most 32 machines.
+    // One epoch guard per admitted machine.
     let mut guard = EpochGuard::default();
-    for n in 0..33u32 {
+    for n in 0..=MAX_COMPUTERS {
         let mut summary = reset.clone();
         summary.machine_id = format!("10000000-0000-4000-8000-{n:012}");
-        assert_eq!(guard.accept(&summary), n < 32);
+        assert_eq!(guard.accept(&summary), n < MAX_COMPUTERS);
     }
 }
 
@@ -1033,14 +1033,14 @@ fn an_invalid_range_reads_nothing_and_says_why() {
 #[test]
 fn peers_are_bounded_and_a_leaving_peer_takes_its_reads() {
     let mut page = Page::new();
-    let mut peers: Vec<String> = (0..40).map(|n| format!("peer-{n}")).collect();
+    let mut peers: Vec<String> = (0..=MAX_COMPUTERS).map(|n| format!("peer-{n}")).collect();
     peers.insert(0, ALL.to_owned());
     peers.insert(1, String::new());
     peers.insert(2, "peer-0".to_owned());
     peers.push("x".repeat(257));
     page.set_peers(peers);
     let view = shown(&mut page);
-    assert_eq!(view.peers.len(), 31);
+    assert_eq!(view.peers.len(), MAX_COMPUTERS - 1);
     assert!(view.peer_limit);
     page.set_peers(["a".to_owned(), "b".to_owned()]);
     page.refresh(ALL, "2026-01-01", "2026-01-30");
@@ -1166,7 +1166,7 @@ fn a_fleet_at_the_limits_is_drawn_off_the_lock() {
         (rows.total, rows.rows.len()),
         (MAX_COMPUTERS * MAX_BUCKETS, 50)
     );
-    assert!(text.contains("\"computer\": 32"));
+    assert!(text.contains(&format!("\"computer\": {MAX_COMPUTERS}")));
     // Loose bounds for an unoptimized build on a shared machine.
     assert!(locked < Duration::from_millis(200), "{locked:?}");
     assert!(rendered < Duration::from_secs(10), "{rendered:?}");

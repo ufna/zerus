@@ -192,6 +192,36 @@ describe("Computer reports", () => {
     expect(f.facts.map(fact => fact[0])).toEqual([10, 30]);
     expect(f.accept(page(a), bins, "alias", a, true).state).toBe("duplicate");
   });
+  it("keeps overlapping peer reads isolated and merges split groups exactly once", () => {
+    const f = new Fleet();
+    const next = { id: 1 };
+    f.accept(page(a, { next }), bins, "slow");
+    f.accept(page(b, { next }), bins, "fast");
+    expect(f.facts).toHaveLength(0);
+    expect(f.accept(page(b), bins, "fast").state).toBe("ok");
+    expect(f.accept(page(a, { epoch: b }), bins, "slow").state).toBe("unavailable");
+    expect(f.facts).toHaveLength(1);
+    expect(f.facts[0].slice(5)).toEqual([6, 18, 20, 2, 4, null, 8, b]);
+    f.accept(page(a, { next }), bins, "retry");
+    f.accept(page(a), bins, "alias");
+    expect(f.accept(page(a), bins, "retry").state).toBe("duplicate");
+    expect(f.facts).toHaveLength(2);
+  });
+  it("handles hundreds of machines with hundreds of sessions per machine", () => {
+    const f = new Fleet();
+    const rows = Array.from({ length: 256 }, (_, i) =>
+      [10, "codex", i.toString(16).padStart(64, "0"), "", "", 3, 5, null, null, null, null, null]);
+    for (let n = 0; n < 256; n++) {
+      const id = "11111111-1111-4111-8111-" + String(n).padStart(12, "0");
+      f.accept(page(id, { rows, next: { id: 1 } }), bins, "peer-" + n);
+      expect(f.accept(page(id, { rows }), bins, "peer-" + n).state).toBe("ok");
+    }
+    expect(f.facts.length).toBe(256 * 256);
+    const result = project(f.facts, { ...names, machines: f.machines }, request({ group: "machine" }));
+    expect(result.machineCount).toBe(256);
+    expect(result.groups).toHaveLength(tableSize);
+    expect(result.total.total).toBe(256 * 256 * 16);
+  });
   it("only offers Machines for positive contributions in the filtered chart, independent of hour focus", () => {
     const labels = { ...names, machines: new Map([[a, "one"], [b, "two"], ["c", "idle"]]) };
     const facts: Fact[] = [

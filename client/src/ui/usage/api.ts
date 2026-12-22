@@ -19,10 +19,11 @@ export async function policy(payload: object = { action: "status" }): Promise<St
   return JSON.parse(await request(payload));
 }
 
-// A slow peer cannot block a subsequent local view or a policy edit.
-const pendingReads = [Promise.resolve(), Promise.resolve()];
-export function report(host: string, request: object, cancelled: () => boolean) {
-  const lane = host ? 1 : 0;
+// These lanes are shared across visits, including a cancelled view's
+// last in-flight calls. Reserve lane zero for the local computer.
+export const remoteLanes = 4;
+const pendingReads = Array.from({ length: remoteLanes + 1 }, () => Promise.resolve());
+export function report(host: string, request: object, cancelled: () => boolean, lane: number) {
   const next = pendingReads[lane].then(() => {
     if (cancelled()) throw Error();
     return invoke<string>("token_report", { host, request });

@@ -83,7 +83,7 @@ class AnalyticsCli(unittest.TestCase):
         self.assertEqual(self.files(), before)
         initial = self.call(init, flags=detail)
         self.assertTrue(initial["daily"] and initial["enabled"])
-        self.assertEqual((initial["days"], initial["mib"], initial["entries"]), (14, 64, 0))
+        self.assertEqual((initial["days"], initial["mib"], initial["entries"]), (14, 16 * 1024, 0))
         self.assertEqual(self.call(init, flags=detail)["epoch"], initial["epoch"])
         off = self.call(dict(action="configure", epoch=initial["epoch"], enabled=False,
                              days=7, mib=16, confirm=True), flags=detail)
@@ -101,8 +101,9 @@ class AnalyticsCli(unittest.TestCase):
             self.call(dict(action=action), ok=False, flags=report)
         self.assertEqual(self.files(), before)
         initial = self.call(dict(action="initialize"), flags=local)
-        for limit in [0, 1025, 1, 257, 1024]:
-            valid = 1 <= limit <= 1024
+        self.assertEqual(initial["max_mib"], 128 * 1024)
+        for limit in [0, 1, 257, 1024, 1025, 128 * 1024, 128 * 1024 + 1]:
+            valid = 1 <= limit <= 128 * 1024
             reply = self.call(dict(action="configure", days=14, enabled=True, confirm=True,
                                    mib=limit, epoch=initial["epoch"]), ok=valid, flags=local)
             if valid:
@@ -115,6 +116,7 @@ class AnalyticsCli(unittest.TestCase):
         db = sqlite3.connect(self.state / "analytics/analytics.sqlite3")
         self.addCleanup(db.close)
         insert = "INSERT INTO detail(at,provider,session,account,model,input,output,hit,written,reasoning) VALUES(?, 'kimi', ?, '', 'kimi-k2', 1, 3, 5, 2, ?)"
+        db.execute(insert, (now-2000, 'd'*64, None))
         db.executemany(insert, ((now-1, 'f'*64, i % 2 or None) for i in range(8200)))
         db.executemany(insert, ((now, f"{i:064x}", None) for i in range(1025)))
         db.commit()
@@ -123,6 +125,8 @@ class AnalyticsCli(unittest.TestCase):
         self.assertNotIn("bytes", first)
         self.assertEqual(len(first["rows"]), 1)
         self.assertEqual(first["rows"][0], [now-1000, "kimi", 'f'*64, "", "kimi-k2", 8192, 24576, 40960, 16384, 4096, None, 12288])
+        # Concurrent expiry before the requested window preserves the snapshot.
+        db.execute("DELETE FROM detail WHERE at=?", (now-2000,))
         db.execute(insert, (now, 'e'*64, 1))
         db.commit()
         second = self.call(dict(req, cursor=first["next"]), flags=report)
@@ -130,7 +134,8 @@ class AnalyticsCli(unittest.TestCase):
         third = self.call(dict(req, cursor=second["next"]), flags=report)
         self.assertNotIn("next", third)
         self.assertEqual(sum(r[5] for part in (first, second, third) for r in part["rows"]), 9225)
-        db.execute("DELETE FROM detail WHERE id=1")
+        # An eviction inside the window must still invalidate the cursor.
+        db.execute("DELETE FROM detail WHERE id=2")
         db.commit()
         self.call(dict(req, cursor=first["next"]), ok=False, flags=report)
         dry = subprocess.run([str(HGS), "--dry-run", "@fixture.invalid", "analytics", "--json", "--token-report"],
