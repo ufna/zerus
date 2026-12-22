@@ -7,7 +7,7 @@ vi.mock("../../bridge", () => ({ inTauri: () => false, terminationCleanupKeep: n
   terminationProgramForceOffer: native.offer, terminationProgramForceCancel: native.cancel, terminationProgramForceConfirm: native.confirm, terminationCleanupCheck: native.check }));
 const catalogState = vi.hoisted(() => ({ rows: {} as Record<string, { key: string; computer: string; name: string }> }));
 const navigation = vi.hoisted(() => ({ select: vi.fn(), tab: vi.fn(), page: vi.fn() }));
-vi.mock("../../store/catalog", () => ({ catalog: catalogState }));
+vi.mock("../../store/catalog", () => ({ catalog: catalogState, computerConnected: (host: string) => host !== "offline" }));
 vi.mock("../../store/ui", () => ({ setPage: navigation.page, setSelectedKey: navigation.select, setDetailTab: navigation.tab }));
 vi.mock("../../store/cleanupNotices", () => ({ anyCleanupRestore: () => false, cleanupRestoring: () => false, restoreCleanupRow: native.restore, syncCleanupNotices: native.sync }));
 vi.mock("../../store/actions", () => ({ notify: vi.fn() }));
@@ -20,10 +20,11 @@ vi.mock("../../i18n", async (actual) => {
 });
 // An empty marker naming the icon: no text, so the copy assertions are unchanged.
 vi.mock("../lib/icons", () => ({ Icon: (props: { name: string }) => { const marker = document.createElement("i"); marker.dataset.icon = props.name; return marker; } }));
-vi.mock("../sessions/SessionCard", () => ({ AgentTile: () => null, StatusBadge: () => null, badgeKind: () => "neutral", statusCaption: () => "Ready" }));
+vi.mock("../sessions/SessionCard", () => ({ AgentTile: () => null, StatusBadge: () => null, badgeKind: () => "neutral", statusCaption: (row: { caption?: string }) => row.caption || "Ready" }));
 vi.mock("../components/MachineLabel", () => ({ MachineLabel: () => null }));
+const reviewStop = vi.hoisted(() => vi.fn(() => true));
 const archiveCalls = vi.hoisted(() => ({ calls: [] as string[], disabled: new Set<string>(), fail: false }));
-vi.mock("../sessions/ActionDialogs", () => ({ actionEntries: (row: { name: string }) => { if (archiveCalls.fail) throw new Error("Session actions are unavailable."); return { archive: { label: "Move to archive", disabled: archiveCalls.disabled.has(row.name), hint: "Busy", action: () => { archiveCalls.calls.push(row.name); } } }; } }));
+vi.mock("../sessions/ActionDialogs", () => ({ reviewFolderStop: reviewStop, actionEntries: (row: { name: string }) => { if (archiveCalls.fail) throw new Error("Session actions are unavailable."); return { archive: { label: "Move to archive", disabled: archiveCalls.disabled.has(row.name), hint: "Busy", action: () => { archiveCalls.calls.push(row.name); } } }; } }));
 import WorktreeCleanup, { CleanupInspection } from "./WorktreeCleanup";
 import { CleanupChip, CleanupReviewButton } from "./CleanupChip";
 import { applyCleanup, cleanup, cleanupDialog, closeCleanup, emptyCleanup, openCleanup, openFolderRemoval, type CleanupRow, groupCleanupRows } from "../../store/terminationCleanup";
@@ -680,4 +681,100 @@ it("shows why the archive confirmation cannot list sessions instead of throwing 
     expect(probe.detached()).toBe(false); probe.stop();
     expect(archiveCalls.calls).toEqual([]);
   } finally { archiveCalls.fail = false; }
+});
+
+const activeSession = (name: string, computer = "") => ({
+  key: "run:" + name, name, computer, runId: "run", conversationId: "conversation", state: "running",
+  status: "working", caption: "Using a tool", processState: "running", tracked: true, cmd: "codex",
+  gitRoot: "/srv/example/work", gitWorktree: true, allowed: "terminate",
+});
+function blockedRemoval(names: string[], computer = "") {
+  const kept = row({ can_force: false, computer, status: "review", can_remove_anyway: true, sessions: names });
+  native.manual.mockResolvedValue({ confirmation: "blocked", launch_owned: true, path: kept.path, computer: computer || "this computer",
+    branch: "work", size: "1 KB", changes: 1, untracked: 0, ignored_count: 0, ready: false, sessions: names,
+    process_count: 1, processes: [{ pid: 7, label: "codex" }] });
+  applyCleanup({ ...emptyCleanup(), revision: ++revision, rows: [kept] });
+  const host = mount(); openFolderRemoval(kept.id);
+  return host;
+}
+
+it("the direct removal review shows active work and opens only a fresh confirmation for that computer", async () => {
+  const live = activeSession("codex/example/live");
+  catalogState.rows = { live, other: activeSession(live.name, "peer"), old: { ...live, state: "archived" } as typeof live };
+  const host = blockedRemoval([live.name]); await flush();
+  expect(host.textContent).toContain("Active session — Using a tool");
+  expect(host.textContent).toContain(live.name);
+  expect(reviewStop).not.toHaveBeenCalled();
+  button(host, "Stop and remove folder…").click();
+  await vi.waitFor(() => expect(reviewStop).toHaveBeenCalledExactlyOnceWith(live, { path: live.gitRoot, remove: true, onRemove: closeCleanup }));
+  expect(native.manualConfirm).not.toHaveBeenCalled();
+  expect(native.remove).not.toHaveBeenCalled();
+  expect(native.confirm).not.toHaveBeenCalled();
+  button(host, "Open").click();
+  expect(cleanupDialog()).toBeUndefined();
+  expect(navigation.select).toHaveBeenCalledWith(live.key);
+  expect(navigation.tab).toHaveBeenCalledWith("activity");
+});
+
+it("the outer review shows the same live status and shortcut after fresh inspection", async () => {
+  const live = activeSession("codex/example/tool");
+  catalogState.rows = { live };
+  const kept = row({ can_force: false, can_check: true, sessions: [live.name] });
+  native.inspect.mockResolvedValue({ path: kept.path, review: { sessions: [live.name] } });
+  applyCleanup({ ...emptyCleanup(), revision: ++revision, rows: [kept] });
+  const host = mount(); openCleanup(kept.id); await flush();
+  expect(host.textContent).toContain("Active session — Using a tool");
+  expect(button(host, "Stop and remove folder…")).toBeTruthy();
+  expect(reviewStop).not.toHaveBeenCalled();
+});
+
+it("several active sessions require separate stop reviews and keep the shared folder", async () => {
+  const first = activeSession("codex/example/first"), second = activeSession("codex/example/second");
+  catalogState.rows = { first, second };
+  const host = blockedRemoval([first.name, second.name]); await flush();
+  expect(button(host, "Stop and remove folder…")).toBeUndefined();
+  button(host, "Stop and archive…").click();
+  await vi.waitFor(() => expect(reviewStop).toHaveBeenCalledExactlyOnceWith(first, { path: first.gitRoot, remove: false, onRemove: closeCleanup }));
+  expect(native.manualConfirm).not.toHaveBeenCalled();
+});
+
+it.each(["duplicate", "other-folder", "offline", "saved", "missing", "unverified"])("no unsafe shortcut for a %s session", async kind => {
+  const live = activeSession("codex/example/live", kind === "offline" ? "offline" : "");
+  if (kind === "other-folder") live.gitRoot = "/somewhere/else";
+  if (kind === "saved") live.state = "paused";
+  if (kind === "unverified") live.processState = "unverified";
+  if (kind !== "missing") catalogState.rows.live = live;
+  if (kind === "duplicate") catalogState.rows.duplicate = live;
+  const host = blockedRemoval([live.name], live.computer); await flush();
+  expect(host.textContent).toContain(live.name);
+  if (kind !== "other-folder") expect(host.textContent).not.toContain("Active session —");
+  if (kind === "saved") expect(host.textContent).toContain("Saved session");
+  expect(button(host, "Stop and remove folder…")).toBeUndefined();
+  expect(button(host, "Remove working folder").disabled).toBe(true);
+  expect(reviewStop).not.toHaveBeenCalled();
+});
+
+it("refuses a replacement run while loading the confirmation", async () => {
+  const live = activeSession("codex/example/live");
+  catalogState.rows = { live };
+  const host = blockedRemoval([live.name]); await flush();
+  button(host, "Stop and remove folder…").click();
+  live.runId = "replacement";
+  await vi.waitFor(() => expect(host.textContent).toContain("This session is unavailable or has changed"));
+  expect(reviewStop).not.toHaveBeenCalled();
+  expect(native.manualConfirm).not.toHaveBeenCalled();
+});
+
+it("shows a real activity change without reopening the folder review", async () => {
+  const { createMutable } = await import("solid-js/store");
+  const live = createMutable(activeSession("codex/example/live"));
+  catalogState.rows = { live };
+  const host = blockedRemoval([live.name]); await flush();
+  expect(host.textContent).toContain("Active session — Using a tool");
+  live.caption = "Ready";
+  expect(host.textContent).toContain("Active session — Ready");
+  live.state = "paused";
+  expect(host.textContent).toContain("Saved session");
+  expect(button(host, "Stop and remove folder…")).toBeUndefined();
+  expect(button(host, "Archive…")).toBeTruthy();
 });

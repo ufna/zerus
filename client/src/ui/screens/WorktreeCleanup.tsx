@@ -15,6 +15,7 @@ import type { Session } from "../sessions/types";
 import { RemoveAnywayDialog } from "../sessions/RemoveAnywayDialog";
 import { ForceStopDialog } from "../sessions/ForceStopDialog";
 import { programReviewMessage } from "../sessions/program-review";
+import { cleanupSessionLookup } from "./CleanupSessions";
 import { cleanupBlockers } from "./cleanup-blockers";
 import { ArchiveSessionsDialog, CleanupBlockersPanel } from "./CleanupBlockersPanel";
 
@@ -110,17 +111,7 @@ function CleanupReview() {
       : stop.can_review ? tr("Choose Remove folder to check the folder and confirm removal.") : "";
     return [stopResult(liveState()?.stop, stop.has_request), helper, action].filter(Boolean).join(" ");
   };
-  const blockerIndex = createMemo(() => {
-    const computers = new Set(currentFolder()?.rows.map((row) => row.computer));
-    const names = new Set(blockers().sessions);
-    const matches = new Map<string, (typeof catalog.rows)[string][]>();
-    for (const row of Object.values(catalog.rows)) if (computers.has(row.computer) && names.has(row.name)) {
-      const found = matches.get(row.name) ?? []; found.push(row); matches.set(row.name, found);
-    }
-    return matches;
-  });
-  const blockerSession = (name: string) => { const matches = blockerIndex().get(name); return matches?.length === 1 ? matches[0] : undefined; };
-  const openBlocker = (name: string) => { const row = blockerSession(name); if (row) { closeCleanup(); setSelectedKey(row.key); setDetailTab("activity"); setPage("sessions"); } };
+  const blockerSession = cleanupSessionLookup(() => blockers().sessions, () => currentFolder()?.rows.map(row => row.computer) ?? []);
   const dismissCurrent = () => {
     const folder = currentFolder(); if (!folder) return;
     const row = folder.rows.find((row) => row.status === "unknown") ?? folder.primary;
@@ -214,7 +205,7 @@ function CleanupReview() {
           <button class="btn small" classList={{ on: details() }} aria-pressed={details()} onClick={() => setDetails(!details())}>{tr("Details")}</button><span class="grow" />
         </div>
         <Show when={current() && !current()!.busy && !["removed", "checking", "removing", "stopping"].includes(currentFolder()?.status ?? "removed")}>
-          <CleanupBlockersPanel blockers={blockers()} live={liveState()?.state} stopMessage={stopMessage()} session={blockerSession} open={openBlocker} archive={(names) => setArchiving(names)} viewFiles={() => setInspect(current())}
+          <CleanupBlockersPanel blockers={blockers()} live={liveState()?.state} stopMessage={stopMessage()} session={blockerSession} path={current()!.path} archive={(names) => setArchiving(names)} viewFiles={() => setInspect(current())}
             notes={notes()} archived={archivedCount()} disabled={cleanup().busy || anyCleanupRestore()} />
         </Show>
         <Show when={details()}><For each={currentFolder()?.rows}>{(row) => <pre class="bc-details mono">{row.details}</pre>}</For></Show>

@@ -1,6 +1,8 @@
 import { Show, createSignal, onMount, onCleanup } from "solid-js";
 import { terminationCleanupManualOffer, terminationCleanupManualConfirm, terminationCleanupManualCancel } from "../../bridge";
-import { applyCleanup, emptyConsents, type ManualCleanupView } from "../../store/terminationCleanup";
+import { applyCleanup, cleanup, emptyConsents, type ManualCleanupView } from "../../store/terminationCleanup";
+import { canReviewStop, CleanupSessions, cleanupSessionLookup } from "../screens/CleanupSessions";
+import { ArchiveSessionsDialog } from "../screens/CleanupBlockersPanel";
 import { FileSummary } from "./RemovalFiles";
 import { TerminationPrograms } from "./TerminationPrograms";
 import { tr } from "../../i18n";
@@ -11,6 +13,18 @@ export function RemoveAnywayDialog(props: { id: string; close: () => void }) {
   let dialog!: HTMLDialogElement;
   const id = props.id;
   const [offer, setOffer] = createSignal<ManualCleanupView>();
+  const [archived, setArchived] = createSignal(false);
+  const [archiving, setArchiving] = createSignal<string[]>();
+  const current = () => cleanup().rows.find(row => row.id === id && row.path === offer()?.path);
+  const session = cleanupSessionLookup(() => offer()?.sessions ?? [], () => {
+    const row = current();
+    return row ? [row.computer] : [];
+  });
+  const canReview = () => current()?.status === "review" || current()?.status === "kept";
+  const stopInstead = () => {
+    const v = offer();
+    return canReview() && v && !v.ready && v.sessions.length === 1 && canReviewStop(session(v.sessions[0]), v.path);
+  };
   const [consents, setConsents] = createSignal(emptyConsents());
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -26,6 +40,7 @@ export function RemoveAnywayDialog(props: { id: string; close: () => void }) {
     const previous = offer();
     clearTimeout(timer);
     deadline = Infinity;
+    setArchived(false);
     setConsents(emptyConsents());
     setError("");
     setOffer(undefined);
@@ -76,24 +91,37 @@ export function RemoveAnywayDialog(props: { id: string; close: () => void }) {
     const v = offer();
     if (v && !consumed) void release(v);
   });
-  return <dialog ref={dialog} class="dlg su-dlg manual-removal" aria-labelledby="manual-remove-title" onCancel={(event) => { event.preventDefault(); cancel(); }}>
+  return <>
+  <dialog ref={dialog} class="dlg su-dlg manual-removal" aria-labelledby="manual-remove-title" onCancel={(event) => { event.preventDefault(); cancel(); }}>
     <div class="dlg-head"><h2 id="manual-remove-title">{offer()?.launch_owned === false ? tr("Remove this working folder anyway?") : tr("Remove this working folder?")}</h2></div>
     <div class="dlg-body">
       <Show when={!offer() && !error()}><p role="status">{tr("Checking the folder…")}</p></Show>
       <Show when={offer()} keyed>{v => <>
         <p class="mono cleanup-source" dir="auto">{v.path}</p>
         <div class="manual-facts">
-          <span>{tr("Computer: %1", v.computer)}</span>
+          <span>{tr("Computer: %1", current()?.computer === "" ? tr("This computer") : v.computer)}</span>
           <span>{v.branch && v.branch !== "—" ? tr("Branch kept: %1", v.branch) : tr("Detached HEAD")}</span>
           <span>{tr("Size: %1", v.size)}</span>
         </div>
+        <Show when={v.sessions.length}>
+          <div class="cleanup-occupants">
+            <h3>{tr("Sessions using this folder")}</h3>
+            <CleanupSessions names={v.sessions} session={session} path={v.path} archive={setArchiving}
+              canReview={canReview()} disabled={cleanup().busy || !!current()?.busy} />
+            <p class="hint" role="status">{archived() ? tr("Check the folder again after the sessions are archived.")
+              : stopInstead() ? tr("Stopping this session interrupts its current work. Save anything you need first.")
+              : v.sessions.some(name => !session(name)) ? tr("This session is unavailable or has changed. Check the folder again.")
+              : v.sessions.some(name => session(name)?.state === "running") ? tr("Review and stop each active session, then choose Check again.")
+              : tr("Removal waits until these sessions stop using the folder. Archive them, then choose Check again.")}</p>
+          </div>
+        </Show>
         <p class="warn">{v.launch_owned
           ? tr("Removing this folder permanently deletes its local files. The branch and conversation are kept.")
           : tr("Local files will be deleted permanently. The conversation stays in Archive. You may need to recreate the folder before restoring it.")}</p>
         <FileSummary data={v} id={id} path={v.path} />
         <TerminationPrograms programs={v.processes} blockers={{count: Math.max(v.process_count || 0, v.processes.length), sessions: v.sessions}} />
         <Show when={v.reason}><details open={!v.ready && !v.process_count && !v.sessions.length}><summary>{tr("Details")}</summary><p style={{"white-space": "pre-wrap"}}>{v.reason}</p></details></Show>
-        <Show when={!v.ready && (v.sessions.length || v.process_count || v.processes.length)}><p class="warn">{tr("Stop the listed programs and sessions first, then review this folder again. No folder will be removed from this review.")}</p></Show>
+        <Show when={!v.ready && !v.sessions.length && (v.process_count || v.processes.length)}><p class="warn">{tr("Stop the listed programs and sessions first, then review this folder again. No folder will be removed from this review.")}</p></Show>
         <Show when={v.ready && !expired()}>
           <Show when={v.required.local_files}><label class="check"><input type="checkbox" disabled={sending() || consumed} checked={consents().local_files} onChange={(e) => setConsents({...consents(), local_files: e.currentTarget.checked})} />{tr("Delete the reviewed local files outside Git too")}</label></Show>
           <Show when={v.required.discard_changes}><label class="check"><input type="checkbox" disabled={sending() || consumed} checked={consents().discard_changes} onChange={(e) => setConsents({...consents(), discard_changes: e.currentTarget.checked})} />{tr("Permanently discard uncommitted and untracked files")}</label></Show>
@@ -107,7 +135,12 @@ export function RemoveAnywayDialog(props: { id: string; close: () => void }) {
       <button class="btn" disabled={sending() || consumed || !offer() && !error()} onClick={() => void check()}>{tr("Check again")}</button>
       <span class="grow" />
       <button class="btn" data-initial disabled={sending()} onClick={cancel}>{tr("Cancel")}</button>
-      <button class="btn solid-danger" disabled={!allowed()} onClick={() => void confirm()}>{tr("Remove working folder")}</button>
+      <Show when={!stopInstead()}>
+        <button class="btn solid-danger" disabled={!allowed()} onClick={() => void confirm()}>{tr("Remove working folder")}</button>
+      </Show>
     </div>
-  </dialog>;
+  </dialog>
+  <Show when={archiving()} keyed>{names => <ArchiveSessionsDialog names={names} session={session}
+    close={() => setArchiving(undefined)} archived={() => setArchived(true)} />}</Show>
+  </>;
 }

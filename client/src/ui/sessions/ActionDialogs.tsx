@@ -13,7 +13,7 @@ import { cancelRestoreFollow, forgetArchived, refreshArchiveWhenDone, restoreSes
 import type { MenuEntry } from "../../store/ui";
 import type { Details, Outcome } from "../../types";
 import { isRetiredAgy, type Session } from "./types";
-import { FRESH_CHANGED, STATE_CHANGED, archiveNameOccupied, canStartStopped, FRESH_TIP, copyState, shellLaunch, dialogReducer, freshCopy, freshEntry, freshStillValid, menuState, notificationsState, renameAddress, renameParts, renameProblem, tagProblem, forgetArchivedCopy, forgetCopy, forgetOpening, snapshotOf, terminateCopy, terminates, type ForgetScope, type ActionRow, type DialogEvent } from "./actions-ui";
+import { archivesOnTerminate, type FolderStopReview, FRESH_CHANGED, STATE_CHANGED, archiveNameOccupied, canStartStopped, FRESH_TIP, copyState, shellLaunch, dialogReducer, freshCopy, freshEntry, freshStillValid, menuState, notificationsState, renameAddress, renameParts, renameProblem, tagProblem, forgetArchivedCopy, forgetCopy, forgetOpening, snapshotOf, terminateCopy, terminates, type ForgetScope, type ActionRow, type DialogEvent } from "./actions-ui";
 import { archiveFolder, canKeepOnArchive, type BatchAnswer, type BatchConfirmation, type SelectionRow } from "./selection";
 import { childChoiceText, childHintText, childKillText, childLineText, childStayText, childStoppedText, killedByTerminate, stoppedChild, type ChildAction, type ChildOffer } from "./end-children";
 import { terminationCleanupOffer, terminationCleanupCancel } from "../../bridge";
@@ -64,6 +64,14 @@ bindBatchConfirm((copy) => new Promise<BatchAnswer>((resolve) => {
 
 type Item = Extract<MenuEntry, { label: string }> & { action: () => void };
 
+function currentMenuState(row: ActionRow, details?: Details, context?: boolean) {
+  return menuState(row, !computerOffline(row.computer), updating(row.computer, row.name), details, {
+    context, interrupting: interrupting(row.computer, row.name), batchRunning: running(),
+    // Qt's archiveNameOccupied: one scan of the live rows, for an archived row only.
+    occupied: row.state === "archived" && archiveNameOccupied(row, catalog.rows),
+  });
+}
+
 /**
  * The action entries in menu order. `details` only for the selected session
  * (the header); `context` for a row's context menu. The entries act on a
@@ -73,11 +81,7 @@ type Item = Extract<MenuEntry, { label: string }> & { action: () => void };
 export function actionEntries(s: Session, details?: Details, options: { context?: boolean } = {}): { change: Item; stop: Item & { shown: boolean; interrupt: () => Promise<Outcome | undefined> }; rename: Item; fork: Item; archive?: Item; stopSaved?: Item; end: Item } {
   const row = snapshotOf(s);
   const archived = row.state === "archived";
-  const m = menuState(row, !computerOffline(s.computer), updating(s.computer, s.name), details, {
-    context: options.context, interrupting: interrupting(s.computer, s.name), batchRunning: running(),
-    // Qt's archiveNameOccupied: one scan of the live rows, for an archived row only.
-    occupied: archived && archiveNameOccupied(row, catalog.rows),
-  });
+  const m = currentMenuState(row, details, options.context);
   const hint = (enabled: boolean, reason?: string) => (enabled || !reason ? undefined : tr(reason));
   // The Stop's interrupt, whose outcome the composer reads (zerus-5wmh.13.4).
   const interrupt = () => m.stop.enabled && details
@@ -289,7 +293,17 @@ export function StopSavedDialog(props: { row: ActionRow; close: () => void }) {
 
 const REMOVE_AFTER_STOP = "workspace/removeWorktreeAfterTermination";
 
-export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
+/** Only open a fresh confirmation. The native offer owns the checkout,
+ * program list, run identity and all authority to stop or remove. */
+export function reviewFolderStop(session: Session, folderReview: FolderStopReview): boolean {
+  const row = snapshotOf(session);
+  if (open() || !archivesOnTerminate(row) || !terminates(row) || !row.runId || !row.conversationId
+    || row.gitWorktree === false || !currentMenuState(row).end.enabled) return false;
+  send({ type: "open", kind: "terminate", row, folderReview });
+  return true;
+}
+
+export function TerminateDialog(props: { row: ActionRow; close: () => void; folderReview?: FolderStopReview }) {
   const impact = createTaskImpact(props.row);
   const copy = terminateCopy(props.row);
   const shell = untrackedShell(props.row);
@@ -303,9 +317,10 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
   const root = () => review()?.offer?.root || props.row.gitRoot;
   const programs = () => review()?.offer?.programs ?? [];
   const preferred = !!target && untrack(() => flag(REMOVE_AFTER_STOP));
-  const [remove, setRemove] = createSignal(preferred);
+  const [remove, setRemove] = createSignal(props.folderReview?.remove ?? preferred);
   const [expired, setExpired] = createSignal(false);
-  const waiting = () => remove() && (expired() || !offer() && !manual());
+  const mismatch = () => !!props.folderReview && !!review()?.offer && review()?.offer?.root !== props.folderReview.path;
+  const waiting = () => remove() && (props.folderReview?.remove === false || expired() || mismatch() || !offer() && !manual());
   const mode = () => !remove() ? "archive" : waiting() ? "waiting" : manual() ? "review" : "remove";
   // The live child sessions as the dialog opened; a verified shell has none.
   const children = shell ? { ending: [], staying: [] } : untrack(() => childOfferFor(props.row, "terminate"));
@@ -377,6 +392,7 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       : { choice: "keep" as const };
     const settle = impact.capture();
     props.close();
+    if (remove()) props.folderReview?.onRemove?.();
     // An unpublished review already owns the native write lane. Its late
     // offer must finish cancellation before the ordinary End can reserve it.
     if (!id && cleanupRead) {
@@ -390,7 +406,7 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
     // The children only after this session's own outcome, never with its folder choice.
     void end(props.row, terminal() ?? copy.action, id ?? folder).then((out) => {
       // A manual review alone never opts a later session into removal.
-      if (preferred && folder?.choice === "keep" && out.outcome === "done") {
+      if (!props.folderReview && preferred && folder?.choice === "keep" && out.outcome === "done") {
         void setSetting(REMOVE_AFTER_STOP, false);
       }
       void settle(out);
@@ -422,6 +438,7 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       <div class="dlg-body">
         <div id="action-dlg-body">
           <div class="terminate-name" dir="auto">{props.row.name}</div>
+          <Show when={props.folderReview}><p class="warn">{tr("Stopping this session interrupts its current work. Save anything you need first.")}</p></Show>
           <p>{shell ? tr("The terminal will close without archiving. The working folder will be kept. Detached jobs may continue running.") : copy.text}</p>
         </div>
         <Show when={shell}>
@@ -439,12 +456,14 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
                 {tr("Keep working folder")}
               </label>
               <label>
-                <input type="radio" name="folder" value="remove" checked={remove()} onChange={() => setRemove(true)} />
+                <input type="radio" name="folder" value="remove" checked={remove()} disabled={props.folderReview?.remove === false} onChange={() => setRemove(true)} />
                 {tr("Remove working folder")}
               </label>
             </div>
             <div id="terminate-folder-status" aria-live="polite">
-              <Show when={!remove()}><p>{tr("Automatic cleanup will skip this folder.")}</p></Show>
+              <Show when={!remove()}><p>{props.folderReview?.remove === false
+                ? tr("Other sessions use this folder. Check again after archiving this session.")
+                : tr("Automatic cleanup will skip this folder.")}</p></Show>
               <Switch fallback={<p>{tr("Folder removal is unavailable for this session.")}</p>}>
                 <Match when={!review()}>
                   <p class="terminate-pending" role="status"><Icon name="loader-circle" class="su-spin" size={15} />{tr("Checking working folder…")}</p>
@@ -454,6 +473,9 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
                 </Match>
                 <Match when={review()?.error}>
                   {error => <CleanupOfferNotice error={error()} review={root() ? reviewFolder : undefined} />}
+                </Match>
+                <Match when={mismatch()}>
+                  <p class="warn" role="alert">{tr("This session's working folder no longer matches the review. Check the folder again.")}</p>
                 </Match>
                 <Match when={manual()}>{preview => <>
                   <p>{tr("Zerus couldn’t verify who created this worktree. After stopping, review the files and confirm removal separately.")}</p>
@@ -467,7 +489,7 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
                   <Show when={remove()}><p>{tr("Zerus checks for local changes and keeps your branch.")}</p></Show>
                 </Match>
               </Switch>
-              <Show when={review() && (!offer() && !manual() || expired())}>
+              <Show when={review() && (!offer() && !manual() || expired() || mismatch())}>
                 <button class="btn" type="button" onClick={check}>{tr("Check again")}</button>
               </Show>
             </div>
@@ -732,7 +754,7 @@ export function ActionDialogs() {
         {(p) => (p.kind === "fork" ? <ForkDialog row={p.row} details={p.details} close={closeDialog} />
           : p.kind === "switch" ? <SwitchDialog row={p.row} close={closeDialog} /> : p.kind === "rename" ? <RenameDialog row={p.row} close={closeDialog} />
           : p.kind === "fresh" ? <FreshDialog row={p.row} close={closeDialog} /> : p.kind === "forget" ? <ForgetDialog row={p.row} bound={p.bound} close={closeDialog} />
-          : p.kind === "batch" ? <BatchDialog copy={p.copy} answer={p.answer} close={closeDialog} /> : p.kind === "terminate" ? <TerminateDialog row={p.row} close={closeDialog} />
+          : p.kind === "batch" ? <BatchDialog copy={p.copy} answer={p.answer} close={closeDialog} /> : p.kind === "terminate" ? <TerminateDialog row={p.row} folderReview={p.folderReview} close={closeDialog} />
           : p.kind === "stop_saved" ? <StopSavedDialog row={p.row} close={closeDialog} />
           : p.kind === "archive" ? <ArchiveDialog row={p.row} close={closeDialog} />
           : p.kind === "resume_terminal" ? <ResumeTerminalDialog row={p.row} answer={p.answer} close={closeDialog} /> : null)}
