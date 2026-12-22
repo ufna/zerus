@@ -411,6 +411,14 @@ if fork_parent:
 TRANSFER_AGENT = test_fork.AGENT.replace(
     'existing = home / "history" / ((fork_parent or sid) + ".jsonl")', _FROM_PROFILE)
 assert TRANSFER_AGENT != test_fork.AGENT
+# The fixture keeps context on the first JSONL line. Do not have the fake
+# provider materialize the entire history during a large Switch test.
+TRANSFER_AGENT = TRANSFER_AGENT.replace(
+    'inherited = json.loads(existing.read_text()) if existing.exists() else {}',
+    '''inherited = {}
+if existing.exists():
+    with existing.open() as history:
+        inherited = json.loads(history.readline())''')
 
 # Codex's Linux Keep Switch proof needs a native foreground process whose
 # actual descriptor holds the new rollout. Keep the existing hook fake for
@@ -613,6 +621,49 @@ class Transfer(SwitchFixture):
     def test_codex_account_change_continues_the_conversation(self):
         self.accounts('codex')
         self.moved('codex', ('--account', 'work'))
+
+    def test_long_codex_conversation_is_admitted_without_reading_or_copying_it(self):
+        self.accounts('codex')
+        name = self.start('codex', 'long', '--account', 'work')
+        original = self.binding(name)
+        history = Path(original['transcript'])
+        with history.open('r+b') as out:
+            out.truncate((256 << 20) + 1)
+        result = self.switch(name, '--agent', 'codex', '--account', 'next',
+                             '--keep', '-n', 'continued', '--dry-run')
+        self.assertIn('with its conversation', result.stdout)
+        self.assertEqual(self.binding(name), original)
+        self.assertFalse(list((self.root / 'cfg/accounts/next').rglob('*.jsonl')))
+
+    def test_large_codex_switch_copies_all_bytes_and_reuses_the_original_copy(self):
+        self.accounts('codex')
+        name = self.start('codex', 'long', '--account', 'work')
+        original = self.binding(name)
+        history = Path(original['transcript'])
+        chunk = b'{"type":"fixture","data":"' + b'x' * (256 << 10) + b'"}\n'
+        with history.open('ab') as out:
+            for _ in range(1024):
+                out.write(chunk)
+            out.write(b'{"end":true}\n')
+        def digest(path):
+            with path.open('rb') as f:
+                return hashlib.file_digest(f, 'sha256').digest()
+        expected = digest(history)
+        previous = None
+        for tag in ('continued', 'again'):
+            result = self.switch(name, '--agent', 'codex', '--account', 'next', '--keep', '-n', tag)
+            self.assertIn('with its conversation', result.stdout)
+            self.wait(lambda: self.binding('codex/p/' + tag).get('conversation_id'))
+            child = self.binding('codex/p/' + tag)
+            self.assertEqual(child['fork_parent_id'], original['conversation_id'])
+            self.assertEqual(child['account_id'], 'next')
+            [copy] = (self.root / 'cfg/accounts/next').rglob(history.name)
+            self.assertEqual(digest(copy), expected)
+            if previous is not None:
+                self.assertEqual(previous, copy.stat().st_ino)
+            previous = copy.stat().st_ino
+            self.assertEqual(digest(history), expected)
+            self.assertEqual(self.binding(name), original)
 
     def test_the_native_account_moves_both_ways(self):
         self.accounts('claude')
@@ -863,6 +914,11 @@ os.execv({str(test_pause.HGS)!r}, [{str(test_pause.HGS)!r}, *sys.argv[1:]])
                 self.assertTrue(select.select([witness_read], [], [], 10)[0], 'Switch never staged history')
                 self.assertEqual(os.read(witness_read, 32), f'{process.pid}\n'.encode())
                 self.assertFalse((parent / transcript.name).exists())
+                # Another session's hook must still be able to take the
+                # state writer while this private copy is waiting on fsync.
+                import fcntl
+                with (self.root / 'state/.lock').open('rb') as writer:
+                    fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.t('send-keys', '-t', '=' + name + ':', 'start-work', 'Enter')
                 pid = self.root / 'background-pid'
                 self.wait(lambda: pid.exists() and pid.read_text().isdigit())

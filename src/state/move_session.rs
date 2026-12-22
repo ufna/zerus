@@ -38,8 +38,8 @@ struct Request {
 fn msg(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-fn limit() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+fn limit() -> transfer::Budget {
+    transfer::Budget::for_move(HISTORY)
 }
 
 fn line(input: &mut impl BufRead) -> Result<Value> {
@@ -182,7 +182,7 @@ fn plan(req: &Request) -> Result<Value> {
         .and_then(|n| n.to_str())
         .ok_or("Native history is unavailable")?;
     filename(req, file)?;
-    transfer::digest(path, limit())?;
+    transfer::digest(path, &limit())?;
     let commit = if req.changes {
         git::head(Path::new(string(&row, "launch_dir")))?
     } else {
@@ -233,14 +233,14 @@ fn export(req: &Request, mut plan: Value) -> Result<(Value, Option<File>)> {
         return Err("Source history changed".into());
     }
     let mut payload = tempfile::tempfile().map_err(msg)?;
-    let hash = transfer::read_regular(&path, limit(), |chunk| {
+    let hash = transfer::read_regular(&path, &limit(), |chunk| {
         payload.write_all(chunk).map_err(msg)
     })?;
     let size = payload.stream_position().map_err(msg)?;
     if req.changes && patches != git::changes(cwd, commit)? {
         return Err("The working folder changed during the move".into());
     }
-    if transfer::digest(&saved()?, limit())? != hash || size == 0 {
+    if transfer::digest(&saved()?, &limit())? != hash || size == 0 {
         return Err("No stable conversation to move".into());
     }
     payload.write_all(&patches.0).map_err(msg)?;
@@ -332,7 +332,7 @@ fn import(config: &Config, req: &Request, plan: &Value, input: &mut impl Read) -
             return Err("Incomplete session move".into());
         }
     }
-    if input.read(&mut [0]).map_err(msg)? != 0 || plan["hash"] != transfer::digest(&file, limit())?
+    if input.read(&mut [0]).map_err(msg)? != 0 || plan["hash"] != transfer::digest(&file, &limit())?
     {
         return Err("The transferred conversation failed verification".into());
     }
@@ -362,11 +362,11 @@ fn import(config: &Config, req: &Request, plan: &Value, input: &mut impl Read) -
         file
     };
     let target = json!({"agent":req.agent,"conversation_id":req.conversation_id,"launch_dir":path,"transcript":file});
-    let prepared = match transfer::check(&target, &home)? {
+    let prepared = match transfer::check_with(&target, &home, &limit())? {
         transfer::Admission::Ready(p) => p,
         transfer::Admission::Unavailable(reason) => return Err(reason.into()),
     };
-    transfer::copy(&prepared, || Ok(()))?;
+    transfer::copy(&prepared)?;
     // Account files can rotate during checkout or a large history copy.
     destination(config, req, plan)?;
     let mut incoming = Incoming {

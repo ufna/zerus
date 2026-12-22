@@ -60,8 +60,11 @@ impl Target {
         storage::launched_as(&snapshot, &self.name, &json!({"name":self.name, "session_id":self.session}))
     }
 
-    pub(super) fn observe(&self) -> Outcome {
-        let until = Instant::now() + WAIT;
+    pub(super) fn observe(&self, history_bytes: u64) -> Outcome {
+        // Codex reads its parent before opening the new rollout. Allow
+        // extra startup time for that work without extending each probe.
+        let extra = Duration::from_secs((history_bytes / (32 << 20)).min(115));
+        let until = Instant::now() + WAIT + extra;
         while Instant::now() < until {
             if let Some(record) = self.record() {
                 if let Some(exit) = supervised_exit(&record) {

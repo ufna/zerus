@@ -4329,10 +4329,23 @@ account, named as `hgs fork` names it, and its Activity shows the earlier
 history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with
 its conversation`. For Keep, a missing or unlocatable conversation found during
 preflight falls back to the prompt launch above, and the CLI says why. Unsafe files, conflicting
-copies and changes after preflight refuse. Validation and copying stream at most 256 MiB per
-file within a ten-second operation deadline, with no-follow regular-file checks.
-Publication never replaces a destination that appears meanwhile. Kimi accounts
-use the prompt. The session's own account is refused before anything changes.
+copies and changes after preflight refuse. Switching accounts on the same
+computer has no fixed history size limit. Zerus streams the original file's
+exact length in chunks of at most 64 KiB. It checks for stalled I/O after
+ten seconds without progress. A new copy needs enough free space for the
+history. Copying, syncing and hashing run outside the shared session lock.
+Zerus rechecks the source and launch conditions before publishing a copy
+and starting the agent. Only regular files are accepted and publication
+never replaces a destination that appears meanwhile.
+
+The desktop allows up to 15 minutes for a same-agent Codex or Claude
+Switch (30 seconds more when running it on a peer). On Linux the Codex
+startup check allows up to two minutes for large histories. If startup
+is unconfirmed, check the target in Terminal before trying again. Moving
+a session between computers uses the separate transport limits above.
+
+Kimi accounts use the prompt. The session's own account is refused before
+anything changes.
 
 <a id="fork-session"></a>
 

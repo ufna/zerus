@@ -329,7 +329,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         }
         #[cfg(target_os = "linux")]
         if let Some(staged) = started.target {
-            match staged.observe() {
+            match staged.observe(prepared.bytes()) {
                 startup::Outcome::Ready(_) => {}
                 startup::Outcome::Exited(exit) => {
                     return Err(format!("{} exited before Codex was ready ({exit}); original {name} was kept", staged.name));
@@ -404,11 +404,12 @@ fn finish_archive(attempt: &mut handoff::Attempt, path: &Path) -> Result<()> {
     };
     if let Some(live_source) = source {
         let frontier = attempt.frontier.clone().ok_or("Switch has no copy proof")?;
+        let verify_conversation = frontier.pin()?;
         let check = |current: &Value| {
             let snapshot = live()?;
             let live_pane = terminal_live(&snapshot, current)?;
             fork::switch_preflight(current, &snapshot, live_pane, None)?;
-            frontier.verify(current)?;
+            verify_conversation(current)?;
             proof.recheck(&staged)?;
             archivable(current, live_pane)
         };
