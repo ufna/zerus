@@ -219,12 +219,11 @@ class Switch(SwitchFixture):
         # Keep the exact shell command alive after its real hook has confirmed
         # the binding. The EXIT trap prevents Bash replacing itself by exec.
         (self.root / 'keep-hook-shell').write_text('trap : EXIT\n')
-        original = 'subprocess.run(command, shell=True, input=json.dumps(payload), text=True)'
+        original = '        p = subprocess.run(command, shell=True,'
+        self.assertEqual(test_fork.AGENT.count(original), 1)
         fake = test_fork.AGENT.replace(original,
-            'subprocess.run(command, shell=True, executable="/bin/bash", '
-            'env=dict(os.environ, BASH_ENV=str(home / "keep-hook-shell")), '
-            'input=json.dumps(payload), text=True)', 1)
-        self.assertNotEqual(fake, test_fork.AGENT)
+            '        options.update(executable="/bin/bash", env=dict(options.get("env", os.environ), '
+            'BASH_ENV=str(home / "keep-hook-shell")))\n' + original, 1)
         self.script('claude', fake)
         runner = str(self.bin / 'hgs')
         self.env['HGS_EXECUTABLE'] = runner
