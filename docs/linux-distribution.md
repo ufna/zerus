@@ -72,6 +72,15 @@ with no registration creates no desktop service. An inactive service stays
 stopped, and an active backend upgrade without a current graphical environment
 remains pending until an explicit session refresh. Package upgrades require the
 same explicit `zerus-setup --desktop-service` step; pacman performs no refresh.
+
+During an existing registration's CLI upgrade, the old reader may close its
+status connection and exit before the installer reaches it. The refresh helper
+allows up to 20 seconds for systemd's automatic restart and IPC readiness.
+It repeats only read-only checks. If the managed PID already runs the selected
+executable in the same mode and graphical session, with an unchanged unit and
+no pending restart, the helper records the new CLI digest without restarting
+the service again. A timeout or identity mismatch fails the refresh.
+
 For SSH or agent-shell CLI upgrades without a graphical session, the helper
 retains `pending_restart` and returns status 3. `install.sh` reports that notice
 after completing its connector and worker updates and exits successfully; it

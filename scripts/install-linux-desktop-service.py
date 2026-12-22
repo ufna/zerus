@@ -23,6 +23,8 @@ LIMIT = 65536
 GRAPHICAL = "graphical-session.target"
 ACTIVATION_SECONDS = 20
 READINESS_SECONDS = 10
+# systemd waits RestartSec=10 after the outgoing reader drains.
+REPLACEMENT_SECONDS = 10 + READINESS_SECONDS
 
 
 _spec = importlib.util.spec_from_file_location("desktop_revoke_hold", Path(__file__).with_name("desktop-revoke-hold.py"))
@@ -118,6 +120,10 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def binary_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def binary_digest(path):
     with open(path, "rb") as source:
         before = os.fstat(source.fileno())
@@ -134,8 +140,8 @@ def binary_digest(path):
         value = checksum.hexdigest()
         after = os.fstat(source.fileno())
     current = os.stat(path)
-    identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-    require(identity(before) == identity(after) == identity(current), "selected CLI changed during inspection")
+    require(binary_identity(before) == binary_identity(after) == binary_identity(current),
+            "selected CLI changed during inspection")
     return value
 
 
@@ -242,6 +248,7 @@ class Installer:
         self.record_path = self.destination.with_name(".hgs-desktop.zerus-registration.json")
         self.definition = self.registration["definition"].encode()
         self.configuration = self.registration["configuration"]
+        self.image = binary_identity(os.stat(self.hgs))
         self.binary = binary_digest(self.hgs)
         self.last_status = None
         self.activation = None
@@ -301,12 +308,18 @@ class Installer:
             self.grant()
             self.activation_image.check()
 
-    def state(self):
-        raw = self.manager("show", UNIT, "--property=LoadState,ActiveState,MainPID,FragmentPath,DropInPaths", "--no-pager")
+    def state(self, *, replacement=False, timeout=10):
+        fields = "LoadState,ActiveState,MainPID,FragmentPath,DropInPaths"
+        if replacement:
+            fields += ",SubState"
+        raw = self.manager("show", UNIT, "--property=" + fields, "--no-pager", timeout=timeout)
         value = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
         require(not value.get("DropInPaths"), "custom desktop service drop-ins kept; review them before registration")
+        restarting = (replacement and value.get("LoadState") == "loaded"
+                      and value.get("ActiveState") == "activating" and value.get("SubState") == "auto-restart"
+                      and value.get("MainPID") == "0" and value.get("FragmentPath") == str(self.destination))
         require(value.get("LoadState") in ("loaded", "not-found")
-                and value.get("ActiveState") in ("active", "inactive", "failed"),
+                and (restarting or value.get("ActiveState") in ("active", "inactive", "failed")),
                 "desktop service manager state is transitional or unavailable; kept")
         fragment = value.get("FragmentPath", "")
         require(not fragment or fragment == str(self.destination), "a custom desktop service definition is already selected; kept")
@@ -374,6 +387,56 @@ class Installer:
                     and not any(ord(c) < 32 for c in lifecycle["epoch"]),
                     "desktop readiness has no valid live lifecycle identity")
         return lifecycle
+
+    def replacement_probe(self, state, timeout):
+        if state["ActiveState"] == "activating":  # state() verified auto-restart.
+            return None
+        require(binary_identity(os.stat(self.hgs)) == self.image, "selected CLI changed during replacement; kept")
+        try:
+            live = self.probe(timeout=timeout)
+        except Refusal as error:
+            # The outgoing status socket can close before systemd observes
+            # the exit. Never turn a validation or command failure into a wait.
+            if str(error) == "hgs: desktop service disconnected":
+                return None
+            raise
+        if not live["ipc_ready"]:
+            require(live.get("phase") == "unavailable", "active desktop service is unavailable; kept for inspection")
+            return None
+        require(str(live["pid"]) == state.get("MainPID"), "desktop service PID/readiness mismatch; kept")
+        require(live.get("mode") == self.mode, "desktop replacement mode mismatch; kept")
+        upgrade = self.last_status.get("executable_upgrade")
+        if upgrade is not None:
+            require(isinstance(upgrade, dict) and upgrade.get("code") == "hgs_replaced"
+                    and upgrade.get("state") == "draining", "unknown desktop replacement state; kept")
+            return None
+        return live
+
+    def observe_replacement(self, state, previous):
+        """Only observe before any installer effect. Never retry a manager action."""
+        deadline = time.monotonic() + REPLACEMENT_SECONDS
+
+        def remaining():
+            budget = deadline - time.monotonic()
+            require(budget > 0, "desktop replacement did not become ready; inspect hgs-desktop.service")
+            return min(10, budget)
+
+        while True:
+            require(state["LoadState"] == "loaded" and state.get("FragmentPath") == str(self.destination)
+                    and state["ActiveState"] in ("active", "activating"),
+                    "managed desktop service stopped during replacement; kept")
+            live = self.replacement_probe(state, remaining())
+            if live is not None:
+                require(self.ownership() == previous and binary_digest(self.hgs) == self.binary,
+                        "registration or CLI changed during desktop replacement; kept")
+                served = self.state(replacement=True, timeout=remaining())
+                if served["ActiveState"] != "activating":
+                    require(served["ActiveState"] == "active" and served.get("MainPID") == str(live["pid"])
+                            and served.get("FragmentPath") == str(self.destination) and served["LoadState"] == "loaded",
+                            "desktop replacement readiness no longer matches the managed service; kept")
+                    return live
+            time.sleep(min(0.25, remaining()))
+            state = self.state(replacement=True, timeout=remaining())
 
     def save(self, record):
         self.fence()
@@ -536,7 +599,8 @@ class Installer:
         previous = self.ownership()
         if refresh and previous is None:
             return "No managed desktop registration; CLI-only installation kept without a new service."
-        state = self.state()
+        replacing = refresh and not check and previous["binary_sha256"] != self.binary
+        initial = self.state(replacement=replacing)
         if check:
             return "Desktop service registration is valid."
         self.destination.parent.mkdir(parents=True, exist_ok=True)
@@ -565,7 +629,10 @@ class Installer:
                         and previous.get("mode", "passive") == "passive"),
                         "Explicit or retained selection needs the owner's Resume action; kept.")
                 _activation.choice_after_review(previous, after_review)
-            state = self.state()
+            replacing = refresh and previous is not None and previous["binary_sha256"] != self.binary
+            state = self.state(replacement=replacing)
+            if replacing and initial["ActiveState"] in ("active", "activating"):
+                require(state["ActiveState"] in ("active", "activating"), "desktop stopped during replacement; kept")
             require(self.requested_mode is not None or previous is None
                     or previous.get("mode", "passive") == self.mode,
                     "selected mode changed while waiting for registration; inspect status and retry")
@@ -586,13 +653,26 @@ class Installer:
                         and previous["definition_sha256"] == digest(self.definition)
                         and not previous["pending_restart"]):
                     return "Desktop backend unchanged; existing service kept."
-            active = state.get("ActiveState") == "active"
+            active = state.get("ActiveState") in ("active", "activating")
             if active:
                 require(read_file(self.destination) is not None,
                         "active desktop service has no owned definition; kept for inspection")
-                current = self.probe()
-                require(current.get("ipc_ready") is True, "active desktop service is unavailable; kept for inspection")
-                require(str(current.get("pid")) == state.get("MainPID"), "desktop service PID/readiness mismatch; kept")
+                if replacing:
+                    current = self.observe_replacement(state, previous)
+                    image = self.last_status.get("cli_installation")
+                    # The supervisor may already have launched the exact new
+                    # image. Only the recorded binary digest needs to change.
+                    if (not no_start and not previous["pending_restart"]
+                            and previous["definition_sha256"] == digest(self.definition)
+                            and previous["session"] is not None and previous["session"] == graphics(self.env)
+                            and isinstance(image, dict) and image.get("disk") == "current"
+                            and os.path.samefile(f"/proc/{current['pid']}/exe", self.hgs)):
+                        self.save(dict(previous, binary_sha256=self.binary))
+                        return "Desktop service IPC ready. The supervisor already loaded the selected CLI."
+                else:
+                    current = self.probe()
+                    require(current.get("ipc_ready") is True, "active desktop service is unavailable; kept for inspection")
+                    require(str(current.get("pid")) == state.get("MainPID"), "desktop service PID/readiness mismatch; kept")
             if explicit and self.mode == "passive" and previous is not None and (
                     previous.get("mode", "passive") == "background" or transition
                     or (active and current.get("mode") == "background")):
