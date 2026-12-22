@@ -7,9 +7,7 @@ use anyhow::{bail, ensure, Context, Result};
 #[cfg(unix)]
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-#[cfg(any(unix, test))]
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     io::{Read, Seek},

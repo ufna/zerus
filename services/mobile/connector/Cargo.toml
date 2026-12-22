@@ -61,6 +61,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 zerus-windows-private = { path = "../windows-private" }
 
 [dev-dependencies]
+# Use the CLI projection itself in payload accounting tests.
+regex = "1"
+sha2 = "0.10"
 tempfile = "=3.27.0"
 zerus-mobile-task-edit = { path = "../../../crates/mobile-task-edit" }
 zerus-replica = { path = "../../../crates/replica" }

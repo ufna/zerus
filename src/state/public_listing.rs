@@ -1,5 +1,6 @@
 //! Bound list presentation after computing counts and attention identities.
 //! Canonical data, internal summaries, seeds and selected inspection are unchanged.
+use super::listing_fields::{clipped, label_key};
 use serde_json::Value;
 
 pub(super) const SELECTED_ONLY_FIELDS: [&str; 6] = [
@@ -104,12 +105,12 @@ pub(super) fn project(rows: &mut [Value]) {
                 .get_mut(key)
                 .filter(|v| v.as_str().is_some_and(|s| s.len() > 4096))
             {
-                *text = Value::String(super::journal::clipped(text, 512));
+                *text = Value::String(clipped(text, 512));
             }
         }
         if let Some(Value::String(id)) = row.get_mut("attention_id") {
             if id.len() > 4096 {
-                *id = format!("sha256:{}", super::storage::label_key(id));
+                *id = format!("sha256:{}", label_key(id));
             }
         }
         if let Some(previews) = row
