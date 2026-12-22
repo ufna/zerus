@@ -647,9 +647,13 @@ fn member(
     } else {
         u.status.as_str()
     };
-    let provider_key = provider == "codex" && !u.plan_bound && status == "configured"
-        && u.identity.auth_method == "api_key" && u.auth_status != "signed_out";
-    let signed_in = status == "ok" || status == "expired" || u.auth_status == "signed_in" || provider_key;
+    let provider_key = provider == "codex"
+        && !u.plan_bound
+        && status == "configured"
+        && u.identity.auth_method == "api_key"
+        && u.auth_status != "signed_out";
+    let signed_in =
+        status == "ok" || status == "expired" || u.auth_status == "signed_in" || provider_key;
     let m = || machine.to_owned();
     let (state, detail) = if !online {
         (Offline, crate::text!("%1 is offline.", m()))
@@ -2004,8 +2008,59 @@ mod tests {
     }
 
     #[test]
+    fn external_codex_profiles_group_by_scoped_key_and_keep_each_machine_binding() {
+        let local = entry("", "live", 0);
+        let remote = entry("studio", "live", 0);
+        let mut state = AccountsState::default();
+        let row = |id: &str, home: &str, key: &str| {
+            json!({
+                "provider":"codex","id":id,"home":home,"installed":true,"label":"Work",
+                "auth_revision":format!("revision-{id}"),
+                "account_status":{
+                    "provider":"codex","id":id,"home":home,"status":"configured",
+                    "identity":{"auth_method":"api_key","account_id":key}
+                }
+            })
+        };
+        let first = row("primary", "/home/example/primary", "api-key:fixture");
+        let mut second = row("alternate", "/Users/example/alternate", "api-key:fixture");
+        let collect = |state: &AccountsState, second: &Value| {
+            group(&[
+                profile(&local, &first, state),
+                profile(&remote, second, state),
+            ])
+        };
+        assert_eq!(collect(&state, &second).len(), 1);
+        for (host, raw) in [(&local, &first), (&remote, &second)] {
+            let r = usage_ref(&host.computer, raw);
+            state.ensure_usage(&r, true, 0, true);
+            state.finish_usage(&r, Some(raw["account_status"].clone()));
+        }
+        let accounts = collect(&state, &second);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].machines.len(), 2);
+        let members = &accounts[0].members;
+        assert_eq!(members.len(), 2);
+        assert!(members.iter().all(|member| member.signed_in));
+        assert!(members
+            .iter()
+            .any(|m| m.host == local.computer && m.id == "primary"));
+        assert!(members
+            .iter()
+            .any(|m| m.host == remote.computer && m.id == "alternate"));
+
+        // An older inspected identity must not outlive credential rotation.
+        second["auth_revision"] = json!("changed");
+        second["account_status"]["identity"]["account_id"] = json!("api-key:other");
+        assert_eq!(collect(&state, &second).len(), 2);
+        second["account_status"]["identity"]["account_id"] = Value::Null;
+        assert_eq!(collect(&state, &second).len(), 2);
+    }
+
+    #[test]
     fn codex_provider_commands_work_in_switch_and_team_choices() {
-        let mut u = usage::usage(&json!({"status":"configured","identity":{"auth_method":"api_key"}}));
+        let mut u =
+            usage::usage(&json!({"status":"configured","identity":{"auth_method":"api_key"}}));
         let (state, _, selectable) = member(true, true, "codex", &u, "studio");
         assert_eq!(state, MemberState::Apikey);
         assert!(selectable);

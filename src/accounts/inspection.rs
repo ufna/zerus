@@ -266,13 +266,9 @@ pub(super) fn window(
     )
 }
 
-fn codex(home: &Path, native: bool) -> Value {
-    if let Some(route) = CodexProvider::load(home) {
-        return json!({
-            "identity": if route.configured { json!({"auth_method":"api_key"}) } else { json!({}) },
-            "status": if route.configured { "configured" } else { "signed_out" },
-            "windows": [], "source": "Codex configuration",
-        });
+fn codex(home: &Path, native: bool, route: Option<&CodexProvider>) -> Value {
+    if let Some(route) = route {
+        return route.status();
     }
     let mut result =
         json!({"identity":{},"windows":[],"source":"Codex App Server","status":"unavailable"});
@@ -752,19 +748,23 @@ fn dsh(home: &Path) -> Value {
 #[cfg(test)]
 fn signature(home: &Path, provider: &str) -> String {
     let kimi = (provider == "kimi").then(|| KimiProbe::load(home));
-    signature_for(home, provider, kimi.as_ref())
+    let route = (provider == "codex").then(|| CodexProvider::load(home)).flatten();
+    signature_for(home, provider, kimi.as_ref(), route.as_ref())
 }
 
-fn signature_for(home: &Path, provider: &str, kimi: Option<&KimiProbe>) -> String {
+fn signature_for(
+    home: &Path,
+    provider: &str,
+    kimi: Option<&KimiProbe>,
+    route: Option<&CodexProvider>,
+) -> String {
     let mut fingerprint = Sha256::new();
     fingerprint.update(home.as_os_str().as_encoded_bytes());
     fingerprint.update(provider.as_bytes());
-    if provider == "codex" {
-        if let Some(route) = CodexProvider::load(home) {
-            fingerprint.update(b"codex-provider-command-v1");
-            fingerprint.update([u8::from(route.configured)]);
-            fingerprint.update(route.revision);
-        }
+    if let Some(route) = route {
+        fingerprint.update(b"codex-provider-command-v1");
+        fingerprint.update([u8::from(route.configured)]);
+        fingerprint.update(route.revision);
     }
     if matches!(provider, "qwen" | "hermes") {
         // Only a configured/signed-out indication is cached for previews.
@@ -896,14 +896,20 @@ pub(super) fn catalog_snapshot(
     home: &Path,
 ) -> (Value, String, Option<bool>) {
     let kimi = (provider == "kimi").then(|| KimiProbe::load(home));
-    let signature = signature_for(home, provider, kimi.as_ref());
+    let route = (provider == "codex").then(|| CodexProvider::for_account(config, id, home)).flatten();
+    let signature = signature_for(home, provider, kimi.as_ref(), route.as_ref());
     let found = kimi.as_ref().map(|probe| {
         probe.grant.as_ref().ok()
             .and_then(|grant| grant.bytes.as_deref())
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
             .is_some_and(|auth| kimi_access_token(&auth).is_some())
     });
-    let status = catalog_status(config, id, home, &signature);
+    // A verified local source can identify a profile even on a cold desktop
+    // or right after key rotation, without reusing stale inspected identity.
+    let status = match route {
+        Some(route) if route.identified() => route.status(),
+        _ => catalog_status(config, id, home, &signature),
+    };
     (status, signature, found)
 }
 
@@ -1177,7 +1183,9 @@ fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Res
     let (plan, choices) = session_plan(config, &profile.provider, context.as_ref(), requested);
     let unknown = binding_unknown(&profile.provider, context.as_ref());
     // A bound session has a signature and an entry of its own.
-    let signature = signature_for(&home, &profile.provider, kimi.as_ref());
+    let route = (profile.provider == "codex")
+        .then(|| CodexProvider::for_account(config, &id, &home)).flatten();
+    let signature = signature_for(&home, &profile.provider, kimi.as_ref(), route.as_ref());
     let signature = match &plan {
         Some(plan) => bound_signature(&signature, plan),
         None => signature,
@@ -1209,7 +1217,7 @@ fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Res
         cached["data"].clone()
     } else {
         let mut data = match profile.provider.as_str() {
-            "codex" => codex(&home, native),
+            "codex" => codex(&home, native, route.as_ref()),
             "claude" => claude(config, &home, native, if same { &cached["data"] } else { &Value::Null })?,
             "kimi" => inspect_kimi(&home, kimi.as_ref().expect("selected Kimi inspection")),
             "dsh" => dsh(&home),
@@ -1227,7 +1235,7 @@ fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Res
         };
         if kimi.as_ref().is_some_and(|probe| probe.grant.is_ok()) {
             let current = KimiProbe::load(&home);
-            if signature_for(&home, &profile.provider, Some(&current)) != signature {
+            if signature_for(&home, &profile.provider, Some(&current), None) != signature {
                 data = json!({
                     "identity": {}, "windows": [], "source": "Kimi Code", "status": "unavailable",
                     "detail": "The Kimi sign-in changed while it was checked. Refresh again."
@@ -2584,14 +2592,14 @@ printf '%s\n' '{"status":"ok","identity":{"name":"Fixture"}}'
     #[test]
     fn claude_signature_follows_the_zai_key() {
         let home = zai_home("https://api.anthropic.com", "first");
-        let plain = signature_for(home.path(), "claude", None);
+        let plain = signature_for(home.path(), "claude", None, None);
         fs::write(home.path().join("settings.json"), json!({"env": {
             "ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic", "ANTHROPIC_AUTH_TOKEN": "first"}}).to_string()).unwrap();
-        let on_zai = signature_for(home.path(), "claude", None);
+        let on_zai = signature_for(home.path(), "claude", None, None);
         assert_ne!(on_zai, plain);
         fs::write(home.path().join("settings.json"), json!({"env": {
             "ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic", "ANTHROPIC_AUTH_TOKEN": "second"}}).to_string()).unwrap();
-        assert_ne!(on_zai, signature_for(home.path(), "claude", None));
+        assert_ne!(on_zai, signature_for(home.path(), "claude", None, None));
     }
 
     #[cfg(unix)]
@@ -2923,7 +2931,7 @@ printf '\n429'
             "windows": [{"id": "five_hour", "used_percent": 42, "window_minutes": 300}],
             "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"},
             "api_key": "private"});
-        let signature = signature_for(home.path(), "claude", None);
+        let signature = signature_for(home.path(), "claude", None, None);
         let cache = config.dir.join("account-status");
         private_dir(&cache).unwrap();
         // The cache refuses a file that is not private, so write it as the code does.

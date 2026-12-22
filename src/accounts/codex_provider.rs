@@ -1,5 +1,7 @@
 //! Profile-local Codex provider authentication and model catalog selection.
+use super::Config;
 use crate::platform;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -11,10 +13,41 @@ pub(super) struct CodexProvider {
     pub(super) configured: bool,
     pub(super) revision: [u8; 32],
     catalog: Option<PathBuf>,
+    account_id: Option<String>,
 }
 
 impl CodexProvider {
     pub(super) fn load(home: &Path) -> Option<Self> {
+        Self::read(home, None)
+    }
+
+    // Only account discovery may read a managed key source. Catalog path
+    // resolution in the hot session listing path never needs a credential.
+    pub(super) fn for_account(config: &Config, id: &str, home: &Path) -> Option<Self> {
+        let managed = !id.starts_with("native-") && home == super::profile_home(config, id);
+        Self::read(home, managed.then_some(config))
+    }
+
+    pub(super) fn status(&self) -> Value {
+        let mut identity = json!({});
+        if self.configured {
+            identity["auth_method"] = json!("api_key");
+            if let Some(id) = &self.account_id {
+                identity["account_id"] = json!(id);
+            }
+        }
+        json!({
+            "identity": identity,
+            "status": if self.configured { "configured" } else { "signed_out" },
+            "windows": [], "source": "Codex configuration",
+        })
+    }
+
+    pub(super) fn identified(&self) -> bool {
+        self.account_id.is_some()
+    }
+
+    fn read(home: &Path, managed: Option<&Config>) -> Option<Self> {
         let bytes = crate::state::hook_health::read_bounded(&home.join("config.toml"), 1024 * 1024)
             .ok()??;
         let text = std::str::from_utf8(&bytes).ok()?;
@@ -59,7 +92,23 @@ impl CodexProvider {
             && platform::executable(command);
         // An edit to the selected route or a missing executable invalidates
         // cached identity and quotas. Unrelated project trust edits do not.
-        let revision = Sha256::digest(format!("{name}\0{provider}")).into();
+        let account_id = managed.filter(|_| configured).and_then(|config| {
+            let args = auth.get("args")?.as_array()?;
+            credential::identity(
+                config,
+                home,
+                provider.get("base_url")?.as_str()?,
+                command,
+                args,
+            )
+        });
+        let mut revision = Sha256::new();
+        revision.update(format!("{name}\0{provider}"));
+        if let Some(id) = &account_id {
+            revision.update(b"\0");
+            revision.update(id.as_bytes());
+        }
+        let revision = revision.finalize().into();
         let catalog = profile
             .and_then(|p| p.get("model_catalog_json"))
             .or_else(|| doc.get("model_catalog_json"))
@@ -67,10 +116,13 @@ impl CodexProvider {
         Some(Self {
             configured,
             revision,
+            account_id,
             catalog,
         })
     }
 }
+
+mod credential;
 
 // Session listing asks twice per session. Cache only the selected path,
 // never provider settings or credentials. A configured catalog takes

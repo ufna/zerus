@@ -8113,6 +8113,21 @@ Teams. Inspection checks the local settings and executable without starting
 Codex or running the command. The first model request tests the actual key.
 The profile has no OpenAI subscription limits in Zerus. Automatic selection
 prefers accounts with known remaining capacity before this profile.
+
+Accounts groups managed Codex profiles across computers when their API key
+and provider base URL match. Each computer computes a scoped fingerprint
+locally. The key stays on that computer. The account card keeps a separate
+profile and settings for each computer. Changing the key or endpoint on
+one computer separates its profile at the next refresh.
+
+Zerus recognizes two file sources without running a command. One uses
+`/bin/cat` or `/usr/bin/cat` with a single absolute path to a private
+`api-key` or `*-api-key` file directly inside the profile folder. The other
+uses the recognized Python reader for `env.ANTHROPIC_AUTH_TOKEN` from a
+registered Claude profile's private `settings.json` on the same computer.
+Other commands and unverifiable files keep separate cards even if their
+profile labels match.
+
 If the profile sets `model_catalog_json`, keep that JSON file directly in
 the profile folder. Its models and reasoning levels take precedence over
 the OpenAI model cache. A missing catalog does not trigger an OpenAI login.
