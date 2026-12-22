@@ -65,7 +65,7 @@ pub(crate) fn reserve(launch: &str, allocation: &Allocation, address: &str) -> R
     if labels::terminal_taken(address)? {
         return Err("The new session address is already in use.".into());
     }
-    let path = crate::platform::canonical(&root()).map_err(|e| e.to_string())?;
+    let path = crate::platform::canonical(root()).map_err(|e| e.to_string())?;
     let addresses = Directory::open(&path)?.ensure_child(DIR)?;
     if !addresses.private()? {
         return Err("Expected a private session address directory.".into());
