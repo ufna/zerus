@@ -121,7 +121,16 @@ pub(super) fn atomic(path: &Path, contents: &str) -> Result<()> {
 pub(super) fn atomic_observed(
     path: &Path,
     contents: &str,
+    publication: Option<&mut super::listing_metadata::Publication>,
+) -> Result<()> {
+    atomic_checked(path, contents, publication, || Ok(()))
+}
+
+fn atomic_checked(
+    path: &Path,
+    contents: &str,
     mut publication: Option<&mut super::listing_metadata::Publication>,
+    check: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     refuse_picker_io()?;
     let parent = path.parent().ok_or("cannot write file without parent")?;
@@ -137,6 +146,7 @@ pub(super) fn atomic_observed(
     if let Some(p) = publication.as_deref_mut() {
         p.staged(temp.as_file());
     }
+    check()?;
     let file = crate::platform::persist(temp, path).map_err(|e| e.to_string())?;
     if let Some(p) = publication {
         crate::platform::sync_dir(parent).map_err(|e| e.to_string())?;
@@ -830,7 +840,7 @@ pub(super) fn publish_new_id(_writer: &Guard, record: &mut Value) -> Result<()> 
         published["worktree_protection"] = published["worktree_owner"]["id"].clone();
     }
     published["updated"] = json!(now());
-    processes::compact(&mut published);
+    session_detail::prepare(&mut published)?;
     let bytes = format!("{published}\n");
     if bytes.len() as u64 > limit {return Err("The new session record exceeds its bound".into());}
     // A protective Git veto is durable before either the superset or record.
@@ -891,20 +901,43 @@ pub(super) fn publish_new_id(_writer: &Guard, record: &mut Value) -> Result<()> 
 /// Saved live/archive writes compact command previews and settled job history.
 pub(super) fn atomic_record(path: &Path, record: &mut Value) -> Result<()> {
     ensure_session_id(record);
-    processes::compact(record);
+    if path.starts_with(root()) {
+        session_detail::prepare(record)?;
+    } else {
+        processes::compact(record);
+    }
+    publish_record(path, record, || Ok(()))
+}
+
+// Process-index witnesses are part of the bytes. Encode after the witness
+// has been attached, and check the migration source at the publication edge.
+fn record_contents(record: &Value) -> Result<String> {
+    let contents = format!("{record}\n");
+    if contents.len() as u64 > ID_RECORD_BYTES {
+        return Err("Session control data exceeds its bound after moving history".into());
+    }
+    Ok(contents)
+}
+
+pub(super) fn publish_record(
+    path: &Path,
+    record: &mut Value,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     super::process_index_writer::write_at(&root(), path, record, |record| {
         super::listing_metadata::write_at(&root(), path, record, |publication| {
-            atomic_observed(path, &format!("{record}\n"), publication)
+            atomic_checked(path, &record_contents(record)?, publication, check)
         })
     })?;
     #[cfg(windows)]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
-        atomic_record_windows(path, &format!("{record}\n"), publication)
+        check()?;
+        atomic_record_windows(path, &record_contents(record)?, publication)
     })?;
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
-        atomic_observed(path, &format!("{record}\n"), publication)
+        atomic_checked(path, &record_contents(record)?, publication, check)
     })?;
     super::archive_references::note(path, record);
     Ok(())

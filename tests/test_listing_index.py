@@ -531,6 +531,58 @@ class ListingIndex(unittest.TestCase):
             if row['name'] != parent['name']:
                 self.assertEqual(row['parent']['state'], 'saved')
 
+    def test_migrate_large_history_in_background_and_read_private_pages(self):
+        healthy, healthy_path = self.saved(1)
+        original = healthy_path.read_bytes()
+        busy, path = self.saved(2)
+        path.unlink()
+        (self.state / 'sessions').mkdir(exist_ok=True)
+        path = self.state / 'sessions' / (busy['session_id'] + '.json')
+        busy.update(layout='id', shell_jobs={
+            'pending': dict(call_id='current', status='completed', output='pending receipt'),
+            'unknown': dict(status='unknown', native_id='native', output='old tail'),
+        }, subagents={f'child-{n:03}': dict(state='finished', updated=n, detail='done')
+                      for n in range(160)}, active_tools={
+            'current': dict(name='Bash', started=1, detail='current'),
+        })
+        busy['subagents']['active'] = dict(state='working', attention_id='question')
+        busy['shell_jobs']['big'] = dict(status='completed', updated_at=9, output='Y' * (16 << 20))
+        raw = json.dumps(busy).encode()
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        self.ready(timeout=25)
+        deadline = time.monotonic() + 55
+        while time.monotonic() < deadline:
+            if path.stat().st_size < 1 << 20:
+                listing = self.complete()
+                if len(listing['sessions']) == 2:
+                    break
+            time.sleep(.15)
+        else:
+            self.fail('Background migration did not publish the compact binding')
+        self.assertEqual(healthy_path.read_bytes(), original)
+        self.assertFalse(listing.get('session_issues'))
+        compact = json.loads(path.read_bytes())
+        for key in ('session_id', 'run_id', 'conversation_id', 'active_tools'):
+            self.assertEqual(compact[key], busy[key])
+        self.assertEqual(compact['subagents']['active'], busy['subagents']['active'])
+        for key in ('pending', 'unknown'):
+            self.assertEqual(compact['shell_jobs'][key], busy['shell_jobs'][key])
+        backup = self.state / 'session-detail' / ('original-' + hashlib.sha256(raw).hexdigest() + '.json')
+        self.assertEqual(backup.read_bytes(), raw)
+        self.assertEqual(backup.stat().st_mode & 0o077, 0)
+        first = self.call('inspect', busy['name'], '--details')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        page = json.loads(first.stdout)
+        self.assertEqual(page['session_id'], busy['session_id'])
+        self.assertEqual(page['original_sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertTrue(page['next'])
+        self.assertTrue(page['rows'])
+        second = self.call('inspect', busy['name'], '--details', '--before', page['next'])
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotEqual(json.loads(second.stdout)['next'], page['next'])
+        self.assertNotEqual(self.call('inspect', healthy['name'], '--details', '--before', page['next']).returncode, 0)
+
     def test_oversized_saved_file_is_diagnostic_and_recovers_on_replacement(self):
         healthy, _ = self.saved(1)
         large, path = self.saved(2)

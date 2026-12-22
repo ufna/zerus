@@ -287,7 +287,15 @@ pub(super) fn dispatch_with_terminal(
                     && record["supervisor"].is_object()
                     && !attempts::identities_gone(record)
             });
-            if let Some(record) = &mut record { processes::compact(record); }
+            if let Some(record) = &mut record {
+                if string(record, "session_id").is_empty() {
+                    // The actual binding writer assigns the legacy ID after
+                    // re-reading the original. Never mint a shadow identity.
+                    processes::compact(record);
+                } else {
+                    session_detail::prepare(record)?;
+                }
+            }
             // The terminal moves to the new label by its `$N`, under the
             // writer lock (P3b); recovery compares its name with `terminal`.
             let mut transaction = json!({"version":1,"old":old,"new":new,"record":record,

@@ -116,9 +116,15 @@ fn put(jobs: &mut Jobs, mut job: Value) {
     }) {
         jobs.insert(key, job);
     }
-    while jobs.len() > MAX_JOBS {
-        let oldest = jobs
+    // MAX_JOBS bounds the native sample. An extra observation must not
+    // displace outstanding hook evidence from a larger saved roster.
+    let sampled = |job: &Value| job["source"] != "hooks";
+    if jobs.len() <= MAX_JOBS { return; }
+    let excess = jobs.values().filter(|j| sampled(j)).count().saturating_sub(MAX_JOBS);
+    for _ in 0..excess {
+        let Some(oldest) = jobs
             .iter()
+            .filter(|(_, job)| sampled(job))
             .min_by(|a, b| {
                 active(a.1).cmp(&active(b.1)).then_with(|| {
                     a.1["updated_at"]
@@ -128,11 +134,20 @@ fn put(jobs: &mut Jobs, mut job: Value) {
                 })
             })
             .map(|(k, _)| k.clone())
-            .unwrap();
+        else {
+            break;
+        };
         jobs.remove(&oldest);
     }
 }
 fn result(job: &mut Value, response: &Value, failed: bool, at: f64) {
+    apply_result(job, response, failed, at, false);
+}
+
+// A hook has a bounded input and a durable publication ahead of it. Keep
+// its output intact until that publication can move it to private pages.
+// Native probes still need only the requested tail.
+fn apply_result(job: &mut Value, response: &Value, failed: bool, at: f64, publishing: bool) {
     let response = if response["structuredContent"].is_object() {
         &response["structuredContent"]
     } else {
@@ -166,9 +181,9 @@ fn result(job: &mut Value, response: &Value, failed: bool, at: f64) {
         format!("{previous}\n{raw}")
     };
     job["output_truncated"] =
-        json!(job["output_truncated"] == true || combined.len() > OUTPUT_BYTES);
+        json!(job["output_truncated"] == true || (!publishing && combined.len() > OUTPUT_BYTES));
     if carries_output || job["output"].is_string() {
-        job["output"] = json!(tail(&combined, OUTPUT_BYTES));
+        job["output"] = Value::String(if publishing { combined } else { tail(&combined, OUTPUT_BYTES) });
     }
     if !raw.is_empty() {
         job["output_at"] = json!(at);
@@ -292,12 +307,13 @@ pub(super) fn observe(record: &mut Value, event: &Value) {
                 } else {
                     event["tool_response"].clone()
                 };
-                result(&mut job, &response, kind == "PostToolUseFailure", at);
+                apply_result(&mut job, &response, kind == "PostToolUseFailure", at, true);
             }
             _ => return,
         }
         if !string(&job, "command").is_empty() {
-            put(&mut jobs, job);
+            // The native probe window must never evict a live hook identity.
+            jobs.insert(key, job);
         }
     } else if matches!(
         string(event, "tool_name").rsplit('.').next().unwrap_or(""),
@@ -325,23 +341,13 @@ pub(super) fn observe(record: &mut Value, event: &Value) {
                 } else {
                     event["tool_response"].clone()
                 };
-                result(job, &response, kind == "PostToolUseFailure", at);
+                apply_result(job, &response, kind == "PostToolUseFailure", at, true);
             }
         }
     } else {
         return;
     }
-    // Manifests carry short tails only; explicit output reads can recover native logs.
-    for job in jobs.values_mut() {
-        compact_job(job);
-        let s = string(job, "output").to_owned();
-        if s.len() > 4096 {
-            job["output_truncated"] = json!(true);
-            job["output"] = json!(tail(&s, 4096));
-        }
-    }
     record["shell_jobs"] = json!(jobs);
-    compact(record);
 }
 pub(super) fn event_job(record: &Value, event: &Value) -> Option<String> {
     let call = call_id(event);

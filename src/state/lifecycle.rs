@@ -1469,7 +1469,7 @@ pub(super) fn started_record(s: Started<'_>) -> Value {
 }
 /// What a resume carries from the record it resumes, beside its transcript,
 /// journal and agent hint.
-const RESUMED: [&str; 21] = [
+const RESUMED: [&str; 23] = [
     "prompt",
     "launch_id",
     "last_message",
@@ -1492,6 +1492,8 @@ const RESUMED: [&str; 21] = [
     "parent",
     // Keep recorded evidence with its original run; this grants no live control.
     "shell_jobs",
+    "detail_head",
+    "detail_backup_sha256",
 ];
 /// Carries [`RESUMED`] from `previous`, the record a resume continues.
 pub(super) fn carry_resumed(previous: &Value, record: &mut Value) {

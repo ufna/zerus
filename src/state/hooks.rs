@@ -2594,6 +2594,8 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
                 "task_lists",
                 "pending_task_updates",
                 "shell_jobs",
+                "detail_head",
+                "detail_backup_sha256",
                 "pending_settings",
                 "resume_settings",
                 "effort_source_path",

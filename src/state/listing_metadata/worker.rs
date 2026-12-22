@@ -197,6 +197,8 @@ pub(in crate::state) fn entry() -> Result<i32> {
         if binary.is_none() {
             return Ok(0);
         }
+        #[cfg(unix)]
+        detail::start(&root.path, &executable, binary);
         let index = store::Index::Certified;
         let mut work: Option<repair::Background> = None;
         #[cfg(target_os = "macos")]
