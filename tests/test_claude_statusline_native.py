@@ -15,7 +15,7 @@ import unittest
 import uuid
 
 import test_pause
-from test_claude_settings_native import CATALOG
+from test_claude_settings_native import NATIVE_CATALOG, NATIVE_OPUS
 
 CLAUDE = os.environ.get('HGS_CLAUDE_TEST_BIN')
 FIXTURE = Path(__file__).resolve().parent / 'model_api_fixture.py'
@@ -45,7 +45,7 @@ class NativeClaudeStatusLine(test_pause.Harness):
             projects={project: trusted, os.path.realpath(project): trusted})))
         catalog = self.root / '.claude/cache/model-catalog'
         catalog.mkdir(parents=True)
-        (catalog / 'fixture-000000000000-cc.json').write_text(json.dumps(CATALOG))
+        (catalog / 'fixture-000000000000-cc.json').write_text(json.dumps(NATIVE_CATALOG))
         self.settings = self.root / '.claude/settings.json'
         self.user_line = {'type': 'command', 'command': USER_LINE, 'padding': 0}
         self.settings.write_text(json.dumps({'statusLine': self.user_line}))
@@ -118,7 +118,7 @@ class NativeClaudeStatusLine(test_pause.Harness):
         self.wait_until(lambda: 'Fixture status line' in self.screen(), "the user's status line")
         self.assertEqual(json.loads(self.settings.read_text())['statusLine'], self.user_line)
         self.assertNotIn('--settings', self.binding(self.name)['base'])
-        context = self.wait_until(lambda: self.capacity(conversation, 'claude-opus-5-5'), 'the reported window')
+        context = self.wait_until(lambda: self.capacity(conversation, NATIVE_OPUS), 'the reported window')
         self.assertGreater(context['limit'], 0)
         # The input comes from the Claude Code under test: the pin in the reviewed matrix,
         # the latest release in the upstream canary.
@@ -127,7 +127,7 @@ class NativeClaudeStatusLine(test_pause.Harness):
         # A reply adds the used context; the window stays the model's.
         self.json_command('send', self.name, payload=self.request(text='Fixture request.', attachments=[]))
         self.wait_until(lambda: 'Fixture reply.' in self.screen(), 'the reply')
-        self.wait_until(lambda: (context := self.capacity(conversation, 'claude-opus-5-5')) and context.get('used'),
+        self.wait_until(lambda: (context := self.capacity(conversation, NATIVE_OPUS)) and context.get('used'),
                         'the used context')
         # A session-only model change from Zerus: the window follows Claude's new report.
         before = self.settings.read_bytes()
