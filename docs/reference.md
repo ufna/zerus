@@ -2146,10 +2146,40 @@ to `ps` if the table cannot be read in full. The sample identifies
 candidates only. Each owner and its jobs still require current identity
 checks. Watch never reuses a sample across refreshes.
 
+### Session detail pages
+
+The terminal binding holds current tool IDs, process ownership, questions,
+child state and short previews. Activity already keeps tool events in its
+indexed journal. When a normal binding write shortens a tool or job, or
+retires completed children and jobs from its recent window, Zerus saves
+the displaced data in private pages under `session-detail/` on the owning
+computer. Each page contains observations. It grants no process, input or
+permission authority. The native process sample has a separate budget and
+cannot evict an outstanding hook receipt.
+
+Use `hgs inspect SESSION --details` to read the newest retained page.
+An inspection with `session_detail_available` has pages. Use
+`hgs inspect SESSION --details --before CURSOR` with the preceding reply's
+`next` until it is null. Both commands also take `--archive ID`. A page holds
+up to 64 rows within 64 KiB of stored JSON. Normal rows contain `kind`,
+`id` and `value`. For a larger row, concatenate the decoded `fragment`
+strings in page order, checking their UTF-8 byte `offset`, total `bytes`
+and `sha256`, then parse the resulting JSON row. Large snapshots can span
+many pages. Repeated observations of one ID describe its history.
+
+The local SQLite store is scoped to the session ID and conversation. Each
+page includes the next older page's digest. The writer verifies the page
+contents and commits them before publishing the new head in the binding.
+Readers follow immutable cursors while new observations arrive. A rename,
+resume of the same conversation or archive keeps its saved history.
+Clearing a conversation separates its history from the next one.
+Keep the detail directory with the session state when making a backup.
+
 Saved session records retain unresolved shell-job identities and at most 16
 explicitly settled jobs within a 64 KiB history budget, with 1 KiB output tails.
-Existing live and archived records are compacted on their next ordinary write;
-reading a record does not rewrite it. Unknown jobs and calls still awaiting hook
+Normal live and archive writes perform compaction. Reading a record leaves
+it untouched. The background migration below handles oversized bindings.
+Unknown jobs and calls still awaiting hook
 settlement keep their evidence, including prior-run identities. This storage
 limit does not change Background status, reply deferral or process ownership.
 Pause/Resume carries this evidence with its original job/run identities and
@@ -10527,6 +10557,29 @@ opened file, its path, version and legacy route without reading the oversized
 body. This limit applies to one saved binding, independently of transcript
 length. A replacement is observed again on the next change.
 
+On Linux and macOS with indexed listing enabled, the resident worker queues
+an oversized terminal binding for migration on a separate thread. It
+reopens the private file and checks its label or ID layout, session ID and
+run independently of the listing hint. It processes the saved rosters
+incrementally and preserves pending calls, unknown jobs, current process
+evidence and outstanding child requests. Before publishing, it retains an
+exact owner-only copy at `session-detail/original-<sha256>.json` and checks
+its digest. The `original_sha256` in `hgs inspect SESSION --details` identifies
+that copy. The normal state writer rechecks the original file version and
+route after staging the replacement. A concurrent change cancels that
+replacement. The catalog picks up a successful migration automatically.
+
+The original stays in place if its identity is ambiguous, the file is
+malformed, the backup or page store fails verification, a single legacy
+roster item exceeds the 64 MiB decoder budget, or the remaining control
+state cannot fit in 16 MiB. These budgets apply to an individual legacy
+item and live state respectively. Stored history has no cumulative page
+limit. Keep the original file and check free space and private file
+permissions on the named computer if the diagnostic persists. Automatic
+migration checks for free space of at least three times the source length
+to accommodate the backup, escaped pages and new binding. Never
+substitute a different run's backup or delete an unresolved binding.
+
 Other session rows remain available. `ls --json` and watch `catalog.meta`
 include `session_issues`, at most 16 `{file, code}` entries with state-relative
 filenames. The desktop shows a notice beside the healthy session list. These
@@ -10622,8 +10675,9 @@ previews. They carry up to 256 whole child entries within 64 KiB, prioritizing
 approvals, other requests and running work. `subagents_truncated: true` signals
 that the list omitted entries. Read marks use the full set of requests.
 Long tool and activity text is shortened for display. Oversized attention
-identities use a stable digest on list rows. Selected inspection and saved
-records retain their original data. A late freshness failure or exhausted
+identities use a stable digest on list rows. Selected inspection retains
+current identities. [Session detail pages](#session-detail-pages) preserve
+data displaced from the saved previews. A late freshness failure or exhausted
 response budget still refuses the body. Unknown native state
 remains unknown. Display rows, stamps and tombstones grant no caller, lifecycle,
 confirmation, custody or cleanup authority. Automatic archive reconciliation

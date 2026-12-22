@@ -1532,6 +1532,9 @@ pub(super) fn inspection_with(
         let _ = clear_context::observe_terminal(&mut record);
     }
     let mut output = json!({});
+    if record["detail_head"].is_string() {
+        output["session_detail_available"] = json!(true);
+    }
     for key in [
         "name",
         "conversation_id",
@@ -2157,19 +2160,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
                 "idle"
             });
         }
-        if children.len() > 64 {
-            let remove: Vec<String> = children
-                .iter()
-                .filter(|(_, child)| ["finished","ended"].contains(&string(child, "state")))
-                .take(children.len() - 64)
-                .map(|(key, _)| key.clone())
-                .collect();
-            for key in remove {
-                let ended = children.remove(&key).is_some_and(|child| child["state"] == "ended");
-                let count = if ended {"subagents_ended_pruned"} else {"subagents_completed_pruned"};
-                record[count] = json!(record[count].as_u64().unwrap_or(0) + 1);
-            }
-        }
+        // Eviction happens at publication so history can be retained first.
         let _ = settle_quiet_revivals(record, &mut children, timestamp);
         record["subagents"] = json!(children);
         return;

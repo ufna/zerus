@@ -112,6 +112,7 @@ mod recovery;
 mod service_worker;
 mod session_limits;
 pub(crate) mod session_id;
+mod session_detail;
 mod session_index;
 mod task_binding_index;
 pub(crate) use task_binding_index::rows as task_binding_rows;
@@ -2619,6 +2620,8 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
             let mut after = 0;
             let mut archive_id = None;
             let mut agent_id = None;
+            let mut details = false;
+            let mut before = None;
             let mut include_processes = true;
             let mut summary = false;
             let mut read_observation = false;
@@ -2627,6 +2630,11 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
             while index < args.len() {
                 if args[index] == "--summary" {
                     summary = true;
+                    index += 1;
+                    continue;
+                }
+                if args[index] == "--details" {
+                    details = true;
                     index += 1;
                     continue;
                 }
@@ -2654,9 +2662,18 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
                     }
                     "--archive" => archive_id = Some(value.as_str()),
                     "--agent" => agent_id = Some(value.as_str()),
+                    "--before" => before = Some(value.as_str()),
                     _ => return Err("invalid inspect option".into()),
                 }
                 index += 2;
+            }
+            if details || before.is_some() {
+                if !details || agent_id.is_some() || summary || read_observation || current_read
+                    || !include_processes || args.iter().any(|a| a == "--after") {
+                    return Err("Use inspect SESSION --details [--before CURSOR] [--archive ID]".into());
+                }
+                println!("{}", session_detail::inspect(name, archive_id, before)?);
+                return Ok(0);
             }
             if after < 0 {
                 return Err("cursor must be nonnegative".into());

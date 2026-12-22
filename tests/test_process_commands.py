@@ -63,6 +63,9 @@ class ProcessCommands(unittest.TestCase):
                                      "--conversation", self.record["conversation_id"]))
         self.assertEqual(output["output"], saved["output"])
         self.assertFalse(output["truncated"])
+        page = json.loads(self.cli("inspect", renamed, "--details"))
+        self.assertEqual(page["rows"][0]["id"], "job-a")
+        self.assertEqual(page["rows"][0]["value"]["command"], self.command)
 
     def test_archive_rename_compacts_legacy_text(self):
         archive_id = str(uuid.uuid4())
@@ -72,6 +75,8 @@ class ProcessCommands(unittest.TestCase):
         path.write_text(json.dumps(self.record))
         self.cli("rename", self.name, "codex/example/renamed", "--archive", archive_id)
         self.check_record(path)
+        page = json.loads(self.cli("inspect", "codex/example/renamed", "--archive", archive_id, "--details"))
+        self.assertEqual(page["rows"][0]["value"]["command"], self.command)
 
     def test_pruned_codex_completion_requires_output_evidence_and_preserves_explicit_empty_output(self):
         def key(call):

@@ -49,6 +49,10 @@ impl Reconcile {
                 "Invalid reconciliation hint"
             );
             let seed = model::display_decode(&key, &seed)?;
+            #[cfg(unix)]
+            if seed["damaged"]["code"] == "record_too_large" {
+                detail::schedule(&key, &stamp);
+            }
             if seed.get("damaged").is_some() {
                 continue;
             }

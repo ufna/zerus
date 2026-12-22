@@ -16,6 +16,8 @@ mod idle;
 #[cfg(target_os = "macos")]
 pub(crate) use idle::IdlePublication;
 mod damage;
+#[cfg(unix)]
+mod detail;
 pub(in crate::state) use damage::Capture as DisplayIssueCapture;
 pub(crate) use damage::LIMIT as DISPLAY_ISSUE_LIMIT;
 pub(super) mod listing;

@@ -742,6 +742,8 @@ fn observe_binding(
             store::version(&file)? == stamp && store::version(&current)? == stamp,
             "Oversized display source changed"
         );
+        #[cfg(unix)]
+        detail::schedule(key, &stamp);
         return Ok(Observation::Known {
             seed: Some(damage::oversized(key)?),
             stamp: Some(stamp),

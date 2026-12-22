@@ -138,6 +138,7 @@ fn measure_synthetic_hook_history_growth() {
                 json!({"exit_code":0,"output":"x".repeat(8192)}),
             ),
         );
+        compact(&mut record); // The binding writer compacts after collecting history.
         if [1, 16, 64, 128, 256, 512].contains(&i) {
             let copy: Value = serde_json::from_str(&record.to_string()).unwrap();
             println!(
@@ -166,5 +167,34 @@ fn settled_history_has_a_byte_budget_even_with_oversized_legacy_metadata() {
     assert!(
         record["shell_jobs"].to_string().len() <= 64 << 10,
         "count alone does not bound bytes"
+    );
+}
+
+#[test]
+fn the_native_sample_never_evicts_live_hook_receipts() {
+    let mut r = record("codex");
+    for i in 0..MAX_JOBS + 2 {
+        observe(
+            &mut r,
+            &hook("PreToolUse", &format!("call-{i}"), Value::Null),
+        );
+    }
+    let mut jobs: Jobs = serde_json::from_value(r["shell_jobs"].clone()).unwrap();
+    assert_eq!(jobs.len(), MAX_JOBS + 2);
+    for i in 0..MAX_JOBS + 1 {
+        put(
+            &mut jobs,
+            json!({"id":format!("probe-{i}"),"status":"running","source":"process_tree"}),
+        );
+    }
+    assert_eq!(
+        jobs.values().filter(|j| j["source"] == "hooks").count(),
+        MAX_JOBS + 2
+    );
+    assert_eq!(
+        jobs.values()
+            .filter(|j| j["source"] == "process_tree")
+            .count(),
+        MAX_JOBS
     );
 }
