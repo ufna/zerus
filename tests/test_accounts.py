@@ -623,6 +623,92 @@ for line in sys.stdin:
         self.assertTrue((home/'probed').exists())
         self.assertFalse((self.root/'invoked').exists())
 
+    @unittest.skipUnless(os.path.isfile('/bin/cat') and os.path.isfile('/usr/bin/python3'),
+                         'Unix passive credential adapters')
+    def test_codex_passive_key_identity_is_local_scoped_and_rotation_safe(self):
+        # macOS temp roots can start at /var, a symlink. The private reader
+        # requires a canonical directory chain, as in a managed profile.
+        self.config = self.config.resolve()
+        self.env['HGS_CONFIG_DIR'] = str(self.config)
+        for account, provider in [('file', 'codex'), ('source', 'claude'), ('linked', 'codex')]:
+            self.add(account, provider)
+        root = self.config / 'accounts'
+        keyfile = root / 'file' / 'provider-api-key'
+        settings = root / 'source' / 'settings.json'
+        token = 'synthetic-token-for-same-identity'
+        keyfile.write_text(token + '\n')
+        keyfile.chmod(0o600)
+        settings.write_text(json.dumps({'env': {'ANTHROPIC_AUTH_TOKEN': token}}))
+        settings.chmod(0o600)
+        reader = ('import json\nimport sys\nfrom pathlib import Path\n\n'
+                  'settings = json.loads(Path(sys.argv[1]).read_text())\n'
+                  'key = settings["env"]["ANTHROPIC_AUTH_TOKEN"].strip()\n'
+                  'if not key or "\\n" in key or "\\r" in key:\n'
+                  '    raise SystemExit("Missing key")\nprint(key)\n')
+        endpoint = 'https://provider.example.test/v1'
+
+        def configure(account, command, args, url=endpoint):
+            (root / account / 'config.toml').write_text(
+                f'model_provider="route-{account}"\n[model_providers.route-{account}]\n'
+                f'name="Example"\nbase_url={json.dumps(url)}\n'
+                f'auth={{command={json.dumps(command)},args={json.dumps(args)}}}\n')
+
+        def row(account):
+            return next(p for p in self.ls()['profiles'] if p['id'] == account)
+
+        def inspect(account):
+            return json.loads(self.run_hgs('account', 'inspect', account).stdout)['identity']
+
+        configure('file', '/bin/cat', [str(keyfile)])
+        configure('linked', '/usr/bin/python3', ['-c', reader, str(settings)], endpoint + '/')
+        first, second = row('file'), row('linked')
+        identity = first['account_status']['identity']
+        self.assertRegex(identity['account_id'], r'^api-key:[0-9a-f]{64}$')
+        self.assertEqual(second['account_status']['identity'], identity)
+        self.assertNotEqual(first['auth_revision'], second['auth_revision'])
+        self.assertEqual(inspect('file'), identity)
+        self.assertEqual(inspect('linked'), identity)
+        self.assertNotIn(token, json.dumps([first, second]))
+        for cache in (self.config / 'account-status').glob('*.json'):
+            self.assertNotIn(token, cache.read_text())
+            self.assertNotIn(str(keyfile), cache.read_text())
+
+        configure('file', '/bin/cat', [str(keyfile)], 'https://another.example.test/v1')
+        self.assertNotEqual(inspect('file'), identity)
+        configure('file', '/bin/cat', [str(keyfile)])
+        keyfile.write_text('replacement-key')
+        self.assertNotEqual(row('file')['auth_revision'], first['auth_revision'])
+        self.assertNotEqual(inspect('file'), identity)
+        settings.write_text(json.dumps({'env': {'ANTHROPIC_AUTH_TOKEN': 'replacement-key'}}))
+        self.assertNotEqual(row('linked')['auth_revision'], second['auth_revision'])
+        self.assertEqual(inspect('linked'), inspect('file'))
+
+        # A recognized file name alone must never expose an arbitrary file.
+        keyfile.unlink()
+        self.assertNotIn('account_id', (row('file').get('account_status') or {}).get('identity', {}))
+        self.assertNotIn('account_id', inspect('file'))
+        unregistered = root / 'unregistered' / 'settings.json'
+        unregistered.parent.mkdir(mode=0o700)
+        shutil.copy(settings, unregistered)
+        configure('linked', '/usr/bin/python3', ['-c', reader, str(unregistered)])
+        self.assertNotIn('account_id', inspect('linked'))
+        keyfile.touch(mode=0o600)
+        for value in ['', 'two\nlines', 'x' * 20000]:
+            keyfile.write_text(value)
+            self.assertNotIn('account_id', inspect('file'))
+        keyfile.write_text(token)
+        keyfile.chmod(0o644)
+        self.assertNotIn('account_id', inspect('file'))
+        keyfile.unlink()
+        keyfile.symlink_to(settings)
+        self.assertNotIn('account_id', inspect('file'))
+        configure('file', '/bin/cat', [str(settings)])
+        self.assertNotIn('account_id', inspect('file'))
+        unknown = reader + 'Path("unexpected-helper").touch()\n'
+        configure('linked', '/usr/bin/python3', ['-c', unknown, str(settings)])
+        self.assertNotIn('account_id', inspect('linked'))
+        self.assertFalse((self.root / 'unexpected-helper').exists())
+
     def test_codex_command_profile_uses_its_catalog_without_login_or_openai_cache(self):
         self.add()
         home = self.config/'accounts/work'
