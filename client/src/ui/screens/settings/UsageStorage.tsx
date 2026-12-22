@@ -14,6 +14,8 @@ export const validNumber = (v: string, max: number) => /^\d+$/.test(v) && +v >= 
 export function PolicyNumber(props: {
   value: string;
   max: number;
+  // A legacy MiB value can remain unchanged when editing another field.
+  original?: number;
   suffix: string;
   disabled: boolean;
   label: string;
@@ -24,13 +26,14 @@ export function PolicyNumber(props: {
       <TextInput
         class="field tabular"
         type="number"
-        min={1}
+        min={Math.min(1, props.original ?? 1)}
+        step={props.original != null && !Number.isInteger(props.original) ? "any" : 1}
         max={props.max}
         required
         value={props.value}
         disabled={props.disabled}
         aria-label={props.label}
-        aria-invalid={!props.disabled && !validNumber(props.value, props.max)}
+        aria-invalid={!props.disabled && +props.value !== props.original && !validNumber(props.value, props.max)}
         onInput={(e) => props.onChange(e.currentTarget.value)}
       />
       <span class="set-suffix">{props.suffix}</span>
@@ -69,7 +72,7 @@ export function UsageStorage(props: { epoch?: string; changed: () => void }) {
         setView(data);
         setDays(String(data.days));
         setEnabled(data.enabled);
-        setLimit(String(data.mib));
+        setLimit(String(data.mib / unit()));
         setError(false);
       });
     } catch {
@@ -87,14 +90,21 @@ export function UsageStorage(props: { epoch?: string; changed: () => void }) {
   const blocked = () => busy() || error() || !view();
   const locked = () => blocked() || !view()?.daily;
   const maxDays = () => Math.min(30, view()?.retention ?? 30);
-  const valid = () => validNumber(days(), maxDays()) && validNumber(limit(), 1024);
-  const changed = () => view()?.enabled !== enabled() || view()?.days !== +days() || view()?.mib !== +limit();
+  // Older CLIs accept only 1–1024 MiB. Never round a previous policy
+  // or silently enlarge it when a user changes just the retention.
+  const unit = () => view()?.max_mib ? 1024 : 1;
+  const maxLimit = () => (view()?.max_mib ?? 1024) / unit();
+  const suffix = () => unit() === 1024 ? tr("GiB") : tr("MiB");
+  const mib = () => +limit() * unit();
+  const valid = () => validNumber(days(), maxDays()) &&
+    (validNumber(limit(), maxLimit()) || mib() === view()?.mib);
+  const changed = () => view()?.enabled !== enabled() || view()?.days !== +days() || view()?.mib !== mib();
   const answer = async (yes: boolean) => {
     const action = review(),
       epoch = view()?.epoch;
     setReview(undefined);
     if (!yes || !action || !epoch || blocked()) return;
-    const values = action === "configure" ? { enabled: enabled(), days: +days(), mib: +limit() } : {};
+    const values = action === "configure" ? { enabled: enabled(), days: +days(), mib: mib() } : {};
     await refresh({ action, epoch, confirm: true, ...values });
     if (!disposed) props.changed();
   };
@@ -146,15 +156,16 @@ export function UsageStorage(props: { epoch?: string; changed: () => void }) {
       <Row label={trNoop("Detail budget")}>
         <PolicyNumber
           value={limit()}
-          max={1024}
-          suffix={tr("MiB")}
+          max={maxLimit()}
+          original={view() ? view()!.mib / unit() : undefined}
+          suffix={suffix()}
           label={tr("Detail budget")}
           disabled={locked()}
           onChange={setLimit}
         />
       </Row>
       <Show when={!locked() && !valid()}>
-        <Status kind="error">{tr("Enter 1–%1 days and 1–1024 MiB.", maxDays())}</Status>
+        <Status kind="error">{tr("Enter 1–%1 days and 1–%2 %3.", maxDays(), maxLimit(), suffix())}</Status>
       </Show>
       <Actions>
         <button
@@ -181,9 +192,10 @@ export function UsageStorage(props: { epoch?: string; changed: () => void }) {
                 ? tr("Remove %1 detailed observations from this computer. Daily summaries and conversations are kept.",
                     view()?.entries || 0,
                   )
-                : tr("Keep up to %1 days of detail with a %2 MiB budget. Older observations may be deleted. Collection links token counts, times and reported model versions to pseudonymous profile and session IDs on this computer. Turning it off keeps retained detail.",
+                : tr("Keep up to %1 days of detail with a %2 %3 budget. Older observations may be deleted. Collection links token counts, times and reported model versions to pseudonymous profile and session IDs on this computer. Turning it off keeps retained detail.",
                     days(),
                     limit(),
+                    suffix(),
                   )
             }
             yes={kind() === "clear" ? tr("Clear detail") : tr("Apply")}

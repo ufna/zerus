@@ -12,6 +12,7 @@ export interface Status {
   days: number;
   retention: number;
   mib: number;
+  max_mib?: number;
   bytes: number;
   entries: number;
   now: number;
@@ -30,7 +31,7 @@ export interface Source {
   trimmed?: number;
   entries?: number;
 }
-export interface Coverage extends Omit<Status, "daily" | "retention" | "mib" | "bytes"> {
+export interface Coverage extends Omit<Status, "daily" | "retention" | "mib" | "max_mib" | "bytes"> {
   machine_id?: string | null;
   sources?: Source[];
   limits?: import("./forecast").LimitProfile[];

@@ -164,3 +164,25 @@ it("keeps the last values on failure and never repeats a confirmed clear during 
   expect(detail()).toBe(field);
   expect(policy.mock.calls.map(([r]) => r.action)).toEqual(["status", "clear", "status"]);
 });
+
+it.each([64, 16 * 1024])("preserves %i MiB and submits a reviewed GiB budget on a capable CLI", async (mib) => {
+  const { card, policy } = mount();
+  policy.mockResolvedValueOnce({ ...status, mib, max_mib: 128 * 1024 });
+  const field = card.querySelector<HTMLInputElement>('[aria-label="Detail budget"]')!;
+  await vi.waitFor(() => expect(field.value).toBe(String(mib / 1024)));
+  expect(field.max).toBe("128");
+  expect(card.textContent).toContain("GiB");
+  const apply = card.querySelector<HTMLButtonElement>(".set-actions .primary")!;
+  expect(apply.disabled).toBe(true);
+  for (const n of ["129", "0", "128"]) {
+    field.value = n;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(apply.disabled).toBe(n !== "128");
+  }
+  apply.click();
+  await vi.waitFor(() => expect(card.querySelector("dialog[open]")?.textContent).toContain("128 GiB"));
+  card.querySelector<HTMLButtonElement>("dialog .danger")!.click();
+  await vi.waitFor(() => expect(policy).toHaveBeenCalledWith({
+    action: "configure", epoch: "a", enabled: true, days: 14, mib: 128 * 1024, confirm: true,
+  }));
+});

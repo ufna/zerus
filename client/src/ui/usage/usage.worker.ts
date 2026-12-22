@@ -58,7 +58,7 @@ self.onmessage = async ({ data }: MessageEvent<Message>) => {
     } else if (data.query) {
       self.postMessage({ seq: data.seq, result: query(data.query) });
     } else {
-      if (data.discard) fleet.discard();
+      if (data.discard) fleet.discard(data.host);
       for (const p of data.projects ?? []) names.project.set(p.id, p);
       if (data.accounts) await resolve("account", data.accounts);
       if (data.sessions) await resolve("session", data.sessions);

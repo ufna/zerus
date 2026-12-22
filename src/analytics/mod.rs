@@ -185,7 +185,7 @@ pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i3
             .map_err(bad)?;
         if report {
             reply["machine_id"] = serde_json::json!(machine);
-            for key in ["mib", "bytes", "retention", "daily"] {
+            for key in ["mib", "max_mib", "bytes", "retention", "daily"] {
                 reply.as_object_mut().unwrap().remove(key);
             }
         }

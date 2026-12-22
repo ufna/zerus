@@ -364,7 +364,7 @@ export function Coverage(props: { report: Report; voice: boolean }) {
       <Show when={open()}>
         <Show when={r().peer_limit}>
           <div class="an-warn">
-            {tr("This view includes at most 32 configured computers. Additional configured routes are omitted.")}
+            {tr("This view includes at most 256 configured computers. Additional configured routes are omitted.")}
           </div>
         </Show>
         <div class="an-card an-stats">

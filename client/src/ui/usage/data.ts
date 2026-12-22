@@ -1,4 +1,4 @@
-import { report } from "./api";
+import { remoteLanes, report } from "./api";
 import { untrack } from "solid-js";
 import { catalog } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
@@ -50,7 +50,9 @@ export function loader(onResult: (r: Result, q: Query) => void, failed: () => vo
     running = q;
     worker.postMessage({ query: q, seq: ++seq });
   };
-  let ack: ((r: Message) => void) | undefined;
+  // Only page/discard messages overlap. The worker handles those
+  // synchronously and posts their acknowledgements in FIFO order.
+  const acks: ((r: Message) => void)[] = [];
   interface Message {
     meta?: Coverage & { next?: unknown };
     state: Outcome;
@@ -62,8 +64,7 @@ export function loader(onResult: (r: Result, q: Query) => void, failed: () => vo
   function stop() {
     stopped = true;
     worker.terminate();
-    ack?.({ failed: true } as Message);
-    ack = undefined;
+    for (const ack of acks.splice(0)) ack({ failed: true } as Message);
   }
   worker.onerror = () => {
     stop();
@@ -85,39 +86,41 @@ export function loader(onResult: (r: Result, q: Query) => void, failed: () => vo
       } else if (data.seq === seq && completed) onResult(data.result, completed);
       return;
     }
-    const cb = ack;
-    ack = undefined;
-    cb?.(data);
+    acks.shift()?.(data);
   };
   function send(body: object) {
     if (stopped) throw Error();
     return new Promise<Message>((resolve, reject) => {
-      ack = (r) => (r.failed ? reject(Error()) : resolve(r));
+      acks.push((r) => (r.failed ? reject(Error()) : resolve(r)));
       worker.postMessage(body);
     });
   }
   async function load(time: number[], machine: string, hosts = [""]): Promise<Coverage> {
     let remaining = 0;
-    const sources: Source[] = [];
+    const sources: Source[] = hosts.map((host) => ({
+      host: host || machineCards[host]?.host || machine, state: "unavailable",
+    }));
     const good: Coverage[] = [];
     const included = new Set<string>();
-    const deadline = performance.now() + 60000;
-    for (const host of hosts) {
+    const deadline = performance.now() + Math.min(300000, Math.max(60000, hosts.length * 1500));
+    async function read(index: number, lane: number) {
+      const host = hosts[index];
       const expected = machineCards[host]?.machine_id || undefined;
-      const label = host || machineCards[host]?.host || machine;
+      const source = sources[index];
+      const label = source.host;
       let cursor: unknown;
       // token-report-v1 accepts up to 32 intervals. Windows share only
       // their boundary. Stage all pages and windows as one machine.
       let start = 0;
-      const source: Source = { host: label, state: "unavailable" };
-      sources.push(source);
       try {
-        for (let i = 0; i < 1024; i++) {
+        // Up to 128 GiB of logical detail at 8192 observations per
+        // full page. Time and the worker's group bound also apply.
+        for (let i = 0; i < 16384; i++) {
           if (stopped || performance.now() > deadline) throw Error();
           const bins = time.slice(start, start + 33);
           const from = bins[0], until = bins[bins.length - 1];
           const more = start + bins.length < time.length;
-          const page = await report(host, { action: "read", from, until, bins, cursor }, () => stopped);
+          const page = await report(host, { action: "read", from, until, bins, cursor }, () => stopped, lane);
           const part = await send({ page, host, machine: label, expected, bins, more });
           if (!part.meta) {
             source.state = part.state;
@@ -139,8 +142,20 @@ export function loader(onResult: (r: Result, q: Query) => void, failed: () => vo
       } catch {
         if (stopped) throw Error();
       }
-      if (source.state === "unavailable") await send({ discard: true });
+      if (source.state === "unavailable") await send({ discard: true, host });
     }
+    const local = hosts.indexOf("");
+    const peers = hosts.map((_, i) => i).filter((i) => i !== local);
+    let next = 0;
+    async function drain(lane: number) {
+      while (!stopped && next < peers.length && performance.now() <= deadline) {
+        await read(peers[next++], lane);
+      }
+    }
+    await Promise.all([
+      local >= 0 && read(local, 0),
+      ...Array.from({ length: Math.min(remoteLanes, peers.length) }, (_, i) => drain(i + 1)),
+    ]);
     const limits: LimitProfile[] = [];
     const meta: Coverage = {
       epoch: "",

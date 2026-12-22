@@ -531,6 +531,11 @@ fn cursor_storage_is_private_bounded_and_cleared_on_disable_and_purge() {
         .unwrap();
     }
     tx.commit().unwrap();
+    // Cross the legacy cap, then simulate a full ledger using its admission counter.
+    db.save_cursor(&Identity::new(&["another-stream"]), &fingerprint, 64, AT)
+        .unwrap();
+    raw.execute("UPDATE metadata SET cursor_rows=?", [store::MAX_SCOPES])
+        .unwrap();
     assert!(db
         .save_cursor(&Identity::new(&["overflow-stream"]), &fingerprint, 64, AT)
         .is_err());
@@ -540,7 +545,7 @@ fn cursor_storage_is_private_bounded_and_cleared_on_disable_and_purge() {
         raw.query_row("SELECT cursor_rows FROM metadata WHERE id=1", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        10_000
+        store::MAX_SCOPES
     );
     assert!(summary(&db)["coverage"]["gaps"]
         .as_array()
@@ -551,8 +556,13 @@ fn cursor_storage_is_private_bounded_and_cleared_on_disable_and_purge() {
         raw.query_row("SELECT cursor_rows FROM metadata WHERE id=1", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        9000
+        store::MAX_SCOPES - 1000
     );
+    raw.execute(
+        "UPDATE metadata SET cursor_rows=(SELECT count(*) FROM cursors)",
+        [],
+    )
+    .unwrap();
     let epoch = summary(&db)["source_epoch"].as_str().unwrap().to_owned();
     db.configure(&epoch, false, 90, AT + 15 * 86_400_000)
         .unwrap();
@@ -596,13 +606,67 @@ fn purge_scrubs_dedup_identity_from_database_pages_after_reopen() {
 }
 
 #[test]
+fn desktop_report_snapshot_does_not_block_an_observer_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("analytics");
+    store::detail::handle(dir.path(), json!({"action":"initialize"}), AT).unwrap();
+    let mut writer = Store::open_observer(&path).unwrap().unwrap();
+    let reader = rusqlite::Connection::open_with_flags(
+        path.join("analytics.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count = || {
+        reader
+            .query_row("SELECT event_rows FROM metadata", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(count(), 0);
+    assert!(writer
+        .record(&event("during-report", Kind::DeliverySubmitted, AT), AT)
+        .unwrap());
+    assert_eq!(count(), 0);
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn ingestion_leaves_expiry_to_maintenance_and_rebaselines_stale_usage() {
+    let (dir, mut db) = enabled();
+    db.record(&usage("before-idle", AT, 100, 5, "old"), AT)
+        .unwrap();
+    let later = AT + 15 * 86_400_000;
+    db.record(&usage("resume", later, 1000, 20, "old"), later)
+        .unwrap();
+    db.record(&usage("increment", later + 1, 1010, 21, "old"), later + 1)
+        .unwrap();
+    let raw = rusqlite::Connection::open(dir.path().join("analytics.sqlite3")).unwrap();
+    let count = || {
+        raw.query_row("SELECT event_rows FROM metadata", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(), 3);
+    db.maintain(later + 1).unwrap();
+    assert_eq!(count(), 2);
+    let value = db
+        .summary(MACHINE, "2026-10-18", "2026-11-03", later + 1)
+        .unwrap();
+    assert_eq!(total(&value, "input_tokens"), 10);
+}
+
+#[test]
 fn event_quota_refuses_new_ids_without_partial_aggregation() {
     let (dir, mut db) = enabled();
     let mut raw = rusqlite::Connection::open(dir.path().join("analytics.sqlite3")).unwrap();
     let tx = raw.transaction().unwrap();
     {
         let mut insert = tx.prepare("INSERT INTO events VALUES(?,?,?)").unwrap();
-        for i in 0..store::MAX_EVENTS {
+        for i in 0..200_000i64 {
             let mut identity = [0u8; 32];
             identity[..8].copy_from_slice(&i.to_be_bytes());
             insert
@@ -615,13 +679,21 @@ fn event_quota_refuses_new_ids_without_partial_aggregation() {
         }
     }
     tx.commit().unwrap();
+    assert!(db
+        .record(&event("past-old-cap", Kind::DeliveryFailed, AT), AT)
+        .unwrap());
+    // Exercise the new boundary without materializing a hundred million rows.
+    raw.execute("UPDATE metadata SET event_rows=?", [store::EVENT_FLOOR])
+        .unwrap();
     let overflow = event("over-event-quota", Kind::DeliverySubmitted, AT);
     assert!(!db.record(&overflow, AT).unwrap());
     let count = || {
-        raw.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
-            .unwrap()
+        raw.query_row("SELECT event_rows FROM metadata", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
     };
-    assert_eq!(count(), store::MAX_EVENTS);
+    assert_eq!(count(), store::EVENT_FLOOR);
     assert_eq!(total(&summary(&db), "delivery_submitted"), 0);
     assert!(summary(&db)["coverage"]["gaps"]
         .as_array()
@@ -630,7 +702,7 @@ fn event_quota_refuses_new_ids_without_partial_aggregation() {
     raw.execute("DELETE FROM events WHERE id=?", [[0u8; 32].as_slice()])
         .unwrap();
     assert!(db.record(&overflow, AT).unwrap());
-    assert_eq!(count(), store::MAX_EVENTS);
+    assert_eq!(count(), store::EVENT_FLOOR);
     assert_eq!(total(&summary(&db), "delivery_submitted"), 1);
     assert!(
         std::fs::metadata(dir.path().join("analytics.sqlite3"))
@@ -697,6 +769,8 @@ fn usage_epoch_quota_preserves_current_baseline_and_bounded_expiry() {
         }
     }
     tx.commit().unwrap();
+    raw.execute("UPDATE metadata SET usage_rows=?", [store::USAGE_FLOOR])
+        .unwrap();
     db.record(&usage("new-epoch", AT + 1000, 900, 90, "new"), AT + 1000)
         .unwrap();
     db.record(
@@ -709,7 +783,7 @@ fn usage_epoch_quota_preserves_current_baseline_and_bounded_expiry() {
         raw.query_row("SELECT usage_rows FROM metadata WHERE id=1", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        10_000
+        store::USAGE_FLOOR
     );
     assert_eq!(
         raw.query_row("SELECT count(*) FROM usage WHERE active=1", [], |r| r
@@ -727,7 +801,7 @@ fn usage_epoch_quota_preserves_current_baseline_and_bounded_expiry() {
         raw.query_row("SELECT usage_rows FROM metadata WHERE id=1", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        9000
+        store::USAGE_FLOOR - 1000
     );
     let epoch: Vec<u8> = raw
         .query_row("SELECT epoch FROM usage WHERE active=1", [], |r| r.get(0))
@@ -1014,8 +1088,11 @@ fn native_batch_busy_and_cursor_quota_fail_before_accepting_events() {
         .unwrap();
     assert!(db.native_batch(&source, AT).is_err());
     lock.rollback().unwrap();
-    raw.execute("UPDATE metadata SET cursor_rows=10000 WHERE id=1", [])
-        .unwrap();
+    raw.execute(
+        "UPDATE metadata SET cursor_rows=? WHERE id=1",
+        [store::MAX_SCOPES],
+    )
+    .unwrap();
     assert!(db.native_batch(&source, AT).is_err());
     assert!(db.cursor(&source).unwrap().is_none());
     assert!(summary(&db)["coverage"]["gaps"]
@@ -1090,29 +1167,44 @@ fn send_delivery_description_is_private_pure_and_emission_keeps_observer_dedup()
     let receipt = json!({"request_id":"00000000-0000-4000-8000-000000000001",
         "submitted_at":now as f64 / 1000.0,"text":"PRIVATE_MESSAGE_BODY",
         "attachments":[{"path":"PRIVATE_ATTACHMENT_PATH"}]});
-    let notice = adapters::describe_delivery(&record, &receipt, adapters::Delivery::Submitted).unwrap();
+    let notice =
+        adapters::describe_delivery(&record, &receipt, adapters::Delivery::Submitted).unwrap();
     assert!(!root.join("analytics").exists());
     let wire = serde_json::to_string(&notice).unwrap();
     assert!(!wire.contains("PRIVATE_"));
-    let mut db = Store::open(&root.join("analytics"), true, true).unwrap().unwrap();
+    let mut db = Store::open(&root.join("analytics"), true, true)
+        .unwrap()
+        .unwrap();
     db.configure(NIL_EPOCH, true, 90, now - 5000).unwrap();
     drop(db);
     let raw = rusqlite::Connection::open(root.join("analytics/analytics.sqlite3")).unwrap();
     raw.execute_batch("BEGIN EXCLUSIVE").unwrap();
     // Neither pure description nor best-effort emission may wait on a writer.
-    let held = adapters::describe_delivery(&record, &receipt, adapters::Delivery::Submitted).unwrap();
+    let held =
+        adapters::describe_delivery(&record, &receipt, adapters::Delivery::Submitted).unwrap();
     adapters::emit_delivery_notice(root, held);
     raw.execute_batch("ROLLBACK").unwrap();
     adapters::emit_delivery_notice(root, notice);
     adapters::delivery(root, &record, &receipt, adapters::Delivery::Submitted);
-    let uncertain = adapters::describe_delivery(&record, &receipt, adapters::Delivery::Uncertain).unwrap();
+    let uncertain =
+        adapters::describe_delivery(&record, &receipt, adapters::Delivery::Uncertain).unwrap();
     adapters::emit_delivery_notice(root, uncertain);
-    let db = Store::open(&root.join("analytics"), false, false).unwrap().unwrap();
+    let db = Store::open(&root.join("analytics"), false, false)
+        .unwrap()
+        .unwrap();
     let today = Utc::now().date_naive();
-    let value = db.summary(MACHINE, &(today - chrono::Days::new(1)).to_string(),
-                           &today.to_string(), now).unwrap();
+    let value = db
+        .summary(
+            MACHINE,
+            &(today - chrono::Days::new(1)).to_string(),
+            &today.to_string(),
+            now,
+        )
+        .unwrap();
     assert_eq!(total(&value, "delivery_submitted"), 1);
     assert_eq!(total(&value, "delivery_uncertain"), 1);
-    assert!(!std::fs::read(root.join("analytics/analytics.sqlite3")).unwrap()
-        .windows(b"PRIVATE_".len()).any(|part| part == b"PRIVATE_"));
+    assert!(!std::fs::read(root.join("analytics/analytics.sqlite3"))
+        .unwrap()
+        .windows(b"PRIVATE_".len())
+        .any(|part| part == b"PRIVATE_"));
 }

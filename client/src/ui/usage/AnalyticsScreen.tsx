@@ -42,7 +42,7 @@ export function AnalyticsScreen(props: { profile?: UsageProfile; tokens: Compone
   const label = (s: string) =>
     s === "*" ? (
       sources().peer_limit ? (
-        tr("First 32 configured computers")
+        tr("First 256 configured computers")
       ) : (
         tr("All configured computers")
       )

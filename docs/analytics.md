@@ -58,16 +58,22 @@ outside analytics.
 
 | Bound | Implemented limit |
 | --- | --- |
-| Event/dedup metadata admission and retention | 14 days, up to the greater of 200,000 or twice the enabled detail row allowance |
+| Event/dedup metadata admission and retention | 14 days, up to the greater of 100,000,000 or twice the enabled detail row allowance per computer |
 | Daily aggregates | Default 90 UTC days; configurable 1–90 |
-| Pending intervals, usage epochs and native cursors | 10,000 each. Usage epochs can grow to the enabled detail row allowance when larger |
+| Pending intervals, usage epochs and native cursors | 1,000,000 intervals and 1,000,000 cursors. Usage epochs allow the greater of 16,777,216 and the enabled detail row allowance |
 | Pending interval lifetime | At most 24 hours before expiry |
-| SQLite database pages | Up to 294,912 pages of 4 KiB (1,152 MiB) including shared metadata and detail. No preallocation. Rollback journals need separate transaction space |
+| SQLite database pages | Up to 67,108,864 pages of 4 KiB (256 GiB) for all tables and indexes. No preallocation. Allow separate space for SQLite journals |
 | Native extraction per invocation | Up to 64 KiB for the Codex header, 64 KiB of observations plus one boundary byte, 64 records and a 50 ms processing deadline |
 | Summary request | 4 KiB JSON, inclusive range of 1–90 UTC days |
 | Summary response | Fewer than 1 MiB, at most 1,080 daily buckets |
 
-Native observers use nonblocking SQLite writes. The extraction deadline does
+Native observers use a zero SQLite busy timeout. Desktop initialization
+requests write-ahead logging so a page read can overlap an observer commit.
+A busy legacy database can stay in rollback mode until the next startup.
+SQLite keeps full commit durability. A competing writer or storage error
+can still leave gaps. No observer drains the expiry backlog. Expired usage
+baselines and pending intervals are checked on access even when the
+background worker is behind. The extraction deadline does
 not bound OS file I/O or guarantee end-to-end hook latency. A first observation
 starts near the tail rather than backfilling an entire transcript; bounded skips,
 replacement files and interrupted coverage are explicit gaps.
@@ -207,9 +213,15 @@ The optional extension shares the local ledger's transaction and hard page
 limit. It uses no additional session watcher. Native hooks record incremental
 facts and their cursor together. A backlog over 256 KiB with detail enabled
 restarts at the tail with a coverage gap and a new detail baseline. The
-detail budget accepts whole numbers from 1 to 1,024 MiB (default 64).
-Each observation costs 1 KiB against this logical allowance, including an
-index reserve. This gives 1,024 through 1,048,576 rows subject to the
+desktop offers **Settings > Storage > Token usage > Detail budget** in
+whole GiB from 1 to 128 per computer. New policies default to 16 GiB.
+Existing policies keep their exact budget, including smaller legacy values.
+The CLI still uses integer MiB (1–131,072) and advertises the upper bound
+in local status as `max_mib`. Older CLIs keep their original MiB control.
+Growing the budget preserves the observation boundary, baseline and profile
+links. It cannot restore evicted rows. Each observation costs 1 KiB against
+the logical allowance including an index reserve. The default admits
+16,777,216 observations and 128 GiB allows 134,217,728, subject to the
 separate ledger and admission limits above.
 Database size includes daily data, indexes, metadata and reusable SQLite
 pages. Expiry is 1–30 days, initially 14 or the shorter daily retention.
@@ -238,19 +250,23 @@ endpoints. For longer hourly charts, the client requests adjacent half-open
 windows and admits a computer only after all windows succeed. Switching to
 daily totals reuses the loaded hours. Each owner scans at most 8,192 facts per page plus lookahead and
 returns at most 1,024 groups under 1 MiB. The cursor expires after five
-minutes. Group keys are bin start, provider, hashed session and profile, and
+minutes. Binned reports can continue through expiry confined strictly
+before their requested and retained window. Group keys are bin start,
+provider, hashed session and profile, and
 model. Counts are Input, Output, Cache read, Cache write, reasoning,
 unclassified input and Output with known reasoning. This dedicated read
 includes the installation salt to match catalog labels. Treat these
 pseudonyms as linkable on that machine. No raw session or profile identifiers,
 transcripts or labels are part of the report.
 
-The open report reads up to 32 routes sequentially with a one-minute
-scheduling budget and one in-flight request per local or remote lane.
-A Web Worker admits only complete sources, deduplicates by computer UUID
+The open report reads up to 256 routes, with a reserved local request
+and at most four concurrent remote requests across visits. The scheduling
+budget scales from one to five minutes with fleet size. The worker merges
+identical groups across pages, keeps unfinished routes separate, admits
+only complete sources, deduplicates by computer UUID
 and scopes session and profile keys to their computer. Unavailable, duplicate
-and oversized sources are marked in Coverage. A view keeps at most 131,072
-group rows across all machines. Narrow the period or select one computer
+and oversized sources are marked in Coverage. A view keeps at most 262,144
+distinct groups across all machines including unfinished routes. Narrow the period or select one computer
 if it exceeds that bound. The worker returns 20 table rows and eight picker
 options at a time and releases the snapshot on close.
 
@@ -444,7 +460,8 @@ SSH peers. It offers UTC dates, computer/provider selection, daily rows in
 **Settings > Computer analytics**, before About, offers 7/30/90-day UTC ranges,
 computer/provider/producer filters and a bounded lazy daily list. Both perform
 I/O and parsing off the UI thread and keep bounded in-memory snapshots. Desktop
-reads at most 32 configured routes sequentially. Android reads at most 32 unique
+reads up to 256 configured routes, sequentially for daily agent and voice
+summaries. Android reads at most 32 unique
 computers and three routes per computer, with two computers in flight. Omitted,
 unavailable, unsupported and stale coverage is visible.
 

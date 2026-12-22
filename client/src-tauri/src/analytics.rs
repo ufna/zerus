@@ -629,9 +629,15 @@ pub async fn token_report(
     let service = Arc::clone(&analytics.0);
     tauri::async_runtime::spawn_blocking(move || {
         static LOCAL: Mutex<()> = Mutex::new(());
-        static PEER: Mutex<()> = Mutex::new(());
-        let slot = if host.is_empty() { &LOCAL } else { &PEER };
-        let _slot = slot.try_lock().map_err(|_| "Usage busy")?;
+        // Also bound concurrency at the native boundary. One busy SSH
+        // route cannot monopolize the local slot or every remote read.
+        static PEERS: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
+        let _slot = if host.is_empty() {
+            LOCAL.try_lock().ok()
+        } else {
+            PEERS.iter().find_map(|slot| slot.try_lock().ok())
+        }
+        .ok_or("Usage busy")?;
         service.wait_for_startup();
         usage_call(input, false, Some(&host))
     })

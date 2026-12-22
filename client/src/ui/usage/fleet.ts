@@ -2,19 +2,25 @@ import { providers, type Fact, type Page, type Outcome } from "./report";
 const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const valid = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
-const cap = 131072;
+const cap = 262144;
+type Stage = { first: Omit<Page, "rows">; groups: Map<string, Fact> };
 
 // A failed continuation never leaks a prefix into the total. Only a
 // complete route can claim its machine ID, so another alias may recover it.
 export class Fleet {
   facts: Fact[] = [];
   machines = new Map<string, string>();
-  private stage: Fact[] = [];
-  private first?: Omit<Page, "rows">;
+  private stages = new Map<string, Stage>();
+  private staged = 0;
 
-  discard() {
-    this.first = undefined;
-    this.stage = [];
+  discard(host?: string) {
+    if (host === undefined) {
+      this.stages.clear();
+      this.staged = 0;
+      return;
+    }
+    this.staged -= this.stages.get(host)?.groups.size ?? 0;
+    this.stages.delete(host);
   }
 
   accept(
@@ -34,7 +40,7 @@ export class Fleet {
       if ((id !== "local" || host) && (typeof id !== "string" || !uuid.test(id) || /^0[-0]*$/.test(id))) throw Error();
       if (expected && id !== expected) throw Error();
       if (this.machines.has(id)) {
-        this.discard();
+        this.discard(host);
         return { state: "duplicate" };
       }
       if (
@@ -51,16 +57,13 @@ export class Fleet {
         [page.trimmed, page.first, page.last, page.since, page.evicted].some((n) => n != null && !valid(n))
       )
         throw Error();
-      if (
-        this.first &&
-        (id !== this.first.machine_id || page.epoch !== this.first.epoch ||
-          page.salt !== this.first.salt || page.evicted !== this.first.evicted)
-      )
-        throw Error();
-      if (this.facts.length + this.stage.length + rows.length > cap) {
-        this.discard();
-        return { state: "limit" };
-      }
+      const stage = this.stages.get(host) ?? {
+        first: { ...page, machine_id: id }, groups: new Map<string, Fact>(),
+      };
+      const { first, groups } = stage;
+      if (id !== first.machine_id || page.epoch !== first.epoch ||
+          page.salt !== first.salt || page.evicted !== first.evicted) throw Error();
+      this.stages.set(host, stage);
       for (const f of rows) {
         if (
           !Array.isArray(f) ||
@@ -80,21 +83,39 @@ export class Fleet {
           (f[11] ?? 0) > (f[6] ?? 0)
         )
           throw Error();
+        // Pages can split a group. Keep only one row for a whole
+        // bin/provider/session/account/model, even in a long report.
+        const key = JSON.stringify(f.slice(0, 5));
+        const prior = groups.get(key);
+        if (prior) {
+          for (const i of [5, 6, 7, 8, 9, 10, 11] as const) {
+            const n = f[i];
+            if (n == null) continue;
+            const sum = (prior[i] ?? 0) + n;
+            if (!valid(sum)) throw Error();
+            prior[i] = sum;
+          }
+          continue;
+        }
+        if (this.facts.length + this.staged >= cap) {
+          this.discard(host);
+          return { state: "limit" };
+        }
         f[2] = id + ":" + f[2];
         if (f[3]) f[3] = id + ":" + f[3];
         f[12] = id;
-        this.stage.push(f);
+        groups.set(key, f);
+        this.staged++;
       }
-      this.first ??= { ...page, machine_id: id };
-      const meta = { ...this.first, next: page.next };
+      const meta = { ...first, next: page.next };
       if (!page.next && !more) {
         this.machines.set(id, host);
-        for (const f of this.stage) this.facts.push(f);
-        this.discard();
+        for (const f of groups.values()) this.facts.push(f);
+        this.discard(host);
       }
       return { state: "ok", meta, remaining: this.facts.length };
     } catch {
-      this.discard();
+      this.discard(host);
       return { state: "unavailable" };
     }
   }

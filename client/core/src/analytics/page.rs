@@ -4,7 +4,7 @@
 //! draws it (a refresh's start and end, a failed purge, the minute timer)
 //! so no total comes from a read half done.
 //!
-//! Drawing a fleet at the limits (32 computers of 1080 daily buckets) takes
+//! Drawing a fleet at the limits (256 computers of 1080 daily buckets) takes
 //! a while, so it happens outside the page's lock: [`Page::draw_due`] takes
 //! what a drawing needs (reads are shared, not copied), [`Draw::render`]
 //! draws it on the caller's thread, and [`Page::drawn`] keeps the newest.
@@ -111,7 +111,7 @@ pub struct Report {
     pub totals: BTreeMap<String, f64>,
     /// The current buckets' merged work histogram; None when unavailable.
     pub work: Option<Histogram>,
-    /// Peers past the 32 computers a view reads were left out.
+    /// Peers past the 256 computers a view reads were left out.
     pub peer_limit: bool,
     pub missing: Vec<Missing>,
     pub computers: Vec<ComputerReport>,
@@ -160,7 +160,7 @@ pub struct View {
     pub can_refresh: bool,
     pub can_export: bool,
     pub can_change_local: bool,
-    /// The peers the computer list offers, at most 31.
+    /// The peers the computer list offers, at most 255.
     pub peers: Vec<String>,
     pub peer_limit: bool,
     /// The last refresh's computers and days, which the page starts from.
@@ -357,7 +357,7 @@ impl Page {
     }
 
     /// AnalyticsSettings::setPeers: names past 256 UTF-16 units, `*` and
-    /// repeats are dropped, and at most 31 peers are kept (32 computers with
+    /// repeats are dropped, and at most 255 peers are kept (256 computers with
     /// this one). A peer that leaves takes its last reads with it.
     pub fn set_peers(&mut self, peers: impl IntoIterator<Item = String>) {
         let mut kept: Vec<String> = Vec::new();

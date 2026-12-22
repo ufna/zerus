@@ -14,11 +14,13 @@ use std::{path::Path, time::Duration};
 
 const DAY: i64 = 86_400_000;
 pub const EVENT_DAYS: i64 = 14;
-pub const MAX_EVENTS: i64 = 200_000;
-const MAX_SCOPES: i64 = 10_000;
-// Leave room for daily counters and indexes even at the detail limit.
-// The logical detail quota is enforced at admission, without preallocation.
-const MAX_PAGES: i64 = (128 + detail::MAX_MIB) * 256;
+// Per computer. An old or deliberately small detail budget must not stop
+// the independent daily ledger. These are admission ceilings, never reserves.
+pub(super) const EVENT_FLOOR: i64 = 100_000_000;
+pub(super) const MAX_SCOPES: i64 = 1_000_000;
+pub(super) const USAGE_FLOOR: i64 = 16_777_216;
+// Include the time index, deduplication identities, usage epochs and cursors.
+const MAX_PAGES: i64 = 2 * detail::MAX_MIB * 256;
 pub const NIL_EPOCH: &str = "00000000-0000-0000-0000-000000000000";
 
 pub struct Store {
@@ -595,7 +597,8 @@ fn record(
     {
         return Ok(RecordOutcome::Skip);
     }
-    prune(tx, now)?;
+    // Expiry belongs to the recovery worker. Never delete a backlog for
+    // every observation in a native batch. Check relevant ages inline.
     // Observation clocks can change when native events are replayed by another
     // process. Only intrinsic source metadata establishes conflicting identity.
     let fingerprint = Sha256::digest(format!(
@@ -626,7 +629,7 @@ fn record(
     let rows: i64 = tx.query_row("SELECT event_rows FROM metadata WHERE id=1", [], |r| {
         r.get(0)
     })?;
-    if rows >= MAX_EVENTS && rows >= 2 * detail::admission_rows(tx)? {
+    if rows >= EVENT_FLOOR && rows >= 2 * detail::admission_rows(tx)? {
         gap(tx, Gap::Quota, now)?;
         return Ok(RecordOutcome::Commit(false));
     }
@@ -651,7 +654,7 @@ fn record(
         }
         Kind::TurnCompleted | Kind::TurnInterrupted => {
             support(tx, event, "turns")?;
-            finish(tx, event, Interval::Work)?;
+            finish(tx, event, Interval::Work, now)?;
         }
         Kind::WaitStarted(kind) => {
             // A turn spanning native approval/input is not all working time.
@@ -671,8 +674,8 @@ fn record(
             // A consumed wait cannot be resolved twice through different hook names.
             let pending = match &event.correlation {
                 Some(id) => tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM intervals WHERE scope=? AND kind=? AND owner=?)",
-                    params![id.0.as_slice(), kind.key(), event.scope.0.as_slice()],
+                    "SELECT EXISTS(SELECT 1 FROM intervals WHERE scope=? AND kind=? AND owner=? AND at>=?)",
+                    params![id.0.as_slice(), kind.key(), event.scope.0.as_slice(), now - DAY],
                     |r| r.get::<_, bool>(0),
                 )?,
                 None => false,
@@ -682,7 +685,7 @@ fn record(
                     add(tx, &day, event, counter, 1, None)?;
                 }
             }
-            finish(tx, event, *kind)?;
+            finish(tx, event, *kind, now)?;
         }
         Kind::DeliverySubmitted | Kind::DeliveryFailed | Kind::DeliveryUncertain => {
             support(tx, event, "delivery")?
@@ -713,7 +716,7 @@ fn record(
                 gap(tx, Gap::Observation, event.observed_ms)?;
             }
         }
-        Kind::Usage { epoch, counters } => usage(tx, event, epoch, counters, true, detail)?,
+        Kind::Usage { epoch, counters } => usage(tx, event, epoch, counters, true, detail, now)?,
         Kind::RequestUsage { counters } => usage(
             tx,
             event,
@@ -721,6 +724,7 @@ fn record(
             counters,
             false,
             detail,
+            now,
         )?,
     }
     tx.execute("UPDATE metadata SET revision=revision+1,first_at=min(coalesce(first_at,?),?),last_at=max(coalesce(last_at,?),?) WHERE id=1",
@@ -854,7 +858,7 @@ fn start(tx: &Connection, event: &Event, kind: Interval) -> Result<()> {
         params![correlation.0.as_slice(),kind.key(),clock.generation.0.as_slice(),clock.monotonic_ms,event.observed_ms,event.scope.0.as_slice()])?;
     Ok(())
 }
-fn finish(tx: &Connection, event: &Event, kind: Interval) -> Result<()> {
+fn finish(tx: &Connection, event: &Event, kind: Interval, now: i64) -> Result<()> {
     let Some(correlation) = &event.correlation else {
         return gap(tx, Gap::Identity, event.observed_ms);
     };
@@ -884,7 +888,8 @@ fn finish(tx: &Connection, event: &Event, kind: Interval) -> Result<()> {
         return gap(tx, Gap::Clock, event.observed_ms);
     };
     let wall = event.observed_ms - at;
-    if generation != clock.generation.0
+    if at < now - DAY
+        || generation != clock.generation.0
         || duration > DAY as u64
         || wall < 0
         || (wall - duration as i64).abs() > 5_000
@@ -931,6 +936,7 @@ fn usage(
     counters: &Tokens,
     baseline_first: bool,
     detail: Option<&mut detail::Detail>,
+    now: i64,
 ) -> Result<()> {
     ensure!(
         counters
@@ -942,6 +948,20 @@ fn usage(
     if counters.values().iter().all(|(_, n)| n.is_none()) {
         return gap(tx, Gap::Observation, event.observed_ms);
     };
+    // A long-idle scope must rebaseline even if background expiry is
+    // behind. Both point lookups hit unique keys, independent of history.
+    tx.execute(
+        "DELETE FROM usage WHERE scope=?1 AND epoch=?2 AND at<?3",
+        params![
+            event.scope.0.as_slice(),
+            epoch.0.as_slice(),
+            now - EVENT_DAYS * DAY
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM usage WHERE scope=? AND active=1 AND at<?",
+        params![event.scope.0.as_slice(), now - EVENT_DAYS * DAY],
+    )?;
     let previous: Option<(Vec<u8>, i64, String)> = tx
         .query_row(
             "SELECT epoch,at,payload FROM usage WHERE scope=? AND active=1",
@@ -970,7 +990,7 @@ fn usage(
         let count: i64 = tx.query_row("SELECT usage_rows FROM metadata WHERE id=1", [], |r| {
             r.get(0)
         })?;
-        if count >= MAX_SCOPES && count >= detail::admission_rows(tx)? {
+        if count >= USAGE_FLOOR && count >= detail::admission_rows(tx)? {
             return gap(tx, Gap::Quota, event.observed_ms);
         }
     }
