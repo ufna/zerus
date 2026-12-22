@@ -9625,6 +9625,10 @@ clears the failure; changing the account counter alone does not.
 Matching Codex log and completion records retain their exact failure references,
 so delayed duplicate evidence keeps the same recovery episode, deadline and
 attempt budget. Separate native turns remain separate even for identical errors.
+For a Codex HTTP 429, the completed turn can include a UTC retry time that
+the corresponding log omits. Zerus keeps both references and waits until
+the later of that time and the scheduled retry. **Retry now** also respects
+the provider's deadline.
 A previous cancellation caused by switching those sources can resume only with
 confirmed matching native evidence and zero delivery attempts; user cancellation,
 new input, interruption, changed identity and uncertain delivery still stop recovery.

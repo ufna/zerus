@@ -361,33 +361,78 @@ class Recovery(unittest.TestCase):
         self.tick();self.assertEqual(self.inspect()['recovery']['due_at'],deadline)
         self.assertEqual(self.received(),b'')
 
-    def capacity_sources(self, add_log=False):
+    def codex_sources(self, add_log=False, retry_at=None):
         from datetime import datetime, timezone
         import sqlite3
         if not add_log:
             self.prepare()
-            self.capacity_at=int(time.time()*1000)/1000+.01
-            self.capacity_detail='Selected model is at capacity. Please try a different model.'
+            self.failure_at=int(time.time()*1000)/1000+.01
+            self.log_detail='Selected model is at capacity. Please try a different model.'
+            detail=self.log_detail
+            info='ModelCapacity'
+            if retry_at is not None:
+                self.log_detail='exceeded retry limit, last status: 429 Too Many Requests'
+                detail=self.log_detail+time.strftime('. Try again at %Y-%m-%d %H:%M:%S UTC.',time.gmtime(retry_at))
+                info='ResponseTooManyRequests'
             transcript=self.root/f'rollout-{self.conversation_id}.jsonl'
             transcript.write_text('\n'.join(json.dumps(row) for row in [
                 dict(type='session_meta',payload=dict(id=self.conversation_id)),
-                dict(type='event_msg',timestamp=datetime.fromtimestamp(self.capacity_at,timezone.utc).isoformat(timespec='milliseconds'),
+                dict(type='event_msg',timestamp=datetime.fromtimestamp(self.failure_at,timezone.utc).isoformat(timespec='milliseconds'),
                      payload=dict(type='task_complete',turn_id='fixture-failed-turn',
-                                  error=dict(message=self.capacity_detail,codex_error_info='ModelCapacity'))),
+                                  error=dict(message=detail,codex_error_info=info))),
             ])+'\n')
             self.record['transcript']=str(transcript);self.write_record()
         else:
             home=self.root/'.codex';home.mkdir(exist_ok=True)
-            at=self.capacity_at+.000328
+            at=self.failure_at+.000328
             with sqlite3.connect(home/'logs_2.sqlite') as db:
                 db.execute('CREATE TABLE logs(id INTEGER, ts INTEGER, ts_nanos INTEGER, thread_id TEXT, target TEXT, feedback_log_body TEXT)')
                 db.execute('INSERT INTO logs VALUES(1,?,?,?,?,?)',(int(at),int((at%1)*1e9),self.conversation_id,
-                    'codex_core::session::turn','run_turn: Turn error: '+self.capacity_detail))
+                    'codex_core::session::turn','run_turn: Turn error: '+self.log_detail))
+
+    def test_codex_429_short_log_keeps_the_retry_and_delivers_once(self):
+        self.codex_sources(retry_at=int(time.time())-1)
+        self.tick()
+        original=self.inspect()['recovery']
+        self.assertEqual((original['class'],original['state']),('rate_limit','waiting'))
+        self.codex_sources(add_log=True)
+        self.tick()
+        current=self.inspect()['recovery']
+        self.assertEqual(current['state'],'waiting')
+        for key in ('id','due_at','attempt','failure_id','delays'):
+            self.assertEqual(current[key],original[key])
+        self.assertIn(original['failure_id'],current['failure_ids'])
+        self.command('recovery','action',payload=dict(name=self.name,id=current['id'],action='now'))
+        self.tick()
+        self.wait_for(lambda:self.received().endswith(b'\r'))
+        self.tick()
+        self.assertEqual(self.inspect()['recovery']['attempt'],1)
+        self.assertEqual(self.received().count(b'[HGS automatic recovery]'),1)
+        self.assertEqual(self.received().count(b'\r'),1)
+
+    def test_codex_429_repairs_unsent_cancellation_and_honors_the_native_deadline(self):
+        deadline=int(time.time())+600
+        self.codex_sources(retry_at=deadline)
+        self.tick()
+        path=next((self.state/'recovery/jobs').glob('*.json'))
+        legacy=json.loads(path.read_text())
+        legacy.update(state='cancelled',reason='The failed turn is no longer current',
+                      not_before=0,due_at=time.time()-1)
+        path.write_text(json.dumps(legacy))
+        self.codex_sources(add_log=True)
+        self.tick()
+        job=self.inspect()['recovery']
+        self.assertEqual((job['state'],job['id'],job['attempt']),('waiting',legacy['id'],0))
+        self.assertEqual((job['not_before'],job['due_at']),(deadline,deadline))
+        self.command('recovery','action',payload=dict(name=self.name,id=job['id'],action='now'))
+        self.tick()
+        self.assertEqual(self.inspect()['recovery']['due_at'],deadline)
+        self.assertEqual(self.received(),b'')
 
     def test_capacity_source_change_keeps_waiting_and_delivers_once(self):
-        self.capacity_sources();self.tick();original=self.inspect()['recovery']
+        self.codex_sources();self.tick();original=self.inspect()['recovery']
         self.assertEqual(original['state'],'waiting')
-        self.capacity_sources(add_log=True);self.tick();current=self.inspect()['recovery']
+        self.codex_sources(add_log=True);self.tick();current=self.inspect()['recovery']
         for key in ('id','due_at','attempt','failure_id','delays'):self.assertEqual(current[key],original[key])
         self.assertEqual(current['state'],'waiting');self.assertEqual(self.received(),b'')
         self.command('recovery','action',payload=dict(name=self.name,id=current['id'],action='now'))
@@ -398,11 +443,11 @@ class Recovery(unittest.TestCase):
         self.tick();self.assertEqual(self.received(),received)
 
     def test_legacy_zero_attempt_source_cancellation_is_repaired_without_new_episode(self):
-        self.capacity_sources();self.tick();original=self.inspect()['recovery']
+        self.codex_sources();self.tick();original=self.inspect()['recovery']
         path=next((self.state/'recovery/jobs').glob('*.json'))
         legacy=json.loads(path.read_text());legacy.update(state='cancelled',reason='The failed turn is no longer current')
         path.write_text(json.dumps(legacy))
-        self.capacity_sources(add_log=True);self.tick();repaired=self.inspect()['recovery']
+        self.codex_sources(add_log=True);self.tick();repaired=self.inspect()['recovery']
         self.assertEqual(repaired['state'],'waiting')
         for key in ('id','due_at','attempt','failure_id','delays'):self.assertEqual(repaired[key],original[key])
         self.assertEqual(self.received(),b'')

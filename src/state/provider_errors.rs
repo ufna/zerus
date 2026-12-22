@@ -559,7 +559,26 @@ fn codex(record: &Value) -> (Vec<Value>, f64) {
     let mut errors = codex_logs(record).unwrap_or_default();
     let (native_errors, native_progress) = codex_transcript_cached(record).unwrap_or_default();
     errors.extend(native_errors);
-    (correlate_codex_errors(errors, native_progress), native_progress)
+    let progress = native_progress.max(record["turn_started"].as_f64().unwrap_or_default())
+        .max(record["last_main_progress_at"].as_f64().unwrap_or_default());
+    (correlate_codex_errors(errors, progress), native_progress)
+}
+
+const CODEX_HTTP_429: &str = "exceeded retry limit, last status: 429 Too Many Requests";
+
+// Codex adds the retry deadline to its completed turn but omits it from
+// the corresponding Turn error log. Accept only the complete native format.
+// Run after the transcript cache read so existing failures also get the floor.
+fn codex_retry_deadline(error: &Value) -> Option<i64> {
+    if error["source"] != "codex_native_transcript" || error["native_turn_complete"] != true
+        || string(error, "turn_id").is_empty() || error["error_kind"] != "rate_limit" {
+        return None;
+    }
+    let stamp = string(error, "detail").strip_prefix(CODEX_HTTP_429)?
+        .strip_prefix(". Try again at ")?.strip_suffix(" UTC.")?;
+    const FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+    let time = chrono::NaiveDateTime::parse_from_str(stamp, FORMAT).ok()?;
+    (time.format(FORMAT).to_string() == stamp).then(|| time.and_utc().timestamp())
 }
 
 fn correlate_codex_errors(mut errors: Vec<Value>, progress: f64) -> Vec<Value> {
@@ -574,9 +593,15 @@ fn correlate_codex_errors(mut errors: Vec<Value>, progress: f64) -> Vec<Value> {
     });
     let mut unique: Vec<Value> = Vec::new();
     for mut error in errors {
+        if let Some(deadline) = codex_retry_deadline(&error) {
+            error["retry_not_before"] = json!(deadline);
+        }
+        let short_log = error["source"] == "codex_native_log" && error["error_kind"] == "rate_limit"
+            && error["detail"] == CODEX_HTTP_429;
         let distance = |previous: &Value| (previous["at"].as_f64().unwrap_or(0.0) - error["at"].as_f64().unwrap_or(0.0)).abs();
         let matching = unique.iter().enumerate().filter(|(_, previous)| {
-            previous["detail"] == error["detail"] && distance(previous) <= 3.0
+            (previous["detail"] == error["detail"] || (short_log && previous["retry_not_before"].is_number()))
+                && distance(previous) <= 3.0
                 && (previous["at"].as_f64().unwrap_or(0.0) > progress) == (error["at"].as_f64().unwrap_or(0.0) > progress)
                 && (string(previous, "turn_id").is_empty() || string(&error, "turn_id").is_empty()
                     || previous["turn_id"] == error["turn_id"])
@@ -587,7 +612,14 @@ fn correlate_codex_errors(mut errors: Vec<Value>, progress: f64) -> Vec<Value> {
             let mut ids = previous["failure_ids"].as_array().cloned().unwrap_or_else(|| vec![json!(failure_id(&previous))]);
             ids.push(json!(failure_id(&error))); ids.sort_by(|a, b| a.as_str().cmp(&b.as_str())); ids.dedup();
             // Preserve the latest native timestamp used by GUI freshness guards.
-            if previous["at"].as_f64().unwrap_or(0.0) > error["at"].as_f64().unwrap_or(0.0) { error = previous; }
+            if previous["at"].as_f64().unwrap_or(0.0) > error["at"].as_f64().unwrap_or(0.0) {
+                error = previous;
+            } else if previous["retry_not_before"].is_number() {
+                // Keep the latest source's real ID and timestamp, plus the
+                // completion's richer message and provider deadline.
+                error["detail"] = previous["detail"].clone();
+                error["retry_not_before"] = previous["retry_not_before"].clone();
+            }
             error["failure_ids"] = json!(ids);
             if !turn.is_null() { error["turn_id"] = turn; }
         }
@@ -846,6 +878,63 @@ mod tests {
         let (errors, _) = codex_transcript_cached(&json!({"transcript":path,"conversation_id":conversation})).unwrap();
         assert_eq!(errors[0]["turn_id"], "current-turn");
     }
+    #[test]
+    fn codex_429_keeps_both_references_and_the_deadline_in_either_timestamp_order() {
+        let detail = format!("{CODEX_HTTP_429}. Try again at 1970-01-01 00:05:00 UTC.");
+        let mut completion = event("complete", 100.0, &detail, "codex_native_transcript");
+        completion["turn_id"] = json!("one");
+        completion["native_turn_complete"] = json!(true);
+        for at in [99.993, 100.000241] {
+            let log = event("log", at, CODEX_HTTP_429, "codex_native_log");
+            let ids = [json!(failure_id(&completion)), json!(failure_id(&log))];
+            let errors = correlate_codex_errors(vec![log, completion.clone()], 90.0);
+            assert_eq!(errors.len(), 1);
+            let error = &errors[0];
+            assert_eq!(error["at"], at.max(100.0));
+            assert_eq!(error["turn_id"], "one");
+            assert_eq!(error["detail"], detail);
+            assert_eq!(error["retry_not_before"], 300);
+            assert!(ids.iter().all(|id| error["failure_ids"].as_array().unwrap().contains(id)));
+        }
+    }
+
+    #[test]
+    fn codex_429_deadlines_cannot_join_other_failures_or_cross_progress() {
+        let completion = |suffix: &str| {
+            let mut e = event("complete", 100.0, &format!("{CODEX_HTTP_429}{suffix}"), "codex_native_transcript");
+            e["turn_id"] = json!("one");
+            e["native_turn_complete"] = json!(true);
+            e
+        };
+        let log = event("log", 100.000241, CODEX_HTTP_429, "codex_native_log");
+        let valid = completion(". Try again at 1970-01-01 00:05:00 UTC.");
+        for suffix in [". Try again at tomorrow.", ". Try again at 1970-02-31 00:05:00 UTC.",
+            ". Try again at 1970-01-01 00:05:00 UTC. Quota exhausted", ". Invalid request"] {
+            let error = completion(suffix);
+            assert!(codex_retry_deadline(&error).is_none());
+            assert_eq!(correlate_codex_errors(vec![error, log.clone()], 90.0).len(), 2);
+        }
+        for (field, value) in [("turn_id", json!("")), ("native_turn_complete", json!(false)),
+            ("source", json!("codex_native_log")), ("error_kind", json!("quota"))] {
+            let mut other = valid.clone();
+            other[field] = value;
+            assert_eq!(correlate_codex_errors(vec![other, log.clone()], 90.0).len(), 2);
+        }
+        assert_eq!(correlate_codex_errors(vec![valid.clone(), log.clone()], 100.0001).len(), 2);
+        let mut later = valid.clone();
+        later["turn_id"] = json!("two");
+        later["at"] = json!(100.2);
+        later["message_id"] = json!("next");
+        let log2 = event("log2", 100.199, CODEX_HTTP_429, "codex_native_log");
+        let errors = correlate_codex_errors(vec![log.clone(), later, valid, log2.clone()], 90.0);
+        assert_eq!(errors.len(), 2);
+        for (error, expected) in errors.iter().zip([log, log2]) {
+            let ids = error["failure_ids"].as_array().unwrap();
+            assert_eq!(ids.len(), 2);
+            assert!(ids.contains(&json!(failure_id(&expected))));
+        }
+    }
+
     #[test]
     fn codex_log_and_completion_keep_both_exact_failure_references() {
         let mut completion = event("completed-turn", 100.0, "Selected model is at capacity", "codex_native_transcript");
