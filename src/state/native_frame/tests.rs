@@ -456,7 +456,8 @@ fn a_tab_and_a_space_are_one_whitespace_run() {
     assert_eq!(parse("claude", &fixture(LIMITS).replace("  What do you want to do?", "\tWhat do you want to do?")).unwrap().fingerprint, choice.fingerprint);
 }
 
-const ANSWERABLE: [&str; 32] = [
+const ANSWERABLE: [&str; 34] = [
+    "claude-repository-trust-2.1.346.txt", "claude-repository-trust-2.1.353.txt",
     "claude-approval-bash-2.1.341.txt", "claude-approval-denied-nudge.txt", "claude-approval-fetch-2.1.341.txt",
     "claude-approval-read-2.1.341.txt", "claude-auto-mode-2.1.341.txt", "claude-auto-mode-after-reply.txt",
     "claude-auto-mode-home-windows.txt", "claude-auto-mode-home.txt", "claude-auto-mode.txt",
@@ -917,6 +918,36 @@ fn only_complete_unambiguous_kimi_panels_are_answerable() {
     assert_eq!(frame.options[1].label, "Beta");
     assert_eq!(parse("kimi", &menu.replace('→', "▶")).unwrap(), frame);
     assert!(!parse("kimi", &menu.replace("Alpha", "[ ] Alpha")).unwrap().answerable());
+}
+
+#[test]
+fn codex_inline_recap_highlight_is_separate_from_the_composer() {
+    let screen = fixture("codex-recap-0179.txt");
+    let frame = parse("codex", &screen).unwrap();
+    assert!(frame.answerable());
+    assert_eq!(frame.title, "Your 2026 Codex Recap");
+    assert_eq!(labels(&frame), ["Watch now", "Don’t ask again for 2026"]);
+    assert_eq!(frame.selected, Some(0));
+    let moved = screen.replace("› Watch", "  Watch").replace("  Don’t", "› Don’t");
+    let other = parse("codex", &moved).unwrap();
+    assert_eq!(other.selected, Some(1));
+    assert_eq!(frame.fingerprint, other.fingerprint);
+    for changed in [screen.replace("2026", "2027"), screen.replace("Watch now", "Watch later")] {
+        assert_ne!(parse("codex", &changed).unwrap().fingerprint, frame.fingerprint);
+    }
+    for invalid in [
+        screen.replace("› Watch", "  Watch"),
+        screen.replace("  Don’t", "› Don’t"),
+        screen.replace("Watch now", "Watch…"),
+        screen.replace("enter select", "enter expand"),
+        screen.replace("Ask Codex to do anything", "unsent draft"),
+        screen.replace("Don’t", "Extra choice\n  Don’t"),
+        screen.replace("  Local  ^X cycle", "• Prior transcript"),
+        screen.lines().skip(1).collect::<Vec<_>>().join("\n"),
+        format!("{screen}› other prompt"),
+    ] {
+        assert!(parse("codex", &invalid).is_none(), "{invalid}");
+    }
 }
 
 #[test]

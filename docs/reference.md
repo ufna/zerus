@@ -3736,7 +3736,11 @@ approved it asks about that key first; then come the security notice and last
 the workspace-trust panel, which keeps its reviewed card. The custom-key prompt,
 the security notice and the login chooser are universal cards.
 
-Codex shows numbered options. Kimi encloses a choice between two rules and
+Codex shows numbered options and can also show a two-option startup choice
+above its empty composer. For example, the 2026 Codex Recap offer appears
+in Activity with both native choices. Choose one manually or dismiss the
+offer with Esc in Terminal. Zerus waits to send the first message while
+the choice is visible. Kimi encloses a choice between two rules and
 can put descriptions below each option. When a label changes, a complete
 single-choice panel can still be answered manually in Activity. The previous
 card cannot submit a choice for the changed panel. Ambiguous or clipped
@@ -8087,6 +8091,19 @@ matching display names alone do not. Providers, organizations and conflicting
 IDs remain separate. Local results appear first; remote profiles arrive
 incrementally. Known rows and selection survive refresh, failure and offline
 hosts. Limits use one current account snapshot, never the sum of machine usage.
+
+Codex profiles can use an external provider key without an OpenAI login.
+Select the provider with `model_provider` in the profile's `config.toml`
+and set its `model_providers.<id>.auth.command` to an absolute executable
+path. For a provider with its own API endpoint and no OpenAI authentication
+requirement, Zerus shows **API key** and offers the profile in Switch and
+Teams. Inspection checks the local settings and executable without starting
+Codex or running the command. The first model request tests the actual key.
+The profile has no OpenAI subscription limits in Zerus. Automatic selection
+prefers accounts with known remaining capacity before this profile.
+If the profile sets `model_catalog_json`, keep that JSON file directly in
+the profile folder. Its models and reasoning levels take precedence over
+the OpenAI model cache. A missing catalog does not trigger an OpenAI login.
 
 On Android, the refresh status below the toolbar remains readable after a quick
 sync. **Refresh details** lists each workspace's current read/apply stage, last

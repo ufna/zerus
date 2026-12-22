@@ -29,6 +29,14 @@ describe("switch accounts", () => {
   ] as unknown as Account[];
   const ids = (list: { id: string }[]) => list.map((a) => a.id);
 
+  it("offers a Codex provider key when the OpenAI profile is signed out", () => {
+    const accounts = [{ provider: "codex", members: [
+      member("native-codex", "codex", "OpenAI", { state: "signed-out", is_default: true }),
+      member("external", "codex", "External", { state: "apikey" }),
+    ] }] as unknown as Account[];
+    expect(initialAccount(switchAccounts(accounts, "codex", { agent: "codex", account: "native-codex" }))).toBe("external");
+  });
+
   it("lists every account of the agent, its default first, and marks the session's own", () => {
     expect(switchAccounts(groups, "claude", { agent: "claude", account: "native-claude" })).toMatchObject([
       { id: "native-claude", label: "Calude main", signedOut: false, isDefault: true, current: true },

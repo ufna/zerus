@@ -119,6 +119,18 @@ fn repository_observation_does_not_initialize_an_ordinary_folder() {
 }
 
 #[test]
+fn codex_provider_commands_are_selectable_without_an_openai_subscription() {
+    let mut v = json!({"id":"a","provider":"codex","status":"configured","identity":{"auth_method":"api_key"},"windows":[]});
+    let account = arguments::usage(&v, "codex", "a").unwrap();
+    assert!(account.signed_in && account.windows.is_empty());
+    v["auth_status"] = json!("signed_out");
+    assert!(!arguments::usage(&v, "codex", "a").unwrap().signed_in);
+    v["auth_status"] = Value::Null;
+    v["identity"] = json!({});
+    assert!(!arguments::usage(&v, "codex", "a").unwrap().signed_in);
+}
+
+#[test]
 fn a_verified_api_key_without_quota_windows_is_available_as_an_unmeasured_account() {
     let v = json!({"id":"a","provider":"codex","status":"unavailable","identity":{"auth_method":"apiKey"},"windows":[]});
     let account = arguments::usage(&v, "codex", "a").unwrap();

@@ -1,4 +1,4 @@
-//! Codex's numbered startup menus and Kimi's bounded startup panels.
+//! Codex's startup menus and Kimi's bounded startup panels.
 //! Normalize only their option prefixes. The list, key bindings, fingerprint
 //! and checks before each key are shared with Claude.
 use super::{claude, key_hint, Frame, FrameOption, Kind};
@@ -16,6 +16,9 @@ pub(super) fn parse(agent: &str, screen: &str) -> Option<Frame> {
     let start = rows.iter().position(|row| !row.is_empty())?;
     rows.drain(..start);
     trim_bottom(&mut rows);
+    if !kimi && rows.iter().any(|row| claude::rule(row)) {
+        return codex_inline(&rows);
+    }
     let title = rows.first()?.trim().to_owned();
     if rows.iter().any(|row| {
         let text = row.trim();
@@ -140,6 +143,74 @@ pub(super) fn parse(agent: &str, screen: &str) -> Option<Frame> {
         options: list.options,
         hint,
         hint_row: None,
+        fingerprint: String::new(),
+    })
+}
+
+// Codex 0.179 draws a two-option startup choice (the annual Recap)
+// immediately above its empty composer. The second chevron belongs to
+// the composer. Never search the transcript for an unnumbered list.
+fn codex_inline(rows: &[String]) -> Option<Frame> {
+    let rule = rows.iter().position(|row| claude::rule(row))?;
+    let [border, prompt, bottom, status, shortcuts] = &rows[rule..] else {
+        return None;
+    };
+    if border != bottom || !border.chars().all(|c| c == '─')
+        || crate::state::input::codex_prompt(prompt)? != " Ask Codex to do anything"
+        || !status.contains(" · ") || !shortcuts.contains("? for shortcuts")
+    {
+        return None;
+    }
+    let mut panel = rows[..rule].iter().filter(|row| !row.is_empty()).peekable();
+    let version = panel.next()?.trim().strip_prefix(">_ OpenAI Codex (v")?.strip_suffix(')')?;
+    if version.is_empty() || !panel.next()?.starts_with("     ") {
+        return None;
+    }
+    panel.next_if(|row| row.starts_with("  permissions: "));
+    panel.next_if(|row| row.starts_with("  Local ") && row.ends_with(" cycle"));
+    let title = panel.next()?.strip_prefix("  ")?;
+    let first = panel.next()?;
+    let second = panel.next()?;
+    let hint = panel.next()?.trim();
+    let bindings = key_hint::normalized(hint);
+    let keys = bindings.strip_suffix(" · type to continue")?;
+    if panel.next().is_some() || keys != "↑↓ choose · enter select · esc dismiss" {
+        return None;
+    }
+    let clipped = |text: &str| text.ends_with(['…', '⋯']) || text.ends_with("...");
+    if clipped(title) || title.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut selected = None;
+    let mut options = Vec::new();
+    for (index, row) in [first, second].into_iter().enumerate() {
+        let label = if let Some(label) = row.strip_prefix("› ").or_else(|| row.strip_prefix("❯ ")) {
+            if selected.replace(index).is_some() {
+                return None;
+            }
+            label
+        } else {
+            row.strip_prefix("  ")?
+        };
+        if label.is_empty() || label.starts_with(char::is_whitespace) || clipped(label)
+            || label.starts_with(['❯', '›']) || claude::state(label) || claude::numbered(label).is_some()
+        {
+            return None;
+        }
+        options.push(FrameOption { label: label.to_owned(), description: Vec::new() });
+    }
+    Some(Frame {
+        kind: Kind::Choice,
+        title: title.to_owned(),
+        body: vec![bindings.clone()],
+        options,
+        selected: Some(selected?),
+        hint: Some(key_hint::parse(keys)?),
+        hint_row: None,
+        complete: true,
+        multi: false,
+        editor: false,
+        sectioned: false,
         fingerprint: String::new(),
     })
 }

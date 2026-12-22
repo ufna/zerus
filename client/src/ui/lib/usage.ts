@@ -203,6 +203,7 @@ export function stateText(u: Usage) {
   if (!s || s === "loading") return tr("Loading account details…");
   if (s === "rate_limited") return tr("Usage refresh is rate limited. Previous limits remain visible; sign-in is unchanged.");
   if (s === "configured" && u.provider === "opencode") return tr("OpenCode uses its native provider configuration. Usage is not available here.");
+  if (s === "configured" && u.provider === "codex") return tr("Codex uses an external provider key. Usage limits are unavailable here.");
   if (s === "configured" && u.provider === "qwen") return tr("Qwen Code reports no usage limits here.");
   if (s === "configured") return tr("API key configured. Zerus could not read its DeepSeek balance; refresh to retry.");
   if (u.offline || s === "offline") return tr("Machine is offline. Showing the last available account data.");

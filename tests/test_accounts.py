@@ -557,6 +557,96 @@ class Accounts(unittest.TestCase):
             self.run_hgs('account','rename','work','--label',bad,ok=False)
         self.run_hgs('account','rename','unknown','--label','Other',ok=False)
 
+    def test_codex_external_command_is_checked_locally_without_running_it(self):
+        self.add()
+        home = self.config/'accounts/work'
+        config = home/'config.toml'
+        helper = self.bin/'private-key-helper'
+        helper.write_text('#!/bin/sh\ntouch "' + str(self.root/'invoked') + '"\n')
+        helper.chmod(0o755)
+        route = f'''model_provider = "external"
+[model_providers.external]
+name = "External"
+base_url = "https://provider.example.test/v1"
+[model_providers.external.auth]
+command = {json.dumps(str(helper))}
+args = ["DO-NOT-EXPOSE"]
+'''
+        (self.bin/'codex').write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ['CODEX_HOME'])
+(home/'probed').touch()
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request: continue
+    result = {'account': None, 'requiresOpenaiAuth': False} if request['method'] == 'account/read' else {}
+    print(json.dumps({'id': request['id'], 'result': result}), flush=True)
+''')
+        def inspect(*args):
+            reply = self.run_hgs('account', 'inspect', 'work', *args)
+            self.assertNotIn(b'DO-NOT-EXPOSE', reply.stdout + reply.stderr)
+            self.assertNotIn(b'private-key-helper', reply.stdout + reply.stderr)
+            return json.loads(reply.stdout)
+
+        def row():
+            return next(p for p in self.ls()['profiles'] if p['id'] == 'work')
+
+        # A null OpenAI account alone cannot establish provider credentials.
+        self.assertEqual(inspect()['status'], 'signed_out')
+        (home/'probed').unlink()
+        config.write_text(route)
+        self.assertIsNone(row()['account_status'])
+        data = inspect()
+        self.assertEqual((data['status'], data['identity'], data['windows']),
+                         ('configured', {'auth_method': 'api_key'}, []))
+        self.assertFalse(row()['credential_file'])
+        self.assertEqual(row()['account_status']['status'], 'configured')
+        for path in (self.config/'account-status').glob('*.json'):
+            self.assertNotIn('private-key-helper', path.read_text())
+            self.assertNotIn('DO-NOT-EXPOSE', path.read_text())
+        helper.chmod(0o644)
+        self.assertIsNone(row()['account_status'])
+        self.assertEqual(inspect()['status'], 'signed_out')
+        helper.chmod(0o755)
+        self.assertEqual(inspect()['status'], 'configured')
+        for setting in ('requires_openai_auth = true', 'env_key = "OTHER_KEY"'):
+            config.write_text(route.replace('name = "External"', setting + '\nname = "External"'))
+            self.assertEqual(inspect()['status'], 'signed_out', setting)
+        config.write_text(route.replace('["DO-NOT-EXPOSE"]', '[1]'))
+        self.assertEqual(inspect()['status'], 'signed_out')
+        config.write_text('profile = "chosen"\n[profiles.chosen]\n' + route)
+        self.assertEqual(inspect('--refresh')['status'], 'configured')
+        self.assertFalse((home/'probed').exists())
+        config.write_text(route.replace('model_provider = "external"', 'model_provider = "openai"'))
+        self.assertIsNone(row()['account_status'])
+        self.assertEqual(inspect()['status'], 'signed_out')
+        self.assertTrue((home/'probed').exists())
+        self.assertFalse((self.root/'invoked').exists())
+
+    def test_codex_command_profile_uses_its_catalog_without_login_or_openai_cache(self):
+        self.add()
+        home = self.config/'accounts/work'
+        catalog = home/'provider.json'
+        (self.bin/'codex').write_text('#!/bin/sh\ntouch "' + str(self.root/'invoked') + '"\nexit 1\n')
+        (home/'config.toml').write_text(f'''model_provider = "external"
+model_catalog_json = {json.dumps(str(catalog))}
+[model_providers.external]
+name = "External"
+base_url = "https://provider.example.test/v1"
+auth = {{command = {json.dumps(str(self.bin/'codex'))}}}
+''')
+        catalog.write_text(json.dumps({'models': [{'slug': 'custom', 'visibility': 'list',
+            'supported_reasoning_levels': [{'effort': 'high'}], 'private': 'DO-NOT-EXPOSE'}]}))
+        settings = json.loads(self.run_hgs('account', 'model-settings', 'work').stdout)
+        self.assertEqual([(m['id'], m['effort_options']) for m in settings['models']], [('custom', ['high'])])
+        self.assertNotIn('DO-NOT-EXPOSE', json.dumps(settings))
+        self.run_hgs('account', 'model-defaults', 'work', '--model', 'custom', '--effort', 'high')
+        (home/'models_cache.json').write_text('{"models":[{"slug":"other"}]}')
+        catalog.unlink()
+        self.assertEqual(json.loads(self.run_hgs('account', 'model-settings', 'work').stdout)['models'], [])
+        self.run_hgs('account', 'model-defaults', 'work', '--model', 'other', ok=False)
+        self.assertFalse((self.root/'invoked').exists())
+
     def test_native_account_probe_is_scoped_sanitized_and_cached(self):
         self.add();self.env['OPENAI_API_KEY']='PARENT-SECRET'
         cmd=self.bin/'codex'

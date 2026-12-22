@@ -970,6 +970,7 @@ pub(in crate::state) fn merge(
                         anyhow::anyhow!(source!("Missing public native version"))
                     })?;
                     if seed["record"]["_listing"]["subagents_deferred"] != true
+                        && seed["record"]["_listing"]["active_tools_deferred"] != true
                         && checks.matches(source, stamp)?
                     {
                         Some(witnesses.push(source, stamp, None, witness_limit)?)

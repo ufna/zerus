@@ -147,6 +147,7 @@ describe("usage windows (inventory 8.4, gaps 1-4 and 7)", () => {
     expect(balanceTitle(usageOf({ balances: [{ kind: "Total", balance: "n/a", currency: "USD" }] }))).toBe("");
     expect(balanceTitle(usageOf())).toBe("");
     expect(stateText(usageOf({ provider: "dsh", status: "configured" }))).toBe("API key configured. Zerus could not read its DeepSeek balance; refresh to retry.");
+    expect(stateText(usageOf({ provider: "codex", status: "configured" }))).toBe("Codex uses an external provider key. Usage limits are unavailable here.");
   });
 
   it("writes USD and CNY with their symbols and keeps any other currency code", () => {

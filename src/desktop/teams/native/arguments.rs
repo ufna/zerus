@@ -80,7 +80,8 @@ pub(super) fn usage(data: &Value, agent: &str, id: &str) -> Result<AccountUsage>
     // must not turn it into a signed-out account.
     let method = data["identity"]["auth_method"].as_str().unwrap_or("");
     let native_auth = match agent {
-        "codex" => matches!(method, "apiKey" | "apikey" | "chatgpt"),
+        "codex" => matches!(method, "apiKey" | "apikey" | "chatgpt")
+            || (data["status"] == "configured" && method == "api_key"),
         "kimi" => method == "Kimi Code",
         _ => false,
     };

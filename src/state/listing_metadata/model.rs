@@ -341,6 +341,12 @@ impl Seed {
             ),
         ] {
             if let Some(values) = record[key].as_object() {
+                // Long Codex turns can have more outstanding calls than fit
+                // in a display seed. Do not iterate or copy an unbounded map.
+                if key == "active_tools" && values.len() > 128 {
+                    defer_roster(&mut out, key);
+                    continue;
+                }
                 anyhow::ensure!(
                     values.len() <= 128,
                     "Display child/tool set exceeds its bound"
@@ -415,16 +421,12 @@ impl Seed {
             public["_listing"].as_object_mut().unwrap().remove("process_pin_checked");
         }
         let mut encoded = encode(&public)?;
-        if encoded.len() > SEED_BYTES && public["subagents"].is_object() {
-            // A valid roster can exceed the aggregate seed budget even when
-            // each child fits. Preserve the binding and read the complete
-            // roster from its verified source when projecting this row.
-            public.as_object_mut().unwrap().remove("subagents");
-            let classification = &mut public["_listing"];
-            classification["subagents_deferred"] = json!(true);
-            classification["requires_canonical"] = json!(true);
-            classification["live_public"] = json!(false);
-            encoded = encode(&public)?;
+        // Even a small roster can exceed the aggregate byte budget.
+        for key in ["subagents", "active_tools"] {
+            if encoded.len() > SEED_BYTES && public[key].as_object().is_some_and(|map| !map.is_empty()) {
+                defer_roster(public.as_object_mut().unwrap(), key);
+                encoded = encode(&public)?;
+            }
         }
         anyhow::ensure!(
             encoded.len() <= SEED_BYTES,
@@ -452,6 +454,16 @@ impl Seed {
         );
         Ok(value)
     }
+}
+
+// Never publish a partial set as the actual roster. Listing reads the
+// complete binding through the same bounded, verified overlay as before.
+fn defer_roster(out: &mut serde_json::Map<String, Value>, key: &str) {
+    out.remove(key);
+    let classification = out.get_mut("_listing").expect("projector classification");
+    classification[format!("{key}_deferred")] = json!(true);
+    classification["requires_canonical"] = json!(true);
+    classification["live_public"] = json!(false);
 }
 
 // Only the display-page reader accepts the distinct damaged-file envelope.

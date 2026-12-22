@@ -2317,6 +2317,39 @@ class LiveListingIndex(test_pause.Harness):
             stop.set();thread.join(timeout=2);server.close()
             for client in clients:client.join(timeout=2)
 
+    def test_large_active_tool_set_keeps_other_launches_visible(self):
+        from test_watch import Stream
+
+        busy = self.start('codex', 'long-turn')
+        path = self.root / 'state' / (hashlib.sha256(busy.encode()).hexdigest() + '.json')
+        record = self.binding(busy)
+        record['active_tools'] = {
+            f'call-{i}': dict(name='Bash', detail='x' * 1200, started=i) for i in range(128)
+        }
+        path.write_text(json.dumps(record))
+        self.hgs('listing-index', 'enable', '--json')
+        self.assertEqual(len(self.ready_rows()), 1)
+        self.send_event(busy, 'PreToolUse', tool_name='Read', tool_use_id='newest')
+        self.assertEqual(len(self.binding(busy)['active_tools']), 129)
+        original = path.read_bytes()
+        launch = str(uuid.uuid4())
+        fresh = self.start('codex', 'next', '--new', '--launch-id', launch)
+
+        def verify(rows):
+            by_name = {row['name']: row for row in rows}
+            self.assertEqual(set(by_name), {busy, fresh})
+            self.assertEqual(by_name[busy]['current_tool'], 'Read')
+            self.assertEqual(by_name[fresh]['launch_id'], launch)
+
+        verify(self.ready_rows())
+        stream = Stream(self, executable=HGS)
+        try:
+            _, items = ListingIndex.watch_snapshot(self, stream)
+            verify(item['row'] for item in items)
+        finally:
+            stream.close()
+        self.assertEqual(path.read_bytes(), original)
+
     def test_resident_large_seed_worker_follows_a_genuine_hook_writer_across_three_cuts(self):
         name=self.start('claude','incremental-seed-writer')
         self.state=self.root/'state'
