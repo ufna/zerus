@@ -139,8 +139,11 @@ build of the current marketing version with Public beta and fails its own run
 on lag, rejection or stuck review. It uses only the three existing ASC API-key
 secrets in `ios-testflight`, no signing identity, no writes and no automatic
 recovery. This keeps the lag visible even when Nightly itself fails. Both paths
-are restricted to upstream `main`; no PR code receives the secrets. Collection
-reads refuse rather than silently truncate beyond 200 resources. API failures
+are restricted to upstream `main`; no PR code receives the secrets. The status
+lookup requests one build ordered by newest upload and ignores older pages.
+Exact lookups reject pagination. Public beta membership requires a complete
+list, bounded to five pages of 200 builds. Each continuation must keep the same
+group and limit and supply a fresh cursor. API failures
 log fixed categories/HTTP status only, never arbitrary bodies, headers or tokens.
 When Apple returns an HTTP error and readback cannot confirm a write, the
 failure includes its numeric status. The intent remains in place.
