@@ -514,12 +514,12 @@ export function forgetOpening(menuRow: ActionRow, live: ActionRow, details?: Det
   return { row, bound: { binding, run: details ? details.run_id : row.runId ?? "", conversation: details ? details.conversation_id : row.conversationId ?? "" } };
 }
 
-export type DialogKind = "rename" | "terminate" | "stop_saved" | "fresh" | "forget" | "batch" | "fork" | "switch" | "move_computer" | "resume_terminal";
+export type DialogKind = "rename" | "terminate" | "stop_saved" | "fresh" | "forget" | "batch" | "fork" | "switch" | "resume_terminal";
 /** What a forget dialog named: whether it forgets an OpenCode binding, and the run and conversation then in view. */
 export interface ForgetScope { binding: boolean; run: string; conversation: string }
 export type DialogOpen =
   | { kind: "fork"; row: ActionRow; details: Details }
-  | { kind: "rename" | "terminate" | "stop_saved" | "fresh" | "archive" | "switch" | "move_computer"; row: ActionRow }
+  | { kind: "rename" | "terminate" | "stop_saved" | "fresh" | "archive" | "switch"; row: ActionRow }
   | { kind: "forget"; row: ActionRow; bound: ForgetScope }
   | { kind: "batch"; copy: BatchConfirmation; answer: (confirmed: BatchAnswer) => void }
   /** Resume and open terminal (store/sessionTerminal.ts): `answer` gets true for the confirm button, false otherwise. */

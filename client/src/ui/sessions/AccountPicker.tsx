@@ -39,6 +39,7 @@ function AccountLine(props: { row: AccountPickerRow; selected: boolean }) {
 
 export function AccountPicker(props: {
   id: string;
+  labelledBy?: string;
   rows: readonly AccountPickerRow[];
   selected: number;
   enabled: boolean;
@@ -75,7 +76,8 @@ export function AccountPicker(props: {
   };
 
   return (
-    <ul class="ns-accounts" ref={list} role="listbox" aria-label={tr("Account and agent")} tabindex={props.enabled ? 0 : -1}
+    <ul class="ns-accounts" ref={list} role="listbox" aria-labelledby={props.labelledBy}
+      aria-label={props.labelledBy ? undefined : tr("Account and agent")} tabindex={props.enabled ? 0 : -1}
       aria-disabled={!props.enabled} aria-activedescendant={props.selected >= 0 ? `${props.id}-${props.selected}` : undefined} onKeyDown={keyDown}>
       <For each={keys()}>{(key) => {
         const index = () => props.rows.findIndex((row) => row.key === key);

@@ -4194,12 +4194,20 @@ retain the `+` uncertainty marker. OpenCode child sessions are not shown in this
 version ([OpenCode controls](opencode.md#controls-and-limits)). Inspection reports native
 tracking evidence without changing reply/read identities or restarting agents.
 
+<a id="switch-session"></a>
+
+**Switch…** in the session context menu or header opens one dialog.
+**Computer** starts on the session's current computer. Pick **Agent & Account**
+and edit **Session name** if needed. The name defaults to the current one and
+stays as entered when you change computers.
+
 <a id="move-session"></a>
 
-**Move to another computer…** is beside **Switch agent or account…** in
-the session and header menus. For a Ready or saved Claude or Codex session,
-choose a connected session host, an account there, a name and a working
-folder. Profiles that Accounts identifies as the same login are marked
+**On another computer.** For a Ready or saved Claude or Codex session,
+choose a connected computer to continue the history with the same agent.
+The account list now shows that computer's profiles and the working folder
+options appear. Changing the destination clears the folder and resets the
+transfer to history only. Zerus preselects a matching login and marks it
 **Same account**. You can pick another profile. A matching local profile
 name alone never selects a login. Install and sign in to the agent on the
 destination first. The destination uses its own settings and trust prompts.
@@ -4233,19 +4241,14 @@ trust or login prompts. After an interrupted transfer check both computers and
 any newly created worktree before trying again. Zerus never retries a move
 automatically.
 
-<a id="switch-session"></a>
-
-**Switch agent or account…** (the session's context menu and its header menu)
-continues a session's work in a new session with another agent or account. The
-window asks for the new session's name (the current one by default), the agent
-(Claude, Codex or Kimi, each with its mark), the account and **Archive original
-session** (checked by default). The account list is New session's: every
-account of the agent on the session's computer, read from its catalog and
-followed as their limits arrive. It includes the account the session already
-uses; while that one is chosen, Switch is unavailable, and the window starts on
-another signed-in account when there is one. An agent without listed accounts
-uses its default account. Only an account Zerus has read as signed out is marked
-and cannot be chosen. The CLI is `hgs [@host] switch SESSION
+**On the current computer.** Choose another account or agent (Claude,
+Codex or Kimi) to continue the work in the same folder. **Archive original
+session** is checked by default. As in New session, the account list shows
+the computer's profiles and updates as their limits arrive. The current
+account is marked and Switch is disabled while it is selected. The dialog
+starts on another signed-in account when there is one. An agent without
+listed accounts uses its default account. Zerus marks confirmed signed-out
+accounts and disables them. The CLI is `hgs [@host] switch SESSION
 --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
 RUN] [--expected-conversation-id ID]`. Archive original requires a continued
 Linux Codex conversation. The target starts separately, using a staging tag

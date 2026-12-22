@@ -1,4 +1,8 @@
 import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { Dropdown } from "../lib/Dropdown";
+import { FolderBrowserDialog } from "../components/FolderBrowser";
+import { createComputerSwitch } from "./switch-computer";
+import { visibleName } from "./session-address";
 import { Icon } from "../lib/icons";
 import { TextInput } from "../lib/TextField";
 import { AccountPicker } from "./AccountPicker";
@@ -6,22 +10,21 @@ import { launchAccountText } from "./newsession-ui";
 import type { ActionRow } from "./actions-ui";
 import { tagProblem } from "./actions-ui";
 import { notify, perform } from "../../store/actions";
-import { launchAccountRows, launchAccounts, launchAccountsClose, onLaunchAccountsChanged } from "../../bridge";
+import { createDirectory, listDirectories, pickLocalFolder, launchAccountRows, launchAccounts, launchAccountsClose, onLaunchAccountsChanged } from "../../bridge";
 import type { Account, LaunchAccounts } from "../../types";
 import { catalog } from "../../store/catalog";
 import { now } from "../../store/ui";
 import { SWITCH_AGENTS, agentLabel, defaultTag, initialAccount, switchAccounts, switchMoves } from "./switch-ui";
 import { tr } from "../../i18n";
 
-/**
- * Switch (`hgs switch`): a new session in the same folder with the agent and
- * account chosen here, whose first message tells it to study what this
- * session's agent did. This session is archived unless the box is cleared.
- */
+/** Both paths share the name and picker. Keep the source account choice and
+ * its live sign-in updates when a person looks at another computer. */
 export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
+  const move = createComputerSwitch(props.row, props.close);
+  const name = visibleName(props.row);
   const current = props.row.cmd ?? "";
   const currentAccount = catalog.rows[props.row.key]?.accountId ?? "";
-  const [tag, setTag] = createSignal(defaultTag(props.row.name));
+  const [tag, setTag] = createSignal(defaultTag(name));
   const [selection, select] = createSignal({ provider: SWITCH_AGENTS.find((a) => a === current) ?? SWITCH_AGENTS[0], id: "" });
   // New session's account rows of the session's computer: its catalog, then
   // the limits that tell which accounts are signed out, followed while open.
@@ -95,44 +98,96 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
       now: minute(), visibleName: !account.id || account.useLabel ? account.label : undefined,
     }),
   })));
-  const loading = () => groups() === undefined;
+  const loading = () => move.moving() ? move.loading() : groups() === undefined;
   const refusal = () => chosen()?.current ? tr("This session already uses this account.")
     : chosen()?.signedOut ? tr("%1 has no signed-in account on this computer.", agentLabel(agent())) : "";
+  const accountError = () => move.moving()
+    ? move.restriction() || (!move.available() ? tr("Computer unavailable or changed. Reopen this dialog.") : move.error())
+    : error() || refusal();
+  const choose = (index: number) => {
+    if (move.moving()) return move.select(index);
+    const { provider, id } = accounts()[index];
+    select({ provider, id });
+  };
   const problem = () => tagProblem(tag());
-  const blocked = () => !!problem() || loading() || !chosen() || !!refusal() || !!error();
+  const blocked = () => !!problem() || (move.moving() ? move.blocked() : loading() || !chosen() || !!accountError());
   let form!: HTMLFormElement;
   const submit = (event: Event) => {
     event.preventDefault();
     if (blocked()) return;
+    if (move.moving()) return move.submit(tag());
     const { provider, id } = selection();
     props.close();
-    notify("info", tr("Starting %1 for %2…", agentLabel(provider), props.row.name));
+    notify("info", tr("Starting %1 for %2…", agentLabel(provider), name));
     void perform(props.row, { kind: "switch", agent: provider, account_id: id || null, tag: tag(), archive: archive() });
   };
-  return (
-    <form ref={form} onSubmit={submit}>
+  const [browsing, setBrowsing] = createSignal<string>();
+  const browse = () => {
+    if (move.host() === "") {
+      void pickLocalFolder(move.folder()).then(path => { if (move.host() === "" && path) move.setFolder(path); })
+        .catch(e => notify("error", String(e)));
+    } else setBrowsing(move.host());
+  };
+  return <>
+    <form class="ns-form switch-session" classList={{ moving: move.moving() }} ref={form} onSubmit={submit}>
       <div class="dlg-head"><Icon name="user-round-cog" size={18} class="accent" />
-        <h2 id="action-dlg-title">{tr("Switch agent or account")}</h2><span class="grow" />
+        <h2 id="action-dlg-title">{tr("Switch agent, account or computer")}</h2><span class="grow" />
         <button type="button" class="icon-btn" title={tr("Close")} aria-label={tr("Close")} onClick={props.close}><Icon name="x" size={15} /></button></div>
       <div class="dlg-body">
-        <p class="muted">{switchMoves(agent(), current) ? tr("This conversation continues in a new session with the other account, with all its history.")
-          : tr("A new session continues this work in the same folder. Its agent first studies what this session's agent did.")}</p>
-        <div class="form-row"><label for="switch-tag">{tr("New session name")}</label>
+        <div class="form-row"><label for="switch-computer">{tr("Computer")}</label>
+          <Dropdown id="switch-computer" options={move.computers()} value={move.host()} onChange={move.setHost}
+            disabled={move.computers().length === 1} /></div>
+        <Show when={!move.moving() && move.computers().length > 1 && move.restriction()}>
+          <div class="hint">{move.restriction()}</div>
+        </Show>
+        <div class="form-row switch-account-row">
+          <div class="move-line"><span id="switch-account-label">
+            {move.moving() ? tr("%1 account", agentLabel(current)) : tr("Agent & Account")}
+          </span><span class="grow" />
+            <Show when={move.moving()}>
+              <button type="button" class="btn small" disabled={loading() || !move.available()} onClick={move.refresh}>{tr("Refresh")}</button>
+            </Show>
+          </div>
+          <Show when={!move.moving() || move.rows().length}>
+            <AccountPicker id="switch-account" labelledBy="switch-account-label" rows={move.moving() ? move.rows() : accountRows()}
+              selected={move.moving() ? move.selection() : selected()} enabled={!loading() && (move.moving() ? move.available() : !error())}
+              onChoose={choose} onSubmit={() => form.requestSubmit()} />
+          </Show>
+          <Show when={loading()}><div class="hint" role="status">{tr("Loading accounts…")}</div></Show>
+          <Show when={move.moving() && !loading() && move.selection() < 0 && !accountError()}>
+            <div class="hint">{tr("Choose an account to continue. Login credentials stay on their computers.")}</div>
+          </Show>
+          <Show when={accountError()}><div class="hint dlg-error" role="alert">{accountError()}</div></Show>
+          <Show when={!move.moving() && error()}><button type="button" class="btn" onClick={loadAccounts}>{tr("Retry")}</button></Show>
+        </div>
+        <div class="form-row"><label for="switch-tag">{tr("Session name")}</label>
           <TextInput id="switch-tag" class="field" data-initial autofocus value={tag()} onInput={(event) => setTag(event.currentTarget.value)} /></div>
         <Show when={problem()}><div class="hint dlg-error">{problem()}</div></Show>
-        <div class="form-row switch-account-row">
-          <label>{tr("Account and agent")}</label>
-          <AccountPicker id="switch-account" rows={accountRows()} selected={selected()} enabled={!loading() && !error()}
-            onChoose={(index) => { const { provider, id } = accounts()[index]; select({ provider, id }); }}
-            onSubmit={() => form.requestSubmit()} />
-          <Show when={loading()}><div class="hint" role="status">{tr("Loading accounts…")}</div></Show>
-        </div>
-        <Show when={error() || refusal()}><div class="hint dlg-error">{error() || refusal()}</div></Show>
-        <Show when={error()}><button type="button" class="btn" onClick={loadAccounts}>{tr("Retry")}</button></Show>
-        <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive original session")}</label>
+        <Show when={move.moving()} fallback={<>
+          <p class="muted">{switchMoves(agent(), current) ? tr("This conversation continues in a new session with the other account, with all its history.")
+            : tr("A new session continues this work in the same folder. Its agent first studies what this session's agent did.")}</p>
+          <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive original session")}</label>
+        </>}>
+          <div class="form-row"><label for="move-mode">{tr("Working folder")}</label>
+            <Dropdown id="move-mode" class="field" value={move.changes() ? "git" : "folder"} onChange={v => move.setChanges(v === "git")}
+              options={[{ value: "folder", label: tr("Use an existing folder") }, { value: "git", label: tr("Include Git changes") }]} /></div>
+          <div class="form-row"><label for="move-path">{move.changes() ? tr("Repository root") : tr("Destination folder")}</label>
+            <div class="move-line"><TextInput id="move-path" class="field" value={move.folder()} onInput={e => move.setFolder(e.currentTarget.value)} />
+              <button type="button" class="btn" disabled={!move.available()} onClick={browse}>{tr("Browse…")}</button></div></div>
+          <p class="hint">{move.changes()
+            ? tr("Choose a repository with the source commit. A new detached worktree beside it receives staged and unstaged changes and new files, excluding ignored files.")
+            : tr("Only the conversation history moves. Files in both folders stay as they are.")}</p>
+          <p class="muted">{move.warning()}</p>
+        </Show>
       </div>
       <div class="dlg-foot"><span class="spacer" /><button type="button" class="btn" onClick={props.close}>{tr("Cancel")}</button>
-        <button type="submit" class="btn primary" disabled={blocked()}>{tr("Switch")}</button></div>
+        <button type="submit" class="btn primary" disabled={blocked()}>
+          {move.moving() ? props.row.state === "running" ? tr("Pause and move") : tr("Move session") : tr("Switch")}
+        </button>
+      </div>
     </form>
-  );
+    <Show when={browsing()} keyed>{target => <FolderBrowserDialog computer={target} start={move.folder()}
+      calls={{ list: (path, hidden) => listDirectories(target, path, hidden), create: path => createDirectory(target, path) }}
+      onChoose={move.setFolder} onClose={() => setBrowsing(undefined)} />}</Show>
+  </>;
 }

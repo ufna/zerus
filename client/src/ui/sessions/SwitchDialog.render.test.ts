@@ -31,9 +31,11 @@ vi.mock("../../bridge", () => ({
 vi.mock("../../store/actions", () => ({ notify: vi.fn(), perform: vi.fn(async () => {}) }));
 vi.mock("../../store/ui", () => ({ now: () => TEST_NOW }));
 vi.mock("../../store/catalog", () => ({
-  catalog: { rows: { "claude-row": { accountId: "native-claude" }, "kimi-row": { accountId: "native-kimi" } } },
+  catalog: { computers: {}, rows: { "claude-row": { accountId: "native-claude" }, "kimi-row": { accountId: "native-kimi" } } },
   agentKind: (agent: string) => agent,
 }));
+vi.mock("../../store/machines", () => ({ machineCards: {} }));
+vi.mock("../components/FolderBrowser", () => ({ FolderBrowserDialog: () => null }));
 vi.mock("./actions-ui", () => ({ tagProblem: () => "" }));
 vi.mock("../../i18n", () => ({
   trNoop: (text: string) => text,
@@ -54,7 +56,7 @@ async function open(row: Partial<ActionRow> = {}) {
   dispose = render(() => createComponent(SwitchDialog, { row: full, close: () => {} }), host);
   await flush();
 }
-const list = () => host.querySelector<HTMLElement>('[role="listbox"][aria-label="Account and agent"]')!;
+const list = () => host.querySelector<HTMLElement>('[role="listbox"][aria-labelledby="switch-account-label"]')!;
 const options = () => [...list().querySelectorAll<HTMLElement>('[role="option"]')];
 const selected = () => list().querySelector<HTMLElement>('[aria-selected="true"]');
 const name = (row: HTMLElement) => row.querySelector("b")?.textContent;
@@ -72,6 +74,7 @@ describe("the Switch window", () => {
   it("shows one list of supported accounts with agent glyphs, identity and usage", async () => {
     await open();
     expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1);
+    expect(host.querySelector("#switch-account-label")?.textContent).toBe("Agent & Account");
     expect(options().map(name)).toEqual(["Claude main", "work@example.invalid", "Codex", "Kimi"]);
     const glyphs = options().map((row) => row.querySelector(".ns-acc-logo svg")!.innerHTML);
     expect(glyphs[0]).toBe(glyphs[1]);

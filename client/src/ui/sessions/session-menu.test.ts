@@ -111,16 +111,15 @@ describe("the owner's compact session row menu", () => {
     expect(labels(sessionMenu(live))).toEqual([
       "Mark needs attention", "Mute", "---", "Add to favorites", "Compact session row", "---",
       "Open terminal", "Open folder", "Copy connect command", "Copy session ID", "---",
-      "Clear session…", "Rename…", "Move to project…", "Switch agent or account…", "Move to another computer…", "---", "Terminate session…",
+      "Clear session…", "Rename…", "Move to project…", "Switch…", "---", "Terminate session…",
     ]);
     expect(menuItem("Terminate session…", sessionMenu(live))).toMatchObject({ icon: "circle-stop", danger: true });
   });
 
   it("a live row with a conversation offers Switch from its context menu", () => {
     const live = toSession("", "run:run-switch", { name: "claude/example/switch", agent: "claude", state: "running", status: "ready", tracked: true, run_id: "run-switch", conversation_id: "conv-switch" });
-    expect(menuItem("Move to another computer…", sessionMenu(live))).toMatchObject({ icon: "monitor", disabled: false });
-    expect(menuItem("Move to another computer…", sessionMenu({ ...live, status: "working" }))).toMatchObject({ disabled: true });
-    expect(menuItem("Switch agent or account…", sessionMenu(live))).toMatchObject({ icon: "user-round-cog", disabled: false });
+    expect(menuItem("Switch…", sessionMenu(live))).toMatchObject({ icon: "user-round-cog", disabled: false });
+    expect(menuItem("Switch…", sessionMenu({ ...live, status: "working" }))).toMatchObject({ disabled: false });
   });
 
   it("offers Stop and archive for a tracked running session", () => {

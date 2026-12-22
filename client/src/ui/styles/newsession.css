@@ -80,13 +80,15 @@
   .ns-perm { margin-top: 6px; font-size: var(--fs-sm); }
   .ns-status { font-size: var(--fs-sm); color: var(--z-color-text-2); min-width: 0; }
   .form-row.switch-account-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .move-session .ns-accounts { min-height: 0; max-height: 172px; }
-  .move-session .move-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .move-session .move-line .field { flex: 1; min-width: 0; }
-  .move-session .form-row:not(.switch-account-row) { grid-template-columns: 140px minmax(0, 1fr); }
-  .move-session p { overflow-wrap: anywhere; }
+  .switch-session.moving .ns-accounts { min-height: 0; max-height: 172px; }
+  .switch-session .switch-account-row .move-line { color: var(--z-color-label); font-size: var(--fs-sm); }
+  .switch-session .muted { margin: 8px 0 4px; }
+  .switch-session .move-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .switch-session .move-line .field { flex: 1; min-width: 0; }
+  .switch-session .form-row:not(.switch-account-row) { grid-template-columns: 140px minmax(0, 1fr); }
+  .switch-session p { overflow-wrap: anywhere; }
   @media (max-width: 520px) {
-    .move-session .form-row:not(.switch-account-row) { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .switch-session .form-row:not(.switch-account-row) { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   }
 
   /* OpenCode. */

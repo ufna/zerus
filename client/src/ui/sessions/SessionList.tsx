@@ -40,7 +40,7 @@ import { TOOL_WIDTH, clearArchiveMenuEntry, machineMenu, moveRefusal, runSelecti
 import { visibleSelected } from "./selection-ui";
 import { anyUnmuted, barTools, selectionBarTools, toolMenuEntries } from "./selection-ui";
 import { archiveFolder } from "./selection";
-import { actionEntries, sessionEndEntries, copyEntries, freshActionEntry, muteEntry, switchEntry, moveComputerEntry } from "./ActionDialogs";
+import { actionEntries, sessionEndEntries, copyEntries, freshActionEntry, muteEntry, switchEntry } from "./ActionDialogs";
 import { markAllEntry, markAllTip, markEntry, markProjectEntry, runMarkAll } from "./mark-entries";
 import { moveEntry, openCreateProjectDialog, openDeleteProjectDialog, openRenameProjectDialog } from "./OrganizationDialogs";
 import { backgroundEntries } from "./background-menu";
@@ -271,7 +271,7 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     ...(fresh ? [fresh] : archived ? [] : [clearEntry(s, preparedClear)]),
     act.rename,
     moveEntry(s),
-    ...(archived ? [] : [switchEntry(s), moveComputerEntry(s)]),
+    ...(archived ? [] : [switchEntry(s)]),
     { separator: true },
     ...sessionEndEntries(act),
   ];
