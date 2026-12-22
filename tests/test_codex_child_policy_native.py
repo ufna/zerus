@@ -1,10 +1,12 @@
 """Private tracked Codex sessions with a terminal policy result from localhost."""
+from contextlib import closing
 import datetime
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import signal
 import sqlite3
@@ -389,6 +391,24 @@ class NativeCodexChildPolicy(StartupFixture):
         self.assertEqual(self.server.refusal_offers, 1)
         self.assertEqual(stream.close(), 0)
 
+    def kill_fixture_parent(self, pid):
+        # SIGKILL delivery is asynchronous. Leave room for the rollback inside
+        # the observer's 100 ms writer wait, after the 25 ms settling interval.
+        if sys.platform == 'linux':
+            with os.fdopen(os.pidfd_open(pid), 'rb') as parent:
+                signal.pidfd_send_signal(parent.fileno(), signal.SIGKILL)
+                self.assertTrue(select.select([parent], [], [], .05)[0],
+                                'The fixture parent did not exit during the journal wait')
+            return
+        with closing(select.kqueue()) as queue:
+            watch = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                                  flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                  fflags=select.KQ_NOTE_EXIT)
+            queue.control([watch], 0, 0)
+            os.kill(pid, signal.SIGKILL)
+            self.assertTrue(queue.control([], 1, .05),
+                            'The fixture parent did not exit during the journal wait')
+
     def test_parent_death_during_journal_wait_prevents_stale_publication(self):
         parent = self.start_pair()
         self.server.release_refusal.clear()
@@ -411,10 +431,7 @@ class NativeCodexChildPolicy(StartupFixture):
                         fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
                         time.sleep(.025)
-                        os.kill(parent['pid'], signal.SIGKILL)
-                        exited = subprocess.run(['ps', '-p', str(parent['pid']), '-o', 'stat='],
-                                                env=self.env, capture_output=True, text=True, timeout=1)
-                        self.assertTrue(exited.returncode != 0 or exited.stdout.lstrip().startswith('Z'))
+                        self.kill_fixture_parent(parent['pid'])
                         writer.rollback()
                         break
                     fcntl.flock(root, fcntl.LOCK_UN)
