@@ -5572,6 +5572,20 @@ programs and files again. The branch and conversation stay. Even a clean
 folder requires this new confirmation once the original one has lapsed.
 An unknown removal never offers this action.
 
+**Sessions using this folder** shows the names from the inspection and the
+current status of each uniquely identified session on that computer.
+**Open** takes you to its activity. Check ongoing work before stopping it.
+For a single eligible active session, **Stop and remove folder…** opens a
+fresh stop and archive confirmation with **Remove working folder** selected.
+Check the folder, files and programs before confirming. Cancelling leaves the
+session running. A different folder cannot be removed through this shortcut.
+
+If several sessions share the folder, use **Stop and archive…** for each
+active session you want to stop or **Archive…** for a saved session. Choose
+**Check again** after each one. The shared folder stays until the remaining
+sessions and programs are accounted for. The usual ownership checks and
+separate confirmations for discarding local changes still apply.
+
 A checkout with uncommitted or untracked files can also have such access
 denials. Its review then offers both consents (`discardable_with_process_consent`
 beside the discard and process fingerprints, while `discardable` stays false for

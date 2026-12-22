@@ -2,11 +2,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal, Show } from "solid-js";
 import { render } from "solid-js/web";
-import type { ActionRow } from "./actions-ui";
+import type { ActionRow, FolderStopReview } from "./actions-ui";
 
 const calls = vi.hoisted(() => ({ offer: vi.fn(), cancel: vi.fn(), end: vi.fn(), notify: vi.fn(), flag: vi.fn(), save: vi.fn() }));
 vi.mock("./SessionPicker", () => ({ SessionPicker: () => null }));
-vi.mock("../../bridge", () => ({ terminationCleanupOffer: calls.offer, terminationCleanupCancel: calls.cancel }));
+vi.mock("../../bridge", () => ({ terminationFolderSummary: async () => ({ changes: 0, untracked: 0, ignored_count: 0 }), terminationCleanupOffer: calls.offer, terminationCleanupCancel: calls.cancel }));
 vi.mock("../../store/actions", () => ({
   clearNotice: vi.fn(),
   GONE: "gone", change: vi.fn(), copyCommand: vi.fn(), copyFolder: vi.fn(), copyName: vi.fn(), copyReference: vi.fn(),
@@ -22,16 +22,16 @@ vi.mock("../../store/restores", () => ({ cancelRestoreFollow: vi.fn(), forgetArc
 vi.mock("../../i18n", () => ({ trNoop: (s: string) => s, tr: (s: string, ...args: unknown[]) => s.replace(/%(\d+)/g, (_, n) => String(args[Number(n) - 1])) }));
 vi.mock("../lib/icons", () => ({ Icon: () => null }));
 
-import { TerminateDialog } from "./ActionDialogs";
+import { ActionDialogs, reviewFolderStop, TerminateDialog } from "./ActionDialogs";
 import { toSession } from "../../store/catalog";
 import { snapshotOf } from "./actions-ui";
 
 let dispose: (() => void) | undefined;
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
-beforeEach(() => { vi.clearAllMocks(); calls.flag.mockReturnValue(false); calls.offer.mockRejectedValue("Unexpected worktree check"); calls.end.mockResolvedValue({ outcome: "done" }); });
+beforeEach(() => { vi.clearAllMocks(); calls.flag.mockReturnValue(false); calls.cancel.mockResolvedValue(undefined); calls.offer.mockRejectedValue("Unexpected worktree check"); calls.end.mockResolvedValue({ outcome: "done" }); });
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.useRealTimers(); });
 
-function mount(gitWorktree: boolean | undefined, confirmed: boolean) {
+function mount(gitWorktree: boolean | undefined, confirmed: boolean, folderReview?: FolderStopReview) {
   const row = snapshotOf(toSession("", "run:original", {
     name: "codex/example/fresh", git_root: "/repo/tree", cwd: "/repo/tree/src", agent: "codex", state: "running", tracked: true,
     run_id: "original-run", conversation_id: confirmed ? "conversation" : null,
@@ -40,7 +40,7 @@ function mount(gitWorktree: boolean | undefined, confirmed: boolean) {
   const host = document.createElement("div"); document.body.append(host);
   const [open, setOpen] = createSignal<ActionRow | undefined>(row);
   dispose = render(() => createComponent(Show, { get when() { return open(); }, keyed: true,
-    children: (captured) => createComponent(TerminateDialog, { row: captured as ActionRow, close: () => setOpen(undefined) }),
+    children: (captured) => createComponent(TerminateDialog, { row: captured as ActionRow, folderReview, close: () => setOpen(undefined) }),
   }), host);
   return row;
 }
@@ -219,4 +219,61 @@ it("a stalled optional review reaches guarded End admission after a bounded wait
   expect(calls.end).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1); await flush();
   expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", { choice: "keep" });
+});
+
+it("a blocked folder opens a fresh stop and removal confirmation without changing the saved preference", async () => {
+  calls.offer.mockResolvedValue({ id: "fresh-review", root: "/repo/tree", checked: false, programs: [] });
+  const onRemove = vi.fn();
+  const row = mount(true, true, { path: "/repo/tree", remove: true, onRemove });
+  await flush();
+  expect(folderBox().checked).toBe(true);
+  expect(stopButton().textContent).toBe("Stop and remove folder");
+  expect(document.body.textContent).toContain("interrupts its current work");
+  expect(calls.end).not.toHaveBeenCalled();
+  stopButton().click(); await flush();
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", "fresh-review");
+  expect(onRemove).toHaveBeenCalledTimes(1);
+  expect(calls.save).not.toHaveBeenCalled();
+});
+
+it.each(["/different", undefined])("the wrong native root (%s) cannot remove a folder from a shortcut", async root => {
+  calls.offer.mockResolvedValue({ id: "changed", root, checked: true, programs: [] });
+  mount(true, true, { path: "/repo/tree", remove: true }); await flush();
+  expect(document.body.textContent).toContain("no longer matches the review");
+  expect(stopButton().disabled).toBe(true);
+  stopButton().click();
+  expect(calls.end).not.toHaveBeenCalled();
+});
+
+it("keeps a shared folder by default despite a saved removal preference", async () => {
+  calls.flag.mockReturnValue(true);
+  calls.offer.mockResolvedValue({ id: "shared", root: "/repo/tree", checked: true, programs: [] });
+  mount(true, true, { path: "/repo/tree", remove: false }); await flush();
+  expect(keepBox().checked).toBe(true);
+  expect(folderBox().disabled).toBe(true);
+  expect(stopButton().textContent).toBe("Stop and archive");
+  stopButton().click(); await flush();
+  expect(calls.end).toHaveBeenCalledWith(expect.anything(), "terminate", { choice: "keep" });
+  expect(calls.save).not.toHaveBeenCalled();
+});
+
+it("the folder shortcut uses the session action modal and Cancel leaves the active run untouched", async () => {
+  const session = toSession("", "run:busy", {
+    name: "codex/example/busy", agent: "codex", state: "running", tracked: true, process_state: "running",
+    git_root: "/repo/tree", git_worktree: true, run_id: "busy", conversation_id: "conv", allowed_actions: ["terminate"],
+  });
+  const request = { path: "/repo/tree", remove: true, onRemove: vi.fn() };
+  calls.offer.mockResolvedValue({ id: "fresh", root: request.path, checked: false, programs: [] });
+  dispose = render(() => createComponent(ActionDialogs, {}), document.body);
+  expect(reviewFolderStop({ ...session, allowed: "" }, request)).toBe(false);
+  expect(calls.offer).not.toHaveBeenCalled();
+  expect(reviewFolderStop(session, request)).toBe(true);
+  await flush();
+  expect(folderBox().checked).toBe(true);
+  expect(document.querySelector(".terminate-name")?.textContent).toBe(session.name);
+  expect(reviewFolderStop(session, request)).toBe(false);
+  document.querySelector<HTMLButtonElement>(".dlg-foot [data-initial]")!.click(); await flush();
+  expect(calls.cancel).toHaveBeenCalledExactlyOnceWith("fresh");
+  expect(calls.end).not.toHaveBeenCalled();
+  expect(request.onRemove).not.toHaveBeenCalled();
 });

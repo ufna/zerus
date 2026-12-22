@@ -4,8 +4,11 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 const native=vi.hoisted(()=>({offer:vi.fn(),confirm:vi.fn(),cancel:vi.fn(),apply:vi.fn()}));
 vi.mock("../../bridge",()=>({terminationCleanupManualOffer:native.offer,terminationCleanupManualConfirm:native.confirm,terminationCleanupManualCancel:native.cancel}));
-vi.mock("../../store/terminationCleanup",()=>({applyCleanup:native.apply,emptyConsents:()=>({local_files:false,discard_changes:false,unchecked_processes:false,merged_branches:false})}));
-vi.mock("../../i18n",()=>({tr:(s:string,...args:unknown[])=>s.replace(/%(\d+)/g,(_,n)=>String(args[Number(n)-1]))}));
+vi.mock("../../store/terminationCleanup",()=>({cleanup:()=>({rows:[]}),applyCleanup:native.apply,emptyConsents:()=>({local_files:false,discard_changes:false,unchecked_processes:false,merged_branches:false})}));
+vi.mock("../../store/catalog",()=>({catalog:{rows:{}}}));
+vi.mock("../../store/ui",()=>({}));
+vi.mock("./SessionCard",()=>({statusCaption:()=>"Ready"}));
+vi.mock("../../i18n",()=>({trNoop:(s:string)=>s,tr:(s:string,...args:unknown[])=>s.replace(/%(\d+)/g,(_,n)=>String(args[Number(n)-1]))}));
 import { RemoveAnywayDialog } from "./RemoveAnywayDialog";
 const view=()=>({confirmation:"original-token",path:"/srv/example/hand-made",computer:"fixture",branch:"retained-branch",size:"4.00 KiB",changes:2,untracked:3,ignored:["local/report.html"],ignored_count:1,ignored_size:"1.00 KiB",required:{local_files:true,discard_changes:true,unchecked_processes:true,merged_branches:false},ready:true,reason:"Fresh native file review",sessions:[],processes:[]});
 let dispose:(()=>void)|undefined;
@@ -25,6 +28,8 @@ it("shows native deletion scope and requires every discard consent before one ca
 it("a known session or program keeps removal disabled despite all consents",async()=>{
  native.offer.mockResolvedValue({...view(),ready:false,sessions:["codex/example/live"],processes:[{pid:42,label:"report-server"}]});const {host}=mount();await flush();checkAll(host);
  expect(host.textContent).toContain("Programs: 1, sessions: 1");
+ expect(host.textContent).toContain("codex/example/live");
+ expect(host.textContent).toContain("Session status unavailable");
  expect(host.textContent).not.toContain("report-server");
  button(host,"View usage…").click();await flush();
  expect(document.body.textContent).toContain("codex/example/live");expect(document.body.textContent).toContain("report-server (PID 42)");

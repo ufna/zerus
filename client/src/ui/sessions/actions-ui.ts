@@ -519,9 +519,12 @@ export function forgetOpening(menuRow: ActionRow, live: ActionRow, details?: Det
 export type DialogKind = "rename" | "terminate" | "stop_saved" | "fresh" | "forget" | "batch" | "fork" | "switch" | "resume_terminal";
 /** What a forget dialog named: whether it forgets an OpenCode binding, and the run and conversation then in view. */
 export interface ForgetScope { binding: boolean; run: string; conversation: string }
+/** A shortcut from a blocked folder review, never a removal authorization. */
+export interface FolderStopReview { path: string; remove: boolean; onRemove?(): void }
 export type DialogOpen =
   | { kind: "fork"; row: ActionRow; details: Details }
-  | { kind: "rename" | "terminate" | "stop_saved" | "fresh" | "archive" | "switch"; row: ActionRow }
+  | { kind: "terminate"; row: ActionRow; folderReview?: FolderStopReview }
+  | { kind: "rename" | "stop_saved" | "fresh" | "archive" | "switch"; row: ActionRow }
   | { kind: "forget"; row: ActionRow; bound: ForgetScope }
   | { kind: "batch"; copy: BatchConfirmation; answer: (confirmed: BatchAnswer) => void }
   /** Resume and open terminal (store/sessionTerminal.ts): `answer` gets true for the confirm button, false otherwise. */
@@ -535,6 +538,7 @@ export function dialogReducer(_state: DialogState, event: DialogEvent): DialogSt
   if (event.kind === "batch") return { kind: "batch", copy: event.copy, answer: event.answer };
   if (event.kind === "resume_terminal") return { kind: "resume_terminal", row: event.row, answer: event.answer };
   if (event.kind === "fork") return { kind: "fork", row: event.row, details: event.details };
+  if (event.kind === "terminate" && event.folderReview) return { kind: "terminate", row: event.row, folderReview: event.folderReview };
   return event.kind === "forget" ? { kind: "forget", row: event.row, bound: event.bound } : { kind: event.kind, row: event.row };
 }
 

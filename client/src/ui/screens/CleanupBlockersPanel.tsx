@@ -5,6 +5,7 @@
  * and the consents stay in the review, and an unknown result offers nothing.
  */
 import { For, Show, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { CleanupSessions } from "./CleanupSessions";
 import { Icon } from "../lib/icons";
 import { tr } from "../../i18n";
 import type { Blockers } from "./cleanup-blockers";
@@ -19,7 +20,7 @@ export function CleanupBlockersPanel(props: {
   stopMessage?: string;
   /** The live session uniquely matched on this folder's computer, if any. */
   session: (name: string) => Session | undefined;
-  open: (name: string) => void;
+  path: string;
   archive: (names: string[]) => void;
   viewFiles: () => void;
   notes: string[];
@@ -27,6 +28,7 @@ export function CleanupBlockersPanel(props: {
   disabled: boolean;
 }) {
   const b = () => props.blockers;
+  const hasRunning = () => b().sessions.some(name => props.session(name)?.state === "running");
   const unknown = () => b().next.kind === "unknown";
   const rest = () => b().programCount - b().programs.length;
   const next = () => {
@@ -34,7 +36,9 @@ export function CleanupBlockersPanel(props: {
     switch (step.kind) {
       case "unknown": return tr("The removal result is unknown and will not be retried. Inspect the folder before deciding what to do next.");
       case "observe_stop": return props.stopMessage;
-      case "archive": return tr("Removal waits until these sessions stop using the folder. Archive them, then choose Check again.");
+      case "archive": return hasRunning()
+        ? tr("Stopping a session interrupts its work. Review each session before removing the folder.")
+        : tr("Removal waits until these sessions stop using the folder. Archive them, then choose Check again.");
       case "force": return tr("Some programs did not stop. Review them and choose Force stop only if you are sure.");
       case "close_programs": return tr("Close these programs, then choose Check again. Zerus never stops them on its own.");
       case "accept_unchecked": return tr("To remove anyway, select Remove even if some running programs cannot be checked below. It applies to this folder for five minutes.");
@@ -51,7 +55,7 @@ export function CleanupBlockersPanel(props: {
     <section class="bc-blockers" aria-label={tr("Why this folder was kept")}>
       <Show when={next()}>
         <div class="notice" classList={{ warn: unknown() }} role="status"><Icon name={unknown() ? "triangle-alert" : "info"} size={14} /><span class="bc-next">{next()}</span>
-          <Show when={b().next.kind === "archive" && b().sessions.length > 1}><button class="btn small" disabled={props.disabled} onClick={() => props.archive(b().sessions)}>{tr("Archive these %1 sessions…", b().sessions.length)}</button></Show>
+          <Show when={b().next.kind === "archive" && !hasRunning() && b().sessions.length > 1}><button class="btn small" disabled={props.disabled} onClick={() => props.archive(b().sessions)}>{tr("Archive these %1 sessions…", b().sessions.length)}</button></Show>
         </div>
       </Show>
       <Show when={checking()}>
@@ -61,9 +65,9 @@ export function CleanupBlockersPanel(props: {
       <Show when={!unknown()}>
         <Show when={b().sessions.length}>
           <div class="bc-group"><h4 class="bc-group-title">{tr("Other Zerus sessions use this folder")}</h4>
-            <ul class="bc-list"><For each={b().sessions}>{(name) => <li><span class="ell" title={name}>{name}</span>
-              <button class="btn small" disabled={!props.session(name)} onClick={() => props.open(name)}>{tr("Open")}</button>
-              <Show when={b().next.kind !== "observe_stop"}><button class="btn small" disabled={props.disabled || !props.session(name)} onClick={() => props.archive([name])}>{tr("Archive…")}</button></Show></li>}</For></ul>
+            <CleanupSessions names={b().sessions} session={props.session} path={props.path} disabled={props.disabled}
+              canReview={props.live === "ready" && b().next.kind === "archive"}
+              archive={b().next.kind === "observe_stop" ? undefined : props.archive} />
           </div>
         </Show>
         <Show when={b().programCount || b().hidden}>
