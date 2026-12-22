@@ -28,9 +28,30 @@ hgs --dry-run claude sample-project # show the tmux/SSH command
 ```
 
 Pass an absolute folder path when no alias is configured. `--new` generates a
-fresh session name; `--new -n review` uses your label and rejects an occupied name.
+fresh session name. A plain `--new -n review` still reserves that exact name.
 Arguments after `--` go to the agent or project wrapper. Arbitrary terminal commands
 can run through `hgs`; native lifecycle and Activity functions require an adapter.
+
+On Linux and macOS, New session can start another tracked terminal session
+with the same title, folder and account. Choose Worktree **None** to work
+in the existing folder. Both agents then edit the same files. In the CLI
+use a new detached launch request, for example
+`hgs codex /srv/example --new -n review -d --launch-id "$(uuidgen)"`.
+The original live or saved session keeps its address. If that address is
+occupied, the new session gets a separate address ending in
+`--sid-<session UUID>`. Its visible tag stays `review`. Zerus shows a short
+ID beside that title. A rename edits the title independently.
+
+Use the full address printed by `hgs: started`, a copied session reference
+or `--session-id` for commands. In JSON, `name` is the address and `tag` is
+the visible title. The original unsuffixed address continues to select
+its original holder. The short ID is a visual aid. It cannot select a session.
+Creation checks the full ID before accepting a title from an address.
+A repeated-title launch reserves its request UUID under `session-addresses/`
+before terminal startup. Preserve these receipts with session state. If the
+outcome is uncertain, check the original request in Sessions.
+This keeps addresses unique for older clients and does not enable shared
+storage labels, change native provider launches or change attach and resume.
 
 Inside a session's own terminal (tmux on Linux and macOS, the session host on
 Windows), `hgs` never attaches or switches that terminal, so an agent starts other

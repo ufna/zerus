@@ -1362,6 +1362,7 @@ impl Pump {
             .filter_map(|launch| rows.rows.get(rows.launches.get(launch)?))
             .map(|row| zerus_client_core::creation::BindingSession {
                 launch_id: row.launch_id.clone().unwrap_or_default(),
+                session_id: row.session_id.clone().unwrap_or_default(),
                 cmd: row.notify.cmd.clone(),
                 name: row.name.clone(),
                 state: row.state.clone(),

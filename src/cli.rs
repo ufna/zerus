@@ -4608,7 +4608,7 @@ fn launch(
     } else {
         sanitize(&project)
     };
-    let session = requested_session.unwrap_or_else(|| {
+    let mut session = requested_session.unwrap_or_else(|| {
         format!(
             "{command_name}/{project}{}",
             if options.tag.is_empty() {
@@ -4620,7 +4620,7 @@ fn launch(
     });
     let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
-    let terminal_exists = session_exists(&session);
+    let mut terminal_exists = session_exists(&session);
     let creation = if options.new_only
         && tracked
         && !experimental
@@ -4637,8 +4637,36 @@ fn launch(
     if options.require_creation && creation.is_none() {
         return Err(Error::new(1, state::launch_identity::WRITER_CLOSED));
     }
+    let allocation = tracked.then(state::launch_identity::Allocation::fresh);
+    // Keep the old exact-name contract for callers without a new launch
+    // request. Duplicate titles do not require a shared storage label.
+    let mut separate = None;
+    let mut checked_free = false;
+    if cfg!(any(target_os = "linux", target_os = "macos"))
+        && creation.is_none() && options.new_only && options.detached
+        && options.resume_id.is_none() && !experimental && switch_project.is_none()
+        && !state::parent_link::claimed_launch()
+    {
+        if let (Some(launch), Some(ids)) = (options.launch_id.as_deref(), allocation.as_ref()) {
+            let occupied = terminal_exists || binding_exists(config, &session)?;
+            if let Some(address) = state::launch_identity::address::resolve(&session, launch, ids, occupied)
+                .map_err(|error| Error::new(1, error))?
+            {
+                session = address;
+                if session_exists(&session) {
+                    return Err(Error::new(1, "The new terminal address is already in use."));
+                }
+                terminal_exists = false;
+                separate = Some((launch, ids));
+            }
+            checked_free = true;
+        }
+    }
+    // Both paths have checked the new address. Never fall through to a
+    // saved resume if someone else publishes while preparing the launch.
+    let new_address = creation.is_some() || checked_free;
     let existing = creation.is_none() && terminal_exists;
-    if creation.is_none()
+    if !new_address
         && !options.tag.is_empty()
         && !existing
         && !binding_exists(config, &session)?
@@ -4653,7 +4681,7 @@ fn launch(
     {
         return Err(Error::new(1, "--parent applies only to new sessions; use hgs parent adopt for an existing session"));
     }
-    if creation.is_none()
+    if !new_address
         && explicit_account
         && (existing || (!options.fresh && binding_exists(config, &session)?))
     {
@@ -4666,7 +4694,7 @@ fn launch(
                 .map_err(|error| Error::new(1, error))?;
         }
     }
-    if creation.is_none() && options.new_only && (existing || binding_exists(config, &session)?) {
+    if !new_address && options.new_only && (existing || binding_exists(config, &session)?) {
         return Err(Error::new(
             1,
             format!(
@@ -4687,7 +4715,7 @@ fn launch(
         && !explicit_account
         && options.resume_id.is_none()
         && !existing
-        && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
+        && (new_address || options.fresh || !binding_exists(config, &session)?)
     {
         options.account = crate::accounts::default_account(config, &command_name)?;
         if let Some(id) = &options.account {
@@ -4828,7 +4856,7 @@ fn launch(
         && !existing
         && !auto
         && options.resume_id.is_none()
-        && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
+        && (new_address || options.fresh || !binding_exists(config, &session)?)
         && ["codex", "claude", "kimi", "qwen", "agy", "cursor"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
     }
@@ -4889,7 +4917,7 @@ fn launch(
     environment.extend(account_environment);
     environment.extend(hint_environment);
     environment.extend(platform::gui_env());
-    if creation.is_none()
+    if !new_address
         && !options.fresh
         && (requested_saved || (options.resume_id.is_none() && binding_exists(config, &session)?))
     {
@@ -4923,8 +4951,7 @@ fn launch(
             "An OmniRoute test session requires local session tracking",
         ));
     }
-    let allocation = tracked.then(state::launch_identity::Allocation::fresh);
-    if creation.is_some() && !options.dry {
+    if (creation.is_some() || separate.is_some()) && !options.dry {
         state::launch_identity::helper::require_creation(&executable)
             .map_err(|error| Error::new(1, error))?;
     }
@@ -5074,6 +5101,10 @@ fn launch(
                 id_layout: creation == Some(state::launch_identity::Layout::Id),
             }.prepare(&parent, args)
         });
+        if let Some((launch, ids)) = separate {
+            state::launch_identity::address::reserve(launch, ids, &session)
+                .map_err(|error| Error::new(1, error))?;
+        }
         let rc = terminal().launch(&spec)?.code;
         if rc == 0 {
             if let Some(id) = &options.launch_id {

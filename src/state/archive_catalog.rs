@@ -637,7 +637,9 @@ fn sessions_of(
         let parts: Vec<_> = name.splitn(3, '/').collect();
         let mut row =
             journal::listing_summary(record, false, name_taken.map(|taken| taken(name)), replies);
-        row.as_object_mut().ok_or("invalid archive summary")?.extend(json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":"archived","archive_id":id,"archived_at":at}).as_object().unwrap().clone());
+        let tag = zerus_client_core::creation::addressed_tag(name, string(&record, "session_id"))
+            .or_else(|| parts.get(2).copied());
+        row.as_object_mut().ok_or("invalid archive summary")?.extend(json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":tag,"attached":0,"clients":[],"created":record["created"],"state":"archived","archive_id":id,"archived_at":at}).as_object().unwrap().clone());
         if record["backend"] != "agy" {
             row["resumable"] = json!(!string(record, "conversation_id").is_empty());
         }

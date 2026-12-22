@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store";
 import type { ActionRow } from "../ui/sessions/actions-ui";
 import type { Session } from "../ui/sessions/types";
 import { catalog } from "./catalog";
+import { visibleName } from "../ui/sessions/session-address";
 
 // Titles are presentation only. All commands, drafts, filters and grouping
 // continue using the authoritative catalog until the same row is updated.
@@ -25,7 +26,8 @@ export function previewRename(row: ActionRow, name: string): () => void {
       pending.delete(key);
       setTitles(key, undefined);
     });
-    setTitles(key, name.slice(name.lastIndexOf("/") + 1));
+    const label = visibleName({ name, sessionId });
+    setTitles(key, label.slice(label.lastIndexOf("/") + 1));
     createComputed(() => {
       const current = catalog.rows[key];
       if (!current || current.name !== before || current.runId !== runId || current.sessionId !== sessionId) dispose();

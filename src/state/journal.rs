@@ -981,6 +981,11 @@ fn observed_summary(
     }
     if !string(record, "session_id").is_empty() {
         output["session_id"] = record["session_id"].clone();
+        if let Some(title) = zerus_client_core::creation::addressed_tag(
+            string(record, "name"), string(record, "session_id"),
+        ) {
+            output["tag"] = json!(title);
+        }
     }
     if let Some(parent) = parent_link::listed(record) {
         output["parent"] = parent;

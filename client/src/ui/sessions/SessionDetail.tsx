@@ -1,3 +1,4 @@
+import { shortSessionId } from "./session-address";
 import { sessionTitle } from "../../store/rename";
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createResource, createSignal, lazy, on, onCleanup, untrack } from "solid-js";
 import { tr } from "../../i18n";
@@ -159,6 +160,7 @@ function Header() {
               onClick={() => { feed.back = true; setPage("dashboard"); }}><Icon name="chevron-left" size={16} /></button>
           </Show>
           <h1 class="ell" title={sessionTitle(s()) === s().name ? s().name : sessionTitle(s()) + "\n" + s().name}>{s().project} / {sessionTitle(s())}<Show when={subagentOpen()}> / {s().subagents?.find((k) => k.id === subagentOpen())?.name}</Show></h1>
+          <Show when={shortSessionId(s())}>{(id) => <small class="session-address-id" title={s().name}>{id()}</small>}</Show>
           <ShowInListButton />
           <Show when={s().computer !== "" && statusOf(s()) === "working" && !activity.loaded()}><span class="busy-arc" title={tr("Waiting for the remote read")} /></Show>
         </div>

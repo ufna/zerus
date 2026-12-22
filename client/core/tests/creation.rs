@@ -14,6 +14,32 @@ fn id(n: u64) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
 }
 
+#[test]
+fn repeated_titles_match_only_their_own_full_session_id() {
+    let base = "codex/example/Review changes";
+    let name = addressed_name(base, &id(2)).unwrap();
+    assert!(addressed_name(base, "unknown").is_none());
+    assert!(addressed_name(&format!("{base}{}", "a".repeat(512)), &id(2)).is_none());
+    assert_eq!(addressed_tag(&name, &id(2)), Some("Review changes"));
+    assert_eq!(addressed_tag(&name, &id(3)), None);
+    let listed = binding_listing(Exit::Code {
+        code: 0,
+        stdout: serde_json::to_vec(&json!({"ok":true,"sessions":[
+            {"name":name,"session_id":id(2),"launch_id":id(1),"cmd":"codex"},
+            {"name":name,"session_id":id(3),"tag":"Review changes"},
+            {"name":name,"tag":"Review changes"}
+        ]}))
+        .unwrap(),
+        stderr: String::new(),
+    })
+    .unwrap();
+    assert!(listed.sessions[0].matches_tag("Review changes"));
+    assert!(!listed.sessions[0].matches_tag("Review"));
+    assert!(!listed.sessions[1].matches_tag("Review changes"));
+    assert!(!listed.sessions[2].matches_tag("Review changes"));
+    assert_eq!(listed.sessions[0].name, name);
+}
+
 struct Places {
     projects: Vec<Project>,
     placed: Vec<Placed>,

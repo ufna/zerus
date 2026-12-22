@@ -2,6 +2,7 @@ import type { Details } from "../../types";
 import type { BatchAnswer, BatchConfirmation } from "./selection";
 import { isRetiredAgy, processMayBeLive, type Session } from "./types";
 import { tr, trNoop } from "../../i18n";
+import { addressSuffix } from "./session-address";
 
 // Which session actions are offered and with which words, after the Qt
 // SessionsWindow: the header actions (3884-3912), the context menu
@@ -323,19 +324,32 @@ export function tagProblem(tag: string): string | undefined {
   return undefined;
 }
 
-/** The rename dialog's check: the tag rule, then a live name already used on that computer. */
-export function renameProblem(tag: string, s: Pick<ActionRow, "key" | "computer" | "name" | "machine" | "state">,
-  rows: Iterable<Pick<Session, "key" | "computer" | "name" | "state">>): string | undefined {
+type RenameRow = Pick<ActionRow, "key" | "computer" | "name" | "machine" | "state" | "sessionId">
+  & Partial<Pick<ActionRow, "cmd" | "tracked">>;
+type RenamePeer = Pick<Session, "key" | "computer" | "name" | "state">;
+
+/** Preserve an existing ID across renames. A tracked terminal can also
+ * take a visible title another row holds by retaining its own ID in the address. */
+export function renameAddress(tag: string, s: RenameRow, rows: Iterable<RenamePeer>): string | undefined {
+  const name = renameParts(s.name).prefix + tag;
+  const scoped = s.sessionId ? name + "--sid-" + s.sessionId : "";
+  let occupied = false;
+  let scopedOccupied = false;
+  for (const other of rows) {
+    if (other.computer !== s.computer || other.key === s.key || other.state === "archived") continue;
+    if (other.name === name) occupied = true;
+    if (other.name === scoped) scopedOccupied = true;
+  }
+  if (addressSuffix(s)) return scopedOccupied ? undefined : scoped;
+  if (!occupied || s.state === "archived") return name;
+  if (scopedOccupied || !s.tracked || !s.cmd || ["dsh", "opencode", "sh"].includes(s.cmd)) return undefined;
+  return addressSuffix({ name: scoped, sessionId: s.sessionId }) ? scoped : undefined;
+}
+
+export function renameProblem(tag: string, s: RenameRow, rows: Iterable<RenamePeer>): string | undefined {
   const invalid = tagProblem(tag);
   if (invalid) return invalid;
-  if (s.state === "archived") return undefined;
-  const name = renameParts(s.name).prefix + tag;
-  for (const other of rows) {
-    if (other.computer === s.computer && other.key !== s.key && other.state !== "archived" && other.name === name) {
-      return tr("This name is already in use on %1.", s.machine);
-    }
-  }
-  return undefined;
+  return renameAddress(tag, s, rows) ? undefined : tr("This name is already in use on %1.", s.machine);
 }
 
 const text = (v: unknown) => (typeof v === "string" ? v : "");

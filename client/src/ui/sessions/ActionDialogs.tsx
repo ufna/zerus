@@ -1,5 +1,6 @@
 import { createTaskImpact, impactProject } from "./SessionTaskImpact";
 import { previewRename } from "../../store/rename";
+import { visibleName } from "./session-address";
 import { TextInput } from "../lib/TextField";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, lazy, onCleanup, onMount, untrack } from "solid-js";
 import { Icon } from "../lib/icons";
@@ -12,7 +13,7 @@ import { cancelRestoreFollow, forgetArchived, refreshArchiveWhenDone, restoreSes
 import type { MenuEntry } from "../../store/ui";
 import type { Details, Outcome } from "../../types";
 import { isRetiredAgy, type Session } from "./types";
-import { FRESH_CHANGED, STATE_CHANGED, archiveNameOccupied, canStartStopped, FRESH_TIP, copyState, shellLaunch, dialogReducer, freshCopy, freshEntry, freshStillValid, menuState, notificationsState, renameParts, renameProblem, forgetArchivedCopy, forgetCopy, forgetOpening, snapshotOf, terminateCopy, terminates, type ForgetScope, type ActionRow, type DialogEvent } from "./actions-ui";
+import { FRESH_CHANGED, STATE_CHANGED, archiveNameOccupied, canStartStopped, FRESH_TIP, copyState, shellLaunch, dialogReducer, freshCopy, freshEntry, freshStillValid, menuState, notificationsState, renameAddress, renameParts, renameProblem, tagProblem, forgetArchivedCopy, forgetCopy, forgetOpening, snapshotOf, terminateCopy, terminates, type ForgetScope, type ActionRow, type DialogEvent } from "./actions-ui";
 import { archiveFolder, canKeepOnArchive, type BatchAnswer, type BatchConfirmation, type SelectionRow } from "./selection";
 import { childChoiceText, childHintText, childKillText, childLineText, childStayText, childStoppedText, killedByTerminate, stoppedChild, type ChildAction, type ChildOffer } from "./end-children";
 import { terminationCleanupOffer, terminationCleanupCancel } from "../../bridge";
@@ -227,7 +228,7 @@ export async function renameSession(row: ActionRow, newName: string): Promise<Ou
 
 /** Qt's rename dialog: the agent and project stay; only the tag after them is edited. */
 function RenameDialog(props: { row: ActionRow; close: () => void }) {
-  const { prefix, tag: oldTag } = renameParts(props.row.name);
+  const { prefix, tag: oldTag } = renameParts(visibleName(props.row));
   const [value, setValue] = createSignal(oldTag);
   // Checked as the text changes; the listed names are read then, not followed.
   const problem = createMemo(() => {
@@ -237,9 +238,11 @@ function RenameDialog(props: { row: ActionRow; close: () => void }) {
   const submit = (e?: Event) => {
     e?.preventDefault();
     const tag = value();
-    if (tag === oldTag || renameProblem(tag, props.row, listedRows())) return;
+    if (tag === oldTag || tagProblem(tag)) return;
+    const address = renameAddress(tag, props.row, listedRows());
+    if (!address) return;
     props.close();
-    void renameSession(props.row, prefix + tag);
+    void renameSession(props.row, address);
   };
   return (
     <form onSubmit={submit}>

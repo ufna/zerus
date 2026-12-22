@@ -1,3 +1,4 @@
+import { shortSessionId } from "./session-address";
 import { ResizeHandle } from "../components/ResizeHandle";
 import { sessionTitle } from "../../store/rename";
 import { TextInput } from "../lib/TextField";
@@ -1324,7 +1325,7 @@ function StripTile(props: { row: Extract<Row, { type: "card" }>; list: RowSource
             <Show when={optionalCount()}><i class="st-question" classList={{ muted: !!s().muted }}>?</i></Show>
           </span>
         </span>
-        <span class="st-name">{sessionTitle(s())}</span>
+        <span class="st-name">{sessionTitle(s())}<Show when={shortSessionId(s())}>{(id) => <small class="session-address-id" title={s().name}>{id()}</small>}</Show></span>
         <span class="st-state" data-tone={kind()}>{stripCaption(s())}</span>
       </span>
     </div>

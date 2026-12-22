@@ -2,6 +2,7 @@
 """Selected account survives native tmux startup, pause/resume and provider fork."""
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import unittest
 import subprocess
@@ -13,6 +14,90 @@ test_pause.HGS = Path(os.environ.get('HGS_TEST_BIN', Path(__file__).resolve().pa
 
 class AccountLifecycle(test_fork.Base):
     fork = test_fork.Forks.fork
+
+    @unittest.skipUnless(os.sys.platform in ("linux", "darwin"), "Unix terminal addresses")
+    def test_concurrent_repeated_title_reserves_one_address_per_launch(self):
+        first = self.start('codex', 'Review', '--new', '--account', 'native-codex')
+        original = self.binding(first)
+        launch = str(uuid.uuid4())
+        different = str(uuid.uuid4())
+
+        def start(request):
+            return subprocess.run([str(test_pause.HGS), 'codex', 'p', '-n', 'Review',
+                                   '--new', '--account', 'native-codex', '--launch-id', request, '-d'],
+                                  env=self.env, capture_output=True, text=True, timeout=20)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(start, [launch, launch, different]))
+        self.assertEqual(sorted(r.returncode for r in results[:2]), [0, 1], results)
+        self.assertEqual(results[2].returncode, 0, results[2].stderr)
+        names = {r.stdout.split('hgs: started ')[-1].strip() for r in results if r.returncode == 0}
+        self.assertEqual(len(names), 2)
+        for name in names:
+            self.wait(lambda: self.binding(name).get('conversation_id'))
+        self.assertEqual({self.binding(name)['launch_id'] for name in names}, {launch, different})
+        self.assertEqual(self.binding(first)['run_id'], original['run_id'])
+        self.assertEqual({r['name'] for r in json.loads(self.hgs('ls', '--local', '--json'))['sessions']},
+                         names | {first})
+
+    @unittest.skipUnless(os.sys.platform in ("linux", "darwin"), "Unix terminal addresses")
+    def test_desktop_repeated_title_keeps_independent_sessions_in_one_folder(self):
+        args = ('codex', str(self.project), '--new', '-n', 'Review', '-d',
+                '--account', 'native-codex', '--launch-id')
+
+        def create(launch):
+            output = self.hgs(*args, launch)
+            self.assertIn('hgs: started ', output)
+            name = output.split('hgs: started ')[-1].strip()
+            self.wait(lambda: self.binding(name).get('conversation_id'))
+            record = self.binding(name)
+            self.assertEqual(record['launch_id'], launch)
+            self.assertEqual(record['account_id'], 'native-codex')
+            return name, record
+
+        first, source = create(str(uuid.uuid4()))
+        self.hgs('pause', first)
+        saved = self.binding(first)
+        second_launch = str(uuid.uuid4())
+        second, other = create(second_launch)
+        self.assertEqual(second, first + '--sid-' + other['session_id'])
+        self.assertEqual(self.binding(first), saved)
+        self.hgs(*args, second_launch, rc=1)
+        self.hgs(*args, source['launch_id'], rc=1)
+        self.resume(first)
+        third, extra = create(str(uuid.uuid4()))
+        self.assertEqual(third, first + '--sid-' + extra['session_id'])
+        for field in ('session_id', 'run_id', 'conversation_id', 'journal_name'):
+            self.assertEqual(len({record[field] for record in (source, other, extra)}), 3)
+
+        def rows():
+            return json.loads(self.hgs('ls', '--json', '--local'))['sessions']
+
+        live = rows()
+        self.assertEqual({row['name'] for row in live}, {first, second, third})
+        self.assertEqual({row['tag'] for row in live}, {'Review'})
+        self.assertEqual(len({row['project'] for row in live}), 1)
+        self.assertEqual(len({row['cwd'] for row in live}), 1)
+        for record in (source, other, extra):
+            selected = json.loads(self.hgs('inspect', '--session-id', record['session_id']))
+            self.assertEqual(selected['conversation_id'], record['conversation_id'])
+
+        sid = other['session_id']
+        renamed = first.rsplit('/', 1)[0] + '/Review again--sid-' + sid
+        self.hgs('rename', '--session-id', sid, renamed)
+        self.hgs('pause', renamed)
+        self.hgs('archive', renamed)
+        archived = next(row for row in rows() if row['name'] == renamed)
+        self.assertEqual(archived['tag'], 'Review again')
+        self.hgs('resume', renamed, '--archive', archived['archive_id'], '-d')
+        self.wait(lambda: self.binding(renamed).get('activity') == 'idle')
+        for name, record in ((first, source), (renamed, other), (third, extra)):
+            current = self.binding(name)
+            for key in ('session_id', 'conversation_id', 'account_id'):
+                self.assertEqual(current[key], record[key])
+        self.assertEqual(self.binding(third)['run_id'], extra['run_id'])
+        self.hgs(*args, second_launch, rc=1)
+
     def test_initial_project_inference_keeps_the_exact_native_binding_locked(self):
         import shutil
         real_git = shutil.which('git', path=self.env['PATH'])
