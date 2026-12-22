@@ -63,6 +63,32 @@ impl Destination {
     pub(super) fn anchor(&self) -> &Directory {
         &self.anchor
     }
+
+    /// Two rollouts often share a previously missing year, month or day.
+    /// Advance the pin only through directories this very transfer created.
+    pub(super) fn shared(&self, created: &[Directory]) -> Result<Option<Self>> {
+        self.verify()?;
+        let mut path = self.anchor.path.clone();
+        let mut selected = self.selected.clone();
+        let mut result = None;
+        for (index, name) in self.missing.iter().enumerate() {
+            path.push(name);
+            let Some(held) = created.iter().find(|dir| dir.path == path) else {
+                break;
+            };
+            selected.push(name);
+            let anchor = Directory::open(&path)?;
+            if anchor.object()? != held.object()? {
+                return Err("The shared conversation directory changed".into());
+            }
+            result = Some(Self {
+                anchor,
+                selected: selected.clone(),
+                missing: self.missing[index + 1..].to_vec(),
+            });
+        }
+        Ok(result)
+    }
     pub(super) fn open(&self) -> Result<Vec<Directory>> {
         self.open_after(|| Ok(()))
     }
