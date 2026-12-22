@@ -27,6 +27,8 @@ impl Scratch {
         Self::with_prefix("zerus-mobile-windows-")
     }
     fn with_prefix(prefix: &str) -> Self {
+        // The integration test process creates private files before launching the connector.
+        zerus_windows_private::own_new_files().unwrap();
         let owner = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
         let path = owner.path().join("private");
         zerus_windows_private::directory(&path, true).unwrap();

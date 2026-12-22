@@ -74,6 +74,8 @@ mod tests {
 
     #[test]
     fn stderr_capture_refuses_an_existing_private_file_without_changing_it() {
+        #[cfg(windows)]
+        zerus_windows_private::own_new_files().unwrap();
         let fixture = tempfile::tempdir().unwrap();
         let private = fixture.path().join("private");
         crate::fsguard::create_directory(&private).unwrap();
