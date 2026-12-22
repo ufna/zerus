@@ -1008,6 +1008,10 @@ highest-version agreement rule still apply.
 Every terminal case uses that same selected image. Historical package records in
 `scripts/ci/agent-compatibility.json` remain evidence for separately selected old
 fixtures; ordinary CI and the daily upstream report do not execute those versions.
+The daily Linux report runs four Codex cases, Claude Code and OpenCode
+sequentially. Their individual deadlines total 58 minutes. The capture step
+allows 75 minutes including discovery and probes. The job allows 90 minutes
+including the CLI build and evidence upload.
 Targets are `linux-x64`, `linux-x64-baseline`, `darwin-arm64` and `win32-x64`.
 From 2.1.304 Claude also
 records each API request as an `api-request-blob` transcript row and can defer

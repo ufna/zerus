@@ -444,10 +444,7 @@ pub(super) fn owner_key(record: &Value) -> String {
     label_key(string(record, "name"))
 }
 
-/// The SHA-256 of `name`, the key of a legacy session's files.
-pub(super) fn label_key(name: &str) -> String {
-    format!("{:x}", Sha256::digest(name.as_bytes()))
-}
+pub(super) use super::listing_fields::label_key;
 
 /// Whether a live or saved terminal session holds `name`, at its label path
 /// or in the root ID layout. Native providers use this to exclude terminals,

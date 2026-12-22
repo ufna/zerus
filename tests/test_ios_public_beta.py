@@ -357,6 +357,66 @@ class RequestsAndWorkflow(unittest.TestCase):
         for result in ({'data': [], 'links': {'next': 'https://foreign.example'}}, {'data': [{}]*201}):
             with patch.object(client, 'request', return_value=result), self.assertRaises(beta.Refusal): client.collection('/v1/builds', {'limit': '200'})
 
+    def test_latest_status_reads_one_build_and_finds_membership_on_page_two(self):
+        client = beta.Client(Path('/key'))
+        fixture = FakeASC(member=True, review='APPROVED')
+        group = '/v1/betaGroups/group-1/builds'
+        requests = []
+        def read(method, path, query=None):
+            self.assertEqual(method, 'GET')
+            requests.append((path, query))
+            if query is None:
+                return fixture.request(method, path)
+            if path == group and 'cursor' not in query:
+                return {'data': [row('builds', 'older')], 'links': {
+                    'next': beta.ORIGIN + group + '?limit=200&cursor=two%2B%3D'}}
+            rows, included = fixture.collection(path, query)
+            page = {'data': rows, 'included': included}
+            if path == '/v1/builds':
+                page['links'] = {'next': beta.ORIGIN + path + '?cursor=older'}
+                page['meta'] = {'paging': {'total': 14}}
+            return page
+        monitor = beta.Monitor(client, fixture.version)
+        with patch.object(client, 'request', side_effect=read):
+            monitor.snapshot()
+            monitor.health()
+        self.assertEqual([q for p, q in requests if p == group],
+                         [{'limit': '200'}, {'limit': '200', 'cursor': 'two+='}])
+        self.assertEqual(sum(p == '/v1/builds' for p, _ in requests), 1)
+        self.assertEqual(monitor.number, fixture.number)
+        self.assertTrue(monitor.member)
+
+    def test_only_the_ordered_latest_read_may_ignore_older_builds(self):
+        page = {'data': [row('builds', 'one')], 'links': {'next': beta.ORIGIN + '/v1/builds?cursor=two'}}
+        for query in ({'limit': '1'}, {'limit': '1', 'sort': '-uploadedDate', 'filter[version]': '42'},
+                      {'limit': '2', 'sort': '-uploadedDate'}):
+            client = beta.Client(Path('/key'))
+            with patch.object(client, 'request', return_value=page), self.assertRaises(beta.Refusal):
+                client.collection('/v1/builds', query)
+
+    def test_group_pages_never_redirect_or_change_the_request(self):
+        client = beta.Client(Path('/key'))
+        path = '/v1/betaGroups/group-1/builds'
+        base = beta.ORIGIN + path
+        for link in ['https://foreign.example' + path + '?cursor=a', base + '/../builds?cursor=a',
+                     base + '?cursor=a&cursor=b', base + '?limit=1&cursor=a', base + '?cursor=',
+                     base + '?cursor=a&filter=x', base + '?cursor=a#other', base + '?cursor=%0a', 1]:
+            page = {'data': [row('builds', 'one')], 'links': {'next': link}}
+            with patch.object(client, 'request', return_value=page) as read, self.assertRaises(beta.Refusal):
+                client.collection(path, {'limit': '200'})
+            self.assertEqual(read.call_count, 1)
+
+    def test_incomplete_group_pages_never_prove_absence(self):
+        client = beta.Client(Path('/key'))
+        path = '/v1/betaGroups/group-1/builds'
+        def page(cursor):
+            return {'data': [row('builds', str(cursor))],
+                    'links': {'next': beta.ORIGIN + path + '?cursor=' + str(cursor)}}
+        partial = {'data': [row('builds', 'one')], 'meta': {'paging': {'total': 2}}}
+        for pages in ([page(1), page(1)], [page(i) for i in range(5)], [page(1), {'data': []}], [partial]):
+            with patch.object(client, 'request', side_effect=pages), self.assertRaises(beta.Refusal):
+                client.collection(path, {'limit': '200'})
+
     def test_non_main_refuses_before_keys_and_network(self):
         with patch.object(sys, 'argv', ['ios-public-beta.py', 'status']), patch.dict(os.environ, {'GITHUB_REPOSITORY': 'ufna/zerus', 'GITHUB_REF': 'refs/pull/1/merge', 'ASC_KEY_ID': 'ABCDEFGH12', 'ASC_ISSUER_ID': '11111111-1111-4111-8111-111111111111', 'ASC_KEY': 'synthetic-key'}, clear=True), patch.object(beta, 'Client') as client, patch.object(beta.tempfile, 'TemporaryDirectory') as key, patch('sys.stdout', io.StringIO()):
             self.assertEqual(beta.main(), 1)

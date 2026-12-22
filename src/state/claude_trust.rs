@@ -67,6 +67,7 @@ impl Panel {
 
 /// Read the exact scope and affirmative label from the two native worktree
 /// disclosures. The launch policy independently verifies the root with Git.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn repository_choice(item: &Value, checkout: &str) -> Option<&'static str> {
     if item["question"] != "Trust this Git repository?" || !root_path(checkout) { return None; }
     let (_, body) = item["body"].as_str()?.split_once("\n\n")?;

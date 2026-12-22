@@ -4,6 +4,8 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::Read;
 
+#[path = "../../../../../../src/state/listing_fields.rs"]
+mod listing_fields;
 #[path = "../../../../../../src/state/public_listing.rs"]
 mod public_listing;
 

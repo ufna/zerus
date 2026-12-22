@@ -1027,6 +1027,17 @@ class AgentCompatibility(unittest.TestCase):
         self.assertIn('persist-credentials: false', workflow)
         self.assertIn('retention-days: 3', workflow)
 
+    def test_upstream_job_covers_the_sequential_linux_cases_and_setup(self):
+        workflow = (ROOT / '.github/workflows/agent-upstream.yml').read_text()
+        job, steps = workflow.split('    steps:', 1)
+        capture = steps.split('run: python3 scripts/ci/agent-compatibility.py --latest', 1)[0].rsplit('      - ', 1)[1]
+        def seconds(block):
+            return 60 * int(block.split('timeout-minutes:', 1)[1].splitlines()[0])
+        cases = sum(spec['timeout'] * (4 if name == 'codex' else 1)
+                    for name, spec in compat.AGENTS.items())
+        self.assertGreaterEqual(seconds(capture), cases + 10 * 60)
+        self.assertGreaterEqual(seconds(job), seconds(capture) + 15 * 60)
+
 
     def test_teams_contract_runs_one_case_of_its_own_class_and_bound(self):
         for agent in ('claude', 'codex'):

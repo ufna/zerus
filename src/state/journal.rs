@@ -77,23 +77,7 @@ pub(super) fn pasted_text(text: &str) -> std::borrow::Cow<'_, str> {
     result.into()
 }
 
-pub(super) fn clipped(value: &Value, limit: usize) -> String {
-    let Some(value) = value.as_str() else {
-        return String::new();
-    };
-    static ANSI: OnceLock<regex::Regex> = OnceLock::new();
-    let stripped = ANSI
-        .get_or_init(|| regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap())
-        .replace_all(value, "");
-    let mut characters = stripped
-        .chars()
-        .filter(|c| *c == '\n' || *c == '\t' || *c >= ' ');
-    let mut result: String = characters.by_ref().take(limit).collect();
-    if characters.next().is_some() {
-        result.push('…');
-    }
-    result
-}
+pub(super) use super::listing_fields::clipped;
 
 /// Claude hands finished background work and other sessions' messages to the
 /// agent as a "user" prompt made of XML envelopes the person never wrote: task

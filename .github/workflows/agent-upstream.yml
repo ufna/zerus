@@ -17,7 +17,8 @@ jobs:
   canary:
     if: github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Leave time for the CLI and Effort image build and evidence upload.
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: 2
     steps:
@@ -37,6 +38,9 @@ jobs:
             --hgs "$GITHUB_WORKSPACE/target/debug/hgs" --image "$GITHUB_WORKSPACE/target/debug/hgs-effort-seed" \
             --receipt "$GITHUB_WORKSPACE/target/debug/hgs-effort-seed.json"
       - name: Discover releases and capture latest Codex, Claude Code and OpenCode capabilities
+        # Sequential suites allow 4 x 420s for Codex, 1200s for Claude and
+        # 600s for OpenCode. Discovery, downloads and probes add to those 58m.
+        timeout-minutes: 75
         run: python3 scripts/ci/agent-compatibility.py --latest
       - name: Retain public compatibility evidence
         if: always()

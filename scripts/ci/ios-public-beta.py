@@ -21,6 +21,7 @@ SPEC = importlib.util.spec_from_file_location('asc_preflight', Path(__file__).wi
 ASC = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ASC)
 ORIGIN = 'https://api.appstoreconnect.apple.com'
+GROUP_PAGES = 5
 REVIEW_STATES = {'WAITING_FOR_REVIEW', 'IN_REVIEW', 'REJECTED', 'APPROVED'}
 EXTERNAL_STATES = {'PROCESSING', 'PROCESSING_EXCEPTION', 'MISSING_EXPORT_COMPLIANCE', 'READY_FOR_BETA_TESTING',
                    'IN_BETA_TESTING', 'EXPIRED', 'READY_FOR_BETA_SUBMISSION', 'IN_EXPORT_COMPLIANCE_REVIEW',
@@ -63,6 +64,24 @@ class HTTPRefusal(Refusal):
     def __init__(self, method, status):
         self.status = status if type(status) is int and 100 <= status <= 599 else 0
         super().__init__(f'ASC {method} refused (HTTP {self.status}); no response details logged')
+
+
+def group_cursor(path, link):
+    """Extract only the cursor. Every GET uses the original group path and limit."""
+    error = 'Invalid ASC group builds continuation'
+    prefix = ORIGIN + path + '?'
+    require(isinstance(link, str) and len(link) <= 4096 and link.startswith(prefix)
+            and '#' not in link and link.isprintable() and not re.search(r'%(?![0-9a-fA-F]{2})', link), error)
+    try:
+        pairs = urllib.parse.parse_qsl(link[len(prefix):], keep_blank_values=True,
+                                      strict_parsing=True, errors='strict', max_num_fields=2)
+    except ValueError:
+        raise Refusal(error) from None
+    fields = dict(pairs)
+    cursor = fields.get('cursor')
+    require(len(fields) == len(pairs) and fields.keys() <= {'limit', 'cursor'}
+            and fields.get('limit', '200') == '200' and cursor and cursor.isprintable(), error)
+    return cursor
 
 
 class Client:
@@ -108,11 +127,41 @@ class Client:
             raise Refusal(f'ASC {method} outcome unavailable; no response details logged') from None
 
     def collection(self, path, query):
-        result = self.request('GET', path, query)
-        rows = result.get('data')
-        require(isinstance(rows, list) and len(rows) <= 200 and not result.get('links', {}).get('next'),
-                'ASC collection is incomplete or exceeds 200 resources')
-        return rows, result.get('included', [])
+        latest = (self.readonly and path == '/v1/builds' and query.get('sort') == '-uploadedDate'
+                  and query.get('limit') == '1' and 'filter[version]' not in query
+                  and query.get('filter[app]') and query.get('filter[preReleaseVersion.version]')
+                  and query.get('filter[preReleaseVersion.platform]') == 'IOS')
+        group = re.fullmatch(r'/v1/betaGroups/[A-Za-z0-9-]+/builds', path) and query == {'limit': '200'}
+        rows, included, seen = [], [], set()
+        total = None
+        for _ in range(GROUP_PAGES if group else 1):
+            result = self.request('GET', path, query)
+            page, links = result.get('data'), result.get('links', {})
+            extra = result.get('included', [])
+            require(isinstance(page, list) and len(page) <= int(query['limit'])
+                    and isinstance(links, dict) and isinstance(extra, list), 'Malformed ASC collection')
+            more = links.get('next')
+            require(page or (not seen and more is None), 'Incomplete ASC collection')
+            rows.extend(page)
+            included.extend(extra)
+            paging = result.get('meta', {}).get('paging', {})
+            if 'total' in paging:
+                count = paging['total']
+                require(type(count) is int and count >= len(rows) and total in (None, count),
+                        'Inconsistent ASC collection size')
+                total = count
+            # The scheduled status query requests only the newest upload.
+            # A continuation there names older builds, not a second candidate.
+            if more is None or latest:
+                require(total is None or len(rows) == (min(total, 1) if latest else total),
+                        'Incomplete ASC collection')
+                return rows, included
+            require(group, 'ASC exact lookup returned more than one page')
+            cursor = group_cursor(path, more)
+            require(cursor not in seen, 'Repeated ASC group builds cursor')
+            seen.add(cursor)
+            query = dict(query, cursor=cursor)
+        raise Refusal('ASC group builds exceeded the page limit')
 
 
 def age_hours(value, now):

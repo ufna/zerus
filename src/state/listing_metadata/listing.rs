@@ -1325,9 +1325,9 @@ pub(in crate::state) fn merge(
                     parents.insert(key, facts.clone());
                     pair.push(facts);
                 } else if let Some(archived) = archived.iter().find(|candidate| {
-                    !string(&link, "session_id").is_empty()
+                    !string(link, "session_id").is_empty()
                         && candidate["session_id"] == link["session_id"]
-                        || string(&link, "session_id").is_empty()
+                        || string(link, "session_id").is_empty()
                             && string(candidate, "session_id").is_empty()
                             && candidate["conversation_id"] == link["conversation_id"]
                 }) {

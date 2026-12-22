@@ -18,6 +18,7 @@ mod record_source;
 pub(crate) mod archive_catalog;
 mod archive_references;
 mod claude_trust;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) use claude_trust::repository_choice as claude_repository_choice;
 mod claude_permission;
 mod claude_resume;
@@ -223,6 +224,7 @@ mod provider_messages;
 mod provider_binding;
 mod processes;
 mod prompt_suggestion;
+mod listing_fields;
 mod public_listing;
 mod question_terminal;
 mod questions;
