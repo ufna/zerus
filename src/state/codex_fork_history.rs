@@ -65,6 +65,7 @@ fn base(header: &Value) -> Result<Option<Base<'_>>> {
 }
 
 pub(super) struct Source {
+    pub path: PathBuf,
     pub thread: String,
     pub label: String,
     pub file: File,
@@ -179,7 +180,7 @@ fn label(record: &Value, id: &str) -> String {
     format!("Codex {id}")
 }
 
-fn named(path: &Path, thread: &str) -> bool {
+pub(super) fn named(path: &Path, thread: &str) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
@@ -305,6 +306,7 @@ fn open_source(
     directory.verify()?;
     Ok((
         Source {
+            path,
             thread: base.thread.to_owned(),
             label: label(record, base.thread),
             file,

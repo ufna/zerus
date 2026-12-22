@@ -4322,8 +4322,18 @@ Another account of the same Claude or Codex session continues the conversation
 itself, with no first message. Before launching the target, the conversation
 file is copied into that account's profile where its agent looks for it
 (Claude's project folder of the session's folder, Codex's dated `sessions`
-folder). The source is only read and checked unchanged; an identical copy there
-is reused and a different one refuses. A native fork then starts there with the
+folder). Zerus checks that the original stays unchanged and reuses an identical
+copy. For a paginated Codex fork, Switch also checks its parent chain and copies
+only the history up to each fork point, oldest first. Later messages on those
+branches stay behind. A longer parent already on the destination can be reused
+if its inherited portion matches exactly. Missing or invalid inherited history
+stops the switch before launch.
+
+If an earlier Switch left a shorter copy of the current paginated Codex
+conversation, Zerus checks that it matches the beginning of the original
+through a complete record. It leaves the shorter copy untouched and forks a
+new private snapshot with its own native ID. Divergent copies refuse the switch.
+A native fork then starts there with the
 session's own recipe (model, permissions and folder stay) and the other
 account, named as `hgs fork` names it, and its Activity shows the earlier
 history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with

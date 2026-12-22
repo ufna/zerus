@@ -4,7 +4,9 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
+mod ancestry;
 mod destination;
+use crate::state::repositories::directory::Directory;
 
 const IO_TIME: Duration = Duration::from_secs(10);
 
@@ -144,6 +146,7 @@ pub(in crate::state) fn read_regular(
 ) -> Result<String> {
     read_opened(
         regular(path, budget)?,
+        None,
         budget,
         || regular(path, budget),
         &mut consume,
@@ -152,6 +155,7 @@ pub(in crate::state) fn read_regular(
 
 fn read_opened(
     (mut file, before): (std::fs::File, Stamp),
+    prefix: Option<u64>,
     budget: &Budget,
     reopen: impl FnOnce() -> Result<(std::fs::File, Stamp)>,
     consume: &mut impl FnMut(&[u8]) -> Result<()>,
@@ -159,9 +163,13 @@ fn read_opened(
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
-    while total < before.bytes {
+    let bytes = prefix.unwrap_or(before.bytes);
+    if bytes > before.bytes {
+        return Err("The conversation is shorter than its inherited history".into());
+    }
+    while total < bytes {
         budget.check()?;
-        let remaining = (before.bytes - total).min(buffer.len() as u64) as usize;
+        let remaining = (bytes - total).min(buffer.len() as u64) as usize;
         let count = file
             .read(&mut buffer[..remaining])
             .map_err(|e| e.to_string())?;
@@ -177,7 +185,7 @@ fn read_opened(
     let (identity, metadata) =
         crate::platform::FileIdentity::with_metadata(&file).map_err(|e| e.to_string())?;
     let (_, current) = reopen()?;
-    if total != before.bytes
+    if total != bytes
         || metadata.len() != before.bytes
         || identity != before.identity
         || current != before
@@ -199,11 +207,20 @@ fn digest_pinned(
     budget: &Budget,
     open: impl Fn() -> Result<(std::fs::File, Stamp)>,
 ) -> Result<String> {
+    digest_prefix(stamp, None, budget, open)
+}
+
+fn digest_prefix(
+    stamp: Stamp,
+    prefix: Option<u64>,
+    budget: &Budget,
+    open: impl Fn() -> Result<(std::fs::File, Stamp)>,
+) -> Result<String> {
     let opened = open()?;
     if opened.1 != stamp {
         return Err("the conversation changed between checks".into());
     }
-    read_opened(opened, budget, open, &mut |_| Ok(()))
+    read_opened(opened, prefix, budget, open, &mut |_| Ok(()))
 }
 
 fn regular_at(
@@ -248,12 +265,26 @@ pub(in crate::state) struct Prepared {
     destination: Option<Stamp>,
     _destination_file: Option<std::fs::File>,
     directory: destination::Destination,
+    // Parents are copied oldest first, and only up to the native fork cut.
+    ancestors: Vec<Prepared>,
+    prefix: Option<u64>,
+    snapshot: Option<ancestry::Snapshot>,
 }
 
 impl Prepared {
     #[cfg(target_os = "linux")]
     pub(super) fn bytes(&self) -> u64 {
-        self.source_stamp.bytes
+        self.ancestors.iter().fold(self.source_stamp.bytes, |bytes, ancestor| {
+            bytes.saturating_add(ancestor.copy_len())
+        })
+    }
+
+    fn copy_len(&self) -> u64 {
+        self.prefix.unwrap_or(self.source_stamp.bytes)
+    }
+
+    pub(in crate::state) fn snapshot_id(&self) -> Option<&str> {
+        self.snapshot.as_ref().map(|snapshot| snapshot.id.as_str())
     }
 }
 
@@ -295,41 +326,60 @@ pub(in crate::state) fn check_with(record: &Value, target_home: &Path, budget: &
             "the conversation already belongs to this account",
         ));
     }
+    let mut prepared = prepare(source, (source_file, source_stamp), target, None, budget)?;
+    if record["agent"] == "codex" && budget.wire_limit.is_none() {
+        ancestry::resolve(record, target_home, &mut prepared, budget)?;
+    }
+    prepared.validate(budget)?;
+    Ok(Admission::Ready(Box::new(prepared)))
+}
+
+fn prepare(
+    source: PathBuf,
+    (source_file, source_stamp): (std::fs::File, Stamp),
+    target: PathBuf,
+    prefix: Option<u64>,
+    budget: &Budget,
+) -> Result<Prepared> {
     let directory =
         destination::Destination::pin(target.parent().ok_or("invalid conversation path")?)?;
-    let mut destination_file = None;
-    let destination = match std::fs::symlink_metadata(&target) {
+    let existing = match std::fs::symlink_metadata(&target) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
-        Ok(_) => {
-            let (file, original) = regular(&target, budget)?;
-            destination_file = Some(file);
-            if original.bytes != source_stamp.bytes
-                || digest_pinned(original, budget, || regular(&target, budget))?
-                    != digest_pinned(source_stamp, budget, || regular(&source, budget))?
-            {
-                return Err(
-                    "the target account already has a different copy of this conversation".into(),
-                );
-            }
-            if regular(&target, budget)?.1 != original {
-                return Err("the destination changed during preflight".into());
-            }
-            Some(original)
-        }
+        Ok(_) => Some(regular(&target, budget)?),
     };
-    directory.verify()?;
-    budget.check()?;
-    Ok(Admission::Ready(Box::new(Prepared {
+    Ok(Prepared {
         source,
         source_stamp,
         _source_file: source_file,
         wire_limit: budget.wire_limit,
         target,
-        destination,
-        _destination_file: destination_file,
+        destination: existing.as_ref().map(|entry| entry.1),
+        _destination_file: existing.map(|entry| entry.0),
         directory,
-    })))
+        prefix,
+        ancestors: vec![],
+        snapshot: None,
+    })
+}
+
+impl Prepared {
+    fn validate(&self, budget: &Budget) -> Result<()> {
+        if let Some(original) = self.destination {
+            if (self.prefix.is_none() && original.bytes != self.source_stamp.bytes)
+                || original.bytes < self.copy_len()
+                || digest_prefix(original, self.prefix, budget, || regular(&self.target, budget))?
+                    != digest_prefix(self.source_stamp, self.prefix, budget, || regular(&self.source, budget))?
+            {
+                return Err("the target account already has a different copy of this conversation".into());
+            }
+            if regular(&self.target, budget)?.1 != original {
+                return Err("the destination changed during preflight".into());
+            }
+        }
+        self.directory.verify()?;
+        budget.check()
+    }
 }
 
 /// Keep the state writer only over publication and the actual launch. The
@@ -339,7 +389,38 @@ pub(in crate::state) fn copy_guarded<G>(
     prepared: &Prepared,
     admit: impl Fn() -> Result<G>,
 ) -> Result<(Copy, G)> {
-    transfer(prepared, |_| admit(), |_| Ok(()), &admit)
+    let mut created = vec![];
+    let mut parents = vec![];
+    let admit_parent = || {
+        let guard = admit()?;
+        if regular(&prepared.source, &Budget::new(None))?.1 != prepared.source_stamp {
+            return Err("The conversation changed before publishing inherited history".into());
+        }
+        Ok(guard)
+    };
+    for ancestor in &prepared.ancestors {
+        let (mut copy, guard) = transfer(ancestor, |_| admit_parent(), |_| Ok(()), admit_parent, &created)?;
+        drop(guard);
+        created.append(&mut copy.created_dirs);
+        parents.push(copy);
+    }
+    let check = || {
+        let guard = admit()?;
+        let budget = &Budget::new(None);
+        for (ancestor, published) in prepared.ancestors.iter().zip(&parents) {
+            ancestor.directory.verify()?;
+            if regular(&ancestor.source, budget)?.1 != ancestor.source_stamp
+                || regular(&published.path, budget)?.1 != published.identity
+            {
+                return Err("Inherited Codex history changed before launch".into());
+            }
+        }
+        for directory in &created {
+            directory.verify()?;
+        }
+        Ok(guard)
+    };
+    transfer(prepared, |_| check(), |_| Ok(()), check, &created)
 }
 
 pub(in crate::state) fn copy(prepared: &Prepared) -> Result<Copy> {
@@ -354,6 +435,10 @@ pub(in crate::state) struct Copy {
     pub path: PathBuf,
     created: bool,
     identity: Stamp,
+    created_dirs: Vec<Directory>,
+    // Hold each newly published parent until the leaf's final name check.
+    // A pre-existing file is already pinned by Prepared.
+    _published_parent: Option<std::fs::File>,
     #[cfg(target_os = "linux")]
     pub source: Frontier,
     #[cfg(windows)]
@@ -377,12 +462,14 @@ impl std::fmt::Debug for Copy {
 pub(in crate::state) struct Frontier {
     path: PathBuf,
     fingerprint: (String, Stamp),
+    #[serde(default)]
+    inherited_bytes: u64,
 }
 
 #[cfg(target_os = "linux")]
 impl Frontier {
     pub(super) fn bytes(&self) -> u64 {
-        self.fingerprint.1.bytes
+        self.fingerprint.1.bytes.saturating_add(self.inherited_bytes)
     }
 
     /// Hash outside Root. Keep the exact file open and bind the digest to
@@ -465,7 +552,7 @@ fn copy_prepared(
     before_publish: impl FnOnce(&Path) -> Result<()>,
     before_verify: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Copy> {
-    transfer(prepared, before_publish, before_verify, || Ok(())).map(|(copy, ())| copy)
+    transfer(prepared, before_publish, before_verify, || Ok(()), &[]).map(|(copy, ())| copy)
 }
 
 fn transfer<G>(
@@ -473,6 +560,7 @@ fn transfer<G>(
     before_publish: impl FnOnce(&Path) -> Result<G>,
     before_verify: impl FnOnce(&Path) -> Result<()>,
     before_launch: impl FnOnce() -> Result<G>,
+    shared: &[Directory],
 ) -> Result<(Copy, G)> {
     let budget = &Budget::new(prepared.wire_limit);
     let source = &prepared.source;
@@ -481,24 +569,26 @@ fn transfer<G>(
     if opened.1 != prepared.source_stamp {
         return Err("the conversation changed after preflight".into());
     }
-    let source_digest = || digest_pinned(prepared.source_stamp, budget, || regular(source, budget));
-    let held = prepared.directory.open()?;
+    let source_digest = || digest_prefix(prepared.source_stamp, prepared.prefix, budget, || regular(source, budget));
+    let shared = prepared.directory.shared(shared)?;
+    let parent = shared.as_ref().unwrap_or(&prepared.directory);
+    let held = parent.open()?;
     #[cfg(unix)]
     let mut publishing = false;
     let copy = (|| -> Result<(Copy, G)> {
-        let directory = held.last().unwrap_or_else(|| prepared.directory.anchor());
+        let directory = held.last().unwrap_or_else(|| parent.anchor());
         let name = target
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("Invalid conversation filename")?;
-        let target_digest = |stamp| digest_pinned(stamp, budget, || regular_at(directory, name, budget));
+        let target_digest = |stamp| digest_prefix(stamp, prepared.prefix, budget, || regular_at(directory, name, budget));
         let mut retained = None;
-        let (before, expected) = if let Some(original) = prepared.destination {
+        let (before, transferred, expected) = if let Some(original) = prepared.destination {
             let before = source_digest()?;
             if target_digest(original)? != before {
                 return Err("the preflight destination changed before copying".into());
             }
-            (before, original)
+            (before.clone(), before, original)
         } else {
             // Do not adopt even an identical late arrival. Publication below is
             // still atomically no-replace if an arrival races this observation.
@@ -508,9 +598,7 @@ fn transfer<G>(
             let mut staging = destination::Staging::create(directory)?;
             // Establish the digest while writing. An independent source
             // pass below must agree before these private bytes can appear.
-            let before = read_opened(opened, budget, || regular(source, budget), &mut |bytes| {
-                staging.file.write_all(bytes).map_err(|e| e.to_string())
-            })?;
+            let (before, transferred) = ancestry::stream(prepared, opened, budget, &mut staging.file)?;
             staging.file.flush().map_err(|e| e.to_string())?;
             staging.file.sync_all().map_err(|e| e.to_string())?;
             let (identity, metadata) = crate::platform::FileIdentity::with_metadata(&staging.file)
@@ -519,13 +607,13 @@ fn transfer<G>(
                 identity,
                 bytes: metadata.len(),
             };
-            if original.bytes != prepared.source_stamp.bytes {
+            if original.bytes != prepared.copy_len() {
                 return Err("the staged conversation length changed".into());
             }
             if source_digest()? != before {
                 return Err("the conversation changed while it was copied".into());
             }
-            prepared.directory.verify()?;
+            parent.verify()?;
             for directory in &held {
                 directory.verify()?;
             }
@@ -539,10 +627,10 @@ fn transfer<G>(
             { publishing = true; }
             staging.publish(name)?;
             retained = Some(staging);
-            (before, original)
+            (before, transferred, original)
         };
         before_verify(target)?;
-        if source_digest()? != before || target_digest(expected)? != before {
+        if source_digest()? != before || target_digest(expected)? != transferred {
             // Retain both the original and any replacement on uncertainty.
             return Err(
                 "the conversation changed while it was copied; inspect both accounts before retrying"
@@ -555,14 +643,18 @@ fn transfer<G>(
         }
         // The admitted handle or the actual staged writer stays alive through
         // final name/object verification; same-byte replacements never stand in.
-        prepared.directory.verify()?;
+        parent.verify()?;
         for directory in &held {
             directory.verify()?;
         }
         if regular_at(directory, name, budget)?.1 != expected {
             return Err("The original conversation destination changed at completion".into());
         }
+        let mut published_parent = None;
         if let Some(staging) = &retained {
+            if prepared.prefix.is_some() {
+                published_parent = Some(staging.file.try_clone().map_err(|e| e.to_string())?);
+            }
             staging.cleanup()?;
         }
         drop(retained);
@@ -572,8 +664,14 @@ fn transfer<G>(
             path: target.clone(),
             created: prepared.destination.is_none(),
             identity: expected,
+            created_dirs: vec![],
+            _published_parent: published_parent,
             #[cfg(target_os = "linux")]
-            source: Frontier { path: source.clone(), fingerprint: (before, prepared.source_stamp) },
+            source: Frontier {
+                path: source.clone(),
+                fingerprint: (before, prepared.source_stamp),
+                inherited_bytes: prepared.bytes().saturating_sub(prepared.source_stamp.bytes),
+            },
             #[cfg(windows)]
             directory: crate::state::repositories::directory::Directory::open(&directory.path)?,
             #[cfg(windows)]
@@ -581,10 +679,13 @@ fn transfer<G>(
         }, guard))
     })();
     #[cfg(unix)]
-    if !publishing {
-        return copy.map_err(|error| prepared.directory.rollback(&held, error));
+    if !publishing && copy.is_err() {
+        return copy.map_err(|error| parent.rollback(&held, error));
     }
-    copy
+    copy.map(|(mut copy, guard)| {
+        copy.created_dirs = held;
+        (copy, guard)
+    })
 }
 
 #[cfg(test)]

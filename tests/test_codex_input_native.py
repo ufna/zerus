@@ -1622,6 +1622,52 @@ exec {tmux} "$@"
     def test_archive_switch_waits_and_transfers_the_original_name(self):
         self.archive_switch('ready')
 
+    def test_archive_switch_of_a_paginated_fork(self):
+        self.switch_paginated_fork(stale=False)
+
+    def test_archive_switch_of_a_paginated_fork_with_a_stale_target_copy(self):
+        self.switch_paginated_fork(stale=True)
+
+    def switch_paginated_fork(self, *, stale):
+        self.launch()
+        self.deliver_first()
+        self.until('Expected the original message and its automatic title',
+                   lambda: len(self.server.requests) >= 2)
+        parent = self.binding(self.name)
+        self.hgs('fork', self.name, '-n', 'branch', '-d')
+        self.name = 'codex/p/branch'
+        self.run_id = self.until('Missing fork binding', lambda: self.binding(self.name).get('run_id'))
+        self.deliver_first('Synthetic follow-up in the branch.')
+        source = self.binding(self.name)
+        path = Path(source['transcript'])
+        history = path.read_bytes()
+        first = history.split(b'\n', 1)[0] + b'\n'
+        base = json.loads(first)['payload']['history_base']
+        self.assertEqual(base['thread_id'], parent['conversation_id'])
+        self.hgs('account', 'add', 'next', '--provider', 'codex')
+        profile = self.root / 'cfg/accounts/next'
+        config = (self.native_home / 'config.toml').read_text()
+        (profile / 'config.toml').write_text(config.replace('hooks=true', 'hooks=false'))
+        old = profile / path.relative_to(self.native_home)
+        if stale:
+            old.parent.mkdir(parents=True)
+            old.write_bytes(first)
+            old.chmod(0o600)
+        requests = list(self.server.requests)
+        result = self.switch_source(self.name, source, 'continued')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        current = self.binding('codex/p/continued')
+        self.assertEqual(current['fork_parent_id'] != source['conversation_id'], stale)
+        self.assertEqual(current['account_id'], 'next')
+        self.assertEqual(path.read_bytes(), history)
+        self.assertEqual(old.read_bytes(), first if stale else history)
+        original = Path(parent['transcript'])
+        inherited = profile / original.relative_to(self.native_home)
+        self.assertEqual(inherited.read_bytes(), original.read_bytes()[:base['end_byte_offset']])
+        [snapshot] = (profile / 'sessions').rglob('*' + current['fork_parent_id'] + '.jsonl')
+        self.assertEqual(snapshot.read_bytes().split(b'\n', 1)[1], history[len(first):])
+        self.assertEqual(self.server.requests, requests)
+
     def test_archive_switch_with_a_half_gibibyte_rollout(self):
         self.launch()
         self.deliver_first()

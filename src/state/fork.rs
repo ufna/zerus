@@ -513,7 +513,12 @@ fn start_in(
         None
     };
     let kept = |error| source::kept(error, new_id.as_deref().filter(|_| !dry));
-    let argv = fork_argv(record, new_id.as_deref()).map_err(kept)?;
+    // A previous Switch may have left a shorter copy at the original ID.
+    // Only the native fork uses the private snapshot. Source guards, journal
+    // lineage and the handoff continue to identify the actual original.
+    let snapshot_id = switch.as_ref().and_then(|s| s.transfer.snapshot_id());
+    let native_parent = snapshot_id.unwrap_or_else(|| string(record, "conversation_id"));
+    let argv = fork_argv(record, new_id.as_deref().or(snapshot_id)).map_err(kept)?;
     let hint_environment = crate::config::agent_hint_environment(&agent);
     let launch = storage::supervisor_command_with_count(
         record, &executable, argv, &hint_environment, &count,
@@ -538,7 +543,7 @@ fn start_in(
         ("HGS_FRESH_REPLACES", String::new()),
         (
             "HGS_FORK_PARENT_ID",
-            string(record, "conversation_id").into(),
+            native_parent.into(),
         ),
         ("HGS_FORK_SOURCE_NAME", name.into()),
         ("HGS_FORK_SOURCE_SESSION_ID", string(record, "session_id").into()),
@@ -594,7 +599,7 @@ fn start_in(
             name: target.clone(),
             session: allocation.session().to_owned(),
             run: new_run.clone(),
-            parent: parent_conversation.clone(),
+            parent: native_parent.into(),
             account: account.id.clone(),
             home: account.recorded_home.clone(),
         }
