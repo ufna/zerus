@@ -119,7 +119,7 @@ fn regular(path: &Path, until: Instant) -> Result<(std::fs::File, Stamp)> {
 
 /// No-follow, size-bounded streaming with deadline checks around every chunk,
 /// plus an open-object and final path witness. No full history is held in RAM.
-fn read_regular(
+pub(in crate::state) fn read_regular(
     path: &Path,
     until: Instant,
     mut consume: impl FnMut(&[u8]) -> Result<()>,
@@ -173,7 +173,7 @@ fn read_opened(
     Ok((format!("{:x}", hasher.finalize()), before))
 }
 
-fn digest(path: &Path, until: Instant) -> Result<String> {
+pub(in crate::state) fn digest(path: &Path, until: Instant) -> Result<String> {
     read_regular(path, until, |_| Ok(()))
 }
 

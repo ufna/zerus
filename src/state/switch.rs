@@ -369,7 +369,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn archivable(record: &Value, live_pane: bool) -> Result<()> {
+pub(super) fn archivable(record: &Value, live_pane: bool) -> Result<()> {
     if supervisor::owned_pending(record)
         || record.get("clear_context_request").is_some()
         || clear_context::awaiting_start(record)

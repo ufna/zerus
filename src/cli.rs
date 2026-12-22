@@ -184,6 +184,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] keep-warm <session> --json   keep the prompt cache warm for 1-7 hours or always (session-keep-warm-v1)
        hgs [@host] question-routing <session> --json   send this child's questions to its parent, the person's switch (session-question-routing-v1)
        hgs [@host] fork <session> [-n name] [-d] [--archive ID]  branch into a new conversation
+       hgs swarm move-session --json   continue a conversation on another computer (session-move-v1)
        hgs [@host] switch <session> --agent A [--account ID] [-n tag] [--keep]
                                  continue in a new session with another agent or account
        hgs [@host] effort <session> --json   change this agent's effort from JSON stdin
@@ -496,7 +497,7 @@ fn require<'a>(args: &'a [String], index: usize, message: &str) -> Result<&'a st
         .map(String::as_str)
         .ok_or_else(|| Error::new(1, message))
 }
-fn sanitize(name: &str) -> String {
+pub(crate) fn sanitize(name: &str) -> String {
     name.replace([':', '.'], "_")
 }
 /// The project part of the name a launch gives a session started in
@@ -528,14 +529,14 @@ fn basename(path: &str) -> String {
 /// The name a session takes from `directory`: on Windows in the letter case of
 /// the folder on disk, so `cd C:\work\myproj` names it after `MyProj` (spec D15).
 #[cfg(windows)]
-fn folder_name(directory: &str) -> String {
+pub(crate) fn folder_name(directory: &str) -> String {
     let canonical = platform::canonical(directory)
         .ok()
         .map(|path| basename(&path.to_string_lossy()));
     on_disk_name(basename(directory), canonical)
 }
 #[cfg(unix)]
-fn folder_name(directory: &str) -> String {
+pub(crate) fn folder_name(directory: &str) -> String {
     basename(directory)
 }
 /// The `canonical` folder name when it is the `logical` one in another letter
@@ -1443,7 +1444,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
                     "--launch-id".into(),
                     id.to_string(),
                 ];
-                return launch(&config, "claude", &arguments, &client, false, Some(recipe));
+                return launch(&config, "claude", &arguments, &client, false, Some(recipe), None);
             }
         }
         return crate::claude_gateway::status_or_save(&config, args);
@@ -1591,6 +1592,12 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         ),
         "machine" => crate::machines::dispatch(&config, args, dry),
         "presence" => crate::presence::dispatch(&config, args, dry),
+        "swarm" if matches!(args.first().map(String::as_str), Some("move-session" | "__session-move")) => {
+            if dry || !target.is_empty() || explicit_client {
+                return Err(Error::new(2, "Use the local session move coordinator"));
+            }
+            state::move_session::dispatch(&config, args, guarded).map_err(|e| Error::new(1, e))
+        }
         "swarm" => crate::swarm::dispatch(&config, args, dry),
         "account" => crate::accounts::dispatch(&config, args, dry),
         "project" => project(&config, args, dry),
@@ -1603,7 +1610,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             Err(local_preview_writer())
         }
         "preview" => crate::agy_preview::dispatch(&config, args, dry),
-        _ => launch(&config, command, args, &client, dry, None),
+        _ => launch(&config, command, args, &client, dry, None, None),
     }
 }
 
@@ -4458,13 +4465,14 @@ fn record_native_launch(launch: Option<&str>, name: &str) {
         None => state::launches::started(id, name),
     };
 }
-fn launch(
+pub(crate) fn launch(
     config: &Config,
     command: &str,
     args: &[String],
     client: &str,
     global_dry: bool,
     gateway_recipe: Option<Vec<String>>,
+    incoming: Option<&mut state::move_session::Incoming>,
 ) -> Result<i32> {
     let switch_project = crate::swarm::SwitchProject::take_env();
     let experimental = gateway_recipe.is_some();
@@ -4621,6 +4629,9 @@ fn launch(
     let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
     let mut terminal_exists = session_exists(&session);
+    if incoming.is_some() && (terminal_exists || state::move_session::name_taken(&session)) {
+        return Err(Error::new(1, "The session name is already in use on this computer"));
+    }
     let creation = if options.new_only
         && tracked
         && !experimental
@@ -4993,6 +5004,11 @@ fn launch(
     let child_candidate = options.new_only && !experimental && !auto && options.model_server.is_none()
         && matches!(command, "codex" | "claude" | "kimi")
         && options.extra.len() <= 1 && options.extra.iter().all(|arg| !arg.starts_with('-'));
+    // A cross-computer continuation uses this computer's launch recipe.
+    // No executable, arguments or permissions come from the source.
+    if let Some(incoming) = incoming.as_deref() {
+        base = incoming.fork(&command_name, base).map_err(|e| Error::new(1, e))?;
+    }
     let command = if command_name == "sh" && cfg!(unix) {
         base
     } else {
@@ -5091,6 +5107,14 @@ fn launch(
             spec.env
                 .push(format!("{key}={}", env::var(key).unwrap_or_default()));
         }
+    }
+    if let Some(incoming) = incoming {
+        let allocation = allocation.as_ref().ok_or_else(|| Error::new(1, "A session move needs tracking"))?;
+        spec.env.push(format!("HGS_FORK_PARENT_ID={}", incoming.parent));
+        incoming.name = session;
+        incoming.run = allocation.run().to_owned();
+        incoming.session = allocation.session().to_owned();
+        return Ok(terminal().launch(&spec)?.code);
     }
     if options.detached {
         #[cfg(any(target_os = "linux", target_os = "macos"))]

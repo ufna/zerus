@@ -80,6 +80,14 @@
   .ns-perm { margin-top: 6px; font-size: var(--fs-sm); }
   .ns-status { font-size: var(--fs-sm); color: var(--z-color-text-2); min-width: 0; }
   .form-row.switch-account-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .move-session .ns-accounts { min-height: 0; max-height: 172px; }
+  .move-session .move-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .move-session .move-line .field { flex: 1; min-width: 0; }
+  .move-session .form-row:not(.switch-account-row) { grid-template-columns: 140px minmax(0, 1fr); }
+  .move-session p { overflow-wrap: anywhere; }
+  @media (max-width: 520px) {
+    .move-session .form-row:not(.switch-account-row) { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  }
 
   /* OpenCode. */
   .ns-model-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 0 8px; text-align: left; cursor: pointer; }
