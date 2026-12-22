@@ -2059,6 +2059,14 @@ fn terminal_gate_with_capture(
             }
             return Err(Gate::Waiting { reason: REDRAWING.into(), dialog: None });
         }
+        // Codex can leave the empty composer visible under a startup
+        // chooser. Enter selects its highlighted option while it is open.
+        if claim.agent == "codex" && startup_choice::eligible(record) {
+            let plain = screen.lines().map(settle::plain).collect::<Vec<_>>().join("\n");
+            if native_frame::parse("codex", &plain).is_some() {
+                return Err(Gate::Waiting { reason: DRAFT.into(), dialog: None });
+            }
+        }
         let mut empty_composer = composer_empty_for_model(
             string(record, "agent"), screen, cursor_x, cursor_y, codex_footer_model(record),
         );

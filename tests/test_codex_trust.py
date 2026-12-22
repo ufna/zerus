@@ -21,6 +21,16 @@ def render(*args):
  global selected
  if (root/'selection').exists(): selected=int((root/'selection').read_text());(root/'selection').unlink()
  global labels
+ if (root/'recap').exists():
+  lines=(root/'recap').read_text(encoding='utf-8').splitlines()
+  first=lines.index('› Watch now')
+  labels=[row[2:] for row in lines[first:first+2]]
+  for i,label in enumerate(labels):lines[first+i]=('› ' if selected==i else '  ')+label
+  # The empty, dim composer still has the cursor while Enter selects an option.
+  y=lines.index('› Ask Codex to do anything')
+  lines[y]='› \x1b[2mAsk Codex to do anything\x1b[0m'
+  os.write(1,b'\x1b[2J\x1b[H'+'\r\n'.join(lines).encode()+f'\x1b[{y+1};3H'.encode())
+  return
  if (root/'labels').exists(): labels=(root/'labels').read_text(encoding='utf-8').split('\n')
  back=(root/'overview').exists()
  if back: labels=['Trust and continue','Back to Agent Command Center']
@@ -47,6 +57,9 @@ try:
    elif buf.startswith(b'\r'):
     buf=buf[1:];(root/'submitted').write_text(labels[selected])
     if not (root/'hold-dialog').exists():
+     if (root/'recap').exists():
+      os.write(1,b'\x1b[2J\x1b[HReady for your first message')
+      continue
      if selected==1 and (not (root/'overview').exists() or (root/'exit-back').exists()):sys.exit(0)
      text='Agent command center' if selected==1 else 'Ready for your first message'
      os.write(1,b'\x1b[2J\x1b[H'+text.encode())
@@ -211,6 +224,26 @@ class FolderTrust(unittest.TestCase):
         self.assertIn('/other/folder',native_choice(self,'Folder access')['questions'][0]['body'])
         self.answer(self.payload(),success=False)
         self.assertEqual(self.received(),b'')
+
+    def test_inline_recap_requires_a_current_manual_choice_before_first_send(self):
+        screen = (fixtures.REPO / 'tests/fixtures/codex-recap-0179.txt').read_text()
+        self.redraw('recap', screen, 'Watch now')
+        card = native_choice(self, 'Your 2026 Codex Recap')
+        self.assertEqual([o['label'] for o in card['questions'][0]['options']],
+                         ['Watch now', 'Don’t ask again for 2026'])
+        self.assertFalse(self.inspect()['first_message_can_send'])
+        fixtures.InputTransport.send(self, fixtures.InputTransport.payload(self), success=False)
+        self.assertEqual(self.received(), b'')
+        self.card = card
+        answers = [dict(question_id='prompt', selected_option_ids=['2'], text='')]
+        self.redraw('recap', screen.replace('2026', '2027'), 'Your 2027 Codex Recap')
+        self.answer(self.payload(answers=answers), success=False)
+        self.assertEqual(self.received(), b'')
+        self.card = native_choice(self, 'Your 2027 Codex Recap')
+        self.assertEqual(self.answer(self.payload(answers=answers))['status'], 'answered')
+        self.assertEqual((self.root/'submitted').read_text(), 'Don’t ask again for 2027')
+        self.assertIn(self.received(), (b'\x1b[B\r', b'\x1bOB\r'))
+        self.assertEqual(self.inspect()['pending_questions'], [])
 
     def test_reworded_choice_is_answerable_only_with_its_current_card(self):
         self.redraw('labels','Trust and start\nQuit','Trust and start')

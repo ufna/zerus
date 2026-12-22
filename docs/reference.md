@@ -3736,7 +3736,11 @@ approved it asks about that key first; then come the security notice and last
 the workspace-trust panel, which keeps its reviewed card. The custom-key prompt,
 the security notice and the login chooser are universal cards.
 
-Codex shows numbered options. Kimi encloses a choice between two rules and
+Codex shows numbered options and can also show a two-option startup choice
+above its empty composer. For example, the 2026 Codex Recap offer appears
+in Activity with both native choices. Choose one manually or dismiss the
+offer with Esc in Terminal. Zerus waits to send the first message while
+the choice is visible. Kimi encloses a choice between two rules and
 can put descriptions below each option. When a label changes, a complete
 single-choice panel can still be answered manually in Activity. The previous
 card cannot submit a choice for the changed panel. Ambiguous or clipped

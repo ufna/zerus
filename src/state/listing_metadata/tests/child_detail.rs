@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn large_tool_sets_defer_to_the_verified_binding_without_clipping() {
+    let mut value = record();
+    let key = Key(format!("{}.json", storage::label_key(string(&value, "name"))));
+    for (count, size, deferred) in [(128, 1200, false), (129, 1200, true), (128, 3000, true)] {
+        value["active_tools"] = Value::Object((0..count).map(|i| {
+            (format!("call-{i}"), json!({"started":i, "name":"Bash", "detail":"x".repeat(size)}))
+        }).collect());
+        let encoded = Seed::encode(&key, &value).unwrap();
+        assert!(encoded.len() <= model::SEED_BYTES);
+        let seed = Seed::decode(&key, &encoded).unwrap();
+        let projected = &seed["record"];
+        assert_eq!(projected["run_id"], value["run_id"]);
+        if deferred {
+            assert!(projected.get("active_tools").is_none());
+            assert_eq!(projected["_listing"]["active_tools_deferred"], true);
+            assert_eq!(projected["_listing"]["requires_canonical"], true);
+            assert_eq!(projected["_listing"]["live_public"], false);
+        } else {
+            assert_eq!(projected["active_tools"], value["active_tools"]);
+        }
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn an_oversized_child_roster_does_not_block_a_complete_listing_cut() {
     let root = fixture();
