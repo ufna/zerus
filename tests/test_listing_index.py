@@ -666,22 +666,50 @@ class ListingIndex(unittest.TestCase):
         self.assertIn('bounded default-off inventory',result.stderr)
         self.assertEqual(source.read_text(),'{"version":999}')
 
-    def test_full_private_file_ceiling_is_256_and_explicit_pages_stay_at_16(self):
+    def test_private_overlays_continue_at_16_per_page_and_cap_mobile_at_256(self):
+        expected = []
+
+        def private(n):
+            record, path = self.saved(n)
+            expected.append(record['run_id'])
+            record['pausing'] = {}  # Require a fresh canonical read for every row.
+            path.write_text(json.dumps(record))
+            return path
+
+        hello = self.call('swarm', 'hello')
+        self.assertEqual(hello.returncode, 0, hello.stderr)
+        node = json.loads(hello.stdout)['node_id']
+        mobile = ('--expect-machine', node, 'ls', '--json', '--local', '--no-archives', '--mobile-snapshot')
         for n in range(256):
-            record,path=self.saved(n);record['pausing']={};path.write_text(json.dumps(record))
-        self.ready();body=self.complete()
-        self.assertEqual(len(body['sessions']),256)
-        result=self.call('ls','--json','--local','--no-archives','--paged','--page-size','17')
-        self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,'')
-        self.assertIn('file limit',result.stderr)
-        record,path=self.saved(256);record['pausing']={};path.write_text(json.dumps(record))
-        deadline=time.monotonic()+8
-        while time.monotonic()<deadline:
-            result=self.call('ls','--json','--local','--no-archives')
-            if 'file limit' in result.stderr:break
-            self.assertEqual(result.stdout,'');time.sleep(.05)
-        self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,'')
-        self.assertIn('file limit',result.stderr)
+            private(n)
+        self.ready()
+        self.assertCountEqual([row['run_id'] for row in self.complete()['sessions']], expected)
+        result = self.call(*mobile)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual([row['run_id'] for row in json.loads(result.stdout)['sessions']], expected)
+
+        # Desktop can continue across batches in the same cut. Wait for the
+        # exact new binding before checking the aggregate mobile refusal.
+        last = private(256)
+        _, body, _, _ = resident_body_after(self, self.state, 0, binding=last)
+        runs = [row['run_id'] for row in body['sessions']]
+        self.assertCountEqual(runs, expected)
+        result = self.call(*mobile)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('file limit', result.stderr)
+
+        cursor = None
+        paged = []
+        for size in [16] * 16 + [1]:
+            resume = ('--cursor', cursor) if cursor else ()
+            page = self.complete('--paged', '--page-size', '17', *resume)
+            self.assertEqual(len(page['sessions']), size)
+            paged.extend(row['run_id'] for row in page['sessions'])
+            cursor = page['listing_page']['next_cursor']
+            self.assertEqual(bool(cursor), len(paged) < len(runs))
+            self.assertEqual(page['listing_page']['complete'], not cursor)
+        self.assertEqual(paged, runs)
 
     def test_complete_current_v3_cache_upgrades_through_the_real_worker_without_source_writes(self):
         import sqlite3
@@ -2009,6 +2037,7 @@ class MacListingIndex(ListingIndex):
             "test_resident_worker_refreshes_timestamp_only_witness",
             "test_continuation_refuses_replaced_binding_from_the_previous_page",
             "test_explicit_pages_have_a_coverage_contract",
+            "test_private_overlays_continue_at_16_per_page_and_cap_mobile_at_256",
         }:
             locals()[_case] = None
 
