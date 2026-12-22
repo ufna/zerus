@@ -878,6 +878,7 @@
   "Codex sandbox setup": "Настройка песочницы Codex",
   "Codex saved trust for exactly these hooks": "Codex сохранил доверие ровно к этим хукам",
   "Codex updated again. Automatic restart has already been used for this launch.": "Codex обновился ещё раз. Автоматический перезапуск уже выполнялся.",
+  "Codex uses an external provider key. Usage limits are unavailable here.": "Codex использует ключ внешнего провайдера. Лимиты использования здесь недоступны.",
   "Codex's saved trust is not exactly these hooks": "Доверие, сохранённое в Codex, не совпадает с этими хуками",
   "Collapse all": "Свернуть всё",
   "Collapse phase": "Свернуть фазу",

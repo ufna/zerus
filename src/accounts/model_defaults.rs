@@ -257,7 +257,9 @@ pub(super) fn set(config: &Config, args: &[String], dry: bool) -> Result<Value> 
         } else {
             models(&profile.provider, &home)
         };
-        if profile.provider == "codex" && !has_model(&models, model) {
+        if profile.provider == "codex" && !has_model(&models, model)
+            && super::CodexProvider::load(&home).is_none()
+        {
             models = codex_catalog::refresh_missing(config, id, &profile, &home, native_account, model, dry)?;
         }
         let selected=selected_model(&models, model)

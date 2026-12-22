@@ -28,6 +28,8 @@ describe("accounts page", () => {
     expect(loginLabel(member({ provider: "dsh", usage: usageOf({ status: "configured" }) }))).toBe("Change API key on workstation…");
     expect(loginLabel(member({ provider: "dsh", usage: usageOf({ status: "signed_out" }) }))).toBe("Set API key on workstation…");
     expect(loginLabel(member({ provider: "opencode" }))).toBeUndefined();
+    expect(loginLabel(member({ provider: "codex", usage: usageOf({ status: "configured" }) }))).toBeUndefined();
+    expect(loginLabel(member({ provider: "codex", signed_in: false, usage: usageOf({ status: "signed_out" }) }))).toBe("Sign in on workstation…");
     expect(loginLabel(member({ installed: false }))).toBeUndefined();
   });
 

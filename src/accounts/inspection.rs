@@ -265,7 +265,15 @@ pub(super) fn window(
         json!({"id":id,"label":label,"used_percent":used,"window_minutes":minutes,"resets_at":reset}),
     )
 }
+
 fn codex(home: &Path, native: bool) -> Value {
+    if let Some(route) = CodexProvider::load(home) {
+        return json!({
+            "identity": if route.configured { json!({"auth_method":"api_key"}) } else { json!({}) },
+            "status": if route.configured { "configured" } else { "signed_out" },
+            "windows": [], "source": "Codex configuration",
+        });
+    }
     let mut result =
         json!({"identity":{},"windows":[],"source":"Codex App Server","status":"unavailable"});
     let mut cmd = native_command("codex", home, native);
@@ -751,6 +759,13 @@ fn signature_for(home: &Path, provider: &str, kimi: Option<&KimiProbe>) -> Strin
     let mut fingerprint = Sha256::new();
     fingerprint.update(home.as_os_str().as_encoded_bytes());
     fingerprint.update(provider.as_bytes());
+    if provider == "codex" {
+        if let Some(route) = CodexProvider::load(home) {
+            fingerprint.update(b"codex-provider-command-v1");
+            fingerprint.update([u8::from(route.configured)]);
+            fingerprint.update(route.revision);
+        }
+    }
     if matches!(provider, "qwen" | "hermes") {
         // Only a configured/signed-out indication is cached for previews.
         // Never expose arbitrary values from provider settings to the client.

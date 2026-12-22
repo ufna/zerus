@@ -8092,6 +8092,19 @@ IDs remain separate. Local results appear first; remote profiles arrive
 incrementally. Known rows and selection survive refresh, failure and offline
 hosts. Limits use one current account snapshot, never the sum of machine usage.
 
+Codex profiles can use an external provider key without an OpenAI login.
+Select the provider with `model_provider` in the profile's `config.toml`
+and set its `model_providers.<id>.auth.command` to an absolute executable
+path. For a provider with its own API endpoint and no OpenAI authentication
+requirement, Zerus shows **API key** and offers the profile in Switch and
+Teams. Inspection checks the local settings and executable without starting
+Codex or running the command. The first model request tests the actual key.
+The profile has no OpenAI subscription limits in Zerus. Automatic selection
+prefers accounts with known remaining capacity before this profile.
+If the profile sets `model_catalog_json`, keep that JSON file directly in
+the profile folder. Its models and reasoning levels take precedence over
+the OpenAI model cache. A missing catalog does not trigger an OpenAI login.
+
 On Android, the refresh status below the toolbar remains readable after a quick
 sync. **Refresh details** lists each workspace's current read/apply stage, last
 received report and failures; retained sessions and counters stay visible when

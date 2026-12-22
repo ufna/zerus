@@ -647,7 +647,9 @@ fn member(
     } else {
         u.status.as_str()
     };
-    let signed_in = status == "ok" || status == "expired" || u.auth_status == "signed_in";
+    let provider_key = provider == "codex" && !u.plan_bound && status == "configured"
+        && u.identity.auth_method == "api_key" && u.auth_status != "signed_out";
+    let signed_in = status == "ok" || status == "expired" || u.auth_status == "signed_in" || provider_key;
     let m = || machine.to_owned();
     let (state, detail) = if !online {
         (Offline, crate::text!("%1 is offline.", m()))
@@ -1999,6 +2001,20 @@ mod tests {
         let mut console = entry("", "live", 0);
         console.local_sessions = false;
         assert!(!online(&console) && reachable(&console));
+    }
+
+    #[test]
+    fn codex_provider_commands_work_in_switch_and_team_choices() {
+        let mut u = usage::usage(&json!({"status":"configured","identity":{"auth_method":"api_key"}}));
+        let (state, _, selectable) = member(true, true, "codex", &u, "studio");
+        assert_eq!(state, MemberState::Apikey);
+        assert!(selectable);
+        assert!(!member(true, true, "claude", &u, "studio").2);
+        u.auth_status = "signed_out".into();
+        assert!(!member(true, true, "codex", &u, "studio").2);
+        u.auth_status.clear();
+        u.identity.auth_method.clear();
+        assert!(!member(true, true, "codex", &u, "studio").2);
     }
 
     #[test]

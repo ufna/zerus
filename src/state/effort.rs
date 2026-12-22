@@ -561,15 +561,22 @@ fn visible_effort(record: &Value, model: &str, screen: &str) -> Option<String> {
 #[cfg(test)]
 thread_local! { static MODEL_CACHE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-/// Codex's models_cache.json (hundreds of KiB) for this record's account. Every
+/// Codex's local model catalog (hundreds of KiB) for this record's account. Every
 /// listed Codex session reads its options and catalog from it, so one listing
 /// parsed it twice per session. Reuse the parse while the file is unchanged.
 fn codex_models(home: &Path) -> Option<std::sync::Arc<Value>> {
     type Cached = (u64, Option<SystemTime>, std::sync::Arc<Value>);
     static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Cached>>> = OnceLock::new();
-    let path = home.join("models_cache.json");
-    let file = File::open(&path).ok()?;
+    let path = crate::accounts::codex_catalog_path(home)?;
+    let file = if path == home.join("models_cache.json") {
+        File::open(&path).ok()?
+    } else {
+        crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path).ok()?
+    };
     let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_TAIL {
+        return None;
+    }
     let modified = meta.modified().ok();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Some((size, stamp, value)) = cache.lock().ok()?.get(&path) {
@@ -585,6 +592,9 @@ fn codex_models(home: &Path) -> Option<std::sync::Arc<Value>> {
         serde_json::from_reader::<_, Value>(BufReader::new(file.take(MAX_TAIL))).ok()?,
     );
     if let Ok(mut cached) = cache.lock() {
+        if cached.len() >= 64 {
+            cached.clear();
+        }
         cached.insert(path, (meta.len(), modified, value.clone()));
     }
     Some(value)
@@ -3308,6 +3318,37 @@ mod tests {
         let stored: Value = serde_json::from_str(&fs::read_to_string(entries[0].as_ref().unwrap().path()).unwrap()).unwrap();
         assert_eq!(stored["value"]["model"], "");
         scan_cache::DIR.with(|dir| *dir.borrow_mut() = None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_provider_catalog_controls_session_models_and_efforts() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let record = json!({"agent":"codex","agent_home":home});
+        let config = home.join("config.toml");
+        let local = home.join("provider.json");
+        fs::write(home.join("models_cache.json"), r#"{"models":[{"slug":"other"}]}"#).unwrap();
+        assert_eq!(catalog(&record)[0].id, "other");
+        let route = r#"model_provider="external"
+model_catalog_json="provider.json"
+[model_providers.external]
+name="External"
+base_url="https://provider.example.test/v1"
+auth={command="/bin/false"}
+"#;
+        fs::write(&config, route).unwrap();
+        assert!(catalog(&record).is_empty());
+        fs::write(&local, r#"{"models":[{"slug":"custom","supported_reasoning_levels":[{"effort":"high"}]}]}"#).unwrap();
+        assert_eq!(catalog(&record)[0].id, "custom");
+        assert_eq!(options(&record, "custom"), vec!["high"]);
+        fs::remove_file(&local).unwrap();
+        std::os::unix::fs::symlink(home.join("models_cache.json"), &local).unwrap();
+        assert!(catalog(&record).is_empty());
+        fs::write(&config, route.replace("provider.json", "../models_cache.json")).unwrap();
+        assert!(crate::accounts::codex_catalog_path(home).is_none());
+        fs::write(&config, "model_provider='openai'").unwrap();
+        assert_eq!(catalog(&record)[0].id, "other");
     }
 
     #[test]
