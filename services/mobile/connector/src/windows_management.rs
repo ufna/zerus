@@ -372,6 +372,8 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
+            // These tests bypass main, including its Windows OpenSSH owner setup.
+            zerus_windows_private::own_new_files().unwrap();
             let path = std::env::temp_dir().join(format!("gateway-admission-{}", nonce().unwrap()));
             zerus_windows_private::directory(&path, true).unwrap();
             Self(path)
