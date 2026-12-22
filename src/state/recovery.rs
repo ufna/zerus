@@ -695,6 +695,12 @@ fn advance(mut job: Value, s: &Value, p: &Policy, time: f64) -> Value {
             } else if job["class"] != class(error) {
                 // A saved generic rate-limit failure can now have exact session-limit evidence.
                 schedule(&mut job, s, time);
+            } else if seconds(error, "retry_not_before") > seconds(&job, "not_before") {
+                // A late completion may supply a deadline absent from the log.
+                // Keep the original episode, backoff and any longer hold.
+                let minimum = seconds(error, "retry_not_before");
+                job["not_before"] = json!(minimum);
+                job["due_at"] = json!(minimum.max(seconds(&job, "due_at")));
             }
             return job;
         } else {
@@ -765,6 +771,7 @@ pub(super) fn check_submission(record: &Value, id: &str) -> Result<()> {
         || job["identity"] != identity(&s)
         || !same_failure(&job, &s)
         || s["phase"] != "error"
+        || seconds(&s["provider_error"], "retry_not_before") > now()
         || !enabled(&p, class(&s["provider_error"]))
         || seconds(&s, "recovery_user_at") > seconds(&job, "user_at")
     {
@@ -1418,6 +1425,29 @@ mod tests {
         assert_eq!(following["failure_id"], failure_id(&s));
         assert!(!same_failure(&following, &completion_only));
     }
+    #[test]
+    fn late_codex_retry_deadline_only_extends_the_current_wait() {
+        let mut s = snapshot("codex");
+        s["provider_error"] = json!({"source":"codex_native_log","message_id":"short",
+            "at":10.000241,"detail":"429 Too Many Requests","error_kind":"rate_limit"});
+        let job = advance(Value::Null, &s, &on(), 11.0);
+        assert_eq!(job["state"], "waiting");
+        let mut completion = s.clone();
+        completion["provider_error"] = json!({"source":"codex_native_transcript","message_id":"full",
+            "at":10.0,"detail":"429 Too Many Requests","error_kind":"rate_limit","retry_not_before":300});
+        completion["provider_error"]["failure_ids"] = json!([failure_id(&s),failure_id(&completion)]);
+        let extended = advance(job.clone(), &completion, &on(), 12.0);
+        for key in ["id","attempt","attempts","failure_id","state","delays"] {
+            assert_eq!(extended[key], job[key]);
+        }
+        assert_eq!(extended["due_at"], 300.0);
+        assert_eq!(extended["not_before"], 300.0);
+        assert_eq!(advance(extended.clone(), &s, &on(), 13.0), extended);
+        let mut held = job;
+        held["due_at"] = json!(500.0);
+        assert_eq!(advance(held, &completion, &on(), 15.0)["due_at"], 500.0);
+    }
+
     #[test]
     fn repairs_only_proven_source_switch_cancellations_without_an_attempt() {
         let mut s = snapshot("codex"); s["provider_error"]["source"] = json!("codex_native_transcript");

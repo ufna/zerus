@@ -10,6 +10,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
   req=json.loads(self.rfile.read(int(self.headers.get('content-length',0))))
   fixture.requests.append(req)
   if fixture.failing:
+   if fixture.rate_limited:
+    self.send_response(429)
+    self.send_header('Content-Type','application/json')
+    self.send_header('Retry-After','5')
+    self.end_headers()
+    self.wfile.write(json.dumps({'error':{'type':'rate_limit_error','message':'Too Many Requests'}}).encode())
+    return
    self.send_response(503);self.send_header('Content-Type','application/json');self.send_header('x-should-retry','false');self.end_headers();self.wfile.write(json.dumps({'type':'error','error':{'type':'overloaded_error','code':'server_error','message':'503 Service unavailable fixture'}}).encode());return
   self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
   def send(typ,data):
@@ -32,8 +39,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class NativeRecovery(lifecycle.Harness):
  def setUp(self):
   super().setUp();self.t('new-session','-d','-s','fixture-control','sleep','600');self.t('set-option','-g','remain-on-exit','on')
- def exercise(self,agent):
+ def exercise(self,agent,rate_limited=False):
   global fixture
+  self.rate_limited=rate_limited
   fixture=self;self.requests=[];self.failing=True
   binary=shutil.which(agent,path=os.environ['PATH'])
   if not binary and agent=='kimi' and (Path.home()/'.kimi-code/bin/kimi').exists():binary=str(Path.home()/'.kimi-code/bin/kimi')
@@ -70,6 +78,7 @@ class NativeRecovery(lifecycle.Harness):
     time.sleep(.2)
    self.fail('Native timeout '+agent+'\n'+screen()+'\nStyled: '+repr(self.t('capture-pane','-p','-e','-t',target))+'\nCursor: '+self.t('display-message','-p','-t',target,'#{cursor_x}:#{cursor_y}')+'\n'+json.dumps(inspect(),ensure_ascii=False))
   wait_for(lambda:inspect().get('phase')=='error')
+  if rate_limited:self.assertEqual(inspect()['recovery_error_class'],'rate_limit')
   if 'Make auto mode' in screen():self.t('send-keys','-t',target,'Down','Enter');time.sleep(.5)
   # The API never succeeds until the native client has stopped its own retries.
   self.failing=False
@@ -84,6 +93,7 @@ class NativeRecovery(lifecycle.Harness):
   finally:worker.terminate();worker.wait(timeout=5);log.close()
  def test_claude(self):self.exercise('claude')
  def test_codex(self):self.exercise('codex')
+ def test_codex_rate_limit(self):self.exercise('codex',rate_limited=True)
  def test_kimi(self):self.exercise('kimi')
 
 if __name__=='__main__':unittest.main()
