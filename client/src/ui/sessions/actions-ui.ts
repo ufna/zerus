@@ -158,7 +158,7 @@ export const terminates = (s: Pick<ActionRow, "state" | "allowed" | "cmd">, deta
   s.state === "running" && !forgetsBindingOnly(s, details);
 
 /** The same session types stop into Archive from the termination confirmation. */
-const archivesOnTerminate = (s: Pick<ActionRow, "tracked" | "cmd"> & Partial<Pick<ActionRow, "backend">>) =>
+export const archivesOnTerminate = (s: Pick<ActionRow, "tracked" | "cmd"> & Partial<Pick<ActionRow, "backend">>) =>
   s.tracked && s.backend !== "agy" && ["codex", "claude", "kimi", "qwen", "hermes", "cursor", "agy"].includes(s.cmd);
 
 export function menuState(s: ActionRow, online: boolean, updating: boolean, details?: Details, options: MenuOptions = {}): MenuState {

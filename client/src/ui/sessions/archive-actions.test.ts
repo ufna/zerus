@@ -267,11 +267,11 @@ describe("the selection counts", () => {
   it("count archived Resume and Forget, Resume not for a name a live row has", async () => {
     await loadArchive(archived(5), archived(6));
     const rows = [archive.row(key(5))!, archive.row(key(6))!];
-    expect(selectionCount(rows)("resume")).toBe(2);
-    expect(selectionCount(rows)("forget")).toBe(2);
+    expect(selectionCount(rows)("resume").count).toBe(2);
+    expect(selectionCount(rows)("forget").count).toBe(2);
     applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key: "run:r6", row: { name: "codex/example/r6", agent: "codex", state: "paused", resumable: true, run_id: "run-y", conversation_id: "conv-y" } }] });
-    expect(selectionCount(rows)("resume")).toBe(1);
-    expect(selectionCount(rows)("forget")).toBe(2);
+    expect(selectionCount(rows)("resume").count).toBe(1);
+    expect(selectionCount(rows)("forget").count).toBe(2);
   });
 });
 

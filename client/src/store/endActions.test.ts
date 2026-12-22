@@ -124,6 +124,18 @@ describe("confirmed end action grace", () => {
     await f.app.schedule([capture("refused")], vi.fn());
     expect(pendingEnd("test", "refused")).toBe(false); expect(f.bus.notices()[0].text).toBe("Too much session data selected at once. Select fewer sessions.");
   });
+  it.each([
+    ["terminate", "Stopping and archiving 2 sessions", "Stop and archive cancelled"],
+    ["kill", "Terminating 2 sessions", "Terminate cancelled"],
+  ])("describes both operations in the Undo notice when the second is %s", async (second, title, cancelled) => {
+    const f = fixture(), effect = vi.fn();
+    const job = f.app.schedule([capture("a", "terminate"), capture("b", second)], effect); await tick();
+    const notice = f.bus.notices()[0];
+    expect(notice.title).toBe(title);
+    await notice.actions![0].run(); await job;
+    expect(f.bus.notices()[0].text).toBe(cancelled);
+    expect(effect).not.toHaveBeenCalled();
+  });
   it("times out slow progress after Undo without replaying the action or clearing its result", async () => {
     const f = fixture(); let settle!: (value: string) => void;
     const effect = vi.fn(() => new Promise<string>((resolve) => { settle = resolve; }));
@@ -132,7 +144,7 @@ describe("confirmed end action grace", () => {
     f.ready(); await tick();
     expect(effect).toHaveBeenCalledTimes(1);
     const progress = f.bus.notices()[0];
-    expect(progress).toMatchObject({ title: "Terminating session", sticky: true, busy: true, dismissible: false });
+    expect(progress).toMatchObject({ title: "Stopping and archiving session", sticky: true, busy: true, dismissible: false });
     expect(progress.actions ?? []).toEqual([]); expect(progress.text).toContain("slow-terminate");
     vi.advanceTimersByTime(NOTICE_MS - 1);
     expect(f.bus.notices()).toContain(progress);

@@ -11,7 +11,7 @@ import type { Session } from "./types";
 import { MACHINES_WAITING, machineEntries } from "./machine-batch";
 import { anyUnmuted, countable, selectionMenu, visibleSelected } from "./selection-ui";
 import { selectionSnapshot, type SelectionAction, type SelectionRow } from "./selection";
-import { liveNameIndex } from "./actions-ui";
+import { archivesOnTerminate, liveNameIndex } from "./actions-ui";
 import { openMoveSelection } from "./org-dialogs";
 import { editEntry } from "./organization-ui";
 import { STARTING, grouping } from "../../store/organization";
@@ -26,8 +26,16 @@ export const selectedRows = (listed: readonly Row[]): Session[] => visibleSelect
 export const selectionCount = (rows: SelectionRow[]) => {
   let names: Set<string> | undefined;
   const index = () => (names ??= liveNameIndex(catalog.rows));
-  return (a: SelectionAction) =>
-    rows.filter((s) => countable(s, a, a === "move" || applies(s, a, !computerOffline(s.computer), updating(s.computer, s.name), index))).length;
+  return (a: SelectionAction) => {
+    let count = 0;
+    let stopAndArchive = a === "terminate";
+    for (const s of rows) {
+      if (!countable(s, a, a === "move" || applies(s, a, !computerOffline(s.computer), updating(s.computer, s.name), index))) continue;
+      count++;
+      if (stopAndArchive && !archivesOnTerminate(s)) stopAndArchive = false;
+    }
+    return { count, stopAndArchive };
+  };
 };
 /** Why Move to project cannot take the selection now: the organization's reason, if any (zerus-5wmh.18.1). */
 export const moveRefusal = (): string | undefined => { const e = editEntry(grouping()); return e.enabled ? undefined : e.reason ?? tr(STARTING); };
