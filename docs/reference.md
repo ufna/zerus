@@ -3152,7 +3152,11 @@ Activity retains the original text and files after this handoff, including
 after a restart. A native queue receipt confirms acceptance. Activity can
 match it to the native user message once the original queue item and the
 recorded turn share a verified client ID, including one on the completed
-user message for that thread. Older accepted messages can be
+user message for that thread. To show one **You** card after delivery, Activity
+also checks that the native turn identifies a single matching prompt hook
+in the same run and conversation. Codex can record that turn on the completed
+item or in the queue start and turn context directly preceding the user input.
+Identical text alone cannot combine two sends. Older accepted messages can be
 read in bounded pages from Activity. On older hosts the desktop waits for the existing guarded input
 route. After an interrupted turn, a live Codex session can receive input when
 the host confirms an empty, usable native prompt.

@@ -92,9 +92,12 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
                 string(&message, "message_id"),
             );
             body["conversation_id"] = json!(id);
-            if let Some(client) = message["codex_client_id"].as_str()
-                .or_else(|| completed_user_client(agent, id, &event))
-            {
+            if let Some(client) = completed_user_client(agent, id, &event) {
+                // This same completed UserMessage binds the queue client to
+                // the turn reported by UserPromptSubmit in this thread.
+                body["codex_activity_turn"] = event["payload"]["turn_id"].clone();
+                body["codex_client_id"] = json!(client);
+            } else if let Some(client) = message["codex_client_id"].as_str() {
                 body["codex_client_id"] = json!(client);
                 // Native user_message often has only client_id. Give the Watch
                 // event a stable key before its legacy text/time fallback.
@@ -544,6 +547,7 @@ mod tests {
         let original = body(&event);
         assert_eq!(original["message_id"], item);
         assert_eq!(original["codex_client_id"], client);
+        assert_eq!(original["codex_activity_turn"], event["payload"]["turn_id"]);
         for (field, value) in [
             ("/payload/thread_id", json!(uuid::Uuid::new_v4().to_string())),
             ("/payload/turn_id", Value::Null),
@@ -552,7 +556,9 @@ mod tests {
         ] {
             let mut wrong = event.clone();
             *wrong.pointer_mut(field).unwrap() = value;
-            assert!(body(&wrong).get("codex_client_id").is_none());
+            let unbound = body(&wrong);
+            assert!(unbound.get("codex_client_id").is_none());
+            assert!(unbound.get("codex_activity_turn").is_none());
         }
     }
 
