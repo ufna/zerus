@@ -266,13 +266,31 @@ fn open_source(
         return Err(NOTICE.into());
     }
     let directory = repositories::directory::Directory::open(path.parent().ok_or(NOTICE)?)?;
-    let mut file = directory.read_private(
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(NOTICE)?,
-    )?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(NOTICE)?;
+    #[cfg(windows)]
+    let mut file = directory.read_private(name)?;
+    #[cfg(unix)]
+    let mut file = directory.open_existing_optional(name)?.ok_or(NOTICE)?;
     let (identity, meta) =
         crate::platform::FileIdentity::with_metadata(&file).map_err(|_| NOTICE)?;
+    #[cfg(unix)]
+    {
+        // Codex uses the launching process's umask. A native 0644 rollout is
+        // valid input in an owner-controlled directory. Never change its mode
+        // or relax the private-file contract for Zerus state or new copies.
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid only returns the process's effective user ID.
+        if meta.uid() != unsafe { libc::geteuid() }
+            || meta.nlink() != 1
+            || meta.mode() & 0o033 != 0
+            || (meta.mode() & 0o044 != 0 && !directory.owner_controls_entries()?)
+        {
+            return Err(NOTICE.into());
+        }
+    }
     if !meta.is_file() || !crate::platform::canonical(candidate).is_ok_and(|actual| actual == path)
     {
         return Err(NOTICE.into());

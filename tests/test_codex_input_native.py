@@ -1789,6 +1789,12 @@ exec {tmux} "$@"
         first = history.split(b'\n', 1)[0] + b'\n'
         base = json.loads(first)['payload']['history_base']
         self.assertEqual(base['thread_id'], parent['conversation_id'])
+        original = Path(parent['transcript'])
+        if os.name == 'posix':
+            # Reproduce a native process started with umask 0022, even under
+            # a private test runner. Only the inherited prefix may be copied.
+            original.parent.chmod(0o755)
+            original.chmod(0o644)
         self.hgs('account', 'add', 'next', '--provider', 'codex')
         profile = self.root / 'cfg/accounts/next'
         config = (self.native_home / 'config.toml').read_text()
@@ -1806,9 +1812,11 @@ exec {tmux} "$@"
         self.assertEqual(current['account_id'], 'next')
         self.assertEqual(path.read_bytes(), history)
         self.assertEqual(old.read_bytes(), first if stale else history)
-        original = Path(parent['transcript'])
         inherited = profile / original.relative_to(self.native_home)
         self.assertEqual(inherited.read_bytes(), original.read_bytes()[:base['end_byte_offset']])
+        if os.name == 'posix':
+            self.assertEqual(original.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(inherited.stat().st_mode & 0o777, 0o600)
         [snapshot] = (profile / 'sessions').rglob('*' + current['fork_parent_id'] + '.jsonl')
         self.assertEqual(snapshot.read_bytes().split(b'\n', 1)[1], history[len(first):])
         self.assertEqual(self.server.requests, requests)
