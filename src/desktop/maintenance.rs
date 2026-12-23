@@ -231,8 +231,8 @@ impl Runtime {
             }) => {
                 let value = serde_json::to_value(Request::Configure {
                     request_id,
-                    update: update.map(|v| *v),
-                    recovery: recovery.map(|v| *v),
+                    update,
+                    recovery,
                 });
                 match value {
                     Ok(value) => self.request(store, &value),
@@ -278,7 +278,10 @@ impl Runtime {
                 recovery,
             } => {
                 ensure!(canonical(&request_id), "maintenance unavailable");
-                let mut config = Configuration { update, recovery };
+                let mut config = Configuration {
+                    update: update.map(|v| *v),
+                    recovery: recovery.map(|v| *v),
+                };
                 ensure!(config.valid(), "invalid configuration");
                 let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&config)?));
                 let old = self.stored.as_ref().unwrap();

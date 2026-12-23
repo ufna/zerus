@@ -936,20 +936,26 @@ pub(crate) mod native {
                     if case == "unknown" {
                         // A new service epoch cannot clear native uncertainty
                         // or turn the original logical UUID into a fresh send.
-                        std::fs::write(
-                            fixture.0.join("runtime-epoch"),
-                            uuid::Uuid::new_v4().to_string(),
-                        )
-                        .unwrap();
+                        // Component readiness can precede the first watch.
+                        // Observe it before retrying, then require the new
+                        // epoch itself, independently of reconnect attempts.
+                        let watches = || {
+                            fixture
+                                .calls()
+                                .iter()
+                                .filter(|c| c["args"] == json!(["desktop", "watch", "--json"]))
+                                .count()
+                        };
+                        eventually("original watch", || watches() > 0).await;
+                        let previous = watches();
+                        let epoch = uuid::Uuid::new_v4().to_string();
+                        std::fs::write(fixture.0.join("runtime-epoch"), &epoch).unwrap();
                         service.retry();
                         eventually("new service epoch", || {
-                            service.snapshot().component_ready("approvals")
-                                && fixture
-                                    .calls()
-                                    .iter()
-                                    .filter(|c| c["args"] == json!(["desktop", "watch", "--json"]))
-                                    .count()
-                                    == 2
+                            let snapshot = service.snapshot();
+                            snapshot.epoch.as_ref() == Some(&epoch)
+                                && snapshot.component_ready("approvals")
+                                && watches() > previous
                         })
                         .await;
                     } else if case == "retained-pipe" {

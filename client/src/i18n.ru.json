@@ -5573,6 +5573,7 @@
   "The original program stop was refused. The folder was kept.": "Исходная остановка программ отклонена. Папка сохранена.",
   "The original session changed.": "Исходная сессия изменилась.",
   "The original session changed. The draft is still in the editor.": "Исходная сессия изменилась. Черновик остался в редакторе.",
+  "The original session stays open with its running background commands.": "Исходная сессия останется открытой. Фоновые команды продолжат работать в ней.",
   "The original settings source changed or could not be verified.": "Исходные настройки изменились или не прошли проверку.",
   "The original stays open.": "Исходная сессия останется открытой.",
   "The original stays open. Follow %1 in Sessions.": "Исходная сессия осталась открытой. Продолжение в сессии %1.",

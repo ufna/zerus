@@ -285,10 +285,8 @@ fn exec_to_another_same_name_sealed_image_is_refused_at_the_real_after_begin_che
     let root = tempfile::tempdir().unwrap();
     let helper = root.path().join("native-control");
     std::fs::copy(std::env::current_exe().unwrap(), &helper).unwrap();
-    // Hosted debug test binaries exceed256MiB. Strip only this private copy;
-    // BOTH the actual service reference and relay use that SAME native image.
-    // The symbol tables go too: with debug sections alone removed the test
-    // binary passed the bound once the suite had grown (258.5 MiB).
+    // Only the private copy is stripped. The service and relay must both
+    // run this exact image under the production size limit.
     let stripped = Command::new("strip")
         .arg("--strip-all")
         .arg(&helper)
@@ -299,7 +297,8 @@ fn exec_to_another_same_name_sealed_image_is_refused_at_the_real_after_begin_che
         "{}",
         String::from_utf8_lossy(&stripped.stderr)
     );
-    assert!(std::fs::metadata(&helper).unwrap().len() < 256 << 20);
+    let bytes = std::fs::metadata(&helper).unwrap().len();
+    assert!(bytes < 256 << 20, "stripped test image is {bytes} bytes");
     let mut child = Owned(
         Command::new(helper)
             .args(["--exact", CHILD, "--nocapture"])
