@@ -19,7 +19,7 @@ export const recoveryError = (s: Session, jobId: string) => failure()?.key === i
 
 export async function runRecoveryAction(s: Session, view: RecoveryView, action: "now" | "cancel"): Promise<Outcome | undefined> {
   const key = identity(s, view.jobId);
-  if (pending()) return undefined;
+  if (pending() || !view[action].enabled) return undefined;
   const current = selected();
   const listed = catalog.rows[s.key];
   if (!current || current.key !== s.key || !listed || listed.runId !== s.runId || listed.conversationId !== s.conversationId || computerOffline(s.computer)) return undefined;

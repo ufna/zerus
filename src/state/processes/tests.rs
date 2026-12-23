@@ -33,6 +33,49 @@ fn fork_leaves_running_background_jobs_and_only_proven_foreground_placeholders()
 }
 
 #[test]
+fn fork_can_leave_only_a_finished_codex_childs_unmatched_foreground_hook() {
+    let mut record = record("codex");
+    let owner = "d4fc8847-4ea9-4e8f-8cba-e5c54304b57e";
+    record["subagents"][owner] = json!({
+        "state":"finished", "updated":3.0, "completion_source":"codex_native_rollout",
+        "tracking_evidence":{"source":"codex_native_rollout","kind":"task_complete","native_id":"turn","at":3.0}
+    });
+    let hook = new_job(&record, owner, "exec-1", "echo fixture", 2.0);
+    for completed in [false, true] {
+        assert!(!blocks_fork_job(&record, &hook, completed));
+        for (key, value) in [
+            ("run_id", json!("other")), ("conversation_id", json!("other")),
+            ("source", json!("native_history")), ("provider", json!("claude")),
+            ("owner", json!("unknown")), ("call_id", json!("other")), ("observed", json!(false)),
+            ("updated_at", json!(4.0)), ("background", json!(true)), ("status", json!("running")),
+            ("status", json!("approval")), ("status", json!("stopping")),
+            ("os_pid", json!(1)), ("native_id", json!("native")),
+        ] {
+            let mut job = hook.clone();
+            job[key] = value;
+            assert!(blocks_fork_job(&record, &job, completed), "{key}");
+        }
+        for (key, value) in [
+            ("external", json!(true)), ("state", json!("working")), ("updated", json!(4.0)),
+            ("completion_source", json!("hooks")), ("tracking_evidence", Value::Null),
+        ] {
+            let mut changed = record.clone();
+            changed["subagents"][owner][key] = value;
+            assert!(blocks_fork_job(&changed, &hook, completed), "{key}");
+        }
+        for (key, value) in [("source", json!("hooks")), ("kind", json!("task_started")), ("native_id", Value::Null)] {
+            let mut changed = record.clone();
+            changed["subagents"][owner]["tracking_evidence"][key] = value;
+            assert!(blocks_fork_job(&changed, &hook, completed), "{key}");
+        }
+        for at in [3.0, 4.0] {
+            let newer = new_job(&record, owner, "exec-2", "echo later", at);
+            assert!(blocks_fork_job(&record, &newer, completed));
+        }
+    }
+}
+
+#[test]
 fn native_work_requires_current_registry_and_ignores_historical_calls() {
     let r = record("dsh");
     assert!(dsh_work(&r, &json!({}), true)["count"].is_null());

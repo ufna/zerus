@@ -12,6 +12,25 @@ const waiting = () => ({
 });
 
 describe("recovery presentation", () => {
+  it("shows a timed-out turn's countdown and keeps Stop available through a provider delay", () => {
+    const recovery = { ...waiting(), class: "network", action: "continue_message", reason: "",
+      due_at: NOW + 300, not_before: NOW + 30, attempt: 7 };
+    const details = { phase: "error", provider_error: { error_kind: "provider", detail: "request timed out" }, recovery };
+    const show = (now: number, online = true) => recoveryView(details, online, now, false, "", "");
+    expect(show(NOW)).toMatchObject({
+      countdown: "Retry in 300 s", detail: "request timed out", jobId: recovery.id,
+      now: { visible: true, enabled: false }, cancel: { visible: true, enabled: true },
+    });
+    expect(show(NOW + 30).now.enabled).toBe(true);
+    expect(show(NOW + 300).countdown).toBe("Waiting to retry");
+    expect(show(NOW + 300, false).cancel.enabled).toBe(false);
+    for (const state of ["retrying", "dispatching", "cancelled", "uncertain", "blocked", "succeeded"]) {
+      const view = recoveryView({ ...details, recovery: { ...recovery, state } }, true, NOW, false, "", "");
+      expect(view.cancel.visible).toBe(false);
+      expect(view.countdown).toBe("");
+    }
+  });
+
   it("distinguishes a successful handoff from a manual quota error", () => {
     const recovery = { ...waiting(), state: "succeeded", action: "switch_account", switch: { account: "next" } };
     const view = recoveryView({ phase: "error", provider_error: { error_kind: "session_limit" }, recovery }, true, NOW, false, "", "");

@@ -5034,6 +5034,7 @@
   "Stop process": "Остановка процесса",
   "Stop requested for %1 process(es).": "Запрошена остановка процессов: %1.",
   "Stop requested. The current phone request will finish before the connector exits. Reload status to confirm.": "Остановка запрошена. Текущий запрос с телефона завершится до остановки коннектора. Обновите состояние, чтобы убедиться.",
+  "Stop retries": "Остановить повторы",
   "Stop selected": "Остановить выбранное",
   "Stop selected (%1)": "Остановить выбранное (%1)",
   "Stop selected processes and their children: TERM, then KILL after 2 seconds if needed.": "Остановите выбранные процессы и их дочерние процессы: TERM, затем при необходимости через 2 секунды KILL.",

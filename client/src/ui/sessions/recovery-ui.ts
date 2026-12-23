@@ -55,6 +55,7 @@ export interface RecoveryView {
   shortLabel: string;
   tone: "warning" | "danger";
   status: string;
+  countdown: string;
   detail: string;
   detailFull: string;
   help: string;
@@ -135,12 +136,14 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
     const attempt = typeof job.class_attempt === "number" && Number.isFinite(job.class_attempt) ? number(job.class_attempt) : number(job.attempt);
     const suffix = reset ? tr(" (%1 attempts)", number(job.attempt)) : infinite ? tr(" (%1 attempts, repeats until stopped)", number(job.attempt)) : tr(" (%1/%2 attempts)", attempt, count);
     status = `${recoveryStatus(job, now)}${suffix}`;
-    detail = actionError || text(job.reason) || (changed && job.action === "switch_account" ? tr("The original stays open.") : job.action === "retry_request" ? tr("Retry the failed provider request") : tr("Send a continuation message in this conversation"));
-    detailFull = detail;
+    detailFull = actionError || text(job.reason) || (waiting && text(failureObject.detail))
+      || (changed && job.action === "switch_account" ? tr("The original stays open.") : job.action === "retry_request" ? tr("Retry the failed provider request") : tr("Send a continuation message in this conversation"));
+    detail = detailFull.length > 500 ? `${detailFull.slice(0, 500)}…` : detailFull;
   }
   const attempts = history(job, now);
   return {
     active, failure, label, shortLabel, tone, status, detail, detailFull, help,
+    countdown: waiting && !policyRefusal ? recoveryStatus(job, now) : "",
     now: { visible: !failure && waiting, enabled: !failure && waiting && online && !pending && number(job.not_before) <= now },
     cancel: { visible: !policyRefusal && waiting, enabled: !policyRefusal && waiting && online && !pending },
     history: { visible: !failure, enabled: !failure && attempts.length > 0 },
