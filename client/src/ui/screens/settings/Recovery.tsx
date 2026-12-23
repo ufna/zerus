@@ -37,7 +37,13 @@ export function refreshRecovery() {
   if (inTauri()) void invoke("recovery_reload").catch(() => {});
 }
 
-export function RecoverySection() {
+// Both sections edit the same revision. Keep a single unsaved draft across
+// navigation, including its original base for conflict detection on Save.
+let draft: { form: Form; base: Record<string, unknown> } | undefined;
+
+export function PrioritySection() { return <RecoveryEditor priority />; }
+export function RecoverySection() { return <RecoveryEditor />; }
+function RecoveryEditor(props: { priority?: boolean }) {
   const [view, setView] = createSignal<RecoveryView | undefined>();
   const [form, setForm] = createStore<Form>({ enabled: false, rules: {}, session_limit_mode: "reset", delays: {} });
   const [loaded, setLoaded] = createSignal(false);
@@ -48,8 +54,18 @@ export function RecoverySection() {
   // The form holds edits the policy has not taken yet; the policy it was
   // loaded from (Qt's base), which Save is checked against; and the answered
   // saves when ours was sent, so its answer is told from a read's.
-  let dirty = false;
+  const [dirty, setDirty] = createSignal(!!draft);
+  const [discard, setDiscard] = createSignal(false);
   let base: Record<string, unknown> | null = null;
+  if (draft) {
+    setForm(reconcile(draft.form));
+    base = draft.base;
+    setLoaded(true);
+    draft = undefined;
+  }
+  onCleanup(() => {
+    if (dirty() && base && !saving() && !servicePending()) draft = { form: unwrap(form), base };
+  });
   let savesBefore = 0;
 
   // The service receipt and policy arrive independently. Defer the read
@@ -57,11 +73,11 @@ export function RecoverySection() {
   const [formRequest, setFormRequest] = createSignal(0);
   const requestForm = () => setFormRequest((n) => n + 1);
   createEffect(observe([formRequest, servicePending], ([read, pending]) => {
-    if (!read || pending || dirty || saving()) return;
+    if (!read || pending || dirty() || saving()) return;
     let cancelled = false;
     onCleanup(() => { cancelled = true; });
     void invoke<{ form: Form | null; base: Record<string, unknown> | null }>("recovery_load").then((answer) => {
-      if (cancelled || dirty || saving() || servicePending() || !answer.form || !answer.base) return;
+      if (cancelled || dirty() || saving() || servicePending() || !answer.form || !answer.base) return;
       setForm(reconcile(answer.form));
       base = answer.base;
       setLoaded(true);
@@ -74,14 +90,15 @@ export function RecoverySection() {
     const outcome = saving() ? saveOutcome(savesBefore, next) : { done: false as const };
     if (outcome.done) {
       setSaving(false);
-      if (outcome.saved) dirty = false;
+      if (outcome.saved) setDirty(false);
       setMessage(outcome.message);
     }
-    if (!dirty && !saving()) requestForm();
+    if (!dirty() && !saving()) requestForm();
   };
-  const edit = (change: () => void) => { dirty = true; if (desktopService.enabled()) setMessage(""); change(); };
+  const edit = (change: () => void) => { setDirty(true); setDiscard(false); setMessage(""); change(); };
   const save = async () => {
     if (!base) return;
+    setDiscard(false);
     if (desktopService.enabled()) {
       setMessage("");
       const previous = maintenanceIntent.pending()?.id;
@@ -105,14 +122,16 @@ export function RecoverySection() {
     // Aggregate save counters or another view's intent cannot acknowledge ours.
     if (desktopService.enabled() && result?.id === serviceSaveId() && result?.recoveryEdit && result.state === "applied") {
       setServiceSaveId(undefined);
-      dirty = false;
+      setDirty(false);
       setMessage("Saved.");
       requestForm();
     }
   }));
   // Reload keeps the message line, as Qt's does.
   const reload = async () => {
-    dirty = false;
+    if (dirty() && !discard()) { setDiscard(true); return; }
+    setDiscard(false);
+    setDirty(false);
     const next = await invoke<RecoveryView>("recovery_reload").catch((error) => { setMessage(String(error)); return undefined; });
     if (next) apply(next); else requestForm();
   };
@@ -169,14 +188,23 @@ export function RecoverySection() {
   };
   return (
     <>
-      <SectionHead title={trNoop("Automatic recovery")} intro={tr("Shared by all connected machines. Agents finish their own retries first; recovery continues the same task.")} />
-      <Group>
-        <Check label={trNoop("Recover automatically after temporary failures")} checked={form.enabled} disabled={!usable()} onChange={(v) => edit(() => setForm("enabled", v))} />
-      </Group>
-      <AccountOrder value={form.account_priority} disabled={!usable() || saving()} recovery={on() && !!form.rules.session_limit}
-        change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
-      <div class="rec-rules"><For each={RULES}>{rule}</For></div>
-      <div class="set-note"><Lines text={tr(HELP)} /></div>
+      <Show when={props.priority} fallback={<>
+        <SectionHead title={trNoop("Automatic recovery")} intro={tr("Shared by all connected machines. Agents finish their own retries first; recovery continues the same task.")} />
+        <Group>
+          <Check label={trNoop("Recover automatically after temporary failures")} checked={form.enabled} disabled={!usable()} onChange={(v) => edit(() => setForm("enabled", v))} />
+          <div class="set-actions"><button class="btn small" onClick={() => void import("./sections").then(s => s.openSettings("priority"))}>{tr("Account priority")}</button></div>
+        </Group>
+        <div class="rec-rules"><For each={RULES}>{rule}</For></div>
+        <div class="set-note"><Lines text={tr(HELP)} /></div>
+      </>}>
+        <SectionHead title={trNoop("Account priority")} intro={tr("Shared across computers. A manual account choice takes precedence. Recovery is only required for switching.")} />
+        <AccountOrder value={form.account_priority} disabled={!usable() || saving()} recovery={on() && !!form.rules.session_limit}
+          change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
+        <div class="priority-scope">
+          <span class="grow set-hint">{on() && form.rules.session_limit ? tr("Session limit recovery is enabled.") : tr("Switching requires automatic recovery and the session usage limit rule.")}</span>
+          <button class="btn small" onClick={() => void import("./sections").then(s => s.openSettings("recovery"))}>{tr("Automatic recovery")}</button>
+        </div>
+      </Show>
       <Show when={view()?.status}>{(status) => <Status kind={statusKind()}>{status()}</Status>}</Show>
       <Show when={view()?.known && !view()!.has_machines}>
         <div class="set-actions"><button type="button" class="btn" onClick={() => setPage("machines")}>{tr("Open Machines")}</button></div>
@@ -184,9 +212,12 @@ export function RecoverySection() {
       <Show when={!message() && view()?.error}>{(error) => <Status kind="error">{tr(error())}</Status>}</Show>
       <Show when={message()}>{(text) => <Status kind={text() === "Saved." ? "ok" : "error"}>{tr(text())}</Status>}</Show>
       <Show when={desktopService.enabled()}><MaintenanceStatus apply={view()?.has_machines === false} /></Show>
-      <div class="set-actions">
-        <button type="button" class="btn primary" disabled={!usable() || !view()?.can_save || saving()} onClick={() => void save()}>{tr("Save recovery settings")}</button>
-        <button type="button" class="btn" disabled={servicePending()} onClick={() => void reload()}>{tr("Reload")}</button>
+      <div class="set-actions priority-save">
+        <span class="grow muted" role="status">{discard() ? tr("Discard unsaved priority and recovery changes?") : dirty() ? tr("Unsaved changes to priority or recovery") : ""}</span>
+        <Show when={!discard()} fallback={<button class="btn" onClick={() => setDiscard(false)}>{tr("Cancel")}</button>}>
+        <button type="button" class="btn primary" disabled={!usable() || !view()?.can_save || saving()} onClick={() => void save()}>{dirty() || props.priority ? tr("Save changes") : tr("Save recovery settings")}</button>
+        </Show>
+        <button type="button" class="btn" disabled={saving() || servicePending()} onClick={() => void reload()}>{discard() ? tr("Discard changes") : tr("Reload")}</button>
       </div>
     </>
   );

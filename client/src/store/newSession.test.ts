@@ -42,22 +42,32 @@ describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
       const accounts = w.accounts.bind(w);
       w.accounts = (host) => ({ ...accounts(host), account_choices: {
         global: { codex: ["work"] }, projects: { p: { codex: ["other"] }, q: { codex: [] } },
+        agent_changes: { global: { codex: { work: ["claude", "kimi"] } } },
       } });
     });
     await t.open({ agent: "codex" });
     expect(t.state().accountId).toBe("work");
+    expect(t.state().agentChange).toContain("Codex to Claude, Kimi");
     const switchProject = async (id: string) => {
       t.act.chooseProject(t.state().projects.findIndex((p) => p.id === id));
       await settle();
     };
     await switchProject("p");
     expect(t.state().accountId).toBe("other");
+    expect(t.state().agentChange).toBeUndefined();
+    expect(t.state().priorityHint).toBe("Project order");
     await switchProject("q");
     expect(t.state().account).toBe(-1);
     expect(t.state().form?.start_enabled).toBe(false);
     await t.choose("other");
     await switchProject("ungrouped");
     expect(t.state().accountId).toBe("other");
+    expect(t.state().manualPriority).toBe(true);
+    expect(t.state().agentChange).toBeUndefined();
+    t.act.resetAccount();
+    await settle();
+    expect(t.state().accountId).toBe("work");
+    expect(t.state().priorityHint).toBe("Global order");
   });
 
   it("rememberedAndExplicitMissingAccounts", async () => {

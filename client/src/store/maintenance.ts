@@ -2,9 +2,10 @@ import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { tr } from "../i18n";
 
-export interface AccountChain { order: string[]; switch_on_limit: boolean }
+export type PriorityMode = "custom" | "inherit" | "off";
+export interface AccountChain { order: string[]; switch_on_limit: boolean; allow_agent_change?: boolean; mode?: PriorityMode }
 export type AccountRules = Record<string, AccountChain>;
-export interface AccountPriority { global: AccountRules; projects: Record<string, AccountRules> }
+export interface AccountPriority { global: AccountRules; projects: Record<string, AccountRules>; paused?: boolean; paused_projects?: string[] }
 export interface RecoveryForm { account_priority?: AccountPriority; enabled: boolean; rules: Record<string, boolean>; session_limit_mode: string; delays: Record<string, string> }
 export interface RecoveryEdit { policy: RecoveryForm | null; base: Record<string, unknown> }
 /** Native supplies the closed shared DTO. The UI preserves the opaque update identity. */

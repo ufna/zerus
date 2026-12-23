@@ -1,7 +1,7 @@
 //! Explicit order uses the same authentication and quota evidence as Teams.
 //! A launch never starts a provider or requests a fresh usage sample.
 use super::*;
-use zerus_client_core::account_priority::Chain;
+use zerus_client_core::account_priority::{slot, Chain};
 use zerus_team_plan::accounts::{AccountUsage, UsageWindow};
 
 pub(crate) fn usage(
@@ -99,6 +99,7 @@ pub(super) fn key(agent: &str, id: &str, status: &Value) -> String {
 
 #[derive(Debug)]
 struct Candidate {
+    agent: String,
     id: String,
     key: String,
     available: bool,
@@ -113,7 +114,7 @@ impl Candidate {
         status["id"] = json!(id);
         status["provider"] = json!(agent);
         let available = row["installed"] == true
-            && (agent != "codex" || crate::state::account_reset(key) <= now as f64)
+            && crate::state::account_reset(key) <= now as f64
             && (row["native"] == true
                 || row["home"]
                     .as_str()
@@ -125,6 +126,7 @@ impl Candidate {
                     })
             });
         Some(Self {
+            agent: agent.into(),
             id: id.into(),
             key: key.into(),
             available,
@@ -149,26 +151,34 @@ fn candidates(rows: &Value, agent: &str) -> Vec<Candidate> {
 // Never wrap on failover. Starting outside the list is not permission to
 // move a conversation. A second local alias of the same identity is no hop.
 fn select<'a>(
+    anchor: &str,
     chain: &Chain,
     profiles: &'a [Candidate],
-    after: Option<&str>,
-) -> Option<&'a Candidate> {
-    // Resolve each identity only once, including aliases separated by
-    // other slots. Otherwise A, B, alias-of-A would loop forever.
+    source: &str,
+    cursor: Option<usize>,
+) -> Option<(usize, &'a Candidate)> {
+    let source = profiles.iter().find(|row| row.id == source)?;
     let mut seen = BTreeSet::new();
-    let mut waiting = match after {
-        Some(id) => Some(profiles.iter().find(|row| row.id == id)?.key.as_str()),
-        None => None,
-    };
-    for slot in &chain.order {
-        for candidate in profiles.iter().filter(|c| c.matches(slot)) {
-            if let Some(source) = waiting {
-                seen.insert(&candidate.key);
-                if source == candidate.key {
-                    waiting = None;
+    let mut passed = false;
+    for (index, value) in chain.order.iter().enumerate() {
+        let (agent, key) = slot(anchor, value);
+        for candidate in profiles
+            .iter()
+            .filter(|c| c.agent == agent && c.matches(key))
+        {
+            if !passed {
+                seen.insert((&candidate.agent, &candidate.key));
+                if candidate.agent == source.agent && candidate.key == source.key {
+                    if cursor.is_some_and(|at| at != index) {
+                        return None;
+                    }
+                    passed = true;
                 }
-            } else if candidate.available && !seen.contains(&candidate.key) {
-                return Some(candidate);
+            } else if candidate.available
+                && (agent == source.agent || chain.allow_agent_change)
+                && !seen.contains(&(&candidate.agent, &candidate.key))
+            {
+                return Some((index, candidate));
             }
         }
     }
@@ -190,35 +200,69 @@ fn available<'a>(chain: &Chain, profiles: &'a [Candidate]) -> Vec<&'a Candidate>
 }
 
 pub(super) fn describe(listing: &mut Value) {
-    let Ok(priority) = crate::state::account_priority() else {
+    let Ok((priority, automatic)) = crate::state::account_priority() else {
         listing["account_choices"] =
             json!({"global":{"codex":[],"claude":[],"kimi":[]},"projects":{}});
         return;
     };
-    if priority.is_empty() {
+    if priority.is_empty() || priority.paused {
         return;
     }
     let mut choices = json!({"global":{},"projects":{}});
     for agent in ["codex", "claude", "kimi"] {
         let profiles = candidates(&listing["profiles"], agent);
-        let choice = |chain: &Chain| {
-            if chain.order.is_empty() {
-                Value::Null
-            } else {
-                json!(available(chain, &profiles)
-                    .into_iter()
-                    .map(|p| &p.id)
-                    .collect::<Vec<_>>())
+        let mut describe_order = |project: &str, chain: Option<&Chain>| {
+            let at = |data: &mut Value, value: Value| {
+                if project.is_empty() {
+                    data["global"][agent] = value;
+                } else {
+                    data["projects"][project][agent] = value;
+                }
+            };
+            at(
+                &mut choices,
+                chain.map_or(Value::Null, |rule| {
+                    json!(available(rule, &profiles)
+                        .into_iter()
+                        .map(|p| &p.id)
+                        .collect::<Vec<_>>())
+                }),
+            );
+            // The picker can also select a profile manually. Expose which
+            // agents may follow each local identity, without exposing keys.
+            if let Some(rule) = chain.filter(|c| automatic && c.automatic() && c.allow_agent_change)
+            {
+                let mut later = Vec::new();
+                let mut warnings = json!({});
+                for value in rule.order.iter().rev() {
+                    let (provider, key) = slot(agent, value);
+                    if agent != provider {
+                        later.retain(|p| *p != provider);
+                        later.insert(0, provider);
+                    } else if !later.is_empty() {
+                        for profile in profiles.iter().filter(|p| p.matches(key)) {
+                            warnings[&profile.id] = json!(later);
+                        }
+                    }
+                }
+                at(&mut choices["agent_changes"], warnings);
             }
         };
-        if let Some(chain) = priority.global.get(agent) {
-            choices["global"][agent] = choice(chain);
+        if let Some(chain) = priority.chain("", agent) {
+            describe_order("", Some(chain));
         }
         for (project, rules) in &priority.projects {
-            if let Some(chain) = rules.get(agent) {
-                choices["projects"][project][agent] = choice(chain);
+            if rules
+                .get(agent)
+                .is_some_and(|rule| rule.mode != zerus_client_core::account_priority::Mode::Inherit)
+                && !priority.paused_projects.contains(project)
+            {
+                describe_order(project, priority.chain(project, agent));
             }
         }
+    }
+    for project in &priority.paused_projects {
+        choices["projects"][project] = json!({"codex":null,"claude":null,"kimi":null});
     }
     listing["account_choices"] = choices;
 }
@@ -230,11 +274,12 @@ pub(crate) fn launch(
     source: Option<&Value>,
 ) -> Result<Option<String>> {
     if matches!(agent, "codex" | "claude" | "kimi") {
-        let priority = crate::state::account_priority().map_err(|why| Error::new(1, why))?;
-        let project = if !priority
-            .projects
-            .values()
-            .any(|rules| rules.contains_key(agent))
+        let (priority, _) = crate::state::account_priority().map_err(|why| Error::new(1, why))?;
+        let project = if priority.paused_projects.is_empty()
+            && !priority
+                .projects
+                .values()
+                .any(|rules| rules.contains_key(agent))
         {
             String::new()
         } else if let Some(record) = source {
@@ -264,27 +309,37 @@ pub(crate) fn launch(
     default_account(config, agent)
 }
 
-pub(crate) fn current_key(config: &Config, id: &str) -> Option<String> {
+pub(crate) fn current_key(config: &Config, agent: &str, id: &str) -> Option<String> {
     let (profile, home, _) = lookup(config, id).ok()?;
-    if profile.provider != "codex" {
+    if profile.provider != agent {
         return None;
     }
-    let status = inspection::catalog_snapshot(config, id, "codex", &home).0;
-    Some(key("codex", id, &status))
+    let status = inspection::catalog_snapshot(config, id, agent, &home).0;
+    Some(key(agent, id, &status))
 }
 
 pub(crate) fn next(
     config: &Config,
-    agent: &str,
+    anchor: &str,
     chain: &Chain,
     source: &str,
-) -> Result<Option<(String, String)>> {
-    let listing = listing(config, Some(agent))?;
-    let mut profiles = candidates(&listing["profiles"], agent);
+    cursor: Option<usize>,
+) -> Result<Option<Value>> {
+    let mut profiles = Vec::new();
+    for agent in chain
+        .order
+        .iter()
+        .map(|value| slot(anchor, value).0)
+        .collect::<BTreeSet<_>>()
+    {
+        let listing = listing(config, Some(agent))?;
+        profiles.extend(candidates(&listing["profiles"], agent));
+    }
     for candidate in profiles
         .iter_mut()
         .filter(|p| p.available && p.id != source)
     {
+        let agent = &candidate.agent;
         let Ok((home, _)) = launch_home(config, &candidate.id, agent) else {
             candidate.available = false;
             continue;
@@ -295,10 +350,21 @@ pub(crate) fn next(
         )
         .is_none();
     }
-    Ok(select(chain, &profiles, Some(source)).map(|p| (p.id.clone(), p.key.clone())))
+    Ok(
+        select(anchor, chain, &profiles, source, cursor).map(|(index, p)| {
+            json!({
+                "agent":p.agent,"account":p.id,"key":p.key,"index":index,"anchor":anchor
+            })
+        }),
+    )
 }
 
-pub(crate) fn verify(config: &Config, id: &str, expected: &str) -> std::result::Result<(), String> {
+pub(crate) fn verify(
+    config: &Config,
+    agent: &str,
+    id: &str,
+    expected: &str,
+) -> std::result::Result<(), String> {
     let raw = read(config).map_err(|e| e.message)?;
     if decode(&raw)
         .map_err(|e| e.message)?
@@ -308,10 +374,10 @@ pub(crate) fn verify(config: &Config, id: &str, expected: &str) -> std::result::
         return Err("Destination account was hidden".into());
     }
     let (profile, home, native) = lookup(config, id).map_err(|e| e.message)?;
-    let status = inspection::catalog_snapshot(config, id, "codex", &home).0;
-    let key = key("codex", id, &status);
-    let row = json!({"id":id,"provider":"codex","native":native,"installed":true,"home":home,"account_status":status,"priority_key":key});
-    if profile.provider != "codex"
+    let status = inspection::catalog_snapshot(config, id, agent, &home).0;
+    let key = key(agent, id, &status);
+    let row = json!({"id":id,"provider":agent,"native":native,"installed":true,"home":home,"account_status":status,"priority_key":key});
+    if profile.provider != agent
         || key != expected
         || Candidate::from_row(&row, inspection::now() as i64).is_none_or(|p| !p.available)
     {
@@ -323,6 +389,36 @@ pub(crate) fn verify(config: &Config, id: &str, expected: &str) -> std::result::
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_chain_keeps_its_anchor_and_requires_opt_in() {
+        let profiles = [
+            ("codex", "a"),
+            ("claude", "b"),
+            ("kimi", "c"),
+            ("codex", "d"),
+        ]
+        .map(|(agent, id)| Candidate {
+            agent: agent.into(),
+            key: id.into(),
+            id: id.into(),
+            available: true,
+        });
+        let mut chain = Chain {
+            order: ["a", "claude:b", "kimi:c", "d"].map(String::from).into(),
+            switch_on_limit: true,
+            ..Default::default()
+        };
+        let pick = |chain: &Chain, source, cursor| {
+            select("codex", chain, &profiles, source, cursor).map(|(i, p)| (i, p.id.clone()))
+        };
+        assert_eq!(pick(&chain, "a", None), Some((3, "d".into())));
+        chain.allow_agent_change = true;
+        assert_eq!(pick(&chain, "a", None), Some((1, "b".into())));
+        assert_eq!(pick(&chain, "b", Some(1)), Some((2, "c".into())));
+        assert_eq!(pick(&chain, "c", Some(2)), Some((3, "d".into())));
+        assert!(pick(&chain, "d", Some(3)).is_none());
+        assert!(pick(&chain, "b", Some(2)).is_none());
+    }
     #[test]
     fn exact_order_skips_signed_out_and_full_and_never_cycles_or_uses_an_alias() {
         let rows = json!([
@@ -337,6 +433,7 @@ mod tests {
                 .map(String::from)
                 .into(),
             switch_on_limit: true,
+            ..Default::default()
         };
         let at = |time| {
             rows.as_array()
@@ -346,11 +443,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let profiles = at(10);
-        assert_eq!(select(&chain, &profiles, None).unwrap().id, "key");
-        assert_eq!(select(&chain, &profiles, Some("key")).unwrap().id, "paid");
-        assert!(select(&chain, &profiles, Some("paid")).is_none());
-        assert!(select(&chain, &profiles, Some("missing")).is_none());
-        assert_eq!(select(&chain, &at(16), None).unwrap().id, "full");
+        assert_eq!(available(&chain, &profiles)[0].id, "key");
+        assert_eq!(
+            select("codex", &chain, &profiles, "key", None)
+                .map(|(_, p)| p)
+                .unwrap()
+                .id,
+            "paid"
+        );
+        assert!(select("codex", &chain, &profiles, "paid", None)
+            .map(|(_, p)| p)
+            .is_none());
+        assert!(select("codex", &chain, &profiles, "missing", None)
+            .map(|(_, p)| p)
+            .is_none());
+        assert_eq!(available(&chain, &at(16))[0].id, "full");
         let s = json!({"identity":{"account_id":"user"}});
         assert_eq!(key("codex", "local", &s), key("codex", "peer", &s));
         assert_ne!(key("claude", "local", &s), key("codex", "peer", &s));

@@ -20,7 +20,7 @@ vi.mock("../../store/machines", () => ({ machineCards: {} }));
 vi.mock("../../store/actions", () => ({ copy: vi.fn() }));
 vi.mock("../../store/notices", () => ({ bus: { notify: vi.fn() } }));
 vi.mock("../../store/legacyProjects", () => ({ legacyProjectStatus: (s: string) => s }));
-vi.mock("../../bridge", () => ({ projectFolders: vi.fn() }));
+vi.mock("../../bridge", () => ({ inTauri: () => false, projectFolders: vi.fn() }));
 vi.mock("../sessions/newsession-view", () => ({
   folderExists: state.exists,
   folderLaunch: (folder: { path: string }, exists?: boolean) => ({ problem: exists === false ? "This folder is unavailable on this computer." : "", shown: folder.path, local: true }),

@@ -398,6 +398,12 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
           <div class="col">
             <AccountPicker id="ns-account" rows={s().accounts} selected={s().account} enabled={fields()}
               onChoose={(index) => act.chooseAccount(index)} onSubmit={() => formEl.requestSubmit()} />
+            <Show when={s().priorityHint}>
+              <div class="row ns-acc-status"><span class="grow ns-status">{s().priorityHint}</span>
+                <Show when={s().manualPriority}><button type="button" class="btn small" disabled={!fields()} onClick={() => act.resetAccount()}>{tr("Return to automatic")}</button></Show>
+              </div>
+            </Show>
+            <Show when={s().agentChange}><div class="priority-warn agent-change-note" role="note"><Icon name="triangle-alert" size={15} />{s().agentChange}</div></Show>
             {/* The effective permission mode of the account (owner, 2026-11-07, T-6hcfnu). */}
             <Show when={s().accounts[s().account]?.profile?.permission_label.source ? s().accounts[s().account]?.profile : undefined}>{(p) => (
               <div class="ns-perm dim" title={[trText(p().permission_hint), tr("Change it on the Accounts screen.")].filter(Boolean).join("\n")}>

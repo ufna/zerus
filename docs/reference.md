@@ -9598,13 +9598,21 @@ limits:
 
 ## Account priority
 
-Open **Accounts → Account priority** or **Settings → Automatic recovery →
-Account priority**. Pick Codex, Claude or Kimi, add accounts and move them
-up or down. Save the settings. This order applies to new sessions even when
-automatic recovery is off. Choose a project and turn on **Override the global
-order for this project** to start with a copy and edit it independently.
-Clearing the override restores inheritance. An explicitly empty project list
-uses the ordinary launch defaults for that agent.
+Open **Accounts → Account priority** or **Settings → Account priority**.
+Choose the starting agent and add accounts. Move an account with the arrows,
+by dragging, or with Alt+Up or Alt+Down. The first entry must use the starting
+agent. The launcher always stays with that agent and skips other types in the
+order. A different agent can take over later only with separate permission.
+The launch order works even with automatic recovery off.
+
+**Use account priority** pauses or resumes automatic selection and switching
+everywhere. **Use priority in this project** does the same for one project.
+Each starting agent in a project can use **Global order**, **Custom order** or
+**No priority**. A new custom order copies the global list once, with switching
+off. Inheritance follows the global switching permissions too. Changing modes
+or pausing keeps the custom order and its permissions. **Delete custom order**
+removes them after confirmation. The Projects screen shows the saved choices
+and opens this same editor. Priority and recovery share a draft and one Save.
 
 An explicit account takes precedence. Otherwise New session and new CLI
 launches use the project's order, then the global order if the project has
@@ -9623,13 +9631,37 @@ nonempty list. No provider request is made to resolve the order.
 
 The shared recovery policy stores an optional `account_priority` object.
 `global` maps agents to rules. `projects` maps project IDs to per-agent
-rules. Each rule has an ordered `order` array and a `switch_on_limit` boolean.
+rules. A global `paused` flag and a `paused_projects` array of project IDs
+suspend the corresponding choices. Each rule stores `order`, `switch_on_limit`
+and an optional `allow_agent_change` flag. Project `mode` may be `inherit`,
+`off` or `custom` (the default). Old single-agent orders still work. An empty
+custom order uses the usual launch defaults.
+
+A slot without a prefix belongs to the starting agent. Prefix other agents'
+slots with `claude:`, `codex:` or `kimi:`. For example, the following global
+Codex rule can continue with Claude and then a reserve Codex account.
+
+```json
+{
+  "global": {
+    "codex": {
+      "order": ["native-codex", "claude:native-claude", "reserve"],
+      "switch_on_limit": true,
+      "allow_agent_change": true
+    }
+  },
+  "projects": {}
+}
+```
+
 Use the opaque `priority_key` from `hgs account ls` to match a known account
 across computers. A profile ID, including `native-codex`, follows the local
 profile on each computer. No key material or sign-in data moves with the
 policy. Manual Switch suggests the first available alternative in order.
 The catalog's `account_choices` reports eligible local profiles. An empty
 array means no candidate is available and null means ordinary defaults.
+Optional `agent_changes` lists possible later agent types by scope, starting
+agent and local profile ID so New session can warn even on a manual choice.
 Update participating computers before configuring this setting.
 
 ## Automatic recovery
@@ -9667,23 +9699,32 @@ session limit rule. The owning computer interprets the displayed local time.
 An ambiguous time, a generic quota error or a billing refusal cannot trigger
 a switch. Old manual failures do not start a new episode on upgrade.
 
-**On a Codex usage limit, continue on the next account** is a separate
-opt-in on each order. Enable automatic recovery and the session usage limit
-rule too. For a new confirmed failure on an account in that order, the
-worker tries the next available distinct identity on the same computer.
-It respects automatic quota budgets and never wraps around. Without an
-eligible successor the ordinary session limit schedule applies. The worker
-remembers a reported reset locally so a stale usage sample cannot immediately
-route new sessions back to the exhausted account.
+**Continue on the next available account at a usage limit** requires
+automatic recovery and **Session usage limit**. It applies to a fresh native
+main-turn failure with a confirmed future reset time. Kimi's explicit rolling
+five-hour limit also qualifies when **Temporary rate limit** is enabled.
+A generic 429, billing refusal, child error or exhausted context cannot
+trigger a handoff. The owning computer remembers reported reset times locally
+so a stale usage sample cannot immediately select the exhausted account.
 
-A switch uses the native history transfer and keeps the original open.
-The new session has its own identity and retains the project and visible
-title. This can send conversation context to a different configured provider.
-The worker reserves the attempt durably, checks the original failure, account
-and destination again, and submits one continuation only after proving the
-new composer is ready. Drafts, questions and uncertain startup require manual
-review. Check both sessions before trying again. An interrupted attempt is
-never replayed automatically.
+Zerus moves forward through distinct available accounts on the same computer,
+respects quota budgets and never wraps. The source must belong to the order.
+Without **Allow automatic changes of agent in this order**, other agent types
+are skipped. The editor highlights each boundary. Editing the list clears
+permission for cross-agent transfers. The original order follows the new run.
+For example, after Codex → Claude, the next limit continues after Claude in
+the Codex order. A changed order, project or identity invalidates that
+position. With no eligible successor the normal recovery rule applies.
+
+Codex and Claude can each transfer native history between their own accounts.
+A different agent, or a switch between Kimi accounts, starts a new conversation
+in the same folder and receives a reference to inspect the original session.
+This may share conversation context and working files with another provider.
+The original session stays open. The worker reserves its attempt durably,
+rechecks the source and destination and submits one continuation only after
+verifying the new session and composer. Drafts, trust prompts and uncertain
+startup require manual review. Check both sessions before trying again.
+An interrupted attempt is never replayed automatically.
 
 Native agent retries finish first. In ordinary recovery Claude, Codex and Kimi receive an explicitly
 marked `[HGS automatic recovery]` continuation in the same conversation; HGS does

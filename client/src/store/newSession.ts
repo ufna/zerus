@@ -1,3 +1,4 @@
+import { agentLabel } from "../ui/sessions/switch-ui";
 import { createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js";
 import { trText } from "../text";
 import * as bridge from "../bridge";
@@ -135,6 +136,9 @@ export interface NewSessionState extends OpenCodeView {
   account: number;
   /** "Loading accounts…", "Could not load accounts: …", "Could not start OpenCode: …" or "". */
   accountStatus: string;
+  priorityHint?: string;
+  agentChange?: string;
+  manualPriority?: boolean;
   refreshEnabled: boolean;
   /** The selected row's agent, else the intended one; its account, "" for none. */
   agent: string;
@@ -167,6 +171,7 @@ export interface NewSessionActions {
   browseRepositoryLocal(): Promise<void>;
   setNewProjectName(text: string): void;
   setAuto(on: boolean): void;
+  resetAccount(): void;
   chooseAccount(index: number): void;
   selectAccount(account: string): void;
   refreshAccounts(): void;
@@ -198,7 +203,7 @@ export interface NewSessionActions {
 /** Every control, checked complete by its type. */
 const ACTION_KEYS: Record<keyof NewSessionActions, true> = {
   chooseProject: true, chooseComputer: true, chooseFolder: true, selectPath: true, setSource: true, setUrl: true,
-  setDestination: true, setRepositoryParent: true, browseRepositoryLocal: true, setNewProjectName: true, setAuto: true, chooseAccount: true, selectAccount: true,
+  setDestination: true, setRepositoryParent: true, browseRepositoryLocal: true, setNewProjectName: true, setAuto: true, chooseAccount: true, resetAccount: true, selectAccount: true,
   refreshAccounts: true, setName: true, setOpenTerminal: true, chooseModel: true, chooseEffort: true, openModelPicker: true,
   closeModelPicker: true, useNativeModel: true, pickerClick: true, pickerSelect: true, pickerToggleAll: true, pickerSearch: true,
   startOpenCode: true, browseLocal: true, applyBrowsedFolder: true, chooseExistingWorktree: true, worktreeCreated: true, manageFolders: true,
@@ -298,6 +303,21 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     const order = overrides && Object.hasOwn(overrides, preferredAgent)
       ? overrides[preferredAgent] : accountChoices.global[preferredAgent];
     return order ? order[0] ?? "" : undefined;
+  }
+  function accountHints() {
+    if (!accountChoices || !accountLoaded || accountRequest || !["codex", "claude", "kimi"].includes(agent())) return {};
+    const provider = agent();
+    const id = account() || "native-" + provider;
+    const project = accountChoices.projects[projectId()];
+    const custom = project && Object.hasOwn(project, provider);
+    const order = custom ? project[provider] : accountChoices.global[provider];
+    const warnings = accountChoices.agent_changes;
+    const changes = (custom ? warnings?.projects?.[projectId()] : warnings?.global)?.[provider]?.[id];
+    return {
+      manualPriority: accountPreset,
+      priorityHint: accountPreset ? tr("Manual choice") : !order ? tr("Usual default") : custom ? tr("Project order") : tr("Global order"),
+      agentChange: changes?.length ? tr("At a usage limit the agent may change from %1 to %2.", agentLabel(provider), changes.map(agentLabel).join(", ")) : undefined,
+    };
   }
   let groups: Account[] = [];
   let accountStatus = "";
@@ -1009,6 +1029,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       repository: repositorySource, url, destination: field, repositoryParent: repository?.fields?.parent ?? "", focusUrl,
       folders, folder: folderIndex, folderPath: native(path(), style(host())), autoPreferred,
       worktrees: { catalog: worktreeCatalog, chooseVisible: array(worktreeCatalog.worktrees).length > 0, createVisible: worktreeCatalog.state === "ok" },
+      ...accountHints(),
       accounts: rows, account: accountIndex, accountStatus: accountStatus || (priorityChoice() != null && accountIndex < 0
         ? tr("No account in this order is available. Choose an account or refresh.") : ""), refreshEnabled: machines.length > 0 && !accountRequest,
       agent: agent(), accountId: account(),
@@ -1058,6 +1079,11 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     setNewProjectName(text) { customProjectName = true; newProjectName = text.slice(0, 80); updateForm(); },
     setAuto(on) { autoPreferred = on; updateForm(); },
     chooseAccount,
+    resetAccount() {
+      preferredAccount = "";
+      accountPreset = false;
+      updateAccounts();
+    },
     selectAccount: (id) => selectAccount(id),
     refreshAccounts,
     setName(text) { name = text; updateForm(); },

@@ -7,7 +7,7 @@ import { SessionsSection } from "./Sessions";
 import { ClaudeGatewaySection } from "./ClaudeGateway";
 import { KeyboardSection } from "./Keyboard";
 import { VoiceSection, refreshVoice } from "./Voice";
-import { RecoverySection, refreshRecovery } from "./Recovery";
+import { PrioritySection, RecoverySection, refreshRecovery } from "./Recovery";
 import { FilesSection } from "./Files";
 import { ApprovalsSection } from "./Approvals";
 import { TeamsSection } from "./Teams";
@@ -24,7 +24,7 @@ import { trNoop } from "../../../i18n";
 
 export type SectionId =
   | "appearance" | "keyboard" | "voice" | "sessions" | "worktrees" | "processes" | "mobile"
-  | "agents" | "teams" | "modelservers" | "claude-gateway" | "approvals" | "recovery"
+  | "agents" | "teams" | "modelservers" | "claude-gateway" | "approvals" | "recovery" | "priority"
   | "files" | "service" | "updates" | "about";
 
 export interface Section {
@@ -107,6 +107,9 @@ export const SECTIONS: readonly Section[] = [
   { group: agents, id: "modelservers", label: trNoop("Model servers"), icon: "cpu", component: ModelServersSection, topics: [
     topic(trNoop("Server root")), topic(trNoop("API key")), topic(trNoop("SSH host")),
   ] },
+  { group: agents, id: "priority", label: trNoop("Account priority"), icon: "list-filter", component: PrioritySection, refresh: refreshRecovery, topics: [
+    topic(trNoop("Use account priority"), "account-order"), topic(trNoop("Agent change")), topic(trNoop("Switch on limit")),
+  ] },
   { group: agents, id: "claude-gateway", label: trNoop("Claude Code backend"), icon: "plug", component: ClaudeGatewaySection, topics: [
     topic(trNoop("Enable OmniRoute test sessions")), topic(trNoop("Exact Codex model ID")), topic(trNoop("Loopback port")),
   ] },
@@ -118,7 +121,6 @@ export const SECTIONS: readonly Section[] = [
   ] },
   { group: automation, id: "recovery", label: trNoop("Automatic recovery"), icon: "rotate-ccw", component: RecoverySection, refresh: refreshRecovery, topics: [
     topic(trNoop("Recover automatically after temporary failures"), undefined, trNoop("Retry delays")),
-    topic(trNoop("Account priority"), "account-order"),
     topic(trNoop("Temporary rate limit")), topic(trNoop("Session usage limit")), topic(trNoop("Connection / timeout")),
   ] },
   { group: system, id: "files", label: trNoop("Storage"), icon: "hard-drive", component: FilesSection, topics: [
