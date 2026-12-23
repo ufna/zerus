@@ -1049,7 +1049,7 @@ pub fn start(app: &AppHandle) -> Updates {
         maintenance_changed: {
             let app = app.clone();
             Arc::new(move |view| {
-                crate::recovery::service_projection(&app, view.map(|v| &v.recovery))
+                crate::recovery::service_projection(&app, view)
             })
         },
     };

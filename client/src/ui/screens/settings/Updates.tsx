@@ -12,7 +12,7 @@ import { RepairServiceButton } from "../../components/DesktopServiceStatus";
 import { desktopService, serviceStatus, serviceRepairAvailable } from "../../../store/desktopService";
 import { maintenanceIntent } from "../../../store/maintenance";
 import { installationState } from "./update-installation";
-import { MaintenanceStatus } from "./MaintenanceStatus";
+import { MaintenanceStatus, observeMaintenanceReceipt } from "./MaintenanceStatus";
 
 function failed(error: unknown) {
   toast("Updates", String(error), "error", true);
@@ -156,6 +156,7 @@ export function UpdatesSection() {
     const text = updates().comparison;
     return text ? trText(text) : "";
   };
+  observeMaintenanceReceipt();
   onMount(() => { void refreshUpdates(); });
   const open = (target: "release" | "download" | "instructions") => {
     void updateCommands.open(target).catch(failed);
