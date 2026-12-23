@@ -4333,6 +4333,12 @@ branches stay behind. A longer parent already on the destination can be reused
 if its inherited portion matches exactly. Missing or invalid inherited history
 stops the switch before launch.
 
+On Unix, Codex may create history files with mode `0644` under the usual
+`0022` umask. Zerus can read these parents in an owner-controlled directory.
+The file must belong to the current user, have a single link and allow no
+other user to write. Switch leaves the source permissions alone and creates
+private copies.
+
 If an earlier Switch left a shorter copy of the current paginated Codex
 conversation, Zerus checks that it matches the beginning of the original
 through a complete record. It leaves the shorter copy untouched and forks a

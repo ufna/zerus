@@ -312,6 +312,43 @@ mod tests {
         assert_eq!(last["payload"]["replacement_history"], json!([]));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn native_parent_modes_preserve_sources_and_publish_private_copies() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (record, root, fork) = fixture(temp.path());
+        let set = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let next = temp.path().join("next");
+        let directory = root.parent().unwrap();
+        set(directory, 0o755);
+        set(&fork, 0o640);
+        for unsafe_mode in [0o664, 0o646] {
+            set(&root, unsafe_mode);
+            assert!(check(&record, &next).is_err());
+        }
+        set(&root, 0o644);
+        set(directory, 0o775);
+        assert!(check(&record, &next).is_err());
+        set(directory, 0o755);
+        let alias = directory.join("another-link");
+        fs::hard_link(&root, &alias).unwrap();
+        assert!(check(&record, &next).is_err());
+        fs::remove_file(alias).unwrap();
+        assert!(!next.exists());
+        let ready = plan(&record, &next);
+        copy(&ready).unwrap();
+        assert_eq!(mode(&root), 0o644);
+        assert_eq!(mode(&fork), 0o640);
+        assert_eq!(ready.ancestors.len(), 2);
+        for parent in &ready.ancestors {
+            assert_eq!(mode(&parent.target), 0o600);
+        }
+    }
+
     #[test]
     fn streams_only_inherited_cuts_and_reuses_longer_matching_ancestors() {
         let temp = tempfile::tempdir().unwrap();
