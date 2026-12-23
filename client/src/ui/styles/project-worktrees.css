@@ -23,5 +23,5 @@
   .wtp-kid:hover:not(:disabled) { color: var(--z-color-accent); background: var(--z-color-hover); }
   .wtp-kid:disabled { cursor: default; }
   .wtp.picker .wtp-tree { max-height: none; flex: 1; }
-  .proj-right > .wtp { flex: 1 1 200px; }
+  .proj-panel > .wtp { flex: 1 1 200px; }
 }

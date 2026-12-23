@@ -3,11 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render } from "solid-js/web";
 import { createComponent, createSignal } from "solid-js";
 import type { AccountPriority } from "../../../store/maintenance";
+import { openPriority, setPage, type PriorityTarget } from "../../../store/ui";
 import { AccountOrder } from "./AccountPriority";
 import { ProjectPriority } from "./ProjectPriority";
 
 vi.mock("../../../bridge", () => ({ inTauri: () => false }));
-vi.mock("../../../store/ui", () => ({ setPage: vi.fn() }));
+vi.mock("../../../store/ui", () => ({ setPage: vi.fn(), openPriority: vi.fn() }));
 vi.mock("../../../store/accounts", () => ({
   accountsPage: () => ({ hosts: [
     { computer: "", name: "Linux", online: true }, { computer: "mac", name: "Mac", online: true },
@@ -17,18 +18,21 @@ vi.mock("../../../store/accounts", () => ({
       members: [{ priority_key: id, id, host: "", priority_state: id === "primary" ? "limited" : "available", installed: true, online: true, signed_in: true, machine: "Linux" }] })) }),
 }));
 vi.mock("../../../store/projects", () => ({
-  projectsPage: () => ({ projects: [{ id: "p", name: "Example", accessible: true }] }),
+  projectsPage: () => ({ projects: [
+    { id: "p", name: "Example", accessible: true, is_default: true, color: "#345678", folders: [] },
+    { id: "two", name: "Second", accessible: true, palette: 2, folders: [{ name: "docs", path: "/srv/catalog", computer: "studio" }] },
+  ] }),
 }));
 
 let dispose: () => void;
-afterEach(() => { dispose(); document.body.replaceChildren(); });
+afterEach(() => { vi.clearAllMocks(); dispose(); document.body.replaceChildren(); });
 function mount(value: AccountPriority = {
   global: { codex: { order: ["primary", "second"], switch_on_limit: true } }, projects: {},
-}) {
+}, target?: PriorityTarget) {
   const panel = document.body.appendChild(document.createElement("div"));
   const [policy, set] = createSignal(value);
   dispose = render(() => createComponent(AccountOrder, {
-    get value() { return policy(); }, disabled: false, recovery: true, change: set,
+    target, get value() { return policy(); }, disabled: false, recovery: true, change: set,
   }), panel);
   return policy;
 }
@@ -104,6 +108,8 @@ it("summarizes the effective project policy including inherited agent changes", 
   expect(panel.textContent).toContain("Codex primary → Claude backup");
   expect(panel.textContent).toContain("Agent change");
   expect(panel.textContent).toContain("No priority");
+  click(".proj-priority-row:last-child");
+  expect(openPriority).toHaveBeenCalledWith({ from: "projects", project: "p", agent: "kimi" });
 });
 
 it("previews the chosen host, skips a full account, and distinguishes missing and offline", () => {
@@ -127,4 +133,43 @@ it("filters exceptions across agents without losing the selected draft", () => {
   click(".priority-tabs button:nth-child(2)");
   expect(document.querySelector(".priority-account")!.textContent).toContain("backup");
   expect(policy().projects.other.claude.order).toEqual(["backup"]);
+});
+
+it("opens the requested project and agent, then returns to the originating screen", () => {
+  mount(undefined, { from: "projects", project: "two", agent: "claude" });
+  expect(document.querySelector(".priority-tabs [aria-pressed=true]")!.textContent).toContain("Claude");
+  expect(document.querySelector(".priority-projects .on")!.textContent).toContain("Second");
+  click(".priority-side-close");
+  expect(setPage).not.toHaveBeenCalled();
+  click(".priority-path button");
+  expect(setPage).toHaveBeenCalledWith("projects");
+});
+
+it("uses the project catalog, folder search, keyboard navigation and a bounded page", async () => {
+  const projects = Object.fromEntries(Array.from({ length: 205 }, (_, i) =>
+    ["extra-" + i, { codex: { order: ["primary"], switch_on_limit: false } }]));
+  mount({ global: {}, projects });
+  const rows = () => document.querySelectorAll<HTMLButtonElement>(".priority-projects button");
+  const input = document.querySelector<HTMLInputElement>(".priority-side input")!;
+  const key = (node: Element, key: string) => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  expect(rows()).toHaveLength(200);
+  expect(rows()[0].querySelector(".su-pldefault")!.textContent).toBe("Default");
+  expect(rows()[0].querySelector<HTMLElement>(".su-plabel")!.style.getPropertyValue("--entity")).toBe("#345678");
+  expect(rows()[0].querySelector(".proj-priority-badge")).toBeNull();
+  key(rows()[0], "End");
+  await Promise.resolve();
+  expect(rows()).toHaveLength(7);
+  expect(document.activeElement?.textContent).toContain("extra-204");
+  for (const query of ["studio", "docs", "/srv/catalog"]) {
+    input.value = query;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("Second");
+  }
+  key(input, "Enter");
+  await Promise.resolve();
+  expect(document.activeElement).toBe(rows()[0]);
+  key(input, "Escape");
+  key(rows()[1], "ArrowUp");
+  expect(rows()[0].classList.contains("on")).toBe(true);
 });

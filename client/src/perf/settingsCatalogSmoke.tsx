@@ -3,7 +3,7 @@ import { render } from "solid-js/web";
 import { applySkin, skin } from "../skin/runtime";
 import { installUiLanguage, uiLanguage } from "../i18n";
 import { setSetting, settingsReady } from "../store/settings";
-import { setSessionsWidth } from "../store/ui";
+import { page, priorityTarget, setPage, setSessionsWidth } from "../store/ui";
 import { SettingsScreen } from "../ui/screens/Settings";
 import { available, openSettings, section } from "../ui/screens/settings/sections";
 import "../ui/styles/base.css";
@@ -75,6 +75,12 @@ async function run() {
   openSettings("about");
   await frame();
   check(!search().value && tab("about")?.getAttribute("aria-selected") === "true", "Direct navigation kept stale search");
+  type(params.has("ru") ? "приоритет аккаунтов" : "account priority");
+  key(search(), "Enter");
+  check(page() === "account-priority" && priorityTarget()?.from === "settings" && section() === "about",
+    "Priority search lost its return destination");
+  setPage("settings");
+  key(search(), "Escape");
   tab("keyboard").click();
   const commands = find(".kb-tools input") as HTMLInputElement;
   commands.focus();
@@ -89,6 +95,13 @@ async function run() {
     for (const entry of available()) {
       tab(entry.id).click();
       await frame();
+      if (entry.id === "priority") {
+        check(page() === "account-priority" && priorityTarget()?.from === "settings"
+          && tab("recovery").nextElementSibling === tab("priority") && section() === "recovery",
+          "Priority should link out from Automation at " + width);
+        setPage("settings");
+        continue;
+      }
       const bounds = tab(entry.id).getBoundingClientRect(), viewport = nav.getBoundingClientRect();
       check(bounds.top >= viewport.top - 1 && bounds.bottom <= viewport.bottom + 1, entry.id + " selected tab outside nav at " + width);
       check(panel.querySelector(".set-head h2, .ms-settings > .row h2")?.textContent === tab(entry.id).querySelector("span")?.textContent,

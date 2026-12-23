@@ -9598,13 +9598,20 @@ limits:
 
 ## Account priority
 
-Open **Accounts → Account priority** or **Settings → Account priority**.
+Open **Accounts → Account priority** or **Settings → Automation → Account priority**.
+In **Projects**, the **Account priority** tab shows the saved order, switching
+status and agent changes for each starting agent. Select an agent to open
+the same editor at its project rule. Back returns to the original screen
+and preserves the project tab and search.
 If the desktop service has never been configured on this computer,
 choose **Connect shared settings** first. This applies the existing
 update preferences and starts policy synchronization. Simply opening the
 editor does not connect the service or edit any rules.
 
-Use **Global settings** or find a project in the left pane. **Overrides**
+Use **Global settings** or find a project in the left pane. The project list
+uses the colors, default marker and order from Projects. Search by project
+name, ID, folder, path or computer. Rows without a priority label inherit
+the global rules. **Overrides**
 shows projects with a custom order, an opt-out or a project pause across
 all agents. Select a computer below the order to preview the next launch.
 The preview uses that computer's last reported sign-in and limit checks.
@@ -9623,8 +9630,7 @@ Each starting agent in a project can use **Global order**, **Custom order** or
 **No priority**. A new custom order copies the global list once, with switching
 off. Inheritance follows the global switching permissions too. Changing modes
 or pausing keeps the custom order and its permissions. **Delete custom order**
-removes them after confirmation. The Projects screen shows the saved choices
-and opens this same editor. Priority and recovery share a draft and one Save.
+removes them after confirmation. Priority and recovery share a draft and one Save.
 
 **Save changes** writes once on this computer when it runs agents. A
 control-only console needs one reachable agent host with the current

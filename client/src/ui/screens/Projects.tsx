@@ -4,6 +4,7 @@ import { rememberList, viewSlot, type ListPosition } from "../view-memory";
 import { CatalogHeader, CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
 import { TextInput } from "../lib/TextField";
+import { createProjectList, folderMatches, ProjectPager } from "./ProjectList";
 import { ProjectLabel } from "../components/ProjectLabel";
 import ProjectColorDialog from "./ProjectColorDialog";
 import ProjectCatalogDialog from "./ProjectCatalogDialog";
@@ -111,8 +112,10 @@ function RemoveFolderDialog(props: { target: Removal; enabled: boolean; close():
   </dialog>;
 }
 
+const tabs = ["general", "priority"] as const;
+type ProjectTab = typeof tabs[number];
 const useProjectsView = viewSlot(() => ({
-  query: "", page: 0, sort: { column: "name", ascending: true } as Sort, list: {} as ListPosition,
+  query: "", page: 0, tab: "general" as ProjectTab, sort: { column: "name", ascending: true } as Sort, list: {} as ListPosition,
 }));
 
 export function ProjectsScreen() {
@@ -125,33 +128,15 @@ export function ProjectsScreen() {
   const returning = !projectToShow() && saved.list.top !== undefined;
   const [sort, setSort] = createSignal(saved.sort);
   const projects = createMemo(() => shownProjects(view(), allSwarm()));
+  const [tab, setTab] = createSignal<ProjectTab>(returning ? saved.tab : "general");
   const byId = createMemo(() => new Map(projects().map(p => [p.id, p])));
-  const project = createMemo(() => byId().get(selectedProject() ?? "") ?? projects().find((p) => p.accessible));
-  const [query, setQuery] = createSignal(returning ? saved.query : "");
-  const filter = () => query().trim().toLocaleLowerCase();
-  const folderMatches = (folder: Folder, term: string) =>
-    [folder.name, folder.computer, folder.path].some(value => value.toLocaleLowerCase().includes(term));
-  const listed = createMemo(() => {
-    const term = filter();
-    if (!term) return projects();
-    const matches = (value: string) => value.toLocaleLowerCase().includes(term);
-    return projects().filter(p => matches(p.name) || matches(p.id)
-      || p.folders.some(folder => folderMatches(folder, term)));
-  });
-  const pageSize = 200;
-  const [page, setPage] = createSignal(returning ? saved.page : 0);
-  const position = createMemo(() => new Map(listed().map((p, index) => [p.id, index])));
-  const lastPage = () => Math.max(0, Math.ceil(listed().length / pageSize) - 1);
-  const offset = () => Math.min(page(), lastPage()) * pageSize;
-  const pageIds = createMemo(() => listed().slice(offset(), offset() + pageSize).map(p => p.id));
-  const pageEnd = () => listed()[offset() + pageSize]?.id;
-  const tabStop = createMemo(() => pageIds().includes(project()?.id ?? "")
-    ? project()?.id : pageIds().find(id => byId().get(id)?.accessible));
+  const project = createMemo(() => byId().get(selectedProject() ?? "") ?? projects().find(p => p.accessible));
+  const list = createProjectList(projects, () => project()?.id, p => choose(p), returning ? saved : undefined);
+  const { filter, query, search, listed, position, offset, pageIds, pageEnd, tabStop } = list;
   let detail!: HTMLElement;
   let projectList: HTMLUListElement | undefined;
-  const selectedPosition = createMemo(() => position().get(project()?.id ?? "") ?? 0);
-  createEffect(on(selectedPosition, index => setPage(Math.floor(index / pageSize)), { defer: returning }));
-  onCleanup(() => Object.assign(saved, { query: query(), sort: sort(), page: offset() / pageSize }));
+  onCleanup(() => Object.assign(saved, { query: query(), sort: sort(), tab: tab(), page: list.page() }));
+  createEffect(on(tab, () => { detail.scrollTop = 0; }));
   createEffect(on(() => project()?.id, () => {
     detail.scrollTop = 0;
     queueMicrotask(() => projectList?.querySelector(".proj-item.on")?.scrollIntoView({ block: "nearest" }));
@@ -201,14 +186,8 @@ export function ProjectsScreen() {
     setSelectedFolder(byFolder ? p.folders.find(f => folderMatches(f, term))?.key : undefined);
     queueMicrotask(() => detail.querySelector(".proj-table tr.on")?.scrollIntoView({ block: "nearest" }));
   };
-  const turnPage = (by: -1 | 1) => {
-    const next = Math.min(lastPage(), Math.max(0, Math.floor(offset() / pageSize) + by));
-    setPage(next);
-    const first = listed().slice(offset(), offset() + pageSize).find(p => p.accessible);
-    if (first) choose(first);
-  };
   const edits = createCatalogEdits({ ...organization, projects: () => view().projects,
-    select: (id) => { setQuery(""); setSelectedProject(id); setSelectedFolder(undefined); } });
+    select: (id) => { setTab("general"); search(""); setSelectedProject(id); setSelectedFolder(undefined); } });
   // Moving a keyed DOM node can blur it in WebKit. Preserve the keyboard
   // origin through our reorder only; another user input cancels the handoff.
   let moveFocus: { element: HTMLElement; order: string } | undefined;
@@ -280,7 +259,7 @@ export function ProjectsScreen() {
   const launchButton = () => folderButton(folderLaunch(launchFolder(), launchKnown()), launchFolder().machine);
   const launchReason = () => launchButton().disabled ? launchButton().tip : undefined;
   const launchSelected = () => { const p = project(), f = selected(); if (p && f) void newSessionInFolder(p.id, f); };
-  showAskedProject(projectToShow, () => setProjectToShow(undefined), view, p => { setQuery(""); choose(p); });
+  showAskedProject(projectToShow, () => setProjectToShow(undefined), view, p => { setTab("general"); search(""); choose(p); });
 
   let menuAsked = 0;
   const folderMenu = async (e: MouseEvent, index: number) => {
@@ -344,16 +323,11 @@ export function ProjectsScreen() {
     queueMicrotask(() => projectList?.querySelector<HTMLButtonElement>(".proj-item.on")?.focus());
   };
   const onListKey = (e: KeyboardEvent) => {
-    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const arrows = e.key === "ArrowUp" || e.key === "ArrowDown";
-    if (!arrows && (e.altKey || (e.key !== "Home" && e.key !== "End"))) return;
-    e.preventDefault();
-    const id = (e.target as HTMLElement).dataset.id;
-    if (e.altKey) { if (id) move(id, e.key === "ArrowUp" ? -1 : 1); return; }
-    const list = listed().filter(p => p.accessible);
-    const i = list.findIndex(p => p.id === id);
-    const next = e.key === "Home" ? 0 : e.key === "End" ? list.length - 1 : i + (e.key === "ArrowUp" ? -1 : 1);
-    openProject(list[next]);
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      const id = (e.target as HTMLElement).dataset.id;
+      if (id) move(id, e.key === "ArrowUp" ? -1 : 1);
+    } else list.onKey(e, openProject);
   };
 
   const header = (column: SortColumn, label: string) => (
@@ -371,7 +345,7 @@ export function ProjectsScreen() {
           <span class="grow" />
           <button class="btn primary catalog-add" aria-label={tr("New project…")} disabled={!edits.enabled()} title={editHint() || tr("New project…")} aria-describedby={editDescription()} onClick={(event) => edits.openNew(event.currentTarget)}><Icon name="plus" size={16} /><span>{tr("New project…")}</span></button>
         </CatalogHeader>
-        <CatalogSearch label={tr("Search projects and folders")} value={query()} onChange={value => { setQuery(value); setPage(0); }}
+        <CatalogSearch label={tr("Search projects and folders")} value={query()} onChange={search}
           openFirst={() => openProject(listed().find(p => p.accessible))} />
         <ul ref={projectList} class="proj-list" role="listbox" aria-label={tr("Projects")} tabindex="-1" data-shortcut-claims="Alt+Up Alt+Down" onKeyDown={onListKey}
           onDragOver={(event) => { if (dragging()) { event.preventDefault(); setDropBefore(undefined); } }} onDrop={(event) => drop(event)}
@@ -386,9 +360,7 @@ export function ProjectsScreen() {
                   draggable={!filter() && !POINTER_DRAG && edits.canEdit(p().id)} onPointerDown={(event) => pointerReorder(event, p().id)} onDragStart={(event) => { if (filter() || !edits.canEdit(p().id)) { event.preventDefault(); return; } setDragging(p().id); event.dataTransfer?.setData("application/x-zerus-project", p().id); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} onDragEnd={endDrag}
                   title={filter() ? p().name : `${p().is_default ? tr("%1, default project for sessions started outside Zerus", p().name) : p().name}\n${tr("Drag to reorder, or use Alt+Up / Alt+Down.")}`}
                   onClick={() => choose(p())} onContextMenu={(e) => listMenu(e, p().id)}>
-                  <ProjectLabel project={p()} />
-                  <Show when={projectBadge(priority()?.account_priority, p().id)}>{label =>
-                    <span class="proj-priority-badge ell" title={label()}>{label()}</span>}</Show>
+                  <ProjectLabel project={p()} detail={projectBadge(priority()?.account_priority, p().id)} />
                 </button>
               </Show>
             </li>
@@ -397,13 +369,7 @@ export function ProjectsScreen() {
         <Show when={view().loaded && !listed().length}>
           <p class="catalog-empty" role="status">{filter() ? tr("No matching projects") : tr("No projects yet")}</p>
         </Show>
-        <Show when={lastPage() > 0}>
-          <div class="row proj-pages">
-            <button class="btn small" disabled={!offset()} onClick={() => turnPage(-1)}>{tr("Previous")}</button>
-            <span class="grow muted tabular">{offset() + 1}–{offset() + pageIds().length} / {listed().length}</span>
-            <button class="btn small" disabled={!pageEnd()} onClick={() => turnPage(1)}>{tr("Next")}</button>
-          </div>
-        </Show>
+        <ProjectPager list={list} />
         <div class="proj-swarm">
           <div class="catalog-actions">
             <button class="btn small" disabled={!organization.grouping().ready} aria-describedby={editDescription()} onClick={(e) => setOverviewOrigin(e.currentTarget)}><Icon name="folder-git-2" size={14} />{tr("Worktrees…")}</button>
@@ -436,64 +402,85 @@ export function ProjectsScreen() {
                   onClick={(event) => edits.openDelete(p().id, event.currentTarget)}><Icon name="trash" size={14} />{tr("Delete project…")}</button>
               </div>
             </div>
-            <div class="catalog-box proj-settings">
-              <div class="catalog-actions">
-                <label for="proj-name">{tr("Name")}</label>
-                <ProjectName project={p()} enabled={edits.canEdit(p().id)} describedBy={editDescription()} rename={edits.rename} />
-                <button class="btn small ghost proj-id" title={tr("Copy project ID") + " (" + p().id + ")"} aria-label={tr("Copy project ID")} onClick={() => void copy(p().id)}>
-                  {tr("ID")}<span class="mono ell proj-id-val">{p().id}</span><Icon name="copy" size={13} />
+            <div class="tabs proj-tabs" role="tablist" aria-label={tr("Project settings")}>
+              <For each={tabs}>{id =>
+                <button id={"project-tab-" + id} class="tab" classList={{ on: tab() === id }} role="tab"
+                  aria-selected={tab() === id} aria-controls="project-panel" tabindex={tab() === id ? 0 : -1}
+                  onClick={() => setTab(id)} onKeyDown={event => {
+                    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                    const next = event.key === "Home" ? "general" : event.key === "End" ? "priority"
+                      : event.key === "ArrowLeft" || event.key === "ArrowRight" ? (id === "general" ? "priority" : "general") : undefined;
+                    if (!next) return;
+                    event.preventDefault();
+                    setTab(next);
+                    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".on")?.focus();
+                  }}>
+                  <Show when={id === "priority"}><Icon name="list-ordered" size={15} /></Show>
+                  {id === "general" ? tr("General") : tr("Account priority")}
                 </button>
-              </div>
-              <label class="check proj-default" title={editHint()}>
-                <input type="radio" checked={p().is_default} disabled={defaultBusy() || !edits.canEdit(p().id)} aria-describedby={editDescription()}
-                  onChange={(event) => { const checked = event.currentTarget.checked; event.currentTarget.checked = p().is_default; if (checked && !p().is_default) void chooseDefault(p().id); }} />{tr("Default for sessions started outside Zerus")}
-              </label>
+              }</For>
             </div>
-            <Show when={p().accessible}><ProjectPriority id={p().id} form={priority()} /></Show>
-            <div class="proj-folders">
-              <div class="catalog-actions proj-fhead">
-                <h2 class="grow">{tr("Folders")}</h2>
-                <button class="btn small" disabled={!folderEdits.enabled(p().id)} aria-describedby={editDescription()} onClick={(e) => void folderEdits.open(p().id, undefined, e.currentTarget)}><Icon name="plus" size={13} />{tr("Add folder…")}</button>
-                <button class="btn small" disabled={!organization.grouping().ready} aria-describedby={editDescription()} onClick={(e) => setCloneOrigin(e.currentTarget)}><Icon name="download" size={12} />{tr("Clone repository…")}</button>
-              </div>
-              <div class="su-tablewrap" style={{ height: Math.max(112, split() - 78) + "px" }}>
-                <Show when={folders().length} fallback={<p class="catalog-empty">{tr("Add a folder or clone a repository to start a session in this project.")}</p>}>
-                  <table class="su-table proj-table">
-                    <thead><tr>{header("name", tr("Name"))}{header("machine", tr("Computer"))}{header("path", tr("Folder"))}</tr></thead>
-                    <tbody>
-                      <For each={folders()}>{(row) => (
-                        <tr classList={{ on: selected()?.key === row.folder.key }} tabindex={selected()?.key === row.folder.key ? 0 : -1}
-                          onKeyDown={event => selectRow(event, row.folder.key)} aria-selected={selected()?.key === row.folder.key}
-                          onClick={() => setSelectedFolder(row.folder.key)} onContextMenu={(e) => folderMenu(e, row.index)}>
-                          <td class="ell" title={row.folder.name}>{row.folder.name}</td>
-                          <td><MachineLabel alias={row.folder.computer} /></td>
-                          <td class="mono ell" title={row.folder.path}>{row.folder.path}</td>
-                        </tr>
-                      )}</For>
-                    </tbody>
-                  </table>
-                </Show>
-              </div>
-              <div class="catalog-actions proj-factions">
-                <button class="btn small primary" disabled={launchButton().disabled} title={launchButton().tip} aria-describedby={launchReason() ? "project-folder-launch-reason" : undefined} onClick={launchSelected}><Icon name="plus" size={12} />{tr("New session…")}</button>
-                <button class="btn small" disabled={!folderEdits.enabled(p().id, selected()) || !selected() || selected()?.machine !== machineCards[""]?.host || launchButton().disabled} title={selected()?.machine !== machineCards[""]?.host ? tr("Only folders on this computer can be opened here.") : undefined} onClick={() => { const f = selected(); if (f) void folderEdits.openFolder(p().id, { ...f }); }}><Icon name="folder-open" size={12} />{tr("Open folder")}</button>
-                <span class="grow" />
-                <button class="btn small" disabled={!folderEdits.enabled(p().id, selected()) || !selected()} aria-describedby={editDescription()} onClick={(e) => { const f = selected(); if (f) void folderEdits.open(p().id, { ...f }, e.currentTarget); }}><Icon name="pencil" size={13} />{tr("Edit folder…")}</button>
-                <div class="catalog-actions">
-                  <button class="btn small catalog-remove" disabled={!folderEdits.enabled(p().id, selected()) || !selected()} title={tr("Remove this folder from the project. Files stay in place.")} aria-describedby={editDescription()} onClick={event => { const f = selected(); if (f) reviewRemoval(p(), f, event.currentTarget); }}><Icon name="minus" size={13} />{tr("Unlink folder…")}</button>
-                  <button class="icon-btn small" aria-label={tr("More folder actions")} title={tr("More folder actions")} disabled={!selected()}
-                    onClick={event => {
-                      const index = p().folders.findIndex(f => f.key === selected()?.key);
-                      if (index >= 0) void folderMenu(event, index);
-                    }}><Icon name="ellipsis" size={15} /></button>
+            <div id="project-panel" class="proj-panel" role="tabpanel" aria-labelledby={"project-tab-" + tab()}>
+              <Show when={tab() === "general"} fallback={<ProjectPriority id={p().id} form={priority()} />}>
+                <div class="catalog-box proj-settings">
+                  <div class="catalog-actions">
+                    <label for="proj-name">{tr("Name")}</label>
+                    <ProjectName project={p()} enabled={edits.canEdit(p().id)} describedBy={editDescription()} rename={edits.rename} />
+                    <button class="btn small ghost proj-id" title={tr("Copy project ID") + " (" + p().id + ")"} aria-label={tr("Copy project ID")} onClick={() => void copy(p().id)}>
+                      {tr("ID")}<span class="mono ell proj-id-val">{p().id}</span><Icon name="copy" size={13} />
+                    </button>
+                  </div>
+                  <label class="check proj-default" title={editHint()}>
+                    <input type="radio" checked={p().is_default} disabled={defaultBusy() || !edits.canEdit(p().id)} aria-describedby={editDescription()}
+                      onChange={(event) => { const checked = event.currentTarget.checked; event.currentTarget.checked = p().is_default; if (checked && !p().is_default) void chooseDefault(p().id); }} />{tr("Default for sessions started outside Zerus")}
+                  </label>
                 </div>
-              </div>
-              <span id="project-folder-launch-reason" class="muted catalog-action-text" role="status">{launchReason()}</span>
+                <div class="proj-folders">
+                  <div class="catalog-actions proj-fhead">
+                    <h2 class="grow">{tr("Folders")}</h2>
+                    <button class="btn small" disabled={!folderEdits.enabled(p().id)} aria-describedby={editDescription()} onClick={(e) => void folderEdits.open(p().id, undefined, e.currentTarget)}><Icon name="plus" size={13} />{tr("Add folder…")}</button>
+                    <button class="btn small" disabled={!organization.grouping().ready} aria-describedby={editDescription()} onClick={(e) => setCloneOrigin(e.currentTarget)}><Icon name="download" size={12} />{tr("Clone repository…")}</button>
+                  </div>
+                  <div class="su-tablewrap" style={{ height: Math.max(112, split() - 78) + "px" }}>
+                    <Show when={folders().length} fallback={<p class="catalog-empty">{tr("Add a folder or clone a repository to start a session in this project.")}</p>}>
+                      <table class="su-table proj-table">
+                        <thead><tr>{header("name", tr("Name"))}{header("machine", tr("Computer"))}{header("path", tr("Folder"))}</tr></thead>
+                        <tbody>
+                          <For each={folders()}>{(row) => (
+                            <tr classList={{ on: selected()?.key === row.folder.key }} tabindex={selected()?.key === row.folder.key ? 0 : -1}
+                              onKeyDown={event => selectRow(event, row.folder.key)} aria-selected={selected()?.key === row.folder.key}
+                              onClick={() => setSelectedFolder(row.folder.key)} onContextMenu={(e) => folderMenu(e, row.index)}>
+                              <td class="ell" title={row.folder.name}>{row.folder.name}</td>
+                              <td><MachineLabel alias={row.folder.computer} /></td>
+                              <td class="mono ell" title={row.folder.path}>{row.folder.path}</td>
+                            </tr>
+                          )}</For>
+                        </tbody>
+                      </table>
+                    </Show>
+                  </div>
+                  <div class="catalog-actions proj-factions">
+                    <button class="btn small primary" disabled={launchButton().disabled} title={launchButton().tip} aria-describedby={launchReason() ? "project-folder-launch-reason" : undefined} onClick={launchSelected}><Icon name="plus" size={12} />{tr("New session…")}</button>
+                    <button class="btn small" disabled={!folderEdits.enabled(p().id, selected()) || !selected() || selected()?.machine !== machineCards[""]?.host || launchButton().disabled} title={selected()?.machine !== machineCards[""]?.host ? tr("Only folders on this computer can be opened here.") : undefined} onClick={() => { const f = selected(); if (f) void folderEdits.openFolder(p().id, { ...f }); }}><Icon name="folder-open" size={12} />{tr("Open folder")}</button>
+                    <span class="grow" />
+                    <button class="btn small" disabled={!folderEdits.enabled(p().id, selected()) || !selected()} aria-describedby={editDescription()} onClick={(e) => { const f = selected(); if (f) void folderEdits.open(p().id, { ...f }, e.currentTarget); }}><Icon name="pencil" size={13} />{tr("Edit folder…")}</button>
+                    <div class="catalog-actions">
+                      <button class="btn small catalog-remove" disabled={!folderEdits.enabled(p().id, selected()) || !selected()} title={tr("Remove this folder from the project. Files stay in place.")} aria-describedby={editDescription()} onClick={event => { const f = selected(); if (f) reviewRemoval(p(), f, event.currentTarget); }}><Icon name="minus" size={13} />{tr("Unlink folder…")}</button>
+                      <button class="icon-btn small" aria-label={tr("More folder actions")} title={tr("More folder actions")} disabled={!selected()}
+                        onClick={event => {
+                          const index = p().folders.findIndex(f => f.key === selected()?.key);
+                          if (index >= 0) void folderMenu(event, index);
+                        }}><Icon name="ellipsis" size={15} /></button>
+                    </div>
+                  </div>
+                  <span id="project-folder-launch-reason" class="muted catalog-action-text" role="status">{launchReason()}</span>
+                </div>
+                <Show when={!!selected()}>
+                  <div class="su-hsplit" role="separator" aria-orientation="horizontal" title={tr("Drag to resize folders and worktrees.")} onPointerDown={startSplit} />
+                  <Suspense><ProjectWorktrees folder={selected()} project={p().id} /></Suspense>
+                </Show>
+              </Show>
             </div>
-            <Show when={!!selected()}>
-              <div class="su-hsplit" role="separator" aria-orientation="horizontal" title={tr("Drag to resize folders and worktrees.")} onPointerDown={startSplit} />
-              <Suspense><ProjectWorktrees folder={selected()} project={p().id} /></Suspense>
-            </Show>
           </section>
         )}</Show>
       </main>
@@ -513,7 +500,7 @@ export function ProjectsScreen() {
       )}</Show>
       <Suspense><Show when={swarmOrigin()} keyed>{(origin) => <ProjectSwarmDialog projects={view().projects} connect={origin.connect} preferred={origin.preferred} origin={origin.element} close={closeCurrent(swarmOrigin, origin, () => setSwarmOrigin(undefined))} />}</Show></Suspense>
       <Suspense><Show when={overviewOrigin()} keyed>{(origin) => <WorktreeOverviewDialog projects={view().projects} all={allSwarm()} origin={origin} close={closeCurrent(overviewOrigin, origin, () => setOverviewOrigin(undefined))} />}</Show></Suspense>
-      <Suspense><Show when={cloneOrigin()} keyed>{(origin) => <ProjectCloneDialog project={project()?.id ?? "ungrouped"} preferred={selected()?.machine} projects={view().projects} origin={origin} close={closeCurrent(cloneOrigin, origin, () => setCloneOrigin(undefined))} placed={(project, folder) => {setQuery(""); setSelectedProject(project); setSelectedFolder(folder);}} />}</Show></Suspense>
+      <Suspense><Show when={cloneOrigin()} keyed>{(origin) => <ProjectCloneDialog project={project()?.id ?? "ungrouped"} preferred={selected()?.machine} projects={view().projects} origin={origin} close={closeCurrent(cloneOrigin, origin, () => setCloneOrigin(undefined))} placed={(project, folder) => {setTab("general"); search(""); setSelectedProject(project); setSelectedFolder(folder);}} />}</Show></Suspense>
       <Suspense><Show when={folderEdits.prompt()} keyed>{(prompt) => <ProjectFolderDialog prompt={prompt} busy={folderEdits.busy()} folders={view().projects.find((p) => p.id === prompt.project)?.folders ?? []} close={closeCurrent(folderEdits.prompt, prompt, folderEdits.close)} save={(place, path, name) => { void folderEdits.save(place, path, name); }} />}</Show></Suspense>
       <Show when={colorProject()} keyed>{color => <ProjectColorDialog project={color.project} origin={color.origin}
         close={closeCurrent(colorProject, color, () => setColorProject(undefined))} />}</Show>

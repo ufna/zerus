@@ -5,19 +5,25 @@
 import { render } from "solid-js/web";
 import { catalogScrollClearance } from "./catalogScroll";
 import { setProjectsPage } from "../store/projects";
-import { emptyBatch, emptyProjects, type Project } from "../types";
+import { emptyAccounts, emptyBatch, emptyProjects, type Project } from "../types";
 import "../ui/styles/base.css";
 import "../ui/styles/app.css";
 import "../ui/styles/screens.css";
+import "../ui/styles/priority.css";
 
 const failures: string[] = [], calls: string[] = [];
-const allowed = new Set(["pending_read_marks", "attention_marks", "cancel_content_search", "settings_get", "new_session_context"]);
+const allowed = new Set(["accounts_view", "recovery_load", "recovery_reload", "pending_read_marks", "attention_marks", "cancel_content_search", "settings_get", "new_session_context"]);
 const check = (value: unknown, message: string) => { if (!value) failures.push(message); };
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const report = (value: unknown) => (window as unknown as { webkit: { messageHandlers: { result: { postMessage(text: string): void } } } }).webkit.messageHandlers.result.postMessage(JSON.stringify(value));
 Object.assign(window, { __TAURI_INTERNALS__: { transformCallback: () => 1, invoke: async (command: string) => {
   if (command === "plugin:event|listen") return 1;
   calls.push(command);
+  if (command === "accounts_view") return emptyAccounts();
+  if (command === "recovery_reload") return null;
+  if (command === "recovery_load") return { form: { enabled: false, rules: {}, account_priority: {
+    global: {}, projects: { other: { claude: { order: [], mode: "off", switch_on_limit: false } } }
+  } } };
   if (command === "pending_read_marks") return [];
   if (command === "attention_marks") return { marks: {}, replies: {} };
   if (command === "cancel_content_search") return null;
@@ -81,6 +87,18 @@ async function run() {
     check(name().value === "Example" && document.querySelectorAll(".proj-item").length === 1, "search keeps selection until explicit activation");
     key(search, "Enter"); await frame();
     check(name().value === "Other" && document.activeElement?.classList.contains("proj-item"), "Enter opens matching project");
+    const { page, priorityTarget, setPage } = await import("../store/ui");
+    key(button("General"), "ArrowRight"); await frame();
+    check(document.activeElement === button("Account priority") && !name(), "priority is a separate keyboard tab");
+    const agent = document.querySelectorAll<HTMLButtonElement>(".proj-priority-row")[1];
+    check(agent.textContent?.includes("No priority") && !!list.querySelector(".proj-priority-badge"), "shows the saved exception");
+    agent.click();
+    check(page() === "account-priority" && priorityTarget()?.project === "other" && priorityTarget()?.agent === "claude",
+      "project routes directly to the chosen agent");
+    setPage("projects");
+    check(!priorityTarget(), "the next visit starts without a stale project");
+    key(button("Account priority"), "Home"); await frame();
+    check(name().value === "Other", "return to General preserves the project");
     filter("");
     document.querySelector<HTMLButtonElement>(".proj-item")!.click();
     const folders = ["Zulu", "Alpha"].map(name => ({ name, id: name, key: name, path: "/srv/" + name, machine: "peer", computer: "peer" }));

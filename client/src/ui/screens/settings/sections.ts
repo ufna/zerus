@@ -1,6 +1,7 @@
 import { createSignal, type JSX } from "solid-js";
+import { inTauri } from "../../../bridge";
 import { platform } from "../../../store/shortcuts";
-import { setPage } from "../../../store/ui";
+import { openPriority, setPage } from "../../../store/ui";
 import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
 import { SessionsSection } from "./Sessions";
@@ -107,21 +108,21 @@ export const SECTIONS: readonly Section[] = [
   { group: agents, id: "modelservers", label: trNoop("Model servers"), icon: "cpu", component: ModelServersSection, topics: [
     topic(trNoop("Server root")), topic(trNoop("API key")), topic(trNoop("SSH host")),
   ] },
-  { group: agents, id: "priority", label: trNoop("Account priority"), icon: "list-ordered", component: PrioritySection, refresh: refreshRecovery, topics: [
-    topic(trNoop("Use account priority"), "account-order"), topic(trNoop("Agent change")), topic(trNoop("Switch on limit")),
-  ] },
   { group: agents, id: "claude-gateway", label: trNoop("Claude Code backend"), icon: "plug", component: ClaudeGatewaySection, topics: [
     topic(trNoop("Enable OmniRoute test sessions")), topic(trNoop("Exact Codex model ID")), topic(trNoop("Loopback port")),
   ] },
   { group: automation, id: "approvals", label: trNoop("Automatic approvals"), icon: "shield-check", component: ApprovalsSection, topics: [
     topic(trNoop("Automatically approve tool requests (dangerous)"), undefined, trNoop("Permissions")),
     topic(trNoop("Categories"), "approval-categories"),
-    ...(platform === "windows" ? [] : [topic(trNoop("Child sessions"), "child-sessions", trNoop("Startup trust"))]),
+    ...(platform === "windows" || !inTauri() ? [] : [topic(trNoop("Child sessions"), "child-sessions", trNoop("Startup trust"))]),
     topic(trNoop("Approval journal"), "approval-journal"),
   ] },
   { group: automation, id: "recovery", label: trNoop("Automatic recovery"), icon: "rotate-ccw", component: RecoverySection, refresh: refreshRecovery, topics: [
     topic(trNoop("Recover automatically after temporary failures"), undefined, trNoop("Retry delays")),
     topic(trNoop("Temporary rate limit")), topic(trNoop("Session usage limit")), topic(trNoop("Connection / timeout")),
+  ] },
+  { group: automation, id: "priority", label: trNoop("Account priority"), icon: "list-ordered", component: PrioritySection, refresh: refreshRecovery, topics: [
+    topic(trNoop("Launch order and switching at usage limits"), "account-order", trNoop("Use account priority")), topic(trNoop("Agent change")), topic(trNoop("Switch on limit")),
   ] },
   { group: system, id: "files", label: trNoop("Storage"), icon: "hard-drive", component: FilesSection, topics: [
     topic(trNoop("Analytics"), "analytics", trNoop("Purge local history…")),
@@ -165,7 +166,7 @@ export const [section, setSection] = createSignal<SectionId>(resolveSection(para
 
 export let settingsDestination = 0;
 export function openSettings(id: SectionId = section()) {
-  if (id === "priority") { setPage("account-priority"); return; }
+  if (id === "priority") { openPriority({ from: "settings" }); return; }
   settingsDestination++;
   setSection(id);
   setPage("settings");

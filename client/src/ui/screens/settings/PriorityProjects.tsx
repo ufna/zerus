@@ -1,48 +1,64 @@
-import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, Show, untrack } from "solid-js";
 import { tr } from "../../../i18n";
+import type { Project } from "../../../types";
 import type { AccountPriority } from "../../../store/maintenance";
-import { setPage } from "../../../store/ui";
+import { setPage, type PriorityTarget } from "../../../store/ui";
 import { projectsPage } from "../../../store/projects";
+import { CatalogSearch } from "../../components/CatalogSearch";
+import { ProjectLabel } from "../../components/ProjectLabel";
 import { Icon } from "../../lib/icons";
-import { TextInput } from "../../lib/TextField";
-import { agentLabel } from "../../sessions/switch-ui";
-import { agents, mode } from "./priority";
+import { createProjectList, ProjectPager } from "../ProjectList";
+import { shownProjects } from "../projects-ui";
+import { hasOverride, priorityOrigin, projectBadge } from "./priority";
 
-export function PriorityProjects(props: { policy: AccountPriority; current: string; choose(id: string): void }) {
-  const [query, search] = createSignal("");
+export function PriorityProjects(props: {
+  from: PriorityTarget["from"]; browsing: boolean; close(): void;
+  policy: AccountPriority; current: string; choose(id: string): void;
+}) {
   const [overrides, filter] = createSignal(false);
-  const [page, go] = createSignal(0);
-  const size = 100;
-  const projects = createMemo(() => {
-    const policy = props.policy;
-    const names = new Map(projectsPage().projects.filter(p => p.accessible).map(p => [p.id, p.name]));
-    const paused = new Set(policy.paused_projects);
-    for (const id of [...Object.keys(policy.projects), ...paused, props.current]) if (id && !names.has(id)) names.set(id, id);
-    return Array.from(names, ([id, name]) => {
-      const rules = agents.filter(a => mode(policy, id, a) !== "inherit");
-      const summary = rules.map(a => mode(policy, id, a) === "off" ? tr("%1 off", agentLabel(a)) : tr("%1 custom", agentLabel(a)));
-      const label = paused.has(id) ? tr("Project off") : summary.join(", ") || (policy.projects[id] ? tr("Global rules, saved order") : tr("Global rules"));
-      return { id, name, label, off: paused.has(id), custom: rules.length > 0 };
-    });
+  const catalog = createMemo(() => new Map(shownProjects(projectsPage(), false).map(p => [p.id, p])));
+  // Retain rules even when the catalog is unavailable or the project was removed.
+  const missing = createMemo(() => catalog().has(props.current) ? "" : props.current);
+  const byId = createMemo(() => {
+    const rows = new Map(catalog());
+    for (const id of [...Object.keys(props.policy.projects), ...(props.policy.paused_projects ?? []), missing()]) {
+      if (id && !rows.has(id)) rows.set(id, { id, name: id, folders: [], color: null, palette: 0, accessible: true, is_default: false });
+    }
+    return rows;
   });
-  const special = createMemo(() => projects().filter(p => p.custom || p.off));
-  const results = createMemo(() => {
-    const term = query().toLocaleLowerCase().trim();
-    return (overrides() ? special() : projects()).filter(p => !term || p.name.toLocaleLowerCase().includes(term) || p.id.toLocaleLowerCase().includes(term));
+  const projects = createMemo(() => Array.from(byId().values()));
+  const special = createMemo(() => {
+    const ids = new Set(props.policy.paused_projects);
+    for (const id of Object.keys(props.policy.projects)) if (hasOverride(props.policy, id)) ids.add(id);
+    return projects().filter(p => ids.has(p.id));
   });
-  const last = () => Math.max(0, Math.ceil(results().length / size) - 1);
-  const offset = () => Math.min(page(), last()) * size;
-  let list!: HTMLDivElement;
-  createEffect(on([query, overrides], () => { go(0); list.scrollTop = 0; }, { defer: true }));
-  createEffect(on(offset, () => { list.scrollTop = 0; }));
-  createEffect(on(() => results().findIndex(p => p.id === props.current), index => {
-    if (index < 0) return;
-    go(Math.floor(index / size));
-    queueMicrotask(() => list.querySelector('[aria-current=true]')?.scrollIntoView?.({ block: "nearest" }));
+  const list = createProjectList(() => overrides() ? special() : projects(), () => props.current, p => props.choose(p.id));
+  let side!: HTMLElement, rows!: HTMLUListElement;
+  createEffect(on(() => props.browsing, browsing => {
+    if (browsing) queueMicrotask(() => side.querySelector<HTMLInputElement>("input[type=search]")?.focus());
   }));
-  return <aside class="priority-side">
+  createEffect(on([list.offset, list.filter, overrides], () => { rows.scrollTop = 0; }));
+  const selected = () => rows.querySelector<HTMLButtonElement>(".proj-item.on");
+  createEffect(on(() => list.position().get(props.current), () => {
+    queueMicrotask(() => selected()?.scrollIntoView?.({ block: "nearest" }));
+  }));
+  function open(p?: Project) {
+    if (!p) return;
+    props.choose(p.id);
+    queueMicrotask(() => selected()?.focus());
+  }
+  return <aside class="priority-side" ref={side} onKeyDown={e => {
+    if (props.browsing && e.key === "Escape" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.close();
+    }
+  }}>
     <div class="priority-side-title">
-      <button class="icon-btn" title={tr("Accounts")} aria-label={tr("Accounts")} onClick={() => setPage("accounts")}>
+      <button class="icon-btn priority-side-close" aria-label={tr("Back to order")} onClick={props.close}>
+        <Icon name="chevron-left" size={16} />
+      </button>
+      <button class="icon-btn priority-side-back" title={priorityOrigin(props.from)} aria-label={priorityOrigin(props.from)} onClick={() => setPage(props.from)}>
         <Icon name="chevron-left" size={16} />
       </button>
       <h2>{tr("Account priority")}</h2>
@@ -56,26 +72,24 @@ export function PriorityProjects(props: { policy: AccountPriority; current: stri
     </button>
     <div class="priority-filter">
       <b class="grow">{tr("Projects")}</b>
-      <button aria-pressed={overrides()} onClick={() => filter(!overrides())}>{tr("Overrides (%1)", special().length)}</button>
+      <button aria-pressed={overrides()} onClick={() => { filter(!overrides()); list.resetPage(); }}>{tr("Overrides (%1)", special().length)}</button>
     </div>
-    <label class="priority-search"><Icon name="search" size={14} />
-      <TextInput type="search" aria-label={tr("Find project")} placeholder={tr("Find project")} value={query()} onInput={e => search(e.currentTarget.value)} />
-    </label>
-    <div class="priority-projects" ref={list}>
-      <For each={results().slice(offset(), offset() + size)} fallback={<div class="catalog-empty">{tr("No matching projects")}</div>}>{p =>
-        <button class="priority-link" aria-current={p.id === props.current} title={p.name + " — " + p.label} onClick={() => props.choose(p.id)}>
-          <Icon name="folder" size={15} />
-          <span class="grow"><b class="ell">{p.name}</b>
-            <small classList={{ "priority-warn": p.off, "priority-custom": !p.off && p.custom }}>{p.label}</small>
-          </span>
-          <Show when={p.id === props.current}><Icon name="chevron-right" size={14} /></Show>
-        </button>
-      }</For>
-    </div>
-    <Show when={last() > 0}><div class="priority-pager">
-      <button class="icon-btn" aria-label={tr("Previous page")} disabled={!offset()} onClick={() => go(page() - 1)}><Icon name="chevron-left" /></button>
-      <span>{Math.min(page(), last()) + 1} / {last() + 1}</span>
-      <button class="icon-btn" aria-label={tr("Next page")} disabled={page() >= last()} onClick={() => go(page() + 1)}><Icon name="chevron-right" /></button>
-    </div></Show>
+    <CatalogSearch label={tr("Search projects and folders")} value={list.query()} onChange={list.search}
+      openFirst={() => open(list.listed()[0])} />
+    <ul class="proj-list priority-projects" ref={rows} role="listbox" aria-label={tr("Projects")} tabindex="-1"
+      onKeyDown={e => list.onKey(e, open)}>
+      <For each={list.pageIds()}>{id => {
+        const p = createMemo<Project>(last => byId().get(id) ?? last, untrack(() => byId().get(id)!));
+        const badge = () => projectBadge(props.policy, id);
+        return <li role="option" aria-selected={id === props.current} aria-setsize={list.listed().length} aria-posinset={(list.position().get(id) ?? 0) + 1}>
+          <button class="proj-item" classList={{ on: id === props.current, remote: !catalog().has(id) }} data-id={id}
+            tabindex={id === list.tabStop() ? 0 : -1} title={p().name + " — " + (badge() || tr("Global rules"))} onClick={() => props.choose(id)}>
+            <ProjectLabel project={p()} detail={badge()} />
+          </button>
+        </li>;
+      }}</For>
+    </ul>
+    <Show when={!list.listed().length}><p role="status" class="catalog-empty">{tr("No matching projects")}</p></Show>
+    <ProjectPager list={list} />
   </aside>;
 }
