@@ -304,8 +304,7 @@ fn paused_and_archived_cancellation_cutover_and_preview_envelopes() {
     assert_eq!(out["reply"]["state"], "cutting_over");
     assert_eq!(f.document().revision(), before);
     std::fs::remove_file(f.config.state.join("teams/preview")).unwrap();
-    let (child, path) = f.spawn("cancel-command", &["team-cancel".into()], "not JSON", false);
-    let out = f.finish(child, path);
+    let out = f.run_preview_off("cancel-command", &["team-cancel".into()]);
     assert!(
         out["reply"]["error"]
             .as_str()

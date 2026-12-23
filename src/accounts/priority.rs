@@ -213,7 +213,7 @@ fn available<'a>(chain: &Chain, profiles: &'a [Candidate]) -> Vec<&'a Candidate>
         .collect()
 }
 
-pub(super) fn describe(listing: &mut Value) {
+pub(super) fn describe(listing: &mut Value, include_choices: bool) {
     // An unsaved order can include profiles outside all active chains. Give
     // the editor exactly the host-side launch verdict for each profile.
     let now = inspection::now() as i64;
@@ -222,12 +222,19 @@ pub(super) fn describe(listing: &mut Value) {
         if matches!(row["provider"].as_str(), Some("codex" | "claude" | "kimi")) {
             if let Some(candidate) = Candidate::from_row(row, now) {
                 row["priority_state"] = json!(candidate.readiness);
-                by_agent
-                    .entry(candidate.agent.clone())
-                    .or_default()
-                    .push(candidate);
+                if include_choices {
+                    by_agent
+                        .entry(candidate.agent.clone())
+                        .or_default()
+                        .push(candidate);
+                }
             }
         }
+    }
+    // A provider listing has the same row verdicts but cannot describe
+    // choices across providers. Leave unrelated account policy unread.
+    if !include_choices {
+        return;
     }
     let Ok((priority, automatic)) = crate::state::account_priority() else {
         listing["account_choices"] =

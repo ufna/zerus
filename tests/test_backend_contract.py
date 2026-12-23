@@ -662,13 +662,37 @@ class Sessions(Contract):
         self.assertFalse(rows[plain].get("conversation_id"))
         self.assertEqual((untracked["argv"], untracked["cwd"], untracked["tty"]), ([], str(self.project), True))
         self.assertTrue(self.backend.running())
-        # A name is created once: the second launch starts nothing and changes nothing.
-        again = self.hgs("claude", str(self.project), "--new", "-n", "one", "-d", "--launch-id", str(uuid.uuid4()),
-                         rc=1)
-        self.assertIn("already exists", again.stderr)
+        # Exact-name callers cannot reuse an occupied address. Replaying a
+        # desktop launch must not start another agent either.
+        args = ("claude", str(self.project), "--new", "-n", "one", "-d")
+        self.assertIn("already exists", self.hgs(*args, rc=1).stderr)
+        if sys.platform in ("linux", "darwin"):
+            again = self.hgs(*args, "--launch-id", row["launch_id"], rc=1)
+            self.assertIn("already been requested", again.stderr)
+        else:
+            again = self.hgs(*args, "--launch-id", str(uuid.uuid4()), rc=1)
+            self.assertIn("already exists", again.stderr)
         self.assertEqual(len(self.events(kind="start")), 2)
         self.assertEqual({key: self.sessions()[name][key] for key in ("run_id", "launch_id", "conversation_id")},
                          {key: row[key] for key in ("run_id", "launch_id", "conversation_id")})
+
+    @unittest.skipUnless(sys.platform in ("linux", "darwin"), "Unix terminal addresses")
+    def test_new_launch_with_same_title_keeps_both_sessions(self):
+        name, original, _ = self.launch()
+        launch_id = str(uuid.uuid4())
+        result = self.hgs("claude", str(self.project), "--new", "-n", "one", "-d", "--launch-id", launch_id)
+        self.backend.watch()
+        other = self.wait_for(lambda: next((row for row in self.sessions().values()
+                                            if row.get("launch_id") == launch_id and row.get("conversation_id")
+                                            and row.get("activity") == "idle"), None), "second session to be ready")
+        self.assertEqual(other["name"], name + "--sid-" + other["session_id"])
+        self.assertEqual(result.stdout, f"hgs: started {other['name']}\n")
+        self.assertEqual(other["tag"], original["tag"])
+        rows = self.sessions()
+        self.assertEqual(set(rows), {name, other["name"]})
+        for key in ("session_id", "run_id", "launch_id", "conversation_id"):
+            self.assertEqual(rows[name][key], original[key])
+            self.assertNotEqual(other[key], original[key])
 
     def test_rename_keeps_the_running_agent(self):
         self.configure(ECHO="1", CLAUDE_FRAME="1")  # Claude shows the paste it settles on (zerus-iitw8).

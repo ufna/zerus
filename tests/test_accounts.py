@@ -86,9 +86,11 @@ class Accounts(unittest.TestCase):
         self.opencode_calls.unlink(missing_ok=True)
         scoped=json.loads(self.run_hgs('account','ls','--provider','kimi').stdout)
         self.assertNotIn('agent_setup', scoped)
+        self.assertNotIn('account_choices', scoped)
         self.assertFalse(self.opencode_calls.exists(),'a Kimi listing ran OpenCode')
         self.assertEqual({p['provider'] for p in scoped['profiles']+scoped['removed_profiles']},{'kimi'})
         self.assertEqual(sorted(p['id'] for p in scoped['profiles']),['native-kimi','work'])
+        self.assertTrue(all(p.get('priority_state') for p in scoped['profiles']))
         full=self.ls()
         # The whole listing does ask OpenCode: the logging fake is the one hgs runs.
         self.assertIn('--version',self.opencode_calls.read_text().splitlines())

@@ -550,8 +550,8 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
     let mut result = json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true});
     if only.is_none() {
         result["agent_setup"] = json!(agents);
-        priority::describe(&mut result);
     }
+    priority::describe(&mut result, only.is_none());
     Ok(result)
 }
 pub const AUTH_ENV: &[&str] = &[
