@@ -408,13 +408,23 @@ pub(super) fn current_until(record: &Value, deadline: Instant) -> Result<Option<
     }
     Ok(index(record, &cache_path(record)?, Some(deadline))?.map(|cache| repeats::visible(record, &cache)))
 }
-/// Only an indexed, identified ordinary native transcript can admit a queued
-/// send after interruption. An unavailable source or a child returns an empty
-/// view to display callers but has no native question-absence authority.
+/// Only a fully indexed ordinary native transcript can admit a queued send.
+/// While working, use the same unanswered decisions as Activity. After an
+/// interruption require every original native item to have retired.
 pub(super) fn outbox_questions_clear(record: &Value, deadline: Instant) -> Result<bool> {
     Ok(index(record, &cache_path(record)?, Some(deadline))?.is_some_and(|cache| {
-        cache["initialized"] == true && pending(record, &cache).is_empty()
+        cache["initialized"] == true && send_questions_clear(record, &cache)
     }))
+}
+
+fn send_questions_clear(record: &Value, cache: &Value) -> bool {
+    if record["activity"] == "busy"
+        && matches!(record["phase"].as_str(), Some("working" | "tool" | "compacting"))
+    {
+        repeats::visible(record, cache).is_empty()
+    } else {
+        pending(record, cache).is_empty()
+    }
 }
 
 fn pending(record: &Value, cache: &Value) -> Vec<Value> {

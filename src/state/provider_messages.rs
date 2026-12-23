@@ -92,7 +92,9 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
                 string(&message, "message_id"),
             );
             body["conversation_id"] = json!(id);
-            if let Some(client) = message["codex_client_id"].as_str() {
+            if let Some(client) = message["codex_client_id"].as_str()
+                .or_else(|| completed_user_client(agent, id, &event))
+            {
                 body["codex_client_id"] = json!(client);
                 // Native user_message often has only client_id. Give the Watch
                 // event a stable key before its legacy text/time fallback.
@@ -116,6 +118,23 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
         }
     }
     messages
+}
+
+/// Recent Codex rollouts put the queue client on the completed UserMessage
+/// item. Its adjacent response_item has a different ID and cannot prove delivery.
+fn completed_user_client<'a>(agent: &str, thread: &str, event: &'a Value) -> Option<&'a str> {
+    let payload = &event["payload"];
+    let item = &payload["item"];
+    if agent != "codex" || event["type"] != "event_msg" || payload["type"] != "item_completed"
+        || payload["thread_id"] != thread || item["type"] != "UserMessage"
+    {
+        return None;
+    }
+    let client = string(item, "client_id");
+    [thread, string(payload, "turn_id"), string(item, "id"), client]
+        .into_iter()
+        .all(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id))
+        .then_some(client)
 }
 
 /// Codex can emit both response_item and event_msg for the same public
@@ -512,6 +531,31 @@ mod tests {
             ["Later own."]
         );
     }
+    #[test]
+    fn completed_codex_user_item_binds_a_queue_client_only_to_its_original_thread() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let client = uuid::Uuid::new_v4().to_string();
+        let item = uuid::Uuid::new_v4().to_string();
+        let event = json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":id,
+            "turn_id":uuid::Uuid::new_v4().to_string(),"completed_at_ms":1780000000000u64,
+            "item":{"type":"UserMessage","id":item,"client_id":client,
+                    "content":[{"type":"text","text":"queued once"}]}}});
+        let body = |event: &Value| line_messages("codex", &id, event.to_string().as_bytes()).remove(0);
+        let original = body(&event);
+        assert_eq!(original["message_id"], item);
+        assert_eq!(original["codex_client_id"], client);
+        for (field, value) in [
+            ("/payload/thread_id", json!(uuid::Uuid::new_v4().to_string())),
+            ("/payload/turn_id", Value::Null),
+            ("/payload/item/client_id", json!(uuid::Uuid::nil().to_string())),
+            ("/payload/item/client_id", json!("unknown")),
+        ] {
+            let mut wrong = event.clone();
+            *wrong.pointer_mut(field).unwrap() = value;
+            assert!(body(&wrong).get("codex_client_id").is_none());
+        }
+    }
+
     #[test]
     fn public_progress_and_claude_thinking_keep_separate_roles_without_private_payloads() {
         let temp = tempfile::tempdir().unwrap();

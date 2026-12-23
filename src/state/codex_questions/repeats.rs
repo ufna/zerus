@@ -145,6 +145,25 @@ mod tests {
     }
 
     #[test]
+    fn a_resolved_repeat_batch_releases_only_the_working_turn() {
+        let (mut record, mut cache) = calls();
+        record["phase"] = json!("tool");
+        record["activity"] = json!("busy");
+        assert!(!super::super::send_questions_clear(&record, &cache));
+        let reply = envelope(&cache["items"][LAST], "Some");
+        observe(
+            &record,
+            &mut cache,
+            &json!({"type":"event_msg","payload":{
+            "type":"user_message","message":reply}}),
+        );
+        assert!(super::super::send_questions_clear(&record, &cache));
+        record["phase"] = json!("interrupted");
+        record["activity"] = json!("unknown");
+        assert!(!super::super::send_questions_clear(&record, &cache));
+    }
+
+    #[test]
     fn exact_submissions_stay_visible_and_only_a_matching_receipt_counts() {
         let (record, mut cache) = calls();
         let delivery = submission(&record, &cache["items"][SECOND], &json!([]), "request");

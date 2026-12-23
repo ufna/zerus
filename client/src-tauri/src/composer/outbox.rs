@@ -583,7 +583,7 @@ impl Composers {
         let target = target(ctx);
         let exact = ctx.exact_outbox_details(details);
         // A person's Send to the current working Codex turn uses its normal
-        // guarded composer and Enter. A saved FIFO head keeps its own route.
+        // guarded composer and Enter. A deferred Send rechecks this at dispatch.
         if supported && exact && c.outbox.is_empty()
             && ctx.row.agent == "codex" && codex_work_phase(ctx.row.phase.as_deref())
             && details["codex_manual_turn_send"] == true
@@ -1242,11 +1242,17 @@ impl Composers {
                     agent_id: None,
                     expected_compaction_id: Some(id),
                 }
-            } else if entry.state == State::Reserved
-                && row.agent == "codex"
+            } else if row.agent == "codex"
                 && (row.phase.as_deref() == Some("idle") || codex_work_phase(row.phase.as_deref()))
                 && details["codex_ordered_manual_turn_send"] == true
+                && (entry.state == State::Reserved
+                    || (entry.state == State::Waiting && entry.delivery_in_composer
+                        && details["codex_manual_turn_send"] == true))
             {
+                // A question or a transient refusal may have deferred the
+                // original Send. Let the host recheck earlier native input
+                // under its lock before steering this same request. Shared
+                // task queues and accepted or uncertain entries never steer.
                 Action::SendToOrderedCodexTurn {
                     text: entry.text.clone(),
                     attachments: entry.attachments.clone(),
