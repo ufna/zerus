@@ -77,6 +77,30 @@ impl Source<'_> {
     }
 }
 
+/// Some Codex rollouts put the client ID on a separate user_message
+/// immediately after the user response_item. Only the exact queue-start
+/// sequence binds this pair to a hook. Never search backwards for similar text.
+fn queue_turn(file: &mut File, response_start: u64) -> Option<Value> {
+    // Two small records before an already verified index hit. A partial
+    // header leaves the client ID usable without asserting a turn.
+    let start = response_start.saturating_sub(4096);
+    let bytes = read_at(file, start, (response_start - start) as usize).ok()?;
+    let mut lines = bytes.strip_suffix(b"\n")?.rsplit(|b| *b == b'\n');
+    let context: Value = serde_json::from_slice(lines.next()?).ok()?;
+    let started: Value = serde_json::from_slice(lines.next()?).ok()?;
+    lines.next()?; // Both records start at a line boundary after session_meta.
+    let payload = &started["payload"];
+    let turn = string(payload, "turn_id");
+    (started["type"] == "event_msg"
+        && payload["type"] == "task_started"
+        && payload["turn_attribution"]["turn_trigger"] == "queue"
+        && session_id::canonical(turn)
+        && turn != uuid::Uuid::nil().to_string()
+        && context["type"] == "turn_context"
+        && context["payload"]["turn_id"] == turn)
+        .then(|| json!(turn))
+}
+
 impl Index {
     fn valid(&self, file: &mut File, source: &str, size: u64, modified: (i64, i64)) -> bool {
         self.source == source
@@ -200,7 +224,7 @@ impl Index {
         let mut rows: Vec<Value> = Vec::new();
         let mut replies = std::collections::HashMap::<String, usize>::new();
         let mut budget = 2 * RAW_BYTES;
-        for hit in &self.hits {
+        for (i, hit) in self.hits.iter().enumerate() {
             let len = u64::from(hit.len);
             budget = budget.checked_sub(len)?;
             let start = hit.end - len;
@@ -215,6 +239,23 @@ impl Index {
             }
             for mut message in source.messages(line) {
                 message["transcript_end"] = json!(hit.end);
+                if source.agent == "codex"
+                    && i > 0
+                    && message["codex_client_id"].is_string()
+                    && string(&message, "message_id").starts_with("codex-client:")
+                    && self.hits[i - 1].end == start
+                    && rows.last().is_some_and(|previous| {
+                        previous["type"] == "UserMessageBody"
+                            && previous["transcript_end"] == start
+                            && string(previous, "message_id").starts_with("msg_")
+                            && previous["message_text_truncated"] == false
+                            && previous["detail"] == message["detail"]
+                    })
+                {
+                    if let Some(turn) = queue_turn(file, start - u64::from(self.hits[i - 1].len)) {
+                        message["codex_activity_turn"] = turn;
+                    }
+                }
                 // Match Watch revisions even when another event separates
                 // two versions. Prompt bodies have separate client identities.
                 let id = string(&message, "message_id");
@@ -440,6 +481,37 @@ mod tests {
                 None,
             )
             .unwrap()
+        }
+    }
+
+    #[test]
+    fn queue_turn_requires_an_intact_matching_native_start_and_user_pair() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let client = uuid::Uuid::new_v4().to_string();
+        for (trigger, context, prompt, gap, bound) in [
+            ("queue", turn.as_str(), "same", "", true),
+            ("user", turn.as_str(), "same", "", false),
+            ("queue", "another", "same", "", false),
+            ("queue", turn.as_str(), "different", "", false),
+            ("queue", turn.as_str(), "same", "{}\n", false),
+        ] {
+            let fixture = Fixture::new();
+            let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn,
+                "turn_attribution":{"turn_trigger":trigger}}});
+            let context = json!({"type":"turn_context","payload":{"turn_id":context}});
+            let response = json!({"type":"response_item","timestamp":1,"payload":{"type":"message",
+                "role":"user","id":"msg_fixture","content":[{"type":"input_text","text":prompt}]}});
+            let user = json!({"type":"event_msg","timestamp":1,"payload":{"type":"user_message",
+                "client_id":client,"message":"same"}});
+            fixture.append(&format!("{start}\n{context}\n{response}\n{gap}{user}\n"));
+            for page in [fixture.read(), fixture.read()] {
+                let row = page.messages.last().unwrap();
+                assert_eq!(row["codex_client_id"], client);
+                assert_eq!(
+                    row["codex_activity_turn"].as_str(),
+                    bound.then_some(turn.as_str())
+                );
+            }
         }
     }
 

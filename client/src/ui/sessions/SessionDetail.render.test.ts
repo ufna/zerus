@@ -2828,6 +2828,37 @@ it.each(["Resume", "Switch"])("keeps a proven Claude send reconciled across %s",
   expect(matchingRows()).toEqual([`item-local-${id}`]);
 });
 
+it("updates the queued Codex card in place to You and Sent when the matching prompt arrives", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Long Codex turn");
+  const { run_id, conversation_id } = row;
+  const key = (await open(row)).slice(1);
+  const request = uuid(78601), client = uuid(78602), turn = uuid(78603);
+  const detail = "Review these settings after the build";
+  const receipt = { run_id, conversation_id, type: "CodexQueueReceipt", source: "hgs_delivery", transport: "codex_queue",
+    status: "submitted", request_id: request, message_id: request, native_queued_message_id: uuid(78604),
+    codex_client_id: client, at: 100, detail, attachments: [] };
+  const hook = { seq: 11, type: "UserPromptSubmit", run_id, at: 890, codex_activity_turn: turn, detail,
+    message_text: detail, message_text_truncated: false };
+  const body = { type: "UserMessageBody", source: "codex_transcript", conversation_id, message_id: uuid(78605),
+    codex_client_id: client, codex_activity_turn: turn, at: 890.03, detail, message_text_truncated: false };
+  const publish = (rev: number, consumed: boolean) => activity.applyActivity([{ computer: "", key, kind: "state",
+    payload: { rev, value: { run_id, conversation_id, codex_queued_messages: [{ ...receipt, native_queue_state: consumed ? "consumed" : "queued" }],
+      user_message_bodies: consumed ? [body] : [], message_events: consumed ? [hook] : [] } } }]);
+  const card = () => host.querySelector(`#item-local-${request}`);
+  publish(2, false);
+  await vi.waitFor(() => expect(card()?.textContent).toContain("Queued in Codex"));
+  const original = card();
+  publish(3, true);
+  await vi.waitFor(() => expect(card()?.classList.contains("k-user")).toBe(true));
+  expect(card()).toBe(original);
+  expect(card()?.querySelector(".act-message-head b")?.textContent).toBe("You");
+  expect(card()?.querySelector(".act-receipt")?.textContent).toBe("Sent");
+  expect(host.querySelector("#item-s11")).toBeNull();
+});
+
 it("renders one Kimi message through an empty prompt hook, native turn and failure", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);

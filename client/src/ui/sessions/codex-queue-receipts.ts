@@ -44,6 +44,7 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
   if (!receipts.size) return events;
   const out: QueueReceiptEvent[] = events.slice();
   const byClient = new Map<string, number[]>(), byBody = new Map<string, number[]>();
+  const hooksByTurn = new Map<string, number[]>();
   function index(map: Map<string, number[]>, key: string, i: number) {
     const positions = map.get(key);
     if (positions) positions.push(i); else map.set(key, [i]);
@@ -51,6 +52,9 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
   for (const [i, event] of events.entries()) {
     if (uuid(event.codex_client_id)) index(byClient, event.codex_client_id, i);
     if (event.message_id) index(byBody, event.message_id, i);
+    if (mainPrompt(event) && (!event.source || event.source === "journal") && uuid(event.codex_activity_turn)) {
+      index(hooksByTurn, event.codex_activity_turn, i);
+    }
   }
   const nativeIds = new Map<unknown, number>(), clients = new Map<string, number>();
   for (const receipt of receipts.values()) {
@@ -96,6 +100,23 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
       const at = body?.at;
       const timed = receipt.native_queue_state === "consumed" && bodyId && typeof at === "number"
         && at > 0 && at <= 8.64e12 && claims.size === (echo === undefined ? 0 : 1);
+      // The native user message binds both identities. Its client
+      // selects this receipt and its turn selects the independent journal hook.
+      // Keep ambiguous prompts visible, even when their text is identical.
+      const turn = body?.codex_activity_turn;
+      const hooks = turn ? hooksByTurn.get(turn) : undefined;
+      if (timed && (uuid(bodyId) || bodyId === `codex-client:${client}`) && hooks?.length === 1
+        && body?.message_text_truncated === false
+        && bodies.filter(candidate => candidate.codex_activity_turn === turn).length === 1) {
+        const hook = events[hooks[0]];
+        if (hook.run_id === receipt.run_id && (!hook.conversation_id || hook.conversation_id === receipt.conversation_id)
+          && Number.isSafeInteger(hook.seq) && hook.seq! > 0 && hook.message_text_truncated === false
+          && typeof hook.message_text === "string" && hook.message_text === body.detail
+          && !hook.codex_client_id && !hook.codex_terminal_request_id && !hook.message_id && !hook.request_id
+          && !hook.attachment_request_id && !hook.attachments?.length && !hook.activity_display_key) {
+          hidden.add(hooks[0]);
+        }
+      }
       const promptText = { ...display, message_text: display.detail, message_text_truncated: false };
       if (echo !== undefined) {
         if (stillQueued) {

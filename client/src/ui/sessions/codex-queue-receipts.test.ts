@@ -150,6 +150,47 @@ describe("Codex queue acceptance in Activity", () => {
     expect(p.build([before, between], s)).toMatchObject(expected);
   });
 
+  it("joins a consumed queue item to its journal hook by the native turn, even after a long wait", () => {
+    const turn = "00000006-2222-4444-8888-000000000006";
+    const item = "00000007-2222-4444-8888-000000000007";
+    const durable = { ...receipt, attachments: [], codex_client_id: client, native_queue_state: "consumed" };
+    const hook = { type: "UserPromptSubmit", seq: 10, at: 800, run_id: scope.run_id, codex_activity_turn: turn,
+      detail: text, message_text: text, message_text_truncated: false };
+    const body = { type: "UserMessageBody", source: "codex_transcript", conversation_id: scope.conversation_id,
+      message_id: item, codex_client_id: client, codex_activity_turn: turn, at: 800.03, detail: text, message_text_truncated: false };
+    const snapshot = { ...summary([durable]), user_message_bodies: [body], message_events: [hook] };
+    const expected = [{ id, kind: "user", body: text, receipt: "Sent", at: timeText(body.at) }];
+    const p = createTranscriptProjection();
+    expect(p.build([], summary([{ ...durable, native_queue_state: "queued" }]))).toMatchObject([{ id, kind: "receipt" }]);
+    expect(p.build([hook], snapshot)).toMatchObject(expected);
+    expect(buildTranscript([], snapshot)).toMatchObject(expected);
+    const separate = { ...body, message_id: `codex-client:${client}` };
+    expect(buildTranscript([], { ...snapshot, user_message_bodies: [separate] })).toMatchObject(expected);
+    p.reset();
+    expect(p.build([], { ...snapshot, message_events: [] })).toMatchObject(expected);
+    expect(p.build([hook], snapshot)).toMatchObject(expected);
+    const manual = { ...hook, seq: 9, codex_activity_turn: second };
+    expect(buildTranscript([manual, hook], snapshot).map(row => row.id)).toEqual(["s9", id]);
+    const nextClient = "00000008-2222-4444-8888-000000000008";
+    const nextTurn = "00000009-2222-4444-8888-000000000009";
+    const again = { ...durable, request_id: second, message_id: second, codex_client_id: nextClient,
+      native_queued_message_id: "00000010-2222-4444-8888-000000000010" };
+    const both = { ...summary([durable, again]), message_events: [hook, { ...hook, seq: 11, at: 900, codex_activity_turn: nextTurn }],
+      user_message_bodies: [body, { ...body, at: 900.03, codex_activity_turn: nextTurn, codex_client_id: nextClient,
+        message_id: `codex-client:${nextClient}` }] };
+    expect(buildTranscript([], both).map(row => row.id)).toEqual([id, `local-${second}`]);
+    const distinct = (changes: Partial<ActivityEvent>) => buildTranscript([{ ...hook, ...changes }],
+      { ...snapshot, message_events: [] });
+    for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { message_text: "Another prompt" },
+      { message_text_truncated: true }, { codex_activity_turn: undefined }, { codex_terminal_request_id: second },
+      { message_id: "other" }]) expect(distinct(change)).toHaveLength(2);
+    expect(buildTranscript([{ ...hook, seq: 11 }], snapshot)).toHaveLength(3);
+    expect(buildTranscript([], { ...snapshot, user_message_bodies: [body, { ...body, message_id: second, codex_client_id: second }] })).toHaveLength(2);
+    for (const change of [{ codex_activity_turn: undefined }, { codex_activity_turn: second }, { message_text_truncated: true }]) {
+      expect(buildTranscript([], { ...snapshot, user_message_bodies: [{ ...body, ...change }] })).toHaveLength(2);
+    }
+  });
+
   it("requires a unique timed own body and leaves contradictory echoes untouched", () => {
     const durable = { ...receipt, codex_client_id: client, native_queue_state: "consumed" };
     const body = { type: "UserMessageBody", source: "codex_transcript", conversation_id: scope.conversation_id,

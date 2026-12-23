@@ -793,19 +793,20 @@ function Item(props: {
       </div>
     );
   const reply = it.kind === "agent";
-  const ownMessage = it.kind === "user";
+  // A queue receipt keeps its row ID when it becomes a sent user message.
+  const ownMessage = () => it.kind === "user";
   const timestamp = () => <Show when={it.at}><span class="act-time">{it.at}</span></Show>;
   const metadata = () => (
     <header class="act-message-head">
       <b><Show when={it.kind === "system" && it.tone === "error"}><Icon name="circle-alert" size={12} class="act-refusal" /></Show>
-        <MentionText text={it.label ?? (ownMessage ? tr("You") : reply ? tr("Agent") : it.sender ?? "Zerus")}
+        <MentionText text={it.label ?? (ownMessage() ? tr("You") : reply ? tr("Agent") : it.sender ?? "Zerus")}
           links={it.mentionsInHeader ? it.mentions : undefined} /></b>
-      {ownMessage ? <DeliveryHeader item={it} /> : timestamp()}
-      <Show when={ownMessage && !it.inherited && !it.excerpt}><ActivityTaskLink body={it.body} /></Show>
+      {ownMessage() ? <DeliveryHeader item={it} /> : timestamp()}
+      <Show when={ownMessage() && !it.inherited && !it.excerpt}><ActivityTaskLink body={it.body} /></Show>
       <span class="grow" />
       <Show when={!it.excerpt && it.body}><button type="button" class="icon-btn small act-copy"
         aria-label={tr("Copy as Markdown")} title={tr("Copy as Markdown")}
-        onClick={() => copyText(it.body ?? "", ownMessage ? "" : tr("The reply is on the clipboard"))}><Icon name="copy" size={12} /></button></Show>
+        onClick={() => copyText(it.body ?? "", ownMessage() ? "" : tr("The reply is on the clipboard"))}><Icon name="copy" size={12} /></button></Show>
     </header>
   );
   return (
@@ -816,7 +817,7 @@ function Item(props: {
         <Show when={it.media?.length}><ToolMedia refs={it.media!} /></Show>
       </>
     }>
-      <Show when={ownMessage && (it.compactTerminalReceipt || it.compactNativeInput)} fallback={
+      <Show when={ownMessage() && (it.compactTerminalReceipt || it.compactNativeInput)} fallback={
         <article data-tone={it.tone} class={`act-msg k-${it.kind}`} id={`item-${it.id}`} data-blocked-by-request={it.outbox?.blockedBy?.requestId}
           aria-label={reply ? it.label ?? tr("Agent") : undefined}
           classList={{ inherited: !!it.inherited, "act-outbox": !!it.outbox }}>
