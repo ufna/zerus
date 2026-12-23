@@ -77,6 +77,7 @@ mod inventory {
         ("cli", NotACard),
         ("codex_goals_v1", NotACard),
         ("codex_native_log", NotACard),
+        ("codex_native_rollout", NotACard),
         ("codex_native_transcript", NotACard),
         ("codex_transcript", NotACard),
         ("command", NotACard),

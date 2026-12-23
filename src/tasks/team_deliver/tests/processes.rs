@@ -676,6 +676,16 @@ impl Fixture {
         );
         self.finish(child, path)
     }
+    fn run_preview_off(&self, mode: &str, args: &[String]) -> Value {
+        // The preview check can exit without reading stdin. Preload malformed
+        // input so the parent never races that exit with a pipe write.
+        let mut input = tempfile::tempfile_in(self.h.temp.path()).unwrap();
+        input.write_all(b"not JSON").unwrap();
+        input.rewind().unwrap();
+        let (mut cmd, path) = self.command_with(mode, args, false, &[]);
+        let child = cmd.stdin(Stdio::from(input)).spawn().unwrap();
+        self.finish(child, path)
+    }
     fn count(&self) -> usize {
         std::fs::read_to_string(self.config.state.join("submissions"))
             .unwrap_or_default()
@@ -779,14 +789,7 @@ fn recovery_without_an_attempt_and_preview_off_never_submit() {
     assert_eq!(f.run("submitted", true)["reply"]["state"], "uncertain");
     assert_eq!(f.document().revision(), revision);
     std::fs::remove_file(f.config.state.join("teams/preview")).unwrap();
-    // The preview check may finish before anyone could write to a pipe.
-    // Supply malformed input before spawn so either scheduling order is valid.
-    let mut input = tempfile::tempfile_in(f.h.temp.path()).unwrap();
-    input.write_all(b"not json").unwrap();
-    input.rewind().unwrap();
-    let (mut cmd, path) = f.command_with("submitted", &[], false, &[]);
-    let child = cmd.stdin(Stdio::from(input)).spawn().unwrap();
-    let off = f.finish(child, path);
+    let off = f.run_preview_off("submitted", &[]);
     assert!(off["error"].as_str().unwrap().contains("teams_inactive"));
     assert_eq!(f.count(), 0);
 }

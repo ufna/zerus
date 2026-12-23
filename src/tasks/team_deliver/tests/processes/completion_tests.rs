@@ -176,8 +176,7 @@ fn done_cutover_and_preview_off_write_nothing() {
     assert_eq!(f.document().revision(), before);
     std::fs::remove_file(f.config.state.join("teams/preview")).unwrap();
     for action in ["team-done", "team-clear"] {
-        let (child, path) = f.spawn(action, &[], "not JSON", false);
-        let out = f.finish(child, path);
+        let out = f.run_preview_off(action, &[]);
         assert!(
             out["error"].as_str().unwrap().contains("teams_inactive"),
             "{out}"

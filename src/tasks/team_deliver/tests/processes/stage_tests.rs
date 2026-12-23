@@ -267,11 +267,8 @@ fn stage_cutover_repeats_and_preview_off_create_nothing() {
     }
     assert_eq!(count(&f), 1);
     std::fs::remove_file(f.config.state.join("teams/preview")).unwrap();
-    let (child, path) = f.spawn("team-stage", &[], "not JSON", false);
-    assert!(f.finish(child, path)["error"]
-        .as_str()
-        .unwrap()
-        .contains("teams_inactive"));
+    let out = f.run_preview_off("team-stage", &[]);
+    assert!(out["error"].as_str().unwrap().contains("teams_inactive"));
     assert_eq!(count(&f), 1);
 }
 
