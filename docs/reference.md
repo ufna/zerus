@@ -3888,6 +3888,14 @@ for your message. A dialog too narrow to read, or for another goal, stays in
 Terminal.
 
 Optional Codex questions preserve the regular composer and support **Skip**.
+If Codex repeats a single question with identical wording and choices within
+one minute of the first call in the same turn, Zerus shows one pending card.
+Answering or skipping it retires the repeated cards. An answer goes only to
+the selected native question ID. Activity keeps each actual answer, and a
+pending submission remains visible until acknowledged. Repeated calls never
+make an ambiguous Terminal panel safe to answer. Different choices, questions
+in a multi-question call and questions in a new turn remain separate.
+
 Codex closes unanswered optional questions when their native turn completes,
 is interrupted, or accepts an ordinary follow-up. Zerus removes those cards
 and their question badge without recording a user answer. Continued tool work
@@ -11065,8 +11073,9 @@ non-null signature differs from `read.attention_signature`.
 <a id="optional-questions-in-listings"></a>
 Every session also has `optional_questions`, the questions Codex asked with
 `request_user_input_async` that still wait for the person while the agent
-continues without them: `{count, ids, latest_at}`. `count` is exact; `ids`
-holds the `question_id` of the newest 32, oldest first, and `latest_at` is when
+continues without them. The `count` field gives the number of pending cards
+after grouping identical calls. The `ids` field holds the `question_id` of
+the newest 32, oldest first, and `latest_at` is when
 the newest was asked (seconds since the epoch, or `null` when not recorded).
 Without any it is `{"count": 0}`, as for saved, archived and non-Codex sessions.
 A question stops counting once its answer appears in the conversation, it is

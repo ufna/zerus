@@ -628,6 +628,7 @@ pub(super) fn inspection(
                         }
                         Err(error) => card["answer_unavailable_reason"] = json!(error),
                     }
+                    card.as_object_mut().unwrap().remove("native_ambiguous");
                 }
                 if string(record,"agent")=="claude" && string(card,"source")=="hook" {
                     match answer_channel::route(record, card) {

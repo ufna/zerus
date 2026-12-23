@@ -9,6 +9,8 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 
+mod repeats;
+
 fn cache_path(record: &Value) -> Result<PathBuf> {
     Ok(absolute_root()?.join("codex_questions").join(format!(
         "{:x}.json",
@@ -397,14 +399,14 @@ pub(super) fn current(record: &Value) -> Result<Vec<Value>> {
     if string(record, "agent") != "codex" {
         return Ok(vec![]);
     }
-    Ok(pending(record, &read_cache(record)?))
+    Ok(repeats::visible(record, &read_cache(record)?))
 }
 /// Pending questions, or None when the index is not complete by `deadline`.
 pub(super) fn current_until(record: &Value, deadline: Instant) -> Result<Option<Vec<Value>>> {
     if string(record, "agent") != "codex" {
         return Ok(Some(vec![]));
     }
-    Ok(index(record, &cache_path(record)?, Some(deadline))?.map(|cache| pending(record, &cache)))
+    Ok(index(record, &cache_path(record)?, Some(deadline))?.map(|cache| repeats::visible(record, &cache)))
 }
 /// Only an indexed, identified ordinary native transcript can admit a queued
 /// send after interruption. An unavailable source or a child returns an empty
@@ -443,7 +445,9 @@ pub(super) fn messages(record: &Value, deadline: Instant) -> Result<Option<Vec<V
     let Some(cache) = index(record, &cache_path(record)?, Some(deadline))? else {
         return Ok(None);
     };
-    Ok(Some(cache["items"].as_object().into_iter().flat_map(|m|m.values()).filter(|c|c["accepted"]==true).map(|card|{
+    let hidden = repeats::hidden(record, &cache);
+    Ok(Some(cache["items"].as_object().into_iter().flat_map(|m|m.values())
+        .filter(|c| c["accepted"] == true && !hidden.contains(string(c, "question_id"))).map(|card|{
         let question=&card["questions"][0];
         let choices=question["options"].as_array().unwrap().iter().flat_map(|o|["\n- ",string(o,"label")]).collect::<String>();
         let status=if card["skipped"]==true {"Skipped"}else if !card["response"].is_null(){"Answered"}else if !card["closed"].is_null(){"Closed"}else{"Optional"};
@@ -455,11 +459,10 @@ fn unambiguous(record: &Value, card: &Value) -> Result<bool> {
     Ok(unique(card, &current(record)?))
 }
 fn unique(card: &Value, pending: &[Value]) -> bool {
-    pending
-        .iter()
-        .filter(|c| c["questions"] == card["questions"])
-        .count()
-        == 1
+    let mut matches = pending.iter().filter(|c| c["questions"] == card["questions"]);
+    matches.next().is_some_and(|item| {
+        item["question_id"] == card["question_id"] && item["native_ambiguous"] != true
+    }) && matches.next().is_none()
 }
 pub(super) fn response(record: &Value, card: &Value) -> Result<Option<Value>> {
     let cache = read_transcript(record)?;

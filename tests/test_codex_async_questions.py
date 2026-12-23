@@ -452,6 +452,55 @@ db.close()
         sent=(self.root/'submitted').read_text();self.assertIn('questionItemId',sent);self.assertIn('call_one',sent)
         self.assertEqual(self.inspect()['pending_questions'],[])
         replay,_=self.answer(card,request_id=payload['request_id']);self.assertEqual(replay.returncode,0,replay.stderr)
+    def repeat_batch(self):
+        self.append(dict(type='event_msg',payload=dict(type='task_started',turn_id=str(uuid.uuid4()))))
+        first=self.request()
+        for index in range(2,11):
+            call='call_'+str(index)
+            self.append(dict(type='response_item',timestamp=f'2026-10-07T15:00:01.{index:03d}Z',
+                             payload=dict(type='function_call',name='request_user_input_async',call_id=call,
+                                          arguments=json.dumps(dict(questions=[dict(title='Which option?',options=self.options)])))))
+            self.append(dict(type='response_item',payload=dict(type='function_call_output',call_id=call,output='{"accepted":true}')))
+        return first
+    def test_repeated_calls_share_one_card_and_one_exact_answer(self):
+        first=self.repeat_batch()
+        self.assertEqual(self.optional(),dict(count=1,ids=[first['question_id']],latest_at=first['created_at']))
+        def history(view):
+            return [(m['message_id'],m['detail'].splitlines()[0]) for m in view['provider_messages']
+                    if m.get('message_id','').startswith('codex-async:')]
+        view=self.inspect()
+        pending=view['pending_questions']
+        self.assertEqual(history(view),[(first['question_id'],'Optional')])
+        self.assertEqual([q['question_id'] for q in pending],[first['question_id']])
+        self.assertTrue(pending[0]['can_answer'])
+        result,_=self.answer(first)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('call_one',(self.root/'submitted').read_text())
+        view=self.inspect()
+        self.assertEqual(view['pending_questions'],[])
+        self.assertEqual(history(view),[(first['question_id'],'Answered')])
+        self.assertEqual(self.optional(),dict(count=0))
+        cache=json.loads(next((self.state/'codex_questions').glob('*.json')).read_text())
+        self.assertEqual(len(cache['items']),10)
+        self.assertEqual([k for k,v in cache['items'].items() if v.get('response')],[first['question_id']])
+        before=self.received()
+        duplicate=cache['items']['codex-async:call_2:0']
+        result,_=self.answer(duplicate)
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual(self.received(),before)
+    def test_collapsing_repeats_never_makes_a_native_panel_unique(self):
+        self.configure(panel=True)
+        first=self.repeat_batch()
+        pending=self.inspect()['pending_questions']
+        self.assertEqual(len(pending),1)
+        self.assertFalse(pending[0]['can_answer'])
+        self.assertIn('same text',pending[0]['answer_unavailable_reason'])
+        result,_=self.answer(first)
+        self.assertNotEqual(result.returncode,0)
+        result,_=self.answer(first,dict(question_id='q_0',skip=True))
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.received(),b'')
+        self.assertEqual(self.inspect()['pending_questions'],[])
     def test_transcript_hyperlink_does_not_block_optional_answer(self):
         (self.root/'hyperlinks').touch()
         for panel in [False,True]:
