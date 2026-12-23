@@ -98,25 +98,30 @@ fn mark_native_queued(record: &Value, rows: &mut [Value]) {
     if rows.is_empty() {
         return;
     }
-    let Ok(account) = codex_tasks::history::HistoryRoot::open(record) else {
-        return;
-    };
     let ids: Vec<_> = rows
         .iter()
         .map(|row| string(row, "native_queued_message_id").to_owned())
         .collect();
-    let Ok(clients) = codex_sqlite::queued_clients(
+    if let Some(clients) = native_queue_snapshot(record, &ids) {
+        apply_native_queue_snapshot(rows, &clients);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::state) fn native_queue_snapshot(
+    record: &Value,
+    ids: &[String],
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let account = codex_tasks::history::HistoryRoot::open(record).ok()?;
+    let clients = codex_sqlite::queued_clients(
         account.path(),
         string(record, "conversation_id"),
-        &ids,
+        ids,
         std::time::Instant::now() + std::time::Duration::from_millis(80),
-    ) else {
-        return;
-    };
-    if account.verify().is_err() {
-        return;
-    }
-    apply_native_queue_snapshot(rows, &clients);
+    )
+    .ok()?;
+    account.verify().ok()?;
+    Some(clients)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]

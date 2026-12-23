@@ -483,8 +483,26 @@ pub(in crate::state) fn pending_zerus_submission(record: &Value) -> Option<Value
     {
         return None;
     }
-    Some(json!({"request_id":receipt["request_id"],"run_id":receipt["run_id"],
-        "conversation_id":receipt["conversation_id"],"submitted_at":at,"sender":sender}))
+    let mut submission = json!({"request_id":receipt["request_id"],"run_id":receipt["run_id"],
+        "conversation_id":receipt["conversation_id"],"submitted_at":at,"sender":sender});
+    // Ordinary exact-thread sends have no Desktop outbox row. Their receipt
+    // proves the offer, while only a fresh match proves it is still queued.
+    if receipt["transport"] == "codex_queue" && receipt["codex_outbox"] != true {
+        let id = string(&receipt, "native_queued_message_id");
+        submission["transport"] = json!("codex_queue");
+        submission["native_queued_message_id"] = json!(id);
+        // A creation still awaiting its result also requires exact routing,
+        // but by itself it cannot prove that another conversation exists.
+        submission["shared_terminal"] =
+            json!(codex_tasks::multiple(record) && !codex_tasks::unresolved(record));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if attachments::native_queue_snapshot(record, &[id.to_owned()])
+            .is_some_and(|clients| clients.contains_key(id))
+        {
+            submission["native_queue_state"] = json!("queued");
+        }
+    }
+    Some(submission)
 }
 
 fn bound_receipt(record: &Value, bootstrap: bool) -> Option<Value> {

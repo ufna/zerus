@@ -72,7 +72,7 @@ import * as bridge from "../../bridge";
 import { App } from "../../App";
 import { receive, activity } from "../../store/session";
 import { composer } from "../../store/composer";
-import { selected, setSelectedKey, setDetailTab, detailTab, setSubagentOpen, setMenu, menu, setStateFilter, setSearch } from "../../store/ui";
+import { selected, setSelectedKey, setDetailTab, detailTab, setSubagentOpen, setMenu, menu, setStateFilter, setSearch, now, setNow } from "../../store/ui";
 import { inspectorTab, type InspectorTab } from "../../store/inspector";
 import { flag, settingsReady, setSetting, restoreSettings } from "../../store/settings";
 import { openCleanup, closeCleanup } from "../../store/terminationCleanup";
@@ -967,6 +967,45 @@ it("restores a cleared Waiting row into the current editor without sending", asy
     args: { handle: initial.handle, request_id: requestId, intent: { kind: "cleared", binding, restore: true } },
   }]);
   expect(calls.some(call => call.name === "send_message")).toBe(false);
+});
+
+it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past submission in %s", async lang => {
+  transport.language = lang;
+  const row = fixtureRow("Shared terminal");
+  const key = (await open(row)).slice(1);
+  const { run_id, conversation_id } = row;
+  const submitted_at = Math.floor(now()) - 657;
+  const receipt = { request_id: uuid(90003), run_id, conversation_id, submitted_at, sender: "codex/example/helper",
+    transport: "codex_queue", native_queued_message_id: uuid(90004), shared_terminal: true };
+  const publish = (rev: number, changes: Record<string, unknown>, pending = true) => receive({ ...emptyBatch(), activity: [
+    { computer: "", key, kind: "state", payload: { rev, value: { run_id, conversation_id, previous_message_pending: pending,
+      pending_zerus_submission: { ...receipt, ...changes } } } },
+  ] });
+  const card = () => host.querySelector(".act-zerus-submission");
+  const timer = () => card()?.querySelector('[role="timer"]')?.textContent;
+  const queued = { native_queue_state: "queued" };
+  publish(2, queued);
+  expect(card()?.textContent).toContain(lang === "ru" ? "В очереди Codex" : "Queued in Codex");
+  expect(card()?.textContent).toContain(lang === "ru" ? "нескольких диалогов" : "Several conversations");
+  expect(card()?.textContent).toContain(lang === "ru" ? "на следующем ходу" : "on its next turn");
+  expect(card()?.textContent).toContain(receipt.sender);
+  expect(card()?.querySelector("time")?.dateTime).toBe(new Date(submitted_at * 1000).toISOString());
+  expect(timer()).toBe(lang === "ru" ? "10 мин 57 с" : "10 m 57 s");
+  onTestFinished(() => { setNow(Date.now() / 1000); });
+  setNow(submitted_at + 661);
+  expect(timer()).toBe(lang === "ru" ? "11 мин 01 с" : "11 m 01 s");
+  publish(3, {});
+  expect(timer()).toBeUndefined();
+  expect(card()?.textContent).toContain(lang === "ru" ? "Ждём подтверждения" : "Waiting for confirmation");
+  expect(card()?.textContent).not.toContain(lang === "ru" ? "на следующем ходу" : "on its next turn");
+  expect(card()?.querySelector('[role="link"]')?.textContent).toBe(receipt.sender);
+  expect(card()?.querySelector('button:not([role="link"])')).toBeNull();
+  publish(4, { ...queued, native_queued_message_id: "malformed" });
+  expect(card()?.querySelector('[role="status"]')).toBeNull();
+  publish(5, { ...queued, conversation_id: "another-conversation" });
+  expect(card()).toBeNull();
+  publish(6, queued, false);
+  expect(card()).toBeNull();
 });
 
 const submissionLifecycleCases = [

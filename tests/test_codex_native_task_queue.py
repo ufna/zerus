@@ -9,6 +9,7 @@ import platform
 from pathlib import Path
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ import test_codex_async_questions as questions
 import test_codex_async_questions_native as wire
 import test_codex_input_native as input_native
 import test_input
+import test_watch
 
 
 QUEUE_COMMANDS = r'''
@@ -128,6 +130,59 @@ class FakeNativeTaskQueue(unittest.TestCase):
         self.assertEqual(self.send(request), receipt)
         self.assertEqual(self.queue_log.read_text().splitlines(),
                          [f'{command} {account}' for command in ('--version', 'queue --help', 'queue')])
+        self.assertEqual(self.received(), b'')
+
+    def test_pending_peer_queue_needs_the_exact_native_offer_and_thread(self):
+        account = self.prepare_queue()
+        self.record.update(activity='busy', phase='tool', main_done=False)
+        self.write_record()
+        sender = 'codex/example/helper'
+        message = (f'<zerus-message from="{sender}" host="fixture" '
+                   f'reference="zerus://session?machine={uuid.uuid4()}&amp;host=fixture'
+                   f'&amp;name=codex%2Fexample%2Fhelper&amp;run={uuid.uuid4()}">\nPrivate report\n</zerus-message>')
+        self.env['FIXTURE_QUEUE_MESSAGE'] = message
+        request = self.payload(text=message)
+        receipt = self.send(request)
+        accepted = dict(request_id=request['request_id'], run_id=self.run_id,
+                        conversation_id=self.conversation_id, submitted_at=receipt['submitted_at'],
+                        sender=sender, transport='codex_queue', shared_terminal=True,
+                        native_queued_message_id=self.queue_id)
+
+        def pending():
+            view = self.inspect_once()
+            self.assertTrue(view['previous_message_pending'])
+            self.assertEqual(view['codex_queued_messages'], [])
+            return view['pending_zerus_submission']
+
+        self.assertEqual(pending(), accepted)  # No native snapshot yet.
+        db = sqlite3.connect(account / 'queue_1.sqlite', isolation_level=None)
+        self.addCleanup(db.close)
+        db.executescript('PRAGMA journal_mode=WAL; CREATE TABLE queued_items('
+                         'id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);')
+        payload = json.dumps({'UserInput': {'client_id': str(uuid.uuid4())}})
+        db.executemany('INSERT INTO queued_items VALUES(?,?,?)', [
+            (self.queue_id, str(uuid.uuid4()), payload),
+            (str(uuid.uuid4()), self.conversation_id, payload),
+        ])
+        self.assertEqual(pending(), accepted)
+        db.execute('UPDATE queued_items SET thread_id=? WHERE id=?', (self.conversation_id, self.queue_id))
+        queued = dict(accepted, native_queue_state='queued')
+        self.assertEqual(pending(), queued)
+        stream = test_watch.Stream(self)
+        stream.send(op='subscribe', topic='activity', session=dict(
+            name=self.name, run_id=self.run_id, conversation_id=self.conversation_id))
+        frame = stream.next(lambda value: value['t'] == 'state' and value['topic'] == 'activity')
+        self.assertEqual(frame['value']['pending_zerus_submission'], queued)
+        self.assertEqual(stream.close(), 0)
+        self.record = json.loads(self.record_path.read_text())
+        self.record['codex_native_tasks'].update(threads={}, unresolved=True)
+        self.write_record()
+        self.assertEqual(pending(), dict(queued, shared_terminal=False))
+        db.execute('DELETE FROM queued_items WHERE id=?', (self.queue_id,))
+        # Disappearance does not prove a turn started.
+        self.assertEqual(pending(), dict(accepted, shared_terminal=False))
+        self.assertEqual(self.send(request), receipt)
+        self.assertEqual(self.queue_log.read_text().splitlines().count(f'queue {account}'), 1)
         self.assertEqual(self.received(), b'')
 
     def optional_question(self, **kwargs):

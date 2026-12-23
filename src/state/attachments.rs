@@ -1,6 +1,8 @@
 //! Attachment access uses durable delivery receipts, never a caller's file path.
 use super::*;
 mod codex_queue;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) use codex_queue::native_queue_snapshot;
 use codex_queue::{codex_queue_page, mark_native_consumed};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::fs::OpenOptions;
