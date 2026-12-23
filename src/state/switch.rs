@@ -251,7 +251,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
             "{target}: a live or saved session already uses this name; choose another name"
         ));
     }
-    let restored = {
+    let (restored, keep_background) = {
         let _guard = lock(None)?;
         let current = read(name)?;
         original.check(&current)?;
@@ -273,8 +273,13 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         } else {
             return Err(format!("{name}: wait for a confirmed conversation before switching"));
         };
+        // A manual account continuation can leave existing commands with its
+        // source. Preserve the quiet-source check if work first appears while
+        // staging, and never relax Archive, Move or automatic account changes.
+        let keep_background = request.keep && moving.is_some() && live_pane
+            && (telemetry::work_remains(&current) || processes::any_live(&current, None));
         if moving.is_some() {
-            fork::switch_preflight(&current, &snapshot, live_pane, restored.as_ref())?;
+            fork::switch_preflight(&current, &snapshot, live_pane, restored.as_ref(), keep_background)?;
         }
         if !request.keep {
             if !cfg!(target_os = "linux") || request.agent != "codex" || moving.is_none() {
@@ -290,7 +295,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                 "{target}: a live or saved session already uses this name; choose another name"
             ));
         }
-        restored
+        (restored, keep_background)
     };
     if request.dry {
         println!("hgs: would switch {name} to {target}{}{}", if moving.is_some() { " with its conversation" } else { "" },
@@ -316,7 +321,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         let _guard = lock(None)?;
         let current = read(name)?;
         original.check(&current)?;
-        if terminal_live(&live()?, &current)? && processes::any_live(&current, None) {
+        if !keep_background && terminal_live(&live()?, &current)? && processes::any_live(&current, None) {
             return Err(format!(
                 "{name}: wait for background work to finish before switching"
             ));
@@ -338,6 +343,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                 creation,
                 address: address.as_ref(),
                 guard: None,
+                keep_background,
                 archive_stage: (!request.keep).then_some((stage.as_str(), &original)),
                 #[cfg(target_os = "linux")]
                 handoff: handoff.as_mut().map(|handoff| (handoff, &intent, target.as_str())),
@@ -428,7 +434,7 @@ fn finish_archive(attempt: &mut handoff::Attempt, path: &Path) -> Result<()> {
         let check = |current: &Value| {
             let snapshot = live()?;
             let live_pane = terminal_live(&snapshot, current)?;
-            fork::switch_preflight(current, &snapshot, live_pane, None)?;
+            fork::switch_preflight(current, &snapshot, live_pane, None, false)?;
             verify_conversation(current)?;
             proof.recheck(&staged)?;
             archivable(current, live_pane)

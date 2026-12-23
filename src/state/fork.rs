@@ -71,24 +71,23 @@ fn check_source(
                         string(record, "conversation_id")).map(Some)
 }
 
-fn check_background_work(live_source: Option<&Value>, switching: bool) -> Result<()> {
+fn check_background_work(live_source: Option<&Value>, keep_source: bool) -> Result<()> {
     let Some(current) = live_source else { return Ok(()); };
     let completed_tools = telemetry::work_remains(current);
     if completed_tools {
         // Recheck after preparation. The source can start another native
         // attempt even if its next hook has not reached the record yet.
-        if switching || !telemetry::completed_fork_tools(current) {
+        if !keep_source || !telemetry::completed_fork_tools(current) {
             return Err("Wait for Ready before forking the saved context".into());
         }
         input::checked_terminal(current, true)?;
     }
-    let busy = if switching {
-        processes::any_live(current, None)
-    } else {
-        processes::blocks_fork(current, completed_tools)
-    };
-    if busy {
-        return Err("Wait for background work to finish before forking the saved context".into());
+    if keep_source {
+        if processes::blocks_fork(current, completed_tools) {
+            return Err("Wait for the current command or approval before continuing the saved context".into());
+        }
+    } else if processes::any_live(current, None) {
+        return Err("Wait for background work to finish or keep the original session open when switching accounts".into());
     }
     Ok(())
 }
@@ -151,13 +150,14 @@ pub(super) fn switch_preflight(
     snapshot: &Snapshot,
     live_pane: bool,
     restored: Option<&RestoredSource>,
+    keep_source: bool,
 ) -> Result<()> {
     terminating::check_mutation(record)?;
     let live_source = match restored {
         Some(proof) => Some(proof.check(record, live_pane)?),
         None => check_source(record, snapshot, live_pane, true)?,
     };
-    check_background_work(live_source.as_ref(), true)?;
+    check_background_work(live_source.as_ref(), keep_source)?;
     recipes::verify_history(record, false)?;
     fork_argv(record, None)?;
     Ok(())
@@ -350,6 +350,8 @@ pub(super) struct Account {
     pub recorded_home: String,
 }
 
+type SwitchGuard<'a> = dyn Fn(&Value) -> Result<()> + 'a;
+
 pub(super) struct Switch<'a> {
     pub account: &'a Account,
     pub project: &'a crate::swarm::SwitchProject,
@@ -358,7 +360,8 @@ pub(super) struct Switch<'a> {
     pub creation: bool,
     /// Keep a visible title using this allocation's private terminal address.
     pub address: Option<&'a launch_identity::Allocation>,
-    pub guard: Option<&'a dyn Fn(&Value) -> Result<()>>,
+    pub guard: Option<&'a SwitchGuard<'a>>,
+    pub keep_background: bool,
     pub archive_stage: Option<(&'a str, &'a session_action::Scope)>,
     #[cfg(target_os = "linux")]
     pub handoff: Option<(&'a mut switch::handoff::Handoff, &'a Value, &'a str)>,
@@ -663,7 +666,8 @@ fn start_in(
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
     }
-    check_background_work(live_source.as_ref(), switch.is_some())?;
+    let keep_source = switch.as_ref().is_none_or(|s| s.keep_background);
+    check_background_work(live_source.as_ref(), keep_source)?;
     if dry {
         if agent == "kimi" {
             println!(
@@ -723,7 +727,7 @@ fn start_in(
                     check(&current)?;
                 }
                 if archive_id.is_none() {
-                    switch_preflight(&current, &snapshot, still_live, restored)?;
+                    switch_preflight(&current, &snapshot, still_live, restored, keep_source)?;
                 } else {
                     recipes::verify_history(&current, true)?;
                 }

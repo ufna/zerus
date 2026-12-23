@@ -4265,7 +4265,13 @@ automatically.
 
 **On the current computer.** Choose another account or agent (Claude,
 Codex or Kimi) to continue the work in the same folder. **Archive original
-session** is checked by default. As in New session, the account list shows
+session** is checked by default when available. If background commands are
+running after the turn ends, the account switch dialog keeps the original
+session open and explains that those commands stay with it. In the CLI use
+`--keep` to continue a Codex or Claude conversation on another account.
+The original and the new session share the working folder. Archiving and
+moving to another computer still require background work to finish.
+As in New session, the account list shows
 the computer's profiles and updates as their limits arrive. The current
 account is marked and Switch is disabled while it is selected. The dialog
 starts on another signed-in account when there is one. An agent without
@@ -4401,7 +4407,8 @@ The original session keeps its retry schedule.
 After the main turn ends, you can fork while background commands are running.
 Those commands stay with the original session. Both sessions share the working
 folder, so file changes made by either session or its commands are visible to
-both. Pause and Switch still wait for background work to finish.
+both. Pause and Switch with **Archive original session** still wait for
+background work to finish.
 
 Kimi's external Fork requires its source instance to be closed, even when the
 session is Ready. Live Kimi sessions show Fork disabled with a reason to pause
@@ -9837,6 +9844,14 @@ shows the attempt number, **Attempts**, **Retry now** and **Cancel retry**. Retr
 episodes; already scheduled episodes retain their delays and session-limit mode. Disabling recovery
 cancels automatic continuation. Uncertain delivery stops the episode rather than
 sending Enter again.
+
+After a native Codex failure, a preview pane beside the empty composer can
+show code. Zerus checks the exact placeholder and matching separators on both
+sides of the input row. If the prompt is temporarily unreadable and the send
+path confirms that nothing was offered, recovery can check up to three more
+times at five-second intervals without spending a provider retry. A persistent
+draft or unrecognized prompt still needs attention. A possible delivery is
+never retried this way.
 
 A fully submitted Codex recovery continuation can wait up to ten minutes from
 its original dispatch for the native agent to acknowledge it. The durable

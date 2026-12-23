@@ -464,7 +464,7 @@ pub(crate) fn probe(rows: &[&Value]) -> Result<Probe> {
         }
         let quiet = string(&record, "conversation_id").is_empty()
             || record["last_event_at"].as_f64().unwrap_or(0.) == 0.;
-        let idle = row["activity"] == "idle" && row["phase"] == "idle";
+        let sample_work = processes::sample_work(row);
         let matched_pane = matches(&record, panes_of(&snapshot, &record));
         let process_running = process_alive(&record);
         // As live_display_row decides the catalog state. Child exit or PID
@@ -488,7 +488,7 @@ pub(crate) fn probe(rows: &[&Value]) -> Result<Probe> {
             || !matched_pane
             || (row["process_state"] == zerus_client_core::view::PROCESS_UNVERIFIED) != unverified
             || row["terminal_supported"] != json!(terminal)
-            || work(row["process_work"].clone()) != work(sample.summary(&record, idle))
+            || work(row["process_work"].clone()) != work(sample.summary(&record, sample_work))
         {
             stale.push(name.to_owned());
         }

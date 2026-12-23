@@ -580,6 +580,39 @@ class Transfer(SwitchFixture):
         for account in ids:
             self.hgs('account', 'add', account, '--provider', agent)
 
+    def test_keep_switch_after_codex_failure_leaves_background_commands_with_the_source(self):
+        self.accounts('codex')
+        release = self.install_background_agent('codex', TRANSFER_AGENT, separate_group=True)
+        name = self.start('codex', 'preview', '--account', 'work')
+        self.t('send-keys', '-t', '=' + name + ':', 'start-work', 'Enter')
+        try:
+            self.wait(lambda: json.loads(self.hgs('processes', name))['live_count'] == 1)
+            self.send_event(name, 'UserPromptSubmit', prompt='Continue', turn_id='turn')
+            source = self.binding(name)
+            rows = [
+                dict(type='session_meta', payload=dict(id=source['conversation_id']), context=['Earlier work']),
+                dict(type='event_msg', timestamp=datetime.now(timezone.utc).isoformat(),
+                     payload=dict(type='task_complete', turn_id='turn', error=dict(message='502 Bad Gateway'))),
+            ]
+            path = Path(source['transcript'])
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            history = path.read_bytes()
+            view = json.loads(self.hgs('inspect', name))
+            self.assertEqual((view['phase'], view['process_work']['count']), ('error', 1))
+            args = ('--agent', 'codex', '--account', 'next', '-n', 'continued')
+            self.assertIn('background work', self.switch(name, *args, '--dry-run', rc=1).stderr)
+            self.assertIn('would switch', self.switch(name, *args, '--keep', '--dry-run').stdout)
+            self.switch(name, *args, '--keep')
+            target = 'codex/p/continued'
+            self.wait(lambda: self.binding(target).get('fork_parent_id') == source['conversation_id'])
+            self.assertEqual(self.binding(target)['account_id'], 'next')
+            self.assertEqual(json.loads(self.hgs('processes', name))['live_count'], 1)
+            self.assertEqual(self.binding(name), source)
+            self.assertEqual(path.read_bytes(), history)
+            self.assertEqual(self.archives(), {})
+        finally:
+            release.touch()
+
     @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux original Codex process proof')
     def test_keep_switch_reports_exact_codex_target_startup_without_model_input(self):
         self.accounts('codex')

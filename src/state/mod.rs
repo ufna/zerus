@@ -1031,7 +1031,7 @@ fn live_display_row(
         summary["action_reasons"]["terminate"] = json!("Session availability unverified");
         summary["action_reasons"][terminate::saved::ACTION] = json!("Session availability unverified");
     }
-    session["process_work"] = process_work.summary(&record, summary["activity"] == "idle" && summary["phase"] == "idle");
+    session["process_work"] = process_work.summary(&record, processes::sample_work(&summary));
     session
         .as_object_mut()
         .ok_or("invalid session")?

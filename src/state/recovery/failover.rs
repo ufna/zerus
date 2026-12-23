@@ -343,6 +343,7 @@ pub(super) fn dispatch(s: &Value, job: &mut Value) -> Result<Value> {
             creation: false,
             address: Some(&allocation),
             guard: Some(&verify),
+            keep_background: false,
             archive_stage: None,
             #[cfg(target_os = "linux")]
             handoff: None,
