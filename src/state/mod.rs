@@ -285,6 +285,8 @@ mod shown_path;
 mod startup_choice;
 mod claude_theme;
 mod terminal;
+#[cfg(unix)]
+mod terminal_launcher;
 pub(crate) use terminal::acknowledgment as input_acknowledgment;
 mod conversation_history;
 mod usage;
@@ -1125,7 +1127,7 @@ fn finish_rows(sessions: &mut [Value], marks: &Value, names: &BTreeMap<String, S
 /// The rows a terminal listing starts from, before `merge_listing` adds what
 /// the saved bindings say.
 pub(crate) fn listed_rows(listing: &backend::Listing) -> Vec<Value> {
-    listing.sessions.iter().map(|row| {
+    let rows: Vec<Value> = listing.sessions.iter().map(|row| {
         let name = row.name.as_str();
         let mut parts = name.splitn(3, '/'); let cmd = parts.next().unwrap_or("");
         let project = parts.next().filter(|s| !s.is_empty()); let tag = parts.next().filter(|s| !s.is_empty());
@@ -1135,7 +1137,14 @@ pub(crate) fn listed_rows(listing: &backend::Listing) -> Vec<Value> {
             value["discovered_terminal"] = discovery.clone();
         }
         value
-    }).collect()
+    }).collect();
+    #[cfg(unix)]
+    let rows = {
+        let mut rows = rows;
+        terminal_launcher::enrich(&mut rows);
+        rows
+    };
+    rows
 }
 
 /// Each listed session's immutable ID (`$N`) by its listed name.
