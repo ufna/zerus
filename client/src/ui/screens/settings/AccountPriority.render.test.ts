@@ -17,9 +17,13 @@ vi.mock("../../../store/accounts", () => ({
   accountsPage: () => ({ hosts: [
     { computer: "", name: "Linux", online: true }, { computer: "mac", name: "Mac", online: true },
     { computer: "laptop", name: "Laptop", online: false },
-  ], accounts: ["primary", "second", "backup"].map((id) =>
-    ({ label: id, provider: id === "backup" ? "claude" : "codex",
-      members: [{ priority_key: id, id, host: "", priority_state: id === "primary" ? "limited" : "available", installed: true, online: true, signed_in: true, machine: "Linux" }] })) }),
+  ], accounts: [
+    ["primary", "codex", "chatgpt", "Pro"], ["second", "codex", "apiKey", ""],
+    ["backup", "claude"], ["third", "kimi"], ["extra", "cursor"],
+  ].map(([id, provider, auth_method, plan]) =>
+    ({ label: id, provider,
+      members: [{ priority_key: id, id, host: "", usage: { identity: { auth_method, plan } },
+        priority_state: id === "primary" ? "limited" : "available", installed: true, online: true, signed_in: true, machine: "Linux" }] })) }),
 }));
 vi.mock("../../../store/projects", () => ({
   projectsPage: () => ({ projects: [
@@ -47,6 +51,32 @@ function select(label: string, value: string) {
   click('[aria-label="' + label + '"]');
   Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent?.includes(value))!.click();
 }
+
+const tiles = (selector: string) => [...document.querySelectorAll(selector + " .agent-tile")].map(tile => tile.getAttribute("title"));
+
+it("shows agent artwork, sign-in methods and the change of agent before adding a fallback", async () => {
+  const policy = mount({ global: {}, projects: {} });
+  expect(tiles(".priority-tabs")).toEqual(["Codex", "Claude", "Kimi"]);
+  await vi.waitFor(() => expect(document.querySelectorAll(".priority-tabs .agent-logo")).toHaveLength(3));
+  expect(document.querySelector(".priority-empty")?.textContent).toContain("add Claude or Kimi");
+  const add = () => click('button[aria-label="Add to order"]');
+  const options = () => [...document.querySelectorAll<HTMLElement>(".dropdown-list [role=option]")];
+  add();
+  expect(options().map(row => row.dataset.value)).toEqual(["primary", "second"]);
+  expect(tiles(".priority-option")).toEqual(["Codex", "Codex"]);
+  expect(options()[0].textContent).toContain("ChatGPT Pro");
+  expect(options()[1].textContent).toContain("API key");
+  options()[0].click();
+  add();
+  expect(options().map(row => row.dataset.value)).toEqual(["second", "claude:backup", "kimi:third"]);
+  expect(tiles(".priority-option")).toEqual(["Codex", "Claude", "Kimi"]);
+  expect(options()[0].querySelector(".priority-warn")).toBeNull();
+  expect(options()[1].querySelector(".priority-warn")).not.toBeNull();
+  expect(options()[1].getAttribute("aria-label")).toContain("Agent change from Codex to Claude");
+  options()[1].click();
+  expect(tiles(".priority-account")).toEqual(["Codex", "Claude"]);
+  expect(policy().global.codex.allow_agent_change).toBe(false);
+});
 
 it("shares the Projects divider and keeps the selected rule while resizing", () => {
   const policy = mount(undefined, { from: "projects", project: "two", agent: "claude" });
@@ -136,6 +166,7 @@ it("summarizes the effective project policy including inherited agent changes", 
       projects: { p: { kimi: { order: [], mode: "off", switch_on_limit: false } } } },
   } }), panel);
   expect(panel.textContent).toContain("Codex primary → Claude backup");
+  expect(tiles(".proj-agent")).toEqual(["Codex", "Claude", "Kimi"]);
   expect(panel.textContent).toContain("Agent change");
   expect(panel.textContent).toContain("No priority");
   click(".proj-priority-row:last-child");

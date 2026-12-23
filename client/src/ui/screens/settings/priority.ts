@@ -5,7 +5,12 @@ import { agentLabel } from "../../sessions/switch-ui";
 
 export const agents = ["codex", "claude", "kimi"] as const;
 export const emptyPriority: AccountPriority = { global: {}, projects: {} };
-export const provider = (start: string, value: string) => /^(codex|claude|kimi):/.exec(value)?.[1] ?? start;
+export function provider<T extends string>(start: T, value: string) {
+  const colon = value.indexOf(":");
+  if (colon < 0) return start;
+  const prefix = value.slice(0, colon);
+  return agents.find(agent => agent === prefix) ?? start;
+}
 export const mixed = (start: string, order: string[]) => order.some(id => provider(start, id) !== start);
 
 export function mode(policy: AccountPriority, project: string, start: string): PriorityMode {
@@ -35,6 +40,16 @@ export function priorityOrigin(from: string) {
 }
 
 interface Entry { name: string; machines: string[]; members: Profile[]; plan: string; alias?: boolean }
+function accountPlan(member: Profile) {
+  const identity = member.usage?.identity;
+  const method = identity?.auth_method?.toLowerCase().replaceAll(" ", "_");
+  const plan = identity?.plan?.trim() || "";
+  if (member.state === "apikey" || method === "api_key" || method === "apikey") {
+    return [tr("API key"), /^api[ _]?key$/i.test(plan) ? "" : plan].filter(Boolean).join(" / ");
+  }
+  return method === "chatgpt" && !/chatgpt/i.test(plan) ? ("ChatGPT " + plan).trim() : plan;
+}
+
 export function catalog(accounts: Account[], start: string) {
   const options = new Map<string, Entry>();
   for (const account of accounts) {
@@ -44,8 +59,8 @@ export function catalog(accounts: Account[], start: string) {
       const id = account.provider === start ? key : account.provider + ":" + key;
       const name = account.label || m.label || m.id;
       const entry: Entry = options.get(id) ?? { name: key === m.id && name !== m.id ? tr("%1 (profile %2)", name, m.id) : name,
-        machines: [] as string[], members: [] as Profile[],
-        plan: m.usage?.identity?.plan || (m.state === "apikey" ? tr("API key") : "") };
+        machines: [], members: [], plan: "" };
+      if (!entry.plan) entry.plan = accountPlan(m);
       if (m.machine && !entry.machines.includes(m.machine)) entry.machines.push(m.machine);
       entry.members.push(m);
       options.set(id, entry);

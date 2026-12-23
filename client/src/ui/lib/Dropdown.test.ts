@@ -38,6 +38,28 @@ it("skips disabled choices with closed arrows, and previews open arrows until En
   key(t.button, "Enter"); await flush(); expect(t.value()).toBe("d"); expect(list()).toBeNull();
   key(t.button, "Home"); expect(t.value()).toBe("a"); key(t.button, "End"); expect(t.value()).toBe("d");
 });
+it("previews actions with arrows or typing and requires explicit activation", async () => {
+  const changed = vi.fn();
+  dispose = render(() => createComponent(Dropdown, { value: null, actionLabel: "Add", options, onChange: changed }), host);
+  const button = host.querySelector("button")!;
+  key(button, "ArrowDown"); await flush();
+  expect(button.getAttribute("aria-activedescendant")).toBe(option("a").id);
+  expect(list()!.querySelector('[aria-selected="true"]')).toBeNull();
+  expect(key(button, "Tab").defaultPrevented).toBe(false);
+  expect(list()).toBeNull();
+  key(button, "ArrowUp"); await flush();
+  expect(button.getAttribute("aria-activedescendant")).toBe(option("d").id);
+  key(button, "Escape");
+  key(button, "F4"); await flush();
+  key(button, "ArrowUp", { altKey: true });
+  expect(list()).toBeNull();
+  key(button, "g"); await flush();
+  expect(button.getAttribute("aria-activedescendant")).toBe(option("g").id);
+  expect(changed).not.toHaveBeenCalled();
+  key(button, "Enter"); await flush();
+  expect(changed).toHaveBeenCalledExactlyOnceWith("g");
+  expect(button.textContent).toBe("Add");
+});
 it("Escape cancels only the popup and returns focus, while a closed Escape reaches its dialog", async () => {
   const t = setup(); const parent = vi.fn(); host.addEventListener("keydown", parent);
   t.button.focus(); t.button.click(); await flush(); key(t.button, "ArrowDown");
