@@ -400,6 +400,26 @@ fn collect_with_owner(record: &Value, live: bool, owner_birth: Option<&str>) -> 
 /// Recheck the selected live session at the action boundary. Fleet listings
 /// continue to share a WorkSample across rows.
 pub(super) fn any_live(record: &Value, owner_birth: Option<&str>) -> bool {
+    any_live_matching(record, owner_birth, |_| true)
+}
+
+/// A standalone Fork leaves running background jobs with the source. Only
+/// an exact failed turn can also explain an unmatched PreToolUse placeholder.
+pub(super) fn blocks_fork(record: &Value, completed_tools: bool) -> bool {
+    any_live_matching(record, None, |job| blocks_fork_job(record, job, completed_tools))
+}
+
+fn blocks_fork_job(record: &Value, job: &Value, completed_tools: bool) -> bool {
+    if job["background"] == true && job["status"] == "running" {
+        return false;
+    }
+    !(completed_tools && job["source"] == "hooks" && job["owner"] == "main"
+        && job["status"] == "starting" && job["background"] == false
+        && job["os_pid"].is_null() && job["native_id"].is_null()
+        && record["active_tools"].get(string(job, "call_id")).is_some())
+}
+
+fn any_live_matching(record: &Value, owner_birth: Option<&str>, matches_job: impl Fn(&Value) -> bool) -> bool {
     if string(record, "run_id").is_empty() {
         return false;
     }
@@ -410,6 +430,7 @@ pub(super) fn any_live(record: &Value, owner_birth: Option<&str>) -> bool {
                 string(job, "status"),
                 "starting" | "approval" | "running" | "stopping"
             )
+            && matches_job(job)
     })
 }
 

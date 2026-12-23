@@ -71,8 +71,23 @@ fn check_source(
                         string(record, "conversation_id")).map(Some)
 }
 
-fn check_background_work(live_source: Option<&Value>) -> Result<()> {
-    if live_source.is_some_and(|current| processes::any_live(current, None)) {
+fn check_background_work(live_source: Option<&Value>, switching: bool) -> Result<()> {
+    let Some(current) = live_source else { return Ok(()); };
+    let completed_tools = telemetry::work_remains(current);
+    if completed_tools {
+        // Recheck after preparation. The source can start another native
+        // attempt even if its next hook has not reached the record yet.
+        if switching || !telemetry::completed_fork_tools(current) {
+            return Err("Wait for Ready before forking the saved context".into());
+        }
+        input::checked_terminal(current, true)?;
+    }
+    let busy = if switching {
+        processes::any_live(current, None)
+    } else {
+        processes::blocks_fork(current, completed_tools)
+    };
+    if busy {
         return Err("Wait for background work to finish before forking the saved context".into());
     }
     Ok(())
@@ -142,7 +157,7 @@ pub(super) fn switch_preflight(
         Some(proof) => Some(proof.check(record, live_pane)?),
         None => check_source(record, snapshot, live_pane, true)?,
     };
-    check_background_work(live_source.as_ref())?;
+    check_background_work(live_source.as_ref(), true)?;
     recipes::verify_history(record, false)?;
     fork_argv(record, None)?;
     Ok(())
@@ -648,7 +663,7 @@ fn start_in(
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
     }
-    check_background_work(live_source.as_ref())?;
+    check_background_work(live_source.as_ref(), switch.is_some())?;
     if dry {
         if agent == "kimi" {
             println!(

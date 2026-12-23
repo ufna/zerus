@@ -64,8 +64,12 @@ pub(super) fn listed(record: &Value, child: &Value) -> bool {
 /// working children. Idle-only actions such as pause, clear and compaction
 /// wait for all of it.
 pub(super) fn work_remains(record: &Value) -> bool {
+    record["active_tools"].as_object().is_some_and(|tools| !tools.is_empty())
+        || children_working(record)
+}
+
+fn children_working(record: &Value) -> bool {
     grouped_active(record) > 0
-        || record["active_tools"].as_object().is_some_and(|tools| !tools.is_empty())
         || record["subagents"].as_object().is_some_and(|children| {
             children.values().any(|child| child_working(record, child))
         })
@@ -95,7 +99,27 @@ pub(super) fn settled(record: &Value) -> bool {
 
 /// A live fork can also leave a completed provider failure behind.
 pub(super) fn fork_settled(record: &Value) -> bool {
-    settled(record) || failed_turn_settled(record)
+    settled(record) || failed_turn_settled(record) || completed_fork_tools(record)
+}
+
+/// Codex can finish a failed turn without PostToolUse or Stop. Only Fork
+/// can leave those hooks behind, without changing the source or its retry.
+pub(super) fn completed_fork_tools(record: &Value) -> bool {
+    if record["agent"] != "codex" || record["activity"] != "busy"
+        || !matches!(string(record, "phase"), "tool" | "working")
+        || !string(record, "expected_id").is_empty() || children_working(record)
+        || record["pending_approval"].is_object()
+        || record["pending_questions"].as_object().is_some_and(|pending| !pending.is_empty())
+    {
+        return false;
+    }
+    let Some(tools) = record["active_tools"].as_object().filter(|tools| !tools.is_empty()) else { return false; };
+    let Some(progress) = record["last_main_progress_at"].as_f64() else { return false; };
+    tools.values().all(|tool| {
+        tool["started"].as_f64().is_some_and(|at| at > 0.0 && at <= progress)
+            && !matches!(string(tool, "name"), "AskUserQuestion" | "request_user_input" | "AskUser")
+    }) && person_turn::current_turn_identity(record)
+        .is_some_and(|turn| provider_errors::completed_failure_for(record, Some(&turn)))
 }
 
 /// Whether a Codex session whose last turn ended in a terminal provider
@@ -529,6 +553,50 @@ mod tests {
         for (case, record) in remaining_work() {
             assert!(!settled(&record), "{case}");
             assert!(!lifecycle::pausable(&record, || false), "{case}");
+        }
+    }
+
+    #[test]
+    fn only_fork_accepts_open_hooks_for_the_exact_completed_codex_turn() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = temp.path().join(format!("rollout-{id}.jsonl"));
+        let header = json!({"type":"session_meta","payload":{"id":id}});
+        let start = json!({"type":"event_msg","timestamp":"1970-01-01T00:01:30Z",
+            "payload":{"type":"task_started","turn_id":"retry"}});
+        let failure = json!({"type":"event_msg","timestamp":"1970-01-01T00:01:40Z",
+            "payload":{"type":"task_complete","turn_id":"retry","error":{"message":"request timed out"}}});
+        let record = json!({"agent":"codex","conversation_id":id,"run_id":"run","transcript":path,
+            "turn_started":90.1,"last_main_progress_at":95.0,"phase":"tool","activity":"busy",
+            "main_done":false,"active_tools":{"earlier":{"name":"Read","started":80.0},
+                "recent":{"name":"Bash","started":95.0}},
+            "advisor_codex_turn":{"conversation_id":id,"run_id":"run","native_turn":"retry"}});
+        let history = format!("{header}\n{start}\n{failure}\n");
+        std::fs::write(&path, &history).unwrap();
+        assert!(fork_settled(&record));
+        assert!(!settled(&record));
+        assert!(!lifecycle::pausable(&record, || false));
+        for (key, value) in [
+            ("run_id", json!("new")), ("expected_id", json!(id)), ("main_done", json!(true)),
+            ("phase", json!("approval")), ("phase", json!("input")),
+            ("pending_approval", json!({})), ("pending_questions", json!({"question":{}})),
+            ("last_main_progress_at", json!(100.0)), ("active_tools", json!({"new":{"started":101.0}})),
+            ("subagents", json!({"child":{"state":"working"}})),
+            ("advisor_codex_turn", json!({"conversation_id":id,"run_id":"run","native_turn":"other"})),
+        ] {
+            let mut changed = record.clone();
+            changed[key] = value;
+            assert!(!fork_settled(&changed), "{key}");
+        }
+        for incomplete in [
+            format!("{header}\n{failure}\n"),
+            format!("{history}{start}\n"), // A later attempt even with a backward clock.
+            format!("{history}{{"),
+            history.replace("task_complete", "error"),
+            history.replace("task_started", "turn_aborted"),
+        ] {
+            std::fs::write(&path, incomplete).unwrap();
+            assert!(!fork_settled(&record));
         }
     }
 

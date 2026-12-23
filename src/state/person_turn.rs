@@ -29,7 +29,7 @@ pub(crate) const FIELD: &str = "person_turn";
 /// The last request that started (or could no longer start) a person turn:
 /// one message starts at most one.
 const SPENT: &str = "person_turn_spent";
-const ADVISOR_CODEX_TURN: &str = "advisor_codex_turn";
+pub(super) const ADVISOR_CODEX_TURN: &str = "advisor_codex_turn";
 
 /// What the record held before the hook's own activity update.
 pub(super) struct Before {
@@ -248,7 +248,14 @@ pub(crate) fn delivered(record: &Value, receipt: &Value, native: &Value) -> bool
 /// The indexed record's current turn key. Keep the existing string format
 /// for wait deduplication, including a Kimi wire turn's decimal ID.
 pub(super) fn advisor_identity(record: &Value) -> Option<String> {
-    if !cfg!(any(target_os = "linux", target_os = "macos")) || record["main_done"] != false
+    if !cfg!(any(target_os = "linux", target_os = "macos")) { return None; }
+    current_turn_identity(record)
+}
+
+/// The Codex prompt hook tracks every main turn, including automatic retries.
+/// This identifies a turn and conveys no person or Advisor authority.
+pub(super) fn current_turn_identity(record: &Value) -> Option<String> {
+    if record["main_done"] != false
         || string(record, "run_id").is_empty() || string(record, "conversation_id").is_empty()
     {
         return None;

@@ -344,7 +344,15 @@ fn codex_logs(record: &Value) -> Result<Vec<Value>> {
     Ok(errors)
 }
 
-fn codex_transcript(path: &std::path::Path, id: &str) -> Result<(Vec<Value>, f64)> {
+#[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct CodexScan {
+    errors: Vec<Value>,
+    progress: f64,
+    // Only the last matched native boundary can supersede open tool hooks.
+    matched_failure: bool,
+}
+
+fn codex_transcript(path: &std::path::Path, id: &str) -> Result<CodexScan> {
     #[cfg(test)]
     TRANSCRIPT_SCANS.with(|count| count.set(count.get() + 1));
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -355,7 +363,7 @@ fn codex_transcript_file(
     mut file: std::fs::File,
     id: &str,
     advisory: bool,
-) -> Result<(Vec<Value>, f64)> {
+) -> Result<CodexScan> {
     use std::io::{BufRead, BufReader, Seek, SeekFrom};
     let mut first = String::new();
     BufReader::new((&mut file).take(256 * 1024))
@@ -382,11 +390,13 @@ fn codex_transcript_file(
     let mut errors = Vec::new();
     let mut progress: f64 = 0.0;
     let mut active_turn = None;
+    let mut matched_failure = false;
     for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
         if offset > 0 && index == 0 {
             continue;
         }
         if line.len() > 1024 * 1024 || !line.ends_with(b"\n") {
+            matched_failure = false;
             if advisory {
                 return Err("Incomplete Codex transcript observation".into());
             }
@@ -396,12 +406,14 @@ fn codex_transcript_file(
             text.contains("\"error\"")
                 || text.contains("\"task_started\"")
                 || text.contains("\"turn_started\"")
+                || text.contains("\"turn_aborted\"")
                 || text.contains("\"task_complete\"")
                 || text.contains("\"turn_complete\"")
         }) {
             continue;
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            matched_failure = false;
             if advisory {
                 return Err("Invalid Codex transcript observation".into());
             }
@@ -413,6 +425,7 @@ fn codex_transcript_file(
         let payload = &row["payload"];
         let at = search::timestamp(&row["timestamp"]);
         if at <= 0.0 {
+            matched_failure = false;
             if advisory {
                 return Err("Missing Codex native event time".into());
             }
@@ -422,18 +435,22 @@ fn codex_transcript_file(
         // older versions also emit a dedicated native error event.
         let failure = match string(payload, "type") {
             "task_started" | "turn_started" => {
+                matched_failure = false;
                 active_turn = input::acceptance::codex_turn(payload).map(|turn| (turn, at));
                 if advisory { errors.clear(); }
                 if advisory || active_turn.is_some() { progress = progress.max(at); }
                 continue;
             }
-            "turn_aborted" if advisory => {
+            "turn_aborted" => {
+                matched_failure = false;
                 active_turn = None;
+                if !advisory { continue; }
                 errors.clear();
                 progress = progress.max(at);
                 continue;
             }
             "task_complete" | "turn_complete" => {
+                matched_failure = false;
                 let matches_start = active_turn.as_ref().is_some_and(|(turn, started)| {
                     *started < at && input::acceptance::codex_turn(payload).as_ref() == Some(turn)
                 });
@@ -453,13 +470,18 @@ fn codex_transcript_file(
                     }
                     continue;
                 }
+                matched_failure = matches_start;
                 &payload["error"]
             }
-            "error" => payload,
+            "error" => {
+                matched_failure = false;
+                payload
+            }
             _ => continue,
         };
         let detail = string(failure, "message");
         if detail.trim().is_empty() {
+            matched_failure = false;
             continue;
         }
         let mut error = event(
@@ -485,7 +507,7 @@ fn codex_transcript_file(
     if errors.len() > 8 {
         errors.drain(..errors.len() - 8);
     }
-    Ok((errors, progress))
+    Ok(CodexScan { errors, progress, matched_failure })
 }
 
 /// Policy completion in the current Codex run, read from its held native file.
@@ -495,7 +517,7 @@ pub(super) fn codex_policy_notice(record: &Value, file: &std::fs::File) -> Optio
 }
 
 pub(super) fn scan_codex_policy_notice(record: &Value, file: &std::fs::File) -> Result<Option<Value>> {
-    let (mut errors, native_progress) =
+    let CodexScan { mut errors, progress: native_progress, .. } =
         codex_transcript_file(file.try_clone().map_err(|error| error.to_string())?, string(record, "conversation_id"), true)?;
     let Some(error) = errors.pop() else { return Ok(None); };
     let Some(progress) = record["last_main_progress_at"].as_f64() else { return Ok(None); };
@@ -519,7 +541,7 @@ thread_local! { static TRANSCRIPT_SCANS: std::cell::Cell<usize> = const { std::c
 
 /// codex_transcript() reads up to 8 MiB of each transcript; stopped and
 /// archived sessions reuse their last scan (one host re-read 129 MB per listing).
-fn codex_transcript_cached(record: &Value) -> Result<(Vec<Value>, f64)> {
+fn codex_transcript_cached(record: &Value) -> Result<CodexScan> {
     // A nonmatching path cannot supply this conversation's errors. Reject
     // it before probing the filesystem or caching an empty result per ID.
     let id = string(record, "conversation_id");
@@ -528,37 +550,44 @@ fn codex_transcript_cached(record: &Value) -> Result<(Vec<Value>, f64)> {
         || !path.is_absolute()
         || !path.file_name().is_some_and(|name| name.to_string_lossy().contains(id))
     {
-        return Ok((vec![], 0.0));
+        return Ok(CodexScan::default());
     }
     let mut failure = None;
-    let value = scan_cache::cached("codex-provider-errors-v4", path, id, || {
+    let value = scan_cache::cached("codex-provider-errors-v5", path, id, || {
         codex_transcript(path, id)
-            .map(|(errors, progress)| json!({"errors": errors, "progress": progress}))
+            .map(|scan| json!(scan))
             .map_err(|error| failure = Some(error))
             .ok()
     });
     if let Some(error) = failure {
         return Err(error);
     }
-    let mut value = value.ok_or("Conversation transcript unavailable")?;
-    Ok((value["errors"].as_array_mut().map(std::mem::take).unwrap_or_default(), value["progress"].as_f64().unwrap_or(0.0)))
+    serde_json::from_value(value.ok_or("Conversation transcript unavailable")?).map_err(|e| e.to_string())
 }
 
 /// Native completion of the current failed turn, independent of stale hooks.
 /// Log text and a standalone error event never prove that a turn has ended.
 pub(super) fn completed_failure(record: &Value) -> bool {
+    completed_failure_for(record, None)
+}
+
+/// With open hooks require a matching native start and end for the exact
+/// submitted turn. Keep this evidence in the existing bounded transcript scan.
+pub(super) fn completed_failure_for(record: &Value, turn: Option<&str>) -> bool {
     if record["agent"] != "codex" { return false; }
-    let Ok((errors, progress)) = codex_transcript_cached(record) else { return false; };
+    let Ok(CodexScan { errors, progress, matched_failure }) = codex_transcript_cached(record) else { return false; };
     let progress = progress.max(record["turn_started"].as_f64().unwrap_or(0.0))
         .max(record["last_main_progress_at"].as_f64().unwrap_or(0.0));
-    errors.last().is_some_and(|error| error["native_turn_complete"] == true
-        && !string(error,"turn_id").is_empty()
-        && error["at"].as_f64().unwrap_or(0.0) > progress)
+    let Some(error) = errors.last() else { return false; };
+    let at = error["at"].as_f64().unwrap_or(0.0);
+    error["native_turn_complete"] == true && at > progress
+        && !string(error, "turn_id").is_empty()
+        && turn.is_none_or(|id| matched_failure && error["turn_id"] == id && at <= now())
 }
 
 fn codex(record: &Value) -> (Vec<Value>, f64) {
     let mut errors = codex_logs(record).unwrap_or_default();
-    let (native_errors, native_progress) = codex_transcript_cached(record).unwrap_or_default();
+    let CodexScan { errors: native_errors, progress: native_progress, .. } = codex_transcript_cached(record).unwrap_or_default();
     errors.extend(native_errors);
     let progress = native_progress.max(record["turn_started"].as_f64().unwrap_or_default())
         .max(record["last_main_progress_at"].as_f64().unwrap_or_default());
@@ -876,7 +905,7 @@ mod tests {
         std::fs::write(&path, format!("{header}\n{failure}\n")).unwrap();
         let legacy = json!({"errors":[event("legacy-entry", 100.0, "Selected model is at capacity", "codex_native_transcript")],"progress":0.0});
         assert!(scan_cache::cached("codex-provider-errors", &path, &conversation, ||Some(legacy)).is_some());
-        let (errors, _) = codex_transcript_cached(&json!({"transcript":path,"conversation_id":conversation})).unwrap();
+        let CodexScan { errors, .. } = codex_transcript_cached(&json!({"transcript":path,"conversation_id":conversation})).unwrap();
         assert_eq!(errors[0]["turn_id"], "current-turn");
     }
     #[test]
@@ -1137,7 +1166,7 @@ mod tests {
         let unrelated = complete("2026-10-09T08:00:08Z", "old-turn");
         let next_result = complete("2026-10-09T08:00:06Z", "next-turn");
         std::fs::write(&path, format!("{before}{next}\n{unrelated}\n{next_result}\n")).unwrap();
-        assert_eq!(codex_transcript_cached(&record).unwrap().1, at + 3.0);
+        assert_eq!(codex_transcript_cached(&record).unwrap().progress, at + 3.0);
         let (ready, _) = observe(&record, "idle", "idle");
         assert_eq!(ready.status, "ready");
         assert!(!ready.needs_action);
@@ -1216,7 +1245,7 @@ mod tests {
         scan_cache::DIR.with(|dir| *dir.borrow_mut() = Some(cache.clone()));
         let result = codex_transcript_cached(&json!({"transcript":path,"conversation_id":id}));
         scan_cache::DIR.with(|dir| *dir.borrow_mut() = None);
-        assert_eq!(result.unwrap(), (Vec::new(), 0.0));
+        assert_eq!(result.unwrap(), CodexScan::default());
         assert!(!cache.exists());
     }
     #[test]
