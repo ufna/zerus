@@ -4019,9 +4019,10 @@ what keeps it from Ready: the main agent's turn and tools, and each working suba
 with its current tool, up to three, then a count. The actions follow the status the
 session list shows, so Kimi profile groups still working after the main turn ended
 keep them unavailable and are named by profile, such as `2 “code” subagents`.
-Applying settings and forking a running session wait for the same Ready, and a
-profile hook entry that Kimi's native subagent catalog has replaced holds back
-none of them. A chooser recognized only on the terminal, such as Kimi's context
+Applying settings and forking a running session normally wait for the same Ready.
+[Fork](#fork-session) also accepts a completed Codex failure. A profile hook entry
+that Kimi's native subagent catalog has replaced holds back none of these actions.
+A chooser recognized only on the terminal, such as Kimi's context
 choice after an idle period, keeps clearing, compaction, forks and effort changes
 unavailable until it is answered; `fork_reason` and `effort_change_reason` give the
 same reason as `clear_context_reason`. A model settings change made meanwhile is
@@ -4390,6 +4391,18 @@ anything changes.
 **Fork session…** creates an independent native conversation in the same folder,
 next to the original session in its group. Files remain shared. The CLI is
 `hgs [@host] fork SESSION [-n NAME] [-d] [--archive ID]`; support depends on the agent.
+Codex can fork a failed turn while the source waits for an automatic retry.
+If Codex omitted tool completion hooks, Zerus checks that the native history
+records the start and failed completion of the exact submitted turn, that
+no newer attempt has started and that the terminal has an empty prompt.
+Working subagents and pending approvals still block the fork.
+The original session keeps its retry schedule.
+
+After the main turn ends, you can fork while background commands are running.
+Those commands stay with the original session. Both sessions share the working
+folder, so file changes made by either session or its commands are visible to
+both. Pause and Switch still wait for background work to finish.
+
 Kimi's external Fork requires its source instance to be closed, even when the
 session is Ready. Live Kimi sessions show Fork disabled with a reason to pause
 or close the source first. Pause is a separate explicit action; Fork never

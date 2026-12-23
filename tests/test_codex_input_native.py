@@ -1081,6 +1081,55 @@ class StartupFixture(test_pause.Harness):
         self.assertEqual(sum(row['texts'][-1:] == [text] for row in self.server.requests), 1)
 
 class NativeCodexStartup(StartupFixture):
+    def test_fork_after_native_failure_with_unclosed_tool_hooks(self):
+        self.launch()
+        self.deliver_first()
+        self.until('Expected the automatic title', lambda: len(self.server.requests) >= 2)
+        handler = self.server.RequestHandlerClass
+        original = handler.do_POST
+        waiting = threading.Event()
+
+        def fail_turn(request):
+            request.rfile.read(int(request.headers['Content-Length']))
+            waiting.set()
+            request.server.release.wait(20)
+            request.send_response(200)
+            request.send_header('Content-Type', 'text/event-stream')
+            request.end_headers()
+            request.emit('response.failed', response=dict(id='resp_failure', object='response',
+                         status='failed', error=dict(code='invalid_prompt', message='request timed out')))
+
+        handler.do_POST = fail_turn
+        result = self.message('Synthetic turn with a missing tool completion.')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(waiting.wait(10))
+        # Simulate a lost PostToolUse. The native turn and failure, terminal,
+        # source process, fork and subsequent branch input are real.
+        self.send_event(self.name, 'PreToolUse', tool_name='Bash', tool_use_id='exec-stale',
+                        tool_input=dict(command='echo fixture'))
+        source = self.binding(self.name)
+        self.assertIn('exec-stale', source['active_tools'])
+        self.assertFalse(self.inspect()['fork_supported'])
+        handler.do_POST = original
+        self.server.release.set()
+        def failed_and_ready():
+            view = self.inspect()
+            return view['phase'] == 'error' and view['fork_supported'] and view.get('error_message_can_send')
+
+        self.until('Expected the native failed turn and empty composer', failed_and_ready)
+        self.assertIn('codex fork ' + source['conversation_id'], self.hgs('fork', self.name, '-d', '--dry-run'))
+        self.hgs('fork', self.name, '-n', 'branch', '-d')
+        parent = self.name
+        self.name = 'codex/p/branch'
+        self.run_id = self.until('Missing fork binding', lambda: self.binding(self.name).get('run_id'))
+        self.deliver_first('Continue on the independent branch.')
+        branch = self.binding(self.name)
+        self.assertEqual(branch['fork_parent_id'], source['conversation_id'])
+        self.assertNotEqual(branch['conversation_id'], source['conversation_id'])
+        current = self.binding(parent)
+        for field in ('run_id', 'pid', 'conversation_id', 'active_tools', 'shell_jobs'):
+            self.assertEqual(current[field], source[field])
+
     def test_recover_foreign_compaction_before_native_fork_and_resume(self):
         self.launch()
         self.deliver_first()

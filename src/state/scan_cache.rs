@@ -87,7 +87,7 @@ pub(super) fn cached(kind: &str, path: &Path, key: &str, scan: impl FnOnce() -> 
     if !path.is_absolute() || !meta.is_file() || path.to_str().is_none() {
         return scan();
     }
-    let history = matches!(kind, "effort-settings" | "codex-provider-errors-v4");
+    let history = matches!(kind, "effort-settings" | "codex-provider-errors-v5");
     let stamp = json!([env!("CARGO_PKG_VERSION"), kind, path, key, identity.device, identity.inode, meta.len(),
         identity.modified, identity.modified_nanos]);
     #[cfg(unix)]
@@ -192,7 +192,7 @@ mod tests {
         }
         assert_eq!(read("id"), Some(json!("abc")));
         assert_eq!(cached("effort-settings", &path, "other", || None), None);
-        assert_eq!(cached("codex-provider-errors-v4", &path, "id", || None), None);
+        assert_eq!(cached("codex-provider-errors-v5", &path, "id", || None), None);
         let next = temp.path().join("new");
         fs::write(&next, "def").unwrap();
         fs::OpenOptions::new().write(true).open(&next).unwrap().set_modified(original).unwrap();

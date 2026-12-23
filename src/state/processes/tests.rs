@@ -7,6 +7,32 @@ pub(super) fn record(agent: &str) -> Value {
     json!({"agent":agent,"conversation_id":"1a4f09e2-115c-4e49-9fa9-30d184d6ee18","run_id":"run-a","cwd":"/workspace"})
 }
 #[test]
+fn fork_leaves_running_background_jobs_and_only_proven_foreground_placeholders() {
+    let mut record = record("codex");
+    record["active_tools"] = json!({"call":{"name":"Bash","started":1.0}});
+    let hook = new_job(&record, "main", "call", "echo fixture", 1.0);
+    assert!(blocks_fork_job(&record, &hook, false));
+    assert!(!blocks_fork_job(&record, &hook, true));
+    for (key, value) in [
+        ("source", json!("native_history")), ("call_id", json!("other")),
+        ("status", json!("running")), ("status", json!("approval")), ("status", json!("stopping")),
+        ("owner", json!("child")), ("os_pid", json!(1)), ("native_id", json!("native")),
+    ] {
+        let mut job = hook.clone();
+        job[key] = value;
+        assert!(blocks_fork_job(&record, &job, true), "{key}");
+    }
+    let mut job = hook;
+    job["background"] = json!(true);
+    for status in ["starting", "approval", "stopping", "running"] {
+        job["status"] = json!(status);
+        for completed in [false, true] {
+            assert_eq!(blocks_fork_job(&record, &job, completed), status != "running");
+        }
+    }
+}
+
+#[test]
 fn native_work_requires_current_registry_and_ignores_historical_calls() {
     let r = record("dsh");
     assert!(dsh_work(&r, &json!({}), true)["count"].is_null());

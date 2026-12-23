@@ -185,7 +185,7 @@ class Switch(SwitchFixture):
         self.t('send-keys', '-t', '=' + name + ':', 'start-work', 'Enter')
         return name, release
 
-    def test_unrecorded_background_work_blocks_live_pause_switch_and_fork(self):
+    def test_background_work_stays_with_source_on_fork_and_blocks_pause_and_switch(self):
         name, release = self.start_background_work('codex', separate_group=True)
         source = self.binding(name)
 
@@ -195,19 +195,30 @@ class Switch(SwitchFixture):
         try:
             self.wait(lambda: live_count() == 1)
             self.assertFalse(self.binding(name).get('shell_jobs'))
-            for args in [('pause', name), ('switch', name, '--agent', 'claude', '--keep'),
-                         ('fork', name, '-n', 'branch', '-d')]:
+            for args in [('pause', name), ('switch', name, '--agent', 'claude', '--keep')]:
                 with self.subTest(args=args):
                     result = self.run_cli(*args)
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn('background work', result.stderr)
+            self.hgs('fork', name, '-n', 'branch', '-d', '--dry-run')
+            self.hgs('fork', name, '-n', 'branch', '-d')
+            target = 'codex/p/branch'
+            self.wait(lambda: self.binding(target).get('conversation_id'))
+            self.assertEqual(self.binding(target)['fork_parent_id'], source['conversation_id'])
+            self.assertEqual(json.loads(self.hgs('processes', target))['live_count'], 0)
+            self.assertEqual(live_count(), 1)
             self.assertEqual(self.binding(name)['run_id'], source['run_id'])
             self.assertEqual(self.archives(), {})
-            self.assertEqual([row['agent'] for row in self.launches()], ['codex'])
+            self.assertEqual([row['agent'] for row in self.launches()], ['codex', 'codex'])
+            self.send_event(name, 'UserPromptSubmit', prompt='New main turn')
+            busy = self.run_cli('fork', name, '-n', 'busy', '-d')
+            self.assertEqual(busy.returncode, 1)
+            self.assertIn('Ready', busy.stderr)
+            self.send_event(name, 'Stop')
         finally:
             release.touch()
         self.wait(lambda: live_count() == 0)
-        self.hgs('fork', name, '-n', 'branch', '-d', '--dry-run')
+        self.hgs('fork', name, '-n', 'after', '-d', '--dry-run')
         self.hgs('pause', name, '--dry-run')
         self.switch(name, '--agent', 'claude', '--keep')
         # Switch returns before the target's SessionStart hook writes its

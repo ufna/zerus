@@ -324,6 +324,7 @@ impl Seed {
         }
         for (key, fields) in [
             ("worktree_owner", &["id"][..]),
+            (person_turn::ADVISOR_CODEX_TURN, &["run_id", "conversation_id", "native_turn"][..]),
             ("account_binding", &["id", "home", "agent"][..]),
             (
                 "parent",
