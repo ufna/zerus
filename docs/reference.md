@@ -9982,9 +9982,18 @@ agent.
 
 An explicit project assignment takes precedence. A shell launched via
 `hgs sh` from an identified local agent can also report its creator for display.
-Without a known creator the closest unambiguous project folder on that machine
-determines the initial project, falling back to Inbox (or the configured default).
-A plain external tmux launch often carries no creator identity. Use **Set parent…**
+For a plain `tmux new-session` or `tmux new` command, Zerus can recognize
+the agent that launched a named terminal even in a temporary folder. It
+matches one completed Bash tool call in retained Activity to the terminal's
+creation time, original command and any explicit absolute start folder. The
+terminal can acquire its parent's project after the call finishes. This
+display hint never writes shared project membership or grants agent controls.
+
+The check reads a bounded page around creation. Indirect launches, calls
+lasting over ten seconds, missing or ambiguous evidence, and terminals with
+multiple windows or panes can leave the creator unknown. In that case the
+closest unambiguous project folder on that machine determines the initial
+project, falling back to Inbox (or the configured default). Use **Set parent…**
 or **Detach** to change the grouping on this device. These links never forward
 messages or permissions, and ending the parent leaves the terminal running.
 **Hide from list** leaves it running too. Use **Show hidden terminals** in the

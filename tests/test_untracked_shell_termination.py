@@ -4,6 +4,7 @@ import json
 import hashlib
 import subprocess
 import shlex
+import sqlite3
 import sys
 import unittest
 from unittest import mock
@@ -11,6 +12,7 @@ import time
 import uuid
 
 import test_pause
+import test_watch
 
 
 @unittest.skipUnless(test_pause.TMUX and sys.platform in ('linux', 'darwin'), 'Private Unix tmux required')
@@ -180,6 +182,45 @@ class UntrackedShellTermination(test_pause.Harness):
         self.t('set-environment', '-u', '-t', '='+self.name, 'HGS_SESSION')
         self.t('set-option', '-t', self.identity()['session_id'], '@hgs_run', str(uuid.uuid4()))
         self.assertNotIn('discovered_terminal', listing())
+
+    def test_external_tmux_uses_only_the_matching_completed_launch_for_display(self):
+        def listing():
+            return {row['name']: row for row in json.loads(
+                self.hgs('ls', '--json', '--local', '--no-archives'))['sessions']}
+
+        marker = 'private-argv-fixture'
+        name = 'preview-server'
+        args = ['new-session', '-d', '-s', name, '-c', str(self.project),
+                f'env FIXTURE={marker} sleep 60']
+        self.t(*args)
+        first = listing()[name]
+        self.assertIsNone(first['discovered_terminal']['launcher'])
+        stream = test_watch.Stream(self, executable=test_pause.HGS)
+        stream.next(lambda f: f.get('topic') == 'catalog' and f.get('last'))
+        parent, run = str(uuid.uuid4()), str(uuid.uuid4())
+        journal = self.root / 'state/events.sqlite3'
+        with sqlite3.connect(journal) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, name TEXT, conversation TEXT, payload TEXT)')
+            for kind, delta in [('PreToolUse', 0.1), ('PostToolUse', 1.1)]:
+                data = dict(at=first['created'] + delta, type=kind, tool='Bash',
+                            detail=shlex.join(['tmux', *args]), run_id=run,
+                            agent_id='', process_id='fixture-job')
+                db.execute('INSERT INTO events(name, conversation, payload) VALUES(?,?,?)',
+                           ('session:' + parent, 'fixture', json.dumps(data)))
+        db.close()
+        stream.next(lambda f: f['t'] == 'delta' and f['topic'] == 'catalog' and any(
+            item['key'] == 'name:' + name and item['row']['discovered_terminal']['launcher'] == parent
+            for item in f['upsert']))
+        self.assertEqual(stream.close(), 0)
+        rows = listing()
+        observed = rows[name]['discovered_terminal']
+        self.assertEqual(observed['launcher'], parent)
+        self.assertEqual(observed['launcher_run'], run)
+        self.assertEqual(observed['id'], first['discovered_terminal']['id'])
+        self.assertNotIn(marker, json.dumps(rows[name]))
+        self.assertFalse(rows[name].get('tracked'))
+        self.assertIsNone(rows[self.name]['discovered_terminal']['launcher'])
+        self.assertTrue(self.alive(name))
 
     def test_discovered_program_requires_a_current_terminal_and_unchanged_program(self):
         def listing():

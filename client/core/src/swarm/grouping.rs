@@ -303,6 +303,10 @@ impl Grouping {
             .cloned();
         if let Some(d) = &row.discovered_terminal {
             let at = (computer.clone(), key.to_owned());
+            let launcher = d
+                .launcher_run
+                .as_ref()
+                .map(|run| (computer.clone(), format!("run:{run}")));
             // Do not move an existing terminal when its shell changes directory.
             if self
                 .discovered
@@ -319,12 +323,15 @@ impl Grouping {
                     Discovered {
                         id: d.id.clone(),
                         folder,
-                        launcher: d
-                            .launcher_run
-                            .as_ref()
-                            .map(|run| (computer.clone(), format!("run:{run}"))),
+                        launcher,
                     },
                 );
+            } else if let Some(old) = self.discovered.get_mut(&at) {
+                // The creating tool may finish after the first tmux listing.
+                // Keep the original folder and a previously observed launcher.
+                if old.launcher.is_none() {
+                    old.launcher = launcher;
+                }
             }
         } else if !self.discovered.is_empty() {
             self.discovered.remove(&(computer.clone(), key.to_owned()));
@@ -1181,6 +1188,36 @@ mod tests {
 
     fn present(grouping: &mut Grouping, org: &Value, revision: u64) {
         grouping.present(org, Arc::new(members(org)), revision);
+    }
+
+    #[test]
+    fn terminal_learns_its_launcher_after_the_first_listing_without_relearning_its_folder() {
+        let host = ComputerId::local();
+        let mut grouping = Grouping::default();
+        let mut org = organization(&["host\ncreator"], &[]);
+        org["projects"][1]["accessible"] = json!(true);
+        org["projects"][1]["folders"] = json!([{"machine":"host","path":"/changed"}]);
+        present(&mut grouping, &org, 1);
+        grouping.observe(&upsert("run:parent", "host", "creator"));
+        let at = (host.clone(), "name:terminal".to_owned());
+        let mut terminal = row("host", "terminal");
+        terminal.cwd = "/tmp/server".into();
+        terminal.discovered_terminal = Some(crate::untracked_shell::Observation {
+            id: "22:3:100".into(),
+            program: "unknown".into(),
+            launcher: None,
+            launcher_run: None,
+        });
+        grouping.upsert(&host, &at.1, &terminal);
+        assert_eq!(grouping.rows[&at].group, "ungrouped");
+        terminal.cwd = "/changed".into();
+        terminal.discovered_terminal.as_mut().unwrap().launcher_run = Some("parent".into());
+        grouping.upsert(&host, &at.1, &terminal);
+        assert_eq!(grouping.rows[&at].group, "alpha");
+        assert_eq!(grouping.discovered[&at].folder, "/tmp/server");
+        org["projects"][2]["sessions"] = json!(["host\nterminal"]);
+        present(&mut grouping, &org, 2);
+        assert_eq!(grouping.rows[&at].group, "ungrouped");
     }
 
     #[test]
