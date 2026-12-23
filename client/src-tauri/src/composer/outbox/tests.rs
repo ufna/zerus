@@ -898,6 +898,44 @@ fn manual_turn_route(ordered: bool) {
 }
 
 #[test]
+fn deferred_codex_send_keeps_its_original_id_and_steers_after_a_question() {
+    for busy in [true, false] {
+        let root = dir(if busy { "codex-after-question" } else { "codex-idle-after-question" });
+        let store = drafts(&root);
+        let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+        let session = target_session("codex");
+        present(&c, &fake, &session, "codex");
+        let mut observed = details(&session, "codex", true, Some(false));
+        observed["codex_manual_turn_send"] = json!(true);
+        observed["codex_ordered_manual_turn_send"] = json!(true);
+        observed["codex_idle_outbox_supported"] = json!(true);
+        observed["codex_busy_outbox_supported"] = json!(true);
+        observed["pending_questions_complete"] = json!(true);
+        observed["pending_questions"] = json!([{"question_id":"first","optional":true,"source":"codex_async"}]);
+        c.observe(&state(observed.clone()));
+        let id = enqueue(&c, "follow-up").waiting_in_zerus[0].request_id.clone();
+        settle_next(&c, &fake, &store, observed.clone());
+        assert!(lock(&fake.calls).is_empty());
+        if !busy {
+            lock(&fake.row).phase = Some("idle".into());
+            observed["phase"] = json!("idle");
+            observed["activity"] = json!("idle");
+        }
+        observed["pending_questions"] = json!([]);
+        observed["pending_questions_complete"] = json!(false);
+        settle_next(&c, &fake, &store, observed.clone());
+        assert!(lock(&fake.calls).is_empty());
+        observed["pending_questions_complete"] = json!(true);
+        settle_next(&c, &fake, &store, observed);
+        crate::composer::send::tests::eventually(|| !lock(&fake.calls).is_empty());
+        let calls = lock(&fake.calls);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].2, id);
+        assert!(matches!(&calls[0].1, Action::SendToOrderedCodexTurn { text, .. } if text == "follow-up"));
+    }
+}
+
+#[test]
 fn interrupted_codex_queues_require_exact_positive_native_readiness() {
     let root = dir("interrupted-codex-queued-input");
     let store = drafts(&root);
