@@ -129,6 +129,7 @@ mod inventory {
         ("snapshot", NotACard),
         ("startup", NotACard),
         ("subagent_summary", NotACard),
+        ("terminal", NotACard),
     ];
 
     /// The fifth argument of each `card(...)` call: `questions::card`'s

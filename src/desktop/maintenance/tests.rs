@@ -663,7 +663,14 @@ fn three_stalled_workers_do_not_block_a_local_save_with_hundreds_of_peers() {
         },
     ] {
         broker.apply(&mut f.store, &producer, &packet).unwrap();
-        f.runtime.observe_fixture(&f.store, &packet);
+        // Maintenance consumes only complete catalog generations. Begin and
+        // Page have staged data, but no authoritative peer list yet.
+        if matches!(packet, feed::Packet::LegacyComplete { .. }) {
+            f.runtime.observe_fixture(&f.store, &packet);
+        } else {
+            assert!(f.runtime.observe_packet(&f.store, &packet).is_err());
+            assert!(!f.runtime.recovery_current(&f.store));
+        }
     }
     assert_eq!(broker.expected().unwrap().len(), 501);
     f.settle(|r| r.sync.can_save() && blocked.load(Ordering::SeqCst) == BACKGROUND);

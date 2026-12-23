@@ -123,5 +123,12 @@ lto = "thin"
 [profile.dev.package.sha2]
 opt-level = 3
 
+# The Linux sealed-image tests re-exec a stripped copy of the hgs test
+# harness. Keep the test executable within the production 256 MiB cap.
+# Retain test assertions, overflow checks and source locations.
+[profile.test.package.hgs]
+opt-level = 1
+debug = "line-tables-only"
+
 [build-dependencies]
 cc = "1"

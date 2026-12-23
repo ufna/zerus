@@ -439,6 +439,8 @@ fn produce() -> Value {
         .map(|index| claude("SubagentStop", &format!("agent-p{index:02}")))
         .collect();
     apply(&mut pruned, &stops);
+    // Completed children are retained in detail pages at publication.
+    session_detail::prepare(&mut pruned).expect("publish completed children");
     let held: BTreeSet<String> = pruned["subagents"]
         .as_object()
         .map(|children| children.keys().cloned().collect())

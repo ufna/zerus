@@ -1596,9 +1596,9 @@ pub fn classify(target: &Target, action: &Action, invocation: &Invocation, exit:
         },
         Action::Switch { .. } => classify_switch(exit),
         Action::Fork { .. } => match exit {
-            Exit::Code { code: 0, stderr, .. } if recovered_codex_history(&stderr) => {
-                done(json!({"recent_text_only":true}), None)
-            }
+            Exit::Code {
+                code: 0, stderr, ..
+            } if recovered_codex_history(&stderr) => done(json!({"recent_text_only":true}), None),
             exit => classify_write(exit, false),
         },
         Action::TerminateShell { .. } => crate::end_action::Captured {
@@ -2680,7 +2680,9 @@ pub const SWITCH_STARTUP_UNKNOWN: i32 = 75;
 pub const CODEX_RECOVERY_NOTICE: &str = "Codex history contains incompatible or incomplete items. Continuing with recent text only. The original history is unchanged.";
 
 fn recovered_codex_history(stderr: &str) -> bool {
-    stderr.lines().any(|line| line.strip_prefix("hgs: ") == Some(CODEX_RECOVERY_NOTICE))
+    stderr
+        .lines()
+        .any(|line| line.strip_prefix("hgs: ") == Some(CODEX_RECOVERY_NOTICE))
 }
 
 /// A switch that stopped abnormally may already have archived the session or
@@ -4313,8 +4315,20 @@ mod tests {
             archive: false,
         };
         for (host, copy, study) in [("", 900, 90), ("mac", 930, 120)] {
-            assert_eq!(invocation(&target(host), &continuation, "u").unwrap().timeout.as_secs(), copy);
-            assert_eq!(invocation(&target(host), &switch(None, false), "u").unwrap().timeout.as_secs(), study);
+            assert_eq!(
+                invocation(&target(host), &continuation, "u")
+                    .unwrap()
+                    .timeout
+                    .as_secs(),
+                copy
+            );
+            assert_eq!(
+                invocation(&target(host), &switch(None, false), "u")
+                    .unwrap()
+                    .timeout
+                    .as_secs(),
+                study
+            );
         }
         for field in ["run", "conversation"] {
             let mut missing = target("");
@@ -4426,9 +4440,15 @@ mod tests {
         };
         assert_eq!(
             classify(&target(""), &switch(None, true), &inv, recovered()),
-            done(json!({"conversation":"moved", "recent_text_only":true}), None)
+            done(
+                json!({"conversation":"moved", "recent_text_only":true}),
+                None
+            )
         );
-        let fork = Action::Fork { tag: "next".into(), archive_id: None };
+        let fork = Action::Fork {
+            tag: "next".into(),
+            archive_id: None,
+        };
         assert_eq!(
             classify(&target(""), &fork, &inv, recovered()),
             done(json!({"recent_text_only":true}), None)

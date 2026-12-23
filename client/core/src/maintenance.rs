@@ -57,7 +57,10 @@ pub struct UpdateConfiguration {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryForm {
-    #[serde(default, skip_serializing_if = "crate::account_priority::Priority::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::account_priority::Priority::is_empty"
+    )]
     pub account_priority: crate::account_priority::Priority,
     pub enabled: bool,
     pub rules: BTreeMap<String, bool>,
@@ -140,9 +143,9 @@ pub enum Request {
     Configure {
         request_id: String,
         #[serde(deserialize_with = "required")]
-        update: Option<UpdateConfiguration>,
+        update: Option<Box<UpdateConfiguration>>,
         #[serde(deserialize_with = "required")]
-        recovery: Option<RecoveryConfiguration>,
+        recovery: Option<Box<RecoveryConfiguration>>,
     },
     #[serde(rename = "maintenance_result")]
     Result {
