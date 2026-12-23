@@ -2743,7 +2743,11 @@ pub(super) fn task_reply_receipt_bound(
 }
 
 pub(super) fn submit(name: &str, input: &[u8], recovery_id: Option<&str>) -> Result<Value> {
-    submit_with(name, input, recovery_id.map_or(Origin::Person, Origin::Recovery), false)
+    submit_with(name, input, recovery_id.map_or(Origin::Person, |id| Origin::Recovery(recovery::Submission::Retry(id))), false)
+}
+
+pub(super) fn submit_switched(name: &str, input: &[u8], job: &Value) -> Result<Value> {
+    submit_with(name, input, Origin::Recovery(recovery::Submission::Switched(job)), false)
 }
 
 /// Who a submission comes from. Only the person's own input cancels automatic
@@ -2755,7 +2759,7 @@ enum Origin<'a> {
     NamespaceLocal,
     Answer,
     TechnicalReview,
-    Recovery(&'a str),
+    Recovery(recovery::Submission<'a>),
     KeepWarm(&'a str),
 }
 

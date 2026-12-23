@@ -1,6 +1,7 @@
 //! Host-owned recovery episodes with a replicated, versioned policy.
 //! A terminal continuation is explicitly different from retrying an API request.
 use super::*;
+mod failover;
 use serde::{Deserialize, Serialize};
 use std::fs;
 #[cfg(not(windows))]
@@ -14,6 +15,10 @@ const CODEX_ACKNOWLEDGEMENT_WINDOW: f64 = 600.0;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Policy {
+    #[serde(skip_serializing_if = "zerus_client_core::account_priority::Priority::is_empty")]
+    account_priority: zerus_client_core::account_priority::Priority,
+    #[serde(skip_serializing_if = "zero")]
+    priority_since: f64,
     version: u32,
     revision: u64,
     enabled: bool,
@@ -30,6 +35,8 @@ struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            account_priority: Default::default(),
+            priority_since: 0.0,
             version: 3,
             revision: 0,
             enabled: false,
@@ -78,7 +85,24 @@ fn validate_delays(delays: &[i64]) -> Result<()> {
     }
     Ok(())
 }
+fn zero(value: &f64) -> bool { *value == 0.0 }
+
+pub(crate) fn account_priority() -> Result<zerus_client_core::account_priority::Priority> {
+    Ok(policy()?.account_priority)
+}
+
+// A native reset can precede the next account inspection. Keep only the
+// latest deadline per account, outside the shared settings document.
+fn reset_path(key: &str) -> PathBuf {
+    root().join("recovery/account-limits").join(storage::label_key(key))
+}
+
+pub(crate) fn account_reset(key: &str) -> f64 {
+    read_json(&reset_path(key)).ok().and_then(|v|v.as_f64()).unwrap_or_default()
+}
+
 fn validate_policy(p: &Policy) -> Result<()> {
+    p.account_priority.validate()?;
     if ![1, 2, 3].contains(&p.version) || p.writer.len() > 128 || p.revision >= 9_000_000_000_000_000 {
         return Err("Unsupported recovery policy version or revision".into());
     }
@@ -762,7 +786,17 @@ pub(super) fn enrich(record: &Value, output: &mut Value) {
     output["recovery_error_class"] = json!(class(&output["provider_error"]));
 }
 
-pub(super) fn check_submission(record: &Value, id: &str) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum Submission<'a> {
+    Retry(&'a str),
+    Switched(&'a Value),
+}
+
+pub(super) fn check_submission(record: &Value, submission: Submission<'_>) -> Result<()> {
+    let id = match submission {
+        Submission::Retry(id) => id,
+        Submission::Switched(job) => return failover::check_submission(record, job),
+    };
     let job = load_job(&owner(record));
     let p = policy()?;
     let s = journal::summary(record, true);
@@ -828,11 +862,15 @@ fn tick() -> Result<()> {
     let mut sends = Vec::new();
     // Native inspection can wait on an agent. Never hold the global write lock
     // while collecting observations; delivery revalidates the exact failure.
-    let snapshots = if policy()?.enabled {
+    let observed_policy = policy()?;
+    let snapshots = if observed_policy.enabled {
         observe()?
     } else {
         vec![]
     };
+    let plans: BTreeMap<_,_> = snapshots.iter()
+        .filter_map(|s| failover::plan(s,&observed_policy).map(|plan| (owner(s),plan)))
+        .collect();
     let mut dismisses = Vec::new();
     {
         let _guard = lock(None)?;
@@ -850,6 +888,9 @@ fn tick() -> Result<()> {
         if !p.enabled {
             return Ok(());
         }
+        // An upgrade must not revive old manual Codex failures, which the
+        // person may already have continued in a different session.
+        let codex_since = failover::activation(&p)?;
         let mut occupied = std::collections::BTreeSet::new();
         for s in &snapshots {
             let job = load_job(&owner(s));
@@ -860,6 +901,10 @@ fn tick() -> Result<()> {
         for s in snapshots {
             let key = owner(&s);
             let old = load_job(&key);
+            if !old.is_object() && seconds(&s["provider_error"],"at") <= codex_since
+                && session_limits::codex_reset(&s["provider_error"]).is_some() {
+                continue;
+            }
             let mut job = advance(old.clone(), &s, &p, now());
             if job.is_null() {
                 if old.is_object() {
@@ -876,12 +921,17 @@ fn tick() -> Result<()> {
                 }
                 continue;
             }
-            let account = json!([s["agent"], s["account_id"]]).to_string();
+            let switch = plans.get(&key).is_some_and(|plan| {
+                let target = json!(["codex",plan["account"]]).to_string();
+                failover::reserve(&mut job, plan, &p, occupied.contains(&target))
+            });
+            let account = if switch {json!(["codex", job["switch"]["account"]])}
+                else {json!([s["agent"], s["account_id"]])}.to_string();
             if job["state"] == "waiting"
-                && now() >= seconds(&job, "due_at")
+                && (switch || now() >= seconds(&job, "due_at"))
                 && !occupied.contains(&account)
             {
-                if let Some(reason) = crate::accounts::budget::hold(&s, now()) {
+                if let Some(reason) = (!switch).then(|| crate::accounts::budget::hold(&s, now())).flatten() {
                     job["reason"] = json!(reason);
                     job["due_at"] = json!(now() + 60.0);
                     save_job(&job, &key)?;
@@ -916,7 +966,10 @@ fn tick() -> Result<()> {
     for (s, mut job) in sends {
         #[cfg(unix)]
         _round.verify()?;
-        let result = if s["agent"] == "dsh" {
+        let switched = job["switch"].is_object();
+        let result = if switched {
+            failover::dispatch(&s,&mut job)
+        } else if s["agent"] == "dsh" {
             dsh::recover(&s, string(&job, "request_id"))
         } else {
             let payload = json!({"request_id":job["request_id"],"text":CONTINUATION,
@@ -939,10 +992,17 @@ fn tick() -> Result<()> {
             Ok(receipt) => {
                 job["acknowledged"] = json!(receipt["status"] == "confirmed");
                 job["receipt"] = receipt;
-                stop(&mut job, "retrying", "");
+                if switched {
+                    // This source never retries a transferred turn. Further
+                    // limits belong to the independently bound destination.
+                    job["completed_at"] = json!(now());
+                    stop(&mut job, "succeeded", "Continuation submitted on the next account. Original kept.");
+                } else {
+                    stop(&mut job, "retrying", "");
+                }
             }
             Err(e) => {
-                let definitely_unsent = s["agent"] != "dsh"
+                let definitely_unsent = !switched && s["agent"] != "dsh"
                     && !root()
                         .join("input_receipts")
                         .join(format!("{}.json", string(&job, "request_id")))
@@ -1164,11 +1224,17 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
                     p.writer = uuid::Uuid::new_v4().to_string();
                 }
                 p.version = 3;
+                // Local activation fence, never take another computer's wall clock.
+                p.priority_since = if p.account_priority.is_empty() { 0.0 }
+                    else if p.account_priority != old.account_priority || (p.session_limit && !old.session_limit) {
+                        now()
+                    } else { old.priority_since };
                 p.enabled_at = if p.enabled && !old.enabled {
                     now()
                 } else {
                     old.enabled_at
                 };
+                failover::activation(&p)?;
                 atomic(
                     &policy_path(),
                     &serde_json::to_string(&p).map_err(|e| e.to_string())?,

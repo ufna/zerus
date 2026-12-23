@@ -4728,7 +4728,7 @@ pub(crate) fn launch(
         && !existing
         && (new_address || options.fresh || !binding_exists(config, &session)?)
     {
-        options.account = crate::accounts::default_account(config, &command_name)?;
+        options.account = crate::accounts::priority::launch(config, &command_name, Path::new(&directory), None)?;
         if let Some(id) = &options.account {
             account_environment = crate::accounts::select(config, id, &command_name)?;
         }

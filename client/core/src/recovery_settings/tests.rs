@@ -467,3 +467,18 @@ fn a_timed_out_save_is_not_sent_again() {
     let read = sync.refresh();
     assert!(calls(&read).iter().all(|call| call.op == Op::Get));
 }
+
+#[test]
+fn priority_round_trips_independently_of_recovery_enabled() {
+    let mut current = latest();
+    current.insert("account_priority".into(),json!({
+        "global":{"codex":{"order":["a","b"],"switch_on_limit":true}},
+        "projects":{"p":{"codex":{"order":[],"switch_on_limit":false}}}
+    }));
+    let base=envelope(&current);
+    let mut settings=form(&base).unwrap();
+    assert!(!settings.enabled);
+    assert_eq!(policy(&base,&settings).unwrap()["account_priority"],current["account_priority"]);
+    settings.account_priority=Default::default();
+    assert!(!policy(&base,&settings).unwrap().contains_key("account_priority"));
+}

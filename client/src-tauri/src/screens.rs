@@ -103,6 +103,9 @@ const LAUNCH_WAIT: Duration = Duration::from_secs(40);
 /// and `updateAccounts`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct LaunchAccounts {
+    /// Resolved on the owning computer from the same credentials as these rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_choices: Option<Value>,
     /// A catalog reply (good or failed) was filed since the dialog chose
     /// this computer.
     pub loaded: bool,
@@ -1413,9 +1416,13 @@ impl Screens {
             .and_then(Value::as_array)
             .map(|rows| rows.iter().take(LAUNCH_PROFILES).cloned().collect())
             .unwrap_or_default();
+        let account_choices = hub.accounts.catalogs.get(computer)
+            .and_then(|slot| slot.data.as_ref())
+            .and_then(|data| data.get("account_choices")).cloned();
         LaunchAccounts {
             loaded: true,
             error,
+            account_choices,
             profiles,
             groups,
         }

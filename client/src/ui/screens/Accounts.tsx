@@ -739,6 +739,10 @@ export function AccountsScreen() {
           <div class="acct-toolbar">
             <CatalogHeader class="acct-head" title={tr("Accounts")}>
               <span class="grow" />
+              <button type="button" class="icon-btn" title={tr("Account priority")} aria-label={tr("Account priority")}
+                onClick={() => void import("./settings/sections").then(({ openSettings }) => openSettings("recovery"))}>
+                <Icon name="list-filter" size={16} />
+              </button>
               <button type="button" class="icon-btn acct-refresh" aria-label={tr("Refresh accounts")} aria-busy={view().busy} disabled={view().busy || managementBusy()}
                 title={view().busy ? tr("Updating accounts… %1 remaining", view().pending) : tr("Refresh accounts")} onClick={() => void loadAccounts(true)}>
                 <Show when={!view().busy} fallback={<Spinner />}><Icon name="refresh-cw" size={16} /></Show>

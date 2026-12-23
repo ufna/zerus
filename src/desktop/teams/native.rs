@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 use zerus_team_plan::{
-    accounts::{AccountUsage, UsageWindow},
+    accounts::AccountUsage,
     problem::code,
 };
 

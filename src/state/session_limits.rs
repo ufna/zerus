@@ -66,6 +66,40 @@ fn clock_reset<T: TimeZone>(zone: T, at: f64, hour: u32, minute: u32) -> Option<
     Some(zone.from_local_datetime(&tomorrow).single()?.timestamp() as f64)
 }
 
+/// The native Codex upsell also says "credits". Only its complete reset
+/// notice, from the agent's own failure channel, proves a temporary limit.
+pub(super) fn codex_reset(error: &Value) -> Option<f64> {
+    if !matches!(string(error, "source"), "codex_native_log" | "codex_native_transcript")
+        || error["type"] != "StopFailure"
+        || !matches!(string(error, "error_kind"), "quota" | "session_limit" | "rate_limit" | "provider")
+        || ["native_error_type", "native_error_code"].iter().any(|key|
+            error.get(*key).is_some_and(|value| !matches!(value.as_str(), Some("" | "429" | "usage_limit_reached"))))
+    {
+        return None;
+    }
+    static RESET: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
+        r"\AYou['’]ve hit your usage limit\. Visit https://chatgpt\.com/settings/usage ",
+        r"to purchase more credits or try again at ",
+        r"(?:([A-Z][a-z]+) ([0-9]{1,2})(?:st|nd|rd|th)?, ([0-9]{4}) )?",
+        r"([0-9]{1,2}):([0-9]{2}) (AM|PM)\.\z"
+    )).unwrap());
+    let fields = RESET.captures(string(error, "detail").trim())?;
+    let at = error["at"].as_f64().filter(|v| v.is_finite() && *v > 0.0)?;
+    let hour: u32 = fields[4].parse().ok()?;
+    if !(1..=12).contains(&hour) { return None; }
+    let hour = hour % 12 + if &fields[6] == "PM" { 12 } else { 0 };
+    let minute = fields[5].parse().ok()?;
+    let reset = if fields.get(1).is_some() {
+        let date = format!("{} {} {}", &fields[1], &fields[2], &fields[3]);
+        let date = chrono::NaiveDate::parse_from_str(&date, "%B %d %Y")
+            .or_else(|_| chrono::NaiveDate::parse_from_str(&date, "%b %d %Y")).ok()?;
+        Local.from_local_datetime(&date.and_hms_opt(hour, minute, 0)?).single()?.timestamp() as f64
+    } else {
+        clock_reset(Local, at, hour, minute)?
+    };
+    (reset > at).then_some(reset)
+}
+
 pub(super) fn reset_at(error: &Value) -> Option<f64> {
     if let Some(time) = error["reset_at"]
         .as_f64()
@@ -73,7 +107,8 @@ pub(super) fn reset_at(error: &Value) -> Option<f64> {
     {
         return Some(time);
     }
-    zai_reset(error)
+    codex_reset(error)
+        .or_else(|| zai_reset(error))
         .or_else(|| reported_clock(error))
         .or_else(|| {
             error["retry_not_before"]
@@ -131,6 +166,23 @@ mod tests {
     use super::*;
     fn error(detail: &str, at: &str) -> Value {
         json!({"detail":detail,"at":DateTime::parse_from_rfc3339(at).unwrap().timestamp() as f64})
+    }
+    #[test]
+    fn native_codex_deadline_requires_the_whole_failure() {
+        let notice = "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 27th, 2026 12:58 AM.";
+        let expected = Local.with_ymd_and_hms(2026, 12, 27, 0, 58, 0).unwrap().timestamp() as f64;
+        for source in ["codex_native_log", "codex_native_transcript"] {
+            let error = provider_errors::event("failure", expected-3600.0, notice, source);
+            assert_eq!(recovery::class(&error), "session_limit");
+            assert_eq!(reset_at(&error), Some(expected));
+            for (field, value) in [("detail", json!(format!("{notice} billing failed"))),
+                ("source",json!("provider_hook")), ("native_error_type",json!("invalid_request_error")),
+                ("at",json!(expected)),("detail",json!(notice.replace("Dec 27th","Feb 31st")))] {
+                let mut other = error.clone();
+                other[field]=value;
+                assert_eq!(recovery::class(&other), "manual");
+            }
+        }
     }
     #[test]
     fn provider_clock_uses_event_date_zone_and_midnight_rollover() {

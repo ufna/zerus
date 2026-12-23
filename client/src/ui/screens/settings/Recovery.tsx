@@ -10,6 +10,7 @@ import { saveOutcome } from "./recovery-wait";
 import { tr, trNoop } from "../../../i18n";
 import { desktopService } from "../../../store/desktopService";
 import { maintenanceIntent, type RecoveryForm } from "../../../store/maintenance";
+import { AccountOrder } from "./AccountPriority";
 import { MaintenanceStatus } from "./MaintenanceStatus";
 
 // Settings > Automatic recovery (tray/src/RecoverySettings.h) as the
@@ -172,6 +173,8 @@ export function RecoverySection() {
       <Group>
         <Check label={trNoop("Recover automatically after temporary failures")} checked={form.enabled} disabled={!usable()} onChange={(v) => edit(() => setForm("enabled", v))} />
       </Group>
+      <AccountOrder value={form.account_priority} disabled={!usable() || saving()} recovery={on() && !!form.rules.session_limit}
+        change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
       <div class="rec-rules"><For each={RULES}>{rule}</For></div>
       <div class="set-note"><Lines text={tr(HELP)} /></div>
       <Show when={view()?.status}>{(status) => <Status kind={statusKind()}>{status()}</Status>}</Show>

@@ -127,6 +127,18 @@ fn launch_folder(config: &crate::config::Config, project: &str, folder: &str) ->
     (folder.to_owned(), crate::cli::launch_project(folder, None))
 }
 
+pub(super) fn visible_tag(record: &Value) -> &str {
+    let name = string(record, "name");
+    zerus_client_core::creation::addressed_tag(name, string(record, "session_id"))
+        .or_else(|| name.split('/').nth(2)).unwrap_or("session")
+}
+
+pub(super) fn keep_address(source: &str, tag: &str, id: &launch_identity::Allocation) -> Result<String> {
+    let label = fork::choose_name(source, Some(tag), &Default::default())?;
+    zerus_client_core::creation::addressed_name(&label, id.session())
+        .ok_or_else(|| "Choose a shorter session name to distinguish this session.".into())
+}
+
 pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     let request = parse(args, dry)?;
     let name = &request.name;
@@ -172,7 +184,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     }
     let account = match &request.account {
         Some(account) => Some(account.clone()),
-        None => crate::accounts::default_account(&config, &request.agent).map_err(|e| e.message)?,
+        None => crate::accounts::priority::launch(&config, &request.agent, Path::new(folder), Some(&record)).map_err(|e| e.message)?,
     };
     if let Some(account) = &account {
         crate::accounts::check(&config, account, &request.agent).map_err(|e| e.message)?;
@@ -187,7 +199,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         return Err(format!("{name}: the session already uses this account; choose another account or agent"));
     }
     let parts: Vec<&str> = name.splitn(3, '/').collect();
-    let tag = request.tag.clone().unwrap_or_else(|| parts.get(2).copied().unwrap_or("session").to_owned());
+    let tag = request.tag.clone().unwrap_or_else(|| visible_tag(&record).to_owned());
     if let Some(problem) = zerus_client_core::actions::tag_problem(&tag) {
         return Err(problem.into());
     }
@@ -217,11 +229,17 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     // A fork is named as `hgs fork` names it, and its rules refuse here,
     // before anything changes.
     let launched = format!("{}/{project}/{tag}", request.agent);
+    let creation = request.keep && launch_identity::writer_enabled(&config);
+    // Keeping a continued conversation under its current title is intentional.
+    // A different, occupied explicit destination still refuses (including a
+    // retry after an earlier unconfirmed startup).
+    let address = (request.keep && !creation && moving.is_some() && tag == visible_tag(&record))
+        .then(launch_identity::Allocation::fresh);
     let target = match moving {
+        Some(_) if address.is_some() => keep_address(name, &tag, address.as_ref().unwrap())?,
         Some(_) => fork::choose_name(name, Some(&tag), &Default::default())?,
         None => launched.clone(),
     };
-    let creation = request.keep && launch_identity::writer_enabled(&config);
     if !creation && target == *name && request.keep {
         return Err(format!("{target}: the kept session already uses this name; choose another name"));
     }
@@ -318,6 +336,8 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                 transfer: prepared,
                 restored: restored.as_ref(),
                 creation,
+                address: address.as_ref(),
+                guard: None,
                 archive_stage: (!request.keep).then_some((stage.as_str(), &original)),
                 #[cfg(target_os = "linux")]
                 handoff: handoff.as_mut().map(|handoff| (handoff, &intent, target.as_str())),
@@ -353,7 +373,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         launch.arg("--require-session-creation-v1");
     }
     launch.env(crate::swarm::SWITCH_PROJECT_ENV, project_placement.encode());
-    if let Some(account) = &request.account {
+    if let Some(account) = &account {
         launch.args(["--account", account.as_str()]);
     }
     launch.args(["-d", "--", text.as_str()]);

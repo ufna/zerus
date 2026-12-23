@@ -2,6 +2,7 @@
 pub(crate) mod agy_catalog;
 pub(crate) mod budget;
 mod inspection;
+pub(crate) mod priority;
 mod claude_usage;
 mod zai_usage;
 pub(crate) mod usage_keys;
@@ -368,7 +369,8 @@ fn row(config: &Config, id: &str, p: &Profile, native: bool, installed: bool) ->
     };
     let (status, revision, kimi_found) = inspection::catalog_snapshot(config, id, &p.provider, &home);
     let found = kimi_found.unwrap_or_else(|| credential_file(&home, &p.provider));
-    json!({"id":id,"provider":p.provider,"label":p.label,"home":home,"native":native,
+    let key = priority::key(&p.provider, id, &status);
+    json!({"id":id,"provider":p.provider,"label":p.label,"home":home,"native":native,"priority_key":key,
         "account_status":status,"auth_revision":revision,
         "credential_file":found,"auth_status":if found {"credential_file"} else {"unknown"},
         "portable":matches!(p.provider.as_str(), "codex" | "kimi"),"installed":installed})
@@ -548,6 +550,7 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
     let mut result = json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true});
     if only.is_none() {
         result["agent_setup"] = json!(agents);
+        priority::describe(&mut result);
     }
     Ok(result)
 }

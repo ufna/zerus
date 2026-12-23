@@ -1673,6 +1673,71 @@ exec {tmux} "$@"
     def test_archive_switch_of_a_paginated_fork(self):
         self.switch_paginated_fork(stale=False)
 
+    def prepare_account_limit(self):
+        from datetime import datetime, timedelta, timezone
+        self.launch()
+        self.deliver_first()
+        self.until('Expected a title', lambda: len(self.server.requests) >= 2)
+        source = self.binding(self.name)
+        transcript = Path(source['transcript'])
+        self.hgs('account', 'add', 'next', '--provider', 'codex')
+        profile = self.root / 'cfg/accounts/next'
+        (profile / 'config.toml').write_text((self.native_home / 'config.toml').read_text())
+        rows = json.loads(self.hgs('account', 'ls', '--provider', 'codex', '--json'))['profiles']
+        cache = self.root / 'cfg/account-status'
+        cache.mkdir(exist_ok=True)
+        for row in rows:
+            status = cache / (hashlib.sha256(f"{row['home']}:{row['id']}".encode()).hexdigest() + '.json')
+            status.write_text(json.dumps(dict(signature=row['auth_revision'],
+                data=dict(identity=dict(auth_method='api_key'), status='configured', windows=[]))))
+            status.chmod(0o600)
+        recovery = self.root / 'state/recovery'
+        recovery.mkdir(exist_ok=True)
+        chain = dict(order=['native-codex', 'absent', 'next'], switch_on_limit=True)
+        (recovery / 'policy.json').write_text(json.dumps(dict(version=3, enabled=True, enabled_at=1,
+            priority_since=1, account_priority={'global': {'codex': chain}})))
+        date = (datetime.now() + timedelta(days=1)).strftime('%b %d, %Y %I:%M %p')
+        error = dict(message="You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage "
+                             f"to purchase more credits or try again at {date}.", codex_error_info="usage_limit_reached")
+        event = dict(timestamp=datetime.now(timezone.utc).isoformat(), type="event_msg",
+                     payload=dict(type="task_complete", turn_id=str(uuid.uuid4()), error=error))
+        with transcript.open('a') as out:
+            out.write(json.dumps(event) + '\n')
+        self.assertEqual(self.inspect()['recovery_error_class'], 'session_limit')
+        return source, len(self.server.raw_requests)
+
+    def test_recovery_never_switches_a_source_with_a_draft(self):
+        source, before = self.prepare_account_limit()
+        self.t('send-keys', '-t', '=' + self.name + ':', '-l', 'Preserve my draft')
+        self.until('Expected a draft', lambda: 'Preserve my draft' in self.screen())
+        self.hgs('recovery', 'tick')
+        self.hgs('recovery', 'tick')
+        self.assertEqual(self.binding(self.name)['run_id'], source['run_id'])
+        self.assertIn('Preserve my draft', self.screen())
+        self.assertFalse((self.root / 'cfg/accounts/next/sessions').exists())
+        self.assertEqual(len(self.server.raw_requests), before)
+
+    def test_recovery_switches_once_after_native_limit_and_keeps_source(self):
+        source, before = self.prepare_account_limit()
+        choice = lambda: json.loads(self.hgs('account', 'ls'))['account_choices']['global']['codex']
+        self.assertEqual(choice(), ['native-codex', 'next'])
+        self.hgs('recovery', 'tick')
+        self.assertEqual(choice(), ['next'])
+        job = self.inspect()['recovery']
+        self.assertEqual(job['state'], 'succeeded', job)
+        self.assertEqual(self.binding(self.name)['run_id'], source['run_id'])
+        dest = job['switch']
+        self.assertEqual(dest['name'], self.name + '--sid-' + dest['session'])
+        self.assertEqual(self.binding(dest['name'])['run_id'], dest['run'])
+        self.assertEqual(self.binding(dest['name'])['account_id'], 'next')
+        self.until('Expected a continuation', lambda: len(self.server.raw_requests) > before)
+        self.hgs('recovery', 'tick')
+        turns = [json.dumps(req['input']) for req in self.server.raw_requests[before:] if not title_request(req)]
+        self.assertEqual(len(turns), 1)
+        self.assertIn('Synthetic first native message.', turns[0])
+        self.assertIn('[HGS automatic recovery]', turns[0])
+        self.assertEqual(self.inspect()['recovery']['switch'], dest)
+
     def test_account_switch_omits_foreign_encrypted_history_on_the_wire(self):
         self.launch()
         self.deliver_first()

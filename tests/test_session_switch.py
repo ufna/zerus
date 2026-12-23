@@ -348,7 +348,41 @@ exec {cli} "$@"
                     process.kill()
                     process.communicate()
 
-    def test_a_taken_name_is_refused_before_anything_changes(self):
+    def test_priorities_apply_to_new_sessions_without_changing_explicit_choices(self):
+        self.script('opencode', '#!/bin/sh\nexit 127\n')
+        for account in ('first', 'second', 'empty'):
+            self.hgs('account', 'add', account, '--provider', 'codex')
+        cache = self.root / 'cfg/account-status'
+        cache.mkdir(exist_ok=True)
+        for row in json.loads(self.hgs('account', 'ls', '--provider', 'codex'))['profiles']:
+            if row['id'] not in ('first', 'second'):
+                continue
+            key = hashlib.sha256(f"{row['home']}:{row['id']}".encode()).hexdigest()
+            status = cache / (key + '.json')
+            status.write_text(json.dumps(dict(signature=row['auth_revision'],
+                data=dict(identity=dict(auth_method='api_key', account_id=row['id']), status='configured', windows=[]))))
+            status.chmod(0o600)
+        slots = {r['id']: r['priority_key'] for r in json.loads(self.hgs('account', 'ls'))['profiles'] if r['provider'] == 'codex'}
+        self.assertTrue(slots['first'].startswith('account:'))
+        node = self.swarm('hello')['node_id']
+        priority = {'global': {'codex': {'order': ['empty', slots['second']]}},
+                    'projects': {'physical': {'codex': {'order': [slots['first']]}}}}
+        policy = json.loads(self.hgs('recovery', 'get'))['policy']
+        policy.update(account_priority=priority)
+        set_policy = subprocess.run([str(test_pause.HGS), 'recovery', 'set'], input=json.dumps(policy),
+                                    env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(set_policy.returncode, 0, set_policy.stderr)
+        choices = json.loads(self.hgs('account', 'ls'))['account_choices']
+        self.assertEqual(choices, {'global': {'codex': ['second']}, 'projects': {'physical': {'codex': ['first']}}})
+        original = self.binding(self.start('codex', 'global'))
+        self.assertEqual(original['account_id'], 'second')
+        self.swarm('initialize', request={'projects': [
+            dict(id='physical', name='Physical', color='#654321', sessions=[],
+                 folders=[dict(id='folder', machine=node, path=original['launch_dir'], name='')])]})
+        self.assertEqual(self.binding(self.start('codex', 'project'))['account_id'], 'first')
+        self.assertEqual(self.binding(self.start('codex', 'manual', '--account', 'second'))['account_id'], 'second')
+
+    def test_unrelated_collision_refuses_but_keep_can_share_the_source_title(self):
         self.start('kimi', 'taken')
         name = self.start('claude', 'taken')
         launches = self.launches()
@@ -356,7 +390,15 @@ exec {cli} "$@"
         self.assertTrue(self.binding(name))
         self.assertEqual((self.archives(), self.launches()), ({}, launches))
         self.hgs('account', 'add', 'next', '--provider', 'claude')
-        self.assertIn('choose another name', self.switch(name, '--agent', 'claude', '--account', 'next', '--keep', rc=1).stderr)
+        original = self.binding(name)
+        result = self.switch(name, '--agent', 'claude', '--account', 'next', '--keep')
+        target = result.stdout.split(' to ')[-1].split(' with its conversation')[0]
+        self.wait(lambda: self.binding(target).get('run_id'))
+        copy = self.binding(target)
+        self.assertEqual(target, name + '--sid-' + copy['session_id'])
+        self.assertEqual(copy['account_id'], 'next')
+        self.assertNotEqual(copy['session_id'], original['session_id'])
+        self.assertEqual(self.binding(name)['run_id'], original['run_id'])
 
     def test_requests_name_an_agent(self):
         name = self.start('claude', 'usage')

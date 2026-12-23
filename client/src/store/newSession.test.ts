@@ -36,6 +36,30 @@ describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
     expect(t.state().agent).toBe("claude");
   });
 
+  it("matches the owner’s project order until the person picks an account", async () => {
+    const t = setup((w) => {
+      w.projects = [project("ungrouped", "Inbox", [], { is_default: true }), project("p", "Project"), project("q", "Unavailable")];
+      const accounts = w.accounts.bind(w);
+      w.accounts = (host) => ({ ...accounts(host), account_choices: {
+        global: { codex: ["work"] }, projects: { p: { codex: ["other"] }, q: { codex: [] } },
+      } });
+    });
+    await t.open({ agent: "codex" });
+    expect(t.state().accountId).toBe("work");
+    const switchProject = async (id: string) => {
+      t.act.chooseProject(t.state().projects.findIndex((p) => p.id === id));
+      await settle();
+    };
+    await switchProject("p");
+    expect(t.state().accountId).toBe("other");
+    await switchProject("q");
+    expect(t.state().account).toBe(-1);
+    expect(t.state().form?.start_enabled).toBe(false);
+    await t.choose("other");
+    await switchProject("ungrouped");
+    expect(t.state().accountId).toBe("other");
+  });
+
   it("rememberedAndExplicitMissingAccounts", async () => {
     const t = setup((w) => { w.context = { branch: "work-1a2b3c4d", own_windows_session: null, build_style: "posix", remembered: { agent: "", accounts: { "": { codex: "gone" } }, open_terminal: false }, swarm: "" }; });
     await t.open({ agent: "codex", path: "/workspace/example" });

@@ -291,6 +291,14 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   let accountRequest = 0;
   let accountLoaded = false;
   let accounts: Json[] = [];
+  let accountChoices: LaunchAccounts["account_choices"];
+  function priorityChoice() {
+    if (accountPreset || !accountChoices) return;
+    const overrides = accountChoices.projects[projectId()];
+    const order = overrides && Object.hasOwn(overrides, preferredAgent)
+      ? overrides[preferredAgent] : accountChoices.global[preferredAgent];
+    return order ? order[0] ?? "" : undefined;
+  }
   let groups: Account[] = [];
   let accountStatus = "";
   let rows: AccountRow[] = [];
@@ -456,6 +464,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     void readFolders(projectId());
     loadMachines();
     loadFolders();
+    if (accountChoices) updateAccounts();
   }
 
   function machineChanged() {
@@ -726,6 +735,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       accountRequest = 0;
       accountLoaded = false;
       accounts = [];
+      accountChoices = undefined;
       groups = [];
       updateAccounts();
       return;
@@ -733,6 +743,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     if (accountHost === host() && (accountRequest || (!refresh && accountLoaded))) return;
     if (accountHost !== host()) {
       accounts = [];
+      accountChoices = undefined;
       groups = [];
       accountPreset = false;
       accountLoaded = false;
@@ -772,6 +783,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     usageRequest = 0;
     accountLoaded = true;
     accounts = answer.profiles.slice(0, 256);
+    accountChoices = answer.account_choices;
     groups = answer.groups;
     accountStatus = answer.error ?? "";
     updateAccounts();
@@ -801,9 +813,10 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
 
   function choiceOf(): AccountChoice {
     const current = rows[accountIndex];
+    const automatic = priorityChoice();
     return {
-      host: host(), agent: preferredAgent, account: preferredAccount, preset: accountPreset,
-      current: current && !current.shell ? { host: current.host, provider: current.provider, id: current.id } : undefined,
+      host: host(), agent: preferredAgent, account: automatic ?? preferredAccount, preset: accountPreset || automatic != null,
+      current: (accountPreset || !accountChoices) && current && !current.shell ? { host: current.host, provider: current.provider, id: current.id } : undefined,
       remembered: object(object(context.remembered.accounts)[host()]) as Record<string, string>,
       loading: accountRequest !== 0, style: style(host()), cachedEmail, now: deps.now(),
     };
@@ -845,7 +858,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   }
 
   function chooseAccount(index: number) {
-    if (index === accountIndex || index < -1 || index >= rows.length) return;
+    if ((index === accountIndex && (index < 0 || accountPreset || !accountChoices)) || index < -1 || index >= rows.length) return;
     accountIndex = index;
     preferredAgent = agent();
     preferredAccount = account();
@@ -996,7 +1009,8 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       repository: repositorySource, url, destination: field, repositoryParent: repository?.fields?.parent ?? "", focusUrl,
       folders, folder: folderIndex, folderPath: native(path(), style(host())), autoPreferred,
       worktrees: { catalog: worktreeCatalog, chooseVisible: array(worktreeCatalog.worktrees).length > 0, createVisible: worktreeCatalog.state === "ok" },
-      accounts: rows, account: accountIndex, accountStatus, refreshEnabled: machines.length > 0 && !accountRequest,
+      accounts: rows, account: accountIndex, accountStatus: accountStatus || (priorityChoice() != null && accountIndex < 0
+        ? tr("No account in this order is available. Choose an account or refresh.") : ""), refreshEnabled: machines.length > 0 && !accountRequest,
       agent: agent(), accountId: account(),
       ...oc.view(),
       name, branch, openTerminal, form: formView?.shown,

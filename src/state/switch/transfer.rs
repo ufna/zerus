@@ -273,8 +273,7 @@ pub(in crate::state) struct Prepared {
 }
 
 impl Prepared {
-    #[cfg(target_os = "linux")]
-    pub(super) fn bytes(&self) -> u64 {
+    pub(in crate::state) fn bytes(&self) -> u64 {
         self.ancestors.iter().fold(self.source_stamp.bytes, |bytes, ancestor| {
             bytes.saturating_add(ancestor.copy_len())
         })

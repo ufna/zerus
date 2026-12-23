@@ -118,6 +118,7 @@ export const SECTIONS: readonly Section[] = [
   ] },
   { group: automation, id: "recovery", label: trNoop("Automatic recovery"), icon: "rotate-ccw", component: RecoverySection, refresh: refreshRecovery, topics: [
     topic(trNoop("Recover automatically after temporary failures"), undefined, trNoop("Retry delays")),
+    topic(trNoop("Account priority"), "account-order"),
     topic(trNoop("Temporary rate limit")), topic(trNoop("Session usage limit")), topic(trNoop("Connection / timeout")),
   ] },
   { group: system, id: "files", label: trNoop("Storage"), icon: "hard-drive", component: FilesSection, topics: [

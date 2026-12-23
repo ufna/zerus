@@ -12,6 +12,7 @@ import { tagProblem } from "./actions-ui";
 import { notify, perform } from "../../store/actions";
 import { createDirectory, listDirectories, pickLocalFolder, launchAccountRows, launchAccounts, launchAccountsClose, onLaunchAccountsChanged } from "../../bridge";
 import type { Account, LaunchAccounts } from "../../types";
+import { groupOf } from "../../store/organization";
 import { catalog } from "../../store/catalog";
 import { now } from "../../store/ui";
 import { SWITCH_AGENTS, agentLabel, defaultTag, initialAccount, switchAccounts, switchMoves } from "./switch-ui";
@@ -30,10 +31,12 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   // the limits that tell which accounts are signed out, followed while open.
   const [groups, setGroups] = createSignal<Account[]>();
   const [error, setError] = createSignal("");
+  let priorities: LaunchAccounts["account_choices"];
   let closed = false;
   let generation = 0;
   const failureText = (failure: unknown) => String(failure) || tr("Accounts are unavailable.");
   const arrived = (answer: LaunchAccounts) => {
+    priorities = answer.account_choices;
     if (answer.error) { setGroups(answer.loaded ? answer.groups : []); setError(answer.error); }
     else if (answer.loaded) { setGroups(answer.groups); setError(""); }
   };
@@ -80,7 +83,12 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   createEffect(on(accounts, (list) => {
     if (!chosen() || chosen()?.signedOut) {
       const provider = agent();
-      select({ provider, id: initialAccount(list.filter((a) => a.provider === provider)) });
+      const options = list.filter((a) => a.provider === provider);
+      const project = priorities?.projects[groupOf(props.row.key)];
+      const order = project && Object.hasOwn(project, provider) ? project[provider] : priorities?.global[provider];
+      const id = order ? order.find((id) => options.some(a => a.id === id && !a.current && !a.signedOut))
+        ?? options.find(a => a.current)?.id ?? "" : initialAccount(options);
+      select({ provider, id });
     }
   }));
   const minute = createMemo(() => Math.floor(now() / 60) * 60);

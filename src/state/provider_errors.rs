@@ -28,6 +28,7 @@ pub(super) fn native_kind(error: &Value) -> Option<&'static str> {
         return Some("provider");
     }
     if category(string(error, "detail")) == "provider_policy" { return Some("provider_policy"); }
+    if session_limits::codex_reset(error).is_some() { return Some("session_limit"); }
     let mut reset = None;
     for key in ["native_error_type", "native_error_code"] {
         let value = string(error, key).to_lowercase();
