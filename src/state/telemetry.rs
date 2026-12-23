@@ -102,8 +102,8 @@ pub(super) fn fork_settled(record: &Value) -> bool {
     settled(record) || failed_turn_settled(record) || completed_fork_tools(record)
 }
 
-/// Codex can finish a failed turn without PostToolUse or Stop. Only Fork
-/// can leave those hooks behind, without changing the source or its retry.
+/// Codex can finish a failed turn without PostToolUse or Stop. Fork and a
+/// manual Keep Switch can leave those hooks behind without pausing the source.
 pub(super) fn completed_fork_tools(record: &Value) -> bool {
     if record["agent"] != "codex" || record["activity"] != "busy"
         || !matches!(string(record, "phase"), "tool" | "working")

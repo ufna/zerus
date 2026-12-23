@@ -81,7 +81,10 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   const chosen = () => accounts()[selected()];
   const agent = () => selection().provider;
   const [archive, setArchive] = createSignal(true);
-  const canArchive = () => current === "codex" && agent() === current && machineCards[props.row.computer]?.platform === "linux";
+  const background = () => (catalog.rows[props.row.key]?.backgroundJobs ?? 0) > 0;
+  // If work ends while this dialog is open, never silently opt back into archiving.
+  createEffect(() => { if (background()) setArchive(false); });
+  const canArchive = () => !background() && current === "codex" && agent() === current && machineCards[props.row.computer]?.platform === "linux";
   createEffect(on(accounts, (list) => {
     if (!chosen() || chosen()?.signedOut) {
       const provider = agent();
@@ -183,7 +186,9 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
           <Show when={agent() === current}>
           <p class="muted">{switchMoves(agent(), current) ? tr("This conversation continues in a new session with the other account, with all its history.")
             : tr("A new session continues this work in the same folder. Its agent first studies what this session's agent did.")}</p>
-          <Show when={canArchive()} fallback={<span class="muted">{tr("The original stays open.")}</span>}>
+          <Show when={canArchive()} fallback={<span class="muted">{background() && switchMoves(agent(), current)
+            ? tr("The original session stays open with its running background commands.")
+            : tr("The original stays open.")}</span>}>
           <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive original session")}</label>
           </Show></Show>
         </>}>

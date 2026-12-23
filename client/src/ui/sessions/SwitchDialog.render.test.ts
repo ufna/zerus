@@ -31,7 +31,8 @@ vi.mock("../../bridge", () => ({
 vi.mock("../../store/actions", () => ({ notify: vi.fn(), perform: vi.fn(async () => {}) }));
 vi.mock("../../store/ui", () => ({ now: () => TEST_NOW }));
 vi.mock("../../store/catalog", () => ({
-  catalog: { computers: {}, rows: { "claude-row": { accountId: "native-claude" }, "kimi-row": { accountId: "native-kimi" } } },
+  catalog: { computers: {}, rows: { "claude-row": { accountId: "native-claude" }, "kimi-row": { accountId: "native-kimi" },
+    "codex-background": { accountId: "old", backgroundJobs: 4 } } },
   agentKind: (agent: string) => agent,
 }));
 vi.mock("../../store/organization", () => ({ groupOf: () => "logical" }));
@@ -287,6 +288,20 @@ describe("the Switch window", () => {
     const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(box.closest("label")?.textContent?.trim()).toBe("Archive original session");
     expect(box.checked).toBe(true);
+  });
+
+  it("keeps background commands with the original on a failed Codex account switch", async () => {
+    const loaded = { loaded: true, error: null, profiles: [], groups: [
+      { provider: "codex", label: "Next", members: [member("next", "codex", "Next")] },
+    ] };
+    vi.mocked(launchAccountRows).mockResolvedValueOnce(loaded as never);
+    vi.mocked(launchAccounts).mockResolvedValueOnce(loaded as never);
+    await open({ key: "codex-background", cmd: "codex", name: "codex/project/review", phase: "error" });
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(host.textContent).toContain("The original session stays open with its running background commands.");
+    send();
+    expect(perform).toHaveBeenCalledWith(expect.anything(),
+      expect.objectContaining({ agent: "codex", account_id: "next", archive: false }));
   });
 
   it("switches to another agent's chosen account", async () => {

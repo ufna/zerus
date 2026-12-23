@@ -397,13 +397,20 @@ fn collect_with_owner(record: &Value, live: bool, owner_birth: Option<&str>) -> 
     (jobs, notes)
 }
 
+/// The Switch dialog also needs the owned process count when a completed
+/// Codex failure takes display priority over the Background status.
+pub(super) fn sample_work(row: &Value) -> bool {
+    (row["activity"] == "idle" && row["phase"] == "idle")
+        || (row["phase"] == "error" && row["provider_error"]["native_turn_complete"] == true)
+}
+
 /// Recheck the selected live session at the action boundary. Fleet listings
 /// continue to share a WorkSample across rows.
 pub(super) fn any_live(record: &Value, owner_birth: Option<&str>) -> bool {
     any_live_matching(record, owner_birth, |_| true)
 }
 
-/// A standalone Fork leaves running background jobs with the source. Only
+/// Fork and a manual Keep Switch leave running background jobs with the source. Only
 /// an exact failed turn can also explain an unmatched PreToolUse placeholder.
 pub(super) fn blocks_fork(record: &Value, completed_tools: bool) -> bool {
     any_live_matching(record, None, |job| blocks_fork_job(record, job, completed_tools))

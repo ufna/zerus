@@ -1711,7 +1711,7 @@ pub(super) fn inspection_with(
     if include_processes {
         output["processes"] = processes::snapshot(&record, archive_id.is_none() && panes.is_some() && process_alive(&record));
         output["process_work"] = processes::WorkSample::default().summary(&record,
-            archive_id.is_none() && panes.is_some() && output["activity"] == "idle" && output["phase"] == "idle");
+            archive_id.is_none() && panes.is_some() && processes::sample_work(&output));
     }
     // Each unavailable action names its reason; an older host omits it.
     let context_reason = if archive_id.is_some() { Some("Restore the archived session first".to_owned()) }

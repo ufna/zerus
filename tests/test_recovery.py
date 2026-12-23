@@ -455,6 +455,42 @@ class Recovery(unittest.TestCase):
         self.tick();self.assertEqual(self.inspect()['recovery']['state'],'cancelled')
         self.tick();self.assertEqual(self.inspect()['recovery']['state'],'cancelled');self.assertEqual(self.received(),b'')
 
+    def test_codex_rechecks_an_unrecognized_terminal_then_continues_once_beside_a_preview(self):
+        self.codex_sources()
+        self.tick()
+        job = self.inspect()['recovery']
+        def due():
+            self.command('recovery','action',payload=dict(name=self.name,id=job['id'],action='now'))
+            self.tick()
+            return self.inspect()['recovery']
+        self.screen('\x1b[2J\x1b[Hpartial frame', '13:0')
+        waiting = due()
+        self.assertEqual((waiting['state'],waiting['attempt'],waiting['class_attempt']),('waiting',0,0))
+        self.assertEqual(waiting['id'], job['id'])
+        self.assertGreater(waiting['due_at'],time.time())
+        self.assertEqual(self.received(),b'')
+        split = '\x1b[2m│\x1b[0m'
+        rule = '─' * 48
+        hint = '\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m' + ' ' * 22
+        self.screen(f'\x1b[2J\x1b[H{rule}{split} preview\r\n{hint}{split} code\r\n{rule}{split} result\x1b[2;3H', '2:1')
+        sent = due()
+        self.assertEqual((sent['state'], sent['attempt']), ('retrying',1))
+        self.wait_for(lambda:self.received().endswith(b'\r'))
+        self.tick()
+        self.assertEqual(self.received().count(b'[HGS automatic recovery]'),1)
+
+    def test_codex_rechecks_are_bounded_and_leave_a_persistent_draft_alone(self):
+        self.codex_sources()
+        self.tick()
+        job = self.inspect()['recovery']
+        self.screen('\x1b[2J\x1b[H› unfinished', '12:0')
+        for state in ['waiting', 'waiting', 'waiting', 'blocked']:
+            self.command('recovery','action',payload=dict(name=self.name,id=job['id'],action='now'))
+            self.tick()
+            current = self.inspect()['recovery']
+            self.assertEqual((current['state'], current['attempt']), (state, 0))
+            self.assertEqual(self.received(), b'')
+
     def test_draft_and_changed_identity_never_receive_recovery(self):
         self.prepare();self.tick();job=self.inspect()['recovery']
         self.screen('\x1b[2J\x1b[H› my unfinished draft',str(len('› my unfinished draft'))+':0')

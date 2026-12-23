@@ -562,6 +562,7 @@ fn schedule(job: &mut Value, s: &Value, time: f64) {
     job["failure_id"] = json!(failure_id(s));
     job.as_object_mut().unwrap().remove("failure_ids");
     job.as_object_mut().unwrap().remove("resumed_at");
+    job.as_object_mut().unwrap().remove("composer_checks");
     remember_failure_copies(job, s);
     job["failure_at"] = s["provider_error"]["at"].clone();
     job["class"] = json!(category);
@@ -969,6 +970,7 @@ fn tick() -> Result<()> {
         #[cfg(unix)]
         _round.verify()?;
         let switched = job["switch"].is_object();
+        let mut wait_for_composer = false;
         let result = if switched {
             failover::dispatch(&s,&mut job)
         } else if s["agent"] == "dsh" {
@@ -976,11 +978,14 @@ fn tick() -> Result<()> {
         } else {
             let payload = json!({"request_id":job["request_id"],"text":CONTINUATION,
                 "expected_run_id":s["run_id"],"expected_conversation_id":s["conversation_id"]});
-            input::submit(
+            input::submit_retry(
                 string(&s, "name"),
                 payload.to_string().as_bytes(),
-                Some(string(&job, "id")),
-            )
+                string(&job, "id"),
+            ).map_err(|(reason, waiting)| {
+                wait_for_composer = waiting;
+                reason
+            })
         };
         let _guard = lock(None)?;
         #[cfg(unix)]
@@ -1017,6 +1022,10 @@ fn tick() -> Result<()> {
                         job["attempts"][&category]=json!(n);job["class_attempt"]=json!(n);
                     }
                 }
+                if definitely_unsent && wait_for_composer && defer_codex_composer(&mut job, &s, now()) {
+                    save_job(&job, &key)?;
+                    continue;
+                }
                 stop(
                     &mut job,
                     if definitely_unsent {
@@ -1031,6 +1040,24 @@ fn tick() -> Result<()> {
         save_job(&job, &key)?;
     }
     Ok(())
+}
+
+/// An otherwise recoverable native completion can precede a stable composer.
+/// Leave the episode and its cancellation guards in place for bounded checks.
+/// A persistent draft or unknown layout eventually needs the person's attention.
+fn defer_codex_composer(job: &mut Value, s: &Value, time: f64) -> bool {
+    let checks = job["composer_checks"].as_u64().unwrap_or(0);
+    if checks >= 3 || s["agent"] != "codex" || s["phase"] != "error"
+        || s["provider_error"]["native_turn_complete"] != true
+        || string(&s["provider_error"], "turn_id").is_empty()
+        || job["action"] != "continue_message" || job["switch"].is_object()
+    {
+        return false;
+    }
+    job["composer_checks"] = json!(checks + 1);
+    job["due_at"] = json!((time + 5.0).max(seconds(job, "not_before")));
+    stop(job, "waiting", "");
+    true
 }
 /// The owner key of a job file: its own stem, which outlives its record.
 fn stem(path: &Path) -> Option<String> {

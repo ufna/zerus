@@ -1332,6 +1332,26 @@ fn codex_rule_width(row: &str) -> Option<usize> {
         .then_some(cells.len())
 }
 
+/// Codex can draw a code preview to the right of its composer. Treat the
+/// preview as separate only when the same dim divider closes both horizontal
+/// rules and the exact empty placeholder, at the same column on all three rows.
+fn codex_empty_beside_preview(above: &str, prompt: &str, below: &str) -> bool {
+    fn left(row: &str) -> Option<&str> {
+        let (prefix, _) = row.split_once('│')?;
+        let mut style = TerminalStyle::default();
+        styled_cells(prefix, &mut style);
+        (style.dim && !style.inverse && !style.background).then_some(prefix)
+    }
+    let (Some(top), Some(input), Some(bottom)) = (left(above), left(prompt), left(below)) else {
+        return false;
+    };
+    let cells = styled_cells(input, &mut TerminalStyle::default());
+    let text: String = cells.iter().skip(2).map(|(ch, _)| *ch).collect();
+    text.trim_end_matches(' ') == "Ask Codex to do anything"
+        && codex_rule_width(top) == Some(cells.len())
+        && codex_empty_between_rules(top, input, bottom)
+}
+
 /// Codex draws a full-width rule above and below the composer when its theme
 /// does not shade the input. Adjacent, matching rules enclose only the empty
 /// placeholder, so the status area can wrap or disappear independently.
@@ -1666,6 +1686,11 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
         .and_then(|y| lines.get(y))
         .copied()
         .unwrap_or("");
+    if agent == "codex" && cursor_x == 2 && row.contains('│')
+        && lines.get(cursor_y + 1).is_some_and(|below| codex_empty_beside_preview(previous, row, below))
+    {
+        return true;
+    }
     if !prompt_empty(agent, row, previous, screen, cursor_x) {
         return false;
     }
@@ -2744,6 +2769,17 @@ pub(super) fn task_reply_receipt_bound(
 
 pub(super) fn submit(name: &str, input: &[u8], recovery_id: Option<&str>) -> Result<Value> {
     submit_with(name, input, recovery_id.map_or(Origin::Person, |id| Origin::Recovery(recovery::Submission::Retry(id))), false)
+}
+
+/// Only the send path can prove that a transient terminal refusal occurred
+/// before any keys or receipt. Never reconstruct that proof from error text.
+pub(super) fn submit_retry(name: &str, input: &[u8], id: &str) -> std::result::Result<Value, (String, bool)> {
+    let origin = Origin::Recovery(recovery::Submission::Retry(id));
+    submit_core(name, input, origin, false, SendMode::Ordinary, None, ProcessCheck::Legacy)
+        .map_err(|failure| {
+            let waiting = matches!(&failure, Failure::NotOffered(w) if w.waiting && w.dialog.is_none());
+            (submit_error(failure), waiting)
+        })
 }
 
 pub(super) fn submit_switched(name: &str, input: &[u8], job: &Value) -> Result<Value> {
@@ -4567,6 +4603,29 @@ and then stop"));
             2
         ));
     }
+    #[test]
+    fn codex_preview_text_is_outside_the_empty_composer() {
+        let split = "\x1b[2m│\x1b[0m";
+        let rule = "─".repeat(99);
+        let marker = "\x1b[1m›\x1b[0m ";
+        let hint = "\x1b[2mAsk Codex to do anything\x1b[0m";
+        let spaces = " ".repeat(73);
+        let frame = format!("{rule}{split}  fn fixture() {{\n{marker}{hint}{spaces}{split}    work();\n{rule}{split}  }}\n  status");
+        assert!(composer_empty("codex", &frame, 2, 1));
+        assert!(!composer_empty("codex", &frame, 3, 1));
+        for changed in [
+            frame.replace(hint, "Ask Codex to do anything"),
+            frame.replace(hint, "\x1b[2mAn unrecognized prompt!\x1b[0m"),
+            frame.replace(&spaces, &format!("draft{}", " ".repeat(68))),
+            frame.replacen(&rule, &"─".repeat(98), 1),
+            frame.replacen(split, "│", 1),
+            frame.replace(&format!("{rule}{split}  }}"), "  continuation"),
+            frame.replace(marker, "  "),
+        ] {
+            assert!(!composer_empty("codex", &changed, 2, 1), "{changed}");
+        }
+    }
+
     #[test]
     fn codex_bordered_composer_proves_its_own_input_boundary() {
         let frame = |width: usize, input: &str, status: &str| {

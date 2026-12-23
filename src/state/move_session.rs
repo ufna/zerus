@@ -155,7 +155,7 @@ fn source(req: &Request) -> Result<(Value, bool)> {
     if !running && process_alive(&row) {
         return Err("The source agent is still running".into());
     }
-    fork::switch_preflight(&row, &snapshot, running, None)?;
+    fork::switch_preflight(&row, &snapshot, running, None, false)?;
     switch::archivable(&row, running)?;
     Ok((row, running))
 }
@@ -210,7 +210,7 @@ fn export(req: &Request, mut plan: Value) -> Result<(Value, Option<File>)> {
             false,
             Some(&scope),
             |current| {
-                fork::switch_preflight(current, &live()?, true, None)?;
+                fork::switch_preflight(current, &live()?, true, None, false)?;
                 switch::archivable(current, true)
             },
         )?;
