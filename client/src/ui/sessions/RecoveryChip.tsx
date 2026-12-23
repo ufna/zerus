@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { Icon } from "../lib/icons";
 import { ChipPopover } from "./ChipPopover";
 import { useNow } from "../../store/latest";
@@ -9,28 +9,57 @@ import { refreshSessionUsage, sessionUsage } from "../../store/sessionUsage";
 import { composer } from "../../store/composer";
 import { setDetailTab } from "../../store/ui";
 import { terminal } from "../../store/terminal";
-import { recoveryInspection, recoveryUsageNotice, recoveryView } from "./recovery-ui";
+import { recoveryInspection, recoveryUsageNotice, recoveryView, type RecoveryView } from "./recovery-ui";
 import { nativeRoute } from "./native-entry";
 import type { Session } from "./types";
 import { tr } from "../../i18n";
 
-/** RecoveryUi::Panel and its composer chip. */
-export function RecoveryChip(props: { session: Session; compact: boolean; statusLabel?: string }) {
+export function createRecoveryView(session: () => Session) {
   const now = useNow(1000);
+  return createMemo(() => {
+    const row = session();
+    const online = !computerOffline(row.computer);
+    const details = recoveryInspection(row, followedFor(row.key));
+    const job = details.recovery as { id?: unknown } | undefined;
+    const jobId = typeof job?.id === "string" ? job.id : "";
+    const notice = recoveryUsageNotice(row, details, sessionUsage(), online, now());
+    return recoveryView(details, online, now(), recoveryPending(row, jobId), recoveryError(row, jobId), notice);
+  });
+}
+
+type RecoveryProps = { session: Session; view: RecoveryView };
+
+/** A scheduled retry has no live turn to interrupt. Keep its own Stop visible. */
+export function RetryBar(props: RecoveryProps) {
+  return (
+    <Show when={props.view.cancel.visible}>
+      <div class="cmp-retry" role="group" aria-label={tr("Automatic recovery")}>
+        <div class="cmp-retry-info">
+          <strong role="timer" title={props.view.status}>{props.view.countdown}</strong>
+          <span class="ell" title={props.view.detailFull}>{props.view.detail}</span>
+        </div>
+        <Show when={props.view.now.visible}>
+          <button type="button" class="btn small" disabled={!props.view.now.enabled}
+            onClick={() => void runRecoveryAction(props.session, props.view, "now")}>{tr("Retry now")}</button>
+        </Show>
+        <button type="button" class="btn small cmp-stop-retries" disabled={!props.view.cancel.enabled}
+          onClick={() => void runRecoveryAction(props.session, props.view, "cancel")}>
+          <Icon name="square" size={12} />{tr("Stop retries")}
+        </button>
+      </div>
+    </Show>
+  );
+}
+
+export function RecoveryChip(props: RecoveryProps & { compact: boolean; statusLabel?: string }) {
   const [open, setOpen] = createSignal(false);
   const [keyboard, setKeyboard] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   let chip!: HTMLButtonElement;
   let historyDialog: HTMLDialogElement | undefined;
   const online = () => !computerOffline(props.session.computer);
-  const details = () => recoveryInspection(props.session, followedFor(props.session.key));
-  const jobId = () => {
-    const job = details().recovery;
-    return job && typeof job === "object" && typeof (job as Record<string, unknown>).id === "string" ? (job as Record<string, unknown>).id as string : "";
-  };
-  const notice = () => recoveryUsageNotice(props.session, details(), sessionUsage(), online(), now());
-  const view = () => recoveryView(details(), online(), now(), recoveryPending(props.session, jobId()), recoveryError(props.session, jobId()), notice());
-  const repeatsStatus = () => view().failure && props.statusLabel === view().label;
+  const view = () => props.view;
+  const repeatsStatus = () => view().cancel.visible || (view().failure && props.statusLabel === view().label);
   createEffect(() => { if (!view().active) { setOpen(false); setHistoryOpen(false); } });
   createEffect(() => {
     if (historyOpen() && historyDialog && !historyDialog.open) historyDialog.showModal();

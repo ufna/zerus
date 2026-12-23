@@ -565,6 +565,16 @@
   .cmp-alert > .tchip { max-width: 100%; height: auto; min-height: 24px; white-space: normal; overflow-wrap: anywhere; }
   .cmp-metrics:has(.cmp-alert) .tchip { padding-inline: 4px; gap: 3px; }
   .cmp-metrics .cache-chip.ok { background: var(--z-color-accent-bg); }
+  .cmp-retry { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
+    margin-bottom: 6px; padding: 6px 8px; background: var(--z-color-field); border-radius: var(--z-radius-md);
+    border: 1px solid var(--z-color-border); font-size: var(--fs-xs); }
+  .cmp-retry-info { display: flex; flex-direction: column; min-width: 0; flex: 1 1 160px; color: var(--z-color-text-2); }
+  .cmp-retry-info strong { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--z-color-status-attention); }
+  .cmp-retry .btn { max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
+  @container composer (max-width: 550px) {
+    .cmp-retry-info { flex-basis: 100%; }
+    .cmp-retry .btn { flex: 1 1 0; }
+  }
   .tchip:disabled { opacity: .45; cursor: default; }
   .tchip[hidden] { display: none; }
   .tchip.on { color: var(--z-color-text); background: var(--z-color-segment-on); }

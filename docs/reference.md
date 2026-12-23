@@ -4418,6 +4418,11 @@ If Codex omitted tool completion hooks, Zerus checks that the native history
 records the start and failed completion of the exact submitted turn, that
 no newer attempt has started and that the terminal has an empty prompt.
 Working subagents and pending approvals still block the fork.
+For Fork or a manual **Keep** switch, a Codex child's unmatched foreground
+start can stay with the original when that child's native rollout confirms
+a later turn completion. A newer command or a command with a process or
+native job ID keeps its usual protections. This check grants no authority
+to stop a process.
 The original session keeps its retry schedule.
 
 After the main turn ends, you can fork while background commands are running.
@@ -9855,8 +9860,12 @@ A previous cancellation caused by switching those sources can resume only with
 confirmed matching native evidence and zero delivery attempts; user cancellation,
 new input, interruption, changed identity and uncertain delivery still stop recovery.
 
-A chip in the toolbar above the message field shows the countdown; its popover
-shows the attempt number, **Attempts**, **Retry now** and **Cancel retry**. Retry now respects a known Retry-After and the reset deadline in reset mode. Policy edits apply to new
+While a retry is scheduled, the composer shows the countdown and the reason
+alongside **Retry now** and **Stop retries**. Stopping retries cancels this
+recovery episode and leaves the session open. Once the agent resumes, the
+ordinary **Stop** control applies to the running turn. Open **Details** for the
+attempt history and recovery settings. **Retry now** respects a known
+Retry-After and the reset deadline in reset mode. Policy edits apply to new
 episodes; already scheduled episodes retain their delays and session-limit mode. Disabling recovery
 cancels automatic continuation. Uncertain delivery stops the episode rather than
 sending Enter again.

@@ -49,9 +49,14 @@ const view: ComposerView = {
 const idleVoice: Partial<VoiceShown> = { key: view.key, state: "idle", recording: false, video_preview: false,
   voice_enabled: true, mode_enabled: true, notice_visible: false };
 let voiceEvents: { onmessage: (event: { kind: "shown"; shown: Partial<VoiceShown> }) => void } | undefined;
+const recoveryActions: { kind: string; action: string; job_id: string }[] = [];
 Object.assign(window, { __TAURI_INTERNALS__: {
   transformCallback: () => 1,
-  invoke: async (command: string, args: { events?: typeof voiceEvents; input?: { kind: string } }) => {
+  invoke: async (command: string, args: { events?: typeof voiceEvents; input?: { kind: string }; action?: typeof recoveryActions[number] }) => {
+    if (command === "run_action" && args.action) {
+      recoveryActions.push(args.action);
+      return { outcome: "done", detail: "" };
+    }
     if (command === "composer_open") return view;
     if (command === "session_usage") return {
       ...emptyUsage(row.agent), status: "ok", checked_at: Date.now() / 1000,
@@ -327,6 +332,31 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
         && pop.getBoundingClientRect().bottom < recovery.getBoundingClientRect().top, `provider details at ${width}`);
       pop?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     }
+    const job = { id: "retry-1", state: "waiting", class: "network", attempt: 7, delays: [300, 0],
+      due_at: Date.now() / 1000 + 300, action: "continue_message" };
+    const showRetry = (rev: number, state: string) => activity.applyActivity([{ computer: "", key, kind: "state", payload: { rev, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, phase: "error", recovery: { ...job, state },
+      provider_error: { error_kind: "provider", detail: "request timed out" },
+    } } }]);
+    updateStatus("error", "Waiting to retry");
+    showRetry(2, "waiting");
+    for (const width of [799, 552, 452, 360]) {
+      root.style.width = `${width}px`;
+      await frame();
+      const bar = q(".cmp-retry");
+      const buttons = [...root.querySelectorAll<HTMLButtonElement>(".cmp-retry button")];
+      check(bar?.textContent?.includes("request timed out") === true && bar.textContent.includes("Retry in")
+        && buttons.length === 2 && buttons.every(button => !button.disabled && button.clientWidth > 0
+          && button.scrollWidth <= button.clientWidth && button.getBoundingClientRect().right <= bar.getBoundingClientRect().right),
+        `retry reason, countdown and actions fit at ${width}`);
+    }
+    q<HTMLButtonElement>(".cmp-stop-retries")?.click();
+    await frame();
+    check(recoveryActions.length === 1 && recoveryActions[0].kind === "recovery"
+      && recoveryActions[0].action === "cancel" && recoveryActions[0].job_id === job.id, "Stop cancels only the displayed retry");
+    showRetry(3, "cancelled");
+    await frame();
+    check(!q(".cmp-retry"), "cancelled retry leaves the composer");
   }
   return failures;
 }

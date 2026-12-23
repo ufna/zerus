@@ -23,7 +23,7 @@ import { ModelSettingsButton } from "./ModelSettings";
 import { DeliveryHistoryHint, hasDeliveryHistoryHint } from "./DeliveryHistoryHint";
 import { QueuePanel } from "./QueuePanel";
 import { AttachmentsChip } from "./Attachments";
-import { RecoveryChip } from "./RecoveryChip";
+import { createRecoveryView, RecoveryChip, RetryBar } from "./RecoveryChip";
 import { SessionUsageChip, UsageLimitChip } from "./UsageChips";
 import { captionText, statusOf, workingTime } from "./SessionCard";
 import { allowRetryShown, moveFocusOff } from "./composer-ui";
@@ -156,6 +156,7 @@ export function Composer() {
         flag("speech/video_mode"), flag("speech/preview_before_send")]) } : undefined);
   });
   const act = createMemo(() => actionEntries(s(), details()));
+  const recovery = createRecoveryView(s);
   const liveState = createMemo(() => {
     const row = s(), state = activity.currentSummary();
     return activity.target()?.id === row.key && row.runId && row.conversationId
@@ -454,13 +455,14 @@ export function Composer() {
         </div>
         <div class="cmp-metrics" ref={metrics}>
           <Show when={!child()}>
-            <RecoveryChip session={s()} compact={compact()} statusLabel={draftStatus() ? undefined : liveCaption()} />
+            <RecoveryChip session={s()} view={recovery()} compact={compact()} statusLabel={draftStatus() ? undefined : liveCaption()} />
             <UsageLimitChip session={s()} compact={compact()} />
             <Show when={v()}><CacheChip compact={width() < 320 || (heldSend() && narrowStatus())} /></Show>
           </Show>
           <SessionUsageChip />
         </div>
       </div>
+      <Show when={!child() && !subagentOpen()}><RetryBar session={s()} view={recovery()} /></Show>
       <VoicePreview voice={voice} />
       {/* A draft handback replaces the textarea to reset native undo. Keep its
           slot through the swap or WebKit can expand Activity and clamp its

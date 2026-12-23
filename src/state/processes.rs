@@ -410,8 +410,8 @@ pub(super) fn any_live(record: &Value, owner_birth: Option<&str>) -> bool {
     any_live_matching(record, owner_birth, |_| true)
 }
 
-/// Fork and a manual Keep Switch leave running background jobs with the source. Only
-/// an exact failed turn can also explain an unmatched PreToolUse placeholder.
+/// Fork and a manual Keep Switch leave running background jobs with the source.
+/// A foreground PreToolUse placeholder needs completion evidence for its own owner.
 pub(super) fn blocks_fork(record: &Value, completed_tools: bool) -> bool {
     any_live_matching(record, None, |job| blocks_fork_job(record, job, completed_tools))
 }
@@ -420,10 +420,37 @@ fn blocks_fork_job(record: &Value, job: &Value, completed_tools: bool) -> bool {
     if job["background"] == true && job["status"] == "running" {
         return false;
     }
-    !(completed_tools && job["source"] == "hooks" && job["owner"] == "main"
-        && job["status"] == "starting" && job["background"] == false
-        && job["os_pid"].is_null() && job["native_id"].is_null()
-        && record["active_tools"].get(string(job, "call_id")).is_some())
+    if job["source"] != "hooks" || job["status"] != "starting" || job["background"] != false
+        || !job["os_pid"].is_null() || !job["native_id"].is_null()
+    {
+        return true;
+    }
+    if job["owner"] == "main" {
+        return !completed_tools || record["active_tools"].get(string(job, "call_id")).is_none();
+    }
+    !completed_child_hook(record, job)
+}
+
+/// A Codex child can finish without a PostToolUse. Only its own later native
+/// completion covers a placeholder. Never change the source job or grant Stop.
+fn completed_child_hook(record: &Value, job: &Value) -> bool {
+    let owner = string(job, "owner");
+    let call = string(job, "call_id");
+    let child = &record["subagents"][owner];
+    let evidence = &child["tracking_evidence"];
+    let Some(at) = evidence["at"].as_f64() else { return false; };
+    record["agent"] == "codex" && job["provider"] == "codex"
+        && job["observed"] == true && job["run_id"] == record["run_id"]
+        && job["conversation_id"] == record["conversation_id"]
+        && uuid::Uuid::parse_str(owner).is_ok() && !call.is_empty()
+        && job["id"] == id(record, owner, call)
+        && child["external"] != true && child["state"] == "finished"
+        && child["completion_source"] == "codex_native_rollout"
+        && evidence["source"] == child["completion_source"]
+        && matches!(string(evidence, "kind"), "task_complete" | "turn_complete")
+        && !string(evidence, "native_id").is_empty() && child["updated"] == evidence["at"]
+        && job["started_at"].as_f64().is_some_and(|start| start > 0.0 && start < at)
+        && job["updated_at"] == job["started_at"]
 }
 
 fn any_live_matching(record: &Value, owner_birth: Option<&str>, matches_job: impl Fn(&Value) -> bool) -> bool {
