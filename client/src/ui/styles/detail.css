@@ -176,7 +176,7 @@
   :is(.act-scroll, .act-queue-message, .tv-entry) .act-body,
   .vm-text, .act-tool-cmd, .act-tool-lines, .act-tool-detail,
   .qcard-prompt, .qcard-body, .queue-copy, .queue-review-message > .wrap-pre,
-  .act-held-details > .wrap-pre {
+  .act-held-details > .wrap-pre, .act-submission-body {
     -webkit-user-select: text; user-select: text;
   }
   .act-reply-q, .act-reply-a > b, .act-inbox-hint, .act-error, .act-local-actions, .act-attachments {
@@ -488,6 +488,20 @@
   .act-submission-status svg { color: var(--z-color-accent); flex: none; }
   .act-submission-status .tabular { white-space: nowrap; }
   .act-submission-reason { flex-basis: 100%; color: var(--z-color-text); }
+  .act-submission-preview { flex: 0 0 100%; min-width: 0; border-top: 1px solid var(--z-color-divider); padding-top: 4px; }
+  .act-submission-preview button {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; width: 100%; padding: 3px 0; text-align: start;
+    color: var(--z-color-accent); font-weight: 600; border-radius: var(--z-radius-sm);
+  }
+  .act-submission-preview button:hover { background: var(--z-color-card-hover); }
+  .act-submission-preview button > :not(.ell) { flex: none; }
+  .act-submission-preview button[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .act-submission-preview .ell { flex: 1 1 200px; margin-inline-start: 4px; color: var(--z-color-text); font-weight: 400; }
+  .act-submission-body {
+    max-height: min(24vh, 220px); overflow: auto; overscroll-behavior: contain; padding: 4px 8px 4px 20px;
+    color: var(--z-color-text); font-size: calc(var(--fs-sm) * var(--content-scale, 1));
+    line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
 
   /* The status row, text field and external action bar share the Activity column. */
   .cmp-col { width: min(var(--col), calc(100% - 32px)); margin: 0 auto 10px; }

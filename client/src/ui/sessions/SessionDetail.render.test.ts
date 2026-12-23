@@ -1008,6 +1008,55 @@ it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past s
   expect(card()).toBeNull();
 });
 
+it.each(["en", "ru"] as const)("previews only the current queued peer message in %s", async lang => {
+  transport.language = lang;
+  const row = fixtureRow("Queued preview");
+  const key = (await open(row)).slice(1);
+  const { run_id, conversation_id } = row;
+  const reference = `zerus://session?machine=${uuid(12)}&host=fixture&name=codex%2Fexample%2Fhelper&run=${uuid(15)}`;
+  const preview = `From ${reference}\nReview <img src="example"> & check 雪.\n${"More text. ".repeat(500)}Last line.`;
+  const receipt = { request_id: uuid(90005), run_id, conversation_id, submitted_at: now(), sender: "codex/example/helper",
+    transport: "codex_queue", native_queued_message_id: uuid(90006), native_queue_state: "queued", preview };
+  let rev = 1;
+  const publish = (changes: Record<string, unknown> = {}, pending = true) => receive({ ...emptyBatch(), activity: [
+    { computer: "", key, kind: "state", payload: { rev: ++rev, value: { run_id, conversation_id, previous_message_pending: pending,
+      pending_zerus_submission: { ...receipt, ...changes } } } },
+  ] });
+  const toggle = () => host.querySelector<HTMLButtonElement>(".act-submission-preview button");
+  const details = () => host.querySelector<HTMLElement>(".act-submission-body");
+  publish();
+  expect(toggle()?.textContent).toContain(lang === "ru" ? "Показать сообщение" : "Show message");
+  expect(toggle()?.textContent).toContain("From @helper Review");
+  expect(toggle()?.textContent).not.toContain("zerus://");
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+  expect(details()?.hidden).toBe(true);
+  toggle()!.click();
+  expect(toggle()?.textContent).toBe(lang === "ru" ? "Свернуть сообщение" : "Hide message");
+  expect(toggle()?.getAttribute("aria-controls")).toBe(details()?.id);
+  expect(details()?.textContent).toBe(preview);
+  expect(details()?.querySelector("img,a,button")).toBeNull();
+  const opened = details()!;
+  opened.scrollTop = 34;
+  publish({ native_queue_state: undefined });
+  expect(details()).toBe(opened);
+  expect(details()?.scrollTop).toBe(34);
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+  toggle()!.click();
+  expect(details()?.hidden).toBe(true);
+  toggle()!.click();
+  publish({ request_id: uuid(90007), native_queued_message_id: uuid(90008), preview: "Replacement" });
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle()?.textContent).toContain("Replacement");
+  expect(host.textContent).not.toContain("Last line.");
+  for (const changes of [{ preview: undefined }, { preview: "  " }, { preview: {} }, { preview: "X".repeat(65537) },
+    { transport: "terminal" }, { native_queued_message_id: "invalid" }, { conversation_id: "other" }]) {
+    publish(changes);
+    expect(toggle()).toBeNull();
+  }
+  publish({}, false);
+  expect(toggle()).toBeNull();
+});
+
 const submissionLifecycleCases = [
   { lang: "en", phase: "ended" }, { lang: "ru", phase: "ended" },
   { lang: "en", phase: "disconnected" }, { lang: "ru", phase: "disconnected" },

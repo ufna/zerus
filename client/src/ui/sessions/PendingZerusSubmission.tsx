@@ -1,10 +1,11 @@
 import { MentionText } from "./ActivityLink";
-import { Show } from "solid-js";
+import { Show, createSignal, createUniqueId } from "solid-js";
 import { activity } from "../../store/session";
 import { now, selected } from "../../store/ui";
 import { tr } from "../../i18n";
 import { Icon } from "../lib/icons";
-import { timeText } from "./transcript";
+import { parseActivityReference } from "./activity-reference";
+import { timeText, toolPreview } from "./transcript";
 
 interface Submission {
   request_id?: unknown;
@@ -16,15 +17,38 @@ interface Submission {
   native_queued_message_id?: unknown;
   native_queue_state?: unknown;
   shared_terminal?: unknown;
+  preview?: unknown;
 }
 
-const uuid = (id: unknown) => typeof id === "string" && /[1-9a-f]/.test(id)
+const uuid = (id: unknown): id is string => typeof id === "string" && /[1-9a-f]/.test(id)
   && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 
 function waitTime(at: number) {
   const seconds = Math.max(0, Math.floor(now() - at));
   return seconds >= 3600 ? tr("%1 h %2 m", Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60)
     : tr("%1 m %2 s", Math.floor(seconds / 60), String(seconds % 60).padStart(2, "0"));
+}
+
+function MessagePreview(props: { text: string }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const id = createUniqueId();
+  // A pasted session reference can fill the entire first line. Only shorten
+  // it in the excerpt. The selectable body is always literal text.
+  const excerpt = () => toolPreview(props.text.replace(/zerus:\/\/session\?[a-zA-Z0-9._~%=&-]+/g, uri => {
+    const link = uri.replace(/\.+$/, "");
+    const tag = parseActivityReference(link)?.name.split("/").pop();
+    return (tag ? `@${tag}` : "zerus://…") + uri.slice(link.length);
+  }));
+  return <div class="act-submission-preview">
+    <button type="button" aria-expanded={expanded()} aria-controls={id} onClick={() => setExpanded(open => !open)}>
+      <Icon name="chevron-right" size={14} />
+      <span>{expanded() ? tr("Hide message") : tr("Show message")}</span>
+      <Show when={!expanded()}><span class="ell">{excerpt()}</span></Show>
+    </button>
+    <div id={id} class="act-submission-body" hidden={!expanded()} tabindex="0">
+      <Show when={expanded()}>{props.text}</Show>
+    </div>
+  </div>;
 }
 
 /** Renders the host receipt as its own record, independent of native previews. */
@@ -41,7 +65,9 @@ export function PendingZerusSubmission() {
       || typeof value.submitted_at !== "number" || !(value.submitted_at > 0 && value.submitted_at <= 8.64e12)
       || typeof value.sender !== "string" || !value.sender) return;
     const codex = session.cmd === "codex" && value.transport === "codex_queue" && uuid(value.native_queued_message_id);
-    return { at: value.submitted_at, sender: value.sender, codex,
+    const preview = codex && typeof value.preview === "string" && value.preview.length <= 64 * 1024
+      && value.preview.trim() ? value.preview : "";
+    return { at: value.submitted_at, sender: value.sender, codex, preview, request: value.request_id,
       queued: codex && value.native_queue_state === "queued", shared: value.shared_terminal === true };
   };
   return <Show when={receipt()}>{(entry) => (
@@ -62,6 +88,9 @@ export function PendingZerusSubmission() {
           : entry().shared
             ? tr("Several conversations share this terminal. The agent will get the message on its next turn in this conversation.")
             : tr("The agent will get the message on its next turn.")}</span>
+        <Show keyed when={entry().preview && entry().request}>
+          {_request => <MessagePreview text={entry().preview} />}
+        </Show>
       </Show>
     </aside>
   )}</Show>;

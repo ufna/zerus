@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 import uuid
+from xml.sax.saxutils import escape
 
 import test_clear_context as clear
 import test_clear_context_native as native
@@ -137,16 +138,17 @@ class FakeNativeTaskQueue(unittest.TestCase):
         self.record.update(activity='busy', phase='tool', main_done=False)
         self.write_record()
         sender = 'codex/example/helper'
+        body = 'Review <draft> &amp; verify "雪"\n' + 'Long report. ' * 400 + 'Last line.'
         message = (f'<zerus-message from="{sender}" host="fixture" '
                    f'reference="zerus://session?machine={uuid.uuid4()}&amp;host=fixture'
-                   f'&amp;name=codex%2Fexample%2Fhelper&amp;run={uuid.uuid4()}">\nPrivate report\n</zerus-message>')
+                   f'&amp;name=codex%2Fexample%2Fhelper&amp;run={uuid.uuid4()}">\n{escape(body)}\n</zerus-message>')
         self.env['FIXTURE_QUEUE_MESSAGE'] = message
         request = self.payload(text=message)
         receipt = self.send(request)
         accepted = dict(request_id=request['request_id'], run_id=self.run_id,
                         conversation_id=self.conversation_id, submitted_at=receipt['submitted_at'],
                         sender=sender, transport='codex_queue', shared_terminal=True,
-                        native_queued_message_id=self.queue_id)
+                        native_queued_message_id=self.queue_id, preview=body)
 
         def pending():
             view = self.inspect_once()
@@ -174,6 +176,10 @@ class FakeNativeTaskQueue(unittest.TestCase):
         frame = stream.next(lambda value: value['t'] == 'state' and value['topic'] == 'activity')
         self.assertEqual(frame['value']['pending_zerus_submission'], queued)
         self.assertEqual(stream.close(), 0)
+        summary = subprocess.check_output([str(test_input.HGS), 'inspect', self.name, '--summary'],
+                                          text=True, env=self.env, timeout=10)
+        self.assertNotIn('pending_zerus_submission', json.loads(summary))
+        self.assertNotIn('Long report', summary)
         self.record = json.loads(self.record_path.read_text())
         self.record['codex_native_tasks'].update(threads={}, unresolved=True)
         self.write_record()
