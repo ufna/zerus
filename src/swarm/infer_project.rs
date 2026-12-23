@@ -178,6 +178,17 @@ struct SwitchChoice {
     prior_target_head: Option<String>,
 }
 
+pub(crate) fn account_project(config: &Config, record: &Value) -> Result<String, String> {
+    if !config.dir.join("swarm/catalog.json").is_file() {
+        return Ok(INBOX.to_owned());
+    }
+    let store = LockedStore::load_scoped_until(config, Instant::now() + Duration::from_secs(3))
+        .map_err(|e| e.to_string())?.ok_or("Project catalog is busy")?;
+    let project = source_project(&store.data, record["name"].as_str().ok_or("Missing session name")?,
+        None, record["session_id"].as_str()).filter(|id| project_alive(&store.data, id));
+    Ok(project.unwrap_or_else(|| INBOX.to_owned()))
+}
+
 impl SwitchProject {
     pub(crate) fn capture(
         config: &Config,
@@ -212,6 +223,10 @@ impl SwitchProject {
             target: target.into(),
             choice: capture(),
         }
+    }
+
+    pub(crate) fn project_id(&self) -> &str {
+        self.choice.as_ref().map_or(INBOX, |choice| choice.project.as_str())
     }
 
     pub(crate) fn encode(&self) -> String {

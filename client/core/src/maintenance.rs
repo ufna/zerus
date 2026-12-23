@@ -57,6 +57,8 @@ pub struct UpdateConfiguration {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryForm {
+    #[serde(default, skip_serializing_if = "crate::account_priority::Priority::is_empty")]
+    pub account_priority: crate::account_priority::Priority,
     pub enabled: bool,
     pub rules: BTreeMap<String, bool>,
     pub session_limit_mode: String,
@@ -65,6 +67,7 @@ pub struct RecoveryForm {
 impl From<RecoveryForm> for recovery_settings::Form {
     fn from(form: RecoveryForm) -> Self {
         Self {
+            account_priority: form.account_priority,
             enabled: form.enabled,
             rules: form.rules,
             session_limit_mode: form.session_limit_mode,

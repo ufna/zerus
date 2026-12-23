@@ -4275,7 +4275,11 @@ RUN] [--expected-conversation-id ID]`. Archive original requires a continued
 Linux Codex conversation. The target starts separately, using a staging tag
 if needed. Verified Ready allows the original to be paused and archived and
 the target to take the requested name. Failed or unconfirmed startup keeps
-the original. Other switches can use Keep.
+the original. Other switches can use Keep. With Keep, a native account
+Switch that continues a Codex or Claude conversation can reuse the original
+title. The new session gets a separate address ending in its session UUID.
+Use the full address or the session reference to select one copy. A different
+occupied destination still refuses the launch.
 
 The first Archive original invocation can use just the source label. To recover
 an interrupted attempt, repeat the original intent with its source
@@ -9586,6 +9590,42 @@ limits:
 - CLI session fork is unavailable because `agy 1.5.25` offers no non-interactive fork flag.
 - Mobile connector/relay allowlists, Agent Teams member support and mid-turn busy-queue sending (`--when-native-accepts`) are not yet implemented.
 
+## Account priority
+
+Open **Accounts → Account priority** or **Settings → Automatic recovery →
+Account priority**. Pick Codex, Claude or Kimi, add accounts and move them
+up or down. Save the settings. This order applies to new sessions even when
+automatic recovery is off. Choose a project and turn on **Override the global
+order for this project** to start with a copy and edit it independently.
+Clearing the override restores inheritance. An explicitly empty project list
+uses the ordinary launch defaults for that agent.
+
+An explicit account takes precedence. Otherwise New session and new CLI
+launches use the project's order, then the global order if the project has
+no override. The dialog uses the selected project. The CLI uses the catalog's
+directory and worktree inference. If there is no configured list, the
+dialog retains its remembered choice and the CLI uses the machine default.
+Attach, resume and ordinary forks keep their binding. Teams' named accounts
+and most-free selection remain explicit launch choices.
+
+The owning computer resolves the order against visible profiles using the
+same sign-in evidence as Teams. A full window blocks a profile until reset.
+A configured API key without usage windows keeps its place. If all listed
+accounts are unavailable, check sign-in and refresh Accounts or select an
+account explicitly. The launcher never chooses an unlisted account from a
+nonempty list. No provider request is made to resolve the order.
+
+The shared recovery policy stores an optional `account_priority` object.
+`global` maps agents to rules. `projects` maps project IDs to per-agent
+rules. Each rule has an ordered `order` array and a `switch_on_limit` boolean.
+Use the opaque `priority_key` from `hgs account ls` to match a known account
+across computers. A profile ID, including `native-codex`, follows the local
+profile on each computer. No key material or sign-in data moves with the
+policy. Manual Switch suggests the first available alternative in order.
+The catalog's `account_choices` reports eligible local profiles. An empty
+array means no candidate is available and null means ordinary defaults.
+Update participating computers before configuring this setting.
+
 ## Automatic recovery
 
 **Settings → Automatic recovery** shares rules for temporary overload, rate limits,
@@ -9616,7 +9656,30 @@ syntax as other classes: `300, 0` retries about every five minutes until stopped
 even before the reported reset. Explicit native Retry-After deadlines still apply.
 Existing shared policies keep their settings and gain the reset mode by default.
 
-Native agent retries finish first. Claude, Codex and Kimi receive an explicitly
+A native Codex usage-limit notice with a precise reset time follows the
+session limit rule. The owning computer interprets the displayed local time.
+An ambiguous time, a generic quota error or a billing refusal cannot trigger
+a switch. Old manual failures do not start a new episode on upgrade.
+
+**On a Codex usage limit, continue on the next account** is a separate
+opt-in on each order. Enable automatic recovery and the session usage limit
+rule too. For a new confirmed failure on an account in that order, the
+worker tries the next available distinct identity on the same computer.
+It respects automatic quota budgets and never wraps around. Without an
+eligible successor the ordinary session limit schedule applies. The worker
+remembers a reported reset locally so a stale usage sample cannot immediately
+route new sessions back to the exhausted account.
+
+A switch uses the native history transfer and keeps the original open.
+The new session has its own identity and retains the project and visible
+title. This can send conversation context to a different configured provider.
+The worker reserves the attempt durably, checks the original failure, account
+and destination again, and submits one continuation only after proving the
+new composer is ready. Drafts, questions and uncertain startup require manual
+review. Check both sessions before trying again. An interrupted attempt is
+never replayed automatically.
+
+Native agent retries finish first. In ordinary recovery Claude, Codex and Kimi receive an explicitly
 marked `[HGS automatic recovery]` continuation in the same conversation; HGS does
 not replay the original request or tool command. The newer DeepSeek adapter retries
 the failed model request; an older host uses continuation messages. Sign-in,

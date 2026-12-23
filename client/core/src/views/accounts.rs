@@ -144,6 +144,8 @@ pub struct OpenCode {
 /// One profile on one machine.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Profile {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub priority_key: String,
     /// `host + U+001F + id` (AccountCatalog::profileKey).
     pub key: String,
     pub host: ComputerId,
@@ -886,6 +888,7 @@ fn profile(entry: &FleetEntry, raw: &Value, state: &AccountsState) -> Profile {
         label: text(raw, "label"),
         native: flag(raw, "native"),
         agy_terminal: flag(raw, "agy_terminal"),
+        priority_key: text(raw, "priority_key"),
         installed,
         is_default: flag(raw, "is_default"),
         online,

@@ -341,6 +341,9 @@ pub(super) struct Switch<'a> {
     pub transfer: &'a switch::transfer::Prepared,
     pub restored: Option<&'a RestoredSource>,
     pub creation: bool,
+    /// Keep a visible title using this allocation's private terminal address.
+    pub address: Option<&'a launch_identity::Allocation>,
+    pub guard: Option<&'a dyn Fn(&Value) -> Result<()>>,
     pub archive_stage: Option<(&'a str, &'a session_action::Scope)>,
     #[cfg(target_os = "linux")]
     pub handoff: Option<(&'a mut switch::handoff::Handoff, &'a Value, &'a str)>,
@@ -475,7 +478,16 @@ fn start_in(
     };
     // Keep the requested label when its new identity can be published.
     // Otherwise the legacy fork chooses a free suffix among live and saved rows.
-    let target = if creation {
+    let address = switch.as_ref().and_then(|s| s.address);
+    let target = if let Some(allocation) = address {
+        let label = choose_name(name, tag, &Default::default())?;
+        let target = zerus_client_core::creation::addressed_name(&label, allocation.session())
+            .ok_or("Cannot reserve a separate Switch address")?;
+        if snapshot.contains_key(&target) || storage::label_taken(&target) {
+            return Err("The Switch address is occupied".into());
+        }
+        target
+    } else if creation {
         choose_name(name, tag, &Default::default())?
     } else {
         let mut occupied: std::collections::BTreeSet<String> = snapshot.keys().cloned().collect();
@@ -491,21 +503,25 @@ fn start_in(
     }
     // Allocate before either the native Kimi fork or terminal spawn. The
     // launch environment carries this exact identity into its own bootstrap.
-    let allocation=launch_identity::Allocation::fresh();
+    let fresh;
+    let allocation = match address {
+        Some(id) => id,
+        None => { fresh = launch_identity::Allocation::fresh(); &fresh }
+    };
     let observe_startup = cfg!(target_os = "linux") && account.is_some()
         && archive_id.is_none() && record["agent"] == "codex";
     let (terminal, count) = if creation {
         let layout =
             launch_identity::Layout::for_creation(&target, snapshot.contains_key(&target))?;
         let terminal = if layout == launch_identity::Layout::Id {
-            launch_identity::terminal_for_id(&target, &allocation, &snapshot)?
+            launch_identity::terminal_for_id(&target, allocation, &snapshot)?
         } else {
             target.clone()
         };
-        (terminal, layout.count(&allocation))
+        (terminal, layout.count(allocation))
     } else {
         let count = match &helper {
-            Some(helper) if observe_startup => {
+            Some(helper) if observe_startup || address.is_some() => {
                 helper.saved_count(allocation.session(), allocation.run())?
             }
             Some(helper) => helper.count(allocation.session(), allocation.run(), 0)?,
@@ -592,7 +608,7 @@ fn start_in(
     } else {
         helper.as_ref().map_or_else(
             || allocation.environment(),
-            |helper| helper.environment(&allocation),
+            |helper| helper.environment(allocation),
         )
     });
     for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "HERMES_HOME"] {
@@ -675,7 +691,7 @@ fn start_in(
                     #[cfg(unix)]
                     storage::owner_transfer::refuse_pending(&current)?;
                     let layout = launch_identity::Layout::for_creation(&target, snapshot.contains_key(&target))?;
-                    if layout.count(&allocation) != count {
+                    if layout.count(allocation) != count {
                         return Err(SOURCE_CHANGED.into());
                     }
                 } else if storage::label_taken(&target) {
@@ -687,6 +703,9 @@ fn start_in(
                     let (_, home) = crate::accounts::launch_home(&config, &account.id, &agent)
                         .map_err(|e| e.message)?;
                     if home != account.recorded_home { return Err(SOURCE_CHANGED.into()); }
+                }
+                if let Some(check) = switch.as_ref().and_then(|s| s.guard) {
+                    check(&current)?;
                 }
                 if archive_id.is_none() {
                     switch_preflight(&current, &snapshot, still_live, restored)?;

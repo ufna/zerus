@@ -371,6 +371,7 @@ fn maintenance_config_commit_does_not_settle_an_unknown_recovery_save() {
                 enabled: false,
                 rules: BTreeMap::new(),
                 session_limit_mode: "reset".into(),
+                account_priority: Default::default(),
                 delays: BTreeMap::new(),
             }),
             base: serde_json::Map::new(),

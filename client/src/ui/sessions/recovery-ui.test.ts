@@ -12,6 +12,13 @@ const waiting = () => ({
 });
 
 describe("recovery presentation", () => {
+  it("distinguishes a successful handoff from a manual quota error", () => {
+    const recovery = { ...waiting(), state: "succeeded", action: "switch_account", switch: { account: "next" } };
+    const view = recoveryView({ phase: "error", provider_error: { error_kind: "session_limit" }, recovery }, true, NOW, false, "", "");
+    expect(view).toMatchObject({ label: "Switched account", status: "Continuation sent on next", failure: false });
+    expect(view.now.visible).toBe(false);
+  });
+
   it("shows a reset wait with actions, budget and attempt history", () => {
     const job = waiting();
     expect(recoveryStatus(job, NOW)).toBe(`Waiting for reset at ${dayTime(NOW + 3600)}`);

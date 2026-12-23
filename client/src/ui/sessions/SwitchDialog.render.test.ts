@@ -34,6 +34,7 @@ vi.mock("../../store/catalog", () => ({
   catalog: { computers: {}, rows: { "claude-row": { accountId: "native-claude" }, "kimi-row": { accountId: "native-kimi" } } },
   agentKind: (agent: string) => agent,
 }));
+vi.mock("../../store/organization", () => ({ groupOf: () => "logical" }));
 vi.mock("../../store/machines", () => ({ machineCards: {} }));
 vi.mock("../components/FolderBrowser", () => ({ FolderBrowserDialog: () => null }));
 vi.mock("./actions-ui", () => ({ tagProblem: () => "" }));
@@ -83,6 +84,19 @@ describe("the Switch window", () => {
     expect(option("work@example.invalid").querySelector(".um-text")?.textContent).toBe("7d 83%");
     expect(option("Kimi").querySelector(".ns-usage")?.textContent).toBe("limits n/a");
     expect(option("Codex").querySelector(".ns-acc-mark")?.textContent).toBe("Signed out");
+  });
+
+  it("suggests the project’s first available alternative before other profiles", async () => {
+    const more = { provider: "claude", label: "Reserve", members: [member("backup", "claude", "Reserve")] };
+    vi.mocked(launchAccounts).mockResolvedValueOnce({
+      loaded: true, error: null, profiles: [], groups: [...groups(), more],
+      account_choices: { global: { claude: ["claude-work"] }, projects: { logical: { claude: ["native-claude", "backup"] } } },
+    } as never);
+    await open();
+    expect(selected()).toBe(option("Reserve"));
+    await choose("work@example.invalid");
+    send();
+    expect(perform).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ account_id: "claude-work" }));
   });
 
   it("keeps separate profiles of the same login distinguishable", async () => {

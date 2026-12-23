@@ -84,7 +84,8 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
   const failureObject = details.phase === "error" ? object(details.provider_error) : {};
   const state = text(job.state);
   const policyRefusal = failureObject.error_kind === "provider_policy";
-  const failure = policyRefusal || Object.keys(failureObject).length > 0 && (Object.keys(job).length === 0 || state === "succeeded" || resumed(job)
+  const switched = state === "succeeded" && job.action === "switch_account" && !!text(object(job.switch).account);
+  const failure = policyRefusal || !switched && Object.keys(failureObject).length > 0 && (Object.keys(job).length === 0 || state === "succeeded" || resumed(job)
     || failureObject.error_kind === "quota" || (failureObject.error_kind === "session_limit" && job.class !== "session_limit"));
   const active = (Object.keys(job).length > 0 && state !== "succeeded" && !resumed(job)) || Object.keys(failureObject).length > 0;
   const sessionLimit = failureObject.error_kind === "session_limit";
@@ -92,6 +93,7 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
   const reset = job.class === "session_limit" && job.session_limit_mode === "reset";
   let label = tr("Automatic recovery is not scheduled"), shortLabel = tr("Error"), tone: "warning" | "danger" = "danger";
   if (policyRefusal) { label = providerFailure(failureObject); shortLabel = tr("Request refused"); }
+  else if (switched) { label = tr("Switched account"); shortLabel = label; tone = "warning"; }
   else if (failure) { label = tr("Provider error"); shortLabel = tr("Error"); }
   else if (waiting || state === "dispatching" || state === "retrying") {
     label = waiting ? tr("Retry %1", clock(number(job.due_at))) : recoveryStatus(job, now);
@@ -102,7 +104,10 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
   else label = recoveryStatus(job, now);
 
   let status: string, detail: string, detailFull: string, help = "";
-  if (failure) {
+  if (switched && !policyRefusal) {
+    status = tr("Continuation sent on %1", text(object(job.switch).account));
+    detail = detailFull = tr("This is the original session. Follow the session on the new account in Sessions.");
+  } else if (failure) {
     status = providerFailure(failureObject);
     detailFull = text(failureObject.detail);
     detail = detailFull.length > 500 ? `${detailFull.slice(0, 500)}…` : detailFull;

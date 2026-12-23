@@ -109,6 +109,7 @@ pub(crate) mod resume_settlement_fixture;
 mod kimi_launch;
 mod provider_errors;
 mod recovery;
+pub(crate) use recovery::{account_priority, account_reset};
 mod service_worker;
 mod session_limits;
 pub(crate) mod session_id;

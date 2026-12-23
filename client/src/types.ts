@@ -679,6 +679,7 @@ export const emptyUsage = (provider = ""): Usage => ({
 export type MemberState = "ready" | "offline" | "not-installed" | "apikey" | "signed-out" | "keychain" | "desktop" | "unavailable" | "expired" | "checking" | "unknown";
 export interface OpenCodeInfo { providers: { label: string; connection: string; models: string }[]; truncated: boolean; stale_catalog_at: number | null; stopped: boolean }
 export interface Profile {
+  priority_key?: string;
   agy_terminal?: boolean;
   key: string; host: ComputerId; machine: string; id: string; label: string; provider: string;
   native: boolean; installed: boolean; is_default: boolean; home: string; auth_revision: string; online: boolean;
@@ -931,6 +932,7 @@ export type CreationAction = "resume" | "check" | "stop" | "hide" | "show";
 export type CreationEvent = CreationCard | { id: string; removed: true };
 /** New session's account rows of the dialog's computer (`screens.rs`). */
 export interface LaunchAccounts {
+  account_choices?: { global: Record<string, string[] | null>; projects: Record<string, Record<string, string[] | null>> };
   /** A catalog reply (good or failed) was filed since the dialog chose this computer. */
   loaded: boolean;
   /** "Could not load accounts: %1" for the last reply's failure; the rows stay the last good catalog's since then. */

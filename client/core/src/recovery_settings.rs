@@ -517,6 +517,8 @@ pub fn tick(
 /// mode and each class's delays as typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Form {
+    #[serde(default, skip_serializing_if = "crate::account_priority::Priority::is_empty")]
+    pub account_priority: crate::account_priority::Priority,
     pub enabled: bool,
     pub rules: BTreeMap<String, bool>,
     /// `reset` or `interval`.
@@ -556,6 +558,10 @@ pub fn form(envelope: &Map<String, Value>) -> Option<Form> {
         _ => "reset",
     };
     let mut form = Form {
+        account_priority: match policy.get("account_priority") {
+            Some(data) => serde_json::from_value(data.clone()).ok()?,
+            None => Default::default(),
+        },
         enabled: policy
             .get("enabled")
             .and_then(Value::as_bool)
@@ -620,6 +626,12 @@ pub fn policy(base: &Map<String, Value>, form: &Form) -> Result<Map<String, Valu
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    form.account_priority.validate()?;
+    if form.account_priority.is_empty() {
+        policy.remove("account_priority");
+    } else {
+        policy.insert("account_priority".into(), json!(form.account_priority));
+    }
     let mut schedules = Map::new();
     for (rule, _) in RULES {
         let text = form.delays.get(rule).map(String::as_str).unwrap_or("");
