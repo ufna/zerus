@@ -107,7 +107,7 @@ export const SECTIONS: readonly Section[] = [
   { group: agents, id: "modelservers", label: trNoop("Model servers"), icon: "cpu", component: ModelServersSection, topics: [
     topic(trNoop("Server root")), topic(trNoop("API key")), topic(trNoop("SSH host")),
   ] },
-  { group: agents, id: "priority", label: trNoop("Account priority"), icon: "list-filter", component: PrioritySection, refresh: refreshRecovery, topics: [
+  { group: agents, id: "priority", label: trNoop("Account priority"), icon: "list-ordered", component: PrioritySection, refresh: refreshRecovery, topics: [
     topic(trNoop("Use account priority"), "account-order"), topic(trNoop("Agent change")), topic(trNoop("Switch on limit")),
   ] },
   { group: agents, id: "claude-gateway", label: trNoop("Claude Code backend"), icon: "plug", component: ClaudeGatewaySection, topics: [

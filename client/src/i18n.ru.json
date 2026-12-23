@@ -2620,6 +2620,7 @@
   "Launch again…": "Запустить снова…",
   "Launch anyway": "Всё равно запустить",
   "Launch in another Windows session?": "Запустить в другом сеансе Windows?",
+  "Launch order and switching at usage limits": "Выбор при запуске и смена при лимите",
   "Launch record released": "Запись о запуске освобождена",
   "Launch was not confirmed. Check Sessions before trying again.": "Запуск не подтверждён. Перед повторной попыткой проверьте раздел «Сессии».",
   "Layer %1": "Слой %1",

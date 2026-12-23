@@ -157,6 +157,7 @@ export const QT_ICONS: Record<string, QtGlyph> = {
   // Project tasks (TasksView): a stage's icon is the icon of the action that moves a task there.
   "task-inbox": { body: `<path d="M4 13.5L6.5 6H17.5L20 13.5V19H4Z"/><path d="M4 13.5H8.5L10 16H14L15.5 13.5H20"/>` },
   "task-list": { body: `<path d="M4 6H20M4 11H20M4 16H14"/>` },
+  "list-ordered": { body: `<path d="M10 6H21M10 17H21M3 5L5 3.5V9M3 15.5C3 13 7 13 7 15.5C7 17 4.5 18.5 3 20H7"/>` },
   "task-list-add": { body: `<path d="M4 6H16M4 11H16M4 16H11M17.5 14V21M14 17.5H21"/>` },
   "task-clock": { body: `<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12L15 14"/>` },
   "task-check": { body: `<path d="M5 12L10 17L19 7"/>`, stroke: 2 },

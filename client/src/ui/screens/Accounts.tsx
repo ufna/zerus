@@ -738,14 +738,13 @@ export function AccountsScreen() {
         <div class="acct-panel">
           <div class="acct-toolbar">
             <CatalogHeader class="acct-head" title={tr("Accounts")}>
-              <span class="grow" />
               <button type="button" class="icon-btn acct-refresh" aria-label={tr("Refresh accounts")} aria-busy={view().busy} disabled={view().busy || managementBusy()}
                 title={view().busy ? tr("Updating accounts… %1 remaining", view().pending) : tr("Refresh accounts")} onClick={() => void loadAccounts(true)}>
                 <Show when={!view().busy} fallback={<Spinner />}><Icon name="refresh-cw" size={16} /></Show>
               </button>
-              <button type="button" class="btn primary catalog-add acct-header-add" aria-label={tr("Add account")} title={view().no_hosts ?? (allOffline() ? tr("All machines are offline") : tr("Add account"))}
+              <button type="button" class="btn primary acct-header-add" aria-label={tr("Add account")} title={view().no_hosts ?? (allOffline() ? tr("All machines are offline") : tr("Add account"))}
                 disabled={controlsDisabled() || allOffline() || managementBusy()} onClick={event=>{accountManagement.close();accountUsageKeys.close();accountManagement.clearNotice();accountUsageKeys.clearNotice();void accountSetup.open("add",event.currentTarget,"","",accountMachine());}}>
-                <Icon name="add" size={16} /><span>{tr("Add account")}</span>
+                <Icon name="add" size={16} /><span>{tr("Add account")}</span><span class="acct-add-short">{tr("Add")}</span>
               </button>
               <Show when={addTarget()}>{target =>
                 <button type="button" class="btn acct-header-add-key" data-usage-key-add aria-label={tr("Add key")}
@@ -758,8 +757,14 @@ export function AccountsScreen() {
                 </button>
               }</Show>
             </CatalogHeader>
-            <button type="button" class="btn small acct-priority" onClick={() => setPage("account-priority")}>
-              <Icon name="list-filter" size={15} />{tr("Account priority")}<span class="grow" /><Icon name="chevron-right" size={14} />
+            <button type="button" class="acct-priority" aria-label={tr("Account priority")} aria-describedby="acct-priority-description"
+              title={tr("Launch order and switching at usage limits")} onClick={() => setPage("account-priority")}>
+              <span class="acct-priority-icon"><Icon name="list-ordered" size={20} /></span>
+              <span class="acct-priority-label">
+                <strong>{tr("Account priority")}</strong>
+                <span id="acct-priority-description">{tr("Launch order and switching at usage limits")}</span>
+              </span>
+              <Icon name="chevron-right" size={18} />
             </button>
             <CatalogSearch label={tr("Search accounts")} value={query()} disabled={controlsDisabled()}
               onChange={value => { changed(); setQuery(value); }}

@@ -48,7 +48,7 @@ export function PriorityProjects(props: { policy: AccountPriority; current: stri
       <h2>{tr("Account priority")}</h2>
     </div>
     <button class="priority-link" aria-current={!props.current} onClick={() => props.choose("")}>
-      <Icon name="list-filter" size={15} />
+      <Icon name="list-ordered" size={15} />
       <span class="grow"><b>{tr("Global settings")}</b>
         <small class={props.policy.paused ? "priority-warn" : "priority-ok"}>{props.policy.paused ? tr("Priority off") : tr("Priority on")}</small>
       </span>

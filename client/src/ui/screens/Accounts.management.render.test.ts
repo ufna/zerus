@@ -5,6 +5,7 @@ import { render } from "solid-js/web";
 import { ViewMemory } from "../view-memory";
 import { accountEditApply, accountEditOpen } from "../../bridge";
 import * as accounts from "../../store/accounts";
+import * as ui from "../../store/ui";
 import { accountManagement } from "../../store/accountManagement";
 import * as notices from "../../store/notices";
 import { emptyAccounts, emptyUsage, type Account, type Profile } from "../../types";
@@ -41,6 +42,22 @@ function mount() {
   dispose = render(() => createComponent(AccountsScreen, {}), document.body.appendChild(document.createElement("div")));
   return (list: Account[]) => update({ ...view(), accounts: list });
 }
+
+it("keeps priority navigation available while refreshing and without any account hosts", () => {
+  const navigate = vi.spyOn(ui, "setPage").mockReturnValue("account-priority");
+  const [view, update] = createSignal({ ...emptyAccounts(), busy: true });
+  vi.spyOn(accounts, "accountsPage").mockImplementation(view);
+  dispose = render(() => createComponent(AccountsScreen, {}), document.body.appendChild(document.createElement("div")));
+  const priority = document.querySelector<HTMLButtonElement>(".acct-toolbar .acct-priority")!;
+  expect(priority.getAttribute("aria-label")).toBe("Account priority");
+  expect(priority.disabled).toBe(false);
+  priority.focus();
+  update({ ...emptyAccounts(), no_hosts: "No computers" });
+  expect(document.activeElement).toBe(priority);
+  expect(document.querySelector<HTMLButtonElement>(".acct-header-add")!.disabled).toBe(true);
+  priority.click();
+  expect(navigate).toHaveBeenCalledExactlyOnceWith("account-priority");
+});
 
 it("binds removal to the clicked profile, requires confirmation, then keeps success out of account details", async () => {
   const toast = vi.spyOn(notices, "toast").mockReturnValue(1);
