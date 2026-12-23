@@ -5,12 +5,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "../../../bridge";
 import { Icon } from "../../lib/icons";
-import { setPage } from "../../../store/ui";
+import { openPriority, priorityTarget, setPage, type PriorityTarget } from "../../../store/ui";
 import { Check, Group, Lines, SectionHead, Select } from "./ui";
 import { saveOutcome } from "./recovery-wait";
 import { tr, trNoop } from "../../../i18n";
 import { desktopService } from "../../../store/desktopService";
 import { maintenanceIntent, type RecoveryForm } from "../../../store/maintenance";
+import { priorityOrigin } from "./priority";
 import { AccountOrder } from "./AccountPriority";
 import { MaintenanceStatus, observeMaintenanceReceipt } from "./MaintenanceStatus";
 
@@ -42,9 +43,12 @@ export function refreshRecovery() {
 // navigation, including its original base for conflict detection on Save.
 let draft: { form: Form; base: Record<string, unknown>; request?: string } | undefined;
 
-export function PrioritySection() { return <RecoveryEditor priority />; }
+export function PrioritySection() {
+  const target = priorityTarget() ?? { from: "accounts" };
+  return <RecoveryEditor priority={target} />;
+}
 export function RecoverySection() { return <RecoveryEditor />; }
-function RecoveryEditor(props: { priority?: boolean }) {
+function RecoveryEditor(props: { priority?: PriorityTarget }) {
   const [view, setView] = createSignal<RecoveryView | undefined>();
   const [form, setForm] = createStore<Form>({ enabled: false, rules: {}, session_limit_mode: "reset", delays: {} });
   const [loaded, setLoaded] = createSignal(false);
@@ -282,6 +286,11 @@ function RecoveryEditor(props: { priority?: boolean }) {
     </div>
   </div>;
   if (props.priority) return <div class="priority-page">
+    <Show when={needsSetup() || !base()}>
+      <button class="btn ghost priority-return" onClick={() => setPage(props.priority!.from)}>
+        <Icon name="chevron-left" size={15} />{priorityOrigin(props.priority!.from)}
+      </button>
+    </Show>
     <Show when={!needsSetup()} fallback={setup()}>
       <Show when={!!base()} fallback={<div class="policy-setup">
         <h2>{tr("Account priority")}</h2>
@@ -292,7 +301,7 @@ function RecoveryEditor(props: { priority?: boolean }) {
         </Show>
         <Show when={view()?.error}><button type="button" class="btn" onClick={() => void reload()}>{tr("Retry")}</button></Show>
       </div>}>
-        <AccountOrder value={shown().account_priority} disabled={!usable()} recovery={shown().enabled && !!shown().rules.session_limit}
+        <AccountOrder target={props.priority} value={shown().account_priority} disabled={!usable()} recovery={shown().enabled && !!shown().rules.session_limit}
           change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
         {footer()}
       </Show>
@@ -303,7 +312,7 @@ function RecoveryEditor(props: { priority?: boolean }) {
         <SectionHead title={trNoop("Automatic recovery")} intro={tr("Shared by all connected machines. Agents finish their own retries first; recovery continues the same task.")} />
         <Group>
           <Check label={trNoop("Recover automatically after temporary failures")} checked={shown().enabled} disabled={!usable()} onChange={(v) => edit(() => setForm("enabled", v))} />
-          <div class="set-actions"><button class="btn small" onClick={() => void import("./sections").then(s => s.openSettings("priority"))}>{tr("Account priority")}</button></div>
+          <div class="set-actions"><button class="btn small" onClick={() => openPriority({ from: "settings" })}>{tr("Account priority")}</button></div>
         </Group>
         <div class="rec-rules"><For each={RULES}>{rule}</For></div>
         <div class="set-note"><Lines text={tr(HELP)} /></div>

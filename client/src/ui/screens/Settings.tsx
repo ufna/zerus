@@ -131,10 +131,11 @@ export function SettingsScreen() {
                   <div class="set-nav-heading eyebrow" aria-hidden="true">{tr(s.group)}</div>
                 </Show>
                 <button type="button" id={`set-nav-${s.id}`} role="tab" class="set-nav-item" classList={{ on: current().id === s.id }}
-                  aria-selected={current().id === s.id} tabindex={(focused() ?? current().id) === s.id ? 0 : -1} aria-controls="set-content"
+                  aria-selected={current().id === s.id} tabindex={(focused() ?? current().id) === s.id ? 0 : -1} aria-controls={s.id === "priority" ? undefined : "set-content"}
                   onFocus={() => setFocused(s.id)} onClick={() => select(s.id)}>
                   <Icon name={s.icon} size={16} stroke={1.8} />
                   <span>{tr(s.label)}</span>
+                  <Show when={s.id === "priority"}><Icon name="chevron-right" size={14} /></Show>
                 </button>
               </>}</For>
             </div>
@@ -146,6 +147,7 @@ export function SettingsScreen() {
                   <span>{tr(result.topic ?? result.section.label)}
                     <Show when={result.topic}><small>{tr(result.section.label)}</small></Show>
                   </span>
+                  <Show when={result.section.id === "priority"}><Icon name="chevron-right" size={14} /></Show>
                 </button>}
               </For>
             </div>

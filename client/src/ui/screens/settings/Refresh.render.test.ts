@@ -2,6 +2,7 @@
 import { createComponent, type Component } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
+import { openPriority, setPage } from "../../../store/ui";
 import { desktopService } from "../../../store/desktopService";
 import { refreshUpdates } from "../../../store/updates";
 import { emptyUpdatesView } from "../../../types";
@@ -43,6 +44,7 @@ function mount(section: Component, reply: (command: string, args?: Record<string
 it("asks once before connecting a new computer and does not invent an enabled policy", async () => {
   vi.spyOn(desktopService, "enabled").mockReturnValue(true);
   vi.spyOn(desktopService, "ready").mockReturnValue(true);
+  openPriority({ from: "settings" });
   let configured = false;
   const view = () => ({ needs_setup: !configured, known: configured, can_save: configured,
     has_machines: configured, status: "", saves: 0, order: configured ? [1, "host"] : undefined });
@@ -61,6 +63,7 @@ it("asks once before connecting a new computer and does not invent an enabled po
   });
   const connect = () => host.querySelector<HTMLButtonElement>(".policy-setup .primary");
   await vi.waitFor(() => expect(connect()?.disabled).toBe(false));
+  expect(host.querySelector(".priority-return")?.textContent).toContain("Settings");
   expect(host.textContent).not.toContain("Priority on");
   expect(host.textContent).not.toContain("Loading settings");
   expect(host.textContent).not.toContain("Save changes");
@@ -71,6 +74,8 @@ it("asks once before connecting a new computer and does not invent an enabled po
   await vi.waitFor(() => expect(configured).toBe(true));
   emit(view());
   await vi.waitFor(() => expect(host.textContent).toContain("Priority off"));
+  expect(host.querySelector(".priority-path button")?.textContent).toBe("Settings");
+  setPage("settings");
   expect(count("desktop_service_maintenance_configure")).toBe(1);
 });
 

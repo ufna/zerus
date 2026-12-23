@@ -4,20 +4,21 @@ import { tr, trNoop } from "../../../i18n";
 import { accountsPage, loadAccounts } from "../../../store/accounts";
 import { projectsPage, loadProjects } from "../../../store/projects";
 import type { AccountChain, AccountPriority, PriorityMode } from "../../../store/maintenance";
-import { setPage } from "../../../store/ui";
+import { setPage, type PriorityTarget } from "../../../store/ui";
 import { Icon } from "../../lib/icons";
 import { PriorityProjects } from "./PriorityProjects";
 import { agentLabel } from "../../sessions/switch-ui";
 import { Check, Switch, Select } from "./ui";
-import { agents, catalog, emptyPriority, mixed, mode, modeLabel, orderText, priorityDestination, machineNames, provider, preview, readiness } from "./priority";
+import { agents, catalog, emptyPriority, mixed, mode, modeLabel, orderText, priorityOrigin, machineNames, provider, preview, readiness } from "./priority";
 
 const empty: AccountChain = { order: [], switch_on_limit: false };
 const modes: PriorityMode[] = ["inherit", "custom", "off"];
 
 export function AccountOrder(props: {
-  value?: AccountPriority; disabled: boolean; recovery: boolean; change(value: AccountPriority): void;
+  target?: PriorityTarget; value?: AccountPriority; disabled: boolean; recovery: boolean; change(value: AccountPriority): void;
 }) {
-  const target = priorityDestination();
+  const target = props.target;
+  const from = target?.from ?? "accounts";
   const [project, selectProject] = createSignal(target?.project ?? "");
   const [agent, selectAgent] = createSignal(target?.agent ?? "codex");
   const [computer, pick] = createSignal<string>();
@@ -78,12 +79,16 @@ export function AccountOrder(props: {
     (await import("../../../store/organization")).setProjectToShow(id);
     setPage("projects");
   };
-  let body!: HTMLElement;
+  let body!: HTMLElement, browseButton!: HTMLButtonElement;
+  function closeBrowser() {
+    browse(false);
+    queueMicrotask(() => browseButton.focus());
+  }
   function choose(id: string, start: string) {
     confirmDelete(false);
     selectProject(id);
     selectAgent(start);
-    browse(false);
+    if (browsing()) closeBrowser();
     body.scrollTop = 0;
   }
   function write(next?: AccountChain) {
@@ -123,21 +128,20 @@ export function AccountOrder(props: {
   let list: HTMLOListElement | undefined;
   let dragging = "";
   return <div class="priority-layout" classList={{ browsing: browsing() }} data-setting="account-order">
-    <PriorityProjects policy={priority()} current={project()} choose={id => choose(id, agent())} />
+    <PriorityProjects from={from} browsing={browsing()} close={closeBrowser} policy={priority()} current={project()} choose={id => choose(id, agent())} />
     <section class="priority-body" ref={body}>
       <div class="priority-content">
         <header class="priority-head">
           <div class="grow">
             <div class="priority-path">
-              <button onClick={() => setPage("accounts")}>{tr("Accounts")}</button>
+              <button onClick={() => setPage(from)}><Icon name="chevron-left" size={13} />{priorityOrigin(from)}</button>
               <span>/</span><button onClick={() => choose("", agent())}>{tr("Account priority")}</button>
-              <Show when={project()}><span>/</span>{tr("Project")}</Show>
             </div>
             <h1>{title()}</h1>
           </div>
-          <button class="btn priority-browse" onClick={() => browse(!browsing())}><Icon name="folder" size={15} />{tr("Projects")}</button>
+          <button class="btn priority-browse" ref={browseButton} onClick={() => browse(true)}><Icon name="folder" size={15} />{tr("Choose a project")}</button>
           <Show when={projectInfo()?.accessible}>
-            <button class="btn priority-project-settings" onClick={() => void openProject()}><Icon name="folder" size={15} />{tr("Project settings")}</button>
+            <button class="btn priority-project-settings" onClick={() => void openProject()}><Icon name="settings" size={15} />{tr("Project settings")}</button>
           </Show>
         </header>
         <Show when={unavailable()}>

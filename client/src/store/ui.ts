@@ -37,6 +37,17 @@ const initialPage = PAGES.find((p) => p === params.get("page")) ?? "sessions";
 export const [page, setPage] = createSignal<Page>(
   initialPage === "settings" && params.get("section") === "priority" ? "account-priority" : initialPage,
 );
+// Keep the return path only for this visit, even during setup or lazy loading.
+export type PriorityTarget = { from: "settings" | "projects" | "accounts"; project?: string; agent?: string };
+const [priorityTarget, setPriorityTarget] = createSignal<PriorityTarget>();
+export { priorityTarget };
+export function openPriority(target: PriorityTarget) {
+  batch(() => {
+    setPriorityTarget(target);
+    setPage("account-priority");
+  });
+}
+createEffect(() => { if (page() !== "account-priority") setPriorityTarget(undefined); });
 // An Accounts shortcut applies to just this visit, even if a lazy import is
 // still loading when the user leaves. Ordinary visits restore the standalone report.
 export type UsageProfile = Pick<Profile, "id" | "provider" | "label" | "machine"> & { host?: string };

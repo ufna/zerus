@@ -5,9 +5,10 @@ import { inTauri } from "../../../bridge";
 import { tr } from "../../../i18n";
 import { accountsPage, loadAccounts } from "../../../store/accounts";
 import type { RecoveryForm } from "../../../store/maintenance";
-import { Icon } from "../../lib/icons";
+import { openPriority } from "../../../store/ui";
+import { AgentGlyph, Icon } from "../../lib/icons";
 import { agentLabel } from "../../sessions/switch-ui";
-import { agents, catalog, editPriority, emptyPriority, mixed, mode, modeLabel, orderText, provider } from "./priority";
+import { agents, catalog, emptyPriority, mixed, mode, modeLabel, orderText, provider } from "./priority";
 
 // The project page shows only the saved policy. Its Edit links reuse the
 // recovery writer, so there is no second draft or independent save path.
@@ -23,7 +24,6 @@ export function projectPriority() {
         if (!closed && request === generation) set(result.form ?? undefined);
       }, () => {});
     };
-    void loadAccounts().catch(() => {});
     let last = "";
     void listen<{ order?: unknown }>("recovery-changed", ({ payload }) => {
       const current = JSON.stringify(payload?.order);
@@ -42,15 +42,20 @@ export function projectPriority() {
 }
 
 export function ProjectPriority(props: { id: string; form?: RecoveryForm }) {
+  onMount(() => { if (inTauri()) void loadAccounts().catch(() => {}); });
+  const edit = (agent = "codex") => openPriority({ from: "projects", project: props.id, agent });
   const policy = () => props.form?.account_priority ?? emptyPriority;
   const paused = () => policy().paused || policy().paused_projects?.includes(props.id);
   return <section class="catalog-box proj-priority">
     <div class="catalog-actions">
-      <strong class="grow">{tr("Account priority")}</strong>
+      <strong class="grow">{tr("Saved account order")}</strong>
       <Show when={paused()}><span class="priority-warn">{policy().paused ? tr("Paused globally") : tr("Priority paused")}</span></Show>
-      <button class="btn small" onClick={() => editPriority(props.id, "codex")}>{tr("Configure")}</button>
+      <button class="btn small" onClick={() => edit()}><Icon name="list-ordered" size={14} />{tr("Edit priority")}</button>
     </div>
-    <Show when={props.form} fallback={<span class="muted">{tr("Waiting for account settings")}</span>}>
+    <p class="muted">{!props.form ? tr("Open account priority to check the shared settings.")
+      : paused() ? tr("New sessions use the machine default. The saved orders below are paused.")
+      : tr("Select an agent to edit its order for this project.")}</p>
+    <Show when={props.form}>
       <For each={agents}>{agent => {
         const scope = () => mode(policy(), props.id, agent);
         const chain = () => scope() === "inherit" ? policy().global[agent] : policy().projects[props.id]?.[agent];
@@ -58,17 +63,22 @@ export function ProjectPriority(props: { id: string; form?: RecoveryForm }) {
         const active = () => scope() !== "off" && !paused() && props.form?.enabled && props.form.rules.session_limit &&
           (chain()?.order.filter(id => chain()?.allow_agent_change || provider(agent, id) === agent).length ?? 0) > 1;
         const changes = () => mixed(agent, chain()?.order ?? []);
-        return <button class="proj-priority-row" onClick={() => editPriority(props.id, agent)}>
-          <b>{agentLabel(agent)}</b><span>{modeLabel(scope())}</span>
-          <span class="grow ell" title={orderText(chain()?.order ?? [], agent, entries())}>
-            {scope() !== "off" && chain()?.order.length ? orderText(chain()!.order, agent, entries()) : tr("Machine default")}
+        const order = createMemo(() => scope() !== "off" && chain()?.order.length
+          ? orderText(chain()!.order, agent, entries()) : tr("Machine default"));
+        return <button class="proj-priority-row" onClick={() => edit(agent)}>
+          <span class="proj-agent"><AgentGlyph agent={agent} size={19} /><b>{agentLabel(agent)}</b></span>
+          <span class="proj-order">
+            <span class="catalog-actions">
+              <b classList={{ "priority-ok": scope() === "custom" }}>{modeLabel(scope())}</b>
+              <Show when={scope() !== "off" && chain()?.switch_on_limit}>
+                <span class="muted">{active() ? tr("Switch on limit") : tr("Switch inactive")}</span>
+              </Show>
+              <Show when={scope() !== "off" && changes()}>
+                <span class="priority-warn"><Icon name="triangle-alert" size={14} />{active() && chain()?.switch_on_limit && chain()?.allow_agent_change ? tr("Agent change") : tr("Agent change off")}</span>
+              </Show>
+            </span>
+            <span class="muted proj-order-text" title={order()}>{order()}</span>
           </span>
-          <Show when={scope() !== "off" && chain()?.switch_on_limit}>
-            <span class="muted">{active() ? tr("Switch on limit") : tr("Switch inactive")}</span>
-          </Show>
-          <Show when={scope() !== "off" && changes()}>
-            <span class="priority-warn"><Icon name="triangle-alert" size={14} />{active() && chain()?.allow_agent_change ? tr("Agent change") : tr("Agent change off")}</span>
-          </Show>
           <Icon name="chevron-right" size={14} />
         </button>;
       }}</For>

@@ -3,7 +3,7 @@ import type { Account, AccountHost, Profile } from "../../../types";
 import type { AccountPriority, PriorityMode } from "../../../store/maintenance";
 import { agentLabel } from "../../sessions/switch-ui";
 
-export const agents = ["codex", "claude", "kimi"];
+export const agents = ["codex", "claude", "kimi"] as const;
 export const emptyPriority: AccountPriority = { global: {}, projects: {} };
 export const provider = (start: string, value: string) => /^(codex|claude|kimi):/.exec(value)?.[1] ?? start;
 export const mixed = (start: string, order: string[]) => order.some(id => provider(start, id) !== start);
@@ -17,20 +17,28 @@ export function mode(policy: AccountPriority, project: string, start: string): P
 export function modeLabel(key: PriorityMode) {
   return key === "custom" ? tr("Custom order") : key === "inherit" ? tr("Global order") : tr("No priority");
 }
+export function hasOverride(policy: AccountPriority, id: string) {
+  return agents.some(agent => mode(policy, id, agent) !== "inherit");
+}
+
 export function projectBadge(policy: AccountPriority | undefined, id: string) {
   if (!policy) return "";
   if (policy.paused_projects?.includes(id)) return tr("Priority paused");
-  const rules = policy.projects[id];
-  if (!rules) return "";
-  const overrides = Object.keys(rules).filter(agent => mode(policy, id, agent) !== "inherit");
-  return overrides.length ? tr("Priority for %1", overrides.map(agentLabel).join(", ")) : tr("Saved order");
+  if (!policy.projects[id]) return "";
+  const summary = agents.filter(a => mode(policy, id, a) !== "inherit")
+    .map(a => mode(policy, id, a) === "off" ? tr("No priority for %1", agentLabel(a)) : tr("%1 custom", agentLabel(a)));
+  return summary.join(", ") || tr("Saved order");
+}
+
+export function priorityOrigin(from: string) {
+  return from === "projects" ? tr("Projects") : from === "settings" ? tr("Settings") : tr("Accounts");
 }
 
 interface Entry { name: string; machines: string[]; members: Profile[]; plan: string; alias?: boolean }
 export function catalog(accounts: Account[], start: string) {
   const options = new Map<string, Entry>();
   for (const account of accounts) {
-    if (!agents.includes(account.provider)) continue;
+    if (!agents.some(agent => agent === account.provider)) continue;
     for (const m of account.members) {
       const key = m.priority_key || m.id;
       const id = account.provider === start ? key : account.provider + ":" + key;
@@ -99,18 +107,4 @@ export function preview(order: string[], start: string, entries: ReturnType<type
 export function orderText(order: string[], start: string, entries: ReturnType<typeof catalog>) {
   return order.map(id => agentLabel(provider(start, id)) + " " +
     (entries.get(id)?.name ?? tr("Unavailable (%1)", id.slice(0, 20)))).join(" → ");
-}
-
-// Consume the destination once. Later visits from Accounts start at Global.
-let destination: { project: string; agent: string } | undefined;
-export function editPriority(project: string, agent: string) {
-  void import("./sections").then(({ openSettings }) => {
-    destination = { project, agent };
-    openSettings("priority");
-  });
-}
-export function priorityDestination() {
-  const target = destination;
-  destination = undefined;
-  return target;
 }
