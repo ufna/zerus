@@ -10,8 +10,10 @@
   .goto-empty { color: var(--z-color-dim); justify-content: center; }
 
   dialog.shortcut-help { width: min(580px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px)); }
+  .shortcut-help .dlg-body { flex: 1; display: flex; flex-direction: column; }
   .shortcut-help-filter { width: 100%; margin-bottom: 8px; }
-  .shortcut-help-list { max-height: 480px; overflow-y: auto; }
+  .shortcut-help-list { flex: 1; overflow-y: auto; }
+  .shortcut-help-list > [role="status"] { margin: 16px 0; text-align: center; }
   .shortcut-help-terminal { margin: 10px 0 0; }
   .sc-group { margin: 6px 0 12px; }
   .sc-group .kv { grid-template-columns: 1fr auto; }
