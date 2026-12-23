@@ -4,21 +4,23 @@
 //   --title "Zerus Projects readiness regression (synthetic)"
 import { render } from "solid-js/web";
 import { catalogScrollClearance } from "./catalogScroll";
-import { setProjectsPage } from "../store/projects";
+import { projectsPage, setProjectsPage } from "../store/projects";
 import { emptyAccounts, emptyBatch, emptyProjects, type Project } from "../types";
 import "../ui/styles/base.css";
 import "../ui/styles/app.css";
+import "../ui/styles/sessions.css";
 import "../ui/styles/screens.css";
 import "../ui/styles/priority.css";
 
 const failures: string[] = [], calls: string[] = [];
-const allowed = new Set(["accounts_view", "recovery_load", "recovery_reload", "pending_read_marks", "attention_marks", "cancel_content_search", "settings_get", "new_session_context"]);
+const allowed = new Set(["projects_view", "accounts_view", "recovery_load", "recovery_reload", "pending_read_marks", "attention_marks", "cancel_content_search", "settings_get", "new_session_context"]);
 const check = (value: unknown, message: string) => { if (!value) failures.push(message); };
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const report = (value: unknown) => (window as unknown as { webkit: { messageHandlers: { result: { postMessage(text: string): void } } } }).webkit.messageHandlers.result.postMessage(JSON.stringify(value));
 Object.assign(window, { __TAURI_INTERNALS__: { transformCallback: () => 1, invoke: async (command: string) => {
   if (command === "plugin:event|listen") return 1;
   calls.push(command);
+  if (command === "projects_view") return projectsPage();
   if (command === "accounts_view") return emptyAccounts();
   if (command === "recovery_reload") return null;
   if (command === "recovery_load") return { form: { enabled: false, rules: {}, account_priority: {
@@ -31,6 +33,42 @@ Object.assign(window, { __TAURI_INTERNALS__: { transformCallback: () => 1, invok
   if (command === "new_session_context") return { branch: "work-example", own_windows_session: null, build_style: "posix", remembered: { agent: "claude", accounts: {}, open_terminal: false }, swarm: "" };
   failures.push(`Unexpected synthetic IPC: ${command}`); throw Error(`Unexpected synthetic IPC: ${command}`);
 } } });
+
+async function checkPriorityWidth() {
+  const { AccountOrder } = await import("../ui/screens/settings/AccountPriority");
+  const { priorityTarget, setSessionsWidth } = await import("../store/ui");
+  const editor = document.body.appendChild(document.createElement("div"));
+  editor.className = "priority-page";
+  editor.style.cssText = "position:fixed;inset:0";
+  const dispose = render(() => <AccountOrder target={priorityTarget()} disabled={false} recovery={false}
+    change={() => failures.push("Resizing changed the policy")} />, editor);
+  const width = (selector: string) => document.querySelector<HTMLElement>(selector)!.offsetWidth;
+  try {
+    for (const value of [270, 427, 800]) {
+      setSessionsWidth(value);
+      await frame();
+      const expected = Math.min(value, width(".projects") - 320);
+      check(width(".priority-side") === expected && width(".projects .catalog-sidebar") === expected,
+        `Shared sidebar width at ${value}`);
+      for (const selector of [".catalog-search", ".proj-item.on", ".sp-resize"]) {
+        check(width(".priority-side " + selector) === width(".projects " + selector), `Matching ${selector} width at ${value}`);
+      }
+    }
+    editor.style.width = "400px";
+    await frame();
+    editor.querySelector<HTMLButtonElement>(".priority-browse")!.click();
+    await frame();
+    check(width(".priority-side") === 400 && !width(".priority-side .sp-resize"), "Compact picker uses all available space");
+    editor.querySelector<HTMLButtonElement>(".priority-side-close")!.click();
+    editor.style.width = "";
+    await frame();
+    check(width(".priority-side") === width(".projects .catalog-sidebar"), "Restores the shared width after compact mode");
+  } finally {
+    dispose();
+    editor.remove();
+    setSessionsWidth(undefined);
+  }
+}
 
 async function run() {
   const organization = await import("../store/organization");
@@ -95,6 +133,7 @@ async function run() {
     agent.click();
     check(page() === "account-priority" && priorityTarget()?.project === "other" && priorityTarget()?.agent === "claude",
       "project routes directly to the chosen agent");
+    await checkPriorityWidth();
     setPage("projects");
     check(!priorityTarget(), "the next visit starts without a stale project");
     key(button("Account priority"), "Home"); await frame();
