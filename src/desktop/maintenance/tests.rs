@@ -614,3 +614,72 @@ fn historical_ui_policy_cache_is_carried_without_manufacturing_a_machine_card() 
     assert_eq!(f.runtime.status()["recovery"]["current_origin"], false);
     assert!(f.runtime.jobs.is_empty());
 }
+
+#[test]
+fn three_stalled_workers_do_not_block_a_local_save_with_hundreds_of_peers() {
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let count = blocked.clone();
+    let release = Arc::new(AtomicBool::new(false));
+    let gate = release.clone();
+    let mut f = Fixture::new(Arc::new(move |work, _, _| {
+        let Work::Recovery(call) = work else { panic!() };
+        if !call.host.is_empty() {
+            count.fetch_add(1, Ordering::SeqCst);
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until && !gate.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            return Answer::Recovery(Err("offline".into()));
+        }
+        let rev = if call.op == recovery::Op::Set { 2 } else { 1 };
+        Answer::Recovery(Ok(
+            json!({"order":[rev,"fixture"],"policy":{"enabled":false,"delays":[30,-1]}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ))
+    }));
+    f.configure(Value::Null, json!({"policy":null,"base":{}}));
+    let peers: Vec<_> = (0..500).map(|n| format!("peer{n}")).collect();
+    let mut broker = feed::Broker::new(&f.runtime.epoch);
+    let producer = broker.claim_internal().unwrap();
+    for packet in [
+        feed::Packet::LegacyBegin {
+            computer: String::new(),
+            generation: 1,
+            metadata: json!({"peers":peers,"local_sessions":true}),
+            rows: 0,
+            pages: 1,
+        },
+        feed::Packet::LegacyPage {
+            computer: String::new(),
+            generation: 1,
+            index: 0,
+            items: vec![],
+        },
+        feed::Packet::LegacyComplete {
+            computer: String::new(),
+            generation: 1,
+        },
+    ] {
+        broker.apply(&mut f.store, &producer, &packet).unwrap();
+        f.runtime.observe_fixture(&f.store, &packet);
+    }
+    assert_eq!(broker.expected().unwrap().len(), 501);
+    f.settle(|r| r.sync.can_save() && blocked.load(Ordering::SeqCst) == BACKGROUND);
+    let base = f.runtime.sync.envelope().clone();
+    let form = recovery::form(&base).unwrap();
+    let edit = json!({"policy":form,"base":base});
+    let save = f.configure(Value::Null, edit.clone());
+    let original = save["request_id"].as_str().unwrap();
+    assert_eq!(save["recovery_save"], "unknown");
+    f.settle(|r| r.stored.as_ref().unwrap().receipts[original].recovery_save == "saved");
+    assert_eq!(f.runtime.sync.counts(), [1, 501]);
+    assert_eq!(
+        f.configure(Value::Null, edit)["code"],
+        "maintenance_policy_changed"
+    );
+    f.runtime.request_stop();
+    release.store(true, Ordering::Release);
+    f.settle(|r| r.drained());
+}

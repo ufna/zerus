@@ -9599,6 +9599,13 @@ limits:
 ## Account priority
 
 Open **Accounts → Account priority** or **Settings → Account priority**.
+Use **Global settings** or find a project in the left pane. **Overrides**
+shows projects with a custom order, an opt-out or a project pause across
+all agents. Select a computer below the order to preview the next launch.
+The preview uses that computer's last reported sign-in and limit checks.
+An offline computer or an older host without those checks cannot confirm
+the selection. Changing the preview computer leaves the policy alone.
+
 Choose the starting agent and add accounts. Move an account with the arrows,
 by dragging, or with Alt+Up or Alt+Down. The first entry must use the starting
 agent. The launcher always stays with that agent and skips other types in the
@@ -9606,13 +9613,29 @@ order. A different agent can take over later only with separate permission.
 The launch order works even with automatic recovery off.
 
 **Use account priority** pauses or resumes automatic selection and switching
-everywhere. **Use priority in this project** does the same for one project.
+everywhere. The switch at the top of a project does the same for that project.
 Each starting agent in a project can use **Global order**, **Custom order** or
 **No priority**. A new custom order copies the global list once, with switching
 off. Inheritance follows the global switching permissions too. Changing modes
 or pausing keeps the custom order and its permissions. **Delete custom order**
 removes them after confirmation. The Projects screen shows the saved choices
 and opens this same editor. Priority and recovery share a draft and one Save.
+
+**Save changes** writes once on this computer when it runs agents. A
+control-only console needs one reachable agent host with the current
+policy. The local service reserves capacity for the write even while other
+machines are being polled. It confirms the original request independently
+of replication. The client checks that receipt automatically. **Check result**
+only looks up an unresolved receipt and never repeats the write.
+
+Zerus queues background checks by computer, with up to three remote calls
+at a time. Each reachable computer can catch up independently. Offline
+computers keep their last settings until they reconnect. The live session
+catalog still has 64 simultaneous source slots, including this computer.
+That limit does not truncate the directory used for settings replication.
+The newest revision wins, with writer identity breaking ties. If another
+version arrives during editing, use **Show saved** and **Show draft** to
+compare. Discarding the shared draft requires confirmation.
 
 An explicit account takes precedence. Otherwise New session and new CLI
 launches use the project's order, then the global order if the project has

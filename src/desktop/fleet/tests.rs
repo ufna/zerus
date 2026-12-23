@@ -463,9 +463,12 @@ fn local_metadata_admits_aliases_but_peer_metadata_cannot_and_capacity_is_explic
     assert!(!runtime
         .computers
         .contains_key(&ComputerId("foreign".into())));
-    let too_many: Vec<_> = (0..64).map(|n| json!(format!("peer-{n}"))).collect();
+    let mut too_many: Vec<_> = (0..500).map(|n| json!(format!("peer-{n}"))).collect();
+    too_many.push(json!("peer"));
     runtime.set_peers(&too_many);
     assert_eq!(runtime.status()["error"], "fleet_source_capacity");
+    assert_eq!(runtime.desired.len(), source::SOURCES - 1);
+    assert!(runtime.desired.contains("peer"));
     assert_eq!(runtime.computers.len(), 2);
     runtime.set_peers(&[]);
     let retirement = next(&mut runtime);

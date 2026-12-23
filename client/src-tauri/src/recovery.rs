@@ -59,7 +59,7 @@ impl Inner {
         let current = projected.ready && projected.current_origin;
         json!({"status":projected.status,"error":projected.error,"busy":current && projected.busy,
             "can_save":current && projected.can_save,"known":current && projected.known,"has_machines":current && projected.has_machines,
-            "has_policy":projected.has_policy,"saves":projected.saves})
+            "has_policy":projected.has_policy,"saves":projected.saves,"order":projected.envelope.get("order")})
         // This only enables the form. The authenticated native sender and
         // service mutation boundary still admit the actual Save intent.
     }
@@ -109,6 +109,7 @@ fn view(sync: &RecoverySync) -> Value {
         "has_machines": sync.has_machines(),
         "has_policy": !sync.envelope().is_empty(),
         "saves": sync.saves(),
+        "order": sync.envelope().get("order"),
     })
 }
 

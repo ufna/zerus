@@ -397,11 +397,27 @@ impl Runtime {
                 self.error = Some("invalid_fleet_peer");
                 return;
             };
-            if desired.len() == source::SOURCES - 1 && !desired.contains(alias) {
-                self.error = Some("fleet_source_capacity");
-                return;
-            }
             desired.insert(alias.to_owned());
+        }
+        // Keep existing live subscriptions, then fill free stream slots.
+        // Never discard the local metadata or retain removed aliases just
+        // because the directory is larger than the live catalog.
+        let capacity = source::SOURCES - 1;
+        let over = desired.len() > capacity;
+        if over {
+            let mut selected: BTreeSet<_> = self
+                .computers
+                .keys()
+                .filter(|id| !id.is_local() && desired.contains(&id.0))
+                .map(|id| id.0.clone())
+                .collect();
+            for alias in desired {
+                if selected.len() >= capacity {
+                    break;
+                }
+                selected.insert(alias);
+            }
+            desired = selected;
         }
         self.desired = desired;
         let removed: Vec<_> = self
@@ -422,7 +438,7 @@ impl Runtime {
             }
             self.retiring.push(old.handle);
         }
-        self.error = None;
+        self.error = over.then_some("fleet_source_capacity");
     }
 
     fn admit_peers(&mut self) {

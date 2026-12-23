@@ -27,6 +27,8 @@ describe("screens wiring", () => {
     expect(screenOf("sessions", false)).toBeUndefined();
     expect(screenOf("analytics", false)).toBeUndefined();
     expect(screenOf("accounts", true)).toBeUndefined();
+    expect(screenOf("account-priority", false)).toBe("accounts");
+    expect(screenOf("account-priority", true)).toBeUndefined();
   });
 
   it("tells the hub which screen shows and pulls it", async () => {

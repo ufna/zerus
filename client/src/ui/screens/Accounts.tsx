@@ -758,7 +758,7 @@ export function AccountsScreen() {
                 </button>
               }</Show>
             </CatalogHeader>
-            <button type="button" class="btn small acct-priority" onClick={() => void import("./settings/sections").then(({ openSettings }) => openSettings("priority"))}>
+            <button type="button" class="btn small acct-priority" onClick={() => setPage("account-priority")}>
               <Icon name="list-filter" size={15} />{tr("Account priority")}<span class="grow" /><Icon name="chevron-right" size={14} />
             </button>
             <CatalogSearch label={tr("Search accounts")} value={query()} disabled={controlsDisabled()}

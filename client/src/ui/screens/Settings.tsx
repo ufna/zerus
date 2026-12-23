@@ -4,7 +4,7 @@ import { Dynamic } from "solid-js/web";
 import { CatalogHeader, CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
 import { Icon } from "../lib/icons";
-import { available, section, setSection, settingsDestination, type SectionId } from "./settings/sections";
+import { available, openSettings, section, setSection, settingsDestination, type SectionId } from "./settings/sections";
 import { settingsIndex, type SettingsResult } from "./settings/search";
 import { tr } from "../../i18n";
 import { teams } from "../../store/teams";
@@ -71,6 +71,7 @@ export function SettingsScreen() {
 
   const select = (id: SectionId) => {
     // A match on the current page is a scroll, not a request to reload a form.
+    if (id === "priority") { openSettings(id); return; }
     if (section() !== id) { setSection(id); return; }
     leaveSearch();
     reset();

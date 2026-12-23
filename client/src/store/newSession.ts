@@ -253,6 +253,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   let preferredAgent = requestedAgent || (agents.includes(lastAgent) || lastAgent === "sh" ? lastAgent : "codex");
   let preferredAccount = "";
   let accountPreset = false;
+  let resetByComputer = false;
   let projectExplicit = false;
   let swarm = "";
   const branch = context.branch;
@@ -311,11 +312,16 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     const project = accountChoices.projects[projectId()];
     const custom = project && Object.hasOwn(project, provider);
     const order = custom ? project[provider] : accountChoices.global[provider];
+    const ranks = accountChoices.first_rank;
+    const rank = (custom ? ranks?.projects?.[projectId()] : ranks?.global)?.[provider];
+    const source = accountPreset ? tr("Manual choice") : !order ? tr("Usual default") : custom ? tr("Project order") : tr("Global order");
+    const selected = !accountPreset && rank && order?.[0] === id
+      ? tr("%1 selects #%2. Earlier entries are unavailable here.", source, rank) : source;
     const warnings = accountChoices.agent_changes;
     const changes = (custom ? warnings?.projects?.[projectId()] : warnings?.global)?.[provider]?.[id];
     return {
       manualPriority: accountPreset,
-      priorityHint: accountPreset ? tr("Manual choice") : !order ? tr("Usual default") : custom ? tr("Project order") : tr("Global order"),
+      priorityHint: resetByComputer && !accountPreset ? tr("Computer changed. %1", selected) : selected,
       agentChange: changes?.length ? tr("At a usage limit the agent may change from %1 to %2.", agentLabel(provider), changes.map(agentLabel).join(", ")) : undefined,
     };
   }
@@ -489,6 +495,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
 
   function machineChanged() {
     prefillRequest = 0;
+    resetByComputer = accountPreset;
     accountPreset = false;
     loadFolders();
   }
@@ -882,6 +889,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     accountIndex = index;
     preferredAgent = agent();
     preferredAccount = account();
+    resetByComputer = false;
     accountPreset = true;
     updateModels();
     updateForm();
@@ -889,6 +897,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
 
   function selectAccount(id: string) {
     preferredAccount = id || `native-${preferredAgent}`;
+    resetByComputer = false;
     accountPreset = true;
     updateAccounts();
   }

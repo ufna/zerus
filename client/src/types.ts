@@ -680,6 +680,7 @@ export type MemberState = "ready" | "offline" | "not-installed" | "apikey" | "si
 export interface OpenCodeInfo { providers: { label: string; connection: string; models: string }[]; truncated: boolean; stale_catalog_at: number | null; stopped: boolean }
 export interface Profile {
   priority_key?: string;
+  priority_state?: "available" | "signed-out" | "missing" | "not-installed" | "limited" | "unknown";
   agy_terminal?: boolean;
   key: string; host: ComputerId; machine: string; id: string; label: string; provider: string;
   native: boolean; installed: boolean; is_default: boolean; home: string; auth_revision: string; online: boolean;
@@ -935,6 +936,7 @@ export interface LaunchAccounts {
   account_choices?: {
     global: Record<string, string[] | null>;
     projects: Record<string, Record<string, string[] | null>>;
+    first_rank?: { global?: Record<string, number>; projects?: Record<string, Record<string, number>> };
     agent_changes?: { global?: Record<string, Record<string, string[]>>; projects?: Record<string, Record<string, Record<string, string[]>>> };
   };
   /** A catalog reply (good or failed) was filed since the dialog chose this computer. */

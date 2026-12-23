@@ -35,10 +35,11 @@ describe("authenticated maintenance intents", () => {
     const read = vi.fn(async () => receipt("original", true));
     const load = vi.fn(async () => configuration());
     const intent = createMaintenanceIntent({ configuration: load, send, read }, () => "original");
-    await expect(intent.submit(edit())).rejects.toThrow("not confirmed");
+    const saving = intent.submit(edit());
     await expect(intent.submit()).rejects.toThrow("previous settings change");
     expect(intent.pending()).toEqual({ id: "original", recoveryEdit: true });
-    await intent.check();
+    expect(intent.error()).toBe("");
+    expect((await saving).state).toBe("applied");
     expect(intent.pending()).toBeUndefined();
     expect(send).toHaveBeenCalledOnce();
     expect(load).toHaveBeenCalledOnce();
@@ -80,4 +81,24 @@ describe("authenticated maintenance intents", () => {
     expect(local.blocked()).toBe(false);
     expect(send).toHaveBeenCalledOnce();
   });
+});
+
+it("bounds automatic lookups, keeps the exact intent after timeout and never repeats a write", async () => {
+  vi.useFakeTimers();
+  try {
+    const reserved = { ...receipt("only", true), pending: true, recovery_save: "unknown" };
+    const send = vi.fn(async () => reserved);
+    const read = vi.fn(async () => reserved);
+    const intent = createMaintenanceIntent({ configuration: async () => configuration(), send, read }, () => "only");
+    const result = expect(intent.submit(edit())).rejects.toThrow("not confirmed");
+    await vi.runAllTimersAsync();
+    await result;
+    expect(intent.blocked()).toBe(true);
+    expect(intent.busy()).toBe(false);
+    expect(read).toHaveBeenCalledTimes(10);
+    read.mockResolvedValueOnce(receipt("only", true));
+    await intent.check();
+    expect(intent.blocked()).toBe(false);
+    expect(send).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
 });

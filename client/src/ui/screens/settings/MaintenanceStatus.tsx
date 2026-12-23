@@ -8,9 +8,12 @@ import { Actions, Status } from "./ui";
 export function MaintenanceStatus(props: { apply?: boolean }) {
   onMount(() => { void maintenanceIntent.check().catch(() => {}); });
   return <>
-    <Show when={maintenanceIntent.error()}>{(message) => <Status kind="error">{message()}</Status>}</Show>
-    <Show when={maintenanceIntent.blocked()}>
-      <Status kind="warn">{tr("The previous settings change is unconfirmed.")}</Status>
+    <Show when={maintenanceIntent.busy() && maintenanceIntent.pending()}>
+      <Status kind="busy">{tr("Saving changes…")}</Status>
+    </Show>
+    <Show when={!maintenanceIntent.blocked() && maintenanceIntent.error()}>{(message) => <Status kind="error">{message()}</Status>}</Show>
+    <Show when={maintenanceIntent.blocked() && !maintenanceIntent.busy()}>
+      <Status kind="warn">{tr("Save not confirmed. Check the result before saving again.")}</Status>
       <Actions><button type="button" class="btn" disabled={maintenanceIntent.busy()}
         onClick={() => void maintenanceIntent.check().catch(() => {})}>{tr("Check result")}</button></Actions>
     </Show>

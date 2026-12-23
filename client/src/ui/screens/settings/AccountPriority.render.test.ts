@@ -9,9 +9,12 @@ import { ProjectPriority } from "./ProjectPriority";
 vi.mock("../../../bridge", () => ({ inTauri: () => false }));
 vi.mock("../../../store/ui", () => ({ setPage: vi.fn() }));
 vi.mock("../../../store/accounts", () => ({
-  accountsPage: () => ({ accounts: ["primary", "second", "backup"].map((id) =>
+  accountsPage: () => ({ hosts: [
+    { computer: "", name: "Linux", online: true }, { computer: "mac", name: "Mac", online: true },
+    { computer: "laptop", name: "Laptop", online: false },
+  ], accounts: ["primary", "second", "backup"].map((id) =>
     ({ label: id, provider: id === "backup" ? "claude" : "codex",
-      members: [{ priority_key: id, id, installed: true, online: true, signed_in: true, machine: "Linux" }] })) }),
+      members: [{ priority_key: id, id, host: "", priority_state: id === "primary" ? "limited" : "available", installed: true, online: true, signed_in: true, machine: "Linux" }] })) }),
 }));
 vi.mock("../../../store/projects", () => ({
   projectsPage: () => ({ projects: [{ id: "p", name: "Example", accessible: true }] }),
@@ -41,16 +44,18 @@ it("retains a project order and consent across pauses, inheritance, reload and e
   const policy = mount();
   click('[aria-label="Move down"]');
   expect(policy().global.codex.order).toEqual(["second", "primary"]);
-  select("Project", "Example");
+  click(".priority-projects button");
   button("Custom order");
   expect(policy().projects.p.codex.switch_on_limit).toBe(false);
-  check("Continue on");
+  click(".priority-switch [role=switch]");
   click('[aria-label="Remove"]');
   expect(policy().projects.p.codex.order).toEqual(["primary"]);
   expect(policy().projects.p.codex.switch_on_limit).toBe(true);
   expect(document.body.textContent).toContain("Switching requires two accounts");
-  check("Use priority in this project");
-  check("Use account priority");
+  click(".priority-master [role=switch]");
+  click(".priority-side > .priority-link");
+  click(".priority-master [role=switch]");
+  click(".priority-projects button");
   expect(policy().paused).toBe(true);
   expect(policy().paused_projects).toEqual(["p"]);
   button("No priority");
@@ -59,7 +64,7 @@ it("retains a project order and consent across pauses, inheritance, reload and e
   expect(policy().projects.p.codex.mode).toBe("inherit");
   dispose(); document.body.replaceChildren();
   const restored = mount(JSON.parse(JSON.stringify(policy())));
-  select("Project", "Example");
+  click(".priority-projects button");
   button("Custom order");
   expect(restored().projects.p.codex.order).toEqual(["primary"]);
   expect(restored().projects.p.codex.switch_on_limit).toBe(true);
@@ -99,4 +104,27 @@ it("summarizes the effective project policy including inherited agent changes", 
   expect(panel.textContent).toContain("Codex primary → Claude backup");
   expect(panel.textContent).toContain("Agent change");
   expect(panel.textContent).toContain("No priority");
+});
+
+it("previews the chosen host, skips a full account, and distinguishes missing and offline", () => {
+  const policy = mount();
+  const text = () => document.querySelector(".priority-preview")!.textContent;
+  expect(text()).toContain("Next launch uses second");
+  expect(text()).toContain("#2");
+  select("Preview on computer", "Mac");
+  expect(text()).toContain("Choose an account manually");
+  select("Preview on computer", "Laptop");
+  expect(text()).toContain("Choose an online computer");
+  expect(policy().global.codex.order).toEqual(["primary", "second"]);
+});
+
+it("filters exceptions across agents without losing the selected draft", () => {
+  const policy = mount({ global: {}, projects: { other: { claude: { order: ["backup"], switch_on_limit: false } } } });
+  click(".priority-filter button");
+  expect(document.querySelector(".priority-projects")!.textContent).toContain("Claude custom");
+  expect(document.querySelector(".priority-projects")!.textContent).not.toContain("Example");
+  click(".priority-projects button");
+  click(".priority-tabs button:nth-child(2)");
+  expect(document.querySelector(".priority-account")!.textContent).toContain("backup");
+  expect(policy().projects.other.claude.order).toEqual(["backup"]);
 });

@@ -103,6 +103,7 @@ struct Candidate {
     id: String,
     key: String,
     available: bool,
+    readiness: &'static str,
 }
 
 impl Candidate {
@@ -113,23 +114,36 @@ impl Candidate {
         let mut status = row["account_status"].clone();
         status["id"] = json!(id);
         status["provider"] = json!(agent);
-        let available = row["installed"] == true
-            && crate::state::account_reset(key) <= now as f64
-            && (row["native"] == true
-                || row["home"]
-                    .as_str()
-                    .is_some_and(|home| Path::new(home).is_dir()))
-            && usage(&status, agent, id).is_ok_and(|account| {
-                account.signed_in
-                    && account.windows.iter().all(|w| {
-                        w.used_percent < 100.0 || w.resets_at.is_some_and(|reset| reset <= now)
-                    })
-            });
+        let readiness = if row["installed"] != true {
+            "not-installed"
+        } else if row["native"] != true
+            && !row["home"]
+                .as_str()
+                .is_some_and(|home| Path::new(home).is_dir())
+        {
+            "missing"
+        } else if crate::state::account_reset(key) > now as f64 {
+            "limited"
+        } else {
+            match usage(&status, agent, id) {
+                Err(_) => "unknown",
+                Ok(account) if !account.signed_in => "signed-out",
+                Ok(account)
+                    if account.windows.iter().any(|w| {
+                        w.used_percent >= 100.0 && w.resets_at.is_none_or(|reset| reset > now)
+                    }) =>
+                {
+                    "limited"
+                }
+                Ok(_) => "available",
+            }
+        };
         Some(Self {
             agent: agent.into(),
             id: id.into(),
             key: key.into(),
-            available,
+            available: readiness == "available",
+            readiness,
         })
     }
 
@@ -200,6 +214,21 @@ fn available<'a>(chain: &Chain, profiles: &'a [Candidate]) -> Vec<&'a Candidate>
 }
 
 pub(super) fn describe(listing: &mut Value) {
+    // An unsaved order can include profiles outside all active chains. Give
+    // the editor exactly the host-side launch verdict for each profile.
+    let now = inspection::now() as i64;
+    let mut by_agent = std::collections::BTreeMap::<String, Vec<Candidate>>::new();
+    for row in listing["profiles"].as_array_mut().into_iter().flatten() {
+        if matches!(row["provider"].as_str(), Some("codex" | "claude" | "kimi")) {
+            if let Some(candidate) = Candidate::from_row(row, now) {
+                row["priority_state"] = json!(candidate.readiness);
+                by_agent
+                    .entry(candidate.agent.clone())
+                    .or_default()
+                    .push(candidate);
+            }
+        }
+    }
     let Ok((priority, automatic)) = crate::state::account_priority() else {
         listing["account_choices"] =
             json!({"global":{"codex":[],"claude":[],"kimi":[]},"projects":{}});
@@ -210,7 +239,7 @@ pub(super) fn describe(listing: &mut Value) {
     }
     let mut choices = json!({"global":{},"projects":{}});
     for agent in ["codex", "claude", "kimi"] {
-        let profiles = candidates(&listing["profiles"], agent);
+        let profiles = by_agent.remove(agent).unwrap_or_default();
         let mut describe_order = |project: &str, chain: Option<&Chain>| {
             let at = |data: &mut Value, value: Value| {
                 if project.is_empty() {
@@ -228,6 +257,18 @@ pub(super) fn describe(listing: &mut Value) {
                         .collect::<Vec<_>>())
                 }),
             );
+            // Keep the rank of the first viable slot even when all preceding
+            // profiles were skipped by the host. Never expose the opaque keys.
+            if let Some(position) = chain
+                .and_then(|rule| {
+                    rule.order
+                        .iter()
+                        .position(|slot| profiles.iter().any(|p| p.available && p.matches(slot)))
+                })
+                .filter(|position| *position > 0)
+            {
+                at(&mut choices["first_rank"], json!(position + 1));
+            }
             // The picker can also select a profile manually. Expose which
             // agents may follow each local identity, without exposing keys.
             if let Some(rule) = chain.filter(|c| automatic && c.automatic() && c.allow_agent_change)
@@ -402,6 +443,7 @@ mod tests {
             key: id.into(),
             id: id.into(),
             available: true,
+            readiness: "available",
         });
         let mut chain = Chain {
             order: ["a", "claude:b", "kimi:c", "d"].map(String::from).into(),
@@ -443,6 +485,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let profiles = at(10);
+        assert_eq!(profiles[0].readiness, "limited");
+        assert_eq!(profiles[1].readiness, "signed-out");
+        assert_eq!(profiles[2].readiness, "available");
+        assert_eq!(at(16)[0].readiness, "available");
         assert_eq!(available(&chain, &profiles)[0].id, "key");
         assert_eq!(
             select("codex", &chain, &profiles, "key", None)
