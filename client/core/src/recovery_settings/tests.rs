@@ -33,6 +33,13 @@ fn known(stored: &str) -> RecoverySync {
     sync
 }
 
+fn read_local(sync: &mut RecoverySync) {
+    let get = calls(&sync.refresh()).remove(0);
+    assert!(get.host.is_empty());
+    assert_eq!(get.op, Op::Get);
+    sync.answered(get.id, Ok(envelope(&latest())));
+}
+
 fn calls(effects: &[Effect]) -> Vec<Call> {
     effects
         .iter()
@@ -95,7 +102,7 @@ fn an_offline_peer_catches_up_and_a_newer_peer_wins() {
     machines.run(&mut sync, effects);
     assert!(!sync.busy());
     assert_eq!(sync.envelope()["policy"], json!(latest()));
-    assert!(sync.status().contains("mac"), "{}", sync.status());
+    assert_eq!(sync.counts(), [1, 2]);
     let form = form(sync.envelope()).unwrap();
     assert_eq!(form.session_limit_mode, "interval");
     assert_eq!(form.delays["session_limit"], "600, 0");
@@ -105,10 +112,7 @@ fn an_offline_peer_catches_up_and_a_newer_peer_wins() {
     let effects = sync.refresh();
     machines.run(&mut sync, effects);
     assert_eq!(machines.policies["mac"], latest());
-    assert_eq!(
-        sync.status(),
-        "Synchronized across 2 machines. Changes from any Zerus are shared."
-    );
+    assert_eq!(sync.status(), "2 of 2 computers synced");
 
     let mut newer = latest();
     newer.insert("revision".into(), json!(5));
@@ -185,6 +189,7 @@ fn delays_follow_qts_rule() {
 #[test]
 fn a_save_goes_to_one_reachable_machine_and_reports_its_failure() {
     let mut sync = known(&Value::Object(envelope(&latest())).to_string());
+    read_local(&mut sync);
     assert_eq!(sync.envelope()["order"], json!([4, "local-writer"]));
     let base = sync.envelope().clone();
     let effects = sync.save(latest(), &base);
@@ -192,10 +197,7 @@ fn a_save_goes_to_one_reachable_machine_and_reports_its_failure() {
     assert_eq!((call.host.as_str(), call.op), ("", Op::Set));
     assert!(!sync.can_save());
     assert!(sync.save(latest(), &base).is_empty());
-    assert_eq!(
-        sync.error(),
-        "Wait for synchronization to finish before saving."
-    );
+    assert_eq!(sync.error(), "A save is already in progress.");
     sync.answered(
         call.id,
         Err("Recovery settings changed on this machine; reload them".into()),
@@ -220,16 +222,13 @@ fn a_save_goes_to_one_reachable_machine_and_reports_its_failure() {
     assert!(control.save(latest(), &base).is_empty());
     assert_eq!(
         control.error(),
-        "Connect a remote machine to save recovery settings."
+        "Connect one computer that runs agents to save changes."
     );
     let effects = control.set_peers(vec!["mac".into(), String::new(), "mac".into()]);
     let read = calls(&effects);
     assert_eq!(read.len(), 1);
     control.answered(read[0].id, Ok(envelope(&latest())));
-    assert_eq!(
-        control.status(),
-        "Synchronized with 1 machine. Changes from any Zerus are shared."
-    );
+    assert_eq!(control.status(), "1 of 1 computers synced");
     let call = calls(&control.save(latest(), &base)).remove(0);
     assert_eq!((call.host.as_str(), call.op), ("mac", Op::Set));
 }
@@ -241,7 +240,7 @@ fn an_older_hgs_is_named_and_a_stored_policy_must_be_whole() {
     assert!(form(sync.envelope()).is_none());
     let call = calls(&sync.refresh()).remove(0);
     sync.answered(call.id, Ok(map(json!({"enabled": true}))));
-    assert!(sync.status().starts_with("Waiting for this machine."));
+    assert_eq!(sync.counts(), [0, 1]);
     assert!(!sync.can_save());
 }
 
@@ -366,8 +365,13 @@ fn the_page_offers_nothing_before_this_computer_is_known() {
     assert!(!sync.has_machines());
     assert!(!sync.can_save());
     assert_eq!(sync.status(), "");
-    let sync = known(&stored);
+    let mut sync = known(&stored);
     assert!(sync.has_machines());
+    assert!(
+        !sync.can_save(),
+        "a historical cache alone is not a write target"
+    );
+    read_local(&mut sync);
     assert!(sync.can_save());
 }
 
@@ -453,6 +457,7 @@ fn a_host_whose_read_failed_is_not_synced_and_equal_orders_are_left() {
 #[test]
 fn a_timed_out_save_is_not_sent_again() {
     let mut sync = known(&Value::Object(envelope(&latest())).to_string());
+    read_local(&mut sync);
     let base = sync.envelope().clone();
     let set = calls(&sync.save(latest(), &base)).remove(0);
     let after = sync.answered(
@@ -471,16 +476,24 @@ fn a_timed_out_save_is_not_sent_again() {
 #[test]
 fn priority_round_trips_independently_of_recovery_enabled() {
     let mut current = latest();
-    current.insert("account_priority".into(),json!({
-        "global":{"codex":{"order":["a","b"],"switch_on_limit":true}},
-        "projects":{"p":{"codex":{"order":[],"switch_on_limit":false}}}
-    }));
-    let base=envelope(&current);
-    let mut settings=form(&base).unwrap();
+    current.insert(
+        "account_priority".into(),
+        json!({
+            "global":{"codex":{"order":["a","b"],"switch_on_limit":true}},
+            "projects":{"p":{"codex":{"order":[],"switch_on_limit":false}}}
+        }),
+    );
+    let base = envelope(&current);
+    let mut settings = form(&base).unwrap();
     assert!(!settings.enabled);
-    assert_eq!(policy(&base,&settings).unwrap()["account_priority"],current["account_priority"]);
-    settings.account_priority=Default::default();
-    assert!(!policy(&base,&settings).unwrap().contains_key("account_priority"));
+    assert_eq!(
+        policy(&base, &settings).unwrap()["account_priority"],
+        current["account_priority"]
+    );
+    settings.account_priority = Default::default();
+    assert!(!policy(&base, &settings)
+        .unwrap()
+        .contains_key("account_priority"));
 }
 
 #[test]
@@ -494,5 +507,68 @@ fn shared_save_preserves_paused_project_routes_and_consent() {
     let base = envelope(&current);
     let mut settings = form(&base).unwrap();
     settings.enabled = true;
-    assert_eq!(policy(&base,&settings).unwrap()["account_priority"],current["account_priority"]);
+    assert_eq!(
+        policy(&base, &settings).unwrap()["account_priority"],
+        current["account_priority"]
+    );
+}
+
+#[test]
+fn saves_do_not_wait_for_a_large_fleet_and_old_reads_cannot_undo_them() {
+    let base = envelope(&latest());
+    let mut sync = known(&Value::Object(base.clone()).to_string());
+    read_local(&mut sync);
+    let mut reads = calls(&sync.set_peers((0..500).map(|i| format!("peer{i:03}")).collect()));
+    assert_eq!(reads.len(), 4);
+    let stale = reads.remove(0);
+    assert_eq!(stale.host, "");
+    assert!(sync.busy() && sync.can_save());
+    let set = calls(&sync.save(latest(), &base)).remove(0);
+    assert_eq!(set.op, Op::Set);
+    let mut newer = latest();
+    newer.insert("revision".into(), json!(5));
+    sync.answered(set.id, Ok(envelope(&newer)));
+    sync.answered(stale.id, Ok(base.clone()));
+    assert_eq!(sync.saves(), 1);
+    assert!(sync.can_save());
+    assert_eq!(sync.counts(), [1, 501]);
+    let mut copies = 0;
+    while let Some(call) = reads.pop() {
+        let reply = match call.op {
+            Op::Get if call.host[4..].parse::<usize>().unwrap() % 2 == 0 => Err("offline".into()),
+            Op::Get => Ok(base.clone()),
+            Op::Sync => {
+                copies += 1;
+                assert_eq!(call.data, newer);
+                Ok(envelope(&newer))
+            }
+            Op::Set => panic!("a save cannot be repeated"),
+        };
+        reads.extend(calls(&sync.answered(call.id, reply)));
+        assert!(reads.len() <= 3);
+    }
+    assert_eq!(copies, 250);
+    assert_eq!(sync.counts(), [251, 501]);
+    assert!(sync.status().len() < 60);
+    assert!(!sync.busy());
+}
+
+#[test]
+fn control_console_needs_only_one_reachable_current_peer() {
+    let mut sync = RecoverySync::new("");
+    let work = tick(
+        &mut sync,
+        Some(&card(Some(false))),
+        Some(vec!["office".into(), "offline".into()]),
+        true,
+    );
+    let host = calls(&work)
+        .into_iter()
+        .find(|call| call.host == "office")
+        .unwrap();
+    let base = envelope(&latest());
+    sync.answered(host.id, Ok(base.clone()));
+    assert!(sync.can_save() && sync.busy());
+    let set = calls(&sync.save(latest(), &base)).remove(0);
+    assert_eq!((set.host.as_str(), set.op), ("office", Op::Set));
 }

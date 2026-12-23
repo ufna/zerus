@@ -7,7 +7,7 @@ import { accountsPage, loadAccounts } from "../../../store/accounts";
 import type { RecoveryForm } from "../../../store/maintenance";
 import { Icon } from "../../lib/icons";
 import { agentLabel } from "../../sessions/switch-ui";
-import { agents, catalog, editPriority, emptyPriority, mixed, mode, modeLabel, orderText } from "./priority";
+import { agents, catalog, editPriority, emptyPriority, mixed, mode, modeLabel, orderText, provider } from "./priority";
 
 // The project page shows only the saved policy. Its Edit links reuse the
 // recovery writer, so there is no second draft or independent save path.
@@ -23,8 +23,14 @@ export function projectPriority() {
         if (!closed && request === generation) set(result.form ?? undefined);
       }, () => {});
     };
-    void loadAccounts();
-    void listen("recovery-changed", read).then(off => {
+    void loadAccounts().catch(() => {});
+    let last = "";
+    void listen<{ order?: unknown }>("recovery-changed", ({ payload }) => {
+      const current = JSON.stringify(payload?.order);
+      if (current && current === last) return;
+      last = current;
+      read();
+    }).then(off => {
       if (closed) { off(); return; }
       stop = off;
       read();
@@ -49,7 +55,8 @@ export function ProjectPriority(props: { id: string; form?: RecoveryForm }) {
         const scope = () => mode(policy(), props.id, agent);
         const chain = () => scope() === "inherit" ? policy().global[agent] : policy().projects[props.id]?.[agent];
         const entries = createMemo(() => catalog(accountsPage().accounts, agent));
-        const active = () => scope() !== "off" && !paused() && props.form?.enabled && props.form.rules.session_limit && (chain()?.order.length ?? 0) > 1;
+        const active = () => scope() !== "off" && !paused() && props.form?.enabled && props.form.rules.session_limit &&
+          (chain()?.order.filter(id => chain()?.allow_agent_change || provider(agent, id) === agent).length ?? 0) > 1;
         const changes = () => mixed(agent, chain()?.order ?? []);
         return <button class="proj-priority-row" onClick={() => editPriority(props.id, agent)}>
           <b>{agentLabel(agent)}</b><span>{modeLabel(scope())}</span>

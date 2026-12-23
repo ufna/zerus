@@ -24,16 +24,19 @@ export type MenuEntry =
   | { separator: true }
   | { heading: string };
 
-export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "settings";
+export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "account-priority" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "settings";
 export type StateFilter = "all" | "attention" | "active" | "paused" | "archived";
 /** The Zerus mark's motion; the owner chose the two-turn spin-up (2026-10-27). */
 export type LogoMotion = "spin";
 
 const params = new URLSearchParams(location.search);
 
-const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "accounts", "analytics", "teams", "team", "team-catalog", "waiting", "settings"];
+const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "accounts", "account-priority", "analytics", "teams", "team", "team-catalog", "waiting", "settings"];
 // `?page=settings` opens a screen (headless screenshots), as in the mockup.
-export const [page, setPage] = createSignal<Page>(PAGES.find((p) => p === params.get("page")) ?? "sessions");
+const initialPage = PAGES.find((p) => p === params.get("page")) ?? "sessions";
+export const [page, setPage] = createSignal<Page>(
+  initialPage === "settings" && params.get("section") === "priority" ? "account-priority" : initialPage,
+);
 // An Accounts shortcut applies to just this visit, even if a lazy import is
 // still loading when the user leaves. Ordinary visits restore the standalone report.
 export type UsageProfile = Pick<Profile, "id" | "provider" | "label" | "machine"> & { host?: string };

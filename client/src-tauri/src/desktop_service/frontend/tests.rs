@@ -377,6 +377,13 @@ fn maintenance_config_commit_does_not_settle_an_unknown_recovery_save() {
             base: serde_json::Map::new(),
         })),
     };
+    for code in ["maintenance_policy_changed", "maintenance_policy_not_ready"] {
+        let refusal = json!({"request_id":request.id(),"accepted":false,"durable":false,"code":code});
+        assert!(checked(&request, refusal.clone(), true).is_none());
+        let (response, complete) = checked(&request, refusal, false).unwrap();
+        assert!(complete);
+        assert_eq!(response["pending"], false);
+    }
     let result = json!({"request_id":request.id(),"original_request_id":request.id(),"accepted":true,"durable":true,
         "configured":true,"revision":1,"recovery_save":"unknown"});
     let (result, complete) = checked(&request, result, false).unwrap();

@@ -1164,7 +1164,12 @@ fn checked(request: &Request, mut value: Value, lookup: bool) -> Option<(Value, 
     if !lookup
         && value["accepted"] == false
         && value["durable"] == false
-        && (approval_refusal
+        && ((matches!(request, Request::MaintenanceConfigure { .. })
+            && matches!(
+                value["code"].as_str(),
+                Some("maintenance_policy_not_ready" | "maintenance_policy_changed")
+            ))
+            || approval_refusal
             || latch_refusal
             || matches!(
                 value["code"].as_str(),
@@ -1224,7 +1229,7 @@ fn checked(request: &Request, mut value: Value, lookup: bool) -> Option<(Value, 
         | Request::DeferredSend { .. }
         | Request::AdvisorComposerInput { .. }
         | Request::PersonComposerInput { .. }
-            | Request::VerifiedSend { .. }
+        | Request::VerifiedSend { .. }
         | Request::DeferredAnswer { .. }
         | Request::TeamPersonDecide { .. }
         | Request::TeamPersonPlanPiece { .. }

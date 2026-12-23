@@ -75,7 +75,8 @@ fn receipt(stored: Option<&state::Stored>, id: &str, original: &str) -> Value {
     }
 }
 const SLOTS: usize = 4;
-const CALLS: usize = zerus_desktop_catalog::MAX_SOURCES as usize;
+// One slot is always reserved for a person saving a policy.
+const BACKGROUND: usize = SLOTS - 1;
 const FRESH: Duration = Duration::from_secs(30);
 const TIMER: i64 = 15 * 60;
 struct Lease;
@@ -303,14 +304,14 @@ impl Runtime {
                             < state::UNKNOWN_REQUESTS,
                         "unsettled recovery edit history full"
                     );
-                    ensure!(
-                        self.recovery_current(store) && self.sync.can_save() && !self.sync.busy(),
-                        "policy not ready"
-                    );
-                    ensure!(
-                        recovery::compare(base, self.sync.envelope()) == std::cmp::Ordering::Equal,
-                        "policy base changed"
-                    );
+                    // Report definitive pre-dispatch refusals separately from a lost receipt.
+                    let refused = |code| json!({"request_id":request_id,"accepted":false,"durable":false,"code":code});
+                    if !self.recovery_current(store) || !self.sync.can_save() {
+                        return Ok(refused("maintenance_policy_not_ready"));
+                    }
+                    if recovery::compare(base, self.sync.envelope()) != std::cmp::Ordering::Equal {
+                        return Ok(refused("maintenance_policy_changed"));
+                    }
                     let policy =
                         recovery::policy(base, &form.clone().into()).map_err(anyhow::Error::msg)?;
                     ensure!(
@@ -371,6 +372,7 @@ impl Runtime {
                 self.pending.clear();
                 self.stored = Some(next);
                 if let (Some((base, _)), Some(policy)) = (edit, policy) {
+                    self.sync.cancel_background();
                     let effects = self.sync.save(policy, &base);
                     if self.effects(store, effects).is_err() {
                         self.error = Some("maintenance_recovery_unknown");
@@ -439,17 +441,17 @@ impl Runtime {
             .get("peers")
             .and_then(Value::as_array)
             .ok_or_else(|| anyhow::anyhow!("missing peer set"))?;
-        ensure!(peers.len() < CALLS, "peer capacity");
-        let mut names = Vec::new();
+        // The metadata byte budget bounds the address book. The live catalog
+        // stream limit is unrelated to this bounded SSH work queue.
+        let mut names = std::collections::BTreeSet::new();
         for peer in peers {
             let peer = peer
                 .as_str()
                 .filter(|s| zerus_client_core::fleet::valid_alias(s))
                 .ok_or_else(|| anyhow::anyhow!("invalid peer"))?;
-            if !names.iter().any(|n| n == peer) {
-                names.push(peer.to_owned());
-            }
+            names.insert(peer.to_owned());
         }
+        let names: Vec<_> = names.into_iter().collect();
         if self.source.as_ref().is_some_and(|s| {
             s.incarnation != incarnation
                 || s.generation != actual
@@ -495,12 +497,16 @@ impl Runtime {
         for effect in effects {
             match effect {
                 Effect::Call(call) => {
-                    ensure!(self.pending.len() < CALLS, "recovery queue full");
+                    ensure!(self.pending.len() < SLOTS, "recovery queue full");
                     ensure!(
                         serde_json::to_vec(&call.data)?.len() <= dto::POLICY_LIMIT,
                         "recovery policy too large"
                     );
-                    self.pending.push_back(call);
+                    if call.host.is_empty() || call.op == recovery::Op::Set {
+                        self.pending.push_front(call);
+                    } else {
+                        self.pending.push_back(call);
+                    }
                 }
                 Effect::Persist(policy) => {
                     ensure!(
@@ -580,6 +586,7 @@ impl Runtime {
                     let effects = self.sync.answered(call.id, result);
                     self.effects(store, effects)?;
                     if call.op == recovery::Op::Set {
+                        self.next_recovery = Instant::now();
                         let mut next = self.stored.as_ref().unwrap().clone();
                         for receipt in next
                             .receipts
@@ -609,13 +616,9 @@ impl Runtime {
         };
         if config.recovery.is_some() && self.recovery_current(store) {
             let source = self.source.as_ref().unwrap();
-            let due = Instant::now() >= self.next_recovery;
-            let effects = recovery::tick(
-                &mut self.sync,
-                Some(&source.card),
-                Some(source.peers.clone()),
-                due,
-            );
+            let due = !self.sync.known() || Instant::now() >= self.next_recovery;
+            let peers = (!self.sync.known()).then(|| source.peers.clone());
+            let effects = recovery::tick(&mut self.sync, Some(&source.card), peers, due);
             if due {
                 self.next_recovery = Instant::now() + recovery::REFRESH;
             }
@@ -627,7 +630,7 @@ impl Runtime {
         if let Some(update) = config.update.filter(|c| c.automatic) {
             if now >= self.next_update
                 && !self.jobs.iter().any(|j| matches!(j.work, Work::Update(_)))
-                && self.jobs.len() < SLOTS
+                && self.jobs.len() < BACKGROUND
             {
                 self.next_update = now + TIMER;
                 let mut next = self.stored.as_ref().unwrap().clone();
@@ -658,6 +661,14 @@ impl Runtime {
             }
         }
         while self.jobs.len() < SLOTS && self.recovery_current(store) {
+            if self.jobs.len() >= BACKGROUND
+                && !self
+                    .pending
+                    .front()
+                    .is_some_and(|c| c.op == recovery::Op::Set)
+            {
+                break;
+            }
             let Some(call) = self.pending.pop_front() else {
                 break;
             };

@@ -6,21 +6,22 @@ import { projectsPage, loadProjects } from "../../../store/projects";
 import type { AccountChain, AccountPriority, PriorityMode } from "../../../store/maintenance";
 import { setPage } from "../../../store/ui";
 import { Icon } from "../../lib/icons";
-import { TextInput } from "../../lib/TextField";
+import { PriorityProjects } from "./PriorityProjects";
 import { agentLabel } from "../../sessions/switch-ui";
-import { Check, Group, Select } from "./ui";
-import { agents, catalog, emptyPriority, mixed, mode, modeLabel, orderText, priorityDestination, projectBadge, provider } from "./priority";
+import { Check, Switch, Select } from "./ui";
+import { agents, catalog, emptyPriority, mixed, mode, modeLabel, orderText, priorityDestination, machineNames, provider, preview, readiness } from "./priority";
 
 const empty: AccountChain = { order: [], switch_on_limit: false };
 const modes: PriorityMode[] = ["inherit", "custom", "off"];
 
 export function AccountOrder(props: {
-  value?: AccountPriority; disabled: boolean; recovery: boolean; change(value: AccountPriority): void;
+  value?: AccountPriority; loading?: boolean; disabled: boolean; recovery: boolean; change(value: AccountPriority): void;
 }) {
   const target = priorityDestination();
   const [project, selectProject] = createSignal(target?.project ?? "");
   const [agent, selectAgent] = createSignal(target?.agent ?? "codex");
-  const [query, search] = createSignal("");
+  const [computer, pick] = createSignal<string>();
+  const [browsing, browse] = createSignal(false);
   const [deleting, confirmDelete] = createSignal(false);
   const priority = () => props.value ?? emptyPriority;
   const paused = () => priority().paused_projects ?? [];
@@ -32,35 +33,58 @@ export function AccountOrder(props: {
   const order = () => chain().order;
   const locked = () => props.disabled || scope() !== "custom";
   const changes = () => mixed(agent(), order());
-  const catalogs = createMemo(() => Object.fromEntries(agents.map(id => [id, catalog(accountsPage().accounts, id)])));
-  const entries = () => catalogs()[agent()];
+  const entries = createMemo(() => catalog(accountsPage().accounts, agent()));
   const start = () => agentLabel(agent());
   const slot = (id: string) => provider(agent(), id);
   const reason = () => !active() ? priority().paused ? tr("Paused globally") : tr("Priority paused")
     : !props.recovery ? tr("Switching requires automatic recovery and the session usage limit rule.")
     : order().length < 2 ? tr("Switching requires two accounts.")
     : changes() && !chain().allow_agent_change && order().filter(id => slot(id) === agent()).length < 2 ? tr("Agent change off") : "";
-  onMount(() => {
-    if (inTauri()) { void loadAccounts(); void loadProjects(); }
-  });
+  const [unavailable, setUnavailable] = createSignal(false);
+  async function refresh() {
+    setUnavailable(false);
+    const results = await Promise.allSettled([loadAccounts(), loadProjects()]);
+    setUnavailable(results.some(result => result.status === "rejected"));
+  }
+  onMount(() => { if (inTauri()) void refresh(); });
 
-  const scopes = createMemo(() => {
-    const labels = new Map(projectsPage().projects.filter(p => p.accessible).map(p => [p.id, p.name]));
-    for (const id of [...Object.keys(priority().projects), ...paused(), project()]) if (id && !labels.has(id)) labels.set(id, id);
-    return Array.from(labels, ([id, name]) => ({ id, name, badge: projectBadge(priority(), id) }));
-  });
-  const exceptions = createMemo(() => scopes().filter(p => p.badge));
-  const options = createMemo(() => [{ value: "", label: tr("Global order") }, ...scopes().map(p =>
-    ({ value: p.id, label: p.badge ? p.name + " — " + p.badge : p.name }))]);
-  const additions = createMemo(() => [{ value: "", label: tr("Add to order") },
+  const projectInfo = createMemo(() => projectsPage().projects.find(p => p.id === project()));
+  const title = () => project() ? projectInfo()?.name || project() : tr("Global settings");
+  const hosts = () => accountsPage().hosts ?? [];
+  const host = createMemo(() => unavailable() ? undefined : hosts().find(h => h.computer === computer()) ??
+    hosts().find(h => h.online && !h.computer) ?? hosts().find(h => h.online) ?? hosts()[0]);
+  const hostOptions = createMemo(() => hosts().map(h => ({ value: h.computer, label: h.online ? h.name : tr("%1 (offline)", h.name) })));
+  const launch = createMemo(() => !active() || scope() === "off" || !order().length
+    ? { title: tr("Machine default"), note: !active() ? reason() : tr("Manual account choices take precedence.") }
+    : preview(order(), agent(), entries(), host()));
+  const editable = () => scope() === "custom";
+  const master = () => project() ? !paused().includes(project()) : !priority().paused;
+  const masterLabel = () => project() ? tr("Use priority in %1", title()) : tr("Use account priority");
+  function toggle(on: boolean) {
+    if (!project()) props.change({ ...priority(), paused: !on });
+    else props.change({ ...priority(), paused_projects: on ? paused().filter(id => id !== project()) : [...paused(), project()] });
+  }
+  function tabStatus(id: string) {
+    if (!project()) return priority().global[id]?.order.length || tr("Not set");
+    const value = mode(priority(), project(), id);
+    return value === "custom" ? tr("Custom") : value === "inherit" ? tr("Global") : tr("Off");
+  }
+  const additions = createMemo(() => [{ value: "", label: "+ " + tr("Add to order") },
     ...Array.from(entries(), ([value, item]) => ({ value, label: agentLabel(slot(value)) + " — " + item.name +
-      (item.machines.length ? " (" + item.machines.join(", ") + ")" : "") }))
-      .filter(item => !order().includes(item.value) && (order().length || slot(item.value) === agent()))]);
-
+      (item.machines.length ? " (" + machineNames(item.machines) + ")" : "") }))
+      .filter(item => !entries().get(item.value)?.alias && !order().includes(item.value) && (order().length || slot(item.value) === agent()))]);
+  const openProject = async () => {
+    const id = project();
+    (await import("../../../store/organization")).setProjectToShow(id);
+    setPage("projects");
+  };
+  let body!: HTMLElement;
   function choose(id: string, start: string) {
     confirmDelete(false);
     selectProject(id);
     selectAgent(start);
+    browse(false);
+    body.scrollTop = 0;
   }
   function write(next?: AccountChain) {
     const policy = priority();
@@ -76,7 +100,7 @@ export function AccountOrder(props: {
   }
   function changeMode(value: PriorityMode) {
     confirmDelete(false);
-    if (!custom() && value === "inherit") return;
+    if (value === scope()) return;
     // A project starts with a copy of the order, never a copy of consent.
     write({ ...(custom() ?? { order: [...global().order], switch_on_limit: false }), mode: value });
   }
@@ -98,48 +122,83 @@ export function AccountOrder(props: {
   }
   let list: HTMLOListElement | undefined;
   let dragging = "";
-  return <>
-    <Group anchor="account-order">
-      <div class="rec-rule account-order">
-        <Check label={trNoop("Use account priority")} checked={!priority().paused} disabled={props.disabled}
-          onChange={on => props.change({ ...priority(), paused: !on })} />
-        <p class="set-hint">{tr("Pausing priority stops automatic selection and account switching in every project. Saved orders are kept.")}</p>
-        <div class="priority-scope">
-          <strong>{tr("Project")}</strong>
-          <Select label={trNoop("Project")} value={project()} onChange={id => choose(id, agent())} options={options()} />
-          <Show when={project()}><button class="btn small" onClick={() => choose("", agent())}>{tr("Global order")}</button></Show>
-        </div>
-        <Show when={project()}>
-          <Check label={trNoop("Use priority in this project")} checked={!paused().includes(project())} disabled={props.disabled}
-            onChange={on => props.change({ ...priority(), paused_projects: on ? paused().filter(id => id !== project()) : [...paused(), project()] })} />
-        </Show>
-        <Show when={!active()}><strong class="priority-warn">{reason()}</strong></Show>
-      </div>
-    </Group>
-    <Group title={trNoop("Starting agent")}>
-      <div class="rec-rule account-order">
-        <div class="priority-tabs" role="group" aria-label={tr("Starting agent")}>
-          <For each={agents}>{id => <button aria-pressed={agent() === id} onClick={() => choose(project(), id)}>
-            {agentLabel(id)}<Show when={project()}><small>{modeLabel(mode(priority(), project(), id))}</small></Show>
-          </button>}</For>
-        </div>
-        <Show when={project()}>
-          <div class="priority-tabs" role="group" aria-label={tr("Project priority")}>
-            <For each={modes}>{key => <button aria-pressed={scope() === key} disabled={props.disabled}
-              onClick={() => changeMode(key)}>{modeLabel(key)}</button>}</For>
+  return <div class="priority-layout" classList={{ browsing: browsing() }} data-setting="account-order">
+    <PriorityProjects policy={priority()} current={project()} choose={id => choose(id, agent())} />
+    <section class="priority-body" ref={body}>
+      <div class="priority-content">
+        <header class="priority-head">
+          <div class="grow">
+            <div class="priority-path">
+              <button onClick={() => setPage("accounts")}>{tr("Accounts")}</button>
+              <span>/</span><button onClick={() => choose("", agent())}>{tr("Account priority")}</button>
+              <Show when={project()}><span>/</span>{tr("Project")}</Show>
+            </div>
+            <h1>{title()}</h1>
           </div>
-          <Show when={scope() === "inherit"}><p class="set-hint">{tr("Follows the global order and its switching permissions.")}</p></Show>
-          <Show when={scope() === "off"}><p class="set-hint">{tr("New sessions use the machine default. Automatic switching is off.")}</p></Show>
-          <Show when={custom() && scope() !== "custom"}>
-            <p class="set-hint">{tr("Saved order")} — {orderText(custom()!.order, agent(), entries()) || tr("Empty")}</p>
+          <button class="btn priority-browse" onClick={() => browse(!browsing())}><Icon name="folder" size={15} />{tr("Projects")}</button>
+          <Show when={projectInfo()?.accessible}>
+            <button class="btn priority-project-settings" onClick={() => void openProject()}><Icon name="folder" size={15} />{tr("Project settings")}</button>
           </Show>
+        </header>
+        <Show when={unavailable()}>
+          <div class="priority-warn"><span class="grow">{tr("Could not refresh accounts or projects. Your orders are still available.")}</span>
+            <button type="button" class="btn small" onClick={() => void refresh()}>{tr("Retry")}</button>
+          </div>
         </Show>
-        <Show when={scope() !== "off"}>
-          <p class="set-hint">{tr("Starting %1 uses the first available %1 account on this computer. Other agents are only for switching after a limit.", start())}</p>
+        <Show when={!props.loading} fallback={<p role="status">{tr("Loading settings…")}</p>}>
+          <div class="priority-card priority-master">
+            <div class="grow"><b>{masterLabel()}</b>
+              <p>{project() ? tr("Applies to all agents in this project. Turning it off keeps your orders.")
+                : tr("Turning this off pauses all orders and automatic switching, including project overrides.")}</p>
+            </div>
+            <Switch label={masterLabel()} checked={master()} disabled={props.disabled} onChange={toggle} />
+          </div>
+          <Show when={project() && priority().paused}>
+            <button class="priority-warn" onClick={() => choose("", agent())}>{tr("Paused globally")} — {tr("Global settings")}<Icon name="chevron-right" size={14} /></button>
+          </Show>
+          <div class="priority-tabs" role="group" aria-label={tr("Starting agent")}>
+            <For each={agents}>{id => <button aria-pressed={agent() === id} onClick={() => choose(project(), id)}>
+              {agentLabel(id)}<small>{tabStatus(id)}</small>
+            </button>}</For>
+          </div>
+          <Show when={project()}>
+            <div class="priority-modes" role="group" aria-label={tr("Project priority")}>
+              <For each={modes}>{key => <button aria-pressed={scope() === key} disabled={props.disabled}
+                onClick={() => changeMode(key)}>{modeLabel(key)}</button>}</For>
+            </div>
+            <Show when={scope() === "inherit"}><p>{tr("Follows the global order and its switching permissions.")}</p></Show>
+            <Show when={scope() === "off"}><p>{tr("New sessions use the machine default. Automatic switching is off.")}</p></Show>
+            <Show when={custom() && !editable()}>
+              <p>{tr("Saved order")} — {orderText(custom()!.order, agent(), entries()) || tr("Empty")}</p>
+            </Show>
+          </Show>
+          <Show when={scope() !== "off"}>
+            <section class="priority-card">
+              <div class="priority-order-head">
+                <div class="grow"><b>{project() && editable() ? tr("Project order") : tr("Global order")}</b>
+                  <p>{editable() ? tr("Zerus picks the first available account. Drag or use Alt + ↑ / ↓ to reorder.")
+                    : tr("Choose Custom order to edit this project.")}</p>
+                </div>
+                <Show when={editable()} fallback={<button class="btn small" onClick={() => choose("", agent())}>{tr("Global settings")}</button>}>
+                  <Show when={additions().length > 1} fallback={<button class="btn small" onClick={() => setPage("accounts")}>{tr("Open Accounts")}</button>}>
+                    <Select label={trNoop("Add to order")} value="" disabled={locked() || order().length >= 64}
+                      options={additions()} onChange={id => { if (!locked() && id && !order().includes(id)) update([...order(), id]); }} />
+                  </Show>
+                </Show>
+              </div>
           <ol class="account-order-list" ref={list}>
-            <For each={order()} fallback={<li class="muted">{tr("Add a %1 account first. Until then the machine default applies.", start())}</li>}>{(id, index) => {
+            <For each={order()} fallback={<li class="priority-empty muted">{tr("Add a %1 account first. Until then the machine default applies.", start())}</li>}>{(id, index) => {
               const entry = () => entries().get(id);
               const here = () => slot(id);
+              const status = createMemo(() => readiness(entry(), host()));
+              const detail = () => [changes() && agentLabel(here()), entry()?.plan, machineNames(entry()?.machines ?? [])].filter(Boolean).join(" / ");
+              const arrow = (by: number) => {
+                const title = by < 0 ? tr("Move up") : by > 0 ? tr("Move down") : tr("Remove");
+                const to = () => by ? index() + by : -1;
+                return <button type="button" class="icon-btn" title={title} aria-label={title}
+                  disabled={by < 0 && !index() || !canMove(index(), to())}
+                  onClick={() => move(index(), to())}><Icon name={by < 0 ? "arrow-up" : by > 0 ? "arrow-down" : "x"} size={15} /></button>;
+              };
               const prev = () => index() ? slot(order()[index() - 1]) : here();
               return <li>
                 <Show when={prev() !== here()}>
@@ -157,31 +216,45 @@ export function AccountOrder(props: {
                     const to = index() + (e.key === "ArrowUp" ? -1 : 1);
                     if (to >= 0) move(index(), to);
                   }}>
-                  <span class="muted">{index() + 1}</span><b>{agentLabel(here())}</b>
-                  <div class="grow"><div class="ell" title={entry()?.name || id}>{entry()?.name || tr("Unavailable (%1)", id.slice(0, 20))}</div>
-                    <small class="muted" classList={{ "priority-warn": !entry()?.available }}>
-                      {entry()?.machines.join(", ")} {!entry()?.available ? tr("Availability unconfirmed") : ""}
-                    </small></div>
-                  <Show when={!locked()}><For each={[-1, 1, 0]}>{by => {
-                    const title = by < 0 ? tr("Move up") : by > 0 ? tr("Move down") : tr("Remove");
-                    const to = () => by ? index() + by : -1;
-                    return <button type="button" class="icon-btn" title={title} aria-label={title}
-                      disabled={by < 0 && !index() || !canMove(index(), to())}
-                      onClick={() => move(index(), to())}><Icon name={by < 0 ? "arrow-up" : by > 0 ? "arrow-down" : "x"} size={15} /></button>;
-                  }}</For></Show>
+                  <div class="priority-rank">
+                    <Show when={editable()}><Icon name="grip-vertical" size={14} /></Show>
+                    <span>{index() + 1}</span>
+                    <Show when={editable()}>{arrow(-1)}{arrow(1)}</Show>
+                  </div>
+                  <span class="priority-avatar" data-tone={index() % 3}>{entry()?.name.slice(0, 1).toUpperCase() || "?"}</span>
+                  <div class="grow">
+                    <b class="ell" title={entry()?.name || id}>{entry()?.name || tr("Unavailable (%1)", id.slice(0, 20))}</b>
+                    <p class="ell" title={detail()}>{detail()}</p>
+                  </div>
+                  <span class="priority-state" classList={{ "priority-ok": status().state === "available", "priority-warn": status().state !== "available" }}>
+                    <Icon name={status().state === "available" ? "check" : status().state === "limited" ? "clock" : "circle-alert"} size={14} />
+                    {status().label}
+                  </span>
+                  <Show when={editable()}>{arrow(0)}</Show>
                 </div>
               </li>;
             }}</For>
           </ol>
-          <Show when={!locked()}>
-            <div class="priority-scope">
-              <Select label={trNoop("Add to order")} value="" disabled={additions().length < 2 || order().length >= 64}
-                options={additions()} onChange={id => { if (id && !order().includes(id)) update([...order(), id]); }} />
-              <Show when={additions().length < 2}><button class="btn small" onClick={() => setPage("accounts")}>{tr("Open Accounts")}</button></Show>
-            </div>
-          </Show>
-          <Check label={trNoop("Continue on the next available account at a usage limit")} checked={chain().switch_on_limit}
-            disabled={locked()} onChange={on => write({ ...chain(), switch_on_limit: on, allow_agent_change: false })} />
+          <div class="priority-preview" aria-live="polite">
+            <Icon name="monitor" size={16} />
+            <div class="grow"><strong>{launch().title}</strong><p>{launch().note}</p></div>
+            <Show when={host()}>
+              <Select label={trNoop("Preview on computer")} value={host()!.computer} options={hostOptions()} onChange={pick} />
+            </Show>
+          </div>
+        </section>
+        <section class="priority-card priority-switch">
+          <div class="priority-switch-head">
+            <b class="grow">{tr("Continue on the next account at a %1 limit", start())}</b>
+            <span class="priority-pill" classList={{ "priority-ok": chain().switch_on_limit && !reason() }}>
+              {!chain().switch_on_limit ? tr("Off") : reason() ? tr("Inactive") : tr("On")}
+            </span>
+            <Switch label={tr("Continue on the next account at a %1 limit", start())} checked={chain().switch_on_limit}
+              disabled={locked()} onChange={on => write({ ...chain(), switch_on_limit: on, allow_agent_change: false })} />
+          </div>
+          <p>{agent() === "kimi" ? tr("Kimi gets a link to the original conversation and one continuation. The original stays open.")
+            : tr("At a confirmed limit, Zerus copies the chat to the next available %1 account and sends one continuation. The original stays open.", start())}
+            {" "}{tr("At the end of the order, the session limit rule applies.")}</p>
           <Show when={changes()}>
             <div class="agent-change-note">
               <strong class="priority-warn"><Icon name="triangle-alert" size={16} />{tr("Agent change")}</strong>
@@ -191,53 +264,26 @@ export function AccountOrder(props: {
               <p>{chain().allow_agent_change ? tr("Editing the order will reset this permission.") : tr("Other agents will be skipped.")}</p>
             </div>
           </Show>
-          <Show when={chain().switch_on_limit}>
-            <Show when={reason()}><strong class="priority-warn">{tr("Switch inactive")} — {reason()}</strong></Show>
-            <p class="set-hint">{tr("Codex and Claude copy history between their own accounts. Kimi receives a link. Zerus sends one continuation, keeps the original open and uses normal recovery at the end of the order.")}</p>
-          </Show>
+          <Show when={chain().switch_on_limit && reason()}><strong class="priority-warn">{reason()}</strong></Show>
+          <details>
+            <summary>{tr("Recovery settings")}</summary>
+            <p>{props.recovery ? tr("Session limit recovery is enabled.") : tr("Switching requires automatic recovery and the session usage limit rule.")}</p>
+            <button class="btn small" onClick={() => void import("./sections").then(s => s.openSettings("recovery"))}>{tr("Automatic recovery")}</button>
+          </details>
+        </section>
         </Show>
-        <Show when={custom()}>
-          <div class="priority-scope">
-            <Show when={deleting()} fallback={<button class="btn small ghost" disabled={props.disabled} onClick={() => confirmDelete(true)}>{tr("Delete custom order")}</button>}>
+        <div class="priority-help">
+          <p class="grow">{tr("A manual choice always wins. Existing sessions keep their account.")}</p>
+          <Show when={custom()}>
+            <Show when={deleting()} fallback={<button class="priority-delete" disabled={props.disabled} onClick={() => confirmDelete(true)}>{tr("Delete custom order")}</button>}>
               <span>{tr("Delete the saved order and use the global rule?")}</span>
               <button class="btn small" onClick={() => confirmDelete(false)}>{tr("Cancel")}</button>
-              <button class="btn small" disabled={props.disabled} onClick={() => { write(); confirmDelete(false); }}>{tr("Delete")}</button>
+              <button class="btn small danger" disabled={props.disabled} onClick={() => { write(); confirmDelete(false); }}>{tr("Delete")}</button>
             </Show>
-          </div>
+          </Show>
+        </div>
         </Show>
       </div>
-    </Group>
-    <Group title={tr("Project exceptions (%1)", exceptions().length)}>
-      <div class="rec-rule">
-        <Show when={exceptions().length} fallback={<p class="set-hint">{tr("All projects follow the global order.")}</p>}>
-          <TextInput class="field" placeholder={tr("Search projects")} value={query()} onInput={e => search(e.currentTarget.value)} />
-          <div class="priority-exceptions"><For each={exceptions().filter(p => p.name.toLowerCase().includes(query().toLowerCase()))}>{p =>
-            <button onClick={e => { choose(p.id, Object.keys(priority().projects[p.id] ?? {})[0] ?? agent());
-              e.currentTarget.closest(".set-content")?.querySelector('[data-setting="account-order"]')?.scrollIntoView({ block: "start" }); }}>
-              <div class="grow">
-                <div><b>{p.name}</b> — {p.badge}</div>
-                <For each={agents.filter(id => priority().projects[p.id]?.[id])}>{id => {
-                  const rule = () => priority().projects[p.id][id];
-                  const scope = () => mode(priority(), p.id, id);
-                  const text = () => orderText(rule().order, id, catalogs()[id]);
-                  const enabled = () => props.recovery && !priority().paused && !paused().includes(p.id) &&
-                    scope() === "custom" && rule().switch_on_limit && rule().order.length > 1;
-                  return <div class="priority-summary">
-                    <span>{agentLabel(id)} — {modeLabel(scope())}</span>
-                    <Show when={scope() === "custom"}>
-                      <span class="ell muted" title={text()}>{text()}</span>
-                      <Show when={rule().switch_on_limit}><span>{enabled() ? tr("Switch on limit") : tr("Switch inactive")}</span></Show>
-                      <Show when={mixed(id, rule().order)}><span class="priority-warn"><Icon name="triangle-alert" size={14} />
-                        {enabled() && rule().allow_agent_change ? tr("Agent change") : tr("Agent change off")}</span></Show>
-                    </Show>
-                  </div>;
-                }}</For>
-              </div>
-              <Icon name="chevron-right" size={14} />
-            </button>
-          }</For></div>
-        </Show>
-      </div>
-    </Group>
-  </>;
+    </section>
+  </div>;
 }

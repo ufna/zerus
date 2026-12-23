@@ -179,6 +179,11 @@ pub fn projection(
         for computer in expected.difference(&seen) {
             complete = false;
             totals_known = false;
+            // Keep the projection bounded even for a large address book.
+            // Missing sources still make the aggregate incomplete.
+            if computers.len() >= zerus_desktop_catalog::MAX_SOURCES as usize {
+                break;
+            }
             computers.push(json!({"computer":computer,"online":false,"complete":false,
                 "generation":null,"incarnation":null,"total":null,"attention":null}));
         }

@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "../../../bridge";
 import { setPage } from "../../../store/ui";
-import { Check, Group, Lines, SectionHead, Select, Status } from "./ui";
+import { Check, Group, Lines, SectionHead, Select } from "./ui";
 import { saveOutcome } from "./recovery-wait";
 import { tr, trNoop } from "../../../i18n";
 import { desktopService } from "../../../store/desktopService";
@@ -21,7 +21,7 @@ import { MaintenanceStatus } from "./MaintenanceStatus";
 
 /** `known`: this computer's machine card has arrived; until then the
  *  service reads nothing and the page offers nothing. */
-interface RecoveryView { status: string; error: string; busy: boolean; can_save: boolean; known: boolean; has_machines: boolean; has_policy: boolean; saves: number }
+interface RecoveryView { order?: unknown; status: string; error: string; busy: boolean; can_save: boolean; known: boolean; has_machines: boolean; has_policy: boolean; saves: number }
 type Form = RecoveryForm;
 
 const RULES = [
@@ -39,7 +39,7 @@ export function refreshRecovery() {
 
 // Both sections edit the same revision. Keep a single unsaved draft across
 // navigation, including its original base for conflict detection on Save.
-let draft: { form: Form; base: Record<string, unknown> } | undefined;
+let draft: { form: Form; base: Record<string, unknown>; request?: string } | undefined;
 
 export function PrioritySection() { return <RecoveryEditor priority />; }
 export function RecoverySection() { return <RecoveryEditor />; }
@@ -56,15 +56,21 @@ function RecoveryEditor(props: { priority?: boolean }) {
   // saves when ours was sent, so its answer is told from a read's.
   const [dirty, setDirty] = createSignal(!!draft);
   const [discard, setDiscard] = createSignal(false);
-  let base: Record<string, unknown> | null = null;
+  const [review, setReview] = createSignal<Form>();
+  const shown = () => review() ?? form;
+  const [base, setBase] = createSignal<Record<string, unknown>>();
+  const [awaitingOrder, waitForOrder] = createSignal(false);
+  const conflict = () => dirty() && !!view()?.order && !!base()?.order && !servicePending() && !saving()
+    && JSON.stringify(view()!.order) !== JSON.stringify(base()!.order);
   if (draft) {
     setForm(reconcile(draft.form));
-    base = draft.base;
+    setBase(draft.base);
+    setServiceSaveId(draft.request);
     setLoaded(true);
     draft = undefined;
   }
   onCleanup(() => {
-    if (dirty() && base && !saving() && !servicePending()) draft = { form: unwrap(form), base };
+    if ((dirty() || awaitingOrder()) && base()) draft = { form: structuredClone(unwrap(form)), base: base()!, request: serviceSaveId() };
   });
   let savesBefore = 0;
 
@@ -78,14 +84,21 @@ function RecoveryEditor(props: { priority?: boolean }) {
     onCleanup(() => { cancelled = true; });
     void invoke<{ form: Form | null; base: Record<string, unknown> | null }>("recovery_load").then((answer) => {
       if (cancelled || dirty() || saving() || servicePending() || !answer.form || !answer.base) return;
+      // A receipt can beat the next service projection. Never roll the form
+      // back to the revision just saved or edit against that old base.
+      if (awaitingOrder() && base()?.order && JSON.stringify(answer.base.order) === JSON.stringify(base()?.order)) return;
+      waitForOrder(false);
+      setServiceSaveId(undefined);
       setForm(reconcile(answer.form));
-      base = answer.base;
+      setBase(answer.base);
       setLoaded(true);
     }, () => {});
   }));
   // RecoverySettings' changed(): the status, a save's outcome, and the
   // newest policy while nothing is being edited.
   const apply = (next: RecoveryView) => {
+    const changed = !next.order || JSON.stringify(next.order) !== JSON.stringify(view()?.order);
+    if (changed) setReview(undefined);
     setView(next);
     const outcome = saving() ? saveOutcome(savesBefore, next) : { done: false as const };
     if (outcome.done) {
@@ -93,45 +106,59 @@ function RecoveryEditor(props: { priority?: boolean }) {
       if (outcome.saved) setDirty(false);
       setMessage(outcome.message);
     }
-    if (!dirty() && !saving()) requestForm();
+    if (!dirty() && !saving() && (changed || outcome.done || !loaded())) requestForm();
   };
-  const edit = (change: () => void) => { setDirty(true); setDiscard(false); setMessage(""); change(); };
+  const edit = (change: () => void) => { maintenanceIntent.clearError(); setDirty(true); setDiscard(false); setMessage(""); change(); };
   const save = async () => {
-    if (!base) return;
+    if (!base() || !dirty() || conflict() || servicePending() || saving()) return;
     setDiscard(false);
     if (desktopService.enabled()) {
       setMessage("");
       const previous = maintenanceIntent.pending()?.id;
-      const sent = maintenanceIntent.submit({ policy: unwrap(form), base });
+      const sent = maintenanceIntent.submit({ policy: unwrap(form), base: base()! });
       const current = maintenanceIntent.pending()?.id;
       if (current && current !== previous) setServiceSaveId(current);
       await sent.catch(() => { if (!maintenanceIntent.blocked()) setServiceSaveId(undefined); });
       return;
     }
     savesBefore = view()?.saves ?? 0;
-    const answer = await invoke<{ view: RecoveryView; message: string | null; sent: boolean }>("recovery_save", { form: unwrap(form), base })
+    setSaving(true);
+    const answer = await invoke<{ view: RecoveryView; message: string | null; sent: boolean }>("recovery_save", { form: unwrap(form), base: base()! })
       .catch((error) => { setMessage(String(error)); return undefined; });
+    if (!answer?.sent || answer.message) setSaving(false);
     if (!answer) return;
     if (answer.message) { setMessage(answer.message); return; }
     if (!answer.sent) { setView(answer.view); setMessage(answer.view.error); return; }
-    setSaving(true);
     // The answer may already have arrived as an event: read it again.
     apply(await invoke<RecoveryView>("recovery_view"));
   };
   createEffect(observe(maintenanceIntent.result, (result) => {
     // Aggregate save counters or another view's intent cannot acknowledge ours.
     if (desktopService.enabled() && result?.id === serviceSaveId() && result?.recoveryEdit && result.state === "applied") {
-      setServiceSaveId(undefined);
+      waitForOrder(true);
       setDirty(false);
       setMessage("Saved.");
       requestForm();
     }
   }));
-  // Reload keeps the message line, as Qt's does.
+  // Inspect the other version without rebasing or throwing away this draft.
+  const compareSaved = async () => {
+    if (review()) { setReview(undefined); return; }
+    const order = JSON.stringify(view()?.order);
+    const latest = await invoke<{ form?: Form; base?: Record<string, unknown> }>("recovery_load").catch(() => undefined);
+    if (conflict() && latest?.form && order === JSON.stringify(view()?.order) && order === JSON.stringify(latest.base?.order)) {
+      maintenanceIntent.clearError();
+      setReview(latest.form);
+    }
+  };
   const reload = async () => {
-    if (dirty() && !discard()) { setDiscard(true); return; }
+    if (dirty() && !discard()) { maintenanceIntent.clearError(); setDiscard(true); return; }
     setDiscard(false);
+    setMessage("");
+    maintenanceIntent.clearError();
+    setReview(undefined);
     setDirty(false);
+    setLoaded(false);
     const next = await invoke<RecoveryView>("recovery_reload").catch((error) => { setMessage(String(error)); return undefined; });
     if (next) apply(next); else requestForm();
   };
@@ -155,23 +182,27 @@ function RecoveryEditor(props: { priority?: boolean }) {
     onCleanup(() => { gone = true; stop?.(); });
   });
 
-  const usable = () => loaded() && !!view()?.has_machines && !servicePending();
+  const usable = () => !review() && loaded() && !!view()?.has_machines && !servicePending() && !saving() && !awaitingOrder();
   const on = () => usable() && form.enabled;
-  const statusKind = () => {
-    const v = view();
-    if (!v || !v.has_machines || v.status.startsWith("Waiting for")) return v ? "warn" : "muted";
-    return v.busy ? "busy" : "muted";
+  const syncStatus = () => {
+    const status = view()?.status ?? "";
+    const counts = /^(\d+) of (\d+) computers synced$/.exec(status);
+    if (status === "Connect one computer that runs agents to save changes.") return tr("Connect one computer that runs agents to save changes.");
+    if (status === "Could not read settings on this computer.") return tr("Could not read settings on this computer.");
+    if (!counts) return tr(status);
+    if (counts[1] === counts[2]) return tr("All computers synced");
+    return tr("Synced on %1 of %2 computers. Others sync when connected.", counts[1], counts[2]);
   };
   const rule = (r: { id: string; label: string }) => {
     const session = r.id === "session_limit";
-    const delaysOn = () => on() && !!form.rules[r.id] && (!session || form.session_limit_mode === "interval");
+    const delaysOn = () => on() && !!shown().rules[r.id] && (!session || shown().session_limit_mode === "interval");
     return (
       <Group>
         <div class="rec-rule">
-          <Check label={r.label} checked={!!form.rules[r.id]} disabled={!on()} onChange={(v) => edit(() => setForm("rules", r.id, v))} />
+          <Check label={r.label} checked={!!shown().rules[r.id]} disabled={!on()} onChange={(v) => edit(() => setForm("rules", r.id, v))} />
           <Show when={session}>
             <div class="rec-mode">
-              <Select value={form.session_limit_mode} label={r.label} disabled={!on() || !form.rules[r.id]}
+              <Select value={shown().session_limit_mode} label={r.label} disabled={!on() || !shown().rules[r.id]}
                 onChange={(v) => edit(() => setForm("session_limit_mode", v))}
                 options={[{ value: "reset", label: trNoop("Wait for reset") }, { value: "interval", label: trNoop("Retry on a schedule") }]} />
               <p class="set-hint">{tr("Wait until the provider's reset time by default. If no reset time is available, recovery needs your attention. Choose a schedule to retry at your own intervals.")}</p>
@@ -179,46 +210,63 @@ function RecoveryEditor(props: { priority?: boolean }) {
           </Show>
           <label class="rec-delays" classList={{ disabled: !delaysOn() }}>
             <span class="set-label">{tr("Retry after (seconds)")}</span>
-            <TextInput class="field mono grow" placeholder="15, 30, 60, 300, -1" value={form.delays[r.id] ?? ""} disabled={!delaysOn()}
+            <TextInput class="field mono grow" placeholder="15, 30, 60, 300, -1" value={shown().delays[r.id] ?? ""} disabled={!delaysOn()}
               onInput={(e) => { const text = e.currentTarget.value; edit(() => setForm("delays", r.id, text)); }} />
           </label>
         </div>
       </Group>
     );
   };
+  const feedback = () => {
+    if (discard()) return tr("Discard unsaved priority and recovery changes?");
+    if (saving()) return tr("Saving changes…");
+    if (review()) return tr("Viewing saved settings. Your draft is unchanged.");
+    if (conflict()) return tr("Settings changed on another computer. Review the saved version before saving.");
+    if (message() && message() !== "Saved.") return tr(message());
+    if (!view()?.has_machines || !loaded()) return syncStatus() || tr("Loading settings…");
+    if (dirty()) return view()?.can_save ? tr("Unsaved changes") : syncStatus();
+    return [message() && tr(message()), syncStatus()].filter(Boolean).join(" ");
+  };
+  const footer = () => <footer class="policy-actions">
+    <div class="grow" role="status">
+      <Show when={!desktopService.enabled() || (!maintenanceIntent.blocked() && !maintenanceIntent.error())}>
+        <span classList={{ "priority-warn": conflict() || (!!message() && message() !== "Saved.") }}>
+          {feedback()}
+        </span>
+      </Show>
+      <Show when={desktopService.enabled()}><MaintenanceStatus apply={view()?.has_machines === false && !view()?.known} /></Show>
+    </div>
+    <Show when={view()?.known && !view()!.has_machines}>
+      <button type="button" class="btn" onClick={() => setPage("machines")}>{tr("Open Machines")}</button>
+    </Show>
+    <Show when={!discard()} fallback={<>
+      <button class="btn ghost" onClick={() => setDiscard(false)}>{tr("Cancel")}</button>
+      <button class="btn danger" onClick={() => void reload()}>{tr("Discard changes")}</button>
+    </>}>
+      <Show when={conflict()}>
+        <button class="btn" onClick={() => void compareSaved()}>{review() ? tr("Show draft") : tr("Show saved")}</button>
+      </Show>
+      <button class="btn ghost" disabled={saving() || servicePending() || awaitingOrder() || (props.priority && !dirty() && loaded())}
+        onClick={() => void reload()}>{(props.priority && loaded()) || conflict() ? tr("Discard") : tr("Reload")}</button>
+      <button type="button" class="btn primary" disabled={!dirty() || !usable() || !view()?.can_save || conflict()}
+        onClick={() => void save()}>{tr("Save changes")}</button>
+    </Show>
+  </footer>;
+  if (props.priority) return <div class="priority-page">
+    <AccountOrder value={shown().account_priority} disabled={!usable()} recovery={shown().enabled && !!shown().rules.session_limit}
+      loading={!loaded()} change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
+    {footer()}
+  </div>;
   return (
     <>
-      <Show when={props.priority} fallback={<>
         <SectionHead title={trNoop("Automatic recovery")} intro={tr("Shared by all connected machines. Agents finish their own retries first; recovery continues the same task.")} />
         <Group>
-          <Check label={trNoop("Recover automatically after temporary failures")} checked={form.enabled} disabled={!usable()} onChange={(v) => edit(() => setForm("enabled", v))} />
+          <Check label={trNoop("Recover automatically after temporary failures")} checked={shown().enabled} disabled={!usable()} onChange={(v) => edit(() => setForm("enabled", v))} />
           <div class="set-actions"><button class="btn small" onClick={() => void import("./sections").then(s => s.openSettings("priority"))}>{tr("Account priority")}</button></div>
         </Group>
         <div class="rec-rules"><For each={RULES}>{rule}</For></div>
         <div class="set-note"><Lines text={tr(HELP)} /></div>
-      </>}>
-        <SectionHead title={trNoop("Account priority")} intro={tr("Shared across computers. A manual account choice takes precedence. Recovery is only required for switching.")} />
-        <AccountOrder value={form.account_priority} disabled={!usable() || saving()} recovery={on() && !!form.rules.session_limit}
-          change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
-        <div class="priority-scope">
-          <span class="grow set-hint">{on() && form.rules.session_limit ? tr("Session limit recovery is enabled.") : tr("Switching requires automatic recovery and the session usage limit rule.")}</span>
-          <button class="btn small" onClick={() => void import("./sections").then(s => s.openSettings("recovery"))}>{tr("Automatic recovery")}</button>
-        </div>
-      </Show>
-      <Show when={view()?.status}>{(status) => <Status kind={statusKind()}>{status()}</Status>}</Show>
-      <Show when={view()?.known && !view()!.has_machines}>
-        <div class="set-actions"><button type="button" class="btn" onClick={() => setPage("machines")}>{tr("Open Machines")}</button></div>
-      </Show>
-      <Show when={!message() && view()?.error}>{(error) => <Status kind="error">{tr(error())}</Status>}</Show>
-      <Show when={message()}>{(text) => <Status kind={text() === "Saved." ? "ok" : "error"}>{tr(text())}</Status>}</Show>
-      <Show when={desktopService.enabled()}><MaintenanceStatus apply={view()?.has_machines === false} /></Show>
-      <div class="set-actions priority-save">
-        <span class="grow muted" role="status">{discard() ? tr("Discard unsaved priority and recovery changes?") : dirty() ? tr("Unsaved changes to priority or recovery") : ""}</span>
-        <Show when={!discard()} fallback={<button class="btn" onClick={() => setDiscard(false)}>{tr("Cancel")}</button>}>
-        <button type="button" class="btn primary" disabled={!usable() || !view()?.can_save || saving()} onClick={() => void save()}>{dirty() || props.priority ? tr("Save changes") : tr("Save recovery settings")}</button>
-        </Show>
-        <button type="button" class="btn" disabled={saving() || servicePending()} onClick={() => void reload()}>{discard() ? tr("Discard changes") : tr("Reload")}</button>
-      </div>
+      {footer()}
     </>
   );
 }

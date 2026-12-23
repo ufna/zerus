@@ -146,6 +146,8 @@ pub struct OpenCode {
 pub struct Profile {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub priority_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub priority_state: String,
     /// `host + U+001F + id` (AccountCatalog::profileKey).
     pub key: String,
     pub host: ComputerId,
@@ -889,6 +891,7 @@ fn profile(entry: &FleetEntry, raw: &Value, state: &AccountsState) -> Profile {
         native: flag(raw, "native"),
         agy_terminal: flag(raw, "agy_terminal"),
         priority_key: text(raw, "priority_key"),
+        priority_state: text(raw, "priority_state"),
         installed,
         is_default: flag(raw, "is_default"),
         online,

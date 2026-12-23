@@ -2,14 +2,14 @@
 //! policy every connected machine shares.
 //!
 //! [`RecoverySync`] keeps the newest policy by its Lamport order (revision,
-//! then writer), reads every machine every [`REFRESH`], copies the newest to
+//! then writer), schedules background reads every [`REFRESH`], copies the newest to
 //! the machines behind it and saves a change to one reachable machine. As in
 //! Qt it runs whether or not the page is open: each machine's worker keeps
 //! executing its own durable copy. [`form`] and [`policy`] are the page's
 //! load and save.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use crate::ComputerId;
 /// Where the newest policy known is kept between runs (Qt's key).
 pub const SHARED_POLICY_KEY: &str = "recovery/sharedPolicy";
 
-/// How often every machine is read again.
+/// How often to start a new poll if the previous queue has drained.
 pub const REFRESH: Duration = Duration::from_secs(15);
 
 /// A reply larger than this is refused unread.
@@ -181,11 +181,14 @@ pub fn compare(a: &Map<String, Value>, b: &Map<String, Value>) -> Ordering {
 /// The shared policy across this computer and its peers.
 pub struct RecoverySync {
     best: Map<String, Value>,
-    machines: Vec<String>,
+    machines: BTreeSet<String>,
     local: bool,
     enable_offered: bool,
-    copies: BTreeMap<String, Map<String, Value>>,
-    errors: BTreeMap<String, String>,
+    // Keep only an order per reachable host. Queue names, never policy bodies.
+    copies: BTreeMap<String, Value>,
+    reads: VecDeque<String>,
+    behind: BTreeSet<String>,
+    obsolete: BTreeSet<u64>,
     pending: BTreeMap<u64, (String, Op)>,
     save_error: String,
     saves: u64,
@@ -201,11 +204,13 @@ impl RecoverySync {
         let best = decode_cached(stored).unwrap_or_default();
         RecoverySync {
             best,
-            machines: Vec::new(),
+            machines: BTreeSet::new(),
             local: true,
             enable_offered: false,
             copies: BTreeMap::new(),
-            errors: BTreeMap::new(),
+            reads: VecDeque::new(),
+            behind: BTreeSet::new(),
+            obsolete: BTreeSet::new(),
             pending: BTreeMap::new(),
             save_error: String::new(),
             saves: 0,
@@ -214,23 +219,34 @@ impl RecoverySync {
         }
     }
 
-    /// The machines that keep a policy: this one (when it runs agents),
-    /// then the peers.
-    fn hosts(&self) -> Vec<String> {
-        let mut hosts = Vec::new();
-        if self.local {
-            hosts.push(String::new());
+    fn includes(&self, host: &str) -> bool {
+        if host.is_empty() {
+            self.local
+        } else {
+            self.machines.contains(host)
         }
-        hosts.extend(self.machines.iter().cloned());
-        hosts
     }
 
-    fn label(host: &str) -> &str {
-        if host.is_empty() {
-            "this machine"
-        } else {
-            host
+    fn in_flight(&self, host: &str) -> bool {
+        self.pending.values().any(|(name, _)| name == host)
+    }
+
+    fn saving(&self) -> bool {
+        self.pending.values().any(|(_, op)| *op == Op::Set)
+    }
+
+    /// The service fences and cancels all old workers on configuration replacement.
+    /// Forget their call IDs too. A Set is never reconstructed from this queue.
+    pub fn cancel_background(&mut self) {
+        // Preserve the cursor through repeated saves. A cancelled remote
+        // read rejoins the tail instead of starving the rest of the directory.
+        for (host, op) in self.pending.values() {
+            if *op == Op::Get && !host.is_empty() && self.machines.contains(host) {
+                self.reads.push_back(host.clone());
+            }
         }
+        self.pending.retain(|_, (_, op)| *op == Op::Set);
+        self.obsolete.clear();
     }
 
     fn send(&mut self, host: &str, op: Op, data: Map<String, Value>) -> Effect {
@@ -247,16 +263,21 @@ impl RecoverySync {
     /// The peers this computer lists (empty names and repeats dropped); a
     /// change reads them all again.
     pub fn set_peers(&mut self, peers: Vec<String>) -> Vec<Effect> {
-        let mut machines: Vec<String> = Vec::new();
-        for peer in peers {
-            if !peer.is_empty() && !machines.contains(&peer) {
-                machines.push(peer);
-            }
-        }
-        if machines == self.machines {
+        let machines = peers.into_iter().filter(|p| !p.is_empty()).collect();
+        if self.machines == machines {
             return Vec::new();
         }
         self.machines = machines;
+        self.copies
+            .retain(|host, _| host.is_empty() || self.machines.contains(host));
+        self.behind
+            .retain(|host| host.is_empty() || self.machines.contains(host));
+        self.reads.clear();
+        for (&id, (host, op)) in &self.pending {
+            if !self.includes(host) && *op != Op::Set {
+                self.obsolete.insert(id);
+            }
+        }
         self.refresh()
     }
 
@@ -268,7 +289,12 @@ impl RecoverySync {
         }
         self.local = enabled;
         self.copies.remove("");
-        self.errors.remove("");
+        self.behind.remove("");
+        for (&id, (host, op)) in &self.pending {
+            if host.is_empty() && *op != Op::Set {
+                self.obsolete.insert(id);
+            }
+        }
         self.refresh()
     }
 
@@ -291,7 +317,7 @@ impl RecoverySync {
 
     /// Whether a machine keeps a policy; false until this computer is known.
     pub fn has_machines(&self) -> bool {
-        self.known && !self.hosts().is_empty()
+        self.known && (self.local || !self.machines.is_empty())
     }
 
     pub fn busy(&self) -> bool {
@@ -310,18 +336,27 @@ impl RecoverySync {
     }
 
     fn save_target(&self) -> Option<String> {
-        self.machines
-            .iter()
-            .find(|host| !self.errors.contains_key(*host) && self.copies.contains_key(*host))
+        if self.local {
+            // A read can be superseded. A newer policy being installed here
+            // must first finish, or the CLI base check would reject the edit.
+            return (self.copies.contains_key("") && !self.behind.contains("")).then(String::new);
+        }
+        self.copies
+            .keys()
+            .find(|host| !self.behind.contains(*host))
             .cloned()
     }
 
-    /// Whether a save has a machine to go to: this one, or a reachable peer.
+    /// Only a write to the chosen host can block another edit.
     pub fn can_save(&self) -> bool {
-        self.known
-            && !self.busy()
-            && !self.best.is_empty()
-            && (self.local || self.save_target().is_some())
+        self.known && !self.saving() && !self.best.is_empty() && self.save_target().is_some()
+    }
+
+    pub fn counts(&self) -> [usize; 2] {
+        [
+            self.copies.len().saturating_sub(self.behind.len()),
+            self.machines.len() + usize::from(self.local),
+        ]
     }
 
     /// The synchronization line under the page.
@@ -337,68 +372,116 @@ impl RecoverySync {
             }
             .into();
         }
-        let hosts = self.hosts();
-        let missing: Vec<&str> = hosts
-            .iter()
-            .filter(|host| self.errors.contains_key(*host) || !self.copies.contains_key(*host))
-            .map(|host| Self::label(host))
-            .collect();
-        if self.busy() {
-            return "Synchronizing recovery settings…".into();
+        let [current, total] = self.counts();
+        if !self.local && current == 0 {
+            return "Connect one computer that runs agents to save changes.".into();
         }
-        if !missing.is_empty() {
-            return format!(
-                "Waiting for {}. Changes will sync when connected; those machines keep their last settings.",
-                missing.join(", ")
-            );
+        if self.local && !self.copies.contains_key("") && !self.in_flight("") {
+            return "Could not read settings on this computer.".into();
         }
-        if hosts.len() == 1 {
-            "Synchronized with 1 machine. Changes from any Zerus are shared.".into()
-        } else {
-            format!(
-                "Synchronized across {} machines. Changes from any Zerus are shared.",
-                hosts.len()
-            )
+        if self.best.is_empty() || (self.local && !self.copies.contains_key("")) {
+            return "Loading settings…".into();
         }
+        format!("{current} of {total} computers synced")
     }
 
-    /// Reads every machine, unless a read or save is under way or this
-    /// computer is not known yet.
+    /// Independently poll this computer. Never restart a long peer queue on
+    /// the timer. Replication gets priority over speculative remote reads.
     pub fn refresh(&mut self) -> Vec<Effect> {
-        if self.busy() || !self.known {
+        if !self.known || self.saving() {
             return Vec::new();
         }
-        self.hosts()
-            .iter()
-            .map(|host| self.send(host, Op::Get, Map::new()))
-            .collect()
+        if self.reads.is_empty() {
+            self.reads.extend(
+                self.machines
+                    .iter()
+                    .filter(|host| !self.pending.values().any(|(h, _)| h == *host))
+                    .cloned(),
+            );
+        }
+        self.pump(true)
+    }
+
+    fn pump(&mut self, poll_local: bool) -> Vec<Effect> {
+        const REMOTE_CALLS: usize = 3;
+        let mut effects = Vec::new();
+        if self.local && !self.in_flight("") {
+            if self.behind.contains("") {
+                effects.push(self.copy_to(""));
+            } else if poll_local {
+                effects.push(self.send("", Op::Get, Map::new()));
+            }
+        }
+        while self
+            .pending
+            .values()
+            .filter(|(host, _)| !host.is_empty())
+            .count()
+            < REMOTE_CALLS
+        {
+            if let Some(host) = self
+                .behind
+                .iter()
+                .find(|h| !h.is_empty() && !self.in_flight(h))
+                .cloned()
+            {
+                effects.push(self.copy_to(&host));
+            } else if let Some(host) = self.reads.pop_front() {
+                if !self.in_flight(&host) {
+                    effects.push(self.send(&host, Op::Get, Map::new()));
+                }
+            } else {
+                break;
+            }
+        }
+        effects
+    }
+
+    fn copy_to(&mut self, host: &str) -> Effect {
+        let policy = self.best["policy"]
+            .as_object()
+            .expect("validated policy")
+            .clone();
+        self.send(host, Op::Sync, policy)
     }
 
     /// Saves `policy`, edited from `base`, to one reachable machine; the
     /// next reads copy it to the rest.
     pub fn save(&mut self, policy: Map<String, Value>, base: &Map<String, Value>) -> Vec<Effect> {
-        if self.busy() || !self.known {
-            self.save_error = "Wait for synchronization to finish before saving.".into();
+        if !self.known {
+            self.save_error = "Loading settings…".into();
+            return Vec::new();
+        }
+        if self.saving() {
+            self.save_error = "A save is already in progress.".into();
             return Vec::new();
         }
         if self.best.is_empty() || compare(base, &self.best) != Ordering::Equal {
             self.save_error = "Settings changed in another Zerus. Reload before saving.".into();
             return Vec::new();
         }
-        let target = if self.local {
-            Some(String::new())
-        } else {
-            self.save_target()
-        };
-        let Some(target) = target else {
-            self.save_error = "Connect a remote machine to save recovery settings.".into();
+        let Some(target) = self.save_target() else {
+            self.save_error = if self.local && !self.copies.contains_key("") {
+                "Could not read settings on this computer."
+            } else if self.local {
+                "A newer policy is being applied on this computer."
+            } else {
+                "Connect one computer that runs agents to save changes."
+            }
+            .into();
             return Vec::new();
         };
+        // A slow read of the previous revision must not demote a successful save.
+        for (&id, (host, op)) in &self.pending {
+            if *op == Op::Get && *host == target {
+                self.obsolete.insert(id);
+            }
+        }
         self.save_error.clear();
         vec![self.send(&target, Op::Set, policy)]
     }
 
-    /// A call's answer.
+    /// Each answer can make progress even if other machines never respond.
     pub fn answered(&mut self, id: u64, reply: Result<Map<String, Value>, String>) -> Vec<Effect> {
         let Some((host, op)) = self.pending.remove(&id) else {
             return Vec::new();
@@ -406,68 +489,52 @@ impl RecoverySync {
         if op == Op::Set {
             self.saves += 1;
         }
+        if self.obsolete.remove(&id) || !self.includes(&host) {
+            return self.pump(false);
+        }
         let mut effects = Vec::new();
+        let reply = reply.and_then(|data| {
+            if !envelope_valid(&data) {
+                return Err("Update HGS on this machine to synchronize recovery settings.".into());
+            }
+            // A peer that failed to advance must wait for another read. Never
+            // spin sending the same policy back to an incompatible peer.
+            if op == Op::Sync && self.copies.get(&host) == data.get("order") {
+                return Err("The remote policy did not advance.".into());
+            }
+            Ok(data)
+        });
+        self.behind.remove(&host);
         match reply {
             Err(error) => {
                 if op == Op::Set {
-                    self.save_error = error.clone();
+                    self.save_error = error;
                 }
-                self.errors.insert(host, error);
-            }
-            Ok(data) if !envelope_valid(&data) => {
-                let error =
-                    "Update HGS on this machine to synchronize recovery settings.".to_owned();
-                if op == Op::Set {
-                    self.save_error = error.clone();
-                }
-                self.errors.insert(host, error);
+                self.copies.remove(&host);
             }
             Ok(data) => {
-                self.errors.remove(&host);
-                if self.best.is_empty() || compare(&data, &self.best) == Ordering::Greater {
-                    self.best = data.clone();
-                    effects.push(Effect::Persist(
-                        Value::Object(self.best.clone()).to_string(),
-                    ));
-                }
-                self.copies.insert(host, data);
                 if op == Op::Set {
                     self.save_error.clear();
                 }
+                self.copies.insert(host.clone(), data["order"].clone());
+                if self.best.is_empty() || compare(&data, &self.best) == Ordering::Greater {
+                    self.best = data;
+                    self.behind = self
+                        .copies
+                        .iter()
+                        .filter(|(_, order)| **order != self.best["order"])
+                        .map(|(h, _)| h.clone())
+                        .collect();
+                    effects.push(Effect::Persist(
+                        Value::Object(self.best.clone()).to_string(),
+                    ));
+                } else if data["order"] != self.best["order"] {
+                    self.behind.insert(host);
+                }
             }
         }
-        if self.pending.is_empty() {
-            effects.extend(self.reconcile());
-        }
+        effects.extend(self.pump(false));
         effects
-    }
-
-    /// Copies the newest policy to every reachable machine behind it.
-    fn reconcile(&mut self) -> Vec<Effect> {
-        if self.best.is_empty() {
-            return Vec::new();
-        }
-        let policy = self
-            .best
-            .get("policy")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let behind: Vec<String> = self
-            .hosts()
-            .into_iter()
-            .filter(|host| {
-                !self.errors.contains_key(host)
-                    && self
-                        .copies
-                        .get(host)
-                        .is_some_and(|copy| compare(copy, &self.best) == Ordering::Less)
-            })
-            .collect();
-        behind
-            .iter()
-            .map(|host| self.send(host, Op::Sync, policy.clone()))
-            .collect()
     }
 }
 
@@ -517,7 +584,10 @@ pub fn tick(
 /// mode and each class's delays as typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Form {
-    #[serde(default, skip_serializing_if = "crate::account_priority::Priority::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::account_priority::Priority::is_empty"
+    )]
     pub account_priority: crate::account_priority::Priority,
     pub enabled: bool,
     pub rules: BTreeMap<String, bool>,

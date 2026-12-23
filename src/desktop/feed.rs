@@ -647,11 +647,9 @@ fn expected_peers(metadata: &Value) -> Result<Option<BTreeSet<String>>> {
             .as_str()
             .filter(|a| zerus_client_core::fleet::valid_alias(a))
             .context("invalid expected peer")?;
+        // The metadata frame already bounds the directory. It can name
+        // more machines than we have live streams or status rows for.
         expected.insert(alias.to_owned());
-        ensure!(
-            expected.len() <= catalog::MAX_SOURCES as usize,
-            "expected source capacity reached"
-        );
     }
     Ok(Some(expected))
 }

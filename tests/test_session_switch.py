@@ -372,8 +372,13 @@ exec {cli} "$@"
         set_policy = subprocess.run([str(test_pause.HGS), 'recovery', 'set'], input=json.dumps(policy),
                                     env=self.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(set_policy.returncode, 0, set_policy.stderr)
-        choices = json.loads(self.hgs('account', 'ls'))['account_choices']
-        self.assertEqual(choices, {'global': {'codex': ['second']}, 'projects': {'physical': {'codex': ['first']}}})
+        listing = json.loads(self.hgs('account', 'ls'))
+        readiness = {row['id']: row.get('priority_state') for row in listing['profiles']}
+        self.assertEqual(readiness['second'], 'available')
+        self.assertNotEqual(readiness['empty'], 'available')
+        self.assertEqual(listing['account_choices'], {
+            'global': {'codex': ['second']}, 'projects': {'physical': {'codex': ['first']}},
+            'first_rank': {'global': {'codex': 2}}})
         original = self.binding(self.start('codex', 'global'))
         self.assertEqual(original['account_id'], 'second')
         self.swarm('initialize', request={'projects': [

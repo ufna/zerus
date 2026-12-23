@@ -5,8 +5,8 @@ describe("waiting for a recovery save", () => {
   it("ignores a read's answer that leaves the service idle", () => {
     expect(saveOutcome(3, { busy: false, error: "", saves: 3 })).toEqual({ done: false });
   });
-  it("waits while copies are still being synchronized", () => {
-    expect(saveOutcome(3, { busy: true, error: "", saves: 4 })).toEqual({ done: false });
+  it("confirms the write while peer copies are still being synchronized", () => {
+    expect(saveOutcome(3, { busy: true, error: "", saves: 4 })).toEqual({ done: true, saved: true, message: "Saved." });
   });
   it("reports the save, or why it failed", () => {
     expect(saveOutcome(3, { busy: false, error: "", saves: 4 })).toEqual({ done: true, message: "Saved.", saved: true });

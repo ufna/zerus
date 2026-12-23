@@ -91,8 +91,17 @@ fn expected_aliases_are_bounded_and_an_older_listing_keeps_the_previous_set() {
     }
     assert!(expected_peers(&json!({"peers":"bad"})).is_err());
     assert!(expected_peers(&json!({"peers":["@bad"]})).is_err());
-    let peers: Vec<_> = (0..64).map(|n| format!("peer-{n}")).collect();
-    assert!(expected_peers(&json!({"peers":peers})).is_err());
+    let peers: Vec<_> = (0..500).map(|n| format!("peer-{n}")).collect();
+    let expected = expected_peers(&json!({"peers":peers})).unwrap().unwrap();
+    assert_eq!(expected.len(), 501);
+    let status =
+        super::super::counts::projection(&store.db, &broker.epoch, |_| true, Some(&expected))
+            .unwrap();
+    assert_eq!(
+        status["computers"].as_array().unwrap().len(),
+        catalog::MAX_SOURCES as usize
+    );
+    assert_eq!(status["aggregate"]["complete"], false);
     assert_eq!(broker.expected().unwrap().len(), 2);
 }
 fn begin(generation: u64) -> Packet {

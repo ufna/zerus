@@ -40,6 +40,7 @@ export function Rail() {
   onMount(() => { void refreshAppBuildInfo(); });
   onMount(() => { void modelServers.refreshList(); });
   createEffect(() => { if (!modelServers.available() && modelServers.listed() && page() === "modelservers") setPage("sessions"); });
+  const active = (id: string) => page() === id || (id === "accounts" && page() === "account-priority");
   const shown = () => ITEMS.filter((item) => item.id !== "modelservers" || modelServers.available());
   const labeled = () => skin().layout.rail === "labeled";
   return (
@@ -54,7 +55,7 @@ export function Rail() {
       </button>
       <For each={shown()}>
         {(item) => (
-          <button class="rail-btn" classList={{ on: page() === item.id }} aria-current={page() === item.id ? "page" : undefined}
+          <button class="rail-btn" classList={{ on: active(item.id) }} aria-current={active(item.id) ? "page" : undefined}
             aria-label={item.id === "sessions" && counts().attention > 0 ? tr("Sessions — %1 need attention", counts().attention) : tr(item.label)}
             // A labeled rail shows its names, but the capped badge keeps its exact count on hover, as Qt always did (zerus-nfmh1).
             data-tip={item.id === "sessions" && counts().attention > 0 ? shortcutTooltip(tr("Sessions — %1 need attention", counts().attention), item.command)

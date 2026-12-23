@@ -38,6 +38,12 @@ export function createMaintenanceIntent(port: Port, id: () => string = () => cry
         setResult({ ...request, state: "not_applied" });
         throw new SettledRefusal(tr("The previous change was not applied."));
       }
+      if (value.code === "maintenance_policy_changed") {
+        throw new SettledRefusal(tr("Settings changed on another computer. Review the saved version before saving."));
+      }
+      if (value.code === "maintenance_policy_not_ready") {
+        throw new SettledRefusal(tr("The computer saving these settings is unavailable. Your edits are still here."));
+      }
       throw new SettledRefusal(tr("Maintenance settings are unavailable from the desktop service."));
     }
     if (value.accepted !== true || value.durable !== true || value.pending !== false || value.configured !== true
@@ -50,6 +56,18 @@ export function createMaintenanceIntent(port: Port, id: () => string = () => cry
     setResult(next);
     return next;
   };
+  // A durable reservation precedes the CLI write. Only query that intent,
+  // never resubmit. Keep ambiguous responses blocked for manual inspection.
+  const confirm = async (value: Record<string, unknown>, request: Intent) => {
+    for (const delay of [100, 200, 400, 800, 1500, 2500, 4000, 6000, 8000, 8000]) {
+      if (!request.recoveryEdit || value?.request_id !== request.id || value.op !== "maintenance_configure"
+        || value.accepted !== true || value.durable !== true || value.configured !== true
+        || value.pending !== true || value.recovery_save !== "unknown") break;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      value = await port.read() as Record<string, unknown>;
+    }
+    return settle(value, request);
+  };
   const recordError = (failure: unknown) => {
     const message = failure instanceof Error ? failure.message : String(failure);
     setError(message === "Maintenance settings are unavailable from the desktop service."
@@ -58,7 +76,7 @@ export function createMaintenanceIntent(port: Port, id: () => string = () => cry
     throw failure;
   };
   return {
-    pending, busy, result, error, blocked,
+    pending, busy, result, error, blocked, clearError: () => { if (!blocked()) setError(""); },
     async submit(edit?: RecoveryEdit, before?: () => Promise<void>) {
       if (busy() || blocked()) throw Error(tr("The previous settings change is unconfirmed. Check its result before making another change."));
       // Snapshot the form before any asynchronous native preference/data read.
@@ -78,7 +96,7 @@ export function createMaintenanceIntent(port: Port, id: () => string = () => cry
         if (snapshot !== undefined) configuration.recovery = snapshot;
         dispatched = true;
         const value = await port.send(request.id, configuration) as Record<string, unknown>;
-        return settle(value, request);
+        return await confirm(value, request);
       } catch (failure) {
         if (!dispatched) setPending(undefined);
         return recordError(failure);
@@ -98,7 +116,7 @@ export function createMaintenanceIntent(port: Port, id: () => string = () => cry
           setPending(request);
         }
         if (!request) throw Error(tr("The background service has not confirmed this settings change."));
-        return settle(value, request);
+        return await confirm(value, request);
       } catch (failure) {
         if (!pending() && !(failure instanceof SettledRefusal)) setUnresolvedRead(true);
         return recordError(failure);

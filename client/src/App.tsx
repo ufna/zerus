@@ -57,6 +57,7 @@ const ProjectsScreen = lazy(() => import("./ui/screens/Projects").then((m) => ({
 const ModelServersScreen = lazy(() => import("./ui/screens/ModelServers").then((m) => ({ default: m.ModelServersScreen })));
 // Settings and its sections load the first time Settings opens; their
 // state lives in their modules, so it stays once loaded.
+const AccountPriorityScreen = lazy(() => import("./ui/screens/settings/Recovery").then(m => ({ default: m.PrioritySection })));
 const SettingsScreen = lazy(() => import("./ui/screens/Settings").then((m) => ({ default: m.SettingsScreen })));
 // New session and its child dialogs load the first time it opens
 // (`newSessionOpened`), and stay mounted from then on.
@@ -182,6 +183,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
             </Match>
             <Match when={page() === "dashboard"}><Suspense><OverviewScreen /></Suspense></Match>
             <Match when={page() === "machines"}><MachinesScreen /></Match>
+            <Match when={page() === "account-priority"}><Suspense><AccountPriorityScreen /></Suspense></Match>
             <Match when={page() === "accounts"}><Suspense><AccountsScreen /></Suspense></Match>
             <Match when={page() === "analytics"}><Suspense><AnalyticsScreen profile={analyticsProfile()} /></Suspense></Match>
             <Match when={page() === "projects"}><Suspense><ProjectsScreen /></Suspense></Match>

@@ -42,6 +42,7 @@ describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
       const accounts = w.accounts.bind(w);
       w.accounts = (host) => ({ ...accounts(host), account_choices: {
         global: { codex: ["work"] }, projects: { p: { codex: ["other"] }, q: { codex: [] } },
+        first_rank: { projects: { p: { codex: 3 } } },
         agent_changes: { global: { codex: { work: ["claude", "kimi"] } } },
       } });
     });
@@ -55,7 +56,7 @@ describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
     await switchProject("p");
     expect(t.state().accountId).toBe("other");
     expect(t.state().agentChange).toBeUndefined();
-    expect(t.state().priorityHint).toBe("Project order");
+    expect(t.state().priorityHint).toBe("Project order selects #3. Earlier entries are unavailable here.");
     await switchProject("q");
     expect(t.state().account).toBe(-1);
     expect(t.state().form?.start_enabled).toBe(false);

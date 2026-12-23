@@ -7,7 +7,7 @@ import { refreshUpdates } from "../../../store/updates";
 import { emptyUpdatesView } from "../../../types";
 import { MobileSection } from "./Mobile";
 import { ModelServersSection } from "./ModelServersSection";
-import { RecoverySection } from "./Recovery";
+import { PrioritySection, RecoverySection } from "./Recovery";
 import { UpdatesSection } from "./Updates";
 import { VoiceSection } from "./Voice";
 
@@ -19,12 +19,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mount(section: Component, reply: (command: string) => unknown) {
+function mount(section: Component, reply: (command: string, args?: Record<string, unknown>) => unknown) {
   let listener: (event: { payload: unknown }) => void;
   vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", { unregisterListener: () => {} });
-  const invoke = vi.fn(async (command: string) => {
+  const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     if (command === "plugin:event|listen" || command === "plugin:event|unlisten") return 1;
-    return reply(command);
+    return reply(command, args);
   });
   vi.stubGlobal("__TAURI_INTERNALS__", {
     transformCallback(callback: typeof listener) {
@@ -39,6 +39,59 @@ function mount(section: Component, reply: (command: string) => unknown) {
   const count = (command: string) => invoke.mock.calls.filter(([name]) => name === command).length;
   return { host, emit, count };
 }
+
+it("saves while hundreds of peers sync, follows the reservation and ignores a stale projection", async () => {
+  vi.spyOn(desktopService, "enabled").mockReturnValue(true);
+  let revision = 1;
+  let id = "";
+  const view = () => ({ busy: true, known: true, can_save: true, has_machines: true,
+    status: "251 of 501 computers synced", order: [revision, "writer"], saves: 0 });
+  const { host, emit, count } = mount(PrioritySection, (command, args) => {
+    if (command === "desktop_service_maintenance_configuration") return { recovery: null, update: null };
+    if (command === "desktop_service_maintenance_configure") {
+      id = args!.request_id as string;
+      return { op: "maintenance_configure", request_id: id, accepted: true, durable: true, pending: true, configured: true, recovery_save: "unknown" };
+    }
+    if (command === "desktop_service_frontend_result") return id
+      ? { op: "maintenance_configure", request_id: id, accepted: true, durable: true, pending: false, configured: true, recovery_save: "saved" }
+      : { op: "maintenance_configure", request_id: null, pending: false };
+    if (command === "recovery_load") return { base: { order: view().order }, form: {
+      enabled: false, rules: {}, delays: {}, account_priority: { global: {}, projects: {}, paused: revision === 2 } } };
+    if (command === "accounts_view" || command === "projects_view") return Promise.reject(Error("offline"));
+    return view();
+  });
+  const master = () => host.querySelector<HTMLButtonElement>(".priority-master [role=switch]")!;
+  const save = () => host.querySelector<HTMLButtonElement>(".policy-actions .primary")!;
+  await vi.waitFor(() => expect(master()?.disabled).toBe(false));
+  expect(host.textContent).toContain("251 of 501");
+  expect(host.textContent).toContain("Your orders are still available.");
+  master().click();
+  expect(save().disabled).toBe(false);
+  save().click();
+  await vi.waitFor(() => expect(host.textContent).toContain("Saved."));
+  expect(host.textContent).not.toContain("Check result");
+  expect(master().getAttribute("aria-checked")).toBe("false");
+  expect(master().disabled).toBe(true);
+  revision++;
+  emit(view());
+  await vi.waitFor(() => expect(master().disabled).toBe(false));
+  expect(count("desktop_service_maintenance_configure")).toBe(1);
+  expect(save().disabled).toBe(true);
+  master().click();
+  master().click();
+  revision++;
+  emit(view());
+  expect(save().disabled).toBe(true);
+  const click = (name: string) => [...host.querySelectorAll("button")].find(b => b.textContent === name)!.click();
+  click("Show saved");
+  await vi.waitFor(() => expect(master().getAttribute("aria-checked")).toBe("true"));
+  click("Show draft");
+  expect(master().getAttribute("aria-checked")).toBe("false");
+  click("Discard");
+  click("Discard changes");
+  await vi.waitFor(() => expect(master()?.getAttribute("aria-checked")).toBe("true"));
+  expect(count("desktop_service_maintenance_configure")).toBe(1);
+});
 
 it("reads recovery once after a late service receipt, and keeps edits across events", async () => {
   vi.spyOn(desktopService, "enabled").mockReturnValue(true);
