@@ -67,7 +67,7 @@
   .priority-layout .switch.on { background: var(--z-color-accent); }
   .priority-layout .switch.on::after { translate: 15px 0; }
   .priority-tabs { gap: 12px; border-bottom: 1px solid var(--z-color-card-border); }
-  .priority-tabs button { color: var(--z-color-muted); font-weight: 500; padding: 8px 7px 9px 2px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .priority-tabs button { display: inline-flex; align-items: center; gap: 6px; color: var(--z-color-muted); font-weight: 500; padding: 8px 7px 9px 2px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
   .priority-tabs button small { margin-inline-start: 8px; font-weight: 400; font-size: var(--fs-xs); }
   .priority-tabs button:hover, .priority-modes button:hover { color: var(--z-color-text); }
   .priority-tabs button[aria-pressed=true] { color: var(--z-color-accent); border-color: currentColor; }
@@ -85,9 +85,13 @@
   .priority-account :disabled { opacity: .4; }
   .priority-rank { color: var(--z-color-muted); gap: 3px; padding-inline-end: 8px; margin-inline-end: 4px; border-inline-end: 1px solid var(--z-color-card-border); }
   .priority-rank span { width: 2em; text-align: center; font-size: var(--fs-sm); }
-  .priority-avatar { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--z-radius-lg); background: var(--z-color-accent-bg); color: var(--z-color-accent); font-weight: 700; flex: none; }
-  .priority-avatar[data-tone="1"] { background: var(--z-color-info-bg); color: var(--z-color-info); }
-  .priority-avatar[data-tone="2"] { background: var(--z-color-violet-bg); color: var(--z-color-violet); }
+  .priority-option, .priority-identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .priority-option { flex: 1; padding-block: 3px; }
+  .priority-option :is(b, small) { display: block; }
+  .priority-option b { font-weight: 550; }
+  .priority-option small { margin-top: 2px; }
+  .priority-order-head .dropdown-list { width: 320px; }
+  .priority-order-head .dropdown-list .dropdown-label { flex: 1; }
   .priority-warn { color: var(--z-color-warn); line-height: 1.45; font-size: var(--fs-sm); gap: 6px; }
   .priority-warn svg { flex: none; }
   .proj-priority .priority-ok, .priority-layout .priority-ok { color: var(--z-color-accent); }
@@ -137,7 +141,7 @@
     .priority-account { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 3px 8px; padding: 8px; }
     .priority-rank, .priority-account > button { grid-row: 1 / 3; }
     .priority-account > button { grid-column: 3; }
-    .priority-avatar { display: none; }
+    .priority-identity { gap: 5px; }
     .priority-rank { margin: 0; padding-inline-end: 4px; gap: 0; }
     .priority-state { grid-column: 2; width: auto; }
     .priority-tabs { gap: 6px; }
@@ -145,6 +149,7 @@
     .priority-modes button { padding: 6px; }
   }
   @container priority-editor (width < 420px) {
+    .priority-tabs button { padding-inline: 0 4px; gap: 4px; text-align: start; }
     .priority-tabs button small { display: block; margin: 2px 0 0; }
     .priority-head { align-items: flex-start; }
     .priority-switch-head { flex-wrap: wrap; }

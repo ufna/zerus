@@ -9660,10 +9660,14 @@ The preview uses that computer's last reported sign-in and limit checks.
 An offline computer or an older host without those checks cannot confirm
 the selection. Changing the preview computer leaves the policy alone.
 
-Choose the starting agent and add accounts. Move an account with the arrows,
-by dragging, or with Alt+Up or Alt+Down. The first entry must use the starting
-agent. The launcher always stays with that agent and skips other types in the
-order. A different agent can take over later only with separate permission.
+Account priority supports Codex, Claude and Kimi. Choose a starting agent.
+**Add to order** initially lists only accounts for that agent. Codex accounts
+can use ChatGPT sign-in or an API key. After the first entry, the picker also
+offers accounts for the other two agents and flags each change of agent.
+Move an account with the arrows, by dragging, or with Alt+Up or Alt+Down.
+The first entry must use the starting agent. The launcher always stays with
+that agent and skips other types in the order. A different agent can take
+over later only with separate permission.
 The launch order works even with automatic recovery off.
 
 **Use account priority** pauses or resumes automatic selection and switching

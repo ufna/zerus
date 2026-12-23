@@ -6,7 +6,8 @@ import { tr } from "../../../i18n";
 import { accountsPage, loadAccounts } from "../../../store/accounts";
 import type { RecoveryForm } from "../../../store/maintenance";
 import { openPriority } from "../../../store/ui";
-import { AgentGlyph, Icon } from "../../lib/icons";
+import { AgentTile } from "../../components/AgentTile";
+import { Icon } from "../../lib/icons";
 import { agentLabel } from "../../sessions/switch-ui";
 import { agents, catalog, emptyPriority, mixed, mode, modeLabel, orderText, provider } from "./priority";
 
@@ -66,7 +67,7 @@ export function ProjectPriority(props: { id: string; form?: RecoveryForm }) {
         const order = createMemo(() => scope() !== "off" && chain()?.order.length
           ? orderText(chain()!.order, agent, entries()) : tr("Machine default"));
         return <button class="proj-priority-row" onClick={() => edit(agent)}>
-          <span class="proj-agent"><AgentGlyph agent={agent} size={19} /><b>{agentLabel(agent)}</b></span>
+          <span class="proj-agent"><AgentTile agent={agent} size={26} /><b>{agentLabel(agent)}</b></span>
           <span class="proj-order">
             <span class="catalog-actions">
               <b classList={{ "priority-ok": scope() === "custom" }}>{modeLabel(scope())}</b>

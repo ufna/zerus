@@ -12,6 +12,8 @@ export interface DropdownOption {
 }
 type Props = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "value" | "onChange" | "children" | "ref"> & {
   value: string | number | undefined | null;
+  /** An action picker has no current choice. Only explicit activation runs the action. */
+  actionLabel?: string;
   options: readonly DropdownOption[];
   onChange(value: string): void;
 };
@@ -20,12 +22,12 @@ let dismissCurrent: (() => void) | undefined;
 
 /** A controlled select with the app's menu styling, including inside modal dialogs. */
 export function Dropdown(props: Props) {
-  const [own, attrs] = splitProps(props, ["value", "options", "onChange", "class", "disabled", "id"]);
+  const [own, attrs] = splitProps(props, ["value", "actionLabel", "options", "onChange", "class", "disabled", "id"]);
   const uid = createUniqueId(), id = () => own.id || `dropdown-${uid}`;
   let button!: HTMLButtonElement, popup: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false), [active, setActive] = createSignal<string>();
   const value = () => String(own.value ?? "");
-  const chosen = () => own.options.find((o) => String(o.value) === value());
+  const chosen = () => own.actionLabel ? undefined : own.options.find((o) => String(o.value) === value());
   const enabled = () => own.options.filter((o) => !o.disabled);
   const disabled = () => own.disabled || !enabled().length;
   const key = (o: DropdownOption) => String(o.value);
@@ -40,7 +42,7 @@ export function Dropdown(props: Props) {
   const choose = (next: string | undefined, focus = true) => {
     const option = own.options.find((o) => key(o) === next && !o.disabled);
     close(focus);
-    if (option && key(option) !== value()) own.onChange(key(option));
+    if (option && (own.actionLabel || key(option) !== value())) own.onChange(key(option));
   };
   const show = () => {
     if (disabled()) return;
@@ -60,19 +62,34 @@ export function Dropdown(props: Props) {
   const onKey = (e: KeyboardEvent) => {
     if (disabled() || e.ctrlKey || e.metaKey) return;
     if (e.key === "Escape") { if (open()) { e.preventDefault(); e.stopPropagation(); close(); } return; }
-    if (e.key === "Tab") { if (open()) choose(active(), false); return; }
-    if ((e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) || (e.key === "F4" && !e.altKey) || e.key === "Enter" || e.key === " ") {
-      e.preventDefault(); e.stopPropagation(); if (open()) choose(active()); else show(); return;
+    if (e.key === "Tab") {
+      if (open() && own.actionLabel) close(false);
+      else if (open()) choose(active(), false);
+      return;
+    }
+    const toggle = (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) || (e.key === "F4" && !e.altKey);
+    if (toggle || e.key === "Enter" || e.key === " ") {
+      e.preventDefault(); e.stopPropagation();
+      if (!open()) show();
+      else if (toggle && own.actionLabel) close();
+      else choose(active());
+      return;
     }
     if (e.altKey) return;
     if (["ArrowDown", "ArrowUp", "Home", "End", "PageDown", "PageUp"].includes(e.key)) {
       e.preventDefault(); e.stopPropagation();
+      if (own.actionLabel && !open()) {
+        show();
+        if (e.key === "ArrowUp" || e.key === "End") move(0, "last");
+        return;
+      }
       move(e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : e.key === "PageDown" ? 10 : -10,
         e.key === "Home" ? "first" : e.key === "End" ? "last" : undefined);
       return;
     }
     if (e.key.length !== 1) return;
     e.preventDefault(); e.stopPropagation();
+    if (own.actionLabel && !open()) show();
     const now = Date.now(); typed = now - typedAt > 700 ? e.key : (typed + e.key).slice(0, 128); typedAt = now;
     const query = (/^(.)\1+$/u.test(typed) ? typed[0] : typed).toLocaleLowerCase();
     const options = enabled(), from = options.findIndex((o) => key(o) === (open() ? active() : value()));
@@ -152,11 +169,11 @@ export function Dropdown(props: Props) {
         <Show when={option.heading}><div class="menu-label" aria-hidden="true">{option.heading}</div></Show>
         <button type="button" class="menu-item" role="option" tabindex="-1"
           id={`${id()}-option-${index()}`} data-index={index()} data-value={key(option)}
-          aria-selected={key(option) === value()} aria-disabled={option.disabled || undefined} aria-label={option.textValue}
+          aria-selected={!own.actionLabel && key(option) === value()} aria-disabled={option.disabled || undefined} aria-label={option.textValue}
           classList={{ active: key(option) === active() }}
           onPointerMove={() => { if (!option.disabled) setActive(key(option)); }}
           onMouseDown={(e) => e.preventDefault()} onClick={() => { if (!option.disabled) choose(key(option)); }}>
-          <Icon name="check" size={14} style={{ opacity: key(option) === value() ? 1 : 0 }} />
+          <Show when={!own.actionLabel}><Icon name="check" size={14} style={{ opacity: key(option) === value() ? 1 : 0 }} /></Show>
           <span class="dropdown-label">{label(option)}</span>
         </button>
       </>}</For>
@@ -170,7 +187,7 @@ export function Dropdown(props: Props) {
       value={value()} disabled={disabled()} aria-haspopup="listbox" aria-expanded={open()} aria-controls={`${id()}-listbox`}
       aria-activedescendant={open() && active() !== undefined ? `${id()}-option-${own.options.findIndex((o) => key(o) === active())}` : undefined}
       data-shortcut-context={open() ? "none" : undefined} onClick={() => open() ? close() : show()} on:keydown={onKey}>
-      <span class="dropdown-label">{label(chosen())}</span><Icon name="chevron-down" size={14} class="dropdown-chevron" />
+      <span class="dropdown-label">{own.actionLabel ?? label(chosen())}</span><Icon name="chevron-down" size={14} class="dropdown-chevron" />
     </button>
     <Show when={open()}><Popup /></Show>
   </>;

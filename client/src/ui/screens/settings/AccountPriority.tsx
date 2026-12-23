@@ -5,6 +5,8 @@ import { accountsPage, loadAccounts } from "../../../store/accounts";
 import { projectsPage, loadProjects } from "../../../store/projects";
 import type { AccountChain, AccountPriority, PriorityMode } from "../../../store/maintenance";
 import { setPage, type PriorityTarget } from "../../../store/ui";
+import { Dropdown, type DropdownOption } from "../../lib/Dropdown";
+import { AgentTile } from "../../components/AgentTile";
 import { Icon } from "../../lib/icons";
 import { PriorityProjects } from "./PriorityProjects";
 import { agentLabel } from "../../sessions/switch-ui";
@@ -20,7 +22,7 @@ export function AccountOrder(props: {
   const target = props.target;
   const from = target?.from ?? "accounts";
   const [project, selectProject] = createSignal(target?.project ?? "");
-  const [agent, selectAgent] = createSignal(target?.agent ?? "codex");
+  const [agent, selectAgent] = createSignal(agents.find(a => a === target?.agent) ?? "codex");
   const [computer, pick] = createSignal<string>();
   const [browsing, browse] = createSignal(false);
   const [deleting, confirmDelete] = createSignal(false);
@@ -70,10 +72,36 @@ export function AccountOrder(props: {
     const value = mode(priority(), project(), id);
     return value === "custom" ? tr("Custom") : value === "inherit" ? tr("Global") : tr("Off");
   }
-  const additions = createMemo(() => [{ value: "", label: "+ " + tr("Add to order") },
-    ...Array.from(entries(), ([value, item]) => ({ value, label: agentLabel(slot(value)) + " — " + item.name +
-      (item.machines.length ? " (" + machineNames(item.machines) + ")" : "") }))
-      .filter(item => !entries().get(item.value)?.alias && !order().includes(item.value) && (order().length || slot(item.value) === agent()))]);
+  const additions = createMemo(() => {
+    const options: DropdownOption[] = [];
+    const last = order().at(-1);
+    const previous = last ? slot(last) : agent();
+    const used = new Set(order());
+    // The first slot belongs to the starting agent. Keep the same agent's
+    // choices together and flag each possible handoff before it is added.
+    const groups = last ? [previous, ...agents.filter(a => a !== previous)] : [previous];
+    for (const type of groups) {
+      const name = agentLabel(type);
+      const handoff = previous !== type ? tr("Agent change from %1 to %2", agentLabel(previous), name) : "";
+      let first = true;
+      for (const [value, item] of entries()) {
+        if (item.alias || used.has(value) || slot(value) !== type) continue;
+        const detail = [name, item.plan, machineNames(item.machines)].filter(Boolean).join(" / ");
+        const title = [item.name, detail, handoff].filter(Boolean).join(" — ");
+        options.push({
+          value, textValue: title,
+          heading: first ? handoff || (last ? name : tr("Start with %1", name)) : undefined,
+          label: () => <span class="priority-option" title={title}>
+            <AgentTile agent={type} size={28} />
+            <span class="grow"><b class="ell">{item.name}</b><small class="ell">{detail}</small></span>
+            <Show when={handoff}><span class="priority-warn"><Icon name="triangle-alert" size={15} /></span></Show>
+          </span>,
+        });
+        first = false;
+      }
+    }
+    return options;
+  });
   const openProject = async () => {
     const id = project();
     (await import("../../../store/organization")).setProjectToShow(id);
@@ -84,7 +112,7 @@ export function AccountOrder(props: {
     browse(false);
     queueMicrotask(() => browseButton.focus());
   }
-  function choose(id: string, start: string) {
+  function choose(id: string, start: typeof agents[number]) {
     confirmDelete(false);
     selectProject(id);
     selectAgent(start);
@@ -168,7 +196,8 @@ export function AccountOrder(props: {
           </Show>
           <div class="priority-tabs" role="group" aria-label={tr("Starting agent")}>
             <For each={agents}>{id => <button aria-pressed={agent() === id} onClick={() => choose(project(), id)}>
-              {agentLabel(id)}<small>{tabStatus(id)}</small>
+              <AgentTile agent={id} size={26} />
+              <span>{agentLabel(id)}<small>{tabStatus(id)}</small></span>
             </button>}</For>
           </div>
           <Show when={project()}>
@@ -190,14 +219,18 @@ export function AccountOrder(props: {
                     : tr("Choose Custom order to edit this project.")}</p>
                 </div>
                 <Show when={editable()} fallback={<button class="btn small" onClick={() => choose("", agent())}>{tr("Global settings")}</button>}>
-                  <Show when={additions().length > 1} fallback={<button class="btn small" onClick={() => setPage("accounts")}>{tr("Open Accounts")}</button>}>
-                    <Select label={trNoop("Add to order")} value="" disabled={locked() || order().length >= 64}
+                  <Show when={additions().length} fallback={<button class="btn small" onClick={() => setPage("accounts")}>{tr("Open Accounts")}</button>}>
+                    <Dropdown class="set-select priority-add" aria-label={tr("Add to order")} actionLabel={"+ " + tr("Add to order")}
+                      value={null} disabled={locked() || order().length >= 64}
                       options={additions()} onChange={id => { if (!locked() && id && !order().includes(id)) update([...order(), id]); }} />
                   </Show>
                 </Show>
               </div>
           <ol class="account-order-list" ref={list}>
-            <For each={order()} fallback={<li class="priority-empty muted">{tr("Add a %1 account first. Until then the machine default applies.", start())}</li>}>{(id, index) => {
+            <For each={order()} fallback={<li class="priority-empty muted">
+              {editable() ? tr("Start with a %1 account. You can then add %2 or %3 for switching at a limit.",
+                start(), ...agents.filter(a => a !== agent()).map(agentLabel)) : tr("Machine default")}
+            </li>}>{(id, index) => {
               const entry = () => entries().get(id);
               const here = () => slot(id);
               const status = createMemo(() => readiness(entry(), host()));
@@ -231,10 +264,12 @@ export function AccountOrder(props: {
                     <span>{index() + 1}</span>
                     <Show when={editable()}>{arrow(-1)}{arrow(1)}</Show>
                   </div>
-                  <span class="priority-avatar" data-tone={index() % 3}>{entry()?.name.slice(0, 1).toUpperCase() || "?"}</span>
-                  <div class="grow">
-                    <b class="ell" title={entry()?.name || id}>{entry()?.name || tr("Unavailable (%1)", id.slice(0, 20))}</b>
-                    <p class="ell" title={detail()}>{detail()}</p>
+                  <div class="priority-identity grow">
+                    <AgentTile agent={here()} size={30} />
+                    <div class="grow">
+                      <b class="ell" title={entry()?.name || id}>{entry()?.name || tr("Unavailable (%1)", id.slice(0, 20))}</b>
+                      <p class="ell" title={detail()}>{detail()}</p>
+                    </div>
                   </div>
                   <span class="priority-state" classList={{ "priority-ok": status().state === "available", "priority-warn": status().state !== "available" }}>
                     <Icon name={status().state === "available" ? "check" : status().state === "limited" ? "clock" : "circle-alert"} size={14} />

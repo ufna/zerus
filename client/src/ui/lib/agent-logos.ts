@@ -1,7 +1,7 @@
 // Agent marks for session tiles (owner request 2026-11-07): the artwork of the
 // owner's design prototype, 24-unit filled paths with their fills. Provider
 // marks are their owners' trademarks, shown only to identify the agent.
-// Loaded lazily by AgentTile (ui/sessions/SessionCard.tsx), never in the entry chunk.
+// Loaded lazily by AgentTile (ui/components/AgentTile.tsx), never in the entry chunk.
 // OpenCode has no artwork in the prototype and keeps its glyph.
 // Codex shows the OpenAI mark in OpenAI's black and white on a square tile
 // (owner 2026-11-07); the mark is @lobehub/icons-static-svg openai.svg (MIT),
