@@ -11339,6 +11339,14 @@ If the row disappears or the queue cannot be checked, Activity shows the
 original acceptance and waits for confirmation. Only the existing input
 confirmation rules clear the pending state. The card never resends a message.
 
+**Show message** expands the one-line excerpt to the complete text from the
+pending Codex submission. The excerpt shortens pasted session links. The
+expanded text preserves links and line breaks as selectable plain text.
+It comes from the same checked receipt, with the sender envelope and terminal
+attachment instructions excluded. Refreshing the same request keeps the
+reading position. A new request starts collapsed. Older hosts that send only
+receipt metadata keep the status and sender without a preview.
+
 A legacy binding already replaced by a native task can recover only on a fresh
 prompt from the original supervised main conversation. Recovery requires its
 original held native history, first recorded start and a completed native MCP

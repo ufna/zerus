@@ -476,7 +476,7 @@ pub(in crate::state) fn pending_zerus_submission(record: &Value) -> Option<Value
         return None;
     }
     let text = receipt["text"].as_str()?;
-    let (sender, _, _) = crate::session_reference::sender_message(text)?;
+    let (sender, _, body) = crate::session_reference::sender_message(text)?;
     let files = receipt["attachments"].as_array()?;
     if files.len() > attachments::MAX_ATTACHMENTS
         || attachments::terminal_text(text, files) != receipt["submitted_text"]
@@ -491,6 +491,11 @@ pub(in crate::state) fn pending_zerus_submission(record: &Value) -> Option<Value
         let id = string(&receipt, "native_queued_message_id");
         submission["transport"] = json!("codex_queue");
         submission["native_queued_message_id"] = json!(id);
+        // The verified sender envelope is bounded to 64 KiB. Expose just its
+        // decoded body, without routing fields or terminal attachment paths.
+        if !body.trim().is_empty() {
+            submission["preview"] = Value::String(body);
+        }
         // A creation still awaiting its result also requires exact routing,
         // but by itself it cannot prove that another conversation exists.
         submission["shared_terminal"] =
