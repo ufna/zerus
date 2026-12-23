@@ -11330,6 +11330,15 @@ capability or uncertain result never falls back to terminal keys or replays the
 message. Pending settings, automatic continuation and terminal actions that
 cannot prove their selected task refuse before input.
 
+For a pending message from another Zerus session, Activity shows the declared
+sender and the submission time. A matching native queue ID in the exact Codex
+account and conversation adds **Queued in Codex** and the elapsed wait.
+When several conversations share a terminal, Codex takes the message on the
+recipient's next turn. Progress updates during a turn do not drain that queue.
+If the row disappears or the queue cannot be checked, Activity shows the
+original acceptance and waits for confirmation. Only the existing input
+confirmation rules clear the pending state. The card never resends a message.
+
 A legacy binding already replaced by a native task can recover only on a fresh
 prompt from the original supervised main conversation. Recovery requires its
 original held native history, first recorded start and a completed native MCP

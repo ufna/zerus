@@ -480,6 +480,14 @@
   .act-queue-message + .act-queue-message { padding-top: 8px; border-top: 1px dashed var(--z-color-border); }
   .act-zerus-submission { width: min(var(--col), calc(100% - 32px)); margin: 0 auto 8px; padding: 0 12px;
     display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--z-color-muted); font-size: 12px; overflow-wrap: anywhere; }
+  .act-zerus-submission.is-codex-queue {
+    flex: none; align-items: center; padding-block: 8px; line-height: 1.4;
+    border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg); background: var(--z-color-card);
+  }
+  .act-submission-status { display: inline-flex; align-items: center; gap: 6px; color: var(--z-color-text); }
+  .act-submission-status svg { color: var(--z-color-accent); flex: none; }
+  .act-submission-status .tabular { white-space: nowrap; }
+  .act-submission-reason { flex-basis: 100%; color: var(--z-color-text); }
 
   /* The status row, text field and external action bar share the Activity column. */
   .cmp-col { width: min(var(--col), calc(100% - 32px)); margin: 0 auto 10px; }

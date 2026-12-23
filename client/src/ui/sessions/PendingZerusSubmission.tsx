@@ -1,8 +1,9 @@
 import { MentionText } from "./ActivityLink";
 import { Show } from "solid-js";
 import { activity } from "../../store/session";
-import { selected } from "../../store/ui";
+import { now, selected } from "../../store/ui";
 import { tr } from "../../i18n";
+import { Icon } from "../lib/icons";
 import { timeText } from "./transcript";
 
 interface Submission {
@@ -11,9 +12,20 @@ interface Submission {
   conversation_id?: unknown;
   submitted_at?: unknown;
   sender?: unknown;
+  transport?: unknown;
+  native_queued_message_id?: unknown;
+  native_queue_state?: unknown;
+  shared_terminal?: unknown;
 }
 
-const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const uuid = (id: unknown) => typeof id === "string" && /[1-9a-f]/.test(id)
+  && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+
+function waitTime(at: number) {
+  const seconds = Math.max(0, Math.floor(now() - at));
+  return seconds >= 3600 ? tr("%1 h %2 m", Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60)
+    : tr("%1 m %2 s", Math.floor(seconds / 60), String(seconds % 60).padStart(2, "0"));
+}
 
 /** Renders the host receipt as its own record, independent of native previews. */
 export function PendingZerusSubmission() {
@@ -25,15 +37,32 @@ export function PendingZerusSubmission() {
       || !session.conversationId || summary.conversation_id !== session.conversationId) return;
     const value = summary.pending_zerus_submission as Submission | undefined;
     if (!value || value.run_id !== summary.run_id || value.conversation_id !== summary.conversation_id
-      || typeof value.request_id !== "string" || !requestId.test(value.request_id) || !/[1-9a-f]/.test(value.request_id)
+      || !uuid(value.request_id)
       || typeof value.submitted_at !== "number" || !(value.submitted_at > 0 && value.submitted_at <= 8.64e12)
       || typeof value.sender !== "string" || !value.sender) return;
-    return { at: value.submitted_at, sender: value.sender };
+    const codex = session.cmd === "codex" && value.transport === "codex_queue" && uuid(value.native_queued_message_id);
+    return { at: value.submitted_at, sender: value.sender, codex,
+      queued: codex && value.native_queue_state === "queued", shared: value.shared_terminal === true };
   };
   return <Show when={receipt()}>{(entry) => (
-    <aside class="act-zerus-submission" aria-label={tr("Pending Zerus submission")}>
-      <time datetime={new Date(entry().at * 1000).toISOString()}>{tr("Zerus submission recorded at %1", timeText(entry().at))}</time>
+    <aside class="act-zerus-submission" classList={{ "is-codex-queue": entry().codex }} aria-label={tr("Pending Zerus submission")}>
+      <Show when={entry().codex}>
+        <span class="act-submission-status">
+          <Icon name="clock" size={14} />
+          <strong role="status">{entry().queued ? tr("Queued in Codex") : tr("Accepted into the Codex queue")}</strong>
+          <Show when={entry().queued}><span role="timer" class="tabular">{waitTime(entry().at)}</span></Show>
+        </span>
+      </Show>
+      <time datetime={new Date(entry().at * 1000).toISOString()}>{entry().codex
+        ? timeText(entry().at) : tr("Zerus submission recorded at %1", timeText(entry().at))}</time>
       <span><MentionText text={tr("Sender declared as %1", entry().sender)} links={[{ name: entry().sender }]} /></span>
+      <Show when={entry().codex}>
+        <span class="act-submission-reason">{!entry().queued
+          ? tr("Waiting for confirmation that the agent received the message.")
+          : entry().shared
+            ? tr("Several conversations share this terminal. The agent will get the message on its next turn in this conversation.")
+            : tr("The agent will get the message on its next turn.")}</span>
+      </Show>
     </aside>
   )}</Show>;
 }
