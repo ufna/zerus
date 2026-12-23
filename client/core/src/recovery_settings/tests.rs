@@ -482,3 +482,17 @@ fn priority_round_trips_independently_of_recovery_enabled() {
     settings.account_priority=Default::default();
     assert!(!policy(&base,&settings).unwrap().contains_key("account_priority"));
 }
+
+#[test]
+fn shared_save_preserves_paused_project_routes_and_consent() {
+    let mut current = latest();
+    current.insert("account_priority".into(),json!({
+        "global":{"codex":{"order":["a","claude:b","c"],"switch_on_limit":true,"allow_agent_change":true}},
+        "paused_projects":["p"],
+        "projects":{"p":{"codex":{"order":["a","kimi:other"],"switch_on_limit":true,"allow_agent_change":true,"mode":"inherit"}}}
+    }));
+    let base = envelope(&current);
+    let mut settings = form(&base).unwrap();
+    settings.enabled = true;
+    assert_eq!(policy(&base,&settings).unwrap()["account_priority"],current["account_priority"]);
+}

@@ -1,3 +1,4 @@
+import { machineCards } from "../../store/machines";
 import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Dropdown } from "../lib/Dropdown";
 import { FolderBrowserDialog } from "../components/FolderBrowser";
@@ -80,6 +81,7 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   const chosen = () => accounts()[selected()];
   const agent = () => selection().provider;
   const [archive, setArchive] = createSignal(true);
+  const canArchive = () => current === "codex" && agent() === current && machineCards[props.row.computer]?.platform === "linux";
   createEffect(on(accounts, (list) => {
     if (!chosen() || chosen()?.signedOut) {
       const provider = agent();
@@ -127,7 +129,7 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
     const { provider, id } = selection();
     props.close();
     notify("info", tr("Starting %1 for %2…", agentLabel(provider), name));
-    void perform(props.row, { kind: "switch", agent: provider, account_id: id || null, tag: tag(), archive: archive() });
+    void perform(props.row, { kind: "switch", agent: provider, account_id: id || null, tag: tag(), archive: canArchive() && archive() });
   };
   const [browsing, setBrowsing] = createSignal<string>();
   const browse = () => {
@@ -172,9 +174,18 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
           <TextInput id="switch-tag" class="field" data-initial autofocus value={tag()} onInput={(event) => setTag(event.currentTarget.value)} /></div>
         <Show when={problem()}><div class="hint dlg-error">{problem()}</div></Show>
         <Show when={move.moving()} fallback={<>
+          <Show when={agent() !== current}>
+            <div class="agent-change-note" role="note">
+              <strong class="priority-warn"><Icon name="triangle-alert" size={16} />{tr("Agent change from %1 to %2", agentLabel(current), agentLabel(agent()))}</strong>
+              <p>{tr("A different agent starts a new conversation in this folder and receives a link to read the original. The original stays open.")}</p>
+            </div>
+          </Show>
+          <Show when={agent() === current}>
           <p class="muted">{switchMoves(agent(), current) ? tr("This conversation continues in a new session with the other account, with all its history.")
             : tr("A new session continues this work in the same folder. Its agent first studies what this session's agent did.")}</p>
+          <Show when={canArchive()} fallback={<span class="muted">{tr("The original stays open.")}</span>}>
           <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive original session")}</label>
+          </Show></Show>
         </>}>
           <div class="form-row"><label for="move-mode">{tr("Working folder")}</label>
             <Dropdown id="move-mode" class="field" value={move.changes() ? "git" : "folder"} onChange={v => move.setChanges(v === "git")}

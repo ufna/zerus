@@ -1,3 +1,4 @@
+import { agentLabel } from "./switch-ui";
 import type { Followed } from "../../store/actions";
 import type { Usage } from "../../types";
 import { clock, dayTime, limitRecoveryNotice } from "../lib/usage";
@@ -85,6 +86,9 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
   const state = text(job.state);
   const policyRefusal = failureObject.error_kind === "provider_policy";
   const switched = state === "succeeded" && job.action === "switch_account" && !!text(object(job.switch).account);
+  const source = text(job.agent) || text(details.agent);
+  const target = text(object(job.switch).agent);
+  const changed = source && target && source !== target;
   const failure = policyRefusal || !switched && Object.keys(failureObject).length > 0 && (Object.keys(job).length === 0 || state === "succeeded" || resumed(job)
     || failureObject.error_kind === "quota" || (failureObject.error_kind === "session_limit" && job.class !== "session_limit"));
   const active = (Object.keys(job).length > 0 && state !== "succeeded" && !resumed(job)) || Object.keys(failureObject).length > 0;
@@ -93,7 +97,10 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
   const reset = job.class === "session_limit" && job.session_limit_mode === "reset";
   let label = tr("Automatic recovery is not scheduled"), shortLabel = tr("Error"), tone: "warning" | "danger" = "danger";
   if (policyRefusal) { label = providerFailure(failureObject); shortLabel = tr("Request refused"); }
-  else if (switched) { label = tr("Switched account"); shortLabel = label; tone = "warning"; }
+  else if (changed && job.action === "switch_account" && (switched || state === "dispatching" || state === "uncertain")) {
+    label = tr("Agent change from %1 to %2", agentLabel(source), agentLabel(target));
+    shortLabel = tr("Agent change"); tone = "warning";
+  } else if (switched) { label = tr("Switched account"); shortLabel = label; tone = "warning"; }
   else if (failure) { label = tr("Provider error"); shortLabel = tr("Error"); }
   else if (waiting || state === "dispatching" || state === "retrying") {
     label = waiting ? tr("Retry %1", clock(number(job.due_at))) : recoveryStatus(job, now);
@@ -106,7 +113,9 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
   let status: string, detail: string, detailFull: string, help = "";
   if (switched && !policyRefusal) {
     status = tr("Continuation sent on %1", text(object(job.switch).account));
-    detail = detailFull = tr("This is the original session. Follow the session on the new account in Sessions.");
+    detail = detailFull = changed && text(object(job.switch).name)
+      ? tr("The original stays open. Follow %1 in Sessions.", text(object(job.switch).name))
+      : tr("This is the original session. Follow the session on the new account in Sessions.");
   } else if (failure) {
     status = providerFailure(failureObject);
     detailFull = text(failureObject.detail);
@@ -126,7 +135,7 @@ export function recoveryView(details: Recovery, online: boolean, now: number, pe
     const attempt = typeof job.class_attempt === "number" && Number.isFinite(job.class_attempt) ? number(job.class_attempt) : number(job.attempt);
     const suffix = reset ? tr(" (%1 attempts)", number(job.attempt)) : infinite ? tr(" (%1 attempts, repeats until stopped)", number(job.attempt)) : tr(" (%1/%2 attempts)", attempt, count);
     status = `${recoveryStatus(job, now)}${suffix}`;
-    detail = actionError || text(job.reason) || (job.action === "retry_request" ? tr("Retry the failed provider request") : tr("Send a continuation message in this conversation"));
+    detail = actionError || text(job.reason) || (changed && job.action === "switch_account" ? tr("The original stays open.") : job.action === "retry_request" ? tr("Retry the failed provider request") : tr("Send a continuation message in this conversation"));
     detailFull = detail;
   }
   const attempts = history(job, now);

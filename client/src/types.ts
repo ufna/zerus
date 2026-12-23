@@ -932,7 +932,11 @@ export type CreationAction = "resume" | "check" | "stop" | "hide" | "show";
 export type CreationEvent = CreationCard | { id: string; removed: true };
 /** New session's account rows of the dialog's computer (`screens.rs`). */
 export interface LaunchAccounts {
-  account_choices?: { global: Record<string, string[] | null>; projects: Record<string, Record<string, string[] | null>> };
+  account_choices?: {
+    global: Record<string, string[] | null>;
+    projects: Record<string, Record<string, string[] | null>>;
+    agent_changes?: { global?: Record<string, Record<string, string[]>>; projects?: Record<string, Record<string, Record<string, string[]>>> };
+  };
   /** A catalog reply (good or failed) was filed since the dialog chose this computer. */
   loaded: boolean;
   /** "Could not load accounts: %1" for the last reply's failure; the rows stay the last good catalog's since then. */

@@ -1,3 +1,5 @@
+import { ProjectPriority, projectPriority } from "./settings/ProjectPriority";
+import { projectBadge } from "./settings/priority";
 import { rememberList, viewSlot, type ListPosition } from "../view-memory";
 import { CatalogHeader, CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
@@ -114,6 +116,7 @@ const useProjectsView = viewSlot(() => ({
 }));
 
 export function ProjectsScreen() {
+  const priority = projectPriority();
   const view = projectsPage;
   const [colorProject, setColorProject] = createSignal<{ project: Project; origin: HTMLElement }>();
   const [defaultBusy, setDefaultBusy] = createSignal(false);
@@ -384,6 +387,8 @@ export function ProjectsScreen() {
                   title={filter() ? p().name : `${p().is_default ? tr("%1, default project for sessions started outside Zerus", p().name) : p().name}\n${tr("Drag to reorder, or use Alt+Up / Alt+Down.")}`}
                   onClick={() => choose(p())} onContextMenu={(e) => listMenu(e, p().id)}>
                   <ProjectLabel project={p()} />
+                  <Show when={projectBadge(priority()?.account_priority, p().id)}>{label =>
+                    <span class="proj-priority-badge ell" title={label()}>{label()}</span>}</Show>
                 </button>
               </Show>
             </li>
@@ -444,6 +449,7 @@ export function ProjectsScreen() {
                   onChange={(event) => { const checked = event.currentTarget.checked; event.currentTarget.checked = p().is_default; if (checked && !p().is_default) void chooseDefault(p().id); }} />{tr("Default for sessions started outside Zerus")}
               </label>
             </div>
+            <Show when={p().accessible}><ProjectPriority id={p().id} form={priority()} /></Show>
             <div class="proj-folders">
               <div class="catalog-actions proj-fhead">
                 <h2 class="grow">{tr("Folders")}</h2>

@@ -19,6 +19,18 @@ describe("recovery presentation", () => {
     expect(view.now.visible).toBe(false);
   });
 
+  it("highlights a changed agent and where the continuation went", () => {
+    const recovery = { ...waiting(), agent: "claude", state: "succeeded", action: "switch_account",
+      switch: { agent: "codex", name: "codex/p/continued", account: "next" } };
+    const view = recoveryView({ phase: "error", provider_error: { error_kind: "session_limit" }, recovery }, true, NOW, false, "", "");
+    expect(view).toMatchObject({ label: "Agent change from Claude to Codex", tone: "warning", failure: false });
+    expect(view.detail).toContain("codex/p/continued");
+    const uncertain = recoveryView({ phase: "error", recovery: { ...recovery, state: "uncertain", reason: "Check Terminal" } }, true, NOW, false, "", "");
+    expect(uncertain.label).toBe("Agent change from Claude to Codex");
+    expect(uncertain.status).toContain("Check the agent");
+    expect(uncertain.detail).toBe("Check Terminal");
+  });
+
   it("shows a reset wait with actions, budget and attempt history", () => {
     const job = waiting();
     expect(recoveryStatus(job, NOW)).toBe(`Waiting for reset at ${dayTime(NOW + 3600)}`);

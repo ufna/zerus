@@ -35,7 +35,7 @@ vi.mock("../../store/catalog", () => ({
   agentKind: (agent: string) => agent,
 }));
 vi.mock("../../store/organization", () => ({ groupOf: () => "logical" }));
-vi.mock("../../store/machines", () => ({ machineCards: {} }));
+vi.mock("../../store/machines", () => ({ machineCards: { local: { platform: "linux" } } }));
 vi.mock("../components/FolderBrowser", () => ({ FolderBrowserDialog: () => null }));
 vi.mock("./actions-ui", () => ({ tagProblem: () => "" }));
 vi.mock("../../i18n", () => ({
@@ -278,11 +278,12 @@ describe("the Switch window", () => {
     await open();
     expect(host.textContent).toContain("This conversation continues in a new session with the other account, with all its history.");
     await choose("Kimi");
-    expect(host.textContent).toContain("Its agent first studies what this session's agent did.");
+    expect(host.querySelector(".priority-warn")?.textContent).toContain("Agent change from Claude to Kimi");
+    expect(host.textContent).toContain("The original stays open.");
   });
 
   it("names the archive choice for the original session and keeps it on", async () => {
-    await open();
+    await open({ cmd: "codex", name: "codex/project/review" });
     const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(box.closest("label")?.textContent?.trim()).toBe("Archive original session");
     expect(box.checked).toBe(true);
@@ -293,7 +294,7 @@ describe("the Switch window", () => {
     await choose("Kimi");
     host.querySelector<HTMLInputElement>("#switch-tag")!.value = "new-tag";
     host.querySelector("#switch-tag")!.dispatchEvent(new Event("input", { bubbles: true }));
-    host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
     send();
     expect(perform).toHaveBeenCalledWith(expect.objectContaining({ name: "claude/zerus/review" }),
       { kind: "switch", agent: "kimi", account_id: "native-kimi", tag: "new-tag", archive: false });

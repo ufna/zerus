@@ -382,6 +382,29 @@ exec {cli} "$@"
         self.assertEqual(self.binding(self.start('codex', 'project'))['account_id'], 'first')
         self.assertEqual(self.binding(self.start('codex', 'manual', '--account', 'second'))['account_id'], 'second')
 
+        def change_priority(**values):
+            policy = json.loads(self.hgs('recovery', 'get'))['policy']
+            policy['account_priority'].update(values)
+            subprocess.run([str(test_pause.HGS), 'recovery', 'set'], input=json.dumps(policy),
+                           env=self.env, capture_output=True, text=True, timeout=20, check=True)
+            return json.loads(self.hgs('account', 'ls'))
+
+        saved = {'codex': {'mode': 'inherit', 'order': [slots['first'], 'claude:native-claude'],
+                           'switch_on_limit': True, 'allow_agent_change': True}}
+        rows = change_priority(projects={'physical': saved})
+        self.assertNotIn('physical', rows['account_choices']['projects'])
+        self.assertEqual(self.binding(self.start('codex', 'inherit'))['account_id'], 'second')
+        rows = change_priority(paused_projects=['physical'])
+        self.assertIsNone(rows['account_choices']['projects']['physical']['codex'])
+        self.assertIsNone(self.binding(self.start('codex', 'paused'))['account_id'])
+        self.assertNotIn('account_choices', change_priority(paused=True))
+        restored = json.loads(self.hgs('recovery', 'get'))['policy']['account_priority']
+        self.assertEqual(restored['projects']['physical'], saved)
+        saved['codex']['mode'] = 'custom'
+        rows = change_priority(paused=False, paused_projects=[], projects={'physical': saved})
+        self.assertEqual(rows['account_choices']['projects']['physical']['codex'], ['first'])
+        self.assertEqual(self.binding(self.start('codex', 'restored'))['account_id'], 'first')
+
     def test_unrelated_collision_refuses_but_keep_can_share_the_source_title(self):
         self.start('kimi', 'taken')
         name = self.start('claude', 'taken')

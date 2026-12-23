@@ -5,6 +5,7 @@ import { render } from "solid-js/web";
 import { emptyUsage } from "../../types";
 import type { ActionRow } from "./actions-ui";
 
+vi.mock("../../store/organization", () => ({ groupOf: () => "ungrouped" }));
 vi.mock("../../store/actions", () => ({ notify: vi.fn(), perform: vi.fn() }));
 vi.mock("../../store/ui", () => ({ now: () => 1_000_020 }));
 vi.mock("../../store/catalog", () => ({
@@ -14,7 +15,7 @@ vi.mock("../../store/catalog", () => ({
 vi.mock("../../store/machines", async () => {
   const { createMutable } = await import("solid-js/store");
   return { machineCards: createMutable({
-    "": { machine_id: "local", host: "desktop" }, source: { machine_id: "a" }, mirror: { machine_id: "a" },
+    "": { machine_id: "local", host: "desktop" }, source: { machine_id: "a", platform: "linux" }, mirror: { machine_id: "a" },
     target: { machine_id: "b" }, offline: { machine_id: "c" },
   }) };
 });

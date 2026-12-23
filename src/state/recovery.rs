@@ -87,8 +87,10 @@ fn validate_delays(delays: &[i64]) -> Result<()> {
 }
 fn zero(value: &f64) -> bool { *value == 0.0 }
 
-pub(crate) fn account_priority() -> Result<zerus_client_core::account_priority::Priority> {
-    Ok(policy()?.account_priority)
+pub(crate) fn account_priority() -> Result<(zerus_client_core::account_priority::Priority, bool)> {
+    let p = policy()?;
+    let automatic = enabled(&p, "session_limit");
+    Ok((p.account_priority, automatic))
 }
 
 // A native reset can precede the next account inspection. Keep only the
@@ -922,10 +924,10 @@ fn tick() -> Result<()> {
                 continue;
             }
             let switch = plans.get(&key).is_some_and(|plan| {
-                let target = json!(["codex",plan["account"]]).to_string();
+                let target = json!([plan["agent"],plan["account"]]).to_string();
                 failover::reserve(&mut job, plan, &p, occupied.contains(&target))
             });
-            let account = if switch {json!(["codex", job["switch"]["account"]])}
+            let account = if switch {json!([job["switch"]["agent"], job["switch"]["account"]])}
                 else {json!([s["agent"], s["account_id"]])}.to_string();
             if job["state"] == "waiting"
                 && (switch || now() >= seconds(&job, "due_at"))
