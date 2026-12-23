@@ -13,10 +13,7 @@
   .policy-setup h2 { font-size: 1.35em; }
   .policy-setup p { color: var(--z-color-muted); line-height: 1.5; }
   .policy-setup .btn { min-height: 34px; margin-top: 6px; white-space: normal; }
-  .priority-layout {
-    display: grid; grid-template-columns: clamp(254px, 26%, 324px) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; line-height: 1.4;
-  }
+  .priority-layout { line-height: 1.4; }
   .priority-layout :is(.grow, button, .field), .policy-actions .grow { min-width: 0; }
   .priority-layout :is(svg, .switch, .icon-btn) { flex: none; }
   .priority-layout :is(p, small, summary), .priority-path, .policy-actions .grow {
@@ -26,17 +23,13 @@
   .priority-layout h1, .priority-layout h2 { margin: 0; line-height: 1.25; overflow-wrap: anywhere; }
   .priority-layout h1 { font-size: 1.6em; letter-spacing: -.025em; margin-top: 3px; }
   .priority-layout h2 { font-size: 1.23em; }
-  .priority-side {
-    display: flex; flex-direction: column; min-height: 0; padding: 18px 13px 10px;
-    background: var(--z-color-pane); border-inline-end: 1px solid var(--z-color-divider);
-  }
   .priority-side-title, .priority-filter, .priority-link, .priority-head, .priority-path,
   .priority-master, .priority-order-head, .priority-account, .priority-rank, .priority-state, .priority-preview,
   .priority-switch-head, .priority-help, .priority-warn, .priority-tabs, .priority-modes, .policy-actions, .proj-priority-row {
     display: flex; align-items: center; gap: 10px; min-width: 0;
   }
   .priority-side-title .priority-side-close { display: none; }
-  .priority-side-title { gap: 4px; margin: 0 0 12px -4px; }
+  .priority-side-title { gap: 4px; margin-inline-start: -4px; min-height: var(--control-h); }
   .priority-link {
     width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: var(--z-radius-md); text-align: left;
   }
@@ -49,14 +42,12 @@
   .priority-link[aria-current=true] > svg:first-child { color: currentColor; }
   .priority-link[aria-current=false]:hover, .priority-filter button:hover, .proj-priority-row:hover { background: var(--z-color-hover); }
   .priority-filter {
-    margin: 16px 4px 10px; padding-top: 16px; border-top: 1px solid var(--z-color-card-border);
+    margin-top: 6px; padding-top: 16px; border-top: 1px solid var(--z-color-card-border);
     font-size: var(--fs-sm); color: var(--z-color-muted); flex-wrap: wrap; gap: 5px;
   }
   .priority-filter button { border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-sm); padding: 4px 7px; }
-  .priority-side .catalog-search { margin-bottom: 8px; }
-  .priority-projects, .priority-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  .priority-projects { margin-inline-end: -10px; padding-inline-end: 10px; scrollbar-gutter: stable; }
-  .priority-body { min-width: 0; container: priority-editor / inline-size; }
+  .priority-projects, .priority-body { overscroll-behavior: contain; }
+  .priority-body { grid-row: 1 / -1; min-height: 0; min-width: 0; overflow-y: auto; container: priority-editor / inline-size; }
   .priority-content {
     display: flex; flex-direction: column; gap: 12px; max-width: 1040px; margin: 0 auto;
     padding: 20px clamp(14px, 3.5cqi, 36px) 28px; overflow-wrap: anywhere;
@@ -131,13 +122,16 @@
     .proj-priority-row > svg { grid-column: 2; grid-row: 1 / 3; }
   }
   @container priority (width < 790px) {
-    .priority-layout { grid-template-columns: minmax(0, 1fr); }
-    .priority-head .priority-browse { display: flex; }
-    .priority-side, .priority-side-title .priority-side-back { display: none; }
-    .priority-side-title .priority-side-close { display: inline-flex; }
-    .priority-layout.browsing .priority-side { display: flex; }
-    .priority-layout.browsing .priority-body { display: none; }
     .policy-actions { gap: 6px; padding: 10px 12px; }
+  }
+  /* The compact picker replaces the editor until the user chooses a project. */
+  @container management (width < 590px) {
+    .priority-head .priority-browse { display: flex; }
+    .priority-layout > .priority-side, .priority-side-title .priority-side-back { display: none; }
+    .priority-side-title .priority-side-close { display: inline-flex; }
+    .priority-layout.browsing > .priority-side { display: flex; grid-row: 1 / -1; height: auto; border-bottom: 0; }
+    .priority-body { grid-column: 1 / -1; }
+    .priority-layout.browsing .priority-body { display: none; }
   }
   @container priority-editor (width < 620px) {
     .priority-account { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 3px 8px; padding: 8px; }

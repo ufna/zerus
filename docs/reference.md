@@ -8150,10 +8150,11 @@ PEM CA bundle. If the variable is absent or empty, curl keeps its default
 trust behavior. An invalid bundle or failed certificate verification refuses
 the request; there is no fallback to an unverified connection.
 
-**Accounts**, **Projects**, **Machines** and **Settings** share the session
-list width on this desktop. Drag the divider to resize them together. In
-narrow windows the list moves above the details. Settings centers each
-section within the space to the right of the list.
+**Accounts**, **Account priority**, **Projects**, **Machines** and **Settings**
+share the session list width on this desktop. Drag the divider to resize
+them together. In narrow windows the list moves above the details, except
+in Account priority, where **Choose a project** opens a full-width list.
+Settings centers each section within the space to the right of the list.
 
 To change an account circle, project or machine label color, choose one of
 24 presets, enter a six-digit hex code, or set the hue and drag in the

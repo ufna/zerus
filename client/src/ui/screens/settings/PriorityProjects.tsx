@@ -5,6 +5,7 @@ import type { AccountPriority } from "../../../store/maintenance";
 import { setPage, type PriorityTarget } from "../../../store/ui";
 import { projectsPage } from "../../../store/projects";
 import { CatalogSearch } from "../../components/CatalogSearch";
+import { CatalogSidebar } from "../../components/CatalogSidebar";
 import { ProjectLabel } from "../../components/ProjectLabel";
 import { Icon } from "../../lib/icons";
 import { createProjectList, ProjectPager } from "../ProjectList";
@@ -47,13 +48,7 @@ export function PriorityProjects(props: {
     props.choose(p.id);
     queueMicrotask(() => selected()?.focus());
   }
-  return <aside class="priority-side" ref={side} onKeyDown={e => {
-    if (props.browsing && e.key === "Escape" && !e.isComposing) {
-      e.preventDefault();
-      e.stopPropagation();
-      props.close();
-    }
-  }}>
+  return <CatalogSidebar class="catalog-list-pane priority-side" label={tr("Account priority")} ref={el => { side = el; }}>
     <div class="priority-side-title">
       <button class="icon-btn priority-side-close" aria-label={tr("Back to order")} onClick={props.close}>
         <Icon name="chevron-left" size={16} />
@@ -91,5 +86,5 @@ export function PriorityProjects(props: {
     </ul>
     <Show when={!list.listed().length}><p role="status" class="catalog-empty">{tr("No matching projects")}</p></Show>
     <ProjectPager list={list} />
-  </aside>;
+  </CatalogSidebar>;
 }

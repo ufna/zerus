@@ -3,12 +3,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render } from "solid-js/web";
 import { createComponent, createSignal } from "solid-js";
 import type { AccountPriority } from "../../../store/maintenance";
-import { openPriority, setPage, type PriorityTarget } from "../../../store/ui";
+import { commitSessionsWidth, openPriority, setPage, setSessionsWidth, type PriorityTarget } from "../../../store/ui";
 import { AccountOrder } from "./AccountPriority";
 import { ProjectPriority } from "./ProjectPriority";
 
 vi.mock("../../../bridge", () => ({ inTauri: () => false }));
-vi.mock("../../../store/ui", () => ({ setPage: vi.fn(), openPriority: vi.fn() }));
+vi.mock("../../../store/ui", async () => {
+  const { createSignal } = await import("solid-js");
+  const [sessionsWidth, setSessionsWidth] = createSignal(427);
+  return { setPage: vi.fn(), openPriority: vi.fn(), sessionsWidth, setSessionsWidth, commitSessionsWidth: vi.fn() };
+});
 vi.mock("../../../store/accounts", () => ({
   accountsPage: () => ({ hosts: [
     { computer: "", name: "Linux", online: true }, { computer: "mac", name: "Mac", online: true },
@@ -25,7 +29,7 @@ vi.mock("../../../store/projects", () => ({
 }));
 
 let dispose: () => void;
-afterEach(() => { vi.clearAllMocks(); dispose(); document.body.replaceChildren(); });
+afterEach(() => { dispose(); document.body.replaceChildren(); setSessionsWidth(427); vi.clearAllMocks(); });
 function mount(value: AccountPriority = {
   global: { codex: { order: ["primary", "second"], switch_on_limit: true } }, projects: {},
 }, target?: PriorityTarget) {
@@ -43,6 +47,32 @@ function select(label: string, value: string) {
   click('[aria-label="' + label + '"]');
   Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent?.includes(value))!.click();
 }
+
+it("shares the Projects divider and keeps the selected rule while resizing", () => {
+  const policy = mount(undefined, { from: "projects", project: "two", agent: "claude" });
+  const original = policy();
+  const layout = document.querySelector<HTMLElement>(".catalog-layout.priority-layout")!;
+  const pane = layout.querySelector<HTMLElement>(".catalog-sidebar.priority-side")!;
+  const width = () => pane.style.getPropertyValue("--pane-w");
+  expect(width()).toBe("427px");
+  setSessionsWidth(460);
+  expect(width()).toBe("460px");
+  Object.defineProperty(layout, "clientWidth", { value: 1200 });
+  Object.defineProperty(pane, "offsetWidth", { value: 460 });
+  const handle = pane.querySelector<HTMLElement>('[role="separator"]')!;
+  handle.setPointerCapture = vi.fn();
+  const pointer = (type: string, x: number) => handle.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, isPrimary: true, button: 0, pointerId: 1, clientX: x,
+  }));
+  pointer("pointerdown", 460);
+  pointer("pointermove", 380);
+  expect(width()).toBe("380px");
+  pointer("pointerup", 380);
+  expect(commitSessionsWidth).toHaveBeenCalledTimes(1);
+  expect(policy()).toBe(original);
+  expect(layout.querySelector(".proj-item.on")?.textContent).toContain("Second");
+  expect(layout.querySelector(".priority-tabs [aria-pressed=true]")?.textContent).toContain("Claude");
+});
 
 it("retains a project order and consent across pauses, inheritance, reload and explicit deletion", () => {
   const policy = mount();

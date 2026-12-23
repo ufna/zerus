@@ -127,7 +127,14 @@ export function AccountOrder(props: {
   }
   let list: HTMLOListElement | undefined;
   let dragging = "";
-  return <div class="priority-layout" classList={{ browsing: browsing() }} data-setting="account-order">
+  return <div class="catalog-layout priority-layout" classList={{ browsing: browsing() }} data-setting="account-order"
+    onKeyDown={e => {
+      if (browsing() && e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeBrowser();
+      }
+    }}>
     <PriorityProjects from={from} browsing={browsing()} close={closeBrowser} policy={priority()} current={project()} choose={id => choose(id, agent())} />
     <section class="priority-body" ref={body}>
       <div class="priority-content">
