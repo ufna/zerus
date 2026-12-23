@@ -1,12 +1,18 @@
-import { Show, onMount } from "solid-js";
+import { Show, createEffect, on } from "solid-js";
 import { maintenanceIntent } from "../../../store/maintenance";
 import { desktopService } from "../../../store/desktopService";
 import { tr } from "../../../i18n";
 import { Actions, Status } from "./ui";
 
-/** Mounted only in service mode. Mounting reads a receipt, never configures. */
+/** Read once per page visit, independent of transitions between setup,
+ * loading and editing. A receipt lookup must never configure the service. */
+export function observeMaintenanceReceipt() {
+  createEffect(on(desktopService.enabled, enabled => {
+    if (enabled) void maintenanceIntent.check().catch(() => {});
+  }));
+}
+
 export function MaintenanceStatus(props: { apply?: boolean }) {
-  onMount(() => { void maintenanceIntent.check().catch(() => {}); });
   return <>
     <Show when={maintenanceIntent.busy() && maintenanceIntent.pending()}>
       <Status kind="busy">{tr("Saving changes…")}</Status>

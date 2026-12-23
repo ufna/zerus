@@ -15,7 +15,7 @@ const empty: AccountChain = { order: [], switch_on_limit: false };
 const modes: PriorityMode[] = ["inherit", "custom", "off"];
 
 export function AccountOrder(props: {
-  value?: AccountPriority; loading?: boolean; disabled: boolean; recovery: boolean; change(value: AccountPriority): void;
+  value?: AccountPriority; disabled: boolean; recovery: boolean; change(value: AccountPriority): void;
 }) {
   const target = priorityDestination();
   const [project, selectProject] = createSignal(target?.project ?? "");
@@ -145,7 +145,6 @@ export function AccountOrder(props: {
             <button type="button" class="btn small" onClick={() => void refresh()}>{tr("Retry")}</button>
           </div>
         </Show>
-        <Show when={!props.loading} fallback={<p role="status">{tr("Loading settings…")}</p>}>
           <div class="priority-card priority-master">
             <div class="grow"><b>{masterLabel()}</b>
               <p>{project() ? tr("Applies to all agents in this project. Turning it off keeps your orders.")
@@ -282,7 +281,6 @@ export function AccountOrder(props: {
             </Show>
           </Show>
         </div>
-        </Show>
       </div>
     </section>
   </div>;

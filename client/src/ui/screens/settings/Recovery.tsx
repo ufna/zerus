@@ -4,6 +4,7 @@ import { createStore, reconcile, unwrap } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "../../../bridge";
+import { Icon } from "../../lib/icons";
 import { setPage } from "../../../store/ui";
 import { Check, Group, Lines, SectionHead, Select } from "./ui";
 import { saveOutcome } from "./recovery-wait";
@@ -11,7 +12,7 @@ import { tr, trNoop } from "../../../i18n";
 import { desktopService } from "../../../store/desktopService";
 import { maintenanceIntent, type RecoveryForm } from "../../../store/maintenance";
 import { AccountOrder } from "./AccountPriority";
-import { MaintenanceStatus } from "./MaintenanceStatus";
+import { MaintenanceStatus, observeMaintenanceReceipt } from "./MaintenanceStatus";
 
 // Settings > Automatic recovery (tray/src/RecoverySettings.h) as the
 // approved mockup lays it out (design/webui/src/screens/settings/Recovery.tsx).
@@ -21,7 +22,7 @@ import { MaintenanceStatus } from "./MaintenanceStatus";
 
 /** `known`: this computer's machine card has arrived; until then the
  *  service reads nothing and the page offers nothing. */
-interface RecoveryView { order?: unknown; status: string; error: string; busy: boolean; can_save: boolean; known: boolean; has_machines: boolean; has_policy: boolean; saves: number }
+interface RecoveryView { needs_setup?: boolean; order?: unknown; status: string; error: string; busy: boolean; can_save: boolean; known: boolean; has_machines: boolean; has_policy: boolean; saves: number }
 type Form = RecoveryForm;
 
 const RULES = [
@@ -48,6 +49,16 @@ function RecoveryEditor(props: { priority?: boolean }) {
   const [form, setForm] = createStore<Form>({ enabled: false, rules: {}, session_limit_mode: "reset", delays: {} });
   const [loaded, setLoaded] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [connecting, setConnecting] = createSignal(false);
+  const needsSetup = () => desktopService.enabled() && view()?.needs_setup === true;
+  async function connect() {
+    if (!needsSetup() || connecting() || servicePending()) return;
+    setConnecting(true);
+    // Only the explicit click applies native update preferences. No priority
+    // edit or retry rule accompanies this one-time connection.
+    try { await maintenanceIntent.submit(); }
+    catch { setConnecting(false); }
+  }
   const [message, setMessage] = createSignal("");
   const [serviceSaveId, setServiceSaveId] = createSignal<string>();
   const servicePending = () => desktopService.enabled() && (maintenanceIntent.busy() || maintenanceIntent.blocked());
@@ -99,6 +110,7 @@ function RecoveryEditor(props: { priority?: boolean }) {
   const apply = (next: RecoveryView) => {
     const changed = !next.order || JSON.stringify(next.order) !== JSON.stringify(view()?.order);
     if (changed) setReview(undefined);
+    if (!next.needs_setup) setConnecting(false);
     setView(next);
     const outcome = saving() ? saveOutcome(savesBefore, next) : { done: false as const };
     if (outcome.done) {
@@ -106,7 +118,7 @@ function RecoveryEditor(props: { priority?: boolean }) {
       if (outcome.saved) setDirty(false);
       setMessage(outcome.message);
     }
-    if (!dirty() && !saving() && (changed || outcome.done || !loaded())) requestForm();
+    if (!next.needs_setup && !dirty() && !saving() && (changed || outcome.done || !loaded())) requestForm();
   };
   const edit = (change: () => void) => { maintenanceIntent.clearError(); setDirty(true); setDiscard(false); setMessage(""); change(); };
   const save = async () => {
@@ -163,6 +175,7 @@ function RecoveryEditor(props: { priority?: boolean }) {
     if (next) apply(next); else requestForm();
   };
 
+  observeMaintenanceReceipt();
   onMount(() => {
     if (!inTauri()) return;
     refreshRecovery();
@@ -234,7 +247,7 @@ function RecoveryEditor(props: { priority?: boolean }) {
           {feedback()}
         </span>
       </Show>
-      <Show when={desktopService.enabled()}><MaintenanceStatus apply={view()?.has_machines === false && !view()?.known} /></Show>
+      <Show when={desktopService.enabled()}><MaintenanceStatus /></Show>
     </div>
     <Show when={view()?.known && !view()!.has_machines}>
       <button type="button" class="btn" onClick={() => setPage("machines")}>{tr("Open Machines")}</button>
@@ -252,13 +265,41 @@ function RecoveryEditor(props: { priority?: boolean }) {
         onClick={() => void save()}>{tr("Save changes")}</button>
     </Show>
   </footer>;
+  const setup = () => <div class="policy-setup">
+    <div class="priority-card">
+      <Icon name="monitor" size={22} />
+      <h2>{tr("Connect shared settings")}</h2>
+      <p>{tr("Connect this computer to view and edit account priority and recovery rules. Other computers can be offline.")}</p>
+      <p>{tr("Zerus will apply your current update preferences and sync settings in the background. Connecting does not change your rules.")}</p>
+      <MaintenanceStatus />
+      <Show when={!maintenanceIntent.blocked()}>
+        <Show when={desktopService.ready("fleet")} fallback={<p>{tr("Waiting for the local desktop service…")}</p>}>
+          <button type="button" class="btn primary" disabled={connecting() || servicePending()} onClick={() => void connect()}>
+            {connecting() ? tr("Connecting…") : tr("Connect shared settings")}
+          </button>
+        </Show>
+      </Show>
+    </div>
+  </div>;
   if (props.priority) return <div class="priority-page">
-    <AccountOrder value={shown().account_priority} disabled={!usable()} recovery={shown().enabled && !!shown().rules.session_limit}
-      loading={!loaded()} change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
-    {footer()}
+    <Show when={!needsSetup()} fallback={setup()}>
+      <Show when={!!base()} fallback={<div class="policy-setup">
+        <h2>{tr("Account priority")}</h2>
+        <p>{view()?.error ? tr(view()!.error) : syncStatus() || tr("Loading settings…")}</p>
+        <Show when={desktopService.enabled()}><MaintenanceStatus /></Show>
+        <Show when={view()?.known && !view()!.has_machines}>
+          <button type="button" class="btn" onClick={() => setPage("machines")}>{tr("Open Machines")}</button>
+        </Show>
+        <Show when={view()?.error}><button type="button" class="btn" onClick={() => void reload()}>{tr("Retry")}</button></Show>
+      </div>}>
+        <AccountOrder value={shown().account_priority} disabled={!usable()} recovery={shown().enabled && !!shown().rules.session_limit}
+          change={(value) => edit(() => setForm("account_priority", reconcile(value)))} />
+        {footer()}
+      </Show>
+    </Show>
   </div>;
   return (
-    <>
+    <Show when={!needsSetup()} fallback={setup()}>
         <SectionHead title={trNoop("Automatic recovery")} intro={tr("Shared by all connected machines. Agents finish their own retries first; recovery continues the same task.")} />
         <Group>
           <Check label={trNoop("Recover automatically after temporary failures")} checked={shown().enabled} disabled={!usable()} onChange={(v) => edit(() => setForm("enabled", v))} />
@@ -267,6 +308,6 @@ function RecoveryEditor(props: { priority?: boolean }) {
         <div class="rec-rules"><For each={RULES}>{rule}</For></div>
         <div class="set-note"><Lines text={tr(HELP)} /></div>
       {footer()}
-    </>
+    </Show>
   );
 }

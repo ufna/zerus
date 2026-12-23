@@ -9599,6 +9599,11 @@ limits:
 ## Account priority
 
 Open **Accounts → Account priority** or **Settings → Account priority**.
+If the desktop service has never been configured on this computer,
+choose **Connect shared settings** first. This applies the existing
+update preferences and starts policy synchronization. Simply opening the
+editor does not connect the service or edit any rules.
+
 Use **Global settings** or find a project in the left pane. **Overrides**
 shows projects with a custom order, an opt-out or a project pause across
 all agents. Select a computer below the order to preview the next launch.

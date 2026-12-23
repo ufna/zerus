@@ -29,6 +29,25 @@ const SERVICE_UNAVAILABLE: &str =
 /// The service's state.
 pub struct Recovery(Arc<Inner>);
 
+struct ServicePolicy {
+    view: zerus_client_core::maintenance::RecoveryProjection,
+    needs_setup: bool,
+}
+
+impl From<&zerus_client_core::maintenance::Projection> for ServicePolicy {
+    fn from(snapshot: &zerus_client_core::maintenance::Projection) -> Self {
+        Self {
+            view: snapshot.recovery.clone(),
+            needs_setup: snapshot.ready
+                && snapshot
+                    .configuration
+                    .as_ref()
+                    .and_then(|c| c.recovery.as_ref())
+                    .is_none(),
+        }
+    }
+}
+
 struct Inner {
     sync: Mutex<RecoverySync>,
     /// Orders the stored policy's writes, which run outside `sync`.
@@ -36,7 +55,7 @@ struct Inner {
     /// A replay without an explicit CLI: nothing is read or written.
     blocked: bool,
     service_mode: bool,
-    projection: Mutex<Option<zerus_client_core::maintenance::RecoveryProjection>>,
+    projection: Mutex<Option<ServicePolicy>>,
 }
 
 impl Inner {
@@ -52,12 +71,16 @@ impl Inner {
             .projection
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(projected) = projected.as_ref() else {
+        let Some(ServicePolicy {
+            view: projected,
+            needs_setup,
+        }) = projected.as_ref()
+        else {
             return json!({"status":"","error":SERVICE_UNAVAILABLE,
                 "busy":false,"can_save":false,"known":false,"has_machines":false,"has_policy":false,"saves":0});
         };
-        let current = projected.ready && projected.current_origin;
-        json!({"status":projected.status,"error":projected.error,"busy":current && projected.busy,
+        let current = !*needs_setup && projected.ready && projected.current_origin;
+        json!({"needs_setup":needs_setup,"status":projected.status,"error":projected.error,"busy":current && projected.busy,
             "can_save":current && projected.can_save,"known":current && projected.known,"has_machines":current && projected.has_machines,
             "has_policy":projected.has_policy,"saves":projected.saves,"order":projected.envelope.get("order")})
         // This only enables the form. The authenticated native sender and
@@ -71,7 +94,7 @@ impl Inner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|p| p.envelope.clone())
+            .map(|p| p.view.envelope.clone())
             .unwrap_or_default()
     }
 
@@ -167,7 +190,7 @@ pub fn start(app: &AppHandle) -> Recovery {
 /// separate recovery executor and its policy persistence are untouched.
 pub(crate) fn service_projection(
     app: &AppHandle,
-    value: Option<&zerus_client_core::maintenance::RecoveryProjection>,
+    value: Option<&zerus_client_core::maintenance::Projection>,
 ) {
     let recovery = app.state::<Recovery>();
     if !recovery.0.service_mode {
@@ -177,7 +200,7 @@ pub(crate) fn service_projection(
         .0
         .projection
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = value.cloned();
+        .unwrap_or_else(PoisonError::into_inner) = value.map(ServicePolicy::from);
     let _ = app.emit("recovery-changed", recovery.0.view());
 }
 
@@ -385,7 +408,17 @@ mod tests {
                 .clone(),
             ..zerus_client_core::maintenance::RecoveryProjection::default()
         };
-        *inner.projection.lock().unwrap() = Some(projection.clone());
+        assert!(inner.view().get("needs_setup").is_none());
+        *inner.projection.lock().unwrap() = Some(ServicePolicy {
+            view: projection.clone(),
+            needs_setup: true,
+        });
+        assert_eq!(inner.view()["needs_setup"], true);
+        assert_eq!(inner.view()["can_save"], false);
+        *inner.projection.lock().unwrap() = Some(ServicePolicy {
+            view: projection.clone(),
+            needs_setup: false,
+        });
         assert_eq!(inner.view()["known"], true);
         assert_eq!(
             inner.view()["can_save"],
@@ -415,11 +448,13 @@ mod tests {
         assert!(seed.policy.is_none());
         assert_eq!(seed.base, cached.as_object().unwrap().clone());
         let current = json!({"order":[4,"fixture"],"policy":{"enabled":true}});
-        *recovery.0.projection.lock().unwrap() =
-            Some(zerus_client_core::maintenance::RecoveryProjection {
+        *recovery.0.projection.lock().unwrap() = Some(ServicePolicy {
+            needs_setup: false,
+            view: zerus_client_core::maintenance::RecoveryProjection {
                 envelope: current.as_object().unwrap().clone(),
                 ..zerus_client_core::maintenance::RecoveryProjection::default()
-            });
+            },
+        });
         assert_eq!(
             recovery.native_configuration().base,
             current.as_object().unwrap().clone()

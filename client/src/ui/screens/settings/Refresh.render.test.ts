@@ -40,6 +40,40 @@ function mount(section: Component, reply: (command: string, args?: Record<string
   return { host, emit, count };
 }
 
+it("asks once before connecting a new computer and does not invent an enabled policy", async () => {
+  vi.spyOn(desktopService, "enabled").mockReturnValue(true);
+  vi.spyOn(desktopService, "ready").mockReturnValue(true);
+  let configured = false;
+  const view = () => ({ needs_setup: !configured, known: configured, can_save: configured,
+    has_machines: configured, status: "", saves: 0, order: configured ? [1, "host"] : undefined });
+  const { host, emit, count } = mount(PrioritySection, (command, args) => {
+    if (command === "desktop_service_frontend_result") return { op: "maintenance_configure", request_id: null, pending: false };
+    if (command === "desktop_service_maintenance_configuration") return { recovery: { base: {}, policy: null }, update: null };
+    if (command === "desktop_service_maintenance_configure") {
+      expect(args?.configuration).toEqual({ recovery: { base: {}, policy: null }, update: null });
+      configured = true;
+      return { op: "maintenance_configure", request_id: args?.request_id, accepted: true, durable: true, pending: false, configured: true, recovery_save: "not_requested" };
+    }
+    if (command === "recovery_load") return configured ? { base: { order: view().order }, form: {
+      enabled: false, rules: {}, delays: {}, account_priority: { global: {}, projects: {}, paused: true } } } : { form: null, base: null };
+    if (command === "accounts_view" || command === "projects_view") return { hosts: [], accounts: [], projects: [] };
+    return view();
+  });
+  const connect = () => host.querySelector<HTMLButtonElement>(".policy-setup .primary");
+  await vi.waitFor(() => expect(connect()?.disabled).toBe(false));
+  expect(host.textContent).not.toContain("Priority on");
+  expect(host.textContent).not.toContain("Loading settings");
+  expect(host.textContent).not.toContain("Save changes");
+  expect(count("desktop_service_maintenance_configure")).toBe(0);
+  expect(count("recovery_load")).toBe(0);
+  connect()!.click();
+  connect()?.click();
+  await vi.waitFor(() => expect(configured).toBe(true));
+  emit(view());
+  await vi.waitFor(() => expect(host.textContent).toContain("Priority off"));
+  expect(count("desktop_service_maintenance_configure")).toBe(1);
+});
+
 it("saves while hundreds of peers sync, follows the reservation and ignores a stale projection", async () => {
   vi.spyOn(desktopService, "enabled").mockReturnValue(true);
   let revision = 1;
