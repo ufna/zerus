@@ -52,10 +52,11 @@ async function checkToolbar() {
   const toolbar = document.querySelector<HTMLElement>(".acct-toolbar")!;
   const scroller = document.querySelector<HTMLElement>(".acct-scroll")!;
   const add = toolbar.querySelector<HTMLButtonElement>(".acct-header-add")!;
+  const priority = toolbar.querySelector<HTMLButtonElement>(".acct-priority")!;
   const offline = { ...cached, hosts: cached.hosts.map((host) => ({ ...host, online: false })),
     notices: Array.from({ length: 5 }, (_, i) => `Connection ${i}: ${"long-unbroken-diagnostic".repeat(16)}`) };
 
-  for (const width of [470, 270]) {
+  for (const width of [470, 427, 270]) {
     setSessionsWidth(width);
     setAccountsPage(cached); await frame();
     const listTop = scroller.getBoundingClientRect().top;
@@ -68,14 +69,20 @@ async function checkToolbar() {
     }), `${width}: machine, agent and sort fit on one row (${filters.map((filter) => {
       const { left, right, top } = filter.getBoundingClientRect(); return `${left}/${right}/${top}`;
     }).join(", ")}; toolbar ${bounds.left}/${bounds.right})`);
-    check((getComputedStyle(add.querySelector("span")!).display === "none") === (width === 270), `${width}: Add adapts to pane width`);
+    const addLabels = [...add.querySelectorAll("span")].filter(span => span.getBoundingClientRect().width);
+    check(addLabels.length === (width === 270 ? 0 : 1), `${width}: Add adapts to pane width`);
+    const label = priority.querySelector("strong")!;
+    const entry = priority.getBoundingClientRect();
+    check(entry.height >= 36 && entry.left >= bounds.left - 1 && entry.right <= bounds.right + 1
+      && label.getBoundingClientRect().width > 0 && label.scrollWidth <= label.clientWidth + 1,
+      `${width}: priority navigation keeps its full label and target`);
 
     setAccountsPage({ ...cached, busy: true, pending: 4 }); await frame();
     check(toolbar.textContent?.includes("Updating…"), `${width}: refresh has one status`);
     check(scroller.getBoundingClientRect().top === listTop, `${width}: refresh does not shift the list`);
 
     setAccountsPage(offline); await frame();
-    check(add.disabled && document.querySelectorAll(".acct-row").length === 2, `${width}: offline retains cached rows and disables Add`);
+    check(add.disabled && !priority.disabled && document.querySelectorAll(".acct-row").length === 2, `${width}: offline retains cached rows and priority navigation and disables Add`);
     const details = toolbar.querySelector<HTMLDetailsElement>(".acct-connection")!;
     const summary = details.querySelector("summary")!;
     const body = details.querySelector<HTMLElement>(".acct-connection-body")!;
@@ -295,11 +302,12 @@ async function run() {
   });
   report({
     failures, card_geometry,
-    // The accessible name begins with the account mark's alternative text.
-    accessibility_lists: [{ name: "Agent accounts", buttons: ["Account: Example", "Account: Single profile"] }],
+    // The agent tile and account mark both contribute to each row's name.
+    accessibility_lists: [{ name: "Agent accounts", buttons: ["Claude Account: Example", "Claude Account: Single profile"] }],
+    accessibility_descriptions: [{ name: "Account priority", description: "Launch order and switching at usage limits" }],
     cases: ["roving Tab entry", "arrows wrap and Home/End", "exact profile and offline selection", "separate default action",
       "hidden profile and account reset", "popover search and focus return", "truncated count", "seeded/fresh/unknown timestamps",
-      "same-key snapshot preserves Detail", "toolbar at 270 and 470 px", "busy and offline keep list geometry",
+      "same-key snapshot preserves Detail", "toolbar and priority at 270, 427 and 470 px", "busy and offline keep list geometry",
       "provider glyphs and type-ahead", "scroll and focus during progressive loading at 270 and 410 px", "no management IPC"],
   });
 }
