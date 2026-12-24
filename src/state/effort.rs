@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+mod claude_gateway;
 mod picker_list;
 
 // Original ID Effort/Settings custody. The borrowed facade remains separate;
@@ -158,7 +159,11 @@ fn claude_settings(
                 .as_str()
                 .or(event["content"].as_str())?;
             let (name, effort) = claude_receipt(text)?;
-            let model = models.iter().find(|model| model.label == name)?;
+            let mut matches = models.iter().filter(|model| model.claude_name(&name));
+            let model = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
             Some((model.id.clone(), effort))
         }
         _ => None,
@@ -263,6 +268,7 @@ fn claude_models(value: &Value) -> Vec<ModelOption> {
             .or(recommended.filter(|value| efforts.contains(value)))
             .unwrap_or_default();
         models.push(ModelOption {
+            claude_alias: None,
             id: id.into(),
             label: label.into(),
             efforts,
@@ -273,6 +279,10 @@ fn claude_models(value: &Value) -> Vec<ModelOption> {
 }
 
 fn claude_catalog_snapshot_observed(record: &Value, after: impl FnOnce()) -> (Vec<ModelOption>, bool) {
+    if let Some(models) = claude_gateway::models(&agent_home(record)) {
+        after();
+        return (models, false);
+    }
     type Cached = (u64, Option<SystemTime>, Vec<ModelOption>, Option<f64>);
     static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Cached>>> = OnceLock::new();
     let Some((modified, size, path)) = newest_claude_catalog(record) else {
@@ -724,8 +734,19 @@ fn options(record: &Value, model: &str) -> Vec<String> {
 struct ModelOption {
     id: String,
     label: String,
+    claude_alias: Option<String>,
     efforts: Vec<String>,
     default_effort: String,
+}
+
+impl ModelOption {
+    fn claude_name(&self, name: &str) -> bool {
+        self.label == name || self.claude_alias.as_deref() == Some(name)
+    }
+
+    fn claude_selected(&self, rows: &picker_list::List) -> Result<bool> {
+        Ok(rows.selected_matches_alias(&self.label, self.claude_alias.as_deref())?)
+    }
 }
 
 fn safe_model(value: &str) -> bool {
@@ -764,6 +785,7 @@ fn agy_catalog_from_path(path: &Path) -> Vec<ModelOption> {
                 .unwrap_or_default();
             let default_effort = string(entry, "default_effort").to_owned();
             Some(ModelOption {
+                claude_alias: None,
                 id: id.to_owned(),
                 label: if label.is_empty() { id.to_owned() } else { label.to_owned() },
                 efforts,
@@ -820,6 +842,7 @@ fn catalog(record: &Value) -> Vec<ModelOption> {
         return binding["api_model"].as_str().or_else(|| binding["model"].as_str())
             .filter(|model| safe_model(model))
             .map(|model| ModelOption {
+                claude_alias: None,
                 id: model.to_owned(),
                 label: model.to_owned(),
                 efforts: Vec::new(),
@@ -863,6 +886,7 @@ fn catalog(record: &Value) -> Vec<ModelOption> {
                     efforts.retain(|e| e != "ultra");
                 }
                 result.push(ModelOption {
+                    claude_alias: None,
                     id: id.into(),
                     label: label.into(),
                     efforts,
@@ -897,6 +921,7 @@ fn catalog(record: &Value) -> Vec<ModelOption> {
                                 efforts.get(efforts.len() / 2).cloned().unwrap_or_default()
                             });
                         result.push(ModelOption {
+                            claude_alias: None,
                             id: id.into(),
                             label: label.into(),
                             efforts,
@@ -2047,7 +2072,7 @@ fn claude_switch_dialog(screen: &str) -> Option<ClaudeSwitch> {
 
 /// The effort of a "Set model to `name` …" receipt appended after `offset` to
 /// this conversation's transcript, or None while Claude has not written it.
-fn claude_receipt_since(path: &Path, conversation: &str, offset: u64, name: &str) -> Result<Option<String>> {
+fn claude_receipt_since(path: &Path, conversation: &str, offset: u64, model: &ModelOption) -> Result<Option<String>> {
     let Ok(mut file) = File::open(path) else {
         return Ok(None);
     };
@@ -2067,7 +2092,7 @@ fn claude_receipt_since(path: &Path, conversation: &str, offset: u64, name: &str
         }
         let text = event["message"]["content"].as_str().or(event["content"].as_str());
         if let Some((receipt, effort)) = text.and_then(claude_receipt) {
-            if receipt == name && text.is_some_and(|text| text.contains("` for this session only")) {
+            if model.claude_name(&receipt) && text.is_some_and(|text| text.contains("` for this session only")) {
                 return Ok(Some(effort));
             }
         }
@@ -2137,7 +2162,7 @@ fn claude_model_opened(
             // exhaust the original host deadline before failure cleanup.
             let (record, picker) = observed;
             seen.observe(&picker.rows);
-            if picker.rows.selected_matches(&model.label)? {
+            if model.claude_selected(&picker.rows)? {
                 break;
             }
             // The list wraps around: a repeated row means every row was seen.
@@ -2163,7 +2188,7 @@ fn claude_model_opened(
             if !picker.session_only {
                 return Err("Claude's model picker does not offer a session-only choice; use Terminal".into());
             }
-            if !picker.rows.selected_matches(&model.label)? {
+            if !model.claude_selected(&picker.rows)? {
                 return Err("model picker selection changed; inspect Terminal".into());
             }
             let shown = picker.effort.ok_or("Claude's effort selection is not visible; enlarge Terminal")?;
@@ -2197,7 +2222,7 @@ fn claude_model_opened(
         match claude_switch_dialog(&screen) {
             Some(ClaudeSwitch::Cache { model: kind, choice }) if !confirmed.contains(&kind) => {
                 let expected = if kind {
-                    choice == model.label
+                    model.claude_name(&choice)
                 } else {
                     choice.eq_ignore_ascii_case(&request.effort)
                 };
@@ -2227,7 +2252,7 @@ fn claude_model_opened(
         if claude_picker(&screen).is_none() {
             // Without a dialog, a closed picker shows Claude read the last key.
             reacted();
-            if let Some(effort) = claude_receipt_since(transcript, conversation, offset, &model.label)? {
+            if let Some(effort) = claude_receipt_since(transcript, conversation, offset, model)? {
                 // The receipt names effort only when the picker changed it; the
                 // indicator, when shown, must agree with the request.
                 let shown = claude_footer(&screen);
@@ -2437,7 +2462,9 @@ fn requested_model(record: &Value, request: &SettingsRequest) -> Result<(ModelOp
     {
         return Err("effort is unavailable for the selected model".into());
     }
-    if id != current.model && models.iter().filter(|m| m.label == model.label).count() != 1 {
+    if id != current.model && models.iter().filter(|m| {
+        m.claude_name(&model.label) || model.claude_alias.as_deref().is_some_and(|alias| m.claude_name(alias))
+    }).count() != 1 {
         return Err("provider model names are ambiguous; select this model in Terminal".into());
     }
     Ok((model, effort))
@@ -3243,6 +3270,7 @@ mod tests {
         assert!(row_is("GPT-6-Sol (current)  Workhorse", "GPT-6-Sol"));
         assert!(!row_is("GPT-6-Sol Mini  Lightweight", "GPT-6-Sol"));
         let model = ModelOption {
+            claude_alias: None,
             id: "k3".into(),
             label: "K3".into(),
             efforts: vec!["high".into()],
@@ -3286,6 +3314,7 @@ mod tests {
         assert!(args.contains(&"old-override".into()));
         assert!(!args.contains(&"native-model".into()));
         let model = ModelOption {
+            claude_alias: None,
             id: "k3".into(),
             label: "K3".into(),
             efforts: vec!["high".into()],
@@ -3514,6 +3543,7 @@ auth={command="/bin/false"}
         assert!(kimi_effort(&composer("K3  ~/work  main"), &["K3"], true).is_none());
         assert_eq!(kimi_effort(&composer("K3 thinking: max  ~/work"), &["K3"], true).as_deref(), Some("max"));
         let model = |id: &str, label: &str, efforts: &[&str]| ModelOption {
+            claude_alias: None,
             id: id.into(),
             label: label.into(),
             efforts: efforts.iter().map(|v| v.to_string()).collect(),
@@ -4044,6 +4074,90 @@ auth={command="/bin/false"}
     }
 
     #[test]
+    fn claude_gateway_models_follow_the_selected_profile_and_cache() {
+        let home = claude_home();
+        let base = "https://gateway.example.test";
+        let path = home.path().join("cache/gateway-models.json");
+        let settings = home.path().join("settings.json");
+        let configure = |base: &str, enabled: &str| {
+            fs::write(&settings, json!({"env":{
+                "ANTHROPIC_BASE_URL":base,
+                "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY":enabled,
+                "ANTHROPIC_AUTH_TOKEN":"unused-fixture"
+            }}).to_string()).unwrap();
+        };
+        let write = |rows: Value| {
+            fs::write(&path, json!({"baseUrl":base,"fetchedAt":1234,"models":rows}).to_string()).unwrap();
+        };
+        let read = || account_models("claude", home.path());
+        let native = read();
+        write(json!([
+            {"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"},
+            {"id":"claude-opus-5-6","display_name":"Claude Opus 5.6"},
+            {"id":"claude-opus-5-6","display_name":"Duplicate"},
+            {"id":"--claude-invalid"}, {"id":"other"}, {"id":"claude-\nunsafe"},
+            {"id":"provider/anthropic.custom","display_name":"Private endpoint"}
+        ]));
+        assert_eq!(read(), native);
+        configure(base, "0");
+        assert_eq!(read(), native);
+        configure("https://old.example.test", "1");
+        assert_eq!(read(), native);
+        configure(base, "1");
+        let found = read();
+        assert_eq!(found["catalog_unavailable"], false);
+        assert!(!found.to_string().contains("unused-fixture"));
+        let rows = found["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["id"], "claude-opus-5-5");
+        assert_eq!(rows[1]["id"], "claude-opus-5-6");
+        assert_eq!(rows[1]["label"], "Claude Opus 5.6");
+        assert_eq!(rows[1]["effort_options"], json!(["low","medium","high","xhigh","max"]));
+        assert_eq!(rows[2]["effort_options"], json!([]));
+        write(json!([{"id":"claude-sonnet-5-6"}]));
+        assert_eq!(read()["models"][0]["id"], "claude-sonnet-5-6");
+        write(json!((0..100).map(|i|json!({"id":format!("claude-test-{i}")})).collect::<Vec<_>>()));
+        assert_eq!(read()["models"].as_array().unwrap().len(), 64);
+        assert_eq!(read()["truncated"], true);
+        fs::write(&path, b"{").unwrap();
+        assert_eq!(read(), native);
+        fs::remove_file(path).unwrap();
+        assert_eq!(read(), native);
+    }
+
+    #[test]
+    fn claude_gateway_receipts_and_picker_keep_the_version_and_reject_ambiguity() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("cache")).unwrap();
+        fs::write(home.path().join("settings.json"), json!({"env":{
+            "ANTHROPIC_BASE_URL":"https://gateway.example.test",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY":"1"
+        }}).to_string()).unwrap();
+        fs::write(home.path().join("cache/gateway-models.json"), json!({
+            "baseUrl":"https://gateway.example.test","fetchedAt":1234,
+            "models":[{"id":"claude-opus-5-6","display_name":"Claude Opus 5.6"},
+                      {"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}]
+        }).to_string()).unwrap();
+        let models = claude_gateway::models(home.path()).unwrap();
+        for label in ["Claude Opus 5.6", "Opus 5.6", "claude-opus-5-6"] {
+            let line = format!("❯ 2. {label} ✔  From gateway");
+            let rows = picker_list::List::read([line.as_str()].into_iter(), picker_list::Layout::Claude).unwrap();
+            assert!(models[0].claude_selected(&rows).unwrap());
+            assert!(!models[1].claude_selected(&rows).unwrap());
+        }
+        let rows = picker_list::List::read(["❯ 2. Opus 5.6  Custom Opus model",
+            "  3. Claude Opus 5.6  From gateway"].into_iter(), picker_list::Layout::Claude).unwrap();
+        assert!(models[0].claude_selected(&rows).is_err());
+        let receipt = |name| json!({"type":"user","sessionId":"fixture","message":{
+            "content":format!("<local-command-stdout>Set model to `{name}` for this session only</local-command-stdout>")
+        }});
+        for name in ["Opus 5.6", "Claude Opus 5.6"] {
+            assert_eq!(claude_settings(&receipt(name),"fixture",&models).unwrap().0,"claude-opus-5-6");
+        }
+        assert!(claude_settings(&receipt("Opus 5"),"fixture",&models).is_none());
+    }
+
+    #[test]
     fn claude_catalog_models_and_availability_survive_a_refresh_boundary() {
         for (initial_stale, replacement_stale) in [(false, true), (true, false)] {
             let home = claude_home();
@@ -4147,6 +4261,8 @@ auth={command="/bin/false"}
 
     #[test]
     fn claude_receipt_after_the_request_must_be_session_only() {
+        let home = claude_home();
+        let models = catalog(&json!({"agent":"claude","agent_home":home.path()}));
         let root = tempfile::tempdir().unwrap();
         let id = "conversation";
         let path = root.path().join(format!("{id}.jsonl"));
@@ -4154,13 +4270,13 @@ auth={command="/bin/false"}
         let old = receipt("Set model to `Haiku 5.5` for this session only with `high` effort");
         fs::write(&path, &old).unwrap();
         let offset = old.len() as u64;
-        assert_eq!(claude_receipt_since(&path, id, offset, "Haiku 5.5").unwrap(), None);
+        assert_eq!(claude_receipt_since(&path, id, offset, &models[1]).unwrap(), None);
         fs::write(&path, old.clone() + &receipt("Set model to `Haiku 5.5` and saved as your default for new sessions")).unwrap();
-        assert_eq!(claude_receipt_since(&path, id, offset, "Haiku 5.5").unwrap(), None);
+        assert_eq!(claude_receipt_since(&path, id, offset, &models[1]).unwrap(), None);
         fs::write(&path, old.clone() + &receipt("Set model to `Haiku 5.5` for this session only")).unwrap();
-        assert_eq!(claude_receipt_since(&path, id, offset, "Haiku 5.5").unwrap(), Some(String::new()));
-        assert_eq!(claude_receipt_since(&path, "other", offset, "Haiku 5.5").unwrap(), None);
-        assert_eq!(claude_receipt_since(&path, id, offset, "Opus 5.5").unwrap(), None);
+        assert_eq!(claude_receipt_since(&path, id, offset, &models[1]).unwrap(), Some(String::new()));
+        assert_eq!(claude_receipt_since(&path, "other", offset, &models[1]).unwrap(), None);
+        assert_eq!(claude_receipt_since(&path, id, offset, &models[0]).unwrap(), None);
     }
 
     #[test]

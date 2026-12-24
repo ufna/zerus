@@ -3996,10 +3996,20 @@ Missing or invalid priorities follow ranked entries in their original order;
 a legacy catalog without priorities keeps its source order. This shared catalog
 order applies to both desktop and Android without changing the current model.
 
-Claude options are the models its `/model` picker lists, including **More models**,
-from the catalog Claude Code caches in the account's profile. Zerus expands a
-section only when the native picker advertises that action, selects the model
-and effort, and applies them with its session-only choice (`s`). Enter on a model
+Claude options come from the catalog Claude Code caches in the account's
+profile, including **More models**. For an Anthropic Messages gateway, set
+`ANTHROPIC_BASE_URL` and `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` (value
+`"1"`) in the profile's `settings.json` under `env`. Start Claude Code once
+and refresh the account in Zerus. Claude Code refreshes
+`cache/gateway-models.json` at startup. Zerus uses that list when its base
+URL matches the configured gateway. Reading session and account choices
+never queries the gateway. Without a matching list the regular Claude
+catalog still applies. The selected model ID stays distinct from the label
+and from the shorter name Claude may use in its confirmation.
+
+Zerus expands a section only when the native picker offers that action.
+It selects the model and effort and applies them with the session-only
+choice (`s`). Enter on a model
 row saves new defaults; Zerus never uses that action or the typed `/model NAME`
 and `/effort LEVEL` shortcuts for a session change. Zerus recognizes the picker
 by its **Select model** title below Claude's panel rule and by the keys it

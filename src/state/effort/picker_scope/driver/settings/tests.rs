@@ -367,6 +367,7 @@ fn fixture() {
             "guard-pending" => apply_pending(string(&record, "name"), record.clone()).unwrap_err(),
             "guard-apply" => {
                 let model = ModelOption {
+                    claude_alias: None,
                     id: "fixture-model".into(),
                     label: "Fixture".into(),
                     efforts: vec!["high".into()],
