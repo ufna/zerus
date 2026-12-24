@@ -8,6 +8,7 @@ use zerus_client_core::account_actions::{
 
 pub(super) struct Plan {
     provider: String,
+    key_copy: bool,
     targets: Vec<Destination>,
     sources: Vec<Source>,
     /// The account's settings a new profile takes (zerus-f0uz8).
@@ -80,6 +81,7 @@ pub struct Form {
     handle: String,
     label: String,
     provider: String,
+    key_copy: bool,
     machines: Vec<Machine>,
     sources: Vec<CopySource>,
 }
@@ -172,6 +174,7 @@ impl Screens {
             .map(|h| (h.computer.clone(), pump.machine(&h.computer)))
             .collect();
         let hub = self.current();
+        let key_copy = member.claude_key_id.is_some();
         let mut machines = Vec::new();
         let mut targets = Vec::new();
         let mut sources = Vec::new();
@@ -189,6 +192,7 @@ impl Screens {
             let present =
                 visible.is_some_and(|rows| rows.iter().any(|r| belongs(&host.computer, r)));
             let saved = removed
+                .filter(|_| !key_copy)
                 .and_then(|rows| rows.iter().find(|r| belongs(&host.computer, r)))
                 .map(setup::row_evidence);
             let installed = [visible, removed]
@@ -214,6 +218,8 @@ impl Screens {
                 Some("Google Antigravity accounts stay on this computer".into())
             } else if raw.is_none() || id.is_none() {
                 Some(account_actions::UPDATING.into())
+            } else if key_copy && raw.is_none_or(|v| v["claude_key_copy"] != true) {
+                Some("Update hgs to copy Claude API keys".into())
             } else {
                 None
             };
@@ -226,11 +232,11 @@ impl Screens {
                         saved: saved.clone(),
                     });
                 }
-                if host.online {
+                if host.online && (!key_copy || raw["claude_key_copy"] == true) {
                     for row in visible.into_iter().flatten().filter(|r| {
                         belongs(&host.computer, r)
-                            && r["portable"] == true
-                            && r["credential_file"] == true
+                            && transfer::portable(r)
+                            && transfer::claude_key_id(r) == member.claude_key_id.as_deref()
                     }) {
                         if sources.len() >= 256 {
                             break;
@@ -269,11 +275,18 @@ impl Screens {
             });
         }
         drop(hub);
+        if key_copy {
+            if shown_sources.is_empty() {
+                return Err("Connect a machine with this Claude API key to copy it.".into());
+            }
+            shown_sources.sort_by_key(|s| s.key != member.key);
+        }
         let handle = uuid::Uuid::new_v4().to_string();
         let answer = Form {
             handle: handle.clone(),
             label: selected.label.clone(),
             provider: selected.provider.clone(),
+            key_copy,
             machines,
             sources: shown_sources,
         };
@@ -306,6 +319,7 @@ impl Screens {
             handle,
             Plan {
                 provider: selected.provider.clone(),
+                key_copy,
                 targets,
                 sources,
                 carried,
@@ -409,6 +423,7 @@ impl Screens {
             || request.hosts.len() > 64
             || !valid_label(&request.label)
             || !valid_id(&request.profile_id)
+            || (plan.key_copy && (request.method != Method::Copy || !request.api_key.is_empty()))
             || (request.method == Method::Apikey) != (plan.provider == "dsh")
             || (request.method == Method::Apikey
                 && (request.api_key.trim().is_empty()
@@ -558,7 +573,14 @@ impl Screens {
                                 &request.label,
                             )?,
                             "added",
-                            format!("Sign-in copied from {} into a new profile", source.machine),
+                            if plan.key_copy {
+                                format!(
+                                    "API key and provider settings copied from {}",
+                                    source.machine
+                                )
+                            } else {
+                                format!("Sign-in copied from {} into a new profile", source.machine)
+                            },
                         )
                     } else {
                         target
@@ -719,6 +741,49 @@ mod tests {
         }
     }
     #[test]
+    fn claude_settings_key_is_copy_only_even_without_a_credentials_file() {
+        let (screens, pump, _) = ready();
+        {
+            let mut hub = screens.lock();
+            let raw = hub
+                .accounts
+                .catalogs
+                .values_mut()
+                .next()
+                .unwrap()
+                .data
+                .as_mut()
+                .unwrap();
+            raw["claude_key_copy"] = serde_json::json!(true);
+            raw["profiles"][0]["provider"] = serde_json::json!("claude");
+            raw["profiles"][0]["portable"] = serde_json::json!(true);
+            raw["profiles"][0]["credential_file"] = serde_json::json!(false);
+            raw["profiles"][0]["claude_key_id"] = serde_json::json!("a".repeat(64));
+        }
+        let view = screens.accounts(false);
+        let account = &view.accounts[0];
+        let form = screens
+            .distribution_open(&pump, &account.key, &account.members[0].key)
+            .unwrap();
+        assert!(form.key_copy);
+        assert_eq!(form.sources.len(), 1);
+        assert_eq!(form.sources[0].key, account.members[0].key);
+        let error = screens
+            .distribution_apply(
+                &pump,
+                std::path::Path::new("unused"),
+                request(&form.handle),
+                |_| panic!("unexpected write"),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            "Choose machines, an account name and a valid profile ID."
+        );
+    }
+
+    #[test]
     fn distribution_snapshots_are_bounded_and_open_does_no_effect() {
         let (screens, pump, _) = ready();
         let view = screens.accounts(false);
@@ -741,6 +806,7 @@ mod tests {
             "captured".into(),
             Plan {
                 provider: "codex".into(),
+                key_copy: false,
                 carried: Carried::default(),
                 targets: vec![Destination {
                     host,
@@ -786,6 +852,7 @@ mod tests {
             "captured".into(),
             Plan {
                 provider: "codex".into(),
+                key_copy: false,
                 carried: Carried::default(),
                 targets: vec![Destination {
                     host,

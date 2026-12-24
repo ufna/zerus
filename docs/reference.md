@@ -8699,10 +8699,22 @@ confirmed, sending stays disabled; explicitly resume the same session to verify
 and finish setup. A confirmed native preset is not applied again after an
 uncertain acknowledgement. Already-running sessions keep their existing mode.
 
+**Add to machines** offers **Copy API key** for a Claude profile with one
+literal `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` in the `env` section of
+its own `settings.json`. Choose the machines and confirm the source and new
+profile. Zerus transfers the key, base URL, model choices and supported gateway
+options over SSH. It opens no login terminal. The key stays out of the desktop
+form, command arguments, catalogs and receipts. Both hosts must advertise
+`claude_key_copy`. A changed key or provider configuration requires a fresh
+selection. Accounts groups copies by the key and endpoint across machines.
+
+`hgs account copy` supports the same Claude settings. It creates a private
+profile with onboarding complete and leaves project trust untouched. It never
+copies an API key helper, plugins, hooks, OAuth sessions or Keychain entries.
+For Claude profiles using browser sign-in, sign in on the destination.
 **Copy existing sign-in over SSH** copies Codex/Kimi credentials and necessary
-provider/model settings into a new profile, without replacing another one or
-copying history, tools or hooks. Claude's system Keychain cannot be transferred:
-sign in on the destination. Providers can require new sign-in even after copying.
+provider/model settings into a new profile. No copy replaces an existing
+profile or transfers its history. Providers can require new sign-in after copying.
 **Remove from…** requires confirmation naming the account and machine. Native
 history and active session ownership remain separate from catalog removal.
 

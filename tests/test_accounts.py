@@ -1124,6 +1124,72 @@ print('429' if limited else '200',end='')
         self.assertTrue(data['identity_cached'])
         self.assertNotIn('TEMPORARY',result.stdout.decode())
 
+    def test_claude_key_copy_is_private_and_pins_the_settings_that_will_travel(self):
+        self.add('gateway', 'claude')
+        home = self.config/'accounts/gateway'
+        path = home/'settings.json'
+        token = 'SYNTHETIC-GATEWAY-TOKEN'
+        env = {'ANTHROPIC_AUTH_TOKEN':token, 'ANTHROPIC_BASE_URL':'https://gateway.example.test/api',
+               'ANTHROPIC_DEFAULT_OPUS_MODEL':'gateway-opus', 'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY':'1'}
+        selected = {'env':env, 'model':'opus', 'effortLevel':'high'}
+        def write(**overrides):
+            path.write_text(json.dumps({**selected, 'env':{**env, 'PATH':'private-path', **overrides},
+                                        'hooks':{'Stop':[]},'permissions':{'defaultMode':'bypassPermissions'},
+                                        'enabledPlugins':{'local':True}}))
+        write()
+        (home/'.claude.json').write_text('{"projects":{"local":{"hasTrustDialogAccepted":true}}}')
+        listing = self.ls()
+        self.assertTrue(listing['claude_key_copy'])
+        row = next(r for r in listing['profiles'] if r['id']=='gateway')
+        self.assertTrue(row['portable'])
+        self.assertFalse(row['credential_file'])
+        self.assertNotIn(token, json.dumps(listing))
+        self.assertNotIn('gateway.example.test', json.dumps(listing))
+        machine = json.loads(self.run_hgs('swarm','get').stdout)['node_id']
+        args = ['account','copy','gateway','--to','@local','--as','other',
+                '--source-machine',machine,'--destination-machine',machine,
+                '--source-revision',listing['revision'],'--destination-revision',listing['revision'],
+                '--source-auth-revision',row['auth_revision']]
+        dest = self.config/'accounts/other'
+        for edit in ({'ANTHROPIC_AUTH_TOKEN':'changed'}, {'ANTHROPIC_BASE_URL':'https://other.example.test'},
+                     {'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY':'0'}):
+            write(**edit)
+            result = self.run_hgs(*args, ok=False)
+            self.assertNotIn(token.encode(), result.stdout+result.stderr)
+            self.assertFalse(dest.exists())
+        write()
+        result = self.run_hgs(*args)
+        self.assertNotIn(token.encode(), result.stdout+result.stderr)
+        self.assertEqual(json.loads(result.stdout)['provider'], 'claude')
+        self.assertEqual(json.loads((dest/'settings.json').read_text()), selected)
+        self.assertEqual((dest/'settings.json').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads((dest/'.claude.json').read_text()), {'hasCompletedOnboarding':True})
+        self.assertEqual(next(r for r in self.ls()['profiles'] if r['id']=='other')['claude_key_id'], row['claude_key_id'])
+        self.run_hgs('account','copy','gateway','--to','@local','--as','other',ok=False)
+
+    def test_claude_api_key_copy_rejects_ambiguous_routes_and_unrelated_import_settings(self):
+        home = self.home/'.claude'
+        home.mkdir()
+        path = home/'settings.json'
+        key = {'ANTHROPIC_API_KEY':'SYNTHETIC-KEY'}
+        for doc in ({'env':{}}, {'env':{**key,'ANTHROPIC_AUTH_TOKEN':'other'}},
+                    {'env':{**key,'CLAUDE_CODE_USE_BEDROCK':'1'}}, {'env':key,'apiKeyHelper':'exit 1'},
+                    {'env':{**key,'ANTHROPIC_BASE_URL':'file:///not-an-endpoint'}},
+                    {'env':{'ANTHROPIC_AUTH_TOKEN':'${TOKEN}'}}):
+            path.write_text(json.dumps(doc))
+            self.assertFalse(next(r for r in self.ls()['profiles'] if r['id']=='native-claude')['portable'])
+            self.run_hgs('account','copy','native-claude','--to','@local','--as','bad',ok=False)
+        for doc in ({'env':key,'hooks':{}}, {'env':{**key,'NODE_OPTIONS':'unrelated'}},
+                    {'env':key,'permissions':{}}, {'env':{'CLAUDE_CODE_OAUTH_TOKEN':'wrong'}}):
+            data = base64.b64encode(json.dumps(doc).encode()).decode()
+            payload = json.dumps({'version':1,'provider':'claude','files':{'settings.json':data}})
+            result = self.run_hgs('account','_import','bad',input=payload.encode(),ok=False)
+            self.assertNotIn(b'SYNTHETIC-KEY', result.stdout+result.stderr)
+        self.assertFalse((self.config/'accounts/bad').exists())
+        path.write_text(json.dumps({'env':key}))
+        self.run_hgs('account','copy','native-claude','--to','@local','--as','key')
+        self.assertEqual(json.loads((self.config/'accounts/key/settings.json').read_text()), {'env':key})
+
     def test_account_copy_local_real_pipe(self):
         original=self.fake_auth(); (original/'config.toml').write_text('model = "private-model"\nnotify = ["do-not-copy"]\n')
         receipt=self.run_hgs('account','copy','native-codex','--to','@local','--as','copied','--label','Copy')
@@ -1193,6 +1259,24 @@ print('429' if limited else '200',end='')
         self.run_hgs('account','copy','native-codex','--from','@local','--to','remote','--as','wrong-destination',*args,ok=False)
         self.assertEqual(json.loads(count.read_text())['bytes'],0)
         self.assertFalse((config/'accounts/wrong-destination').exists())
+
+        # A settings-based Claude key can travel in the opposite direction
+        # through the same admitted pipe. No terminal login is involved.
+        observer.unlink()
+        settings = {'env':{'ANTHROPIC_AUTH_TOKEN':'SYNTHETIC-PEER-TOKEN',
+                           'ANTHROPIC_BASE_URL':'https://gateway.example.test'}}
+        (self.home/'.claude').mkdir(exist_ok=True)
+        (self.home/'.claude/settings.json').write_text(json.dumps(settings))
+        local_catalog = self.ls()
+        source = next(p for p in local_catalog['profiles'] if p['id']=='native-claude')
+        result = self.run_hgs('account','copy','native-claude','--to','remote','--as','gateway',
+            '--source-machine',local_id,'--destination-machine',peer_id,
+            '--source-revision',local_catalog['revision'],'--destination-revision',peer_catalog['revision'],
+            '--source-auth-revision',source['auth_revision'])
+        self.assertNotIn(b'SYNTHETIC-PEER-TOKEN', result.stdout+result.stderr)
+        self.assertEqual(json.loads((config/'accounts/gateway/settings.json').read_text()), settings)
+        remote = next(r for r in call_peer('account','ls')['profiles'] if r['id']=='gateway')
+        self.assertEqual(remote['claude_key_id'], source['claude_key_id'])
 
     def test_kimi_only_auth_and_provider_config_copied(self):
         d=self.home/'.kimi-code'; (d/'credentials').mkdir(parents=True)

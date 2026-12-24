@@ -10,6 +10,25 @@ use crate::{
 use serde_json::Value;
 use std::{path::Path, time::Duration};
 pub const MARKER: &str = "Account transfer ABI: revision-copy-v1";
+
+/// A separate credential file is not required for a Claude settings key.
+/// Only the host can report one. A cached auth method is insufficient.
+pub fn claude_key_id(row: &Value) -> Option<&str> {
+    let id = row["claude_key_id"].as_str()?;
+    (row["provider"] == "claude"
+        && row["portable"] == true
+        && id.len() == 64
+        && id.bytes().all(|c| c.is_ascii_hexdigit()))
+    .then_some(id)
+}
+
+pub fn portable(row: &Value) -> bool {
+    match row["provider"].as_str() {
+        Some("claude") => claude_key_id(row).is_some(),
+        Some("codex" | "kimi") => row["portable"] == true && row["credential_file"] == true,
+        _ => false,
+    }
+}
 #[derive(Debug)]
 pub struct Failure {
     pub issued: bool,
@@ -38,7 +57,7 @@ pub fn copy(
 ) -> Result<Value, Failure> {
     if !valid_id(id)
         || !valid_label(label)
-        || !["codex", "kimi"].contains(&source.provider.as_str())
+        || !["codex", "kimi", "claude"].contains(&source.provider.as_str())
         || source.auth_revision.is_empty()
     {
         return Err(Failure::before(
@@ -47,7 +66,11 @@ pub fn copy(
     }
     let current = source.fresh(hgs).map_err(Failure::before)?;
     let target = destination.fresh(hgs).map_err(Failure::before)?;
-    if current["copy_revision"] != true || target["copy_revision"] != true {
+    if current["copy_revision"] != true
+        || target["copy_revision"] != true
+        || (source.provider == "claude"
+            && (current["claude_key_copy"] != true || target["claude_key_copy"] != true))
+    {
         return Err(Failure::before(
             "Update hgs on both machines before copying an account.",
         ));
@@ -56,7 +79,10 @@ pub fn copy(
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"] == source.id))
         .ok_or_else(|| Failure::before(CHANGED))?;
-    if row["portable"] != true || row["credential_file"] != true {
+    if !portable(row) {
+        if source.provider == "claude" {
+            return Err(Failure::before(CHANGED));
+        }
         return Err(Failure::before(
             "No portable credentials were found. Sign in on the destination machine.",
         ));
@@ -136,6 +162,14 @@ pub fn copy(
     .map_err(Failure::after)?;
     if copied.provider != source.provider {
         return Err(Failure::after(CHANGED));
+    }
+    if source.provider == "claude" {
+        let installed = super::profile(&catalog, id).map_err(Failure::after)?;
+        if claude_key_id(installed) != claude_key_id(row) {
+            return Err(Failure::after(
+                "Could not verify the copied Claude API key and endpoint.",
+            ));
+        }
     }
     Ok(catalog)
 }
