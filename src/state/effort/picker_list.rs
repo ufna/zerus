@@ -154,12 +154,17 @@ impl List {
     }
 
     pub(super) fn selected_matches(&self, name: &str) -> Result<bool, &'static str> {
+        self.selected_matches_alias(name, None)
+    }
+
+    pub(super) fn selected_matches_alias(&self, name: &str, alias: Option<&str>) -> Result<bool, &'static str> {
         let name = tokens(name);
+        let alias = alias.map(tokens);
         let mut matches = self
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.matches(&name));
+            .filter(|(_, row)| row.matches(&name) || alias.as_ref().is_some_and(|other| row.matches(other)));
         let first = matches.next();
         if matches.next().is_some() {
             return Err("native model picker offers more than one matching row; inspect Terminal");

@@ -91,7 +91,7 @@ impl Confirmation {
                     path,
                     &self.request.expected_conversation_id,
                     *offset,
-                    &self.model.label,
+                    &self.model,
                 )?
                 .ok_or("Claude's new session-only settings receipt is not confirmed")?;
                 if (!effort.is_empty() && effort != self.request.effort)

@@ -6,6 +6,7 @@ fixture API key and an unused loopback endpoint keep every request local.
 import datetime
 import copy
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -37,6 +39,27 @@ def catalog(opus, fable, sonnet):
 SERVED_CATALOG = catalog(opus='5.5', fable='5.1', sonnet='5.5')
 NATIVE_CATALOG = catalog(opus='5.6', fable='5.2', sonnet='5.6')
 NATIVE_OPUS = 'claude-opus-5-6'
+
+
+class Gateway(http.server.BaseHTTPRequestHandler):
+    models = ['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5',
+              NATIVE_OPUS, 'claude-sonnet-5-5', 'claude-sonnet-5-6']
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path.split('?')[0] != '/v1/models':
+            self.send_error(404)
+            return
+        data = [dict(id=model, display_name=model[:-4].replace('-', ' ').title() + ' ' +
+                     model[-3:].replace('-', '.')) for model in self.models]
+        body = json.dumps(dict(data=data, has_more=False)).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 @unittest.skipUnless(native.CLAUDE, 'Set HGS_CLAUDE_TEST_BIN for isolated native model settings coverage')
@@ -147,7 +170,19 @@ class NativeClaudeSettings(unittest.TestCase):
         native_environment = dict(HOME=str(self.root), PATH=os.environ['PATH'],
                                   SHELL='/bin/bash', TERM='xterm-256color', LANG='C.UTF-8',
                                   DISABLE_AUTOUPDATER='1')
-        if self.catalog_fixture:
+        if '_gateway_' in self._testMethodName:
+            (self.config / 'cache/model-catalog/fixture-000000000000-cc.json').unlink()
+            server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Gateway)
+            self.addCleanup(server.server_close)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            env = dict(ANTHROPIC_AUTH_TOKEN='fixture-key',
+                       ANTHROPIC_BASE_URL=f'http://127.0.0.1:{server.server_port}',
+                       ANTHROPIC_DEFAULT_OPUS_MODEL=NATIVE_OPUS,
+                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+                       CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1')
+            self.settings_file.write_text(json.dumps(dict(model=NATIVE_OPUS, env=env)))
+        elif self.catalog_fixture:
             native_environment.update(self.catalog_fixture.environment())
         else:
             native_environment.update(CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
@@ -206,6 +241,28 @@ class NativeClaudeSettings(unittest.TestCase):
         return [row['message']['content'] for row in rows
                 if row.get('type') == 'user' and isinstance(row.get('message', {}).get('content'), str)
                 and 'Set model to' in row['message']['content']]
+
+    def test_gateway_offers_both_versions_and_switches_without_defaults(self):
+        self.wait_for(lambda: (self.config / 'cache/gateway-models.json').exists())
+        info = self.inspect()
+        self.assertEqual([row['id'] for row in info['model_options']], Gateway.models)
+        self.assertTrue(info['settings_change_supported'], info['settings_change_reason'])
+        for model in ['claude-opus-5-5', NATIVE_OPUS]:
+            self.assertEqual(self.change(model, 'high')['status'], 'applied')
+            self.assertEqual(self.inspect()['model'], model)
+            self.assertEqual(self.keys()[-1], ['s'])
+        self.assertEqual(len(self.receipts()), 2)
+
+    def test_gateway_id_settings_confirm_short_name_without_replaying(self):
+        import native_effort_id as identity
+        import native_settings_id as settings_contract
+        self.wait_for(lambda: (self.config / 'cache/gateway-models.json').exists())
+        before = self.settings_file.read_bytes()
+        record, path, _ = identity.moved_record(self, self.name, self.record)
+        settings_contract.change_and_replay(self, self.name, record, path,
+                                            'claude-opus-5-5', 'high', self.attempts)
+        self.assertEqual(self.settings_file.read_bytes(), before)
+        self.assertEqual(len(self.receipts()), 1)
 
     def test_fresh_session_changes_model_and_effort_without_defaults(self):
         info = self.inspect()
