@@ -13,6 +13,7 @@ use codex_provider::CodexProvider;
 pub(crate) use codex_provider::catalog_path as codex_catalog_path;
 mod kimi_compaction;
 mod claude;
+mod claude_key;
 mod claude_settings;
 mod mcp_servers;
 mod permission_status;
@@ -370,10 +371,18 @@ fn row(config: &Config, id: &str, p: &Profile, native: bool, installed: bool) ->
     let (status, revision, kimi_found) = inspection::catalog_snapshot(config, id, &p.provider, &home);
     let found = kimi_found.unwrap_or_else(|| credential_file(&home, &p.provider));
     let key = priority::key(&p.provider, id, &status);
-    json!({"id":id,"provider":p.provider,"label":p.label,"home":home,"native":native,"priority_key":key,
+    let mut row = json!({"id":id,"provider":p.provider,"label":p.label,"home":home,"native":native,"priority_key":key,
         "account_status":status,"auth_revision":revision,
         "credential_file":found,"auth_status":if found {"credential_file"} else {"unknown"},
-        "portable":matches!(p.provider.as_str(), "codex" | "kimi"),"installed":installed})
+        "portable":matches!(p.provider.as_str(), "codex" | "kimi"),"installed":installed});
+    if p.provider == "claude" {
+        if let Some(settings) = claude_key::Settings::read(&home) {
+            row["auth_revision"] = json!(settings.revision(&revision));
+            row["claude_key_id"] = json!(settings.id);
+            row["portable"] = json!(true);
+        }
+    }
+    row
 }
 pub(crate) fn list(config: &Config) -> Result<Value> {
     listing(config, None)
@@ -547,7 +556,7 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
     });
     defaults.remove("agy");
     defaults.retain(|provider, _| agents.get(provider.as_str()).map_or_else(|| enabled(provider, &config.state), |s| s.enabled));
-    let mut result = json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true});
+    let mut result = json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"claude_key_copy":true,"permission_scope_supported":true,"marks_supported":true});
     if only.is_none() {
         result["agent_setup"] = json!(agents);
     }
@@ -927,7 +936,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             let _lock=if arg(args,"--revision").is_some()||arg(args,"--auth-revision").is_some(){Some(locked(config)?)}else{None};
             check_revision(&read(config)?,args)?;
             check_export_auth(config,id,args)?;
-            let bytes=export(config,id)?;
+            let bytes=export(config,id,arg(args,"--auth-revision"))?;
             check_export_auth(config,id,args)?;
             std::io::stdout().write_all(&bytes)?;
         },
@@ -1047,11 +1056,25 @@ fn safe_file(home: &Path, name: &str) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn export(config: &Config, id: &str) -> Result<Vec<u8>> {
+fn export(config: &Config, id: &str, expected: Option<&str>) -> Result<Vec<u8>> {
     use base64::Engine;
     let (profile, home, _) = lookup(config, id)?;
     let mut files = BTreeMap::new();
     match profile.provider.as_str() {
+        "claude" => {
+            let settings = claude_key::Settings::read(&home).ok_or_else(|| {
+                Error::new(1, "This Claude profile has no portable API key in settings.json.")
+            })?;
+            if let Some(expected) = expected {
+                // Check the exact bytes being released, even if a concurrent
+                // edit was reverted between the two catalog checks.
+                let revision = inspection::catalog_snapshot(config, id, "claude", &home).1;
+                if settings.revision(&revision) != expected {
+                    return Err(Error::new(1, "Claude API settings changed. Refresh Accounts before copying."));
+                }
+            }
+            files.insert("settings.json".into(), base64::engine::general_purpose::STANDARD.encode(settings.bytes));
+        }
         "codex"=>{
             let bytes=safe_file(&home,"auth.json")?;
             serde_json::from_slice::<Value>(&bytes).map_err(|_|Error::new(1,"Invalid native credential file. Sign in on the destination machine."))?;
@@ -1080,7 +1103,7 @@ fn export(config: &Config, id: &str) -> Result<Vec<u8>> {
                     .is_some_and(|key| !key.trim().is_empty())));
             if files.len() == 1 && !inline_key {return Err(Error::new(1,"No portable credentials were found. Sign in on the destination machine."));}
         },
-        _=>return Err(Error::new(1,"Claude credentials can use the system keychain. Create a profile and sign in on the destination machine.")),
+        _=>return Err(Error::new(1,"This provider does not support account copy.")),
     }
     let payload = serde_json::to_vec(&Transfer {
         version: 1,
@@ -1123,13 +1146,14 @@ fn import(config: &Config, id: &str, label: &str, payload: &[u8], args: &[String
     };
     validate(id, &profile)?;
     if transfer.version != 1
-        || !matches!(transfer.provider.as_str(), "codex" | "kimi")
+        || !matches!(transfer.provider.as_str(), "codex" | "kimi" | "claude")
         || transfer.files.is_empty()
         || transfer.files.len() > 65
     {
         return Err(Error::new(1, "Unsupported account transfer."));
     }
-    if !transfer.files.contains_key("config.toml")
+    let required = if transfer.provider == "claude" { "settings.json" } else { "config.toml" };
+    if !transfer.files.contains_key(required)
         || (transfer.provider == "codex" && !transfer.files.contains_key("auth.json"))
     {
         return Err(Error::new(
@@ -1140,6 +1164,7 @@ fn import(config: &Config, id: &str, label: &str, payload: &[u8], args: &[String
     let mut files = BTreeMap::new();
     for (name, data) in transfer.files {
         let allowed = match transfer.provider.as_str() {
+            "claude" => name == "settings.json",
             "codex" => matches!(name.as_str(), "auth.json" | "config.toml"),
             "kimi" => {
                 name == "config.toml"
@@ -1158,7 +1183,15 @@ fn import(config: &Config, id: &str, label: &str, payload: &[u8], args: &[String
         let data = base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|_| Error::new(1, "Invalid account transfer encoding."))?;
-        if name == "config.toml" {
+        if name == "settings.json" {
+            let settings = claude_key::Settings::import(&data)
+                .ok_or_else(|| Error::new(1, "Invalid Claude API key transfer settings."))?;
+            files.insert(name, settings);
+            // A new key profile needs no interactive onboarding. Do not copy
+            // the source's native identity, project trust or approvals.
+            files.insert(".claude.json".into(), br#"{"hasCompletedOnboarding":true}"#.to_vec());
+            continue;
+        } else if name == "config.toml" {
             let document = std::str::from_utf8(&data)
                 .ok()
                 .and_then(|s| s.parse::<toml_edit::DocumentMut>().ok())

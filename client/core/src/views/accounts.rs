@@ -144,6 +144,9 @@ pub struct OpenCode {
 /// One profile on one machine.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Profile {
+    /// Settings-based Claude accounts have no stable email or OAuth ID.
+    #[serde(skip)]
+    pub claude_key_id: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub priority_key: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -884,6 +887,7 @@ fn profile(entry: &FleetEntry, raw: &Value, state: &AccountsState) -> Profile {
     }
     let permission = permission_mode(raw);
     Profile {
+        claude_key_id: crate::account_actions::transfer::claude_key_id(raw).map(str::to_owned),
         key: format!("{}\u{1f}{}", entry.computer.0, r.id),
         host: entry.computer.clone(),
         machine,
@@ -1048,6 +1052,9 @@ fn signed_out(u: &Usage) -> bool {
 
 /// AccountCatalog::key, with or without the account ID.
 fn identity_key(p: &Profile, with_account: bool) -> String {
+    if let Some(key) = &p.claude_key_id {
+        return format!("account:claude\napi-key:{key}");
+    }
     let identity = &p.usage.identity;
     let email = identity.email.trim().to_lowercase();
     let account = if with_account {
@@ -1580,6 +1587,24 @@ mod tests {
             );
         }
         state
+    }
+
+    #[test]
+    fn claude_copies_group_by_the_host_verified_key_and_endpoint() {
+        let row = json!({"provider":"claude","id":"gateway","label":"Example","installed":true,
+            "portable":true,"credential_file":false,"claude_key_id":"a".repeat(64)});
+        let state = AccountsState::default();
+        let local = profile(&entry("", "live", 0), &row, &state);
+        let mut other = row.clone();
+        other["id"] = json!("new-profile");
+        let remote = |raw: &Value| profile(&entry("studio", "live", 0), raw, &state);
+        assert_eq!(group(&[local.clone(), remote(&other)]).len(), 1);
+        other["claude_key_id"] = json!("b".repeat(64));
+        assert_eq!(group(&[local.clone(), remote(&other)]).len(), 2);
+        other["claude_key_id"] = Value::Null;
+        other["credential_file"] = json!(true);
+        assert!(!crate::account_actions::transfer::portable(&other));
+        assert_eq!(group(&[local, remote(&other)]).len(), 2);
     }
 
     #[test]

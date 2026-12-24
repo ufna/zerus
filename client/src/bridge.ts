@@ -924,7 +924,7 @@ export async function usageKeyApply(handle:string,values:UsageKeyValues):Promise
 }
 export async function usageKeyClose(handle:string) {if(inTauri())await invoke("account_usage_key_close",{handle});}
 export interface AccountDistributionMachine {key:string;machine:string;platform:string;version:string;blocked:string|null;present:boolean;saved:boolean}
-export interface AccountDistributionForm {handle:string;label:string;provider:string;machines:AccountDistributionMachine[];sources:{key:string;label:string}[]}
+export interface AccountDistributionForm {handle:string;key_copy?:boolean;label:string;provider:string;machines:AccountDistributionMachine[];sources:{key:string;label:string}[]}
 export type AccountDistributionState="pending"|"working"|"added"|"needs-signin"|"failed"|"unknown";
 /** `note`: a setting the new profile did not take, translated (zerus-f0uz8). */
 export interface AccountDistributionProgress {handle:string;host:string;machine:string;state:AccountDistributionState;text:string;note?:Text|null;saved:boolean;profile:string|null}

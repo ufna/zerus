@@ -15,7 +15,7 @@ const RANK:Record<AccountDistributionState,number>={failed:0,unknown:1,"needs-si
 /** Approved AddToMachine.tsx layout, driven by a bounded native snapshot. */
 export default function AccountDistributionDialog(props:{prompt:DistributionPrompt}) {
  const view=props.prompt,state=accountDistribution;
- const [step,setStep]=createSignal<1|2|3>(1),[query,setQuery]=createSignal(""),[picked,setPicked]=createSignal<string[]>([]),[availableOnly,setAvailableOnly]=createSignal(false),[method,setMethod]=createSignal<AccountDistributionValues["method"]>(view.provider==="dsh"?"apikey":view.sources.length?"copy":"signin"),[useSaved,setUseSaved]=createSignal(true),[source,setSource]=createSignal(view.sources[0]?.key??""),[name,setName]=createSignal(view.label),[profileId,setProfileId]=createSignal(view.provider==="dsh"?"native-dsh":slug(`${view.provider}-${view.label}`)),[apiKey,setApiKey]=createSignal("");
+ const [step,setStep]=createSignal<1|2|3>(1),[query,setQuery]=createSignal(""),[picked,setPicked]=createSignal<string[]>([]),[availableOnly,setAvailableOnly]=createSignal(false),[method,setMethod]=createSignal<AccountDistributionValues["method"]>(view.provider==="dsh"?"apikey":view.key_copy||view.sources.length?"copy":"signin"),[useSaved,setUseSaved]=createSignal(!view.key_copy),[source,setSource]=createSignal(view.sources[0]?.key??""),[name,setName]=createSignal(view.label),[profileId,setProfileId]=createSignal(view.provider==="dsh"?"native-dsh":slug(`${view.provider}-${view.label}`)),[apiKey,setApiKey]=createSignal("");
  const blocked=(host:string)=>view.machines.find(m=>m.key===host)?.blocked;
  const shown=createMemo(()=>{const q=query().trim().toLowerCase();return view.machines.filter(m=>(!q||`${m.machine} ${m.platform}`.toLowerCase().includes(q))&&(!availableOnly()||!m.blocked));});
  const selectable=()=>shown().filter(m=>!m.blocked),toggle=(host:string)=>setPicked(rows=>rows.includes(host)?rows.filter(h=>h!==host):[...rows,host]);
@@ -35,7 +35,7 @@ export default function AccountDistributionDialog(props:{prompt:DistributionProm
  return <dialog ref={dialog} class="dlg" style={{width:"600px"}} aria-labelledby="accounts-add-to-machine-title" onCancel={e=>{e.preventDefault();state.close(view.handle);}} onClose={()=>state.close(view.handle)}>
   <div class="dlg-head"><Icon name="user-round-cog" size={18} class="accent"/><h2 id="accounts-add-to-machine-title">{tr("Add %1 to machines", view.label)}</h2><span class="grow"/><button type="button" class="icon-btn" aria-label={tr("Close")} onClick={()=>state.close(view.handle)}><Icon name="x" size={16}/></button></div>
   <div class="dlg-body">
-   <ol class="atm-steps" aria-label={tr("Steps")}><For each={[tr("Machines"),tr("How to add"),tr("Add")]}>{(label,i)=><li classList={{on:step()===i()+1,done:step()>i()+1}}><b>{i()+1}</b>{label}</li>}</For></ol>
+   <ol class="atm-steps" aria-label={tr("Steps")}><For each={[tr("Machines"),view.key_copy?tr("Copy API key"):tr("How to add"),tr("Add")]}>{(label,i)=><li classList={{on:step()===i()+1,done:step()>i()+1}}><b>{i()+1}</b>{label}</li>}</For></ol>
    <Show when={step()===1}>
     <div class="atm-tools"><TextInput class="field atm-search" type="search" placeholder={tr("Search %1 machines", view.machines.length)} aria-label={tr("Search machines")} value={query()} onInput={e=>setQuery(e.currentTarget.value)}/><label class="check"><input type="checkbox" checked={availableOnly()} onChange={e=>setAvailableOnly(e.currentTarget.checked)}/>{tr("Available only")}</label><button class="btn small ghost" disabled={!selectable().length} onClick={()=>setPicked([...new Set([...picked(),...selectable().map(m=>m.key)])])}>{tr("Select all available")}</button></div>
     <div class="atm-list" role="listbox" aria-multiselectable="true" aria-label={tr("Machines")} ref={el=>{scroller=el;requestAnimationFrame(()=>virtualizer._willUpdate());}}>
@@ -45,12 +45,24 @@ export default function AccountDistributionDialog(props:{prompt:DistributionProm
     </div>
    </Show>
    <Show when={step()===2}>
+    <Show when={view.key_copy} fallback={<>
     <p>{picked().length===1?tr("%1 will get a separate profile on %2. Other accounts and sessions there stay as they are; after sign-in, the provider identity decides which account a profile belongs to.",view.label,view.machines.find(m=>m.key===picked()[0])?.machine??""):tr("%1 will get a separate profile on %2 machines. Other accounts and sessions there stay as they are; after sign-in, the provider identity decides which account a profile belongs to.",view.label,picked().length)}</p>
     <Show when={method()==="apikey"} fallback={<div class="col atm-how" role="radiogroup" aria-label={tr("How to add")}>
      <Show when={savedCount()}><label class="check"><input type="checkbox" checked={useSaved()} onChange={e=>setUseSaved(e.currentTarget.checked)}/>{tr("Use the saved sign-in where a machine already has one (%1 of %2)", savedCount(), picked().length)}</label></Show>
      <label class="check"><input type="radio" name="atm-how" checked={method()==="copy"} disabled={!view.sources.length} onChange={()=>setMethod("copy")}/>{tr("Copy the existing sign-in over SSH from")}<Dropdown class="field atm-src" value={source()} disabled={method()!=="copy"||!view.sources.length} onChange={(value) =>setSource(value)} options={[...((view.sources) ?? []).map((s) => ({ value: s.key, label: s.label }))]} /></label>
      <label class="check"><input type="radio" name="atm-how" checked={method()==="signin"} onChange={()=>setMethod("signin")}/>{tr("Create the profile and sign in on each machine (a terminal opens there)")}</label>
     </div>}><div class="form-row"><label for="atm-key">{tr("DeepSeek API key")}</label><TextInput id="atm-key" class="field" type="password" autocomplete="off" maxLength={4096} value={apiKey()} onInput={e=>setApiKey(e.currentTarget.value)}/></div><p class="hint">{tr("The same key is saved on every selected machine.")}</p></Show>
+    </>}>
+     <p>{picked().length===1
+      ?tr("Zerus will copy the API key and provider settings over SSH into a new profile on %1.",view.machines.find(m=>m.key===picked()[0])?.machine??"")
+      :tr("Zerus will copy the API key and provider settings over SSH into a new profile on each selected machine (%1).",picked().length)}</p>
+     <div class="form-row"><label>{tr("Copy from")}</label>
+      <Show when={view.sources.length>1} fallback={<span>{view.sources[0]?.label}</span>}>
+       <Dropdown class="field" aria-label={tr("Copy from")} value={source()} onChange={setSource} options={view.sources.map(s=>({value:s.key,label:s.label}))}/>
+      </Show>
+     </div>
+     <p class="hint">{tr("Other accounts and sessions will stay unchanged.")}</p>
+    </Show>
     <div class="form-row"><label for="atm-name">{tr("Account name")}</label><TextInput id="atm-name" class="field" maxLength={160} value={name()} onInput={e=>setName(e.currentTarget.value)}/></div>
     <div class="form-row"><label for="atm-id">{tr("Profile ID")}</label><TextInput id="atm-id" class="field mono" maxLength={48} disabled={view.provider==="dsh"} classList={{invalid:!idValid()}} value={profileId()} onInput={e=>setProfileId(e.currentTarget.value)}/></div>
     <Show when={!idValid()}><p class="hint warn">{tr("Use lowercase letters, digits and hyphens, starting with a letter or digit.")}</p></Show>
