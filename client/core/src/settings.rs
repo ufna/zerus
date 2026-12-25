@@ -354,6 +354,11 @@ pub const KEYS: &[Key] = &[
     client("client/launcherOrder", Kind::BoundedText(512)),
     client("client/planOrder", Kind::BoundedText(512)),
     client(extension_profiles::LIST, Kind::BoundedText(128 * 1024)),
+    // Older builds retain this separate library without interpreting it.
+    client(
+        extension_profiles::WITH_PACKAGES,
+        Kind::BoundedText(128 * 1024),
+    ),
     // One manually saved, anonymous Activity comparison for this device.
     client("client/activitySnapshot", Kind::BoundedText(256)),
     // Per-device visibility of bundled client extensions. These preferences
@@ -1114,7 +1119,10 @@ impl Settings {
     /// [`Settings::set`] with the store's revision after the change.
     pub fn set_tracked(&self, name: &str, value: Value) -> Result<(Value, u64), String> {
         let key = find(name).ok_or_else(|| format!("Unknown setting: {name}"))?;
-        if name == extension_profiles::LIST {
+        if matches!(
+            name,
+            extension_profiles::LIST | extension_profiles::WITH_PACKAGES
+        ) {
             return Err("The extension profile list requires a checked profile change.".into());
         }
         if name == QT_AUTOMATIC_APPROVALS {

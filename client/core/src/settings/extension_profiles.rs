@@ -4,8 +4,11 @@ use super::{effective, Kind, Settings, KEYS};
 use serde_json::{Map, Value};
 use std::sync::PoisonError;
 
+mod portable;
+
 pub(super) const LIST: &str = "client/extensionProfiles";
-const MAX_KEYS: usize = 36;
+pub(super) const WITH_PACKAGES: &str = "client/extensionProfilesWithPackages";
+const MAX_KEYS: usize = 37;
 const INVALID: &str = "Invalid extension profile change.";
 
 fn profile_kind(name: &str) -> Option<Kind> {
@@ -18,7 +21,10 @@ fn profile_kind(name: &str) -> Option<Kind> {
             Kind::IntegerChoice(_),
         )
         | ("client/extensionTokenShortcut" | "client/extensionPackageNotices", Kind::Flag(_))
-        | ("client/launcherOrder" | "client/planOrder" | LIST, Kind::BoundedText(_))
+        | (
+            "client/launcherOrder" | "client/planOrder" | LIST | WITH_PACKAGES,
+            Kind::BoundedText(_),
+        )
         | ("client/overviewLayout", Kind::Text(_)) => Some(key.kind),
         (id, Kind::Flag(_))
             if id.starts_with("extensions/") || id.starts_with("client/launcher/") =>
@@ -43,6 +49,9 @@ fn valid_body(name: &str, text: &str) -> bool {
     if text.is_empty() {
         return true;
     }
+    if name == WITH_PACKAGES {
+        return portable::library(text).is_some();
+    }
     let Ok(data) = serde_json::from_str::<Map<String, Value>>(text) else {
         return false;
     };
@@ -52,7 +61,14 @@ fn valid_body(name: &str, text: &str) -> bool {
             && data
                 .get("profiles")
                 .and_then(Value::as_array)
-                .is_some_and(|items| items.len() <= 12 && items.iter().all(Value::is_object));
+                .is_some_and(|items| {
+                    items.len() <= 12
+                        && items.iter().all(|item| {
+                            item.is_object()
+                                && item["schema"] == 1
+                                && item.get("packages").is_none()
+                        })
+                });
     }
     let overview = name == "client/overviewLayout";
     data.len() == if overview { 4 } else { 2 }

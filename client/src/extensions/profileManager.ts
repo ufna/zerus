@@ -4,27 +4,54 @@ import { applyExtensionSettings, settings, settingsAvailable, text, type Setting
 import { defaultLaunchers, planCards } from "./layouts";
 import { extensionOptions, optionIds } from "./options";
 import { providerAdapters } from "./providerAdapters";
+import { packages } from "./packages";
+import { comparePackage, type ProfilePackage } from "./profilePackages";
 import { extensionIds, extensions } from "./registry";
 import {
-  captureProfile, encodeProfiles, parseProfile, profileValues, readProfiles, type ExtensionProfile,
+  MAX_PROFILES, captureProfile, encodeProfiles, parseProfile, profileValues, readProfiles, type ExtensionProfile,
 } from "./profiles";
 
-const library = "client/extensionProfiles";
+// Older clients validate their whole library. Keep the two formats in
+// separate settings. Never rewrite the other format to add or remove a row.
+const legacy = "client/extensionProfiles";
+const withPackages = "client/extensionProfilesWithPackages";
+const libraryFor = (p: ExtensionProfile) => p.schema === 1 ? legacy : withPackages;
+
+export function profileLibraries() {
+  if (!settingsAvailable()) return;
+  const first = readProfiles(text(legacy));
+  const second = readProfiles(text(withPackages), 2);
+  return { entries: [...(first ?? []), ...(second ?? [])], damaged: !first || !second };
+}
 
 export function savedProfiles(): readonly ExtensionProfile[] | undefined {
-  return settingsAvailable() ? readProfiles(text(library)) : undefined;
+  const lists = profileLibraries();
+  return lists?.damaged && !lists.entries.length ? undefined : lists?.entries;
 }
 
 const same = (a: ExtensionProfile, b: ExtensionProfile) => JSON.stringify(a) === JSON.stringify(b);
 
+// Capture exactly what was selected. A concurrent update or disable must
+// not silently substitute another package or drop the reference.
+export function currentReferencesAvailable(selected: readonly ProfilePackage[]) {
+  if (!selected.length) return true;
+  const snapshot = packages.snapshot();
+  return !packages.saving() && selected.every(item => comparePackage(item, snapshot).status === "ready");
+}
+
 export async function saveProfile(profile: ExtensionProfile, current = false): Promise<boolean> {
-  const saved = savedProfiles();
-  if (!saved) return false;
-  const next = encodeProfiles([...saved, profile]);
+  const lists = profileLibraries();
+  if (!lists || lists.damaged || lists.entries.length >= MAX_PROFILES ||
+      lists.entries.some(p => p.name === profile.name.trim())) return false;
+  const library = libraryFor(profile);
+  const next = encodeProfiles([...lists.entries.filter(p => p.schema === profile.schema), profile], profile.schema);
   if (next === undefined) return false;
-  const expected: Settings = { [library]: text(library) };
+  // Both lists guard the shared name and capacity checks.
+  const expected: Settings = { [legacy]: text(legacy), [withPackages]: text(withPackages) };
   if (current) {
-    const active = captureProfile(profile.name);
+    const selected = profile.schema === 2 ? profile.packages : [];
+    if (!currentReferencesAvailable(selected)) return false;
+    const active = captureProfile(profile.name, selected);
     if (!active || !same(active, profile)) return false;
     for (const key of Object.keys(profileValues(active))) expected[key] = settings[key];
   }
@@ -32,9 +59,10 @@ export async function saveProfile(profile: ExtensionProfile, current = false): P
 }
 
 export async function removeProfile(profile: ExtensionProfile): Promise<boolean> {
+  const library = libraryFor(profile);
   const saved = savedProfiles();
   if (!saved || !saved.some(item => same(item, profile))) return false;
-  const next = encodeProfiles(saved.filter(item => item.name !== profile.name));
+  const next = encodeProfiles(saved.filter(item => item.schema === profile.schema && item.name !== profile.name), profile.schema);
   return next !== undefined && applyExtensionSettings({ [library]: text(library) }, { [library]: next });
 }
 
@@ -113,6 +141,7 @@ export function reviewProfile(input: ExtensionProfile): ProfileReview | undefine
     if (before[key] === values[key]) values[key] = expected[key];
   }
   if (savedProfiles()?.some(item => same(item, profile))) {
+    const library = libraryFor(profile);
     expected[library] = values[library] = text(library);
   }
   const changes = differences(current, profile);

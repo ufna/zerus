@@ -48,7 +48,8 @@ export interface Saved { value: SettingValue | null; revision: number }
 interface ProfileChange { values: Settings; revision: number }
 
 const profileKeys = new Set([
-  "client/extensionProfiles", "client/extensionMachineCards", "client/extensionLimitPreview",
+  "client/extensionProfiles", "client/extensionProfilesWithPackages",
+  "client/extensionMachineCards", "client/extensionLimitPreview",
   "client/extensionPackageNotices", "client/extensionTokenShortcut",
   "client/overviewLayout", "client/planOrder", "client/launcherOrder",
   ...Object.keys(DEFAULTS).filter(k => k.startsWith("extensions/") || k.startsWith("client/launcher/")),

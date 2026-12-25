@@ -1,36 +1,10 @@
 //! Export one selected, saved preference profile. The native picker owns the path.
 use super::Store;
-use serde_json::Value;
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
-const MAX_BYTES: usize = 8192;
 static EXPORT: Mutex<()> = Mutex::new(());
-
-fn selected_profile(list: &str, requested: &str) -> Result<Vec<u8>, String> {
-    let invalid = "Review the saved extension profile again.";
-    if list.len() > 128 * 1024 || requested.len() > MAX_BYTES {
-        return Err(invalid.into());
-    }
-    let saved: Value = serde_json::from_str(list).map_err(|_| invalid)?;
-    let selection: Value = serde_json::from_str(requested).map_err(|_| invalid)?;
-    let profiles = saved["profiles"].as_array().ok_or(invalid)?;
-    if saved["schema"] != 1
-        || profiles.len() > 12
-        || selection["schema"] != 1
-        || !selection["name"].is_string()
-        || !profiles.contains(&selection)
-    {
-        return Err(invalid.into());
-    }
-    let mut bytes = serde_json::to_vec_pretty(&selection).map_err(|_| invalid)?;
-    bytes.push(b'\n');
-    if bytes.len() > MAX_BYTES {
-        return Err(invalid.into());
-    }
-    Ok(bytes)
-}
 
 #[tauri::command]
 pub async fn save_extension_profile_file(
@@ -39,10 +13,12 @@ pub async fn save_extension_profile_file(
     profile: String,
 ) -> Result<bool, String> {
     let window = crate::main_window(&app);
-    let list = store.0.text("client/extensionProfiles");
+    let settings = store.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = EXPORT.try_lock().map_err(|_| "Profile export is busy.")?;
-        let bytes = selected_profile(&list, &profile)?;
+        let bytes = settings
+            .extension_profile_for_export(&profile)
+            .ok_or("Review the saved extension profile again.")?;
         let mut dialog = app
             .dialog()
             .file()
@@ -65,20 +41,104 @@ pub async fn save_extension_profile_file(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
+    use zerus_client_core::settings::Settings;
+    use zerus_extension_contract::Preview;
+
+    fn saved(temp: &tempfile::TempDir, values: Value) -> Settings {
+        let path = temp.path().join("settings.json");
+        std::fs::write(&path, json!({"version":1,"values":values}).to_string()).unwrap();
+        Settings::open(path, None)
+    }
 
     #[test]
     fn only_a_selected_saved_profile_can_be_exported() {
         let chosen = json!({"schema":1,"name":"Focus","extensions":{"session.plan":true}});
         let list = json!({"schema":1,"profiles":[chosen,{"name":"Private"}]}).to_string();
-        let data = selected_profile(&list, &chosen.to_string()).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let settings = saved(&temp, json!({"client/extensionProfiles":list}));
+        let data = settings
+            .extension_profile_for_export(&chosen.to_string())
+            .unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&data).unwrap(), chosen);
         let mut changed = chosen;
         changed["extensions"]["session.plan"] = json!(false);
-        assert!(selected_profile(&list, &changed.to_string()).is_err());
-        assert!(selected_profile(&list, "null").is_err());
-        assert!(selected_profile(&list, &"a".repeat(MAX_BYTES + 1)).is_err());
-        assert!(selected_profile("", "{}").is_err());
+        assert!(settings
+            .extension_profile_for_export(&changed.to_string())
+            .is_none());
+        assert!(settings.extension_profile_for_export("null").is_none());
+        assert!(settings
+            .extension_profile_for_export(&"a".repeat(8193))
+            .is_none());
+        assert!(settings.extension_profile_for_export("{}").is_none());
+    }
+
+    #[test]
+    fn studio_profile_exports_the_exact_native_pins_of_its_two_examples() {
+        let text = include_str!("../../../src/extensions/examples/profiles/studio.json");
+        let studio: Value = serde_json::from_str(text).unwrap();
+        let pins = [
+            include_str!("../../../src/extensions/examples/activity-groups.json"),
+            include_str!("../../../src/extensions/examples/inspector.json"),
+        ]
+        .map(|source| {
+            let preview = Preview::parse(source).unwrap();
+            let manifest = json!(preview.manifest);
+            json!({
+                "id": manifest["id"], "version": manifest["version"],
+                "digest": preview.digest, "permissions": manifest["permissions"]
+            })
+        });
+        assert_eq!(studio["packages"], json!(pins));
+        let list = json!({"schema": 2, "profiles": [studio]}).to_string();
+        let temp = tempfile::tempdir().unwrap();
+        let settings = saved(&temp, json!({"client/extensionProfilesWithPackages": list}));
+        let bytes = settings.extension_profile_for_export(text).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), studio);
+    }
+
+    #[test]
+    fn real_package_grants_export_as_references_without_manifests() {
+        let fleet: Value = serde_json::from_str(include_str!(
+            "../../../src/extensions/examples/fleet-review.json"
+        ))
+        .unwrap();
+        let extra = fleet
+            .to_string()
+            .replace("studio.fleet-review", "studio.additional")
+            .replace("overview.attention", "overview.active")
+            .replace("overview.offline", "overview.all");
+        let references: Vec<_> = [
+            include_str!("../../../src/extensions/examples/fleet-review.json"),
+            include_str!("../../../src/extensions/examples/background.json"),
+            include_str!("../../../src/extensions/examples/inspector.json"),
+            include_str!("../../../src/extensions/examples/activity.json"),
+            include_str!("../../../src/extensions/examples/activity-groups.json"),
+            extra.as_str(),
+        ]
+        .iter()
+        .map(|text| {
+            let checked = Preview::parse(text).unwrap();
+            let manifest = json!(checked.manifest);
+            json!({"id": manifest["id"], "version": manifest["version"],
+                "digest":checked.digest, "permissions":manifest["permissions"]})
+        })
+        .collect();
+        let selected = json!({"schema":2, "name":"Focus", "packages":references,
+            "extensions":{}, "launchers":{}, "options":{}, "launcherOrder":null, "planOrder":[],
+            "overview":{"order":[], "wide":{}, "hidden":{}}});
+        let list = json!({"schema":2,"profiles":[selected]}).to_string();
+        let temp = tempfile::tempdir().unwrap();
+        let settings = saved(&temp, json!({"client/extensionProfilesWithPackages":list}));
+        let bytes = settings
+            .extension_profile_for_export(&selected.to_string())
+            .unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), selected);
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        let mut changed = selected;
+        changed["packages"][0]["digest"] = json!("a".repeat(64));
+        assert!(settings
+            .extension_profile_for_export(&changed.to_string())
+            .is_none());
     }
 }

@@ -1,4 +1,6 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { Portal } from "solid-js/web";
+import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { PackageDiagnostics } from "./PackageDiagnostics";
@@ -84,9 +86,9 @@ function Details(props: { item: PackagePreview }) {
   </div>;
 }
 
-type Intent = { origin: HTMLElement; revision: number } & (
+type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePackage } & (
   | { action: "import"; editItem?: InstalledPackage }
-  | { action: "remove" | "rollback"; item: InstalledPackage }
+  | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
 );
 type Review = { item: PackagePreview; change: PackageChange; replaces?: string };
 
@@ -99,11 +101,11 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   const [error, setError] = createSignal("");
   const [review, setReview] = createSignal<Review | undefined>(intent.action === "import" ? undefined : {
     item: intent.action === "rollback" ? intent.item.previous! : intent.item,
-    replaces: intent.item.manifest.version,
+    replaces: intent.action === "enable" ? undefined : intent.item.manifest.version,
     change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
   });
   const title = () => editing() ? tr("Edit groups") : intent.action === "import" ? tr("Import local package") :
-    intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
+    intent.action === "enable" ? tr("Enable package") : intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
   const stale = () => intent.revision !== packages.snapshot()?.revision;
   let dialog!: HTMLDialogElement, body!: HTMLDivElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
   onMount(() => {
@@ -162,6 +164,10 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
     const input = text();
     const item = await packages.preview(input);
     if (!alive || stale()) return;
+    if (intent.requirement && !matchesPackage(intent.requirement, item)) {
+      setError(tr("This file does not match the profile. Check the package ID, version, permissions and fingerprint."));
+      return;
+    }
     const id = item.manifest.id;
     if (installed && installed.manifest.id !== id) {
       setError(tr("Keep the installed package ID when editing groups."));
@@ -185,6 +191,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   function actionLabel() {
     switch (review()?.change.action) {
       case "remove": return tr("Remove");
+      case "enable": return tr("Enable");
       case "rollback": return tr("Roll back");
       case "update": return tr("Update");
       default: return tr("Install");
@@ -192,9 +199,12 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   }
 
   return <dialog ref={dialog} class="dlg pkg-dialog" aria-labelledby="pkg-title"
-    onCancel={event => { event.preventDefault(); cancel(); }}>
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); cancel(); }}>
     <div class="dlg-head"><h2 id="pkg-title" ref={titleNode} tabIndex={-1}>{title()}</h2></div>
     <div class="dlg-body" ref={body}>
+      <Show when={intent.requirement}>{ref =>
+        <p class="pkg-required">{tr("Required by the profile")} <bdi>{ref().id}</bdi> <span class="chip">{ref().version}</span></p>
+      }</Show>
       <Switch fallback={<>
         <Show when={installed} fallback={<>
           <p>{tr("Paste a JSON package or choose a UTF-8 file up to 64 KiB.")}</p>
@@ -202,11 +212,13 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
             <button class="btn small" disabled={busy()} onClick={() => picker.click()}>{tr("Choose file…")}</button>
             <input ref={picker} type="file" accept=".json,application/json" hidden disabled={busy()}
               onChange={event => choose(event.currentTarget.files?.[0])} />
-            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
-            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
-            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
-            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
-            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(groups, null, 2))}>{tr("Groups example")}</button>
+            <Show when={!intent.requirement}>
+              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(groups, null, 2))}>{tr("Groups example")}</button>
+            </Show>
           </Actions>
         </>}>{item => <p>{tr("Replacing installed version %1", item().manifest.version)}</p>}</Show>
         <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
@@ -220,6 +232,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
             <p>{tr("Replacing installed version %1", v())}</p>}</Show>
           <Details item={r().item} />
           <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
+            intent.action === "enable" ? tr("This enables the installed package on this device. The profile settings stay unchanged.") :
             tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}</p>
         </>}</Match>
       </Switch>
@@ -232,7 +245,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
       <span class="spacer" />
       <Show when={intent.action === "import" && review()}>{r => <>
         <button class="btn" disabled={busy()} onClick={() => showJson(text())}>{tr("Back")}</button>
-        <Show when={groupRules(r().item.manifest)}>
+        <Show when={!intent.requirement && groupRules(r().item.manifest)}>
           <button class="btn" disabled={busy() || stale()} onClick={() => {
             setEditing(r().item.manifest);
             focusTitle();
@@ -245,6 +258,38 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
         onClick={() => void run(() => commit(r().change))}>{actionLabel()}</button>}</Show>
     </div></Show>
   </dialog>;
+}
+
+// Only these explicit gestures can leave the read-only profile review.
+// The ordinary package dialog owns file validation and the final mutation.
+export function ProfilePackageAction(props: { reference: ProfilePackage }) {
+  const [intent, open] = createSignal<Intent>();
+  const action = () => {
+    const snapshot = packages.snapshot();
+    if (!snapshot) return;
+    const requirement = props.reference;
+    const { status, rollback, installed } = comparePackage(requirement, snapshot);
+    const common = { revision: snapshot.revision, requirement };
+    if (status === "disabled" && installed) return {
+      label: tr("Review and enable…"), intent: { ...common, action: "enable" as const, item: installed },
+    };
+    if (rollback && installed && status !== "ready") return {
+      label: tr("Review rollback…"), intent: { ...common, action: "rollback" as const, item: installed },
+    };
+    if (status === "missing" || status === "older") return {
+      label: tr("Check package file…"), intent: { ...common, action: "import" as const },
+    };
+  };
+  return <>
+    <Show when={action()}>{next =>
+      <button class="btn small" type="button" disabled={packages.saving()} onClick={event => {
+        open({ ...next().intent, origin: event.currentTarget });
+      }}>{next().label}</button>
+    }</Show>
+    <Show when={intent()} keyed>{request =>
+      <Portal><PackageDialog intent={request} close={() => open(undefined)} /></Portal>
+    }</Show>
+  </>;
 }
 
 export function LocalPackages(props: { children?: JSX.Element; visible?: boolean; matches?(item: InstalledPackage): boolean }) {

@@ -33,6 +33,25 @@
   }
   .extension-profiles .ep-actions { gap: 4px; justify-content: flex-end; }
   .extension-profiles .ep-save { padding-bottom: 2px; }
+  .ep-include {
+    border: 1px solid var(--z-color-border);
+    border-radius: var(--z-radius-md);
+    padding: 8px 10px;
+  }
+  .ep-include summary { cursor: pointer; font-weight: 550; }
+  .ep-include p { margin: 8px 0 4px; }
+  .ep-include label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    cursor: pointer;
+  }
+  .ep-include input { accent-color: var(--z-color-accent); }
+  .ep-include bdi { overflow-wrap: anywhere; }
+  .ep-include .chip { font-weight: 400; }
+  .pkg-dialog .pkg-required { margin-bottom: 8px; overflow-wrap: anywhere; }
+  .extension-profiles .dlg-foot { flex-wrap: wrap; }
   .extension-profiles :is(.ep-pick p, input.field) { flex: 1 1 240px; min-width: 0; }
   .extension-profiles .ep-pick .btn { margin-left: auto; }
   .extension-profiles textarea.field { width: 100%; height: clamp(112px, 38vh, 320px); }
