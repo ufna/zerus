@@ -57,6 +57,26 @@ it("keeps a pre-Switch Codex terminal send on its inherited parent row", () => {
     .toHaveLength(2);
 });
 
+it("keeps the answered Codex card and reply once when a host also sends the completed question", () => {
+  const prompt = "Which checks?\n- Unit\n- All";
+  const completed: ActivityEvent = { type: "AgentMessage", source: "codex_transcript", at: 100.031,
+    message_id: "call_one", message_phase: "final_answer", detail: prompt };
+  const card = { ...completed, at: 100, message_id: "codex-async:call_one:0", message_phase: "commentary", detail: "Answered\n" + prompt };
+  const answer = { type: "UserPromptSubmit", at: 101, seq: 1, detail: "Unit",
+    question_replies: [{ question: "Which checks?", answer: "Unit" }] };
+  const view = (provider_messages: ActivityEvent[]) => buildTranscript([answer], { provider_messages }).filter(i => i.kind !== "context");
+  expect(view([completed])).toMatchObject([{ body: prompt }, { kind: "user" }]);
+  for (const pair of [[completed, card], [card, completed]]) {
+    expect(view(pair)).toMatchObject([{ kind: "agent", body: card.detail }, { kind: "user", replies: answer.question_replies }]);
+  }
+  const other = { ...completed, message_id: "call_two" };
+  const inherited = { ...completed, at: 90, type: "Inherited", inherited_type: "AgentMessage",
+    inherited_from: "codex/example/parent", conversation_id: "parent" };
+  expect(view([inherited, card, completed, other])).toMatchObject([
+    { body: prompt }, { body: card.detail }, { body: prompt }, { kind: "user" },
+  ]);
+});
+
 it("displays inherited Codex prompts and keeps a reused native ID scoped to its thread", () => {
   const source: ActivityEvent = { type: "UserPromptSubmit", at: 100, source: "codex_transcript",
     inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "reused", detail: "Parent prompt" };

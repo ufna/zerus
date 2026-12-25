@@ -74,16 +74,41 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
     let Ok(event) = serde_json::from_slice::<Value>(line) else {
         return vec![];
     };
-    if matches!(agent, "claude" | "qwen" | "hermes") && !string(&event, "sessionId").is_empty() && event["sessionId"] != id {
+    event_messages(agent, id, &event)
+}
+
+// Codex also renders an async question as an AgentMessage. Let the inspection
+// reconcile it with the question index before publishing it. Otherwise a late
+// event frame can append a second copy even after the answer is visible.
+fn tail_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
+    let Ok(event) = serde_json::from_slice::<Value>(line) else {
+        return vec![];
+    };
+    let item = &event["payload"]["item"];
+    if agent == "codex"
+        && event["type"] == "event_msg"
+        && event["payload"]["type"] == "item_completed"
+        && item["type"] == "AgentMessage"
+        && item["delivery"] == "async"
+        && !string(item, "id").is_empty()
+        && item["questions"].as_array().is_some_and(|q| !q.is_empty())
+    {
+        return vec![];
+    }
+    event_messages(agent, id, &event)
+}
+
+fn event_messages(agent: &str, id: &str, event: &Value) -> Vec<Value> {
+    if matches!(agent, "claude" | "qwen" | "hermes") && !string(event, "sessionId").is_empty() && event["sessionId"] != id {
         return vec![];
     }
     let mut messages = Vec::new();
     if agent == "claude" {
-        messages.extend(claude_thinking(&event));
+        messages.extend(claude_thinking(event));
     } else if agent == "agy" {
-        messages.extend(agy_thinking(&event));
+        messages.extend(agy_thinking(event));
     }
-    if let Some((message, role)) = search::provider_event(agent, &event) {
+    if let Some((message, role)) = search::provider_event(agent, event) {
         if role == "user" {
             let mut body = journal::activity_message_body(
                 string(&message, "source"),
@@ -92,7 +117,7 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
                 string(&message, "message_id"),
             );
             body["conversation_id"] = json!(id);
-            if let Some(client) = completed_user_client(agent, id, &event) {
+            if let Some(client) = completed_user_client(agent, id, event) {
                 // This same completed UserMessage binds the queue client to
                 // the turn reported by UserPromptSubmit in this thread.
                 body["codex_activity_turn"] = event["payload"]["turn_id"].clone();
@@ -111,7 +136,7 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
                     .get("promptSource")
                     .is_none_or(|source| source == "typed")
                 && receipt_index::claude_prompt_uuid(string(&body, "message_id"))
-                && receipt_index::claude_prompt_uuid(string(&event, "promptId"))
+                && receipt_index::claude_prompt_uuid(string(event, "promptId"))
             {
                 body["claude_prompt_id"] = event["promptId"].clone();
             }
@@ -388,7 +413,7 @@ impl Tail {
                 self.partial.as_slice()
             };
             if line.len() <= LINE_BYTES {
-                for mut message in line_messages(&self.agent, &self.conversation, line) {
+                for mut message in tail_messages(&self.agent, &self.conversation, line) {
                     message["transcript_end"] = json!(self.offset - rest.len() as u64);
                     if own(&message, self.since) && !repeated(&self.recent, &message) {
                         self.recent.push(message.clone());
@@ -667,6 +692,36 @@ mod tests {
             TailRead::Messages(messages) => messages.iter().map(|m| m["detail"].as_str().unwrap().to_owned()).collect(),
             TailRead::Ended => panic!("the tail ended"),
         }
+    }
+
+    #[test]
+    fn live_tail_defers_only_structured_codex_questions_to_inspection() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = temp.path().join(format!("rollout-{id}.jsonl"));
+        fs::write(
+            &path,
+            json!({"type":"session_meta","payload":{"id":id}}).to_string() + "\n",
+        )
+        .unwrap();
+        let record = json!({"agent":"codex","conversation_id":id,"transcript":path});
+        let mut tail = Tail::open(&record).unwrap();
+        let completed = |key: &str, questions: Value| {
+            json!({
+            "type":"event_msg","payload":{"type":"item_completed","thread_id":id,
+                "item":{"type":"AgentMessage","id":key,"phase":"final_answer","delivery":"async",
+                    "questions":questions,"content":[{"type":"Text","text":"Which option?"}]}}
+        }).to_string() + "\n"
+        };
+        append(
+            &path,
+            &completed("call_one", json!([{"title":"Which option?"}])),
+        );
+        assert!(details(tail.read()).is_empty());
+        // Without a matching question index entry the snapshot still has the public text.
+        assert_eq!(read(&record).unwrap()[0]["message_id"], "call_one");
+        append(&path, &completed("msg_two", json!([])));
+        assert_eq!(details(tail.read()), ["Which option?"]);
     }
 
     #[test]

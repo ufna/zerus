@@ -1762,7 +1762,7 @@ pub(super) fn inspection_with(
             (messages, false, false)
         })
     } else { provider_messages::recent(&record, &mut output) };
-    match messages {
+    let mut messages = match messages {
         Ok((messages, inherited_unavailable, fork_history)) => {
             // Display-only body candidates never become extra user rows in
             // clients that consume the existing assistant-message window.
@@ -1770,7 +1770,6 @@ pub(super) fn inspection_with(
                 .into_iter()
                 .partition(|message| message["type"] == "UserMessageBody");
             output["user_message_bodies"] = json!(bodies);
-            output["provider_messages"] = json!(messages);
             if fork_history {
                 output["codex_inherited_history"] = json!(true);
             }
@@ -1778,26 +1777,28 @@ pub(super) fn inspection_with(
                 output["provider_history_notice"] = json!(codex_fork_history::NOTICE);
                 output["provider_messages_error"] = json!(codex_fork_history::NOTICE);
             }
+            messages
         }
-        Err(error) => output["provider_messages_error"] = json!(error),
-    }
+        Err(error) => {
+            output["provider_messages_error"] = json!(error);
+            Vec::new()
+        }
+    };
     // Optional-question indexing must never suppress successfully read replies.
-    match codex_questions::messages(&record, question_deadline) {
-        Ok(None) => {
+    match codex_questions::merge_messages(&record, question_deadline, &mut messages) {
+        Ok(false) => {
             output["pending_questions_complete"] = json!(false);
             if output.get("pending_questions_error").is_none() {
                 output["pending_questions_error"] = json!(QUESTIONS_INDEXING);
             }
         }
-        Ok(Some(questions)) => {
-            let mut messages = output["provider_messages"].as_array().cloned().unwrap_or_default();
-            messages.extend(questions);
+        Ok(true) => {
             messages.sort_by(|a,b|a["at"].as_f64().unwrap_or(0.).total_cmp(&b["at"].as_f64().unwrap_or(0.)));
             if messages.len()>100 { messages.drain(..messages.len()-100); }
-            output["provider_messages"] = json!(messages);
         }
         Err(error) => output["pending_questions_error"] = json!(error),
     }
+    output["provider_messages"] = Value::Array(messages);
     if clear_context::awaiting_start(&record) {
         output["prompt"] = json!("");
         output["last_message"] = json!("");

@@ -446,25 +446,68 @@ fn pending(record: &Value, cache: &Value) -> Vec<Value> {
         })
         .collect()
 }
-/// The question rows of an inspection, or None (unknown, never no rows) when
-/// the index is not complete by `deadline`; its progress is kept.
-pub(super) fn messages(record: &Value, deadline: Instant) -> Result<Option<Vec<Value>>> {
+/// False means the index is still catching up. Keep the native messages
+/// untouched until the question cards for this conversation are available.
+pub(super) fn merge_messages(
+    record: &Value,
+    deadline: Instant,
+    messages: &mut Vec<Value>,
+) -> Result<bool> {
     if string(record, "agent") != "codex" {
-        return Ok(Some(vec![]));
+        return Ok(true);
     }
     let Some(cache) = index(record, &cache_path(record)?, Some(deadline))? else {
-        return Ok(None);
+        return Ok(false);
     };
     let hidden = repeats::hidden(record, &cache);
-    Ok(Some(cache["items"].as_object().into_iter().flat_map(|m|m.values())
-        .filter(|c| c["accepted"] == true && !hidden.contains(string(c, "question_id"))).map(|card|{
-        let question=&card["questions"][0];
-        let choices=question["options"].as_array().unwrap().iter().flat_map(|o|["\n- ",string(o,"label")]).collect::<String>();
-        let status=if card["skipped"]==true {"Skipped"}else if !card["response"].is_null(){"Answered"}else if !card["closed"].is_null(){"Closed"}else{"Optional"};
-        json!({"type":"AgentMessage","source":"codex_transcript","message_id":card["question_id"],"agent_id":"",
-            "at":card["created_at"],"message_phase":"commentary","detail":format!("{}\n{}{}",status,string(question,"question"),choices)})
-    }).collect()))
+    let accepted = cache["items"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter(|card| card["accepted"] == true);
+    // The completed AgentMessage carries the call ID, while each question
+    // card has its own indexed ID. Include hidden retries in this match so
+    // their transcript copies cannot bring them back into Activity.
+    let calls: std::collections::HashSet<_> = accepted
+        .clone()
+        .map(|card| string(card, "tool_call_id"))
+        .filter(|id| !id.is_empty())
+        .collect();
+    messages.retain(|row| {
+        !(row["source"] == "codex_transcript"
+            && row["type"] == "AgentMessage"
+            && row.get("inherited_from").is_none()
+            && calls.contains(string(row, "message_id")))
+    });
+    for card in accepted {
+        if hidden.contains(string(card, "question_id")) {
+            continue;
+        }
+        let question = &card["questions"][0];
+        let choices: String = question["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|option| ["\n- ", string(option, "label")])
+            .collect();
+        let status = if card["skipped"] == true {
+            "Skipped"
+        } else if !card["response"].is_null() {
+            "Answered"
+        } else if !card["closed"].is_null() {
+            "Closed"
+        } else {
+            "Optional"
+        };
+        messages.push(json!({
+            "type":"AgentMessage", "source":"codex_transcript", "message_id":card["question_id"],
+            "agent_id":"", "at":card["created_at"], "message_phase":"commentary",
+            "detail":format!("{status}\n{}{choices}", string(question, "question"))
+        }));
+    }
+    Ok(true)
 }
+
 fn unambiguous(record: &Value, card: &Value) -> Result<bool> {
     Ok(unique(card, &current(record)?))
 }
