@@ -1,5 +1,6 @@
 import { agentLabel } from "../ui/sessions/switch-ui";
-import { hiddenLaunchers, visibleGroups } from "../extensions/launchers";
+import { hiddenLaunchers, orderedRows, visibleGroups } from "../extensions/launchers";
+import { launcherOrder } from "../extensions/layouts";
 import { providerPresentations } from "../extensions/providerPresentation";
 import { createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js";
 import { trText } from "../text";
@@ -252,6 +253,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   const requestedAgent = init.agent;
   // Explicit agent, task and recovery recipes retain their complete native choices.
   const hidden = init.targeted ? undefined : hiddenLaunchers();
+  const launcherLayout = init.targeted ? undefined : launcherOrder();
   let reveal = false, hiddenAgents = false, hiddenSelection = false;
   const pickerGroups = () => hidden && !reveal ? visibleGroups(groups, hidden) : groups;
   const agents: string[] = providerPresentations.map(entry => entry.id);
@@ -870,11 +872,12 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     const available = pickerGroups();
     const original = accountRows(groups, choice);
     hiddenAgents = available !== groups;
-    if (hiddenAgents) {
-      // Rank on the complete catalog first. A hidden default, priority
-      // account or remembered choice must never select another identity.
+    if (hiddenAgents || launcherLayout) {
+      // Rank on the complete native catalog first. Neither filtering nor
+      // moving a row can choose a different account on the person's behalf.
       const intended = original.rows[original.selected];
-      rows = accountRows(available, choice).rows;
+      const visible = hiddenAgents ? accountRows(available, choice).rows : original.rows;
+      rows = launcherLayout ? orderedRows(visible, launcherLayout) : visible;
       accountIndex = intended ? rows.findIndex(row => row.key === intended.key) : -1;
       hiddenSelection = !!intended && accountIndex < 0;
     } else {

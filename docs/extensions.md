@@ -54,6 +54,8 @@ Changing a switch affects this client immediately.
 | Account limits in Overview | Removes the limits panel, dialog and shortcut. Releases the Overview account reader. | Accounts, session rows and other independent account readers |
 | Processes tab | Hides the tab, links and running commands menu. Releases the process reader. | The separate Processes preference, background commands and accepted Stop requests |
 | Claude loops in the side panel | Removes the scheduled jobs card from Plan & agents and cancels its display timer | Scheduled jobs and Terminal |
+| Session goal | Removes the goal card and its shortcut in Activity | The agent's objective and progress |
+| Agent task plan | Removes the agent's reported steps from Plan & agents | The Tasks board, task assignments and agent work |
 | Request usage and context | Removes the usage and context breakdown from Details | Collection, history and notices about deferred external results |
 | Voice and video recording buttons | Hides idle recording shortcuts and stops probing video support | Active recording controls, review, recovery, confirmation and delivery |
 | Task links in Activity | Removes the current assignments strip and links on dispatch messages | Message text, task board, assignment and attempt state |
@@ -63,6 +65,30 @@ Changing a switch affects this client immediately.
 These settings do not install or remove providers, restart sessions or
 change the policy on a connected computer. Use the existing storage
 settings to change collection. A disabled feature retains its saved data.
+
+### Arrange agents and cards
+
+Open **Settings → Extensions → Customize order**. Drag a row, use the arrows,
+or focus a row and press Alt+Up or Alt+Down. Changes are saved on this device.
+**Reset order** applies to the selected list and preserves all visibility
+switches.
+
+- **New session** starts with each computer's original account order. Moving
+  an agent groups accounts by agent for future dialogs. The order within
+  each agent and the selected account come from the original list. Unfamiliar
+  providers follow the known ones, with Run shell last. Opening one dialog
+  captures its order and visibility together. Revealing hidden agents keeps
+  that order. Explicit targets, task launches and retries use the original list.
+- **Plan & agents** keeps the message queue at the top. The main agent and
+  subagents remain available. Claude loops, the goal and the agent's task
+  plan can be switched off individually. The host supplies goal and plan
+  projections on demand. Reordering preserves the mounted cards and their
+  disclosure state.
+
+The [layout registry](../client/src/extensions/layouts.ts) accepts one copy
+of each known ID in a bounded versioned list. Invalid and incompatible
+layouts fall back to the original order. Packages cannot add IDs or change
+visibility through these preferences.
 
 ### Device options
 

@@ -3,6 +3,7 @@ import { createEffect, createRoot, on } from "solid-js";
 import { createStore } from "solid-js/store";
 import { machineMeta } from "./testing";
 import { fleetKey } from "./newSession";
+import * as layouts from "../extensions/layouts";
 import * as visibility from "../extensions/providerVisibility";
 import { folder, member, NOT_LOADED, project, settle, setup, type Json, type World } from "./newSessionFake";
 import type { Details, MachineMeta, NewSessionFormInput } from "../types";
@@ -14,6 +15,121 @@ import type { Session } from "../ui/sessions/types";
 vi.mock("./ui", () => ({ selected: () => undefined, machineFilter: () => [], setPage: () => {} }));
 vi.mock("../bridge", () => ({}));
 vi.mock("./creations", () => ({ creationAdmitted: () => {} }));
+
+describe("launcher order", () => {
+  const reversed = [...layouts.defaultLaunchers].reverse();
+  const ids = (t: ReturnType<typeof setup>) => t.state().accounts.map(row => row.shell ? "sh" : row.id);
+
+  it("snapshots the layout across refreshes and computers, leaving a fresh dialog's native order intact", async () => {
+    const layout = vi.spyOn(layouts, "launcherOrder").mockReturnValue(reversed);
+    try {
+      const t = setup(w => {
+        const accounts = w.accounts.bind(w);
+        w.accounts = host => {
+          const result = accounts(host);
+          const [work, other, claude, dsh] = result.groups;
+          result.groups = [work, claude, other, dsh];
+          Object.freeze(result.groups);
+          return result;
+        };
+      });
+      await t.open();
+      const custom = ["native-dsh", "claude", "work", "other", "sh"];
+      expect(ids(t)).toEqual(custom);
+      expect(t.state().accountId).toBe("other");
+      layout.mockReturnValue(undefined);
+      await t.choose("work");
+      await t.tick();
+      t.act.refreshAccounts();
+      await settle();
+      expect(ids(t)).toEqual(custom);
+      expect(t.state().accountId).toBe("work");
+      t.act.chooseComputer(t.state().computers.findIndex(c => c.target === "mac"));
+      await settle();
+      expect(ids(t)).toEqual(custom);
+      expect(t.state().accounts[t.state().account]).toMatchObject({ host: "mac", id: "other" });
+      expect(layout).toHaveBeenCalledTimes(1);
+      t.store.closeNewSession();
+      await t.open();
+      expect(ids(t)).toEqual(["work", "claude", "other", "native-dsh", "sh"]);
+      expect(layout).toHaveBeenCalledTimes(2);
+    } finally { layout.mockRestore(); }
+  });
+
+  it("keeps the native first fallback and orders Grok by the shared group's chosen account", async () => {
+    const layout = vi.spyOn(layouts, "launcherOrder").mockReturnValue(reversed);
+    try {
+      const t = setup(w => {
+        w.context = { branch: "example", own_windows_session: null, build_style: "posix", swarm: "",
+          remembered: { agent: "kimi", accounts: {}, open_terminal: false } };
+        const accounts = w.accounts.bind(w);
+        w.accounts = host => {
+          const result = accounts(host);
+          const add = (provider: string, id: string) => ({
+            ...result.groups[0], key: id, provider, members: [member(host, id, provider, id)],
+          });
+          const shared = add("cursor", "group-first");
+          shared.members.push(member(host, "native-grok", "cursor", "Grok", { is_default: true }));
+          result.groups.push(add("future", "peer-1"), add("cursor", "native-cursor"),
+            add("deepseek", "peer-2"), shared, add("future", "peer-3"));
+          return result;
+        };
+      });
+      await t.open({ path: "/workspace/example" });
+      expect(ids(t)).toEqual(["native-grok", "native-dsh", "native-cursor", "claude", "work", "other",
+        "peer-1", "peer-2", "peer-3", "sh"]);
+      expect(t.state().accountId).toBe("work");
+      await t.choose("native-grok");
+      await t.tick();
+      await t.start();
+      expect(t.choices()).toMatchObject({ agent: "cursor", account: "native-grok" });
+    } finally { layout.mockRestore(); }
+  });
+
+  it("restores the exact hidden priority choice after reveal and respects a manual override", async () => {
+    const layout = vi.spyOn(layouts, "launcherOrder").mockReturnValue(reversed);
+    const visible = vi.spyOn(visibility, "launcherVisible").mockImplementation(id => id !== "codex");
+    try {
+      const t = setup(w => {
+        const accounts = w.accounts.bind(w);
+        w.accounts = host => ({ ...accounts(host), account_choices: { global: { codex: ["work"] }, projects: {} } });
+      });
+      await t.open();
+      expect(ids(t)).toEqual(["native-dsh", "claude", "sh"]);
+      expect(t.state().account).toBe(-1);
+      t.act.showHiddenAgents();
+      await settle();
+      expect(ids(t)).toEqual(["native-dsh", "claude", "work", "other", "sh"]);
+      expect(t.state().accountId).toBe("work");
+      await t.choose("other");
+      t.act.refreshAccounts();
+      await settle();
+      expect(t.state().accountId).toBe("other");
+      t.act.resetAccount();
+      await settle();
+      expect(t.state().accountId).toBe("work");
+      t.store.closeNewSession();
+      await t.open();
+      expect(t.state().account).toBe(-1);
+    } finally { visible.mockRestore(); layout.mockRestore(); }
+  });
+
+  it("never applies a layout to an explicit agent, account, task or recipe", async () => {
+    const layout = vi.spyOn(layouts, "launcherOrder").mockReturnValue(reversed);
+    try {
+      const t = setup();
+      const task = { project: "ungrouped", task: "task", stage_at: 1, catalog_key: "", session_id: "",
+        target: { computer: "", name: "", run_id: "", conversation_id: "" },
+        assignment: { kind: "new_session", machine: "", session_id: "", name: "" } };
+      for (const options of [{ agent: "claude" }, { account: "work" }, { task }, { recipe: { account: "work" } }]) {
+        await t.open(options);
+        expect(ids(t)).toEqual(["work", "other", "claude", "native-dsh", "sh"]);
+        t.store.closeNewSession();
+      }
+      expect(layout).not.toHaveBeenCalled();
+    } finally { layout.mockRestore(); }
+  });
+});
 
 describe("launcher visibility", () => {
   it("keeps a hidden default unselected, preserves a manual choice and reveals for one dialog only", async () => {

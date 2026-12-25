@@ -59,6 +59,16 @@ export const extensions = {
     label: trNoop("Claude loops in the side panel"),
     hint: trNoop("Show scheduled Claude jobs in Plan & agents. Hiding them leaves the jobs running."),
   },
+  "session.goal": {
+    slot: "session.inspector",
+    label: trNoop("Session goal"),
+    hint: trNoop("Show the goal in Plan & agents and its shortcut in Activity. The agent keeps working toward the goal."),
+  },
+  "session.plan": {
+    slot: "session.inspector",
+    label: trNoop("Agent task plan"),
+    hint: trNoop("Show the steps reported by the agent in Plan & agents. The Tasks board stays available."),
+  },
   "session.usage-breakdown": {
     slot: "session.inspector",
     label: trNoop("Request usage and context"),

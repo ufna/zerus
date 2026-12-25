@@ -277,6 +277,55 @@ it("waits for fresh Claude loop state after reconnect before handing off to Term
   expect(write).not.toHaveBeenCalled();
 });
 
+it("reorders mounted Plan cards below the queue and keeps the Activity shortcut tied to Goal", async () => {
+  const row: ViewRow = { ...fixtureRow(), name: "claude/example/plan", agent: "claude", terminal_supported: true };
+  const initial = { ...sessionComposer(row), waiting_in_zerus: [{
+    request_id: uuid(98401), preview: "Queued", state: "waiting" as const,
+    run_id: row.run_id!, conversation_id: row.conversation_id!,
+  }] };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? initial : null);
+  const key = await open(row);
+  const cards = () => [...host.querySelectorAll(".inspector .insp-body > .icard")];
+  const order = () => cards().map(card => card.hasAttribute("data-queue-index") ? "queue"
+    : card.querySelector(".icard-toggle")?.getAttribute("aria-controls")?.replace("icard-plan-", ""));
+  expect(order()).toEqual(["queue", "main", "agents"]);
+  const publish = (rev: number, title: string) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "state", payload: { rev, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, session_id: row.session_id,
+      runtime_state: "live", process_state: "running", terminal_supported: true,
+      claude_loops: [{ id: "cafecafe", mode: "fixed", next_at: null }],
+      goal: { objective: title, status: "active" },
+      task_lists: { main: { items: [{ title, status: "in_progress" }] } },
+    } },
+  }]);
+  publish(2, "Initial");
+  expect(order()).toEqual(["queue", "claude-loops", "main", "goal", "tasks", "agents"]);
+  expect(host.querySelector(".goal-pill")?.textContent).toContain("Initial");
+  const originals = cards();
+  const reads = vi.mocked(bridge.inspectSession).mock.calls.length;
+  const follows = vi.mocked(bridge.activityPort.follow).mock.calls.length;
+  const local = { persist: false };
+  await setSetting("workspace/inspectorClosed", '["plan-goal"]', local);
+  await setSetting("client/planOrder", JSON.stringify({ version: 1, order: ["agents", "plan", "goal", "main", "loops"] }), local);
+  expect(order()).toEqual(["queue", "agents", "tasks", "goal", "main", "claude-loops"]);
+  expect(cards().every(card => originals.includes(card))).toBe(true);
+  expect(host.querySelector('[aria-controls="icard-plan-goal"]')?.getAttribute("aria-expanded")).toBe("false");
+  await setSetting("extensions/session.goal", false, local);
+  expect(order()).toEqual(["queue", "agents", "tasks", "main", "claude-loops"]);
+  expect(host.querySelector(".goal-pill, .activity-wrap.has-goal")).toBeNull();
+  await setSetting("extensions/session.plan", false, local);
+  publish(3, "Latest");
+  expect(order()).toEqual(["queue", "agents", "main", "claude-loops"]);
+  await setSetting("extensions/session.goal", true, local);
+  expect(host.querySelector(".goal-pill")?.textContent).toContain("Latest");
+  expect(host.querySelector('[aria-controls="icard-plan-goal"]')?.getAttribute("aria-expanded")).toBe("false");
+  await setSetting("extensions/session.plan", true, local);
+  expect(order()).toEqual(["queue", "agents", "tasks", "goal", "main", "claude-loops"]);
+  expect(host.querySelector("#icard-plan-tasks")?.textContent).toContain("Latest");
+  expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
+  expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
+});
+
 it("keeps a deferred external result and the main usage card independently of the optional breakdown", async () => {
   const toggle = (on: boolean) => setSetting("extensions/session.usage-breakdown", on, { persist: false });
   await toggle(false);

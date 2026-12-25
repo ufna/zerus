@@ -49,6 +49,8 @@ pub enum Kind {
     Long { default: i64, min: i64 },
     /// `toString()`.
     Text(&'static str),
+    /// Device-local text limited to this many UTF-8 bytes. Defaults to empty.
+    BoundedText(usize),
     /// `toByteArray()`, held as UTF-8 JSON text (the verified update catalogs).
     Bytes,
     /// `toStringList()`: the shortcut group, one list of portable chord
@@ -346,6 +348,10 @@ pub const KEYS: &[Key] = &[
     client("client/launcher/agy", Kind::Flag(true)),
     client("client/launcher/dsh", Kind::Flag(true)),
     client("client/launcher/opencode", Kind::Flag(true)),
+    // Ordering is separate from visibility. The empty launcher order leaves
+    // the native account list untouched. The client validates each permutation.
+    client("client/launcherOrder", Kind::BoundedText(512)),
+    client("client/planOrder", Kind::BoundedText(512)),
     // Per-device visibility of bundled client extensions. These preferences
     // never change collection on an owning computer or mutate a session.
     client("extensions/analytics.tokens", Kind::Flag(true)),
@@ -359,6 +365,8 @@ pub const KEYS: &[Key] = &[
     client("extensions/activity.tool-media", Kind::Flag(true)),
     client("extensions/session.processes", Kind::Flag(true)),
     client("extensions/session.claude-loops", Kind::Flag(true)),
+    client("extensions/session.goal", Kind::Flag(true)),
+    client("extensions/session.plan", Kind::Flag(true)),
     client("extensions/session.usage-breakdown", Kind::Flag(true)),
     client("extensions/composer.recording", Kind::Flag(true)),
     client("extensions/activity.task-links", Kind::Flag(true)),
@@ -513,7 +521,7 @@ pub fn default_value(kind: Kind) -> Value {
         Kind::Real { default, .. } => json!(default),
         Kind::Whole { default, .. } | Kind::Long { default, .. } => Value::from(default),
         Kind::Text(text) => Value::from(text),
-        Kind::Bytes => Value::from(""),
+        Kind::BoundedText(_) | Kind::Bytes => Value::from(""),
         Kind::Chords | Kind::RowKeys => Value::Array(Vec::new()),
     }
 }
@@ -549,6 +557,9 @@ pub fn effective(kind: Kind, value: Option<&Value>) -> Value {
         }
         Kind::Long { default, min } => Value::from(value.as_i64().map_or(default, |n| n.max(min))),
         Kind::Text(text) => Value::from(value.as_str().unwrap_or(text)),
+        Kind::BoundedText(max) => {
+            Value::from(value.as_str().filter(|s| s.len() <= max).unwrap_or(""))
+        }
         Kind::Bytes => Value::from(value.as_str().unwrap_or("")),
         Kind::Chords => Value::Array(
             value
@@ -576,7 +587,9 @@ pub fn effective(kind: Kind, value: Option<&Value>) -> Value {
 pub fn from_qt(kind: Kind, value: &QtValue) -> Value {
     let stored = match kind {
         Kind::Flag(_) | Kind::AutoFlag => Value::Bool(value.to_bool()),
-        Kind::Choice(_) | Kind::Text(_) | Kind::Bytes => Value::from(value.to_text()),
+        Kind::Choice(_) | Kind::Text(_) | Kind::BoundedText(_) | Kind::Bytes => {
+            Value::from(value.to_text())
+        }
         Kind::Real { .. } => {
             let (number, _) = value.to_double();
             json!(if number.is_nan() { 0.0 } else { number })
@@ -1109,6 +1122,12 @@ impl Settings {
             }
             (Kind::Flag(_), Value::Null) if name.starts_with(ACCOUNT_HIDDEN) => None,
             (Kind::AutoFlag, Value::String(s)) if s == "auto" => Some(Value::from("auto")),
+            (Kind::BoundedText(max), Value::String(s)) => {
+                if s.len() > *max {
+                    return Err(format!("Value is too long for {name}"));
+                }
+                Some(value.clone())
+            }
             (Kind::AutoFlag | Kind::Flag(_), Value::Bool(_))
             | (Kind::Choice(_) | Kind::Text(_) | Kind::Bytes, Value::String(_))
             | (Kind::Chords, Value::Array(_)) => Some(effective(key.kind, Some(&value))),

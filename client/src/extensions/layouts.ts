@@ -1,0 +1,77 @@
+import { tr } from "../i18n";
+import { extensionEnabled, type ExtensionFor } from "./registry";
+import { setSetting, settingsAvailable, text } from "../store/settings";
+import { providerPresentations } from "./providerPresentation";
+import type { LauncherId } from "./providerVisibility";
+
+export type LayoutKind = "launchers" | "plan";
+
+// The panel and the editor share one ordered list. A null owner marks
+// an always-available host card. The queue stays outside this list.
+export const planCards = {
+  loops: { label: () => tr("Claude loops"), icon: "clock", owner: "session.claude-loops" },
+  main: { label: () => tr("Main agent"), icon: "bot", owner: null },
+  goal: { label: () => tr("Goal"), icon: "circle-dot", owner: "session.goal" },
+  plan: { label: () => tr("Tasks"), icon: "list-todo", owner: "session.plan" },
+  agents: { label: () => tr("Subagents"), icon: "users", owner: null },
+} as const satisfies Record<string, { label(): string; icon: string; owner: ExtensionFor<"session.inspector"> | null }>;
+export type PlanPart = keyof typeof planCards;
+export function planCardVisible(id: PlanPart) {
+  const owner = planCards[id].owner;
+  return owner === null || extensionEnabled(owner);
+}
+
+// The editor needs a starting list. An untouched New session picker keeps
+// the native account ordering, even if it interleaves multiple providers.
+export const defaultLaunchers: readonly LauncherId[] = Object.freeze([
+  ...providerPresentations.map(entry => entry.id), "grok" as const,
+]);
+export const defaultPlan: readonly PlanPart[] = Object.freeze(Object.keys(planCards) as PlanPart[]);
+
+const maxBytes = 512;
+const bounded = (value: string) => value.length <= maxBytes && new TextEncoder().encode(value).length <= maxBytes;
+
+// Only reorder the host's fixed, complete inventory. Visibility, package
+// contributions and account identities cannot be expressed in this format.
+function layout<Id extends string>(key: string, inventory: readonly Id[]) {
+  function snapshot(input: unknown): readonly Id[] | undefined {
+    if (!Array.isArray(input) || input.length !== inventory.length) return undefined;
+    const ids = [...input];
+    return inventory.every(id => ids.includes(id)) ? Object.freeze(ids) : undefined;
+  }
+  function decode(value: string) {
+    try {
+      const data = JSON.parse(value);
+      if (data?.version === 1 && Object.keys(data).length === 2) return snapshot(data.order);
+    } catch { /* An unsupported or damaged preference uses the original view. */ }
+    return undefined;
+  }
+  // Keep one immutable result per layout, even when many rows read it.
+  let last: string | undefined, current: readonly Id[] | undefined;
+  function read() {
+    if (!settingsAvailable()) return undefined;
+    const value = text(key);
+    if (value === last) return current;
+    if (!value || !bounded(value)) return undefined;
+    last = value;
+    current = decode(value);
+    return current;
+  }
+  async function save(ids: readonly Id[] | undefined): Promise<boolean> {
+    if (!settingsAvailable()) return false;
+    const order = snapshot(ids);
+    if (ids !== undefined && !order) return false;
+    const value = order ? JSON.stringify({ version: 1, order }) : "";
+    if (!bounded(value)) return false;
+    try { return await setSetting(key, value); }
+    catch { return false; }
+  }
+  return { read, save };
+}
+
+const launchers = layout("client/launcherOrder", defaultLaunchers);
+const plan = layout("client/planOrder", defaultPlan);
+export const launcherOrder = launchers.read;
+export const planOrder = (): readonly PlanPart[] => plan.read() ?? defaultPlan;
+export const saveLauncherOrder = launchers.save;
+export const savePlanOrder = plan.save;
