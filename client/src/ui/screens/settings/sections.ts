@@ -4,6 +4,8 @@ import { platform } from "../../../store/shortcuts";
 import { openPriority, setPage } from "../../../store/ui";
 import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
+import { ExtensionsSection } from "./Extensions";
+import { extensionIds, extensions } from "../../../extensions/registry";
 import { SessionsSection } from "./Sessions";
 import { ClaudeGatewaySection } from "./ClaudeGateway";
 import { KeyboardSection } from "./Keyboard";
@@ -24,7 +26,7 @@ import { refreshUpdates } from "../../../store/updates";
 import { trNoop } from "../../../i18n";
 
 export type SectionId =
-  | "appearance" | "keyboard" | "voice" | "sessions" | "worktrees" | "processes" | "mobile"
+  | "appearance" | "keyboard" | "voice" | "extensions" | "sessions" | "worktrees" | "processes" | "mobile"
   | "agents" | "teams" | "modelservers" | "claude-gateway" | "approvals" | "recovery" | "priority"
   | "files" | "service" | "updates" | "about";
 
@@ -75,6 +77,9 @@ export const SECTIONS: readonly Section[] = [
     topic(trNoop("Recognition providers"), "speech", trNoop("Speech transcription")),
     topic(trNoop("Microphone on this device"), "microphone"),
   ] },
+  { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
+    topics: extensionIds.map(id => topic(extensions[id].label, id)),
+  },
   { group: workspace, id: "sessions", label: trNoop("Sessions"), icon: "rows-3", component: SessionsSection, topics: [
     topic(trNoop("Expand the collapsed session list on hover"), "session-list"),
     topic(trNoop("Hide projects without active sessions"), "session-list"),

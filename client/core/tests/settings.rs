@@ -680,6 +680,7 @@ fn an_unreadable_store_keeps_its_file_and_runs_at_defaults() {
     fs::write(&path, b"{not json").unwrap();
     let settings = Settings::open(path.clone(), Some(QtStore::Ini(fixture("qt-6.12.ini"))));
     assert_eq!(settings.get("workspace/theme"), "system");
+    assert!(!settings.readable());
     assert!(settings.error().is_some());
     assert!(settings.set("workspace/theme", json!("dark")).is_err());
     assert!(settings.flush_within(FLUSH));

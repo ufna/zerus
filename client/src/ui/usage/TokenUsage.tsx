@@ -1,5 +1,5 @@
 import { viewSlot } from "../view-memory";
-import { AnalyticsScreen, type TokenProps } from "./AnalyticsScreen";
+import type { TokenProps } from "./tokens";
 import { Pager } from "./Pager";
 import { ChartForecast, AccountLimits } from "./Outlook";
 import { historyFloor, limitOutlook, tokenOutlook, weekBands, updateLimits, weeklyReset } from "./forecast";
@@ -63,8 +63,6 @@ import { reference } from "./reference";
 import { setMenu, setPage } from "../../store/ui";
 import { ProfileNameDialog } from "./ProfileNameDialog";
 import { accountHint, readAliases } from "./profileLabels";
-import type { UsageProfile } from "../../store/ui";
-import "./usage.css";
 
 const color = ["#78b6f5", "#bc96ed", "#66cca9", "#eab16e", "#99a5b7"];
 const parts = () => [tr("Input"), tr("Output"), tr("Cache read"), tr("Cache write"), tr("Unclassified")];
@@ -209,9 +207,6 @@ function Metric(p: { label: string; value: string; children: JSX.Element }) {
   );
 }
 
-export default function Analytics(props:{profile?:UsageProfile}) {
-  return <AnalyticsScreen profile={props.profile} tokens={TokenUsage} />;
-}
 interface TokenView {
   scope: string;
   period: Range;
@@ -223,7 +218,7 @@ interface TokenView {
 
 const useTokenView = viewSlot<{ report?: TokenView }>(() => ({}));
 
-function TokenUsage(props:TokenProps) {
+export default function TokenUsage(props: TokenProps) {
   let initial = props.profile;
   // Capture the route before Solid disposes a keyed report on a scope change.
   const direct = props.profileVisit;

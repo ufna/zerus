@@ -1,37 +1,53 @@
 import { viewSlot } from "../view-memory";
-import { For, Show, createSignal, onCleanup, onMount, type Component } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { tr } from "../../i18n";
 import { inTauri } from "../../bridge";
+import { extensionsReady } from "../../extensions/registry";
 import { machineName } from "./AnalyticsCards";
+import { tokenUsage } from "./tokens";
 import type { UsageProfile } from "../../store/ui";
+import { LazyBoundary } from "../lazy-boundary";
 import { CenteredPage } from "../components/CenteredPage";
 import { MachineLabel } from "../components/MachineLabel";
 import { AnchoredPanel } from "../components/RangePanel";
 import { AnalyticsSection } from "../screens/settings/Analytics";
 import { Icon } from "../lib/icons";
+import "./usage.css";
 
-export interface TokenProps {
-  profile?: UsageProfile;
-  page: () => HTMLElement;
-  hosts: string[];
-  scope: string;
-  profileVisit: boolean;
+const dailyTabs = [
+  { id: "activity", label: () => tr("Activity") },
+  { id: "reliability", label: () => tr("Reliability") },
+  { id: "voice", label: () => tr("Voice") },
+] as const;
+const tabs = [tokenUsage.tab, ...dailyTabs] as const;
+type Tab = (typeof tabs)[number]["id"];
+const useAnalyticsView = viewSlot<{ tab: Tab; scope: string }>(() => ({ tab: tokenUsage.tab.id, scope: "" }));
+
+export default function AnalyticsScreen(props: { profile?: UsageProfile }) {
+  // Wait for this device's choices before mounting either reader.
+  return <Show when={extensionsReady()}><AnalyticsTabs profile={props.profile} /></Show>;
 }
-const tabs = ["tokens", "activity", "reliability", "voice"] as const;
-const useAnalyticsView = viewSlot(() => ({ tab: "tokens" as (typeof tabs)[number], scope: "" }));
 
-export function AnalyticsScreen(props: { profile?: UsageProfile; tokens: Component<TokenProps> }) {
+function AnalyticsTabs(props: { profile?: UsageProfile }) {
   const saved = useAnalyticsView();
+  // A stale Accounts link stays a one-off visit. If Tokens was disabled in
+  // flight, neither the profile host nor a saved fleet selection applies.
   const direct = !!props.profile;
-  const [tab, setTab] = createSignal(direct ? "tokens" : saved.tab);
-  const [scope, setScope] = createSignal(direct ? props.profile?.host ?? "" : saved.scope);
+  const initial = tokenUsage.enabled() ? props.profile : undefined;
+  const [requested, setTab] = createSignal<Tab>(direct ? (initial ? tokenUsage.tab.id : dailyTabs[0].id) : saved.tab);
+  // A temporary fallback must not overwrite the person's last selected tab.
+  const tab = () => requested() === tokenUsage.tab.id && !tokenUsage.enabled() ? dailyTabs[0].id : requested();
+  // Only Tokens supplies an implicit profile host. A fallback reader must
+  // use the local computer unless the person explicitly picked a scope.
+  const [chosenScope, setScope] = createSignal(direct ? undefined : saved.scope);
+  const scope = () => chosenScope() ?? (tokenUsage.enabled() ? initial?.host ?? "" : "");
   // Check a restored SSH selection against the current configuration before loading it.
   const [ready, setReady] = createSignal(direct || !scope() || !inTauri());
   onCleanup(() => {
-    if (!direct && ready()) { saved.tab = tab(); saved.scope = scope(); }
+    if (!direct && ready()) { saved.tab = requested(); saved.scope = scope(); }
   });
-  const [profile, setProfile] = createSignal(props.profile);
+  const [profile, setProfile] = createSignal(initial);
   const [sources, setSources] = createSignal<{ peers: string[]; peer_limit: boolean }>({
     peers: [],
     peer_limit: false,
@@ -68,10 +84,10 @@ export function AnalyticsScreen(props: { profile?: UsageProfile; tokens: Compone
       <div class="tu-line tu-nav">
         <h2>{tr("Analytics")}</h2>
         <div class="tu-segment">
-          <For each={tabs}>
-            {(t, i) => (
-              <button aria-pressed={tab() === t} onClick={() => setTab(t)}>
-                {[tr("Tokens"), tr("Activity"), tr("Reliability"), tr("Voice")][i()]}
+          <For each={tokenUsage.enabled() ? tabs : dailyTabs}>
+            {(t) => (
+              <button aria-pressed={tab() === t.id} onClick={() => setTab(t.id)}>
+                {t.label()}
               </button>
             )}
           </For>
@@ -100,10 +116,8 @@ export function AnalyticsScreen(props: { profile?: UsageProfile; tokens: Compone
                     class="btn"
                     aria-pressed={scope() === s}
                     onClick={() => {
-                      if (s !== scope()) {
-                        setProfile(undefined);
-                        setScope(s);
-                      }
+                      if (s !== scope() || !tokenUsage.enabled()) setProfile(undefined);
+                      setScope(s);
                       close();
                     }}
                   >
@@ -119,18 +133,20 @@ export function AnalyticsScreen(props: { profile?: UsageProfile; tokens: Compone
         )}
       </Show>
       <Show when={ready()}>
-        <Show when={tab() === "tokens"} fallback={<AnalyticsSection tab={tab()} selection={scope()} profileVisit={direct} />}>
-          <Show keyed when={scope() || "@local"}>
-            {(_scope) => (
-              <props.tokens
-                profile={profile()}
-                scope={scope()}
-                profileVisit={direct}
-                hosts={scope() === "*" ? ["", ...sources().peers] : [scope()]}
-                page={() => page}
-              />
-            )}
-          </Show>
+        <Show when={tab() === tokenUsage.tab.id} fallback={<AnalyticsSection tab={tab()} selection={scope()} profileVisit={direct} />}>
+          <LazyBoundary>
+            <Show keyed when={scope() || "@local"}>
+              {(_scope) => (
+                <tokenUsage.tab.component
+                  profile={profile()}
+                  scope={scope()}
+                  profileVisit={direct}
+                  hosts={scope() === "*" ? ["", ...sources().peers] : [scope()]}
+                  page={() => page}
+                />
+              )}
+            </Show>
+          </LazyBoundary>
         </Show>
       </Show>
     </CenteredPage>

@@ -320,6 +320,10 @@ pub const KEYS: &[Key] = &[
     client("client/overviewSubSessions", Kind::Flag(false)),
     client("client/teamsWidth", page_width(1440)),
     client("client/teamsFullWidth", Kind::Flag(false)),
+    // Per-device visibility of bundled client extensions. These preferences
+    // never change collection on an owning computer or mutate a session.
+    client("extensions/analytics.tokens", Kind::Flag(true)),
+    client("extensions/activity.reply-media", Kind::Flag(true)),
     client("workspace/inspectorOpen", Kind::AutoFlag),
     client(
         "workspace/inspectorTab",
@@ -1249,6 +1253,12 @@ impl Settings {
             return Err("Project import metadata could not be saved; import stays pending.".into());
         }
         Ok(changed)
+    }
+
+    /// False when the initial read substituted defaults for a damaged store.
+    /// Later write errors do not invalidate the original read.
+    pub fn readable(&self) -> bool {
+        self.loaded().unreadable.is_none()
     }
 
     /// Why the store could not be read or written, if it could not.

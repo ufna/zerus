@@ -125,7 +125,7 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
 #[tauri::command]
 pub async fn settings_get(store: State<'_, Store>) -> Result<Value, String> {
     let (values, revision) = store.0.all_tracked();
-    Ok(json!({ "values": values, "revision": revision }))
+    Ok(json!({ "values": values, "revision": revision, "readable": store.0.readable() }))
 }
 
 /// The release notice applies only to the real switch identity, never a replay.

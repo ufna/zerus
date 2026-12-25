@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod claude_gateway;
 mod picker_list;
+mod providers;
 
 // Original ID Effort/Settings custody. The borrowed facade remains separate;
 // legacy controllers keep their existing native behavior.
@@ -71,15 +72,13 @@ struct Settings {
     offset: u64,
 }
 
-fn agent_home(record: &Value) -> PathBuf {
-    if !string(record, "agent_home").is_empty() {
-        return PathBuf::from(string(record, "agent_home"));
-    }
-    home().join(match string(record, "agent") {
-        "codex" => ".codex",
-        "kimi" => ".kimi-code",
-        _ => ".claude",
-    })
+fn model_profile(record: &Value) -> Option<(&'static providers::ModelCatalog, PathBuf)> {
+    let provider = providers::get(string(record, "agent"))?;
+    let directory = match string(record, "agent_home") {
+        "" => home().join(provider.native_directory),
+        path => PathBuf::from(path),
+    };
+    Some((provider, directory))
 }
 
 fn event_settings(agent: &str, event: &Value) -> Option<(String, String)> {
@@ -217,104 +216,6 @@ fn claude_footer(screen: &str) -> Option<String> {
         let glyph = mark.chars().count() == 1 && !mark.chars().all(char::is_alphanumeric);
         (valid(level) && (glyph || *mark == "effort:")).then(|| (*level).to_owned())
     })
-}
-
-/// Claude Code caches its account's signed model catalog for the /model picker.
-/// The picker lists main models and its expandable overflow section.
-fn newest_claude_catalog(record: &Value) -> Option<(Option<SystemTime>, u64, PathBuf)> {
-    let entries = fs::read_dir(agent_home(record).join("cache").join("model-catalog")).ok()?;
-    // One file per account and organization; the newest belongs to this sign-in.
-    entries
-        .flatten()
-        .take(64)
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with("-cc.json"))
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
-            Some((meta.modified().ok(), meta.len(), entry.path()))
-        })
-        .max_by_key(|(modified, _, _)| *modified)
-}
-
-fn claude_models(value: &Value) -> Vec<ModelOption> {
-    let catalog = &value["catalog"];
-    if value["version"] != 2 || string(catalog, "surface") != "cc" {
-        return vec![];
-    }
-    let defaults = catalog["state"]["thinking_by_model"].as_array();
-    let mut models = Vec::new();
-    for entry in catalog["config"]["models"].as_array().into_iter().flatten().take(64) {
-        let (id, label) = (string(entry, "id"), string(entry, "name"));
-        if !["main", "overflow"].contains(&string(entry, "section")) || !safe_model(id) || !safe_model(label) {
-            continue;
-        }
-        let thinking = &entry["thinking"];
-        let options = thinking["effort_options"].as_array().filter(|_| string(thinking, "type") == "effort");
-        let efforts: Vec<String> = options
-            .into_iter()
-            .flatten()
-            .map(|option| string(option, "id"))
-            .filter(|value| valid(value))
-            .map(str::to_owned)
-            .collect();
-        let recommended = options.into_iter().flatten().find_map(|option| {
-            (option["badge"]["message"] == "Recommended").then(|| string(option, "id").to_owned())
-        });
-        let default_effort = defaults
-            .into_iter()
-            .flatten()
-            .find(|state| string(state, "id") == id)
-            .map(|state| string(&state["thinking"], "effort").to_owned())
-            .filter(|value| efforts.contains(value))
-            .or(recommended.filter(|value| efforts.contains(value)))
-            .unwrap_or_default();
-        models.push(ModelOption {
-            claude_alias: None,
-            id: id.into(),
-            label: label.into(),
-            efforts,
-            default_effort,
-        });
-    }
-    models
-}
-
-fn claude_catalog_snapshot_observed(record: &Value, after: impl FnOnce()) -> (Vec<ModelOption>, bool) {
-    if let Some(models) = claude_gateway::models(&agent_home(record)) {
-        after();
-        return (models, false);
-    }
-    type Cached = (u64, Option<SystemTime>, Vec<ModelOption>, Option<f64>);
-    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Cached>>> = OnceLock::new();
-    let Some((modified, size, path)) = newest_claude_catalog(record) else {
-        return (vec![], true);
-    };
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let cached = cache.lock().ok().and_then(|entries| entries.get(&path).cloned());
-    let (models, stale_at) = match cached {
-        Some((cached_size, stamp, models, stale_at)) if cached_size == size && stamp == modified => (models, stale_at),
-        _ => {
-            let Some(value) = File::open(&path)
-                .ok()
-                .and_then(|file| serde_json::from_reader::<_, Value>(BufReader::new(file.take(MAX_TAIL))).ok())
-            else {
-                return (vec![], true);
-            };
-            let stale_at = value["staleAt"].as_f64().filter(|stale| stale.is_finite());
-            let models = claude_models(&value);
-            if let Ok(mut entries) = cache.lock() {
-                entries.insert(path, (size, modified, models.clone(), stale_at));
-            }
-            (models, stale_at)
-        }
-    };
-    after();
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
-    let unavailable = models.is_empty() || stale_at.is_none_or(|stale| stale <= now);
-    (models, unavailable)
-}
-
-fn claude_catalog(record: &Value) -> Vec<ModelOption> {
-    claude_catalog_snapshot_observed(record, || {}).0
 }
 
 fn history(record: &Value) -> Settings {
@@ -543,7 +444,10 @@ fn kimi_effort(screen: &str, names: &[&str], custom: bool) -> Option<String> {
 /// Whether tui.toml replaces Kimi's status line with a command's output.
 /// An unreadable configuration counts as custom.
 fn kimi_custom_status(record: &Value) -> bool {
-    let Ok(file) = File::open(agent_home(record).join("tui.toml")) else {
+    let Some((_, directory)) = model_profile(record) else {
+        return true;
+    };
+    let Ok(file) = File::open(directory.join("tui.toml")) else {
         return false;
     };
     let mut text = String::new();
@@ -556,14 +460,6 @@ fn kimi_custom_status(record: &Value) -> bool {
             .and_then(|line| line.get("command"))
             .is_some_and(|command| !command.as_str().is_some_and(|c| c.trim().is_empty()))
     })
-}
-
-/// A Kimi model entry's value, as overridden by its `overrides` table.
-fn kimi_value<'a>(entry: &'a toml_edit::Item, key: &str) -> Option<&'a toml_edit::Item> {
-    entry
-        .get("overrides")
-        .and_then(|overrides| overrides.get(key))
-        .or_else(|| entry.get(key))
 }
 
 /// The displayed effort of the session's model (an ID or a display name).
@@ -636,98 +532,18 @@ pub(crate) fn codex_cache_info(home: &Path) -> CodexCacheInfo {
     }
 }
 
-// The native picker and hotkeys walk regular choices (including Persistent)
-// before advanced choices, even when the catalog lists Persistent last.
-fn codex_levels(entry: &Value) -> Vec<String> {
-    let mut levels: Vec<_> = entry["supported_reasoning_levels"]
-        .as_array().into_iter().flatten()
-        .filter_map(|level| level["effort"].as_str())
-        .filter(|level| valid_for("codex", level))
-        .map(str::to_owned)
-        .collect();
-    levels.sort_by_key(|level| match level.as_str() {
-        "max" => 1,
-        "ultra" => 2,
-        _ => 0,
-    });
-    levels
-}
-
 fn options(record: &Value, model: &str) -> Vec<String> {
-    match string(record, "agent") {
-        "codex" => {
-            let Some(cache) = codex_models(&agent_home(record)) else {
-                return vec![];
-            };
-            cache["models"]
-                .as_array()
-                .and_then(|models| {
-                    models
-                        .iter()
-                        .find(|entry| string(entry, "slug").eq_ignore_ascii_case(model))
-                })
-                .map(codex_levels)
-                .unwrap_or_default()
-        }
-        "kimi" => {
-            let Ok(file) = File::open(agent_home(record).join("config.toml")) else {
-                return vec![];
-            };
-            let mut text = String::new();
-            if file.take(1024 * 1024).read_to_string(&mut text).is_err() {
-                return vec![];
-            }
-            let Ok(config) = text.parse::<toml_edit::DocumentMut>() else {
-                return vec![];
-            };
-            let Some(entry) = config.get("models").and_then(|models| models.get(model)) else {
-                return vec![];
-            };
-            let mut levels: Vec<String> = kimi_value(entry, "support_efforts")
-                .and_then(|value| value.as_array())
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(|v| v.as_str())
-                        .filter(|v| valid(v))
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let always = kimi_value(entry, "capabilities")
-                .and_then(|v| v.as_array())
-                .is_some_and(|v| v.iter().any(|v| v.as_str() == Some("always_thinking")));
-            if levels.is_empty() {
-                let thinking = always
-                    || kimi_value(entry, "capabilities")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|v| v.iter().any(|v| v.as_str() == Some("thinking")))
-                    || kimi_value(entry, "adaptive_thinking").and_then(|v| v.as_bool()) == Some(true);
-                if thinking {
-                    levels.push("on".into());
-                }
-                if !always {
-                    levels.push("off".into());
-                }
-            } else if !always {
-                levels.insert(0, "off".into());
-            }
-            levels
-        }
-        "claude" => claude_catalog(record)
-            .into_iter()
-            .find(|option| option.id == model)
-            .map(|option| option.efforts)
-            .unwrap_or_default(),
-        "agy" => {
-            let models = agy_catalog();
-            agy_catalog_model_id(&models, model)
-                .and_then(|id| models.iter().find(|option| option.id == id))
-                .map(|option| option.efforts.clone())
-                .unwrap_or_default()
-        }
-        _ => vec![],
+    let agent = string(record, "agent");
+    if agent == "agy" {
+        let models = agy_catalog();
+        return agy_catalog_model_id(&models, model)
+            .and_then(|id| models.iter().find(|option| option.id == id))
+            .map(|option| option.efforts.clone())
+            .unwrap_or_default();
     }
+    model_profile(record)
+        .map(|(provider, directory)| (provider.efforts)(&directory, model))
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug)]
@@ -851,88 +667,18 @@ fn catalog(record: &Value) -> Vec<ModelOption> {
             .into_iter()
             .collect();
     }
-    if string(record, "agent") == "claude" {
-        return claude_catalog(record);
+    provider_catalog(record).models
+}
+
+fn provider_catalog(record: &Value) -> providers::Snapshot {
+    let agent = string(record, "agent");
+    // Antigravity's catalog belongs to the computer, not an account directory.
+    if agent == "agy" {
+        return agy_catalog().into();
     }
-    if string(record, "agent") == "agy" {
-        return agy_catalog();
-    }
-    let mut result = Vec::new();
-    if string(record, "agent") == "codex" {
-        let parsed = codex_models(&agent_home(record));
-        if let Some(models) = parsed.as_ref().and_then(|v| v["models"].as_array()) {
-            let mut entries: Vec<_> = models.iter().take(256).collect();
-            // Codex's ModelsManager stably sorts by its signed i32 priority.
-            // Incomplete legacy entries follow ranked models in source order.
-            entries.sort_by_key(|entry| {
-                let priority = entry["priority"].as_i64().and_then(|value| i32::try_from(value).ok());
-                (priority.is_none(), priority)
-            });
-            for entry in entries {
-                let id = string(entry, "slug");
-                if !safe_model(id)
-                    || (!string(entry, "visibility").is_empty()
-                        && string(entry, "visibility") != "list")
-                {
-                    continue;
-                }
-                let label = if safe_model(string(entry, "display_name")) {
-                    string(entry, "display_name")
-                } else {
-                    id
-                };
-                let mut efforts = codex_levels(entry);
-                if id.starts_with("codex-auto-") {
-                    efforts.retain(|e| e != "ultra");
-                }
-                result.push(ModelOption {
-                    claude_alias: None,
-                    id: id.into(),
-                    label: label.into(),
-                    efforts,
-                    default_effort: string(entry, "default_reasoning_level").into(),
-                });
-            }
-        }
-    } else if string(record, "agent") == "kimi" {
-        let mut text = String::new();
-        if File::open(agent_home(record).join("config.toml"))
-            .and_then(|f| f.take(1024 * 1024).read_to_string(&mut text))
-            .is_ok()
-        {
-            if let Ok(config) = text.parse::<toml_edit::DocumentMut>() {
-                if let Some(models) = config.get("models").and_then(|v| v.as_table_like()) {
-                    for (id, entry) in models.iter().take(256) {
-                        if !safe_model(id) {
-                            continue;
-                        }
-                        // Kimi shows the overridden alias on its status line.
-                        let label = kimi_value(entry, "display_name")
-                            .or_else(|| kimi_value(entry, "model"))
-                            .and_then(|v| v.as_str())
-                            .filter(|v| safe_model(v))
-                            .unwrap_or(id);
-                        let efforts = options(record, id);
-                        let default_effort = kimi_value(entry, "default_effort")
-                            .and_then(|v| v.as_str())
-                            .filter(|v| efforts.iter().any(|e| e == v))
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                efforts.get(efforts.len() / 2).cloned().unwrap_or_default()
-                            });
-                        result.push(ModelOption {
-                            claude_alias: None,
-                            id: id.into(),
-                            label: label.into(),
-                            efforts,
-                            default_effort,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    result
+    model_profile(record)
+        .map(|(provider, directory)| (provider.read)(&directory))
+        .unwrap_or_default()
 }
 
 /// Read-only admission probe; it grants no Settings or input capability.
@@ -943,15 +689,12 @@ pub(super) fn pending_catalog_available(record: &Value) -> bool {
 
 fn account_models_observed(provider: &str, home: &Path, after: impl FnOnce()) -> Value {
     let record = json!({"agent":provider,"agent_home":home});
-    let (models, unavailable) = if provider == "claude" {
-        claude_catalog_snapshot_observed(&record, after)
-    } else {
-        (catalog(&record), false)
-    };
+    let providers::Snapshot { models, unavailable } = provider_catalog(&record);
+    after();
     let mut result = json!({"models":models.iter().take(64).map(|m| json!({"id":m.id,"label":m.label,
         "effort_options":m.efforts,"default_effort":m.default_effort})).collect::<Vec<_>>(),
         "truncated":models.len()>64});
-    if provider == "claude" {
+    if let Some(unavailable) = unavailable {
         result["catalog_unavailable"] = json!(unavailable);
     }
     result
@@ -4138,7 +3881,7 @@ auth={command="/bin/false"}
             "models":[{"id":"claude-opus-5-6","display_name":"Claude Opus 5.6"},
                       {"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}]
         }).to_string()).unwrap();
-        let models = claude_gateway::models(home.path()).unwrap();
+        let models = catalog(&json!({"agent":"claude","agent_home":home.path()}));
         for label in ["Claude Opus 5.6", "Opus 5.6", "claude-opus-5-6"] {
             let line = format!("❯ 2. {label} ✔  From gateway");
             let rows = picker_list::List::read([line.as_str()].into_iter(), picker_list::Layout::Claude).unwrap();

@@ -106,6 +106,13 @@ agent harness and inference provider separate: use the existing Codex adapter
 with a local model, or the [OpenCode native adapter](docs/opencode.md).
 [Setup and qualified local example](docs/local-models.md).
 
+### Built-in extensions
+
+In **Settings → Extensions**, choose whether this device shows token reports
+and media previews in agent replies. Both are on by default. Turning off
+the report leaves collection and stored history unchanged.
+[Built-in extension contracts and lifecycle](docs/extensions.md).
+
 ### Voice control across agents and devices
 
 Speak a task to **Claude Code, Codex, Kimi Code, DeepSeek Harness or OpenCode** from the

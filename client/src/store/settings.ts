@@ -49,7 +49,7 @@ export interface Saved { value: SettingValue | null; revision: number }
 /** Where settings live: the core store in the app, local storage outside it. */
 export interface SettingsBackend {
   /** Every setting as the store has it, and the store's revision. */
-  load(): Promise<{ values: Settings; revision: number }>;
+  load(): Promise<{ values: Settings; revision: number; readable?: boolean }>;
   /** Stores one setting. */
   save(key: string, value: SettingValue | null): Promise<Saved>;
   /** Changes made elsewhere; resolves to the unregister function. */
@@ -297,7 +297,7 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
     const results = await Promise.all(Object.entries(moves).map(([key, value]) => set(key, value)));
     if (results.every(Boolean)) options.legacy?.clear();
     try {
-      const { values, revision } = await backend.load();
+      const { values, revision, readable } = await backend.load();
       for (const [key, value] of Object.entries(values)) {
         // A change answered at a newer revision is newer than the loaded
         // value; an equal one is in it (a fresh store loads at revision 0).
@@ -308,15 +308,17 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
         // A save in flight keeps showing its value until it is answered.
         if (!slots.has(key)) show(key, value);
       }
-      complete = true;
-      options.remember?.({ ...chosen });
+      // The native store supplies defaults for ordinary controls even when
+      // it preserved a damaged settings file. Those are not confirmed choices.
+      complete = readable !== false;
+      if (complete) options.remember?.({ ...chosen });
     } catch (error) {
       console.warn(`settings: not loaded: ${String(error)}`);
     }
     setLoaded(true);
   })();
 
-  return { settings, set, restore, loaded, ready, dispose: () => unlisten?.() };
+  return { settings, set, restore, loaded, available: () => loaded() && complete, ready, dispose: () => unlisten?.() };
 }
 
 function browserStorage(): SettingsStorage | undefined {
@@ -332,7 +334,7 @@ const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
 /** The core store through the Tauri commands. */
 function tauriBackend(): SettingsBackend {
   return {
-    load: () => invoke<{ values: Settings; revision: number }>("settings_get"),
+    load: () => invoke<{ values: Settings; revision: number; readable?: boolean }>("settings_get"),
     save: (key, value) => invoke<Saved>("settings_set", { key, value }),
     listen: (onChange) => listen<{ key: string; value: SettingValue | null; revision: number }>("settings-changed",
       (e) => onChange(e.payload.key, { value: e.payload.value, revision: e.payload.revision })),
@@ -350,8 +352,10 @@ export const settings = store.settings;
 export const setSetting = store.set;
 /** Undoes values tried with `persist: false`. */
 export const restoreSettings = store.restore;
-/** Whether the stored values have arrived. */
+/** Initial loading has finished, including a failed attempt. */
 export const settingsLoaded = store.loaded;
+/** Default-on contributions must wait for a successful initial read. */
+export const settingsAvailable = store.available;
 /** Resolves once the stored values have arrived. */
 export const settingsReady = store.ready;
 
