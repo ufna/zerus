@@ -1,8 +1,10 @@
-# Built-in extensions
+# Extensions
 
 Zerus ships trusted built-ins with separate capabilities for desktop
 presentation, Activity processing and provider integration. The host owns
-permissions and operations. No package loader or external code runs here.
+permissions and operations. Separately, people can install local JSON
+packages that select existing Overview metrics. Zerus never executes
+package code.
 
 ## What a person can change
 
@@ -29,7 +31,84 @@ These settings do not install or remove providers, restart sessions or
 change the policy on a connected computer. Use the existing storage
 settings to change collection. A disabled feature retains its saved data.
 
-## Client contracts
+## Local packages
+
+Open **Settings → Extensions → Local packages → Import JSON…**. Choose a
+UTF-8 file or paste JSON. **Load example** fills in the editable
+[fleet review package](../client/src/extensions/examples/fleet-review.json).
+Select **Review package** to see its ID, version, totals and SHA-256
+fingerprint. **Install** saves it on this device. Choose **Enable** and
+open **Overview** to see the counters. Disable hides them immediately.
+None of these operations starts a session or changes data collection.
+
+Use **Copy JSON** on a package to get its manifest without local state.
+Edit the ID to create a separate package, or increase the version to
+update the same package through Import. Review the replacement and its
+requested totals. Only the immediately preceding version is retained.
+**Roll back** shows the target version before confirmation and consumes
+that saved copy. Install, update and rollback always start disabled.
+**Remove** asks for confirmation and discards both versions.
+
+### Package format
+
+The [native validator](../client/src-tauri/src/settings/extension_packages/manifest.rs)
+accepts one JSON object of at most 64 KiB, with exactly the fields in the
+example. Both `schema` and `requires.extensions` are 1. Package IDs have
+at least two dot-separated labels and at most 96 ASCII bytes. Each label
+has 1–40 lowercase ASCII letters, digits or hyphens, starts with a letter
+and ends in a letter or digit. Contribution IDs are unique single labels.
+Versions contain three dot-separated unsigned 32-bit decimal integers
+without leading zeros. Updates compare these numerically.
+
+Declare one to four contributions, each with a distinct query. Each
+uses the `overview.metric/1` slot and the `selection` scope. The scope
+is the window's current Overview across all computers, including local
+marks. It cannot select another window, session or computer.
+
+| Query | Required permission | Displayed total |
+| --- | --- | --- |
+| `overview.attention/1` | `overview.attention.read/1` | Needs attention |
+| `overview.active/1` | `overview.active.read/1` | Active |
+| `overview.all/1` | `overview.all.read/1` | All sessions |
+| `overview.offline/1` | `overview.offline.read/1` | Sessions without current data |
+
+List the slot once, then the queries in order in `requires.features`.
+List the matching permissions in the same order in `permissions`.
+To customize the example, replace `overview.offline/1` in both features
+and contributions with `overview.active/1`, then replace the second
+permission with `overview.active.read/1`. No client rebuild is needed.
+Unknown features, repeated keys, extra fields and missing or surplus
+permissions reject the entire package.
+
+[Overview](../client/src/ui/screens/OverviewMetrics.tsx) renders a total
+once, in first occurrence order, with attribution to all requesting
+packages. Zerus supplies the labels, freshness indicator and values.
+Missing streams, incomplete service baselines or offline rows mark the
+display partial. With an older service, coverage is limited to known
+sources. The cards reuse Overview totals without a new session scan,
+subscription to a machine, timer or history read.
+
+### Trust and storage
+
+Local packages are declarative. They receive no message text, raw
+Activity events, provider access, filesystem paths, network or commands.
+The SHA-256 digest identifies the canonical manifest, serialized as compact
+JSON in the native field order shown in the example. It does not authenticate
+the publisher. There is no remote index, download or automatic update.
+
+The [desktop store](../client/src-tauri/src/settings/extension_packages/storage.rs)
+holds up to 16 packages in `extension-packages-v1.json` in the client data
+directory. Replay has a different file. Native work runs off the UI thread.
+Changes acquire a writer lock and recheck the store revision, package ID,
+installed digest and any reviewed replacement before atomic publication.
+An unreadable or corrupt store leaves packages inactive and cannot be
+overwritten by importing another file. Built-in preferences remain separate.
+The [client](../client/src/extensions/packages.ts) subscribes only while
+Overview or Extensions is mounted. An event triggers a fresh native read.
+An event payload cannot authorize a package. A lost write reply prompts
+a fresh read without replaying the action.
+
+## Built-in client contracts
 
 The [registry](../client/src/extensions/registry.ts) contains stable
 extension IDs, presentation slots and translated metadata. Settings and its
@@ -172,13 +251,30 @@ cursors. A paused delivery retains the input position. The next slice can
 resume compatible v1 part receipts. A complete delivery acknowledges that
 message only. Coverage remains a separate source-level decision.
 
-The [Activity journal reader](../src/state/search_index/activity.rs)
+The [Activity journal reader](../src/state/activity_pages.rs)
 uses ordered sequence seeks for the current conversation and up to 32
 confirmed predecessors retained by Clear. It merges bounded keys before
-loading bodies. A read transaction ends before the index consumer runs.
+loading bodies. A read transaction ends before a consumer runs.
+The host binds a grant to one source, journal file, conversation set and
+direction. Only projected messages and explicit skipped-row outcomes cross
+the callback. A retry leaves the cursor on the last acknowledged row.
+Revocation stops later deliveries, including buffered rows. A grant cannot
+be reused for a different source. This is an internal Rust interface.
+
+The [index consumer](../src/state/search_index/activity.rs) reads oldest
+first with a 1 MiB per-record limit and retains the existing part receipts.
 The interactive owner budget covers up to 128 records, 4 MiB and 250 ms
 across a slice. Oversized or malformed journal records and gaps at the
 saved position make coverage incomplete.
+
+The [interactive fallback](../src/state/search.rs) reads newest first,
+preserving run identity and synthetic navigation IDs. Each page is capped
+at 512 keys and 8 MiB, each row at 2 MiB. The command shares a 50,000-row
+limit and a 300 ms contention allowance across its journal reads. For an
+[older journal without the session index](../src/state/activity_pages/legacy.rs),
+the host checks the newest 50,000 keys once, keeps only authorized ranges,
+checks the bindings again at body read and reports a truncated result if
+older rows may exist. It never writes an index to the source journal.
 
 An auxiliary checkpoint binds the journal file, source, conversation set
 and acknowledged sequence without changing the v1 cursor format. Missing

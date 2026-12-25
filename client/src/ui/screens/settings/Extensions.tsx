@@ -5,6 +5,7 @@ import {
 import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Group, SectionHead, ToggleRow } from "./ui";
+import { LocalPackages } from "./ExtensionPackages";
 
 // Group metadata only. Registering another contribution in a slot puts it
 // beside related controls without loading the contribution for discovery.
@@ -45,10 +46,11 @@ export function ExtensionsSection() {
   return (
     <>
       <SectionHead title={trNoop("Extensions")}
-        intro={tr("Choose which built-in features to use on this device. Changes take effect immediately.")} />
+        intro={tr("Choose built-in features or add local Overview packages on this device.")} />
       <Show when={extensionsReady() && !settingsAvailable()}>
         <p class="set-foot" role="alert">{tr("Could not load preferences. Extensions are inactive until Zerus can read them on startup.")}</p>
       </Show>
+      <LocalPackages />
       <For each={sections}>{section => <Group title={section.title}>
         <For each={section.ids}>{id => <ExtensionSetting id={id} />}</For>
       </Group>}</For>

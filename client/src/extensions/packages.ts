@@ -1,0 +1,167 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { batch, createSignal, onCleanup, onMount } from "solid-js";
+import { inTauri } from "../bridge";
+import { tr } from "../i18n";
+
+// Local schema 1 has a single display-only slot. The native validator owns
+// parsing, compatibility and the exact mapping from features to permissions.
+export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overview.all/1" | "overview.offline/1";
+export interface PackageManifest {
+  schema: 1;
+  id: string;
+  version: string;
+  requires: { extensions: 1; features: string[] };
+  contributes: { id: string; slot: "overview.metric/1"; query: MetricQuery; scope: "selection" }[];
+  permissions: string[];
+}
+export interface PackagePreview { manifest: PackageManifest; digest: string }
+export interface InstalledPackage extends PackagePreview {
+  source: "local";
+  enabled: boolean;
+  previous: PackagePreview | null;
+}
+export interface PackageSnapshot { revision: number; packages: InstalledPackage[] }
+export type PackageChange = { id: string; revision: number } & (
+  | { action: "install"; text: string; digest: string }
+  | { action: "update"; text: string; digest: string; current: string }
+  | { action: "enable" | "disable" | "rollback" | "remove"; current: string }
+);
+export const MAX_PACKAGE_BYTES = 64 * 1024;
+export const validPackageId = (id: unknown): id is string =>
+  typeof id === "string" && id.length <= 96 && id.includes(".") &&
+  id.split(".").every(part => /^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(part));
+
+export function metricLabel(query: MetricQuery): string {
+  switch (query) {
+    case "overview.attention/1": return tr("Needs attention");
+    case "overview.active/1": return tr("Active");
+    case "overview.all/1": return tr("All sessions");
+    case "overview.offline/1": return tr("Sessions without current data");
+  }
+}
+
+export interface PackagePort {
+  supported(): boolean;
+  list(): Promise<PackageSnapshot>;
+  listen(receive: () => void): Promise<() => void>;
+  preview(text: string): Promise<PackagePreview>;
+  change(change: PackageChange): Promise<PackageSnapshot>;
+}
+
+const native: PackagePort = {
+  supported: () => inTauri(),
+  list: () => invoke("extension_packages_list"),
+  listen: receive => listen("extension-packages-changed", receive),
+  preview: text => invoke("extension_package_preview", { text }),
+  change: change => invoke("extension_package_change", { change }),
+};
+
+// Treat unexpected IPC shapes as unavailable. Native owns validation of
+// untrusted package text, permissions, digests and durable state.
+function checkPreview(value: PackagePreview) {
+  const m = value?.manifest;
+  if (!validPackageId(m?.id) || m.schema !== 1 || typeof m.version !== "string" ||
+      !/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(m.version) ||
+      typeof value.digest !== "string" || !/^[a-f0-9]{64}$/.test(value.digest) ||
+      !Array.isArray(m.contributes) || !m.contributes.length || m.contributes.length > 4 ||
+      !m.contributes.every(c => c?.slot === "overview.metric/1" && c.scope === "selection" && metricLabel(c.query)))
+    throw "storage";
+  return value;
+}
+
+function checkSnapshot(value: PackageSnapshot) {
+  if (!Number.isSafeInteger(value?.revision) || value.revision < 0 ||
+      !Array.isArray(value.packages) || value.packages.length > 16) throw "storage";
+  const seen = new Set<string>();
+  for (const item of value.packages) {
+    const { id } = checkPreview(item).manifest;
+    if (item.source !== "local" || typeof item.enabled !== "boolean" || seen.has(id) ||
+        (item.previous !== null && checkPreview(item.previous).manifest.id !== id)) throw "storage";
+    seen.add(id);
+  }
+  return value;
+}
+
+// Share one listener while Settings or Overview is mounted. Events are only
+// invalidations. Only a native command response can enable a package.
+export function createPackages(port: PackagePort) {
+  const [snapshot, setSnapshot] = createSignal<PackageSnapshot>();
+  const [failed, setFailed] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  let viewers = 0, generation = 0;
+  let stop: (() => void) | undefined;
+
+  function accept(next: PackageSnapshot) {
+    const current = snapshot();
+    checkSnapshot(next);
+    if (!current || next.revision > current.revision) setSnapshot(next);
+  }
+  function release() {
+    generation++;
+    stop?.();
+    stop = undefined;
+    batch(() => { setSnapshot(undefined); setFailed(false); });
+  }
+  async function refresh() {
+    release();
+    if (!viewers || !port.supported()) return;
+    const mine = generation;
+    let reading = false, dirty = false;
+    function fail() {
+      if (mine !== generation) return;
+      release();
+      setFailed(true);
+    }
+    async function read() {
+      if (mine !== generation) return;
+      if (reading) { dirty = true; return; }
+      reading = true;
+      try {
+        do {
+          dirty = false;
+          const next = await port.list();
+          if (mine !== generation) return;
+          if (!dirty) accept(next);
+        } while (dirty);
+      } catch { fail(); }
+      finally { reading = false; }
+    }
+    try {
+      const dispose = await port.listen(read);
+      if (mine !== generation) { dispose(); return; }
+      stop = dispose;
+      await read();
+    } catch { fail(); }
+  }
+  function use() {
+    onMount(() => {
+      if (++viewers === 1) void refresh();
+      onCleanup(() => { if (--viewers === 0) release(); });
+    });
+  }
+  async function preview(text: string) {
+    if (text.length > MAX_PACKAGE_BYTES || new TextEncoder().encode(text).length > MAX_PACKAGE_BYTES) throw "limit";
+    return checkPreview(await port.preview(text));
+  }
+  async function change(input: PackageChange) {
+    if (saving() || input.revision !== snapshot()?.revision) throw "stale";
+    const mine = generation;
+    setSaving(true);
+    try {
+      const next = await port.change(input);
+      if (mine === generation) accept(next);
+      else if (viewers) void refresh();
+    } catch (error) {
+      // A transport failure may obscure a committed mutation. Re-read state
+      // without ever replaying the submitted change.
+      if (!["invalid", "incompatible", "permissions", "version", "limit"].includes(error as string)) void refresh();
+      throw error;
+    } finally { setSaving(false); }
+  }
+  return { use, snapshot, saving, failed, refresh, change, preview, supported: port.supported };
+}
+export const packages = createPackages(native);
+export const usePackages = packages.use;
+export const activePackages = (): readonly PackageManifest[] =>
+  packages.snapshot()?.packages.filter(item => item.enabled).map(item => item.manifest) ?? [];

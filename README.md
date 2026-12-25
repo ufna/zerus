@@ -106,13 +106,17 @@ agent harness and inference provider separate: use the existing Codex adapter
 with a local model, or the [OpenCode native adapter](docs/opencode.md).
 [Setup and qualified local example](docs/local-models.md).
 
-### Built-in extensions
+### Extensions
 
 Use **Settings → Extensions** to customize Overview, Activity, the composer,
 Processes, Tasks, Teams, model server controls and token reports on this device.
 All eleven switches default to on. Processes and Teams still require their
 own opt-ins. Hiding a feature preserves active work and stored history.
-[Built-in extension contracts and lifecycle](docs/extensions.md).
+
+Try **Local packages → Import JSON… → Load example** to customize Overview
+with aggregate counters. Review the data requested, install, then enable the
+package. You can copy the JSON, edit it and share it with another device.
+[Package format, built-in contracts and lifecycle](docs/extensions.md).
 
 ### Voice control across agents and devices
 
