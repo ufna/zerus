@@ -89,20 +89,29 @@ export const processesTab = (enabled: boolean, count: number) =>
   ({ id: "processes" as const, label: count > 0 ? tr("Processes (%1)", count) : tr("Processes"), show: enabled });
 
 /**
- * Follows the selected row while Processes is on, else nothing. Every change
- * of the row's facts sends the target again: the hub follows again after a
- * failed follow, even of the same target, and ignores an unchanged one.
+ * The visible count follows changes to the row's facts so a failed follow
+ * can recover. A suspended target owns pending operations but has no reads.
  */
 export function trackFollow(deps: {
   enabled: () => boolean;
+  reading: () => boolean;
   selected: () => Session | undefined;
   facts: (s: Session) => { online: boolean; generation: string | null; inspectFailed: boolean };
-  follow: (target: ProcessTarget | null) => void;
+  follow: (target: ProcessTarget | null, suspended: boolean) => void;
 }) {
+  let prior: ProcessTarget | undefined, suspended = false;
   createEffect(() => {
-    const s = deps.selected();
-    if (!deps.enabled() || !s) { deps.follow(null); return; }
-    deps.follow(processTarget(s, deps.facts(s)));
+    const reading = deps.reading();
+    if (!reading && !prior) return;
+    const s = deps.enabled() && deps.selected();
+    const next = s ? processTarget(s, deps.facts(s)) : undefined;
+    // A hidden reader only updates the availability of its previous target
+    // (for accepted stops). A change of identity still retires that target.
+    const same = prior && next && prior.key === next.key && processViewKey(prior) === processViewKey(next);
+    if (!reading && suspended && same && prior?.online === next.online && prior?.live === next.live) return;
+    prior = reading || same ? next : undefined;
+    suspended = !reading;
+    deps.follow(prior ?? null, suspended);
   });
 }
 
@@ -168,6 +177,12 @@ export function createProcesses(port: ProcessesPort, now: () => number = () => D
     collapsed,
     items,
     focus,
+    cancelMenu() { pending = undefined; },
+    release() {
+      pending = undefined;
+      setFocused(undefined);
+      setView(undefined);
+    },
     apply(v: ProcessesView) {
       setView(v);
       const p = pending;

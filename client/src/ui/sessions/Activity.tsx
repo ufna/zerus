@@ -33,6 +33,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { Icon } from "../lib/icons";
 import { ToolRow, TOOL_OUTPUT, outputKey, type ProcessLinks } from "./ToolEvents";
 import { processes, processViewKey, recordedProcess } from "../../store/processes";
+import { processPanel } from "./process-panel";
 import { toast } from "../../store/notices";
 import { selected, contentScale, subagentOpen, setSubagentOpen, setMenu, setDetailTab, takeLatestRequest, type MenuEntry } from "../../store/ui";
 import { activity, processesTarget } from "../../store/session";
@@ -1117,9 +1118,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
    * the tab follows now, checked when offered and again when used (zerus-u81tf).
    */
   const processView = () => { const target = processesTarget(); return target ? processViewKey(target) : undefined; };
-  const processLinks = (): ProcessLinks | undefined => source() === activity && !subagentOpen() && flag("processes/enabled") ? {
+  const processLinks = (): ProcessLinks | undefined => source() === activity && !subagentOpen() && processPanel.enabled() ? {
     linkable: (process) => recordedProcess(processes.view(), process, processView()),
-    open: (process) => { if (processes.reveal(process, processView())) setDetailTab("processes"); },
+    open: (process) => { if (processPanel.enabled() && processes.reveal(process, processView())) setDetailTab("processes"); },
   } : undefined;
   /** The guidance an empty Activity shows (ActivityView.cpp:1145-1150). */
   const empty = createMemo(() => emptyActivity(source().summary(), !!s()?.tracked));

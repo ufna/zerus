@@ -109,7 +109,7 @@ pub(super) fn observe_start(record: &mut Value, event: &Value) {
     }
 }
 
-const CLEARED_CONVERSATIONS: usize = 32;
+pub(super) const CLEARED_CONVERSATIONS: usize = 32;
 
 /// `resume --fresh` replaces a stopped binding; its Activity continues like a
 /// clear. The new conversation is unknown until the agent's SessionStart.

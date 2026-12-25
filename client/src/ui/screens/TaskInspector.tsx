@@ -9,13 +9,14 @@ import { TaskTeamReview } from "./TaskReviewOutcome";
 import { onTaskExecutors } from "../../bridge";
 import { taskStarts, supportsTaskStart, taskStartBlocker, pendingStart, reviewTaskStart } from "../../store/taskStart";
 import { requestAttemptCancellation } from "../../store/taskCancel";
-import { lazy, For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { lazy, ErrorBoundary, For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { attachmentPin, attachmentUnpin, inTauri, openTaskAttachment } from "../../bridge";
 import { notify } from "../../store/actions";
 import { taskDetails, type TaskEntry } from "../../store/taskDetails";
 import { tasks } from "../../store/tasks";
 import { taskFileCard, taskFiles } from "../../store/taskFiles";
+import { taskImagePreviews } from "../../extensions/tasks";
 import type { Fetched } from "../../types";
 import { TaskWorkflow } from "./TaskWorkflow";
 import { TaskTitle } from "./TaskTitle";
@@ -38,10 +39,16 @@ const TaskRecovery = lazy(() => import("./TaskRecovery"));
 /** One file of a task, its reads in `taskFileCard`; a shown copy stays pinned in the cache. */
 function TaskFile(props: { file: Fetched; project: string; task: string }) {
   const file = props.file;
-  const { copy, reading, open } = taskFileCard(file, props.project, props.task, { files: taskFiles, open: openTaskAttachment, notify });
+  const { copy, reading, open } = taskFileCard(file, props.project, props.task, {
+    files: taskFiles, previews: taskImagePreviews.enabled, open: openTaskAttachment, notify,
+  });
   createEffect(() => { const path = copy()?.path; if (path) { attachmentPin(path); onCleanup(() => attachmentUnpin(path)); } });
   return <button class="att-card" onClick={() => void open()} title={`Open ${file.name}`} aria-busy={reading()}>
-    <Show when={copy()?.thumbnail && inTauri()}><img class="tasks-file-preview" src={convertFileSrc(copy()!.path, "zerus-file")} alt="" /></Show>
+    <Show when={taskImagePreviews.enabled() && copy()?.thumbnail && inTauri()}>
+      <ErrorBoundary fallback={null}>
+        <taskImagePreviews.thumbnail src={convertFileSrc(copy()!.path, "zerus-file")} />
+      </ErrorBoundary>
+    </Show>
     <span>{file.name}</span><span class="muted">{Math.max(1, Math.ceil(file.bytes / 1024))} KiB</span><span>{reading() ? tr("Reading…") : tr("Open →")}</span>
   </button>;
 }

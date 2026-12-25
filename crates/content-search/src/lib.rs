@@ -97,7 +97,9 @@ pub struct Message {
     pub text: String,
 }
 impl Message {
-    fn validate(&self) -> Result<()> {
+    /// Validate the original identity before delivery decides whether to
+    /// split a large public body into parts.
+    pub fn validate_metadata(&self) -> Result<()> {
         printable(&self.id, 512, false)?;
         printable(&self.kind, 64, false)?;
         printable(&self.source, 64, false)?;
@@ -106,6 +108,11 @@ impl Message {
             "invalid message time"
         );
         ensure!(self.seq <= i64::MAX as u64, "invalid sequence");
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.validate_metadata()?;
         ensure!(
             !self.text.is_empty() && self.text.len() <= DOCUMENT_BYTES,
             "message exceeds index batch; split public text in the source adapter"

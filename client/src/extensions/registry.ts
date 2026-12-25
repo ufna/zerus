@@ -34,6 +34,31 @@ export const extensions = {
     label: trNoop("Media previews in tool results"),
     hint: trNoop("Show images mentioned in completed tool results. Tool output and reply previews stay available."),
   },
+  "session.processes": {
+    slot: "session.tab",
+    label: trNoop("Processes tab"),
+    hint: trNoop("Show process details and links when Processes is enabled. Hiding them does not stop commands or change process settings."),
+  },
+  "composer.recording": {
+    slot: "composer.launcher",
+    label: trNoop("Voice and video recording buttons"),
+    hint: trNoop("Show shortcuts to start recording in the message composer. You can still finish a recording, review it or send it."),
+  },
+  "activity.task-links": {
+    slot: "activity.tasks",
+    label: trNoop("Task links in Activity"),
+    hint: trNoop("Show current assignments and links in task messages. The Tasks board and task actions stay available."),
+  },
+  "tasks.image-previews": {
+    slot: "tasks.attachment",
+    label: trNoop("Image previews in Task View"),
+    hint: trNoop("Load thumbnails automatically when viewing a task. You can always open an attachment yourself."),
+  },
+  "teams.observed-timing": {
+    slot: "teams.phase",
+    label: trNoop("Observed timing in Teams"),
+    hint: trNoop("Show recorded observations and estimates for a team phase. Hiding the panel leaves team actions and approvals available."),
+  },
 } as const;
 
 export type ExtensionId = keyof typeof extensions;

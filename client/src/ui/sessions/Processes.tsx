@@ -1,4 +1,5 @@
-import { For, Show, createEffect, on } from "solid-js";
+import { For, Show, createEffect, on, onCleanup, onMount } from "solid-js";
+import { processPanel } from "./process-panel";
 import { Spinner } from "../components/Status";
 import { copyVerbatim } from "../../bridge";
 import { notify } from "../../store/actions";
@@ -25,12 +26,12 @@ const domId = (item: string) => `proc-${item.replace(/[^A-Za-z0-9_-]/g, (c) => `
  * enabled and titled as Stop selected. It acts only while the view and its
  * selection are still the ones it opened on.
  */
-function rowMenu(v: ProcessesView, at: { x: number; y: number }) {
+function rowMenu(v: ProcessesView, at: { x: number; y: number }, active: () => boolean) {
   const key = v.key, ids = [...v.selected];
   setMenu({ x: at.x, y: at.y, items: [{
     label: ids.length === 1 ? tr("Terminate") : tr("Terminate selected (%1)", ids.length),
     disabled: !v.stop.enabled, hint: v.stop.tooltip,
-    action: () => processes.stopIfStill(key, ids),
+    action: () => { if (active()) processes.stopIfStill(key, ids); },
   }] });
 }
 
@@ -40,6 +41,9 @@ async function copyCommand(command: string) {
 }
 
 export function ProcessesTab() {
+  let mounted = true;
+  onMount(processPanel.mountOutput);
+  onCleanup(() => { mounted = false; });
   const view = () => processes.view();
   let list!: HTMLDivElement;
   let output: HTMLPreElement | undefined;
@@ -60,7 +64,7 @@ export function ProcessesTab() {
   /** Opens the row menu at a point, or below the row the keyboard asks for. */
   const menuAt = (id: string, at?: { x: number; y: number }) => processes.requestMenu(id, (v) => {
     const r = document.getElementById(domId(id))?.getBoundingClientRect();
-    rowMenu(v, at ?? { x: (r?.left ?? 0) + 24, y: r?.bottom ?? 0 });
+    rowMenu(v, at ?? { x: (r?.left ?? 0) + 24, y: r?.bottom ?? 0 }, () => mounted && processPanel.reading());
   });
   const onKey = (e: KeyboardEvent) => {
     if (processes.key({ key: e.key, shift: e.shiftKey, toggle: e.ctrlKey || e.metaKey, alt: e.altKey }, (id) => menuAt(id))) e.preventDefault();

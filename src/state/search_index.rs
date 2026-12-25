@@ -17,6 +17,7 @@ use zerus_content_search::{
 };
 #[cfg(test)]
 use zerus_content_search::{consumer::{part_window, PART_BYTES}, DOCUMENT_BYTES};
+mod activity;
 mod catalog;
 mod discovery;
 mod metadata;
@@ -65,6 +66,7 @@ struct Request {
     targets: Vec<Identity>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Budget {
     pub files: usize,
     pub directory_entries: usize,
@@ -242,6 +244,7 @@ impl Store {
             );
         }
         index.connection().execute_batch("CREATE TABLE IF NOT EXISTS input_cursors(source TEXT PRIMARY KEY,cursor TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS activity_heads(source TEXT PRIMARY KEY,seq INTEGER NOT NULL,scope TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS purge_queue(source TEXT PRIMARY KEY)").map_err(|e|e.to_string())?;
         Ok(Self {
             directory: directory.to_owned(),
@@ -406,7 +409,14 @@ impl Store {
         let journal_complete =
             match self.journal(&record, &key, &mut cursor, budget, progress, cancel) {
                 Ok(complete) => complete,
+                Err(error) if cancel.load(Ordering::Relaxed) || Instant::now() >= budget.deadline
+                    || matches!(error, activity::ReadError::Paused) => {
+                    // A contended or expired page stays queued at its input position.
+                    progress.stopped = true;
+                    false
+                }
                 Err(_) => {
+                    progress.errors.push("Activity page unavailable; cursor retained".into());
                     unavailable = true;
                     false
                 }
@@ -453,7 +463,7 @@ impl Store {
         let _ = self.index.source_progress(
             &key,
             complete && journal_complete && snapshots_complete && !cursor.incomplete,
-            unavailable || cursor.incomplete,
+            unavailable || (journal_complete && cursor.incomplete),
         );
         progress.targets += 1;
         Ok(Flow::Next)
@@ -515,10 +525,17 @@ impl Store {
         progress: &mut Progress,
         cancel: &AtomicBool,
     ) -> Result<Flow> {
-        let text = string(&event, "detail");
-        if text.is_empty() {
+        let Some(message) = Self::message(key, event, role) else {
             progress.records += 1;
             return Ok(Flow::Next);
+        };
+        self.deliver(key, message, budget, progress, cancel)
+    }
+
+    fn message(key: &str, event: Value, role: &str) -> Option<Message> {
+        let text = string(&event, "detail");
+        if text.is_empty() {
+            return None;
         }
         let id = if string(&event, "message_id").is_empty() {
             format!("indexed-{:x}", Sha256::digest(format!("{key}:{event}")))
@@ -527,7 +544,7 @@ impl Store {
         };
         // Only these typed public fields reach the persistent copy. IDs and
         // fingerprints describe the original, never an individual window.
-        let message = Message {
+        Some(Message {
             id,
             at: event["at"]
                 .as_f64()
@@ -543,7 +560,17 @@ impl Store {
             source: string(&event, "source").to_owned(),
             seq: event["seq"].as_u64().unwrap_or(0),
             text: text.to_owned(),
-        };
+        })
+    }
+
+    fn deliver(
+        &mut self,
+        key: &str,
+        message: Message,
+        budget: &Budget,
+        progress: &mut Progress,
+        cancel: &AtomicBool,
+    ) -> Result<Flow> {
         let mut allowance = Allowance::new(
             budget.records.saturating_sub(progress.records),
             budget.deadline,
@@ -735,100 +762,6 @@ impl Store {
         Ok(cursor.offset == metadata.len())
     }
 
-    fn journal(
-        &mut self,
-        record: &Value,
-        key: &str,
-        cursor: &mut Cursor,
-        budget: &Budget,
-        progress: &mut Progress,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        // NOFOLLOW below: resolve the state directory, never the database name.
-        let state = self
-            .directory
-            .parent()
-            .ok_or("Invalid search state directory")?;
-        let path = match crate::platform::canonical(state) {
-            Ok(state) => state.join("events.sqlite3"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(e) => return Err(e.to_string()),
-        };
-        if !path.exists() {
-            return Ok(true);
-        }
-        if !progress.available(budget, cancel) {
-            return Ok(false);
-        }
-        progress.files += 1;
-        let mut db = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|e| e.to_string())?;
-        db.busy_timeout(Duration::from_millis(25))
-            .map_err(|e| e.to_string())?;
-        let deadline = budget.deadline;
-        db.progress_handler(1000, Some(move || Instant::now() >= deadline)).map_err(|e| e.to_string())?;
-        let name = if string(record, "journal_name").is_empty() {
-            string(record, "name")
-        } else {
-            string(record, "journal_name")
-        };
-        let mut statement=db.prepare(&format!("SELECT seq,substr(CAST(payload AS BLOB),1,?6),length(CAST(payload AS BLOB)) FROM events WHERE {} AND seq>?4 ORDER BY seq LIMIT ?5",journal::TIMELINE)).map_err(|e|e.to_string())?;
-        let mut rows = statement
-            .query(params![
-                name,
-                record["conversation_id"].as_str(),
-                clear_context::earlier_conversations(record).to_string(),
-                cursor.seq,
-                budget.records - progress.records + 1,
-                RECORD_BYTES.min(budget.bytes - progress.bytes)
-            ])
-            .map_err(|e| e.to_string())?;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            if !progress.can_read(budget, cancel) {
-                return Ok(false);
-            }
-            let bytes: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
-            let size: usize = row.get(2).map_err(|e| e.to_string())?;
-            if bytes.len() > budget.bytes - progress.bytes {
-                return Ok(false);
-            }
-            progress.bytes += bytes.len();
-            let seq: i64 = row.get(0).map_err(|e| e.to_string())?;
-            if size > bytes.len() {
-                if size <= RECORD_BYTES {
-                    return Ok(false);
-                }
-                cursor.incomplete = true;
-                progress.records += 1;
-                cursor.seq = seq;
-                continue;
-            }
-            let Ok(mut event) = serde_json::from_slice::<Value>(&bytes) else {
-                cursor.incomplete = true;
-                cursor.seq = seq;
-                progress.records += 1;
-                continue;
-            };
-            if event.is_object() {
-                journal::mark_system_prompt(record, &mut event, "");
-                let role = search::journal_role(&event);
-                event["seq"] = json!(seq);
-                event["source"] = json!("journal");
-                if self.put(key, event, role, budget, progress, cancel)? == Flow::Stop {
-                    return Ok(false);
-                }
-            } else {
-                cursor.incomplete = true;
-                progress.records += 1;
-            }
-            cursor.seq = seq;
-        }
-        Ok(true)
-    }
-
     pub fn status(&self) -> Result<Value> {
         let mut coverage = serde_json::to_value(self.index.status().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -844,6 +777,9 @@ impl Store {
     fn retire(&self, key: &str) -> Result<()> {
         self.index.retire(key).map_err(|e| e.to_string())?;
         self.mark_retired_references(key)?;
+        self.index.connection()
+            .execute("DELETE FROM activity_heads WHERE source=?", [key])
+            .map_err(|e| e.to_string())?;
         self.index
             .connection()
             .execute("DELETE FROM input_cursors WHERE source=?", [key])

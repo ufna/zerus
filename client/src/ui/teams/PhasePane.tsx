@@ -6,7 +6,7 @@ import { phaseFollower, type DraftInput, type PhaseDraft, type PhaseFollow, take
 import { PhaseDraftEditor, type DraftSnapshot } from "./PhaseDraftEditor";
 import { phaseHeader } from "./phaseHeader";
 import { PlanningNotice } from "./PlanningStart";
-import { ObservedPanel } from "./ObservedPanel";
+import { TeamPhasePanels } from "../../extensions/teamPhases";
 import { PhaseMetrics } from "./PhaseMetrics";
 import { PhaseActions } from "./PhaseActions";
 import { PhaseLiveLayers } from "./PhaseLiveLayers";
@@ -110,7 +110,7 @@ export function PhasePane(props: {
           <PhaseControls draft={d()} view={props.view} busy={props.busy} readFailed={!!failed()} onChanged={() => follower.select(selected())} />
           </Show>
         </header>
-        <ObservedPanel team={team.id} phase={d().phase.n} pane={pane()?.observed} estimates={pane()?.estimates} readFailed={!!failed()} />
+        <TeamPhasePanels team={team.id} phase={d().phase.n} pane={pane()?.observed} estimates={pane()?.estimates} readFailed={!!failed()} />
         <Show when={!props.profile}>
         <PhaseActions draft={d()} view={props.view} busy={props.busy} available={!!metadata().approval_available} readFailed={!!failed()} onChanged={() => follower.select(selected())} />
         <PhaseRework view={props.view} draft={d()} routes={routes()} busy={props.busy} readFailed={!!failed()} onChanged={() => follower.select(selected())} />

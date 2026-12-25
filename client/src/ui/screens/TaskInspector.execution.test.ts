@@ -4,6 +4,8 @@ import { chooseDropdown } from "../../perf/dropdown";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { taskDetails, type TaskDetail } from "../../store/taskDetails";
+import { setExtensionEnabled } from "../../extensions/registry";
+import { settingsReady } from "../../store/settings";
 import reviewRows from "./fixtures/task-review-assignment.json";
 const state = vi.hoisted(() => ({ detail: undefined as TaskDetail | undefined, error: "", offline: "", project: "orchard", locale: "en" as "en" | "ru", projected: false, classify: vi.fn(), quickReview: vi.fn(), submit: vi.fn(), teamRead: vi.fn(), teamLive: vi.fn(), teamListed: vi.fn(), setTeamFailure: (_failed: boolean) => {}, read: vi.fn(), setLinkError: (_message: string) => {} }));
 vi.mock("../../i18n", async (original) => {
@@ -12,7 +14,10 @@ vi.mock("../../i18n", async (original) => {
   return { ...module, tr: (source: string, ...args: import("../../i18n").TranslationArgument[]) =>
     module.translateWithCatalog(catalog, state.locale, source, ...args) };
 });
-vi.mock("../../bridge", async (original) => ({ ...await original<typeof import("../../bridge")>(), onTaskExecutors: async () => () => {}, attachmentPin: vi.fn(), attachmentUnpin: vi.fn(), inTauri: () => false, openTaskAttachment: vi.fn(), readTaskDetails: vi.fn(), classifyTaskReview: state.classify, changeTaskQuickReview: state.quickReview }));
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), convertFileSrc: (path: string) => "asset://localhost/" + path,
+}));
+vi.mock("../../bridge", async (original) => ({ ...await original<typeof import("../../bridge")>(), onTaskExecutors: async () => () => {}, attachmentPin: vi.fn(), attachmentUnpin: vi.fn(), inTauri: () => false, openTaskAttachment: vi.fn(), readTaskAttachment: vi.fn(), readTaskDetails: vi.fn(), classifyTaskReview: state.classify, changeTaskQuickReview: state.quickReview }));
 vi.mock("../../store/ui", () => ({ selected: () => undefined, setMenu: vi.fn(), setDetailTab: vi.fn(), setSelectedKey: vi.fn() }));
 vi.mock("../../store/taskBoard", () => ({ writingTask: () => undefined, setWritingTask: vi.fn() }));
 vi.mock("../../store/taskAssignment", () => ({ openTaskAssignment: vi.fn() }));
@@ -35,7 +40,6 @@ vi.mock("../../store/tasks", async () => {
   state.setLinkError = setLinkError;
   return { tasks: { error: () => linkError() || state.offline, project: () => state.project } };
 });
-vi.mock("../../store/taskFiles", () => ({ taskFileCard: vi.fn(), taskFiles: {} }));
 vi.mock("../../store/taskNavigation", () => ({ taskRenameRequest: () => undefined, setTaskRenameRequest: vi.fn(), taskDescriptionRequest: () => undefined, setTaskDescriptionRequest: vi.fn() }));
 vi.mock("../../store/taskEditor", () => ({ taskEditor: {
   view: () => ({ project: state.project, task: state.detail?.uuid, mode: "note", recovery: false }),
@@ -60,7 +64,7 @@ vi.mock("../../store/teams", async () => {
 vi.mock("../teams/team-navigation", () => ({ openTeamPage: vi.fn() }));
 vi.mock("./TaskWorkflow", () => ({ TaskWorkflow: () => null }));
 vi.mock("./TaskTitle", () => ({ TaskTitle: () => null }));
-vi.mock("./TaskInput", () => ({ TaskInput: () => null }));
+vi.mock("./TaskInput", () => ({ TaskInput: () => document.createElement("textarea") }));
 vi.mock("../sessions/Activity", () => ({ Body: () => null }));
 import { TaskInspector } from "./TaskInspector";
 import { TaskId } from "./TaskShortcuts";
@@ -70,17 +74,60 @@ import { reviewOutcome } from "./TaskReviewOutcome";
 const tick = async () => { for (let n = 0; n < 15; n++) await Promise.resolve(); };
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.replaceChildren(); state.error = ""; state.offline = ""; state.project = "orchard"; state.locale = "en"; state.projected = false; state.read.mockReset(); state.classify.mockReset(); state.quickReview.mockReset(); state.submit.mockReset(); state.teamRead.mockReset(); state.teamLive.mockReset(); state.teamListed.mockReset(); state.setTeamFailure(false); state.setLinkError(""); });
-function mount(reviewRow?: unknown, projected = false) {
+function mount(reviewRow?: unknown, projected = false, extra: Partial<Pick<TaskDetail, "files" | "unknownAttempts">> = {}) {
   const task = taskItem(reviewRow ?? { uuid: "task", id: "T-234567", stage: "active", writable: false });
   const execution = reviewRow ? undefined : { requirement: 3, attempts: 1, current: null, conflict: false, has_unknown: true, has_unexplained: false };
   state.detail = { ...task, execution,
-    files: [], log: [], total: 0, started: false, dispatch: "", unknownAttempts: [] };
+    files: [], log: [], total: 0, started: false, dispatch: "", unknownAttempts: [], ...extra };
   state.projected = projected;
   const host = document.createElement("div"); document.body.append(host);
   const project = projected ? state.project : "orchard";
   dispose = render(() => createComponent(TaskInspector, { project, task, executorAvailable: false, openExecutor: vi.fn() }), host);
   return host;
 }
+it("releases a thumbnail on disable without replacing the draft, unknown-attempt decision or Open action", async () => {
+  await settingsReady;
+  const enable = (on: boolean) => setExtensionEnabled("tasks.image-previews", on);
+  const bridge = await import("../../bridge");
+  const native = vi.spyOn(bridge, "inTauri").mockReturnValue(true);
+  const meta = { name: "result.png", mime: "image/png", size: 12, reference: "", sha256: "a".repeat(64) };
+  const source = { entry: null, file: 1, meta };
+  const file = { source, name: meta.name, mime: meta.mime, bytes: 12, thumbnail: false, path: "" };
+  const path = "cache/fixture/result.png";
+  const read = vi.mocked(bridge.readTaskAttachment).mockResolvedValue({ ...file, path, thumbnail: true });
+  try {
+    await enable(false);
+    const host = mount(undefined, false, { files: [file], unknownAttempts: ["attempt"] });
+    const draft = host.querySelector("textarea")!;
+    const decision = host.querySelector(".tv-blocker button")!;
+    const open = host.querySelector<HTMLButtonElement>(".tasks-files button")!;
+    draft.value = "Draft text";
+    await tick();
+    expect(decision.textContent).toContain("Abandon attempt");
+    expect(open.textContent).toContain("result.png");
+    expect(read).not.toHaveBeenCalled();
+    await enable(true);
+    await tick();
+    expect(read).toHaveBeenCalledExactlyOnceWith("orchard", "task", source);
+    expect(bridge.attachmentPin).toHaveBeenCalledExactlyOnceWith(path);
+    expect(host.querySelector(".tasks-file-preview")?.getAttribute("src")).toContain(path);
+    await enable(false);
+    expect(bridge.attachmentUnpin).toHaveBeenCalledExactlyOnceWith(path);
+    expect(host.querySelector(".tasks-file-preview")).toBeNull();
+    expect(host.querySelector("textarea")).toBe(draft);
+    expect(draft.value).toBe("Draft text");
+    expect(host.querySelector(".tv-blocker button")).toBe(decision);
+    expect(host.querySelector(".tasks-files button")).toBe(open);
+    open.click();
+    await tick();
+    expect(bridge.openTaskAttachment).toHaveBeenCalledExactlyOnceWith(path);
+    expect(host.querySelector(".tasks-file-preview")).toBeNull();
+  } finally {
+    native.mockRestore();
+    await enable(true);
+  }
+});
+
 it("copies the visible ID and returns to the current Activity even with an unavailable executor", async () => {
   const ui = await import("../../store/ui");
   const bridge = await import("../../bridge");

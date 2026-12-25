@@ -216,6 +216,9 @@ fn slot(group: Group) -> usize {
 struct Hub {
     settings: Settings,
     shown: bool,
+    /// The inventory badge and the panel are both absent. The owner still
+    /// needs the current target to settle stops already accepted for it.
+    suspended: bool,
     /// The session the webview follows; shown only while Processes is enabled.
     wanted: Option<ProcessTarget>,
     /// The topic follow that succeeded, if any.
@@ -435,6 +438,9 @@ impl Hub {
     }
 
     fn archive_call(&mut self) -> Option<ArchiveCall> {
+        if self.suspended {
+            return None;
+        }
         let target = self.target().cloned().filter(|target| target.archived())?;
         if self.value.is_some() || self.archive_read.is_some() {
             return None;
@@ -475,7 +481,9 @@ impl Hub {
             self.value_key = key;
         }
         // An archived session is shown without a follow (`ARCHIVED`).
-        let follows = next.as_ref().filter(|target| !target.archived());
+        let follows = next
+            .as_ref()
+            .filter(|target| !self.suspended && !target.archived());
         let keep =
             matches!((&self.subscribed, follows), (Some(old), Some(new)) if old.same_follow(new));
         if !keep {
@@ -658,7 +666,7 @@ impl Hub {
     /// `requestOutput` (183-192): the current process's output, when due.
     fn output_call(&mut self, now: u64, forced: bool, allowed: bool) -> Option<OutputCall> {
         let target = self.target()?.clone();
-        if !self.shown || !target.online || self.output.reading.is_some() {
+        if self.suspended || !self.shown || !target.online || self.output.reading.is_some() {
             return None;
         }
         let id = self.current.clone()?;
@@ -906,10 +914,20 @@ impl ProcessHub {
     /// The session the tab shows, or none (`setSession`). The same session
     /// again follows its topic again when its follow was refused or ended.
     pub fn follow(&self, target: Option<ProcessTarget>) {
+        self.present(target, false);
+    }
+
+    /// Hiding the presentation releases its reads. A different identity or
+    /// the service opt-out still retires unsent stops through the usual reset.
+    fn present(&self, target: Option<ProcessTarget>, suspended: bool) {
         let now = self.now();
         let mut hub = self.lock();
         if hub.closed {
             return;
+        }
+        hub.suspended = suspended;
+        if suspended {
+            hub.last = None;
         }
         hub.wanted = target;
         let moved = hub.retarget(&self.0.deps, now);
@@ -974,7 +992,7 @@ impl ProcessHub {
     pub fn select(&self, key: &str, ids: Vec<String>, current: Option<String>) {
         let now = self.now();
         let mut hub = self.lock();
-        if hub.closed || hub.identity != key {
+        if hub.closed || hub.suspended || hub.identity != key {
             return;
         }
         let mut selected: Vec<String> = Vec::new();
@@ -1002,7 +1020,11 @@ impl ProcessHub {
     pub fn stop(&self, key: &str, ids: &[String]) {
         let now = self.now();
         let mut hub = self.lock();
-        if hub.closed || hub.identity != key || hub.selected_ids() != ids || !hub.control().enabled
+        if hub.closed
+            || hub.suspended
+            || hub.identity != key
+            || hub.selected_ids() != ids
+            || !hub.control().enabled
         {
             return;
         }
@@ -1069,7 +1091,7 @@ impl ProcessHub {
         let now = self.now();
         let epoch = (self.0.deps.epoch)();
         let mut hub = self.lock();
-        if !hub.changed {
+        if hub.suspended || !hub.changed {
             return None;
         }
         hub.changed = false;
@@ -1157,7 +1179,7 @@ impl ProcessHub {
             .0
             .wake
             .wait_while(self.lock(), |hub| {
-                !hub.closed && !(hub.shown && hub.target().is_some())
+                !hub.closed && !(hub.shown && !hub.suspended && hub.target().is_some())
             })
             .unwrap_or_else(PoisonError::into_inner);
         !hub.closed
@@ -1305,8 +1327,16 @@ impl ProcessHub {
 }
 
 #[tauri::command]
-pub fn processes_follow(hub: tauri::State<'_, ProcessHub>, target: Option<ProcessTarget>) {
-    hub.follow(target);
+pub fn processes_follow(
+    hub: tauri::State<'_, ProcessHub>,
+    target: Option<ProcessTarget>,
+    suspended: Option<bool>,
+) {
+    if suspended == Some(true) {
+        hub.present(target, true);
+    } else {
+        hub.follow(target);
+    }
 }
 
 #[tauri::command]
@@ -1557,6 +1587,60 @@ mod tests {
         lock(&hub.0.hub).changed = true;
         hub.take_view()
             .unwrap_or_else(|| lock(&hub.0.hub).last.clone().unwrap())
+    }
+
+    #[test]
+    fn suspended_panel_never_reads_live_or_archived_processes() {
+        let (hub, fake) = hub();
+        hub.present(Some(target()), true);
+        hub.settings(Settings {
+            enabled: true,
+            ..Settings::default()
+        });
+        hub.shown(true);
+        hub.observe(&mut state(vec![process("p1", "running", "hook")]));
+        hub.tick();
+        stop(&hub);
+        hub.present(Some(archived_target()), true);
+        assert!(hub.take_view().is_none());
+        assert!(lock(&fake.follows).is_empty());
+        assert!(lock(&fake.calls).is_empty());
+        hub.follow(Some(archived_target()));
+        assert_eq!(lock(&fake.calls).len(), 1);
+        assert!(hub.take_view().is_some());
+    }
+
+    #[test]
+    fn panel_suspension_releases_reads_but_keeps_an_accepted_stop_and_its_receipt() {
+        let (hub, fake) = hub();
+        enabled(&hub);
+        hub.observe(&mut state(vec![
+            process("p1", "running", "hook"),
+            process("p2", "running", "hook"),
+        ]));
+        select(&hub, &["p1", "p2"], "p1");
+        *lock(&fake.hold) = true;
+        stop(&hub);
+        hub.present(Some(target()), true);
+        assert_eq!(*lock(&fake.follows), ["+run:run-1", "-run:run-1"]);
+        select(&hub, &["p2"], "p2");
+        assert_eq!(run_held(&fake), 1);
+        assert_eq!(run_held(&fake), 1);
+        assert_eq!(*lock(&fake.stops), ["p1", "p2"]);
+        assert!(lock(&fake.refreshes).is_empty());
+        assert!(hub.take_view().is_none());
+        hub.follow(Some(target()));
+        let view = hub.take_view().unwrap();
+        assert_eq!(view.selected, ["p1", "p2"]);
+        assert_eq!(
+            view.stop_notice,
+            "Stop requested for 2 process(es). Waiting for completion."
+        );
+        assert_eq!(run_held(&fake), 0);
+        assert_eq!(
+            *lock(&fake.follows),
+            ["+run:run-1", "-run:run-1", "+run:run-1"]
+        );
     }
 
     #[test]

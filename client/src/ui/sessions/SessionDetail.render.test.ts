@@ -37,6 +37,8 @@ vi.mock("../../bridge", async (original) => {
   };
   return {
     ...bridge,
+    processesFollow: vi.fn(bridge.processesFollow), processesShown: vi.fn(bridge.processesShown),
+    processesStop: vi.fn(bridge.processesStop),
     sessionFolderOpen: withDesktop(bridge.sessionFolderOpen), copyText: withDesktop(bridge.copyText),
     composerEdit: withDesktop(bridge.composerEdit), sendMessage: withDesktop(bridge.sendMessage),
     composerRemoveWaiting: withDesktop(bridge.composerRemoveWaiting),
@@ -70,7 +72,9 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
 import * as bridge from "../../bridge";
 import { App } from "../../App";
-import { receive, activity } from "../../store/session";
+import { receive, activity, processesTarget } from "../../store/session";
+import { processes, processViewKey } from "../../store/processes";
+import { setExtensionEnabled } from "../../extensions/registry";
 import { composer } from "../../store/composer";
 import { selected, setSelectedKey, setDetailTab, detailTab, setSubagentOpen, setMenu, menu, setStateFilter, setSearch, now, setNow } from "../../store/ui";
 import { inspectorTab, type InspectorTab } from "../../store/inspector";
@@ -82,7 +86,7 @@ import { archive } from "../../store/archive";
 import { terminal } from "../../store/terminal";
 import { clearSearchPreview, setSearchPreview, searchPreview } from "../../store/searchSelection";
 import type { SearchHit } from "../../store/content-search-model";
-import { emptyBatch, type ComposerView, type LocalMessage, type ViewRow } from "../../types";
+import { emptyBatch, type ComposerView, type LocalMessage, type ProcessesView, type ViewRow } from "../../types";
 import { draftKey } from "../../store/draftKeys";
 import { activityTexts } from "./activity-virtual";
 import contact from "../../../core/src/teams/fixtures/person-lead-contact.json";
@@ -142,6 +146,77 @@ async function open(row: ViewRow, tab: "activity" | "processes" | "terminal" = "
   activity.applyActivity([{ computer: "", key: key.slice(1), kind: "state", payload: { rev: 1, value: { run_id: row.run_id, conversation_id: row.conversation_id, activity: "idle", phase: "idle", activity_summary: "Ready" } } }]);
   return key;
 }
+
+it("releases the Processes presentation without changing the service opt-in or resending a stop", async () => {
+  const id = "session.processes";
+  onTestFinished(async () => { await setExtensionEnabled(id, true); });
+  await setExtensionEnabled(id, false);
+  const row = fixtureRow();
+  await open(row);
+  const tab = () => host.querySelector<HTMLButtonElement>('[data-tab="processes"]');
+  expect(tab()).toBeNull();
+  expect(bridge.processesFollow).not.toHaveBeenCalled();
+  expect(bridge.processesShown).not.toHaveBeenCalledWith(true);
+  setDetailTab("processes");
+  expect(detailTab()).toBe("activity");
+  await setExtensionEnabled(id, true);
+  expect(bridge.processesFollow).toHaveBeenLastCalledWith(expect.objectContaining({ name: row.name }), false);
+  const key = processViewKey(processesTarget()!);
+  const view: ProcessesView = {
+    key, count: 1, busy: false, failed: null, notes: "", summary: "Running", summary_tooltip: "",
+    current: "p1", selected: ["p1"], groups: [], detail: null,
+    stop: { label: "Stop selected", enabled: true, tooltip: "" }, stop_notice: "",
+  };
+  receive({ ...emptyBatch(), processes_view: view });
+  expect(tab()?.textContent).toBe("Processes (1)");
+  expect(bridge.processesShown).not.toHaveBeenCalledWith(true);
+  tab()!.click(); await vi.dynamicImportSettled(); await flush();
+  expect(bridge.processesShown).toHaveBeenLastCalledWith(true);
+  host.querySelector<HTMLButtonElement>(".proc-summary button")!.click();
+  expect(bridge.processesStop).toHaveBeenCalledExactlyOnceWith(key, ["p1"]);
+
+  const delayedMenu = vi.fn();
+  processes.requestMenu("p2", delayedMenu);
+  await setExtensionEnabled(id, false);
+  expect(flag("processes/enabled")).toBe(true);
+  expect(detailTab()).toBe("activity");
+  expect(bridge.processesShown).toHaveBeenLastCalledWith(false);
+  expect(bridge.processesFollow).toHaveBeenLastCalledWith(expect.objectContaining({ name: row.name }), true);
+  expect(host.querySelector(".proc-tab")).toBeNull();
+  receive({ ...emptyBatch(), processes_view: { ...view, selected: ["p2"] } });
+  expect(processes.view()).toBeUndefined();
+  await setExtensionEnabled(id, true);
+  expect(detailTab()).toBe("activity");
+  expect(bridge.processesFollow).toHaveBeenLastCalledWith(expect.objectContaining({ name: row.name }), false);
+  receive({ ...emptyBatch(), processes_view: { ...view, selected: ["p2"], stop_notice: "Stop requested" } });
+  expect(delayedMenu).not.toHaveBeenCalled();
+  tab()!.click(); await vi.dynamicImportSettled(); await flush();
+  expect(host.querySelector(".proc-tab")?.textContent).toContain("Stop requested");
+  expect(bridge.processesStop).toHaveBeenCalledTimes(1);
+});
+
+it("suspends the process count and output while the window is hidden and releases both with the detail", async () => {
+  let hidden = false;
+  const listeners = new Set<() => void>();
+  const visibility = vi.spyOn(bridge.windowVisibility, "hidden").mockImplementation(() => hidden);
+  const listen = vi.spyOn(bridge.windowVisibility, "onChange").mockImplementation(fn => {
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
+  });
+  onTestFinished(() => { listen.mockRestore(); visibility.mockRestore(); });
+  await open(fixtureRow(), "processes");
+  expect(processesTarget()).not.toBeNull();
+  hidden = true; listeners.forEach(fn => fn());
+  expect(processesTarget()).toBeNull();
+  expect(bridge.processesShown).toHaveBeenLastCalledWith(false);
+  hidden = false; listeners.forEach(fn => fn());
+  expect(processesTarget()).not.toBeNull();
+  expect(bridge.processesShown).toHaveBeenLastCalledWith(true);
+  dispose?.(); dispose = undefined;
+  expect(processesTarget()).toBeNull();
+  expect(bridge.processesShown).toHaveBeenLastCalledWith(false);
+  expect(listeners.size).toBe(0);
+});
 
 it("keeps the Codex installer visible in Activity only while the same session is updating", async () => {
   const row: ViewRow = { ...fixtureRow(), status: "working", caption: "Updating Codex", phase: "working", conversation_id: "" };

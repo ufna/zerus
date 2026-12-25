@@ -111,8 +111,11 @@ const JOURNAL_BOUNDS: &str = "SELECT
 
 /// The oldest and newest retained `seq` (0 when the journal is empty).
 pub(crate) fn bounds(db: &Connection) -> Result<(i64, i64)> {
+    journal_bounds(db).map_err(|e| e.to_string())
+}
+
+pub(super) fn journal_bounds(db: &Connection) -> rusqlite::Result<(i64, i64)> {
     db.query_row(JOURNAL_BOUNDS, [], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(|e| e.to_string())
 }
 
 /// The journal names with rows after `after`, from at most `limit` rows.

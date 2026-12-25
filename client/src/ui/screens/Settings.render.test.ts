@@ -95,6 +95,16 @@ it("keeps the existing built-ins on by default and stores each switch independen
   }
 });
 
+it("keeps an exact search destination for each grouped extension", async () => {
+  await settingsReady;
+  mount();
+  type(find(".set-sidebar input"), "Observed timing in Teams");
+  find(".set-result").click();
+  await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("teams.observed-timing"));
+  expect(find("[data-found]")?.closest(".set-group")?.querySelector("h3")?.textContent).toBe("Tasks and Teams");
+  expect(document.querySelectorAll(".extension-setting [role=switch]")).toHaveLength(extensionIds.length);
+});
+
 it("keeps default-on extensions inactive if device preferences were unavailable", async () => {
   await settingsReady;
   vi.spyOn(preferences, "settingsAvailable").mockReturnValue(false);

@@ -183,6 +183,85 @@ class SearchIndex(unittest.TestCase):
         self.assertEqual(third["results"][0]["message_id"], "new-turn")
         self.assertEqual(third["fallback"]["results"][0]["message_id"], "new-turn")
 
+    def test_activity_pages_keep_exact_prior_conversations_and_reject_retired_rows(self):
+        identity, archive, transcript = self.archive_fixture()
+        transcript.write_text("")
+        record = json.loads(archive.read_text())
+        record.update(journal_name="codex/example/original", cleared_conversations=["previous"])
+        archive.write_text(json.dumps(record))
+        journal = self.state / "events.sqlite3"
+        with closing(sqlite3.connect(journal)) as db, db:
+            db.executescript("""
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+                WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<50000)
+                INSERT INTO events SELECT i,'codex/other/'||(i%10000),'other','{"type":"Stop","detail":"needle foreign"}' FROM n;
+            """)
+            for i in range(160):
+                event = dict(type="PostToolUse", tool="Read", detail=f"needle result {i}", at=i+1,
+                             message_id=f"result-{i}", private_data="hidden fixture field")
+                db.execute("UPDATE events SET name=?,conversation=?,payload=? WHERE seq=?",
+                           (record["journal_name"], "previous" if i % 2 else identity["conversation_id"],
+                            json.dumps(event), 250 * i + 1))
+        self.warm_source(messages=160)
+        first = self.indexed(limit=16)
+        self.assertEqual([r["message_id"] for r in first["results"]], [f"result-{i}" for i in range(159, 143, -1)])
+        self.assertLessEqual(first["proof"]["files"], 3)
+        self.assertEqual(first["proof"]["records"], 16)
+        self.assertNotIn("hidden fixture field", json.dumps(first))
+        self.assertNotIn(b"hidden fixture field", (self.state / "content-search-v1/index.sqlite3").read_bytes())
+        with closing(sqlite3.connect(journal)) as db, db:
+            db.execute("DELETE FROM events WHERE seq<=?", (250 * 143 + 1,))
+        retired = self.indexed(limit=16, cursor=first["next_cursor"])
+        self.assertEqual(retired["results"], [])
+        self.assertTrue(retired["truncated"])
+        self.assertEqual(retired["unavailable_sessions"], 1)
+
+    def test_completed_v1_archive_requeues_only_when_its_activity_proof_is_missing_or_stale(self):
+        identity, _, _ = self.archive_fixture()
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
+            db.executescript("""
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+            """)
+            event = dict(type="Stop", detail="archived activity sample", message_id="original", at=7)
+            db.execute("INSERT INTO events VALUES(1,?,?,?)",
+                       (identity["name"], identity["conversation_id"], json.dumps(event)))
+        self.warm_source(messages=2)
+        index = self.state / "content-search-v1/index.sqlite3"
+        for legacy_write in ["DELETE FROM activity_heads", "UPDATE input_cursors SET cursor=json_set(cursor,'$.seq',2)"]:
+            with closing(sqlite3.connect(index)) as db, db:
+                self.assertEqual(db.execute("SELECT done FROM catalog_queue").fetchall(), [(1,)])
+                db.execute(legacy_write)
+            blocked = self.indexed(query="activity sample")
+            self.assertEqual(blocked["results"], [])
+            self.assertTrue(blocked["truncated"])
+            self.assertEqual(blocked["unavailable_sessions"], 1)
+            for _ in range(12):
+                caught_up = self.invoke("--index-catchup")
+                if caught_up["status"]["catalog"]["pending_paths"] == 0:
+                    break
+            restored = self.indexed(query="activity sample")
+            self.assertEqual([r["message_id"] for r in restored["results"]], ["original"])
+
+    @unittest.skipIf(os.name == "nt", "Unix symlink fixture")
+    def test_activity_fallback_does_not_follow_a_replaced_journal_link(self):
+        identity, _, _ = self.fixture()
+        foreign = self.root / "other.sqlite3"
+        with closing(sqlite3.connect(foreign)) as db, db:
+            db.executescript("""
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+            """)
+            db.execute("INSERT INTO events VALUES(1,?,?,?)",
+                       (identity["name"], identity["conversation_id"],
+                        json.dumps(dict(type="Stop", detail="other journal content", at=7))))
+        (self.state / "events.sqlite3").symlink_to(foreign)
+        reply = self.indexed(query="other journal")
+        self.assertEqual(reply["results"], [])
+        self.assertEqual(reply["fallback"]["results"], [])
+        self.assertGreater(reply["fallback"]["unavailable_sessions"], 0)
+
     def test_indexed_kimi_uses_the_exact_unique_public_wire_without_an_engine(self):
         identity, binding, _ = self.fixture()
         binding.unlink()
@@ -238,6 +317,40 @@ class SearchIndex(unittest.TestCase):
         self.assertEqual(reply["status"]["coverage"]["messages"], 0)
         raw = (self.state / "content-search-v1" / "index.sqlite3").read_bytes()
         self.assertNotIn(b"PRIVATE_BINDING_BODY_NEVER_STAGED", raw)
+
+    def test_activity_writer_can_keep_its_transaction_through_catchup_and_search(self):
+        identity, _, transcript = self.archive_fixture()
+        transcript.write_text("")
+        with closing(sqlite3.connect(self.state / "events.sqlite3", isolation_level=None)) as writer:
+            writer.executescript("""
+                PRAGMA journal_mode=DELETE;
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+            """)
+            event = dict(type="AgentMessage", detail="needle committed", message_id="visible", at=7)
+            writer.execute("INSERT INTO events VALUES(1,?,?,?)",
+                           (identity["name"], identity["conversation_id"], json.dumps(event)))
+            self.invoke("--index-discover")
+            # The worker must return while the writer still owns the file.
+            # A temporary lock cannot mark this archive permanently done.
+            writer.execute("BEGIN EXCLUSIVE")
+            blocked = self.invoke("--index-catchup")
+            self.assertTrue(writer.in_transaction)
+            self.assertEqual(blocked["status"]["catalog"]["pending_paths"], 1)
+            self.assertEqual(blocked["status"]["coverage"]["messages"], 0)
+            writer.rollback()
+
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            writer.execute("BEGIN IMMEDIATE")
+            event.update(detail="needle uncommitted", message_id="private")
+            writer.execute("UPDATE events SET payload=? WHERE seq=1", (json.dumps(event),))
+            self.warm_source(messages=1)
+            page = self.indexed()
+            self.assertEqual([row["message_id"] for row in page["results"]], ["visible"])
+            self.assertNotIn("uncommitted", json.dumps(page))
+            self.assertTrue(writer.in_transaction)
+            writer.commit()
+            self.assertEqual(self.indexed()["results"], [])
 
 
 if __name__ == "__main__":

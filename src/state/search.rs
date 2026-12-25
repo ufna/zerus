@@ -328,13 +328,30 @@ fn search_with_bytes(
     bindings.truncate(MAX_SESSIONS);
     let journal_path = directory.join("events.sqlite3");
     let db = if journal_path.exists() {
-        Connection::open_with_flags(&journal_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
+        // The fallback must not reopen an Activity source through a link
+        // that the indexed owner refused. Resolve only the state directory.
+        crate::platform::canonical(directory).ok().and_then(|state| {
+            let mut db = Connection::open_with_flags(
+                state.join("events.sqlite3"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            ).ok()?;
+            // Share the original 300 ms wait across this whole fallback.
+            // SQLite resets its retry counter for each new statement.
+            let mut deadline = None;
+            db.busy_handler(Some(move |_| {
+                let now = std::time::Instant::now();
+                let until = *deadline.get_or_insert(now + Duration::from_millis(300));
+                if now >= until {
+                    return false;
+                }
+                std::thread::sleep((until - now).min(Duration::from_millis(5)));
+                true
+            })).ok()?;
+            Some(db)
+        })
     } else {
         None
     };
-    if let Some(db) = &db {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(300));
-    }
     // DeepSeek history stays in its native engine: one exact query per host.
     let native: Vec<&Value> = bindings.iter().filter(|record| record["backend"] == "dsh").collect();
     let native = if native.is_empty() { BTreeMap::new() } else { dsh::history_search(&native, query, limit.min(20)) };
@@ -371,9 +388,11 @@ fn search_with_bytes(
         }
         if let Some(db) = &db {
             if search.journal(record, db).is_err() {
+                search.truncated = true;
                 search.unavailable(record);
             }
         } else if journal_path.exists() {
+            search.truncated = true;
             search.unavailable(record);
         }
         // Latest snapshots remain useful if a provider removed old history.
@@ -934,6 +953,32 @@ mod tests {
         );
         kimi["agentId"] = json!("child");
         assert!(provider_event("kimi", &kimi).is_none());
+    }
+
+    #[test]
+    fn fallback_shares_a_lock_wait_and_keeps_each_other_public_source() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("history.jsonl");
+        json_lines(&path, &[json!({"type":"event_msg","timestamp":1,
+            "payload":{"type":"user_message","message":"needle transcript"}})]);
+        let db = Connection::open(temporary.path().join("events.sqlite3")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=DELETE;
+            CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+            BEGIN EXCLUSIVE;").unwrap();
+        let records = (0..32).map(|id| {
+            let mut binding = record(&path);
+            binding["name"] = json!(format!("codex/example/{id}"));
+            binding["last_message"] = json!("needle snapshot");
+            binding
+        }).collect();
+        let start = std::time::Instant::now();
+        let reply = search(temporary.path(), records, "needle", 100).unwrap();
+        // A per-binding wait takes at least 9.6 s under this held lock.
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!db.is_autocommit());
+        assert_eq!(reply["unavailable_sessions"], 32);
+        assert_eq!(reply["truncated"], true);
+        assert_eq!(reply["results"].as_array().unwrap().len(), 64);
     }
 
     #[test]

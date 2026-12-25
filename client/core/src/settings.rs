@@ -328,6 +328,11 @@ pub const KEYS: &[Key] = &[
     client("extensions/overview.machines", Kind::Flag(true)),
     client("extensions/overview.account-limits", Kind::Flag(true)),
     client("extensions/activity.tool-media", Kind::Flag(true)),
+    client("extensions/session.processes", Kind::Flag(true)),
+    client("extensions/composer.recording", Kind::Flag(true)),
+    client("extensions/activity.task-links", Kind::Flag(true)),
+    client("extensions/tasks.image-previews", Kind::Flag(true)),
+    client("extensions/teams.observed-timing", Kind::Flag(true)),
     client("workspace/inspectorOpen", Kind::AutoFlag),
     client(
         "workspace/inspectorTab",

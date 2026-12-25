@@ -1,7 +1,7 @@
 import { priorities } from "./catalogStart";
 import { desktopService } from "./desktopService";
 import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
-import { activityPort, composerTab, inspectSubagentActivity, processesFollow, processesShown, windowVisibility } from "../bridge";
+import { activityPort, composerTab, inspectSubagentActivity, processesFollow, processesShown } from "../bridge";
 import { applyBatch, catalog, computerConnected, computerFresh, computerOffline, onReplaced, orderedRows, setDraftKeys } from "./catalog";
 import { delivering, liveDraftKey } from "./draftKeys";
 import { composer, draftKey } from "./composer";
@@ -21,7 +21,8 @@ import { activityReadOnly, shellSession } from "./activitySource";
 import { activeSend, compactRows, detailTab, matchesFilter, page, selected, selectedKey, setActiveSend, setCompactRows, setDetailTab, setReadSelectionKey, setSelectedKey, subagentOpen } from "./ui";
 import { startScreens } from "./screens";
 import { documentVisibility, pageHidden } from "./visibility";
-import { processes, trackFollow, trackShown } from "./processes";
+import { processes, processViewKey, trackFollow, trackShown } from "./processes";
+import { processPanel } from "../ui/sessions/process-panel";
 import type { Batch, ComposerEvent, ProcessTarget } from "../types";
 import { isRetiredAgy } from "../ui/sessions/types";
 
@@ -97,7 +98,10 @@ export function receive(b: Batch) {
   if (b.teams?.length) teams.apply(b.teams);
   // A task change is what the team's queue view is read again for.
   if (b.tasks?.length) void teams.tasksChanged().catch(() => {});
-  if (b.processes_view) processes.apply(b.processes_view);
+  if (b.processes_view) {
+    const target = processesTarget();
+    if (target && processViewKey(target) === b.processes_view.key) processes.apply(b.processes_view);
+  }
   if (b.composer || b.draft_keys) batch(() => receiveDrafts(b));
   for (const e of b.composer_events ?? []) composerEvent(e);
 }
@@ -181,18 +185,12 @@ createRoot(() => {
   });
 });
 
-// The Processes tab follows the selected session while Settings > Processes
-// is on (Qt polls nothing while it is off); output reads and the busy
-/** The session the Processes tab follows, as last sent to the hub; null while it follows none. */
+/** The session whose process inventory is visible, including the tab count. */
 const [processesTarget, setProcessesTarget] = createSignal<ProcessTarget | null>(null);
 export { processesTarget };
-// indicator run only while the tab shows in a shown window.
-const [windowHidden, setWindowHidden] = createSignal(windowVisibility.hidden());
-windowVisibility.onChange(() => setWindowHidden(windowVisibility.hidden()));
 createRoot(() => {
-  const enabled = () => flag("processes/enabled");
   trackFollow({
-    enabled, selected,
+    enabled: () => flag("processes/enabled"), reading: processPanel.reading, selected,
     facts: (s) => {
       const host = followedFor(s.key).value?.host_generation;
       return {
@@ -201,9 +199,15 @@ createRoot(() => {
         inspectFailed: activity.target()?.id === s.key && !!activity.error(),
       };
     },
-    follow: (target) => { setProcessesTarget(target); processesFollow(target); },
+    follow: (target, suspended) => {
+      const prior = untrack(processesTarget);
+      if (suspended || !prior || !target || processViewKey(prior) !== processViewKey(target)) processes.release();
+      setProcessesTarget(suspended ? null : target);
+      processesFollow(target, suspended);
+    },
   });
-  trackShown({ enabled, selected: () => !!selected(), page, tab: detailTab, hidden: windowHidden, shown: processesShown });
+  trackShown({ enabled: processPanel.showing, selected: () => !!selected(), page, tab: detailTab,
+    hidden: () => !processPanel.reading(), shown: processesShown });
 });
 
 // `?select=<session name>` opens that session once it is listed (screenshots, scripted measurements).
