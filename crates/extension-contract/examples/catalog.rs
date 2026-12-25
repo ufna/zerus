@@ -7,8 +7,9 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zerus_extension_contract::{
-    verify_signed_catalog, Catalog, CatalogEdition, Error, Preview, SignedCatalog, Withdrawal,
-    MAX_BYTES, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS,
+    verify_catalog_target, verify_signed_catalog, Catalog, CatalogCheckpoint, CatalogEdition,
+    Error, Preview, SignedCatalog, Withdrawal, MAX_BYTES, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES,
+    MAX_WITHDRAWALS,
 };
 
 const USAGE: &str = "catalog build NAMESPACE [MANIFEST.json ...] [--withdraw OLD.json] ...\n\
@@ -17,7 +18,8 @@ const USAGE: &str = "catalog build NAMESPACE [MANIFEST.json ...] [--withdraw OLD
                      catalog seal CATALOG.json PUBLIC_KEY_HEX SIGNATURE_HEX\n\
                      catalog edition-payload CATALOG.json PUBLIC_KEY SEQUENCE ISSUED_AT EXPIRES_AT [NEXT_KEY]\n\
                      catalog edition-seal CATALOG.json PUBLIC_KEY SEQUENCE ISSUED_AT EXPIRES_AT SIGNATURE [NEXT_KEY NEXT_SIGNATURE]\n\
-                     catalog verify SIGNED.json PUBLIC_KEY_HEX";
+                     catalog verify SIGNED.json PUBLIC_KEY_HEX\n\
+                     catalog verify-target SIGNED.json NAMESPACE PUBLIC_KEY_HEX [LAST_SEQUENCE LAST_SHA256]";
 const MAX_ARGS: usize = 2 + MAX_CATALOG_PACKAGES + 2 * MAX_WITHDRAWALS;
 
 #[derive(Serialize)]
@@ -175,17 +177,54 @@ fn edition(args: &[OsString], seal: bool) -> Result<Vec<u8>> {
     })
 }
 
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Invalid)?
+        .as_secs())
+}
+
 fn verify(path: &OsStr, key: &str) -> Result<Vec<u8>> {
     let (catalog, edition) = verify_signed_catalog(&file(path, MAX_CATALOG_BYTES)?, key)?;
     if let Some(window) = &edition {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Invalid)?;
-        if !window.is_current(now.as_secs()) {
+        if !window.is_current(now()?) {
             return Err(Error::Invalid.into());
         }
     }
     summary(catalog, Some(key), edition)
+}
+
+// The repository client verifies metadata and target bytes independently.
+// This command has no network access and cannot change the selected publisher.
+fn verify_target(args: &[OsString]) -> Result<Vec<u8>> {
+    let [path, namespace, key, checkpoint @ ..] = args else {
+        return Err(Failure::Usage);
+    };
+    let previous = match checkpoint {
+        [] => None,
+        [sequence, digest] => {
+            let digest = argument(digest)?;
+            if digest.bytes().any(|b| b.is_ascii_uppercase()) {
+                return Err(Error::Invalid.into());
+            }
+            let mut sha256 = [0; 32];
+            hex::decode_to_slice(digest, &mut sha256).map_err(|_| Error::Invalid)?;
+            Some(CatalogCheckpoint {
+                sequence: decimal(sequence)?,
+                sha256,
+            })
+        }
+        _ => return Err(Failure::Usage),
+    };
+    let key = argument(key)?;
+    let (catalog, edition) = verify_catalog_target(
+        &file(path, MAX_CATALOG_BYTES)?,
+        argument(namespace)?,
+        key,
+        now()?,
+        previous,
+    )?;
+    summary(catalog, Some(key), Some(edition))
 }
 
 fn write(bytes: &[u8]) -> Result<()> {
@@ -217,6 +256,7 @@ fn run(args: &[OsString]) -> Result<()> {
         [arg, rest @ ..] if arg == "edition-payload" => return write(&edition(rest, false)?),
         [arg, rest @ ..] if arg == "edition-seal" => edition(rest, true)?,
         [arg, path, key] if arg == "verify" => verify(path, argument(key)?)?,
+        [arg, rest @ ..] if arg == "verify-target" => verify_target(rest)?,
         _ => return Err(Failure::Usage),
     };
     line.push(b'\n');

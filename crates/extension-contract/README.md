@@ -434,3 +434,24 @@ The catalog suite uses OpenSSL 3 or later for a disposable signing test.
 python3 -B crates/extension-contract/tests/check.py
 python3 -B crates/extension-contract/tests/catalog.py
 ```
+
+### Check a repository target
+
+Use the [local rehearsal](repository-lab/README.md) to test the
+repository and publisher together. For the publisher check alone, run
+`catalog verify-target SIGNED.json NAMESPACE PUBLIC_KEY_HEX [LAST_SEQUENCE LAST_SHA256]`.
+The command reads a local file, requires a current signed edition with
+the selected namespace and key, and returns the same summary as `verify`.
+It rejects unnumbered files and planned key changes. Use the manual review
+path for publisher handover.
+
+After first acceptance, always supply the previous sequence and lowercase
+SHA-256 of the entire accepted file, including its final newline if present.
+The sequence must increase, except when the same edition and exact file
+are rechecked. This digest identifies a catalog file. Each package keeps
+its own manifest digest and installation policy.
+
+Callers must separately verify repository metadata, enforce the trusted
+target path, byte length and digest, and retain the checkpoint per source,
+namespace and publisher. The tool has no network access or local trust
+store. An accepted target still requires the ordinary permissions review.

@@ -239,6 +239,26 @@ class CheckCatalog(unittest.TestCase):
             else:
                 self.rejected(result)
 
+    def test_repository_target_requires_the_selected_source_and_exact_checkpoint(self):
+        path, _, key = self.edition_source()
+        now = int(time.time())
+        args = [path, key, "8", str(now - 60), str(now + 600)]
+        signature = self.sign("issuer.pem", catalog("edition-payload", *args).stdout)
+        sealed = self.root / "target.json"
+        sealed.write_bytes(catalog("edition-seal", *args, signature).stdout)
+        digest = hashlib.sha256(sealed.read_bytes()).hexdigest()
+        summary = self.accepted(catalog("verify", sealed, key))
+        target = ["verify-target", sealed, "orbit", key]
+        for last in [[], ["7", "0" * 64], ["8", digest]]:
+            self.assertEqual(self.accepted(catalog(*target, *last)), summary)
+        for last in [["0", digest], ["08", digest], ["8", "0" * 64], ["9", digest],
+                     ["7", "ab"], ["7", "A" * 64]]:
+            self.rejected(catalog(*target, *last))
+        self.rejected(catalog("verify-target", sealed, "other", key))
+        self.rejected(catalog(*target, "8"), "usage")
+        sealed.write_bytes(sealed.read_bytes().rstrip())
+        self.rejected(catalog(*target, "8", digest))
+
     def test_handover_requires_both_signatures_on_the_same_edition(self):
         path, document, key = self.edition_source()
         successor = self.signing_key("next.pem")

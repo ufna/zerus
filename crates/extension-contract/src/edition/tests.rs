@@ -1,9 +1,11 @@
 use crate::{
-    verify_signed_catalog, Catalog, CatalogEdition, Error, Preview, SignedCatalog, MAX_BYTES,
-    MAX_CATALOG_BYTES, MAX_EDITION_SPAN, MAX_EDITION_TIME,
+    verify_catalog_target, verify_signed_catalog, Catalog, CatalogCheckpoint, CatalogEdition,
+    Error, Preview, SignedCatalog, MAX_BYTES, MAX_CATALOG_BYTES, MAX_EDITION_SPAN,
+    MAX_EDITION_TIME,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const EXAMPLE: &str = include_str!("../../../../client/src/extensions/examples/activity.json");
 
@@ -292,4 +294,83 @@ fn bounds_use_the_original_bytes_before_canonicalization() {
         verify_signed_catalog(&padded, &publisher).unwrap_err(),
         Error::Limit
     );
+}
+
+#[test]
+fn repository_target_requires_a_current_v2_for_the_exact_namespace_without_rotation() {
+    let current = key();
+    let publisher = public(&current);
+    let catalog = sample();
+    let signature = sign(&current, &catalog.signing_bytes().unwrap());
+    let legacy = SignedCatalog::seal(catalog, &publisher, &signature).unwrap();
+    let rotation = envelope(&current, Some(&key()));
+    for manual in [json!(legacy).to_string(), rotation] {
+        verify_signed_catalog(&manual, &publisher).unwrap();
+        assert!(verify_catalog_target(&manual, "orbit", &publisher, 100, None).is_err());
+    }
+
+    let raw = envelope(&current, None);
+    for namespace in ["", "nova", "Orbit", "orbit.events"] {
+        assert!(verify_catalog_target(&raw, namespace, &publisher, 100, None).is_err());
+    }
+    let (checked, issued) = verify_catalog_target(&raw, "orbit", &publisher, 100, None).unwrap();
+    assert_eq!(checked.namespace, "orbit");
+    assert_eq!(issued, edition(None));
+    for now in [99, 200] {
+        assert!(verify_catalog_target(&raw, "orbit", &publisher, now, None).is_err());
+    }
+}
+
+#[test]
+fn repository_target_rechecks_signature_time_and_exact_bytes_on_equal_sequence() {
+    let current = key();
+    let publisher = public(&current);
+    let raw = envelope(&current, None);
+    let file = format!("{raw}\n");
+    let checkpoint = CatalogCheckpoint {
+        sequence: 7,
+        sha256: Sha256::digest(file.as_bytes()).into(),
+    };
+    let check = |text: &str, publisher: &str, now| {
+        verify_catalog_target(text, "orbit", publisher, now, Some(checkpoint))
+    };
+    check(&file, &publisher, 199).unwrap();
+    // Both files decode to the same correctly signed edition.
+    verify_signed_catalog(&raw, &publisher).unwrap();
+    assert!(check(&raw, &publisher, 199).is_err());
+    assert!(check(&file, &public(&key()), 199).is_err());
+    assert!(check(&file, &publisher, 99).is_err());
+    assert!(check(&file, &publisher, 200).is_err());
+
+    let changed = CatalogEdition {
+        expires_at: 201,
+        ..edition(None)
+    };
+    let catalog = sample();
+    let payload = changed.signing_bytes(&catalog, &publisher).unwrap();
+    let bytes = changed
+        .seal(&catalog, &publisher, &sign(&current, &payload), None)
+        .unwrap();
+    let replacement = std::str::from_utf8(&bytes).unwrap();
+    verify_catalog_target(replacement, "orbit", &publisher, 199, None).unwrap();
+    assert!(check(replacement, &publisher, 199).is_err());
+}
+
+#[test]
+fn repository_target_can_advance_past_missed_editions_but_never_roll_back() {
+    let current = key();
+    let publisher = public(&current);
+    let raw = envelope(&current, None);
+    let check = |sequence| {
+        let last = CatalogCheckpoint {
+            sequence,
+            sha256: [0; 32],
+        };
+        verify_catalog_target(&raw, "orbit", &publisher, 100, Some(last))
+    };
+    assert_eq!(check(1).unwrap().1.sequence, 7);
+    assert_eq!(check(6).unwrap().1.sequence, 7);
+    for sequence in [0, 7, 8, u32::MAX] {
+        assert!(check(sequence).is_err());
+    }
 }
