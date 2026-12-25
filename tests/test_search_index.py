@@ -216,6 +216,15 @@ class SearchIndex(unittest.TestCase):
         self.assertEqual(retired["results"], [])
         self.assertTrue(retired["truncated"])
         self.assertEqual(retired["unavailable_sessions"], 1)
+        # A retired window deterministically forces the legacy fallback even
+        # on machines where the initial page already had complete coverage.
+        fallback = retired["fallback"]["results"]
+        self.assertTrue(fallback)
+        self.assertNotIn("hidden fixture field", json.dumps(retired))
+        preview = fallback[0]["event"]
+        self.assertEqual(set(preview), {"type", "source", "message_id", "seq", "at", "detail"})
+        self.assertEqual(preview["message_id"], fallback[0]["message_id"])
+        self.assertEqual(preview["detail"], fallback[0]["content"])
 
     def test_completed_v1_archive_requeues_only_when_its_activity_proof_is_missing_or_stale(self):
         identity, _, _ = self.archive_fixture()
