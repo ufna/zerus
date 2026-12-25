@@ -1,5 +1,6 @@
 import { viewSlot } from "../../view-memory";
-import { batch, For, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
+import { batch, For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "../../../bridge";
@@ -8,7 +9,8 @@ import { UsageStorage, PolicyNumber, validNumber } from "./UsageStorage";
 import { AgentTile } from "../../sessions/SessionCard";
 import { agentKind } from "../../../store/catalog";
 import { MachineLabel } from "../../components/MachineLabel";
-import { Coverage, DayDetail, machineName, providerName, VoiceCards } from "../../usage/AnalyticsCards";
+import { Coverage, DayDetail, machineName, providerName } from "../../usage/AnalyticsCards";
+import { dailyReports, type DailyTab } from "../../usage/dailyReports";
 import { Pager } from "../../usage/Pager";
 import { Icon } from "../../lib/icons";
 import { Actions, Check, Group, Row, Select, Status, Table } from "./ui";
@@ -46,11 +48,22 @@ const key = (r: Bucket) => `${r.date}|${r.route}|${r.provider}|${r.producer}`;
 const useDailyView = viewSlot(() => ({ period: undefined as ReturnType<typeof defaultRange> | undefined, provider: "" }));
 
 export function AnalyticsSection(props: {
-  tab?: "tokens" | "activity" | "reliability" | "voice";
+  tab?: DailyTab;
   selection?: string;
   profileVisit?: boolean;
 }) {
   const storage = !props.tab;
+  const report = () => props.tab && dailyReports[props.tab];
+  const table = () => {
+    const current = report();
+    return current?.kind === "table" ? current : undefined;
+  };
+  const cards = () => {
+    const current = report();
+    return current?.kind === "cards" ? current.component : undefined;
+  };
+  // Activity and Reliability share a single page and selection.
+  const hasTable = createMemo(() => !!table());
   const selection = () => props.selection ?? "";
   const saved = storage || props.profileVisit ? { period: undefined, provider: "" } : useDailyView();
   const range = (!storage && saved.period) || defaultRange(Date.now());
@@ -76,6 +89,7 @@ export function AnalyticsSection(props: {
   const [paging, setPaging] = createSignal(false);
   let offset = 0,
     viewSeq = 0,
+    viewPending = false,
     rowSeq = 0,
     ready = false,
     gone = false,
@@ -83,7 +97,7 @@ export function AnalyticsSection(props: {
   const current = (v: View) => v.selection === selection() && v.from === from() && v.through === through();
   const readRows = () => {
     const serial = ++rowSeq;
-    if (storage || !settled() || working()) return;
+    if (gone || !hasTable() || !settled() || working()) return;
     setPaging(true);
     invoke<Rows>("analytics_rows", { provider: provider(), offset }).then(
       (page) => {
@@ -137,17 +151,22 @@ export function AnalyticsSection(props: {
     readRows();
   };
   const fetchView = (command = "analytics_view", args?: Record<string, unknown>) => {
+    if (gone) return;
     const serial = ++viewSeq;
+    viewPending = true;
     void invoke<View>(command, args).then(
       (next) => {
         if (gone || serial !== viewSeq) return;
+        viewPending = false;
         // Storage shares this controller with the previous Analytics tab.
         // A refresh while that tab is still reading returns its old query.
         if (!current(next) && (next.busy || next.mutating)) queued = true;
         batch(() => apply(next));
       },
       (error) => {
-        if (!gone && serial === viewSeq) failed(error);
+        if (gone || serial !== viewSeq) return;
+        viewPending = false;
+        failed(error);
       },
     );
   };
@@ -237,20 +256,17 @@ export function AnalyticsSection(props: {
 
   createEffect(on(selection, reset, { defer: true }));
   const detail = () => rows()?.rows.find((r) => key(r) === selected());
-  const metrics = () =>
-    props.tab === "reliability"
-      ? [
-          ["turn_interrupted", trNoop("Interrupted turns")],
-          ["delivery_failed", trNoop("Failed deliveries")],
-          ["recovery_attempt", trNoop("Recovery attempts")],
-          ["recovery_succeeded", trNoop("Recovered")],
-        ]
-      : [
-          ["turn_completed", trNoop("Completed turns")],
-          ["work_ms", trNoop("Work")],
-          ["approval_wait_ms", trNoop("Approval wait")],
-          ["input_wait_ms", trNoop("Input wait")],
-        ];
+  createEffect(on(hasTable, (visible) => {
+    if (visible) {
+      // The pending summary will read the page when it settles.
+      if (!viewPending) readRows();
+    } else {
+      ++rowSeq;
+      setPaging(false);
+      setRows(undefined);
+    }
+  }, { defer: true }));
+  const metrics = () => table()?.metrics ?? [];
   // Checked at the click (Qt's fresh(m_local)) and pinned to the epoch of
   // this computer's read; a shorter retention is asked first
   // (shorten_pending), and the status says why a click does nothing.
@@ -286,13 +302,7 @@ export function AnalyticsSection(props: {
     <>
       <Show when={!storage}>
         <div class="tu-line tu-heading an-heading">
-          <h3>
-            {props.tab === "activity"
-              ? tr("Daily agent work")
-              : props.tab === "voice"
-                ? tr("Voice processing")
-                : tr("Reliability")}
-          </h3>
+          <h3>{tr(report()!.heading)}</h3>
           <div class="tu-inline tu-period">
             <DailyRange
               from={from()}
@@ -333,7 +343,7 @@ export function AnalyticsSection(props: {
           }
         >
           <div class="an-report" aria-busy={working() || paging()}>
-            <Show when={props.tab !== "voice"} fallback={<VoiceCards report={settled()} />}>
+            <Show when={hasTable()} fallback={<Dynamic component={cards()} sources={settled()?.voice} />}>
               <div class="tu-box">
                 <div class="tu-kpis">
                   <For each={metrics()}>
@@ -372,7 +382,7 @@ export function AnalyticsSection(props: {
                 <div class="an-split">
                   <Table
                     class="an-table"
-                    label={props.tab === "reliability" ? trNoop("Reliability") : trNoop("Daily agent work")}
+                    label={report()!.heading}
                     rows={rows()?.rows ?? []}
                     rowKey={key}
                     selected={selected()}
@@ -423,7 +433,7 @@ export function AnalyticsSection(props: {
                     {(r) => (
                       <DayDetail
                         row={r()}
-                        reliability={props.tab === "reliability"}
+                        reliability={!!table()?.highlightReliability}
                         close={() => setSelected(undefined)}
                       />
                     )}
@@ -431,7 +441,7 @@ export function AnalyticsSection(props: {
                 </div>
               </section>
             </Show>
-            <Show when={settled()}>{(r) => <Coverage report={r()} voice={props.tab === "voice"} />}</Show>
+            <Show when={settled()}>{(r) => <Coverage report={r()} voice={!!cards()} />}</Show>
           </div>
         </Show>
       </Show>

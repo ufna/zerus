@@ -118,6 +118,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] analytics --json --token-report   read-only token bins (token-report-v1)
        hgs analytics --json --token-usage   local token usage (JSON stdin; usage-defaults-v1)
        hgs analytics --json --activity-summary   local retained Activity counts (JSON stdin: schema 1, name, optional session_id and checkpoint)
+       hgs analytics --json --activity-summary --job start|inspect|pause|resume   bounded local report with durable counts (JSON stdin: schema 1)
        hgs [@host] mobile phones|invite|revoke-phone <id> [--workspace ID --server URL] --json   phones paired through this mobile connection
        Speech profile management v1
        hgs [@host] cursor <folder> --new [-n name] [-d] [--account native-cursor|native-grok] [-- --model ID]

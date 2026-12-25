@@ -8,14 +8,17 @@ package code.
 
 ## What a person can change
 
-Open **Settings → Extensions**. All eleven switches default to on. The desktop
+Open **Settings → Extensions**. Built-in switches default to on. The desktop
 waits for its initial settings read before activating the features. If the
-read fails, the switches stay unavailable. Sessions and the other reports still work.
+read fails, the switches stay unavailable. Session controls remain available.
 Changing a switch affects this client immediately.
 
 | Switch | When turned off | What continues |
 | --- | --- | --- |
-| Token usage | Removes the Tokens tab and Accounts shortcut. An open report releases its worker and Analytics shows Activity. | Collection, retention, saved labels, Activity, Reliability and Voice reports |
+| Token usage | Removes the Tokens tab and Accounts shortcut. An open report releases its worker. | Collection, retention, saved labels and other enabled reports |
+| Activity | Removes the daily work tab | Activity journaling, the session timeline and other reports |
+| Reliability | Removes the daily failure and recovery tab | Recovery policy, failure history and other reports |
+| Voice | Removes the speech statistics tab | Recording, transcription and other reports |
 | Media previews in replies | Stops deriving previews from links in agent replies and removes those preview strips. | Message text, ordinary links, attachments, tool results and previously started native reads under the existing media policy |
 | Media previews in tool results | Stops scanning loaded tool groups for image paths | Tool output, ordinary links and reply previews |
 | Model servers | Hides the page, its rail entry and settings. Releases status polling after the last viewer leaves. | Services, saved configurations and pending commands |
@@ -30,6 +33,22 @@ Changing a switch affects this client immediately.
 These settings do not install or remove providers, restart sessions or
 change the policy on a connected computer. Use the existing storage
 settings to change collection. A disabled feature retains its saved data.
+
+## Customize Overview
+
+Use **Customize Overview** in the header to change the order, width and
+visibility of Machines, Sessions, Account limits and Extension metrics.
+Changes are saved on this computer. The default layout adapts to the
+window. In a custom layout, wide blocks occupy a row. Adjacent compact
+blocks share a row when space permits. A narrow window stacks them.
+
+Machines and Account limits use the same switches as Settings. Hiding
+Sessions releases the sorted lists but keeps the totals in the header.
+Hiding Extension metrics releases this screen's package reader. The
+block only appears when an enabled package contributes a metric.
+**Reset layout** restores the responsive layout and shows Sessions and
+Extension metrics. It leaves extension switches and package activation
+unchanged. Exporting a package does not include layout preferences.
 
 ## Local packages
 
@@ -150,7 +169,17 @@ ordering, notifications and rollback on a rejected write.
 These are compile-time boundaries between trusted modules. A package from
 another publisher would need its own permission and isolation model.
 
-### Analytics tab
+### Analytics tabs
+
+[Daily reports](../client/src/ui/usage/dailyReports.ts) provide the
+Activity, Reliability and Voice projections. Each has a separate switch.
+Moving between Activity and Reliability preserves the table and selected
+day. Voice can use the summary without a table request. If the selected
+tab is disabled, another available daily report takes priority. A
+temporary fallback preserves the saved selection. With all tabs disabled,
+links to Extensions and Storage replace the report. Opening Analytics
+then starts no reader, refresh, subscription or token worker. Collection,
+storage, export and deletion stay under host control.
 
 [`analytics.tokens`](../client/src/ui/usage/tokens.ts) contributes a lazy
 tab and a matching Accounts action. Analytics owns scope selection, the
@@ -184,6 +213,12 @@ applicable. The limits block shares the native accounts projection with
 Accounts. Screen changes coalesce to the latest destination. The host
 acquires that destination before releasing the previous reader, even
 when an intermediate page was superseded.
+
+The [layout preference](../client/src/extensions/overviewLayout.ts) accepts
+one bounded, versioned permutation of the four block IDs with width and
+visibility settings. Malformed or unknown layouts fall back to the default.
+Keyed placement preserves block owners and subscriptions when moving or
+resizing. Only the Sessions block creates the sorted session lanes.
 
 ### Session tools and recording
 
@@ -312,6 +347,11 @@ The [local Activity summary](analytics.md#local-activity-summary) uses
 the same reader with a separate bounded projection. It only classifies
 event kinds and returns counts. A checkpoint pins the upper bound so
 newer events cannot extend a report already in progress.
+
+An explicit local summary job saves accumulated counts with the same
+verified continuation. It yields between pages and stops at a budget
+or pause request. Resumption requires the job ID and matching selection.
+No service starts the job automatically.
 
 The existing worker runs on demand, independently of mounted rows. It
 creates no permanent live subscription. Untrusted processors, a general

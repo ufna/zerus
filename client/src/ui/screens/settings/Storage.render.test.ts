@@ -3,6 +3,8 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
 import { FilesSection } from "./Files";
+import { setExtensionEnabled } from "../../../extensions/registry";
+import { settingsReady } from "../../../store/settings";
 import type { Status } from "../../usage/report";
 
 let dispose: () => void;
@@ -67,6 +69,24 @@ function mount(previousTab = false) {
     card: root.querySelector<HTMLElement>("[data-setting=token-usage]")!,
   };
 }
+
+it("keeps local collection and token history controls active with every report hidden", async () => {
+  await settingsReady;
+  const ids = ["analytics.tokens", "analytics.activity", "analytics.reliability", "analytics.voice"] as const;
+  for (const id of ids) await setExtensionEnabled(id, false);
+  const { daily, detail, policy, refresh, summary } = mount();
+  try {
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    summary("a");
+    await vi.waitFor(() => expect(daily.value).toBe("90"));
+    expect(daily.disabled).toBe(false);
+    expect(detail().disabled).toBe(false);
+    expect(detail().value).toBe("14");
+    expect(policy).toHaveBeenCalledOnce();
+  } finally {
+    for (const id of ids) await setExtensionEnabled(id, true);
+  }
+});
 
 it("keeps the original form, focus and unsaved input when the matching daily summary arrives", async () => {
   const { card, detail, daily, policy, refresh, summary } = mount();

@@ -3,6 +3,9 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+mod job;
+pub(crate) use job::activity_summary_job;
+
 const MAX_ROWS: usize = 128;
 const MAX_BYTES: usize = 2 << 20;
 const WINDOW: Duration = Duration::from_millis(250);
@@ -89,12 +92,13 @@ pub(super) fn classify(bytes: &[u8]) -> Delivery {
     Delivery::Summary(Category::deserialize(tag).unwrap_or(Category::Other))
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Counts {
-    by_kind: BTreeMap<Category, usize>,
-    rows: usize,
-    malformed: usize,
-    oversized: usize,
+    by_kind: BTreeMap<Category, u64>,
+    rows: u64,
+    malformed: u64,
+    oversized: u64,
 }
 
 impl Counts {
@@ -106,6 +110,12 @@ impl Counts {
         }
         self.rows += 1;
         Ack::Advance
+    }
+
+    fn output(&self) -> Value {
+        json!({"schema":1,"scope":"retained_activity","rows":self.rows,"counts":self.by_kind,
+            "malformed":self.malformed,"oversized":self.oversized,
+            "partial":self.malformed > 0 || self.oversized > 0})
     }
 }
 
@@ -202,6 +212,11 @@ pub(crate) fn activity_summary(bytes: &[u8]) -> Result<Value> {
         return Err(INVALID.into());
     }
     let request: Request = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    validate(&request)?;
+    report(request, Instant::now() + WINDOW)
+}
+
+fn validate(request: &Request) -> Result<()> {
     if request.schema != 1
         || request.name.is_empty()
         || request.name.len() > 512
@@ -209,11 +224,18 @@ pub(crate) fn activity_summary(bytes: &[u8]) -> Result<Value> {
     {
         return Err(INVALID.into());
     }
-    report(request, Instant::now() + WINDOW)
+    Ok(())
 }
 
 fn report(request: Request, deadline: Instant) -> Result<Value> {
-    let record = binding(&request)?;
+    let (counts, checkpoint) = read_page(&request, deadline)?;
+    let mut output = counts.output();
+    output["checkpoint"] = json!(checkpoint);
+    Ok(output)
+}
+
+fn read_page(request: &Request, deadline: Instant) -> Result<(Counts, Option<Checkpoint>)> {
+    let record = binding(request)?;
     if Instant::now() >= deadline {
         return Err(PAUSED.into());
     }
@@ -255,7 +277,7 @@ fn report(request: Request, deadline: Instant) -> Result<Value> {
     if receipt.more && counts.rows == 0 {
         return Err(PAUSED.into());
     }
-    let fresh = binding(&request)?;
+    let fresh = binding(request)?;
     grant.reader.check().map_err(failure)?;
     if source(grant.reader, &fresh, &earlier(&fresh).map_err(failure)?) != grant.scope {
         return Err(CHANGED.into());
@@ -278,11 +300,7 @@ fn report(request: Request, deadline: Instant) -> Result<Value> {
     } else {
         None
     };
-    Ok(
-        json!({"schema":1,"scope":"retained_activity","rows":counts.rows,"counts":counts.by_kind,
-        "malformed":counts.malformed,"oversized":counts.oversized,
-        "partial":counts.malformed + counts.oversized > 0,"checkpoint":checkpoint}),
-    )
+    Ok((counts, checkpoint))
 }
 
 #[cfg(all(test, unix))]

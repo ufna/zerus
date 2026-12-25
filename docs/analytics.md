@@ -346,6 +346,48 @@ a retention gap or changed source, discard accumulated totals and restart.
 Coverage only includes the retained events for this session and its
 verified predecessors across Clear. No automatic background task is created.
 
+### Save and resume a local report
+
+Use `--job` to let the CLI accumulate pages and save progress. The CLI
+itself does the work. To run it in the background, use the shell's `&`.
+This example runs up to 16 pages and shows how to check progress.
+
+```sh
+printf '%s\n' '{"schema":1,"name":"codex/example/review","max_pages":16}' |
+  hgs analytics --json --activity-summary --job start &
+printf '%s\n' '{"schema":1}' | hgs analytics --json --activity-summary --job inspect
+```
+
+The new report first becomes visible after a verified page. Use its
+`job_id` for subsequent commands. This ID identifies the report only.
+
+| Verb | JSON fields in addition to `schema: 1` | Effect |
+|---|---|---|
+| `start` | `name`, optional `session_id` and `max_pages` | Start a new report. To replace a paused report, also supply its `job_id`. |
+| `inspect` | None | Return the saved report, or `idle` if there is none. |
+| `pause` | `job_id` | Request a pause. A `pausing` reply means the worker still has to acknowledge it. |
+| `resume` | `job_id`, the same `name` and optional `session_id` as before, optional `max_pages` | Recheck the source and continue from the saved checkpoint. |
+
+Each start or resume runs up to `max_pages` pages (1–64, default 32)
+within a cooperative five-second budget, yielding for 20 ms between pages.
+The process exits when this work ends. No daemon wakes up to continue it.
+Only one worker can run at a time on this computer under the same state root.
+
+Read `status` and `reason` alongside the cumulative `pages`, `rows`,
+`counts`, `malformed`, `oversized` and `partial`. Only `complete` covers the
+whole retained window, and `partial` still marks skipped events. A pause
+can result from a request, budget limit, busy journal or unavailable
+source. If the worker exits unexpectedly, inspect reports `paused` with
+reason `interrupted`. Resume always requires an explicit command. A changed
+source or retention gap detected on a read invalidates the report and
+discards its totals. Start a fresh report in that case.
+
+One private file under `activity-summary-v1` stores the checkpoint together
+with the totals and a digest of the selection. It is limited to 4 KiB and
+contains no event bodies, session names or session IDs. Inspect and pause
+use only this saved state and the local worker locks. They do not read the
+journal. Ordinary single-page requests never create a saved report.
+
 ## CLI and mobile read contracts
 
 First probe the selected executable's help for `hgs [@host] analytics --json`.

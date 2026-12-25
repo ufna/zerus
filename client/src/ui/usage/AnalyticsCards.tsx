@@ -165,11 +165,11 @@ function VoiceCard(props: { voice: VoiceReport }) {
   );
 }
 
-export function VoiceCards(props: { report?: Report }) {
+export function VoiceCards(props: { sources?: readonly VoiceReport[] }) {
   return (
     <div class="an-machines">
       <Show
-        when={props.report}
+        when={props.sources}
         fallback={
           <div class="an-card" aria-hidden="true">
             <div class="an-head">
@@ -181,8 +181,8 @@ export function VoiceCards(props: { report?: Report }) {
           </div>
         }
       >
-        {(report) => (
-          <Index each={report().voice} fallback={<div class="an-card an-blank">{tr("No observations")}</div>}>
+        {(sources) => (
+          <Index each={sources()} fallback={<div class="an-card an-blank">{tr("No observations")}</div>}>
             {(v) => <VoiceCard voice={v()} />}
           </Index>
         )}

@@ -35,6 +35,7 @@
 .an-card > .an-warn, .an-read > .an-warn { padding-block: 8px; }
 .an-blank { min-height: 92px; justify-content: center; text-align: center; }
 .an-blank .icon { flex: none; }
+.an-disabled { flex-direction: column; }
 .an-stats {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
   gap: 14px 28px;

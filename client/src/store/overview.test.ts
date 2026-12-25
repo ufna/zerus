@@ -166,19 +166,20 @@ describe("overview selectors", () => {
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], replaces: [{ computer: "", rows: [0, 1, 2, 3].map((i) => rowOut("", i)) }] });
       const compute = vi.fn(overviewStats);
       const ov = createOverview(plainRows, plainComputers, compute, (s) => catalog.rows[s.key] ?? s);
+      const feed = ov.createFeed();
       expect(ov.stats()).toMatchObject({ all: 4, attention: 0, active: 0, offline: 0 });
-      expect(ov.live()).toEqual([]);
+      expect(feed.live()).toEqual([]);
       // A field change in place (an upsert reconciles the existing row).
       applyBatch({ ...emptyBatch(), upserts: [rowOut("", 1, { status: "attention", phase: "approval" })] });
       expect(ov.stats().attention).toBe(1);
       expect(compute).toHaveBeenCalledTimes(2);
       // A live card renders the store's row, so its fields stay reactive.
-      const [card] = ov.live();
+      const [card] = feed.live();
       expect(card).toBe(catalog.rows[card.key]);
       expect(card.status).toBe("attention");
       // A draft makes a ready session live: one recompute for the whole change.
       setDraftKeys(["\nclaude/sample-project/t3"]);
-      expect(ov.live().map((s) => s.catalogKey)).toEqual(["run:1", "run:3"]);
+      expect(feed.live().map((s) => s.catalogKey)).toEqual(["run:1", "run:3"]);
       expect(compute).toHaveBeenCalledTimes(3);
       // A computer going offline changes the tiles too.
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
@@ -203,11 +204,12 @@ describe("overview selectors", () => {
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], replaces: [{ computer: "", rows: [0, 1, 2].map((i) => rowOut("", i)) }] });
       const compute = vi.fn(overviewStats);
       const ov = createOverview(plainRows, plainComputers, compute, (s) => catalog.rows[s.key] ?? s);
+      const feed = ov.createFeed();
       const id = catalog.order[1];
       const row = catalog.rows[id];
       port!.patch(id, { status: row.status, summary: row.summary, unread: row.unread, caption: row.caption, attentionNeeded: true });
       expect(ov.stats().attention).toBe(1);
-      expect(ov.live()[0]).toBe(catalog.rows[id]);
+      expect(feed.live()[0]).toBe(catalog.rows[id]);
       expect(compute).toHaveBeenCalledTimes(2);
       dispose();
     });
@@ -234,6 +236,7 @@ describe("overview selectors", () => {
       const compute = vi.fn(overviewStats);
       // As the Overview does: the catalog's plain rows, one dependency per batch.
       const ov = createOverview(plainRows, plainComputers, compute, (s) => catalog.rows[s.key] ?? s);
+      ov.createFeed();
       expect(ov.stats()).toMatchObject({ all: 20_000, attention: 0, offline: 10_000 });
       expect(compute).toHaveBeenCalledTimes(1);
       applyBatch({ ...emptyBatch(), upserts: Array.from({ length: 100 }, (_, i) => rowOut("", i * 2, { status: "attention", phase: "approval" })) });

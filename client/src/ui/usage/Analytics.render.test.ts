@@ -225,7 +225,7 @@ it("groups all reported counters and distinguishes gaps, samples and provider co
 });
 
 it("renders each speech source once, without fabricated zeros, raw fields or JSON", async () => {
-  const { root, finish, refreshes } = mount("voice");
+  const { root, finish, refreshes, page } = mount("voice");
   await vi.waitFor(() => expect(refreshes).toHaveLength(1));
   const read: NonNullable<VoiceReport["read"]> = {
     identified: true,
@@ -255,6 +255,7 @@ it("renders each speech source once, without fabricated zeros, raw fields or JSO
   });
   const cards = () => root.querySelectorAll(".an-report > .an-machines article");
   await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  expect(page).not.toHaveBeenCalled();
   const [empty, stale, missing] = cards();
   expect(empty.textContent).toContain("No voice data reported");
   expect(empty.querySelector("dd")).toBeNull();
@@ -270,4 +271,30 @@ it("renders each speech source once, without fabricated zeros, raw fields or JSO
   expect(missing.textContent).toContain("Offline");
   expect(root.querySelector("table")).toBeNull();
   expect(root.textContent).not.toMatch(/http_timeout|Typed errors|[{}]|audio_ms/);
+});
+
+it("reuses a daily summary across reports and retires a page while Voice is selected", async () => {
+  const { root, finish, page, refreshes, setTab, notify } = mount();
+  await vi.waitFor(() => expect(refreshes).toEqual([""]));
+  let release!: () => void;
+  page.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ rows: [{ ...row, producer: "late" }], offset: 0, total: 1 });
+  }));
+  finish();
+  await vi.waitFor(() => expect(page).toHaveBeenCalledOnce());
+  setTab("voice");
+  notify();
+  expect(root.querySelector(".an-machines")).toBeTruthy();
+  expect(page).toHaveBeenCalledOnce();
+  setTab("reliability");
+  await vi.waitFor(() => expect(root.querySelector("tbody tr")?.textContent).toContain("main"));
+  release();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(root.querySelector("tbody tr")?.textContent).not.toContain("late");
+  const table = root.querySelector("table");
+  setTab("activity");
+  expect(root.querySelector("table")).toBe(table);
+  expect(page).toHaveBeenCalledTimes(2);
+  expect(refreshes).toEqual([""]);
 });

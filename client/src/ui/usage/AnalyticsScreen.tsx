@@ -1,10 +1,11 @@
 import { viewSlot } from "../view-memory";
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { tr } from "../../i18n";
 import { inTauri } from "../../bridge";
-import { extensionsReady } from "../../extensions/registry";
+import { extensionEnabled, extensionsReady } from "../../extensions/registry";
 import { machineName } from "./AnalyticsCards";
+import { dailyReports } from "./dailyReports";
 import { tokenUsage } from "./tokens";
 import type { UsageProfile } from "../../store/ui";
 import { LazyBoundary } from "../lazy-boundary";
@@ -15,13 +16,9 @@ import { AnalyticsSection } from "../screens/settings/Analytics";
 import { Icon } from "../lib/icons";
 import "./usage.css";
 
-const dailyTabs = [
-  { id: "activity", label: () => tr("Activity") },
-  { id: "reliability", label: () => tr("Reliability") },
-  { id: "voice", label: () => tr("Voice") },
-] as const;
-const tabs = [tokenUsage.tab, ...dailyTabs] as const;
-type Tab = (typeof tabs)[number]["id"];
+const dailyTabs = Object.values(dailyReports);
+type ReportTab = typeof tokenUsage.tab | (typeof dailyTabs)[number];
+type Tab = ReportTab["id"];
 const useAnalyticsView = viewSlot<{ tab: Tab; scope: string }>(() => ({ tab: tokenUsage.tab.id, scope: "" }));
 
 export default function AnalyticsScreen(props: { profile?: UsageProfile }) {
@@ -35,20 +32,37 @@ function AnalyticsTabs(props: { profile?: UsageProfile }) {
   // flight, neither the profile host nor a saved fleet selection applies.
   const direct = !!props.profile;
   const initial = tokenUsage.enabled() ? props.profile : undefined;
-  const [requested, setTab] = createSignal<Tab>(direct ? (initial ? tokenUsage.tab.id : dailyTabs[0].id) : saved.tab);
-  // A temporary fallback must not overwrite the person's last selected tab.
-  const tab = () => requested() === tokenUsage.tab.id && !tokenUsage.enabled() ? dailyTabs[0].id : requested();
+  const available = createMemo<readonly ReportTab[]>(() => {
+    const daily = dailyTabs.filter(t => extensionEnabled(t.extension));
+    return tokenUsage.enabled() ? [tokenUsage.tab, ...daily] : daily;
+  });
+  const hasReports = createMemo(() => available().length > 0);
+  const [requested, setTab] = createSignal<Tab>(direct ? available()[0]?.id ?? "activity" : saved.tab);
+  // A temporary fallback keeps the saved selection. Prefer another projection
+  // of the daily summary before starting the separate token worker.
+  const tab = createMemo(() => available().find(t => t.id === requested())
+    ?? available().find(t => t.id !== tokenUsage.tab.id) ?? available()[0]);
+  const daily = () => {
+    const current = tab();
+    return current?.id === tokenUsage.tab.id ? undefined : current;
+  };
   // Only Tokens supplies an implicit profile host. A fallback reader must
   // use the local computer unless the person explicitly picked a scope.
   const [chosenScope, setScope] = createSignal(direct ? undefined : saved.scope);
-  const scope = () => chosenScope() ?? (tokenUsage.enabled() ? initial?.host ?? "" : "");
+  const scope = createMemo(() => chosenScope() ?? (tokenUsage.enabled() ? initial?.host ?? "" : ""));
   // Check a restored SSH selection against the current configuration before loading it.
   const [ready, setReady] = createSignal(direct || !scope() || !inTauri());
-  onCleanup(() => {
+  let sourceSeq = 0;
+  const remember = () => {
     if (!direct && ready()) { saved.tab = requested(); saved.scope = scope(); }
+  };
+  onCleanup(() => {
+    ++sourceSeq;
+    remember();
   });
   const [profile, setProfile] = createSignal(initial);
-  const [sources, setSources] = createSignal<{ peers: string[]; peer_limit: boolean }>({
+  type Sources = { peers: string[]; peer_limit: boolean };
+  const [sources, setSources] = createSignal<Sources>({
     peers: [],
     peer_limit: false,
   });
@@ -67,13 +81,28 @@ function AnalyticsTabs(props: { profile?: UsageProfile }) {
     );
   const close = () => setAnchor(undefined);
   const sync = () => {
-    if (!inTauri()) return;
-    void invoke<{ peers: string[]; peer_limit: boolean }>("analytics_view").then(setSources, () => {}).then(() => {
+    if (!hasReports() || !inTauri()) return;
+    const seq = ++sourceSeq;
+    void invoke<Sources>("analytics_view").catch(() => undefined).then(next => {
+      if (seq !== sourceSeq) return;
+      if (next) setSources(next);
       if (!ready() && !choices().includes(scope())) setScope("");
       setReady(true);
     });
   };
-  onMount(sync);
+  createEffect(on(hasReports, visible => {
+    if (visible) sync();
+    else {
+      ++sourceSeq;
+      close();
+      remember();
+      // Do not reopen an old SSH route after all readers have been off.
+      setSources({ peers: [], peer_limit: false });
+      if (chosenScope() && inTauri()) setReady(false);
+    }
+  }));
+  const settings = (id: "extensions" | "files") =>
+    void import("../screens/settings/sections").then(m => m.openSettings(id));
   return (
     <CenteredPage
       page="analytics"
@@ -83,28 +112,30 @@ function AnalyticsTabs(props: { profile?: UsageProfile }) {
     >
       <div class="tu-line tu-nav">
         <h2>{tr("Analytics")}</h2>
-        <div class="tu-segment">
-          <For each={tokenUsage.enabled() ? tabs : dailyTabs}>
-            {(t) => (
-              <button aria-pressed={tab() === t.id} onClick={() => setTab(t.id)}>
-                {t.label()}
-              </button>
-            )}
-          </For>
-        </div>
-        <button
-          class="btn tu-scope"
-          aria-haspopup="dialog"
-          aria-expanded={!!anchor()}
-          aria-label={tr("Selected computers")}
-          onClick={(e) => {
-            sync();
-            setAnchor(e.currentTarget);
-          }}
-        >
-          {label(scope())}
-          <Icon name="chevron-down" size={13} />
-        </button>
+        <Show when={hasReports()}>
+          <div class="tu-segment">
+            <For each={available()}>
+              {(t) => (
+                <button aria-pressed={tab()?.id === t.id} onClick={() => setTab(t.id)}>
+                  {t.label()}
+                </button>
+              )}
+            </For>
+          </div>
+          <button
+            class="btn tu-scope"
+            aria-haspopup="dialog"
+            aria-expanded={!!anchor()}
+            aria-label={tr("Selected computers")}
+            onClick={(e) => {
+              sync();
+              setAnchor(e.currentTarget);
+            }}
+          >
+            {label(scope())}
+            <Icon name="chevron-down" size={13} />
+          </button>
+        </Show>
       </div>
       <Show when={anchor()}>
         {(a) => (
@@ -132,8 +163,20 @@ function AnalyticsTabs(props: { profile?: UsageProfile }) {
           </AnchoredPanel>
         )}
       </Show>
+      <Show when={!hasReports()}>
+        <div class="an-card an-blank an-disabled">
+          <span>{tr("All analytics reports are off. Choose reports in Extensions or manage collection and history in Storage.")}</span>
+          <div class="tu-inline">
+            <button type="button" class="btn primary" onClick={() => settings("extensions")}>{tr("Extensions")}</button>
+            <button type="button" class="btn" onClick={() => settings("files")}>{tr("Storage")}</button>
+          </div>
+        </div>
+      </Show>
       <Show when={ready()}>
-        <Show when={tab() === tokenUsage.tab.id} fallback={<AnalyticsSection tab={tab()} selection={scope()} profileVisit={direct} />}>
+        <Show when={daily()}>
+          {report => <AnalyticsSection tab={report().id} selection={scope()} profileVisit={direct} />}
+        </Show>
+        <Show when={tab()?.id === tokenUsage.tab.id}>
           <LazyBoundary>
             <Show keyed when={scope() || "@local"}>
               {(_scope) => (

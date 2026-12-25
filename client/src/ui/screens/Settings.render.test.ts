@@ -61,6 +61,7 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["горячие клавиши", "keyboard"], ["AGY", "agents"], ["qwen", "agents"], ["Hermes", "agents"],
     ["budget token", "files", "token-usage"], ["хранение токен", "files", "token-usage"],
     ["Analytics", "files", "analytics"], ["Аналитика", "files", "analytics"],
+    ["Надёжность", "extensions", "analytics.reliability"],
     ["Расширения", "extensions"], ["media previews", "extensions", "activity.reply-media"],
     ["SessionS", "sessions"], ["SSH", "modelservers"], ["migration", "service", "migration"],
   ]) {
@@ -79,6 +80,10 @@ it("keeps the existing built-ins on by default and stores each switch independen
     .toEqual(extensionIds.map(id => `extensions/${id}`).sort());
   setSection("extensions");
   mount();
+  const reports = find('[data-setting="analytics.tokens"]').closest(".set-group")!;
+  expect(reports.querySelector("h3")?.textContent).toBe("Analytics");
+  expect([...reports.querySelectorAll<HTMLElement>(".extension-setting")].map(el => el.dataset.setting))
+    .toEqual(["analytics.tokens", "analytics.activity", "analytics.reliability", "analytics.voice"]);
   for (const id of extensionIds) {
     const control = find(`[data-setting="${id}"] [role=switch]`);
     expect(control.getAttribute("aria-checked")).toBe("true");
