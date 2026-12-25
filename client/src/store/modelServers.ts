@@ -67,9 +67,14 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
   const [upping, setUpping] = createSignal<ReadonlySet<string>>(new Set());
   const [notice, setNoticeSignal] = createSignal<Notice>();
   let listing: Promise<void> | undefined;
-  let active = false, stop: (() => void) | undefined, stopCatalog: (() => void) | undefined;
+  let listVersion = 0;
+  let requestedVersion = 0;
+  let readers = 0, stop: (() => void) | undefined, stopCatalog: (() => void) | undefined;
   const queue: string[] = [];
   const reading = new Set<string>();
+  const invalidated = new Set<string>();
+  const settling = new Map<string, () => void>();
+  const usage = new Map<string, { at: number; pending: boolean; read: ReturnType<Port["sessions"]> }>();
 
   const server = (name: string) => servers().find((s) => s.name === name);
   const entry = (name: string): StatusEntry => statuses()[name] ?? { known: false, reading: false, readAt: 0 };
@@ -94,8 +99,9 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
     }));
     setListed(true);
     setStatuses(Object.fromEntries(Object.entries(statuses()).filter(([name]) => names.has(name))));
+    for (const name of usage.keys()) if (!names.has(name)) usage.delete(name);
     // A page that shows reads a server it has not read yet, once.
-    if (active) for (const s of list) if (!entry(s.name).known) refreshStatus(s.name);
+    if (readers) for (const s of list) if (!entry(s.name).known) refreshStatus(s.name);
   }
 
   function pump() {
@@ -107,30 +113,47 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
       port.status(name)
         .then((status) => ({ known: true, reading: false, status, readAt: clock.now() }))
         .catch((error): StatusEntry => ({ known: true, reading: false, readAt: clock.now(), status: failedStatus(words(error)) }))
-        .then((value) => { reading.delete(name); if (JSON.stringify(server(name)) === JSON.stringify(target)) setEntry(name, value);
-          else if (active && server(name)) refreshStatus(name);
-          pump(); });
+        .then((value) => {
+          reading.delete(name);
+          if (invalidated.delete(name) || server(name) !== target) changed(name);
+          else setEntry(name, value);
+          pump();
+        });
     }
   }
 
   function refreshStatus(name: string) {
-    if (!server(name) || reading.has(name) || queue.includes(name)) return;
+    if (!readers || !server(name) || reading.has(name) || queue.includes(name)) return;
     queue.push(name);
     setEntry(name, { ...entry(name), reading: true });
     pump();
+  }
+  // An operation can finish after the page closes. Invalidate an older
+  // in-flight snapshot without starting another read for a hidden page.
+  function changed(name: string) {
+    if (!server(name)) return;
+    if (reading.has(name)) invalidated.add(name);
+    else if (readers) refreshStatus(name);
+    else setEntry(name, { known: false, reading: false, readAt: 0 });
   }
   const refreshAll = () => { for (const s of servers()) refreshStatus(s.name); };
   const catalogServer = (s: ModelServer) => s.protocol === "model-catalog/2";
   const refreshCatalogs = () => { for (const s of servers()) if (catalogServer(s)) refreshStatus(s.name); };
   /** After an action: read again until no service is starting or stopping, within SETTLE_LIMIT. */
-  function settle(target: string, until = clock.now() + SETTLE_LIMIT) {
-    clock.after(SETTLE_POLL, () => {
-      if (!active || !server(target)) return;
+  function settle(target: string) {
+    if (!readers || !server(target)) return;
+    const until = clock.now() + SETTLE_LIMIT;
+    settling.get(target)?.();
+    const cancel = clock.every(SETTLE_POLL, () => {
       const moving = entry(target).status?.models.some((m) => m.state === "loading" || m.state === "stopping");
-      if (!moving && !entry(target).reading) return;
+      if (!server(target) || clock.now() >= until || (!moving && !entry(target).reading)) {
+        cancel();
+        settling.delete(target);
+        return;
+      }
       refreshStatus(target);
-      if (clock.now() < until) settle(target, until);
     });
+    settling.set(target, cancel);
   }
 
   function pollUp(target: string, model: string, id: string, until: number) {
@@ -144,7 +167,32 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
   function finishUp(target: string, model: string, outcome: { text: Text; error: boolean } | null) {
     const next = new Set(upping()); next.delete(upKey(target, model)); setUpping(next);
     if (outcome) say(trText(outcome.text), outcome.error);
-    refreshStatus(target);
+    changed(target);
+  }
+
+  /** Discovery, Settings and the first visible page can arrive together. */
+  function refreshList() {
+    requestedVersion = listVersion;
+    return listing ??= discover();
+  }
+
+  async function discover() {
+    let readingVersion: number;
+    try {
+      do {
+        readingVersion = listVersion;
+        try {
+          const list = await port.list();
+          // A prior activation cannot restore a disabled or deleted server.
+          if (readingVersion === listVersion) adopt(list);
+        } catch (error) {
+          if (readingVersion === listVersion) { setListed(true); say(words(error), true); }
+        }
+        // A reactivation during an old read requests exactly one fresh list.
+      } while (readingVersion !== listVersion && requestedVersion === listVersion);
+    } finally {
+      listing = undefined;
+    }
   }
 
   return {
@@ -153,28 +201,28 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
     upRunning: (s: string, m: string) => upping().has(upKey(s, m)),
     clearNotice: () => say(""),
     say,
-    /** `model-server list --json`; an hgs without model servers lists none. */
-    refreshList() {
-      // The rail can already be reading when Settings opens.
-      return listing ??= port.list().then(adopt)
-        .catch((error) => { setListed(true); say(words(error), true); })
-        .finally(() => { listing = undefined; });
-    },
-    refreshStatus, refreshAll,
-    /** The tab shows: background reads run every minute; hidden, they stop. */
-    setActive(on: boolean) {
-      if (active === on) return;
-      active = on;
-      stop?.(); stop = undefined;
-      stopCatalog?.(); stopCatalog = undefined;
-      if (!on) {
-        for (const name of queue.splice(0)) if (server(name)) setEntry(name, { ...entry(name), reading: false });
-        return;
+    refreshList, refreshStatus, refreshAll,
+    suspendDiscovery() { listVersion++; setListed(false); },
+    /** Visible readers share both timers. Commands have their own lifetime. */
+    watchStatus() {
+      if (++readers === 1) {
+        stop = clock.every(INTERVAL, refreshAll);
+        stopCatalog = clock.every(CATALOG_INTERVAL, refreshCatalogs);
+        void refreshList();
+        for (const s of servers()) if (!entry(s.name).known) refreshStatus(s.name);
       }
-      stop = clock.every(INTERVAL, refreshAll);
-      stopCatalog = clock.every(CATALOG_INTERVAL, refreshCatalogs);
-      // The first look reads every server once; later ones follow the timer.
-      for (const s of servers()) if (!entry(s.name).known) refreshStatus(s.name);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (--readers) return;
+        stop?.(); stop = undefined;
+        stopCatalog?.(); stopCatalog = undefined;
+        for (const cancel of settling.values()) cancel();
+        settling.clear();
+        for (const [name, snapshot] of usage) if (!snapshot.pending) usage.delete(name);
+        for (const name of queue.splice(0)) if (server(name)) setEntry(name, { ...entry(name), reading: false });
+      };
     },
     /** Up detaches; its run's own outcome shows when it ends. */
     up(target: string, model: string) {
@@ -185,9 +233,24 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
       void port.up(target, model).then((start) => {
         if (!start.started) { finishUp(target, model, start.outcome); return; }
         say(tr("Starting %1 on %2. The result will appear here when the command finishes.", model, target));
-        refreshStatus(target);
+        changed(target);
         pollUp(target, model, start.id, clock.now() + start.limit_ms);
       }, (error) => finishUp(target, model, { text: { source: "Could not start %1 on %2. %3", args: [{ kind: "verbatim", value: model }, { kind: "verbatim", value: target }, { kind: "verbatim", value: words(error) }] }, error: true }));
+    },
+    /** Cards share the latest usage snapshot only while visible. Confirmation
+     * dialogs must request their own current list through sessions(). */
+    catalogSessions(target: string, at: number) {
+      const previous = usage.get(target);
+      if (previous && (previous.pending || at - previous.at < INTERVAL)) return previous.read;
+      const read = port.sessions(target);
+      const snapshot = { at, pending: true, read };
+      usage.set(target, snapshot);
+      const done = () => {
+        snapshot.pending = false;
+        if (!readers && usage.get(target) === snapshot) usage.delete(target);
+      };
+      void read.then(done, done);
+      return read;
     },
     sessions: (target: string) => port.sessions(target),
     /** One down per model, one after the other, after the owner confirmed. */
@@ -197,7 +260,7 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
         say(tr("Stopping %1 on %2…", model, target));
         try { const why = await port.down(target, model); if (why) failures.push(`${model}: ${trText(why)}`); }
         catch (error) { failures.push(`${model}: ${words(error)}`); }
-        refreshStatus(target);
+        changed(target);
       }
       if (failures.length) say(tr("Stop failed on %1. %2", target, failures.join("; ")), true);
       else say(models.length === 1 ? tr("The stop command ran once on %1.", target) : tr("The stop command ran once for each of %1 models on %2.", models.length, target));
@@ -211,17 +274,19 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
         if (why) say(tr("The variant of %1 on %2 did not change: %3", model, target, trText(why)), true);
         else say(restart ? tr("%1 on %2 restarts as %3; its state shows here.", model, target, variant) : tr("%1 on %2 now uses %3.", model, target, variant));
       } catch (error) { say(tr("The variant of %1 on %2 did not change: %3", model, target, words(error)), true); }
-      refreshStatus(target);
+      changed(target);
       settle(target);
     },
     logs: (target: string, model: string) => port.logs(target, model),
     async save(form: ModelServerForm) {
       const list = await port.save(form);
+      listVersion++;
+      if (reading.has(form.name)) invalidated.add(form.name);
       setStatuses(Object.fromEntries(Object.entries(statuses()).filter(([name]) => name !== form.was && name !== form.name)));
       adopt(list);
       return list;
     },
-    async remove(name: string) { const list = await port.remove(name); adopt(list); return list; },
+    async remove(name: string) { const list = await port.remove(name); listVersion++; adopt(list); return list; },
     test: (form: ModelServerForm, what: "api" | "status") => port.test(form, what),
     testLogs: (form: ModelServerForm, model: string) => port.testLogs(form, model),
     async startSession(agent: string, folder: string, tag: string, target: string, model: string) {

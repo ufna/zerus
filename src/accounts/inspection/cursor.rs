@@ -1,6 +1,6 @@
 //! Only public CLI display fields leave this probe. No credential lookup or disk cache.
 use super::{now, window};
-use crate::cursor::{capture_until, discover_until, executable, label, Dialect};
+use crate::cursor::{capture_until, discover_until, executable, label};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -88,9 +88,7 @@ fn probe(id: &str, report: &mut Value) {
     let program = program.to_string_lossy();
     // Share a budget below the desktop's 25 s timeout, including discovery.
     let start = Instant::now();
-    let Ok((kind @ (Dialect::Grok | Dialect::Cursor), _)) =
-        discover_until(&program, start + Duration::from_secs(8))
-    else {
+    let Ok((Some(adapter), _)) = discover_until(&program, start + Duration::from_secs(8)) else {
         return;
     };
     let whoami = || {
@@ -104,14 +102,13 @@ fn probe(id: &str, report: &mut Value) {
         return;
     };
     apply_login(report, &login);
-    if kind != Dialect::Grok || report["auth_status"] != "signed_in" || email(&login).is_none() {
+    let Some(usage_args) = adapter.usage() else {
+        return;
+    };
+    if report["auth_status"] != "signed_in" || email(&login).is_none() {
         return;
     }
-    let usage = read(
-        &program,
-        &["usage", "--json"],
-        start + Duration::from_secs(18),
-    );
+    let usage = read(&program, usage_args, start + Duration::from_secs(18));
     // Login may change even if the request times out or returns malformed JSON.
     let Some(current) = whoami() else {
         return;

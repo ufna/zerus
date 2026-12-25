@@ -5,6 +5,7 @@ import { Icon } from "../lib/icons";
 import * as bridge from "../../bridge";
 import type { ModelServer, ModelServerLogs, ModelServerModel } from "../../bridge";
 import { modelServers as store, words, type StatusEntry } from "../../store/modelServers";
+import { pageHidden } from "../../store/visibility";
 import { machineCards } from "../../store/machines";
 import { projectsPage, loadProjects } from "../../store/projects";
 import { selected } from "../../store/ui";
@@ -201,14 +202,16 @@ function ServerCard(props: { server: ModelServer; entry: StatusEntry; ask(dialog
   const catalog = () => s().protocol === "model-catalog/2";
   const canLogs = () => s().logs.length > 0 || (catalog() && !!s().api_url);
   const stoppable = () => st()?.models.filter((m) => m.can_down).map((m) => m.name) ?? [];
-  // model-catalog/2: who uses each service, read with every status read.
+  // model-catalog/2 cards share a usage snapshot while visible.
   const [users, setUsers] = createSignal<Record<string, string[]>>({});
-  let lastUsersRead = 0;
-  createEffect(on(() => (catalog() ? props.entry.readAt : 0), (at) => {
-    if (at && at - lastUsersRead >= 60_000) {
-      lastUsersRead = at;
-      void store.sessions(s().name).then(setUsers, () => setUsers({}));
-    }
+  createEffect(on(() => (catalog() && !pageHidden() ? props.entry.readAt : 0), (at) => {
+    if (!at) return;
+    let active = true;
+    onCleanup(() => { active = false; });
+    void store.catalogSessions(s().name, at).then(
+      users => { if (active) setUsers(users); },
+      () => { if (active) setUsers({}); },
+    );
   }));
   const variantChange = (m: ModelServerModel, variant: string) => {
     if (!variant || variant === m.catalog?.variant) return;
@@ -299,8 +302,9 @@ type Dialog = { kind: "down"; server: string; models: string[] } | { kind: "logs
 
 export function ModelServersScreen() {
   const [dialog, setDialog] = createSignal<Dialog>();
-  onMount(() => { store.setActive(true); void store.refreshList(); });
-  onCleanup(() => store.setActive(false));
+  createEffect(on(pageHidden, hidden => {
+    if (!hidden) onCleanup(store.watchStatus());
+  }));
   const count = () => store.servers().length;
   const server = (name: string) => store.server(name);
   return <div class="ms-page">

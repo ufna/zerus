@@ -12,8 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 use zerus_content_search::{
-    Index, Message, Part, Role, Target, DEFAULT_FILE_BYTES, DOCUMENT_BYTES,
+    consumer::{Allowance, Delivery},
+    Index, Message, Role, Target, DEFAULT_FILE_BYTES,
 };
+#[cfg(test)]
+use zerus_content_search::{consumer::{part_window, PART_BYTES}, DOCUMENT_BYTES};
 mod catalog;
 mod discovery;
 mod metadata;
@@ -32,8 +35,6 @@ const ABI: &str = "content-search-index-v1";
 const INPUT_BYTES: usize = 64 << 10;
 const RECORD_BYTES: usize = 1 << 20;
 const READ_BYTES: usize = 2 << 20;
-const PART_BYTES: usize = 16 << 10;
-const PART_OVERLAP: usize = 255;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -526,7 +527,7 @@ impl Store {
         };
         // Only these typed public fields reach the persistent copy. IDs and
         // fingerprints describe the original, never an individual window.
-        let mut message = Message {
+        let message = Message {
             id,
             at: event["at"]
                 .as_f64()
@@ -543,59 +544,16 @@ impl Store {
             seq: event["seq"].as_u64().unwrap_or(0),
             text: text.to_owned(),
         };
-        let result = if text.len() <= DOCUMENT_BYTES {
-            self.index.ingest(key, &[message]).map(|inserted| {
-                // Snapshots are revisited every slice. An unchanged prompt
-                // must not starve the following reply under a one-record cap.
-                if inserted > 0 || event["source"] != "snapshot" {
-                    progress.records += 1;
-                }
-                Flow::Next
-            })
-        } else {
-            let fingerprint = format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&(1, key, &message)).map_err(|e| e.to_string())?)
-            );
-            let mut offset = self
-                .index
-                .part_offset(key, &message.id, &fingerprint, text.len())
-                .map_err(|e| e.to_string())?
-                .unwrap_or(0);
-            if offset == text.len() && event["source"] != "snapshot" {
-                progress.records += 1;
-            }
-            let mut result = Ok(Flow::Next);
-            while offset < text.len() {
-                if cancel.load(Ordering::Relaxed)
-                    || Instant::now() >= budget.deadline
-                    || progress.records >= budget.records
-                {
-                    result = Ok(Flow::Stop);
-                    break;
-                }
-                let (end, next) = part_window(text, offset)?;
-                message.text = text[offset..end].to_owned();
-                if let Err(error) = self.index.ingest_part(
-                    key,
-                    &message,
-                    Part {
-                        fingerprint: &fingerprint,
-                        start: offset,
-                        next,
-                        total: text.len(),
-                    },
-                ) {
-                    result = Err(error);
-                    break;
-                }
-                progress.records += 1;
-                offset = next;
-            }
-            result
-        };
-        match result {
-            Ok(flow) => Ok(flow),
+        let mut allowance = Allowance::new(
+            budget.records.saturating_sub(progress.records),
+            budget.deadline,
+            cancel,
+        );
+        let delivery = self.index.consume(key, message, &mut allowance);
+        progress.records += allowance.used();
+        match delivery {
+            Ok(Delivery::Complete) => Ok(Flow::Next),
+            Ok(Delivery::Paused) => Ok(Flow::Stop),
             Err(error) => {
                 // A failed part keeps its source/input cursor. Eviction is
                 // separately bounded and invalidates affected part receipts.
@@ -1022,27 +980,6 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-}
-
-fn part_window(text: &str, start: usize) -> Result<(usize, usize)> {
-    if start >= text.len() || !text.is_char_boundary(start) {
-        return Err("Invalid public-message continuation".into());
-    }
-    let mut end = (start + PART_BYTES).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let next = if end == text.len() {
-        end
-    } else {
-        text[start..end]
-            .char_indices()
-            .rev()
-            .nth(PART_OVERLAP - 1)
-            .map(|(offset, _)| start + offset)
-            .ok_or("Public-message window is too small")?
-    };
-    Ok((end, next))
 }
 
 fn record_target(record: &Value) -> Target {

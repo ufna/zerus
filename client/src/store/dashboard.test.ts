@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createRoot, createSignal } from "solid-js";
 import { dashboardWatch, fleetRefresh } from "../bridge";
+import { restoreSettings, setSetting } from "./settings";
 import { loadAccounts } from "./accounts";
 import { useDashboardFeed, refreshDashboard, refreshingDashboard } from "./dashboard";
 
@@ -18,6 +19,7 @@ afterEach(async () => {
   dispose?.();
   dispose = undefined;
   hide(false);
+  restoreSettings();
   await vi.advanceTimersByTimeAsync(2100);
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -38,6 +40,7 @@ it("leases live metrics only while shown, renews on connect, and ignores ordinar
   expect(dashboardWatch).toHaveBeenCalledTimes(4);
   expect(dashboardWatch).toHaveBeenLastCalledWith(false, false);
   hide(false);
+  restoreSettings();
   await vi.advanceTimersByTimeAsync(1);
   expect(dashboardWatch).toHaveBeenLastCalledWith(true, false);
   dispose();
@@ -63,4 +66,18 @@ it("orders controls across a slow renewal and coalesces repeated manual refreshe
   await result;
   expect(dashboardWatch).toHaveBeenLastCalledWith(true, true);
   expect(refreshingDashboard()).toBe(false);
+});
+
+it("offers only reconnect for unavailable peers when both optional readers are off", async () => {
+  vi.useFakeTimers();
+  await setSetting("extensions/overview.machines", false, { persist: false });
+  await setSetting("extensions/overview.account-limits", false, { persist: false });
+  setHosts({ "": { status: "live" } });
+  await refreshDashboard();
+  expect(fleetRefresh).not.toHaveBeenCalled();
+  setHosts({ "": { status: "live" }, peer: { status: "reconnecting" } });
+  await refreshDashboard();
+  expect(fleetRefresh).toHaveBeenCalledOnce();
+  expect(dashboardWatch).not.toHaveBeenCalled();
+  expect(loadAccounts).not.toHaveBeenCalled();
 });

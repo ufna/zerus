@@ -6,6 +6,7 @@
     grid-template-columns: minmax(0, 1fr) max(354px, calc((100% - 2 * var(--gap)) / 3));
     grid-template-areas: "top top" "machines machines" "feed limits";
   }
+  .ov-layout.ov-no-limits { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "machines" "feed"; }
   .ov-top { grid-area: top; min-height: 34px; margin-bottom: 16px; flex-wrap: wrap; }
   .ov-top h1 { font-size: var(--fs-2xl); }
   .ov-top .ov-refresh { flex: none; margin-right: 6px; padding: 0; justify-content: center; }
@@ -187,7 +188,8 @@
     .ov-feed { margin-bottom: 22px; }
     .ov-top .ov-shortcut { display: inline-flex; color: var(--z-color-warn); }
     .ov-mgrid { grid-template-columns: minmax(0,1fr); gap: 10px; }
-    .ov-shelf[inert] ~ .ov-limits { grid-column: 1 / -1; }
+    .ov-layout.ov-no-limits { grid-template-areas: "top" "feed" "machines"; }
+    .ov-no-machines .ov-limits, .ov-shelf[inert] ~ .ov-limits { grid-column: 1 / -1; }
   }
   @container overview (max-width: 690px) {
     .ov-layout { grid-template-columns: minmax(0,1fr); grid-template-areas: "top" "feed" "machines" "limits"; }

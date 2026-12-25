@@ -8,6 +8,7 @@ import { available, openSettings, section, setSection, settingsDestination, type
 import { settingsIndex, type SettingsResult } from "./settings/search";
 import { tr } from "../../i18n";
 import { teams } from "../../store/teams";
+import { extensionsReady } from "../../extensions/registry";
 
 const useSettingsView = viewSlot(() => ({
   query: "", previous: "", previousTop: 0, destination: settingsDestination, id: section(), nav: {} as ListPosition, body: {} as ListPosition,
@@ -25,8 +26,14 @@ export function SettingsScreen() {
     query: query(), previous: previousSearch(), id: section(), destination: settingsDestination,
   }));
   const filtering = () => !!query().trim();
-  const current = createMemo(() => available().find(s => s.id === section()) ?? available()[0]);
-  const index = createMemo(() => settingsIndex(available(), tr));
+  const sections = createMemo(available);
+  // Retire disabled destinations, including a direct link resolved before
+  // preferences loaded. Re-enabling must not reopen an old form.
+  createEffect(() => {
+    if (extensionsReady() && !sections().some(s => s.id === section())) setSection("extensions");
+  });
+  const current = createMemo(() => sections().find(s => s.id === section()) ?? sections()[0]);
+  const index = createMemo(() => settingsIndex(sections(), tr));
   const results = createMemo(() => index()(query()));
   const [focused, setFocused] = createSignal<SectionId>();
   const activeTab = () => nav.querySelector<HTMLButtonElement>(`#set-nav-${current().id}`);
@@ -126,8 +133,8 @@ export function SettingsScreen() {
           <Show when={filtering()} fallback={
             <div role="tablist" aria-label={tr("Settings sections")} aria-orientation="vertical" class="set-nav-list"
               onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(undefined); }}>
-              <For each={available()}>{(s, i) => <>
-                <Show when={s.group !== available()[i() - 1]?.group}>
+              <For each={sections()}>{(s, i) => <>
+                <Show when={s.group !== sections()[i() - 1]?.group}>
                   <div class="set-nav-heading eyebrow" aria-hidden="true">{tr(s.group)}</div>
                 </Show>
                 <button type="button" id={`set-nav-${s.id}`} role="tab" class="set-nav-item" classList={{ on: current().id === s.id }}

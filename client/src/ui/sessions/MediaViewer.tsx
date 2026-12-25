@@ -20,13 +20,16 @@ function VideoFrame(props: VideoSource & { failed: () => void }) {
 function MediaTile(props: { scope: MediaScope; href: string; quiet?: boolean }) {
   const [broken, setBroken] = createSignal(false);
   const [visible, setVisible] = createSignal(false);
-  let tileButton!: HTMLButtonElement;
-  onMount(() => {
+  // A quiet guess can already be missing at mount. A later explicit retry
+  // can restore its button without remounting this tile.
+  const observe = (button: HTMLButtonElement) => {
+    let active = true;
+    onCleanup(() => { active = false; setVisible(false); });
     if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
-    observer.observe(tileButton);
+    const observer = new IntersectionObserver(([entry]) => { if (active) setVisible(entry.isIntersecting); });
+    observer.observe(button);
     onCleanup(() => observer.disconnect());
-  });
+  };
   createEffect(() => {
     const scope = props.scope, href = props.href;
     if (visible()) {
@@ -46,7 +49,7 @@ function MediaTile(props: { scope: MediaScope; href: string; quiet?: boolean }) 
   const hidden = () => props.quiet && tile()?.state === "error" && (tile() as { code?: string } | undefined)?.code === "missing";
   return (
     <Show when={!hidden()}>
-    <button ref={tileButton} disabled={!tile() || tile()?.state === "loading"} class="media-tile" classList={{ manual: manual(), video: kind() === "video", empty: !url() || broken() }} data-media={props.href}
+    <button ref={observe} disabled={!tile() || tile()?.state === "loading"} class="media-tile" classList={{ manual: manual(), video: kind() === "video", empty: !url() || broken() }} data-media={props.href}
       style={{ width: `${MEDIA_TILE.width}px`, height: `${MEDIA_TILE.height}px` }} title={props.href}
       aria-label={manual() ? tr("Download %1", name()) : kind() === "video" ? tr("Play %1", name()) : tr("Open %1", name())} onClick={() => openMedia(props.scope, props.href)}>
       <Show when={url() && !broken()}>

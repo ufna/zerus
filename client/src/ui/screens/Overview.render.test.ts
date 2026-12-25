@@ -277,3 +277,38 @@ it("resumes a moved session by key, then its successor, then the nearest remaini
   expect(lookup("c")).toBe(0);
   expect(lookup()).toBe(-1);
 });
+
+it("mounts each optional block once and keeps the session list in place across changes", async () => {
+  const feed = vi.spyOn(dashboard, "useDashboardFeed");
+  const machines = (on: boolean) => setSetting("extensions/overview.machines", on, { persist: false });
+  const limits = (on: boolean) => setSetting("extensions/overview.account-limits", on, { persist: false });
+  await machines(false);
+  await limits(false);
+  const host = mount([rowOut("", 1, { status: "working", title: "Work" })]);
+  const reads = vi.mocked(accounts.accountsPage);
+  const session = host.querySelector<HTMLButtonElement>(".ov-live .ov-cell")!;
+  expect(session).toBeTruthy();
+  session.focus();
+  expect(feed).not.toHaveBeenCalled();
+  expect(reads).not.toHaveBeenCalled();
+  expect(host.querySelector(".ov-mcard, .ov-machines, .ov-limits, .ov-shortcut")).toBeNull();
+
+  await machines(true);
+  expect(feed).toHaveBeenCalledOnce();
+  const card = host.querySelector(".ov-mcard");
+  expect(card).toBeTruthy();
+  expect(reads).not.toHaveBeenCalled();
+  await limits(true);
+  expect(host.querySelector(".ov-limits")).toBeTruthy();
+  expect(host.querySelector(".ov-shortcut")).toBeTruthy();
+  expect(host.querySelector(".ov-mcard")).toBe(card);
+  expect(feed).toHaveBeenCalledOnce();
+  expect(reads).toHaveBeenCalledOnce();
+  await machines(false);
+  expect(host.querySelector(".ov-mcard, .ov-machines")).toBeNull();
+  expect(host.querySelector(".ov-limits")).toBeTruthy();
+  await limits(false);
+  expect(host.querySelector(".ov-limits, .ov-shortcut")).toBeNull();
+  expect(host.querySelector(".ov-live .ov-cell")).toBe(session);
+  expect(document.activeElement).toBe(session);
+});

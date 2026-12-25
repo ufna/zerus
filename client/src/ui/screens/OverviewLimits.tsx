@@ -1,3 +1,4 @@
+import type { OverviewContext } from "./overview-blocks";
 import { viewSlot } from "../view-memory";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import { tr, trc } from "../../i18n";
@@ -30,7 +31,7 @@ const useLimitsView = viewSlot(() => ({
   sort: { key: "risk", desc: true } as Sort, offset: 0, first: undefined as string | undefined,
 }));
 
-export function overviewLimits(now: Accessor<number>) {
+function overviewLimits(now: Accessor<number>) {
   const view = createMemo(() => {
     const v = accountsPage();
     return { ...v, accounts: activeAccounts(v.accounts), overview: activeAccounts(v.overview) };
@@ -209,4 +210,16 @@ export function OverviewLimits(p: { model: Model }) {
       </OverviewDialog>
     }</Show>
   </aside>;
+}
+
+export function overviewAccountLimits(context: OverviewContext) {
+  const limits = overviewLimits(context.now);
+  return {
+    toolbar: (
+      <button class="ov-shortcut" onClick={() => limits.show(limits.risk() ? "risk" : "all")}>
+        <Icon name="accounts" size={15} />{limits.risk() ? tr("%1 at risk", limits.risk()) : tr("Account limits")}
+      </button>
+    ),
+    body: <OverviewLimits model={limits} />,
+  };
 }

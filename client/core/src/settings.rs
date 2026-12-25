@@ -324,6 +324,10 @@ pub const KEYS: &[Key] = &[
     // never change collection on an owning computer or mutate a session.
     client("extensions/analytics.tokens", Kind::Flag(true)),
     client("extensions/activity.reply-media", Kind::Flag(true)),
+    client("extensions/workspace.model-servers", Kind::Flag(true)),
+    client("extensions/overview.machines", Kind::Flag(true)),
+    client("extensions/overview.account-limits", Kind::Flag(true)),
+    client("extensions/activity.tool-media", Kind::Flag(true)),
     client("workspace/inspectorOpen", Kind::AutoFlag),
     client(
         "workspace/inspectorTab",

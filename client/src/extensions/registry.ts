@@ -14,6 +14,26 @@ export const extensions = {
     label: trNoop("Media previews in replies"),
     hint: trNoop("Preview images and videos linked in agent replies. Attachments and tool results stay available."),
   },
+  "workspace.model-servers": {
+    slot: "workspace.page",
+    label: trNoop("Model servers"),
+    hint: trNoop("Show the Model servers page and settings. Hiding them leaves running servers and pending operations alone."),
+  },
+  "overview.machines": {
+    slot: "overview.block",
+    label: trNoop("Machines in Overview"),
+    hint: trNoop("Show machine cards and request live metrics while Overview is visible."),
+  },
+  "overview.account-limits": {
+    slot: "overview.block",
+    label: trNoop("Account limits in Overview"),
+    hint: trNoop("Show account usage and warnings in Overview. The Accounts page stays available."),
+  },
+  "activity.tool-media": {
+    slot: "activity.history",
+    label: trNoop("Media previews in tool results"),
+    hint: trNoop("Show images mentioned in completed tool results. Tool output and reply previews stay available."),
+  },
 } as const;
 
 export type ExtensionId = keyof typeof extensions;

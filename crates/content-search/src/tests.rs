@@ -379,3 +379,136 @@ fn a_full_batch_inside_a_caller_transaction_rolls_back_alone() {
     assert_eq!(index.status().unwrap().state, "partial");
     assert!(!index.query("needle", 1, None).unwrap().hits.is_empty());
 }
+
+#[test]
+fn public_consumer_resumes_v1_parts_and_only_publishes_the_complete_message() {
+    use consumer::{part_window, Allowance, Delivery};
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
+    let mut index = index();
+    let key = index.register(&target("worker", false)).unwrap();
+    let original = message(1, &("needle ".to_owned() + &"x".repeat(DOCUMENT_BYTES)));
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(1, &key, &original)).unwrap())
+    );
+    let (end, next) = part_window(&original.text, 0).unwrap();
+    let mut header = original.clone();
+    header.text.truncate(end);
+    index
+        .ingest_part(
+            &key,
+            &header,
+            Part {
+                fingerprint: &fingerprint,
+                start: 0,
+                next,
+                total: original.text.len(),
+            },
+        )
+        .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut first = Allowance::new(1, deadline, &cancel);
+    assert_eq!(
+        index.consume(&key, original.clone(), &mut first).unwrap(),
+        Delivery::Paused
+    );
+    assert_eq!(first.used(), 1);
+    let receipt = || {
+        index
+            .part_offset(&key, &original.id, &fingerprint, original.text.len())
+            .unwrap()
+            .unwrap()
+    };
+    assert!(receipt() > next);
+    assert!(index.query("needle", 5, None).unwrap().hits.is_empty());
+    let mut rest = Allowance::new(32, deadline, &cancel);
+    assert_eq!(
+        index.consume(&key, original.clone(), &mut rest).unwrap(),
+        Delivery::Complete
+    );
+    assert_eq!(
+        index.consume(&key, original, &mut rest).unwrap(),
+        Delivery::Complete
+    );
+    assert_eq!(index.query("needle", 5, None).unwrap().hits.len(), 1);
+}
+
+#[test]
+fn revoked_or_spent_slices_cannot_publish_and_replayed_snapshots_leave_room() {
+    use consumer::{Allowance, Delivery};
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
+    let mut index = index();
+    let key = index.register(&target("worker", false)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let revoked = AtomicBool::new(true);
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(30);
+    let mut prompt = message(1, "question");
+    prompt.source = "snapshot".into();
+    for mut blocked in [
+        Allowance::new(0, deadline, &cancel),
+        Allowance::new(1, now, &cancel),
+        Allowance::new(1, deadline, &revoked),
+    ] {
+        assert_eq!(
+            index.consume(&key, prompt.clone(), &mut blocked).unwrap(),
+            Delivery::Paused
+        );
+        assert_eq!(blocked.used(), 0);
+    }
+    assert_eq!(index.status().unwrap().messages, 0);
+    let mut first = Allowance::new(1, deadline, &cancel);
+    assert_eq!(
+        index.consume(&key, prompt.clone(), &mut first).unwrap(),
+        Delivery::Complete
+    );
+    let mut second = Allowance::new(1, deadline, &cancel);
+    assert_eq!(
+        index.consume(&key, prompt, &mut second).unwrap(),
+        Delivery::Complete
+    );
+    assert_eq!(second.used(), 0);
+    assert_eq!(
+        index
+            .consume(&key, message(2, "reply"), &mut second)
+            .unwrap(),
+        Delivery::Complete
+    );
+    assert_eq!(second.used(), 1);
+    assert_eq!(index.status().unwrap().messages, 2);
+}
+
+#[test]
+fn an_out_of_range_part_receipt_cannot_complete_a_delivery() {
+    use consumer::{Allowance, Delivery};
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
+    let mut index = index();
+    let key = index.register(&target("worker", false)).unwrap();
+    let original = message(1, &"x".repeat(DOCUMENT_BYTES + 1));
+    let cancel = AtomicBool::new(false);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut slice = Allowance::new(1, deadline, &cancel);
+    assert_eq!(
+        index.consume(&key, original.clone(), &mut slice).unwrap(),
+        Delivery::Paused
+    );
+    index
+        .connection()
+        .execute("UPDATE message_groups SET next_offset=total+1", [])
+        .unwrap();
+    let mut retry = Allowance::new(1, deadline, &cancel);
+    assert!(index.consume(&key, original, &mut retry).is_err());
+    assert_eq!(retry.used(), 0);
+    assert_eq!(index.status().unwrap().messages, 0);
+}

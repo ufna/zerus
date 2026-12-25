@@ -216,6 +216,38 @@ class CursorNative(unittest.TestCase):
         self.answer(pending, card, ["opt_0_0", "opt_0_1"])
         self.until(lambda r: "Question answered" in r.get("last_message", ""))
 
+    def test_unified_upgrade_keeps_profile_and_rejects_the_previous_runs_question(self):
+        first = self.launch()
+        self.send("question", first)
+        pending = self.until(lambda r: bool(r.get("pending_questions")))
+        original = pending["pending_questions"][0]
+        # A package update affects new processes only. The running peer still
+        # expects a Cursor answer with its original opaque native choice ID.
+        self.script("cursor-agent", "export CURSOR_FIXTURE_DIALECT=grok\n" + (self.bin / "cursor-agent").read_text())
+        self.answer(pending, original, "opt_0_0")
+        self.until(lambda r: r.get("phase") == "idle" and "Question answered" in r.get("last_message", ""))
+
+        self.call("pause", self.name)
+        self.call("resume", self.name, "-d")
+        resumed = self.until(lambda r: r.get("cursor_transport") == "cursor_acp" and r["run_id"] != first["run_id"])
+        self.assertEqual(resumed["conversation_id"], first["conversation_id"])
+        self.assertIn("grok 2.", resumed["cursor_version"])
+        usage = json.loads(self.call("account", "inspect", "--session", self.name, "--refresh").stdout)
+        self.assertEqual((usage["id"], usage["run_id"]), ("native-cursor", resumed["run_id"]))
+        self.assertEqual(json.loads(self.call("account", "model-settings", "native-grok").stdout)["models"], [])
+
+        # Both peers reuse the same JSON-RPC ID. A stale card must fail even
+        # when presented with the new run ID and the same conversation.
+        self.send("question", resumed)
+        pending = self.until(lambda r: bool(r.get("pending_questions")))
+        self.answer(pending, original, "opt_0_0", ok=False)
+        self.answer(pending, pending["pending_questions"][0], "opt_0_0")
+        self.until(lambda r: r.get("phase") == "idle" and "Question answered" in r.get("last_message", ""))
+        replies = [f["result"] for f in self.frames() if f.get("id") == "question-71" and "result" in f]
+        self.assertEqual(len(replies), 2)
+        self.assertEqual(replies[0]["outcome"]["outcome"], "answered")
+        self.assertEqual(replies[1]["outcome"], "accepted")
+
     def test_grok_uses_its_own_program_even_when_cursor_is_installed(self):
         self.script("grok", "export CURSOR_FIXTURE_DIALECT=grok\n" + (self.bin / "cursor-agent").read_text())
         rows = json.loads(self.call("account", "ls", "--provider", "cursor").stdout)["profiles"]

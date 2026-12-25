@@ -26,6 +26,7 @@ mod path_info;
 mod phones;
 mod platform;
 mod presence;
+mod providers;
 mod remote_shell;
 mod project_launcher;
 mod screen;

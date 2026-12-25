@@ -14,6 +14,7 @@ import { taskCancellation } from "./store/taskCancel";
 import { ViewMemory } from "./ui/view-memory";
 import { Match, Show, Suspense, Switch, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { Rail } from "./ui/components/Rail";
+import { workspacePages } from "./extensions/workspace";
 import { MenuLayer, Toasts } from "./ui/components/Overlays";
 import { ActionDialogs } from "./ui/sessions/ActionDialogs";
 import { newSessionFromShortcut, newSessionOpened } from "./ui/sessions/newsession-view";
@@ -52,9 +53,6 @@ const MachinesScreen = lazy(() => import("./ui/screens/Machines").then((m) => ({
 const AccountsScreen = lazy(() => import("./ui/screens/Accounts").then((m) => ({ default: m.AccountsScreen })));
 const AnalyticsScreen = lazy(() => import("./ui/usage/AnalyticsScreen"));
 const ProjectsScreen = lazy(() => import("./ui/screens/Projects").then((m) => ({ default: m.ProjectsScreen })));
-// The rail checks server availability at startup. Load the screen and its
-// Settings section dependencies only when someone opens the page.
-const ModelServersScreen = lazy(() => import("./ui/screens/ModelServers").then((m) => ({ default: m.ModelServersScreen })));
 // Settings and its sections load the first time Settings opens; their
 // state lives in their modules, so it stays once loaded.
 const AccountPriorityScreen = lazy(() => import("./ui/screens/settings/Recovery").then(m => ({ default: m.PrioritySection })));
@@ -121,6 +119,7 @@ function zoom(scale: number) {
 }
 
 export function App(props: { mode: () => BridgeMode | "starting" }) {
+  for (const contribution of workspacePages) contribution.mount();
   watchTeamNavigation();
   importLocalFavorites(() => props.mode() === "tauri");
   createEffect(() => { if (props.mode() === "tauri") void showQtUpgradeNotice(); });
@@ -191,7 +190,9 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
             <Match when={page() === "team-catalog"}><Suspense><CatalogPage /></Suspense></Match>
             <Match when={page() === "teams"}><Suspense><TeamsScreen /></Suspense></Match>
             <Match when={page() === "team"}><Suspense><TeamPage /></Suspense></Match>
-            <Match when={page() === "modelservers"}><Suspense><ModelServersScreen /></Suspense></Match>
+            <Match keyed when={workspacePages.find(item => item.id === page() && item.visible())}>
+              {item => <LazyBoundary><item.screen /></LazyBoundary>}
+            </Match>
             <Match when={page() === "settings"}><Suspense><SettingsScreen /></Suspense></Match>
           </Switch>
         </ViewMemory.Provider>

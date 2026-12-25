@@ -510,3 +510,44 @@ it("removes reply previews on revision and disable without changing the message"
   view.setRows([]); await settle();
   expect(cancel).toHaveBeenCalledTimes(3);
 });
+
+it("replays only the active group's finished results and retires old previews with its scope", async ({ onTestFinished }) => {
+  const id = "activity.tool-media";
+  onTestFinished(async () => { restoreSettings(); await setExtensionEnabled(id, true); });
+  await setSetting("workspace/activityDetailedOutput", true, { persist: false });
+  vi.stubGlobal("IntersectionObserver", undefined);
+  const cancel = vi.fn();
+  const preview = vi.spyOn(mediaStore, "previewMedia").mockImplementation(() => cancel);
+  const detect = vi.spyOn(media, "toolMedia");
+  const view = mount();
+  vi.spyOn(catalog, "orderedRows").mockImplementation(() => [{ key: view.target(), computer: "", machine: "local", cwdPath: "/work" } as Session]);
+  const result = (file: string): ActivityEvent => ({ seq: 4, type: "PostToolUse", tool: "Bash", detail: "Saved /" + file + ".png" });
+  const revise = (file: string) => view.setRows([
+    { ...result("parent"), seq: 1, inherited_from: "parent" },
+    { ...result("pending"), seq: 2, type: "PreToolUse" },
+    { ...result("remote"), seq: 3, tool: "web_fetch" },
+    result(file),
+  ]);
+  revise("first"); await settle();
+  expect(detect).toHaveBeenCalledExactlyOnceWith([{ tool: "Bash", detail: "Saved /first.png" }]);
+  expect(preview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionKey: view.target() }), "/first.png");
+  revise("early");
+  await setExtensionEnabled(id, false); await settle();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(view.scroller.querySelector(".media-strip")).toBeNull();
+  expect(view.scroller.querySelector(".act-tools-head")).not.toBeNull();
+  expect(detect).toHaveBeenCalledTimes(1);
+  revise("queued");
+  await setExtensionEnabled(id, true);
+  batch(() => { view.setTarget("other"); revise("final"); });
+  await settle();
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: "other" }), "/final.png");
+  expect(view.scroller.querySelector(".media-name")?.textContent).toBe("final.png");
+  revise("fixed"); await settle();
+  expect(view.scroller.querySelector(".media-name")?.textContent).toBe("fixed.png");
+  expect(cancel).toHaveBeenCalledTimes(2);
+  view.setRows([]); await settle();
+  expect(cancel).toHaveBeenCalledTimes(3);
+  expect(view.loadOlder).not.toHaveBeenCalled();
+});
