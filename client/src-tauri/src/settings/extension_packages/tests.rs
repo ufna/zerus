@@ -109,6 +109,59 @@ fn lifecycle_is_explicit_pinned_and_durable_with_only_one_rollback() {
 }
 
 #[test]
+fn catalog_withdrawal_keeps_the_installed_copy_until_explicit_disable_and_rollback() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    let text = EXAMPLE.replace(ID, "orbit.fleet-review");
+    let first = Preview::parse(&text).unwrap();
+    let second = Preview::parse(&text.replace("0.1.0", "0.2.0")).unwrap();
+    let inspect = |listed, withdrawn| {
+        let catalog = Catalog::build("orbit".into(), listed, withdrawn).unwrap();
+        let bytes = catalog.canonical_json().unwrap();
+        tauri::async_runtime::block_on(extension_catalog_preview(String::from_utf8(bytes).unwrap()))
+            .unwrap()
+    };
+    let apply = |catalog: &Catalog, revision, current: Option<&str>| {
+        let item = &catalog.packages[0];
+        let mut input = package(
+            &serde_json::to_string(&item.manifest).unwrap(),
+            revision,
+            current,
+        );
+        input["digest"] = json!(item.digest);
+        change(&store, input)
+    };
+    let control = |action: &str, revision: u64, item: &Preview| {
+        change(&store, json!({"action":action,"revision":revision,"id":item.manifest.id(),"current":item.digest})).unwrap()
+    };
+
+    let initial = inspect(vec![first.clone()], vec![]);
+    assert_eq!(store.read().unwrap().revision, 0);
+    let installed = apply(&initial, 0, None).unwrap();
+    assert_eq!(installed["packages"][0]["enabled"], false);
+    control("enable", 1, &first);
+    let release = inspect(vec![second.clone()], vec![]);
+    let updated = apply(&release, 2, Some(&first.digest)).unwrap();
+    assert_eq!(updated["packages"][0]["previous"]["digest"], first.digest);
+    assert_eq!(updated["packages"][0]["enabled"], false);
+    let active = control("enable", 3, &second);
+
+    let withdrawn = inspect(vec![first.clone()], vec![second.clone()]);
+    assert_eq!(withdrawn.withdrawn[0].digest, second.digest);
+    assert_eq!(json!(store.read().unwrap()), active);
+    assert_eq!(
+        apply(&withdrawn, 4, Some(&second.digest)),
+        Err(Error::Version)
+    );
+    let disabled = control("disable", 4, &second);
+    assert_eq!(disabled["packages"][0]["enabled"], false);
+    let restored = control("rollback", 5, &second);
+    assert_eq!(restored["packages"][0]["digest"], first.digest);
+    assert_eq!(restored["packages"][0]["enabled"], false);
+    assert_eq!(restored["packages"][0]["previous"], Value::Null);
+}
+
+#[test]
 fn four_metrics_and_sixteen_packages_with_rollback_fit_the_disk_bound() {
     let mut full = sample();
     for metric in ["active", "all"] {

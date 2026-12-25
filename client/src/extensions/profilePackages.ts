@@ -27,7 +27,7 @@ export function packageReference({ manifest, digest }: PackagePreview): ProfileP
   return { id, version, digest, permissions: [...permissions] };
 }
 
-function validVersion(value: unknown): value is string {
+export function validVersion(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 32) return false;
   const parts = value.split(".");
   return parts.length === 3 && parts.every(n => /^(0|[1-9][0-9]{0,9})$/.test(n) && Number(n) <= 0xffffffff);

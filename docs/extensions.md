@@ -68,12 +68,42 @@ installed package for inspection. No catalog action silently replaces it.
 **Review kit…** checks all included files before opening the ordinary
 kit review. For a file from another computer, use **Your own JSON file**
 with the search cleared. Personal imports stay in **Local packages** or
-**Profiles…**. Importing a file never adds a new catalog source.
+**Profiles…**. These imports never register a catalog source.
 
 The [catalog registry](../client/src/extensions/extensionCatalog.ts) binds
 local descriptions to the shipped examples and their expected fingerprints.
 Browsing uses the manager's existing snapshot. Searching or expanding
 details performs no native preview, file scan, provider probe or download.
+
+### Open a catalog from another author
+
+Clear the search in **Settings → Extensions → Catalog** and choose
+**Open catalog file…** or **Paste catalog JSON…**. Zerus checks the
+entire document before showing any offers. Search matches package IDs,
+capabilities and event groups alongside the bundled listings. The file
+stays available while you switch filters in Extensions. **Close catalog**
+discards the preview and leaves installed packages alone. To compare a
+later edition, close the first file and open the next one.
+
+The namespace groups packages. Anyone can use the same name. A SHA-256
+fingerprint identifies the exact manifest but cannot establish who wrote
+it. Check fingerprints through a separate trusted channel, especially
+before accepting an update with new permissions. Each install or update
+requires its own confirmation and starts disabled. A different fingerprint
+at the same version or an older offer cannot overwrite the installed copy.
+
+**Withdrawn versions** lists advisories from the open file. Zerus compares
+the ID, version and fingerprint with both the installed package and its
+rollback copy. **Manage** opens an exact match in **Local packages**.
+An update may move a withdrawn version into the rollback slot. The
+notice follows the exact copy into Local packages and the rollback
+confirmation while the file remains open. A notice never disables, removes or
+restores anything. Closing the file also closes its advisories.
+
+The [author guide](../crates/extension-contract/README.md#share-an-offline-catalog)
+covers building and checking a catalog with up to 16 offers and 32
+withdrawals in 256 KiB. The manifests contain data only. There is
+no publisher registration, remote index, subscription or automatic update.
 
 ### Provider adapters
 

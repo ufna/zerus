@@ -95,6 +95,13 @@ to the package.
 5. For an update, keep the same ID and increase the version. Use three
    decimal components from 0 through 4294967295, with no leading zeros.
 
+For a mixed package, see the [Background example](../../client/src/extensions/examples/background.json).
+Its features start with both slots, `overview.metric/1` and `sessions.view/1`,
+followed by both queries. To add an offline counter after the attention
+counter, insert `overview.offline/1` after `overview.attention/1` and add
+the corresponding permission in the same position. Keep the two slots
+at the start of the list.
+
 The [inspector example](../../client/src/extensions/examples/inspector.json)
 shows progress and subagent counts. To show progress alone, remove the
 `subagents` contribution, `session.subagents/1` from the features and
@@ -174,6 +181,82 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
   client/src/extensions/examples/activity-groups.json
 ```
 
+## Share an offline catalog
+
+A catalog lets someone review several packages from one local file. It
+includes the full manifests for the versions you offer. The author tool
+and desktop both validate them offline. Anyone can choose a namespace or
+recompute a digest. Verify the source and expected fingerprints through a
+trusted channel before installing.
+
+### Build a first edition
+
+Copy the [counter manifest](#start-with-one-counter) to
+`orbit-active-0.1.0.json` and change the package ID from `studio.active` to
+`orbit.active`. Leave its version at `0.1.0`. Use a new output filename for
+each edition so a failed shell redirection cannot truncate your last copy.
+
+```sh
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example catalog -- build orbit orbit-active-0.1.0.json > orbit-first.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example catalog -- check orbit-first.json
+```
+
+`build` writes one compact UTF-8 JSON catalog to standard output. Add more
+manifest paths after the first to include other packages. `check` validates
+the file and prints only `namespace`, `packages` and `withdrawn`. Its two
+lists give the ID, version and lowercase SHA-256 digest of each entry.
+Share the catalog file itself. The summary omits the manifests.
+
+In Zerus, open **Settings → Extensions → Catalog → Open catalog file…**.
+Choose the file and review the package, its permissions and its fingerprint.
+Opening the catalog leaves installed packages unchanged. Installation,
+updates and enabling each require a separate choice.
+
+### Replace a version and withdraw the old one
+
+Keep the original manifest. Make a copy named `orbit-active-0.2.0.json`
+and change its version to `0.2.0`. Pass the original file after
+`--withdraw` so the tool can calculate the exact fingerprint to withdraw.
+
+```sh
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example catalog -- build orbit orbit-active-0.2.0.json \
+  --withdraw orbit-active-0.1.0.json > orbit-second.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example catalog -- check - < orbit-second.json
+```
+
+Check that `orbit.active` appears at `0.2.0` under `packages` and at `0.1.0`
+under `withdrawn`. Compare the withdrawn digest with the first edition.
+The checker can verify the format of a withdrawn digest. Only the original
+manifest or a trusted record can confirm which version it identified.
+Repeat `--withdraw` for each additional old manifest. A withdrawal is an
+advisory about that exact package version and digest. It cannot remove,
+disable or update an installed package.
+
+### Catalog file rules
+
+* Use one [package ID label](#choose-capabilities) for the namespace.
+  `studio` and `zerus` are reserved. Each package ID, including any
+  withdrawn ID, must start with the namespace followed by a period.
+* The catalog has `schema` 1, `kind` `zerus-extension-catalog`, `namespace`
+  and two required arrays. Each entry in `packages` contains `manifest` and
+  `digest`. Each entry in `withdrawn` contains `id`, `version` and `digest`.
+  The format accepts no URLs, scripts, commands or descriptions.
+* Include at least one entry. A catalog can contain up to 16 offered
+  packages and 32 withdrawals, including multiple older versions of one ID.
+  A withdrawal-only catalog is valid. Offer at most one version of each
+  package. Each ID and version pair and each digest must be unique across
+  both arrays.
+* Use regular local files for `build`. Each input is limited to 65,536
+  bytes. The entire catalog is limited to 262,144 bytes, including
+  whitespace. Only `check` accepts `-` for standard input. Neither command
+  fetches anything or runs package code.
+
 ## Handle a failed check
 
 The checker writes a single error code to standard error, for example
@@ -190,5 +273,14 @@ The checker writes a single error code to standard error, for example
 | 1 | `permissions` | Match the required permissions exactly, in order. |
 | 1 | `digest_mismatch` | Confirm which version and content you intend to use before changing a pinned fingerprint. |
 
-Run the optional command-line regression tests with
-`python3 -B crates/extension-contract/tests/check.py`.
+The catalog tool uses the same exit codes. Run `--example catalog -- --help`
+with the Cargo options above for its argument syntax. For `invalid`, also
+check the namespace, unique entries and manifest digests. For `limit`,
+check the file sizes, entry counts and the 4,096-byte limit per argument.
+
+Run both optional command-line regression suites from the repository root.
+
+```sh
+python3 -B crates/extension-contract/tests/check.py
+python3 -B crates/extension-contract/tests/catalog.py
+```

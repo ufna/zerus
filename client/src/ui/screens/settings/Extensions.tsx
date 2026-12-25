@@ -9,10 +9,11 @@ import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
+import type { CatalogFile } from "../../../extensions/catalogFile";
 import { catalogFields, catalogPackageFor, extensionCatalog } from "../../../extensions/extensionCatalog";
 import { featureDetails } from "../../../extensions/featureDetails";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
-import { inspectorLabel, metricLabel, packages, validPackageId, type InstalledPackage } from "../../../extensions/packages";
+import { inspectorLabel, metricLabel, packages, validPackageId, type PackagePreview } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
 import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
 import { Icon } from "../../lib/icons";
@@ -21,6 +22,7 @@ import { ExtensionProfiles } from "./ExtensionProfiles";
 import { ProviderAdapters, providerRequirements } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 import { ExtensionCatalog } from "./ExtensionCatalog";
+import { CatalogWithdrawals } from "./CatalogFile";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
 
@@ -137,6 +139,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [filter, setFilter] = createSignal<Filter>("all");
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
+  const [file, setFile] = createSignal<CatalogFile>();
   const [expanded, setExpanded] = createSignal<string>();
   // Only the most recently requested review may open after a native check.
   let latest = 0;
@@ -152,6 +155,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (!validPackageId(id)) return;
     if (Object.hasOwn(extensions, id) || providerAdapters.some(entry => entry.id === id)
       || extensionCatalog.some(entry => entry.kind === "package" && entry.id === id)
+      || file()?.packages.some(entry => entry.reference.id === id)
       || packages.snapshot()?.packages.some(item => item.manifest.id === id)) return id;
   });
   const matches = (...fields: string[]) => {
@@ -181,7 +185,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
         [key, names(capabilities[key].label), names(capabilities[key].hint)])));
   });
-  const matchPackage = (item: InstalledPackage) => {
+  const matchPackage = (item: PackagePreview) => {
     const manifest = item.manifest;
     const registered = catalogPackageFor(item);
     return matches(manifest.id, manifest.version, ...manifest.requires.features, ...manifest.permissions,
@@ -209,6 +213,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       id ? item.manifest.id === id : localGroup() || matchPackage(item)) ?? [];
   });
   // Discovery is separate from the inventory. No native previews on search.
+  const listings = createMemo(() => file()?.packages.filter(entry =>
+    exactId() ? entry.reference.id === exactId() : matchPackage(entry.item)) ?? []);
   const catalog = createMemo(() => {
     const id = exactId();
     if (id) return extensionCatalog.filter(entry => entry.kind === "kit"
@@ -223,7 +229,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     providers: adapters().length,
     features: features().length,
     packages: local().length,
-    catalog: catalog().length,
+    catalog: catalog().length + listings().length,
     all: adapters().length + features().length + local().length,
     disabled: hidden().length + features().filter(disabled).length + local().filter(p => !p.enabled).length,
   }));
@@ -234,7 +240,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const visible = (id: ExtensionId) => features().includes(id)
     && (showing("features") || (filter() === "disabled" && disabled(id)));
   const reset = () => batch(() => { setFilter("all"); setQuery(""); });
-  const catalogMatches = () => filter() === "all" && words().length > 0 && catalog().length > 0;
+  const catalogMatches = () => filter() === "all" && words().length > 0 && counts().catalog > 0;
   function manage(id: string) {
     batch(() => { setFilter("packages"); setQuery(id); });
     queueMicrotask(() => {
@@ -265,7 +271,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   };
 
   return (
-    <>
+    <CatalogWithdrawals.Provider value={() => file()?.withdrawn}>
       <div class="extension-heading">
         <SectionHead title={trNoop("Extensions")} />
         <div class="extension-actions">
@@ -303,11 +309,12 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       {launcherStatus.error}
       <Show when={catalogMatches()}>
         <button type="button" class="btn small ec-discover" onClick={() => setFilter("catalog")}>
-          <Icon name="box" size={14} />{tr("View catalog matches (%1)", catalog().length)}<Icon name="arrow-right" size={14} />
+          <Icon name="box" size={14} />{tr("View catalog matches (%1)", counts().catalog)}<Icon name="arrow-right" size={14} />
         </button>
       </Show>
-      <Show when={filter() === "catalog" && catalog().length}>
-        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length} />
+      <Show when={filter() === "catalog" && (file() || catalog().length)}>
+        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length}
+          file={file()} setFile={setFile} listings={listings()} />
       </Show>
       <Show when={visibleAdapters().length}>
         <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}
@@ -327,6 +334,6 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <button type="button" class="btn small" onClick={() => filter() === "catalog" ? setQuery("") : reset()}>{tr("Clear filters")}</button>
         </div>
       </Show>
-    </>
+    </CatalogWithdrawals.Provider>
   );
 }

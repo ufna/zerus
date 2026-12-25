@@ -1,10 +1,12 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import type { CatalogFileEntry } from "../../../extensions/catalogFile";
 import { catalogPackageFor, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
+import { WithdrawalNote } from "./CatalogFile";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
@@ -269,6 +271,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           <Show when={r().change.action !== "remove" && r().replaces}>{v =>
             <p>{tr("Replacing installed version %1", v())}</p>}</Show>
           <Details item={r().item} />
+          <WithdrawalNote item={r().item} />
           <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
             intent.action === "enable" ? (intent.requirement
               ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
@@ -348,10 +351,11 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
 
 // Catalog browsing only observes the existing snapshot. A review gesture
 // verifies one manifest and pins its bytes to a separate confirmation.
-export function CatalogPackageAction(props: { entry: CatalogPackage; claimReview?(): () => boolean }) {
+type Listing = CatalogPackage | CatalogFileEntry;
+export function CatalogPackageAction(props: { entry: Listing; claimReview?(): () => boolean }) {
   const [intent, open] = createSignal<Intent>();
   const [checking, setChecking] = createSignal(false);
-  const [error, setError] = createSignal<{ entry: CatalogPackage; text: string }>();
+  const [error, setError] = createSignal<{ entry: Listing; text: string }>();
   const locked = () => checking() || packages.saving() || !!intent();
   let alive = true;
   onCleanup(() => { alive = false; });
@@ -382,7 +386,8 @@ export function CatalogPackageAction(props: { entry: CatalogPackage; claimReview
 
     setChecking(true);
     try {
-      const { item, text } = await verifyCatalogPackage(entry);
+      const { item, text } = "kind" in entry ? await verifyCatalogPackage(entry)
+        : { text: entry.text, item: await packages.preview(entry.text) };
       if (!alive || !sourceCurrent()) return;
       if (packages.saving() || revision !== packages.snapshot()?.revision) {
         setError({ entry, text: message("stale") });
@@ -468,7 +473,11 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
         const entry = catalogPackageFor(item);
         return <ExtensionCard kind="package" id={item.manifest.id} version={item.manifest.version}
           title={entry ? tr(entry.title) : item.manifest.id}
-          summary={entry ? tr(entry.description) : contributionSummary(item.manifest)}
+          summary={<>
+            {entry ? tr(entry.description) : contributionSummary(item.manifest)}
+            <WithdrawalNote item={item} />
+            {item.previous && <WithdrawalNote item={item.previous} rollback />}
+          </>}
           status={item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
           control={<button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>
             {item.enabled ? tr("Disable") : tr("Enable")}

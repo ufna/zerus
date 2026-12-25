@@ -37,9 +37,11 @@ export type PackageChange = { id: string; revision: number } & (
   | { action: "enable" | "disable" | "rollback" | "remove"; current: string }
 );
 export const MAX_PACKAGE_BYTES = 64 * 1024;
+export const validPackageLabel = (label: unknown): label is string =>
+  typeof label === "string" && /^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(label);
 export const validPackageId = (id: unknown): id is string =>
   typeof id === "string" && id.length <= 96 && id.includes(".") &&
-  id.split(".").every(part => /^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(part));
+  id.split(".").every(validPackageLabel);
 
 export function metricLabel(query: MetricQuery): string {
   switch (query) {
@@ -85,7 +87,7 @@ function validProjection(c: PackageContribution, manifest: PackageManifest) {
     (c.slot === "sessions.view/1" && c.query === "sessions.background/1");
 }
 
-function checkPreview(value: PackagePreview) {
+export function checkPreview(value: PackagePreview) {
   const m = value?.manifest;
   if (!validPackageId(m?.id) || m.schema !== 1 || typeof m.version !== "string" ||
       !/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(m.version) ||
