@@ -12,6 +12,7 @@ import { keys, nativeText } from "../../store/shortcuts";
 import { modelServers } from "../../store/modelServers";
 import { teams } from "../../store/teams";
 import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
+import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
 import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
 import * as preferences from "../../store/settings";
 
@@ -62,6 +63,10 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["budget token", "files", "token-usage"], ["хранение токен", "files", "token-usage"],
     ["Analytics", "files", "analytics"], ["Аналитика", "files", "analytics"],
     ["Надёжность", "extensions", "analytics.reliability"],
+    ["Machine cards per page", "extensions", "machineCards"],
+    ["Accounts per preview page", "extensions", "limitPreview"],
+    ["Token usage shortcut in Accounts", "extensions", "tokenShortcut"],
+    ["Local package notices", "extensions", "packageNotices"],
     ["Расширения", "extensions"], ["media previews", "extensions", "activity.reply-media"],
     ["SessionS", "sessions"], ["SSH", "modelservers"], ["migration", "service", "migration"],
   ]) {
@@ -110,12 +115,58 @@ it("keeps an exact search destination for each grouped extension", async () => {
   expect(document.querySelectorAll(".extension-setting [role=switch]")).toHaveLength(extensionIds.length);
 });
 
+it("stores only the offered device options and keeps their values while the owner is off", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY)!);
+  expect(document.querySelectorAll(".extension-option")).toHaveLength(optionIds.length);
+  expect(find('[data-setting="packageNotices"]').closest(".set-group")?.getAttribute("data-setting")).toBe("extension-packages");
+  try {
+    for (const id of ["machineCards", "limitPreview"] as const) {
+      const option = extensionOptions[id], control = find(`[aria-label="${option.label}"]`);
+      expect(extensionOption(id)).toBe(DEFAULTS[option.key]);
+      control.click();
+      const choices = [...document.querySelectorAll<HTMLElement>(".dropdown-list [role=option]")];
+      expect(choices.map(el => Number(el.dataset.value))).toEqual(option.choices);
+      choices[1].click();
+      await vi.waitFor(() => expect(control.hasAttribute("disabled")).toBe(false));
+      expect(saved()[option.key]).toBe(option.choices[1]);
+      expect(extensionOption(id)).toBe(option.choices[1]);
+    }
+    // @ts-expect-error a caller cannot borrow another option’s choice
+    expect(await setExtensionOption("machineCards", 8)).toBe(false);
+    expect(extensionOption("machineCards")).toBe(2);
+    for (const id of ["tokenShortcut", "packageNotices"] as const) {
+      const control = find(`[data-setting="${id}"] [role=switch]`);
+      expect(control.getAttribute("aria-checked")).toBe("true");
+      control.click();
+      await vi.waitFor(() => expect(control.hasAttribute("disabled")).toBe(false));
+      expect(saved()[extensionOptions[id].key]).toBe(false);
+      expect(extensionOption(id)).toBe(false);
+      expect(extensionEnabled("analytics.tokens")).toBe(true);
+    }
+    await setExtensionEnabled("analytics.tokens", false);
+    expect(find('[data-setting="tokenShortcut"] [role=switch]').hasAttribute("disabled")).toBe(true);
+    expect(find('[data-setting="packageNotices"] [role=switch]').hasAttribute("disabled")).toBe(false);
+    await setExtensionEnabled("analytics.tokens", true);
+    expect(extensionOption("tokenShortcut")).toBe(false);
+  } finally {
+    await setExtensionEnabled("analytics.tokens", true);
+    await Promise.all(optionIds.map(id => preferences.setSetting(extensionOptions[id].key, DEFAULTS[extensionOptions[id].key])));
+  }
+});
+
 it("keeps default-on extensions inactive if device preferences were unavailable", async () => {
   await settingsReady;
   vi.spyOn(preferences, "settingsAvailable").mockReturnValue(false);
   setSection("extensions");
   mount();
   expect(find("#set-content [role=alert]").textContent).toContain("Could not load preferences");
+  expect(extensionOption("packageNotices")).toBe(false);
+  expect(extensionOption("tokenShortcut")).toBe(false);
+  expect(await setExtensionOption("machineCards", 1)).toBe(false);
+  expect(document.querySelectorAll(".extension-option button:disabled")).toHaveLength(optionIds.length);
   for (const id of extensionIds) {
     expect(extensionEnabled(id)).toBe(false);
     expect(await setExtensionEnabled(id, true)).toBe(false);

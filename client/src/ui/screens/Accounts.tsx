@@ -20,7 +20,7 @@ import { accountDestination, accountMachine, accountsPage, activeAccounts, loadA
 import { connectionOf, osOf } from "../../store/overview";
 import { useNow } from "../../store/latest";
 import { setPage } from "../../store/ui";
-import { tokenUsage } from "../usage/tokens";
+import { createAccountActions } from "../../extensions/accountActions";
 import { balanceCompact, balanceKind, balanceLow, balanceTitle, clock, providerName, rateLimitNotice, stateText, windowsAt } from "../lib/usage";
 import { UsageMeters } from "../components/UsageMeter";
 import { compactCount, exactCount, localUsageGroups, localUsageNotes, spendNotes, spendRows } from "../lib/deepseek-usage";
@@ -223,6 +223,7 @@ function MetadataValue(props: { kind: string; label: string; value: string }) {
 
 function Detail(props: { a: Account }) {
   const m = () => memberOf(props.a, selectedProfile(), accountMachine())!;
+  const accountActions = createAccountActions(m);
   const fields = createMemo(() => identityFields(props.a));
   const identityNote = createMemo(() => {
     const f = fields();
@@ -438,9 +439,9 @@ function Detail(props: { a: Account }) {
           </div>
         </Show>
       </section>
-      <Show when={m().id && tokenUsage.enabled()}>
-        <button type="button" class="btn" onClick={()=>tokenUsage.accountAction.open(m())}><Icon name="analytics" size={16}/>{tokenUsage.accountAction.label()}</button>
-      </Show>
+      <For each={accountActions}>{action => <Show when={action()} keyed>{item =>
+        <button type="button" class="btn" onClick={item.open}><Icon name={item.icon} size={16}/>{item.label()}</button>
+      }</Show>}</For>
       <UsagePanel a={props.a} />
     </div>
   );

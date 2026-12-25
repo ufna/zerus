@@ -7,7 +7,7 @@ export const extensions = {
   "analytics.tokens": {
     slot: "analytics.tab",
     label: trNoop("Token usage"),
-    hint: trNoop("Show the Tokens tab in Analytics and the shortcut in Accounts. Turning it off keeps collection and history unchanged."),
+    hint: trNoop("Show the Tokens tab in Analytics. Turning it off keeps collection and history unchanged."),
   },
   "analytics.activity": {
     slot: "analytics.tab",

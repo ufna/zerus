@@ -1,4 +1,5 @@
 import { Index, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { extensionOption } from "../../extensions/options";
 import { tr } from "../../i18n";
 import { useDashboardFeed } from "../../store/dashboard";
 import { plainComputers } from "../../store/catalog";
@@ -15,6 +16,7 @@ import { viewSlot } from "../view-memory";
 import { machineKey } from "./machines-ui";
 import { level, loadTip, machineFigures, sampleNote, sampleTime, sampleTip, sessionsLabel, type Figure } from "./overview-ui";
 import { OverviewDialog } from "./OverviewDialog";
+import { previewPage } from "./overview-preview";
 import type { OverviewContext } from "./overview-blocks";
 
 function MachineMeter(p: { figure: Figure & { label: string }; stamp: string; stale: boolean }) {
@@ -90,13 +92,10 @@ export function overviewMachineCards(context: OverviewContext) {
   const online = () => cards().filter(m => m.connection.fresh).length;
   const saved = useMachinesView();
   const [collapsed, collapse] = createSignal(saved.collapsed);
-  const [offset, setOffset] = createSignal(saved.offset);
-  onCleanup(() => { saved.collapsed = collapsed(); saved.offset = start(); });
+  const page = previewPage(cards, m => m.computer, () => extensionOption("machineCards"), saved);
+  onCleanup(() => { saved.collapsed = collapsed(); });
   const [detail, inspect] = createSignal<string>();
   const machine = () => cards().find(m => m.computer === detail());
-  const size = 3;
-  const start = () => Math.min(offset(), Math.max(0, Math.ceil(cards().length / size) - 1) * size);
-  const visible = createMemo(() => cards().slice(start(), start() + size));
   return {
     toolbar: (
       <div class="ov-machines">
@@ -107,15 +106,15 @@ export function overviewMachineCards(context: OverviewContext) {
         </Show>
         <button class="su-link" classList={{ "ov-warn": online() < cards().length }} onClick={() => setPage("machines")}
           title={tr("Machines online")}>{tr("%1 / %2 online", online(), cards().length)} <Icon name="chevron-right" size={14} /></button>
-        <Show when={cards().length > size && !collapsed()}>
-          <Pager count={cards().length} at={start()} size={size} move={setOffset} />
+        <Show when={cards().length > page.size() && !collapsed()}>
+          <Pager count={cards().length} at={page.start()} size={page.size()} move={page.move} />
         </Show>
       </div>
     ),
     body: <>
-      <div class="ov-shelf" id="ov-shelf" inert={collapsed() || !visible().length}>
-        <div><div class="ov-mgrid" data-count={Math.min(cards().length, size)}>
-          <Index each={visible()}>{m =>
+      <div class="ov-shelf" id="ov-shelf" inert={collapsed() || !page.visible().length}>
+        <div><div class="ov-mgrid" data-count={Math.min(cards().length, page.size())}>
+          <Index each={page.visible()}>{m =>
             <Show when={"machine:" + m().computer} keyed>
               <MachineCard m={m()} now={machineNow()} stats={context.stats()} open={() => inspect(m().computer)} />
             </Show>

@@ -1,4 +1,5 @@
 import { lazy } from "solid-js";
+import { extensionOption } from "../../extensions/options";
 import { extensionEnabled, type ExtensionFor } from "../../extensions/registry";
 import { tr } from "../../i18n";
 import { showProfileUsage, type UsageProfile } from "../../store/ui";
@@ -15,6 +16,7 @@ export interface TokenProps {
 // Analytics tab must not load the token report, its forecasts or its worker.
 const id = "analytics.tokens" satisfies ExtensionFor<"analytics.tab">;
 const enabled = () => extensionEnabled(id);
+const shortcut = () => enabled() && extensionOption("tokenShortcut");
 export const tokenUsage = {
   enabled,
   tab: {
@@ -23,9 +25,11 @@ export const tokenUsage = {
     component: lazy(() => import("./TokenUsage")),
   },
   accountAction: {
+    icon: "analytics",
     label: () => tr("Token usage"),
+    enabled: shortcut,
     open(profile: UsageProfile) {
-      if (enabled() && profile.id) showProfileUsage(profile);
+      if (shortcut() && profile.id) showProfileUsage(profile);
     },
   },
 } as const;

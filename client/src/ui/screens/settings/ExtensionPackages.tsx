@@ -1,4 +1,6 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { packageNotice } from "../../../extensions/packageNotices";
+import { PackageDiagnostics } from "./PackageDiagnostics";
 import { copyVerbatim } from "../../../bridge";
 import background from "../../../extensions/examples/background.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -13,10 +15,10 @@ import { Actions, Group } from "./ui";
 function message(error: unknown) {
   switch (error) {
     case "invalid": return tr("Check the JSON, package ID and contribution IDs. Unknown or repeated fields are rejected.");
-    case "permissions": return tr("The requested permissions must match the metrics in order.");
+    case "permissions": return tr("The requested permissions must match the contributions in order.");
     case "incompatible": return tr("This version of Zerus does not support the requested package features.");
     case "version": return tr("Use a three-part version number higher than the installed version.");
-    case "limit": return tr("Check the limits of 64 KiB, four metrics and 16 installed packages. If within limits, try again shortly.");
+    case "limit": return tr("Check the limits of 64 KiB, four contributions and 16 installed packages. If within limits, try again shortly.");
     case "stale": return tr("The installed packages changed. Review the current versions and try again.");
     default: return tr("Could not verify the package state. Check the installed packages before trying again.");
   }
@@ -106,7 +108,8 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
     titleNode.focus();
   }
   async function commit(change: PackageChange) {
-    await packages.change(change);
+    const revision = await packages.change(change);
+    packageNotice(change.action, change.id, revision);
     if (alive) props.close();
   }
   function actionLabel() {
@@ -158,7 +161,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   </dialog>;
 }
 
-export function LocalPackages() {
+export function LocalPackages(props: { children?: JSX.Element }) {
   usePackages();
   const [intent, open] = createSignal<Intent>();
   const [error, setError] = createSignal("");
@@ -167,8 +170,10 @@ export function LocalPackages() {
   async function toggle(item: InstalledPackage) {
     setError("");
     try {
-      await packages.change({ id: item.manifest.id, current: item.digest,
-        action: item.enabled ? "disable" : "enable", revision: packages.snapshot()!.revision });
+      const action = item.enabled ? "disable" : "enable";
+      const revision = await packages.change({ id: item.manifest.id, current: item.digest,
+        action, revision: packages.snapshot()!.revision });
+      packageNotice(action, item.manifest.id, revision);
     } catch (e) { setError(message(e)); }
   }
   async function copy(item: InstalledPackage) {
@@ -182,6 +187,7 @@ export function LocalPackages() {
   return <Group anchor="extension-packages" title={trNoop("Local packages")}
     hint={packages.supported() ? trNoop("Add Overview counters and session views using JSON. Try an example or import your own package.")
       : trNoop("Open the desktop app to manage local packages.")}>
+    {props.children}
     <Show when={packages.supported()}>
       <Actions>
         <button class="btn small" disabled={locked()} onClick={e => {
@@ -211,6 +217,7 @@ export function LocalPackages() {
           </Actions>
         </article>
       }</For>
+      <PackageDiagnostics />
       <Show when={intent()} keyed>{i => <PackageDialog intent={i} close={() => open(undefined)} />}</Show>
     </Show>
   </Group>;

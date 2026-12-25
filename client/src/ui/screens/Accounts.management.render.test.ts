@@ -5,6 +5,7 @@ import { render } from "solid-js/web";
 import { ViewMemory } from "../view-memory";
 import { accountEditApply, accountEditOpen } from "../../bridge";
 import { setExtensionEnabled } from "../../extensions/registry";
+import { setExtensionOption } from "../../extensions/options";
 import { settingsReady } from "../../store/settings";
 import * as accounts from "../../store/accounts";
 import * as ui from "../../store/ui";
@@ -12,6 +13,7 @@ import { accountManagement } from "../../store/accountManagement";
 import * as notices from "../../store/notices";
 import { emptyAccounts, emptyUsage, type Account, type Profile } from "../../types";
 import { AccountsScreen } from "./Accounts";
+import { tokenUsage } from "../usage/tokens";
 
 vi.mock("../../bridge", async original => ({
   ...await original<object>(), accountEditOpen: vi.fn(), accountEditApply: vi.fn(), accountEditClose: vi.fn(async () => {}),
@@ -45,20 +47,36 @@ function mount() {
   return (list: Account[]) => update({ ...view(), accounts: list });
 }
 
-it("only offers the profile shortcut while the Tokens report is enabled", async () => {
+it("can hide the account shortcut without hiding Tokens and opens only the selected profile", async () => {
   await settingsReady;
   const open = vi.spyOn(ui, "showProfileUsage").mockImplementation(() => {});
-  mount();
+  const update = mount();
   const shortcut = () => [...document.querySelectorAll<HTMLButtonElement>(".acct-detail button")]
     .find(button => button.textContent === "Token usage");
   try {
+    const first = shortcut()!;
+    expect(first).toBeDefined();
+    update([makeAccount([{ ...a, label: "Renamed" }, b])]);
+    expect(shortcut()).toBe(first);
+    await setExtensionOption("tokenShortcut", false);
+    expect(shortcut()).toBeUndefined();
+    expect(tokenUsage.enabled()).toBe(true);
+    await setExtensionOption("tokenShortcut", true);
     expect(shortcut()).toBeDefined();
     await setExtensionEnabled("analytics.tokens", false);
     expect(shortcut()).toBeUndefined();
     await setExtensionEnabled("analytics.tokens", true);
+    const previous = shortcut()!;
+    document.querySelectorAll<HTMLButtonElement>(".acct-mrow-pick")[1].click();
+    expect(previous.isConnected).toBe(false);
     shortcut()!.click();
-    expect(open).toHaveBeenCalledExactlyOnceWith(a);
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      id: b.id, label: b.label, machine: b.machine, host: b.host, provider: b.provider,
+    });
   } finally {
+    // Accounts remembers the chosen profile across visits.
+    document.querySelector<HTMLButtonElement>(".acct-mrow-pick")?.click();
+    await setExtensionOption("tokenShortcut", true);
     await setExtensionEnabled("analytics.tokens", true);
   }
 });

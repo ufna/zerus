@@ -206,6 +206,55 @@ it("bounds all three previews and pages through machines without moving the sess
   expect(host.querySelector(".ov-top [aria-expanded]")?.getAttribute("aria-expanded")).toBe("false");
 });
 
+it("resizes both preview pages around the previous first card without loading the feeds again", async () => {
+  const feed = vi.spyOn(dashboard, "useDashboardFeed");
+  const load = vi.spyOn(accounts, "loadAccounts");
+  const rows: Account[] = Array.from({ length: 28 }, (_, i) => ({
+    key: "account-" + i, label: "Work " + i, provider: "codex", installed: true, machines: [], members: [],
+    permission: { source: "" }, identity_lines: [], identity_note: null, usage: usageOf({}),
+  }));
+  const memory = new Map<symbol, unknown>();
+  const hosts = ["", "alpha", "beta", "delta", "gamma", "omega"];
+  let host = mount([], rows, hosts, memory);
+  const click = (selector: string) => host.querySelector<HTMLButtonElement>(selector)!.click();
+  const machines = () => [...host.querySelectorAll(".ov-mcard .mbadge")].map(el => el.textContent);
+  const limits = () => [...host.querySelectorAll<HTMLElement>(".ov-preview .ov-acard")].map(el => el.dataset.key);
+  const machineSize = (n: number) => setSetting("client/extensionMachineCards", n, { persist: false });
+  const previewSize = (n: number) => setSetting("client/extensionLimitPreview", n, { persist: false });
+  const machineList = machines();
+  const accountList = limits();
+  click('.ov-top [aria-label="Next"]');
+  click('.ov-pages [aria-label="Next"]');
+  machineList.push(...machines());
+  accountList.push(...limits());
+  await machineSize(2);
+  await previewSize(8);
+  expect(machines()).toEqual(machineList.slice(2, 4));
+  expect(limits()).toEqual(accountList.slice(8, 16));
+  expect(host.querySelector(".ov-mgrid")?.getAttribute("data-count")).toBe("2");
+  await machineSize(1);
+  await previewSize(4);
+  expect(machines()).toEqual(machineList.slice(2, 3));
+  expect(limits()).toEqual(accountList.slice(8, 12));
+  click('.ov-limits .ov-heading .su-link');
+  expect(host.querySelectorAll(".ov-directory .ov-acard")).toHaveLength(24);
+  expect(feed).toHaveBeenCalledOnce();
+  expect(accounts.accountsPage).toHaveBeenCalledOnce();
+  expect(load).not.toHaveBeenCalled();
+
+  dispose!();
+  host.remove();
+  await machineSize(2);
+  await previewSize(8);
+  host = mount([], rows.slice(1), hosts.filter(name => name !== "alpha"), memory);
+  expect(machines()).toContain(machineList[2]);
+  expect(limits()).toContain(accountList[8]);
+  await machineSize(0);
+  await previewSize(6);
+  expect(machines()).toHaveLength(3);
+  expect(limits()).toHaveLength(12);
+});
+
 it("distinguishes accounts with the same name by their leading agent mark in both lists and details", () => {
   const host = mount([], ["codex", "dsh"].map(provider => ({
     key: provider, label: "Work", provider, installed: true, machines: [], members: [],

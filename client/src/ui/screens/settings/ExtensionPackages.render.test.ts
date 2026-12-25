@@ -2,6 +2,9 @@
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
+import { bus } from "../../../store/notices";
+import { restoreSettings, setSetting } from "../../../store/settings";
+import { page, setPage } from "../../../store/ui";
 import * as bridge from "../../../bridge";
 import mixed from "../../../extensions/examples/background.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -61,6 +64,8 @@ async function mount(initial: InstalledPackage[] = []) {
 
 afterEach(() => {
   dispose?.();
+  bus.clearNotice("extension-package-change");
+  restoreSettings();
   host.remove();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -146,4 +151,54 @@ it("reviews a mixed package with separate host labels and discards the old revie
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
   expect(labels()).toEqual(["Needs attention", "Sessions without current data"]);
   expect(mutations).toEqual([]);
+});
+
+it("shows shared reader costs without new subscriptions, commands or raw session data", async () => {
+  const extra = { ...mixed, id: "another.view" } as PackageManifest;
+  const before = packages.diagnostics();
+  await mount([{ ...installed, enabled: true, manifest: mixed as PackageManifest },
+    { ...installed, enabled: true, manifest: extra }]);
+  const details = host.querySelector<HTMLDetailsElement>(".pkg-diagnostics")!;
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  expect(details.textContent).toContain("2 of 2 packages enabled");
+  expect(details.textContent).toContain("Several packages share");
+  expect(packages.diagnostics()).toMatchObject({ viewers: 1, subscribed: true, pending: 0, reads: before.reads + 1 });
+  expect(ipc.listen).toHaveBeenCalledOnce();
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+  dispose();
+  expect(packages.diagnostics()).toMatchObject({ viewers: 0, subscribed: false, pending: 0 });
+});
+
+it("offers only current navigation targets, replaces notices and honors the device switch", async () => {
+  const old = page();
+  const notice = () => bus.notices().find(n => n.key === "extension-package-change");
+  try {
+    setPage("settings");
+    await setSetting("client/extensionPackageNotices", true, { persist: false });
+    await mount([installed]);
+    expect(notice()).toBeUndefined();
+    button("Enable").click();
+    await vi.waitFor(() => expect(notice()?.text).toBe("Package enabled."));
+    const open = notice()!.actions![0];
+    expect(open.label).toBe("Overview");
+    expect(open.disabled!()).toBe(false);
+    button("Disable").click();
+    await vi.waitFor(() => expect(notice()?.text).toBe("Package disabled."));
+    expect(open.disabled!()).toBe(true);
+    await open.run();
+    expect(page()).toBe("settings");
+    expect(bus.notices().filter(n => n.key === "extension-package-change")).toHaveLength(1);
+    button("Enable").click();
+    await vi.waitFor(() => expect(notice()?.actions?.length).toBe(1));
+    await open.run();
+    expect(page()).toBe("settings");
+    await notice()!.actions![0].run();
+    expect(page()).toBe("dashboard");
+    expect(notice()).toBeUndefined();
+    await setSetting("client/extensionPackageNotices", false, { persist: false });
+    button("Disable").click();
+    await vi.waitFor(() => expect(activePackages()).toEqual([]));
+    expect(notice()).toBeUndefined();
+  } finally { setPage(old); }
 });

@@ -1,6 +1,7 @@
 import type { OverviewContext } from "./overview-blocks";
 import { viewSlot } from "../view-memory";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
+import { extensionOption } from "../../extensions/options";
 import { tr, trc } from "../../i18n";
 import { accountsPage, activeAccounts, loadAccounts, targetAccountMachine, setRequestedProfile } from "../../store/accounts";
 import { agentKind } from "../../store/catalog";
@@ -16,9 +17,9 @@ import { OverviewDialog } from "./OverviewDialog";
 import { LimitFilters } from "./OverviewLimitFilters";
 import { emptySelection, filterLimits, limitRow, orderedLimits, sortKeys, type LimitRow, type Sort } from "./overview-limits";
 import { movingRows } from "./overview-motion";
+import { previewPage } from "./overview-preview";
 import { accountsNote } from "./overview-ui";
 
-const pageSize = 12;
 const directorySize = 24;
 const limitOffset = (offset: number, count: number, size: number) => Math.min(offset, Math.max(0, Math.ceil(count / size) - 1) * size);
 function manage(key?: string) {
@@ -28,7 +29,7 @@ function manage(key?: string) {
 }
 
 const useLimitsView = viewSlot(() => ({
-  sort: { key: "risk", desc: true } as Sort, offset: 0, first: undefined as string | undefined,
+  sort: { key: "risk", desc: true } as Sort, offset: 0,
 }));
 
 function overviewLimits(now: Accessor<number>) {
@@ -38,30 +39,18 @@ function overviewLimits(now: Accessor<number>) {
   });
   const saved = useLimitsView();
   const [sort, setSort] = createSignal(saved.sort);
-  const [offset, setOffset] = createSignal(saved.offset);
   const [directory, show] = createSignal<"all" | "risk">();
   const rows = createMemo(() => view().overview.map(account => limitRow(account, now())));
   const byId = createMemo(() => new Map(rows().map(r => [r.account.key, r])));
   const sorted = createMemo(() => orderedLimits(rows(), sort()));
   const risk = createMemo(() => rows().filter(r => r.status === "risk").length);
-  let first = saved.first;
-  createEffect(() => {
-    if (!first || !sorted().length) return;
-    const index = sorted().findIndex(row => row.account.key === first);
-    first = undefined;
-    if (index >= 0) setOffset(Math.floor(index / pageSize) * pageSize);
-  });
-  onCleanup(() => {
-    saved.sort = sort();
-    saved.offset = limitOffset(offset(), sorted().length, pageSize);
-    saved.first = sorted()[saved.offset]?.account.key;
-  });
+  const page = previewPage(sorted, row => row.account.key, () => extensionOption("limitPreview"), saved);
+  onCleanup(() => { saved.sort = sort(); });
   function order(key: Sort["key"]) {
-    first = undefined;
     setSort({ key, desc: key === sort().key ? !sort().desc : key !== "name" && key !== "provider" });
-    setOffset(0);
+    page.move(0);
   }
-  return { view, sort, order, offset, setOffset, directory, show, sorted, byId, risk, now };
+  return { view, sort, order, page, directory, show, sorted, byId, risk, now };
 }
 type Model = ReturnType<typeof overviewLimits>;
 
@@ -173,7 +162,6 @@ export function OverviewLimits(p: { model: Model }) {
   const m = p.model;
   const [detail, open] = createSignal<string>();
   const total = () => m.sorted().length;
-  const offset = () => limitOffset(m.offset(), total(), pageSize);
   const note = createMemo(() => accountsNote(m.view()));
   return <aside class="ov-limits">
     <div class="ov-heading">
@@ -191,9 +179,9 @@ export function OverviewLimits(p: { model: Model }) {
     <Show when={!note()} fallback={<button class="ov-empty" onClick={() => manage()}>{note()}</button>}>
       <div class="ov-preview">
         <Order model={m} />
-        <Rows model={m} rows={m.sorted().slice(offset(), offset() + pageSize)} open={open} />
-        <Show when={total() > pageSize}>
-          <div class="ov-pages"><Pager count={total()} at={offset()} size={pageSize} move={m.setOffset} /></div>
+        <Rows model={m} rows={m.page.visible()} open={open} />
+        <Show when={total() > m.page.size()}>
+          <div class="ov-pages"><Pager count={total()} at={m.page.start()} size={m.page.size()} move={m.page.move} /></div>
         </Show>
       </div>
     </Show>

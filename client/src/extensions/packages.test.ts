@@ -39,6 +39,7 @@ it("shares the listener across readers, coalesces invalidations and discards an 
   port.list.mockReturnValueOnce(new Promise(r => resolve = r)).mockResolvedValue(empty);
   const a = mount(), b = mount();
   await vi.waitFor(() => expect(port.list).toHaveBeenCalledOnce());
+  expect(store.diagnostics()).toMatchObject({ viewers: 2, subscribed: true, pending: 1, reads: 1 });
   for (let i = 0; i < 80; i++) notify();
   a();
   expect(off).not.toHaveBeenCalled();
@@ -48,7 +49,9 @@ it("shares the listener across readers, coalesces invalidations and discards an 
   await vi.waitFor(() => expect(store.snapshot()).toEqual(empty));
   expect(port.list).toHaveBeenCalledTimes(2);
   expect(port.listen).toHaveBeenCalledOnce();
+  expect(store.diagnostics()).toMatchObject({ viewers: 1, subscribed: true, pending: 0, reads: 2 });
   b();
+  expect(store.diagnostics()).toMatchObject({ viewers: 0, subscribed: false, pending: 0, reads: 2 });
   expect(off).toHaveBeenCalledOnce();
   expect(store.snapshot()).toBeUndefined();
   notify();
@@ -125,4 +128,24 @@ it("checks UTF-8 bytes before IPC and preserves duplicate keys for the native pa
   port.preview.mockRejectedValue("invalid");
   await expect(store.preview(input)).rejects.toBe("invalid");
   expect(port.preview).toHaveBeenCalledWith(input);
+});
+
+it("counts a failed subscription and a late read without keeping state or starting any retries", async () => {
+  const { port, store, mount } = setup();
+  port.listen.mockRejectedValueOnce(new Error("private path"));
+  const leave = mount();
+  await vi.waitFor(() => expect(store.failed()).toBe(true));
+  expect(store.diagnostics()).toMatchObject({ failures: 1, subscribed: false, reads: 0 });
+  let finish!: (value: PackageSnapshot) => void;
+  port.list.mockReturnValueOnce(new Promise(r => finish = r));
+  const refresh = store.refresh();
+  await vi.waitFor(() => expect(store.diagnostics().pending).toBe(1));
+  leave();
+  finish(enabled);
+  await refresh;
+  expect(store.snapshot()).toBeUndefined();
+  expect(store.diagnostics()).toEqual({ viewers: 0, subscribed: false, pending: 0, reads: 1, failures: 1,
+    lastMs: expect.any(Number) });
+  expect(port.list).toHaveBeenCalledOnce();
+  expect(port.listen).toHaveBeenCalledTimes(2);
 });
