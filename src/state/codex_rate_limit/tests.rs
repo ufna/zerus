@@ -166,3 +166,63 @@ fn closed_foreign_and_unqualified_runs_are_ineligible() {
         assert!(card(&r, &parse(SCREEN).unwrap()).is_none());
     }
 }
+
+const RESET: &str =
+    "  Fixture complete.\n\n  Usage limit resets\n  1 usage limit reset available.\n\n\n\
+    › 1. Full reset  Expires 8:53 AM on 26 Dec 2026\n  2. Cancel\n\n  enter choose · esc back\n";
+
+#[test]
+fn reset_offers_only_escape_and_pins_expiry_even_when_the_highlight_moves() {
+    let q = card(&record(), &parse(RESET).unwrap()).unwrap();
+    assert!(is_reset(&q));
+    assert_eq!(q["can_answer"], true);
+    let options = q["questions"][0]["options"].as_array().unwrap();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0]["id"], "dismiss_reset");
+    let other = RESET.replace("› 1.", "  1.").replace("  2.", "› 2.");
+    assert_eq!(
+        snapshot(&record(), RESET),
+        Some((q["question_hash"].clone(), 0))
+    );
+    assert_eq!(
+        snapshot(&record(), &other),
+        Some((q["question_hash"].clone(), 1))
+    );
+    assert_ne!(
+        snapshot(&record(), RESET),
+        snapshot(&record(), &RESET.replace("26 Dec", "27 Dec"))
+    );
+    assert!(!is_reset(
+        &card(&record(), &parse(SCREEN).unwrap()).unwrap()
+    ));
+}
+
+#[test]
+fn reset_requires_the_complete_menu_and_rejects_transcript_quotations() {
+    for s in [
+        RESET.replace("  enter choose · esc back", ""),
+        RESET.replace("Cancel", "Redeem"),
+        RESET.replace("Full reset", "Partial reset"),
+        RESET.replace("  2.", "› 2."),
+        RESET.replace("Expires", "Valid"),
+        RESET.replace(
+            "1 usage limit reset available.",
+            "2 usage limit resets available.",
+        ),
+    ] {
+        let q = card(&record(), &parse(&s).unwrap()).unwrap();
+        assert_eq!(q["can_answer"], false);
+        assert!(q["questions"][0]["options"].as_array().unwrap().is_empty());
+        assert!(snapshot(&record(), &s).is_none());
+    }
+    no_question_after_composer(RESET);
+    for tail in [
+        "»",
+        "› 1. This is a draft",
+        "  ? for shortcuts",
+        "More output",
+    ] {
+        assert!(parse(&format!("{RESET}{tail}")).is_none());
+    }
+    assert!(parse("  Usage limit resets\n  1 usage limit reset available.").is_none());
+}

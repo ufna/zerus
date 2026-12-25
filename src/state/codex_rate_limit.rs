@@ -1,8 +1,11 @@
-//! Runtime Codex lower-credit model chooser. Detection never chooses a model.
+//! Runtime Codex rate-limit choosers. Detection never chooses a model or reset.
 //! Only the reviewed complete panel is answerable; changed/clipped panels keep
 //! attention with an explicit Terminal handoff, including after a native Stop.
 use super::*;
 use sha2::{Digest, Sha256};
+mod reset;
+
+pub(super) use reset::{is_reset, WAIT as RESET_WAIT};
 
 const TITLE: &str = "Approaching rate limits";
 const HINT: &str = "enter select · esc back";
@@ -33,13 +36,17 @@ fn words(text: &str) -> String {
 fn parse(screen: &str) -> Option<Panel> {
     let rows: Vec<_> = screen.lines().map(str::trim_end).collect();
     let end = rows.iter().rposition(|row| !row.is_empty())?;
-    let start = (0..=end).rev().find(|&i| rows[i] == format!("  {TITLE}"))?;
+    let start = (0..=end)
+        .rev()
+        .find(|&i| rows[i] == reset::HEADING || rows[i] == format!("  {TITLE}"))?;
+    let reset = rows[start] == reset::HEADING;
     // This bottom-pane picker replaces the composer. A transcript quotation
     // followed by the ordinary composer or further output is not this panel.
     if end - start > 32
         || rows[start..=end].iter().any(|row| {
             // An empty composer becomes a bare marker after trim_end.
             *row == "›"
+                || row.starts_with('»')
                 || (row.starts_with("› ")
                     && !row
                         .strip_prefix("› ")
@@ -60,7 +67,7 @@ fn parse(screen: &str) -> Option<Panel> {
                     && number.len() <= 2
                     && number.bytes().all(|b| b.is_ascii_digit())
             })
-            || r.trim() == HINT
+            || r.trim() == if reset { reset::HINT } else { HINT }
     }) {
         return None;
     }
@@ -72,6 +79,9 @@ fn parse(screen: &str) -> Option<Panel> {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    if reset {
+        return reset::parse(panel, text);
+    }
     let mut selected = None;
     let complete = (|| {
         if panel.last()?.trim() != HINT {
@@ -156,6 +166,9 @@ fn card(record: &Value, panel: &Panel) -> Option<Value> {
         )
     );
     let supported = panel.selected.is_some();
+    if panel.text.lines().next() == Some(reset::HEADING) {
+        return Some(reset::card(record, panel, &hash));
+    }
     Some(
         json!({"question_id":format!("codex-rate-limit:{hash}"),"question_hash":hash,
         "tool_call_id":"codex_rate_limit","agent_id":"main","run_id":record["run_id"],
@@ -200,6 +213,9 @@ pub(super) fn available(record: &Value, question: &Value) -> Result<()> {
 }
 
 pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Result<()> {
+    if is_reset(question) {
+        return reset::dismiss(record, question, answers);
+    }
     let chosen = IDS
         .iter()
         .position(|id| Some(*id) == answers[0]["selected_option_ids"][0].as_str())

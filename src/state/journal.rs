@@ -1047,7 +1047,11 @@ fn observed_summary(
             output["activity"] = json!("busy");
             output["phase"] = json!(phase);
             output["attention_id"] = question["question_id"].clone();
-            output["status_detail"] = json!(detail);
+            output["status_detail"] = if codex_rate_limit::is_reset(question) {
+                json!(codex_rate_limit::RESET_WAIT)
+            } else {
+                json!(detail)
+            };
         }
         // A resumed conversation reported this panel as an unknown terminal state.
         if output["attention_id"].as_str().is_some_and(|id| id.starts_with("codex-goal-resume:")) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Screenshot-derived Codex rate-limit picker; private raw terminal, never owner input."""
 import os
+import re
 import signal
 import unittest
 import uuid
@@ -20,6 +21,10 @@ def render(*args):
  desc=['Fast and affordable model for easier tasks.','','Hide future rate limit reminders about switching models']
  for i in range(3):lines += [('› ' if selected==i else '  ')+str(i+1)+'. '+labels[i]+('  '+desc[i] if desc[i] else '')]
  lines += ['','  enter select · esc back']
+ if (root/'reset').exists():
+  expiry=(root/'reset').read_text()
+  lines=['  Fixture turn complete.','','  Usage limit resets','  1 usage limit reset available.','','',
+         '› 1. Full reset  Expires '+expiry,'  2. Cancel','','  enter choose · esc back']
  screen='\r\n'.join(lines)
  if (root/'future').exists():screen=screen.replace('gpt-6-luna','future-model')
  if (root/'partial').exists():screen=screen.replace('  enter select · esc back','')
@@ -33,7 +38,10 @@ try:
   with (root/'received').open('ab') as f:f.write(value)
   buf+=value
   while buf:
-   if buf.startswith((b'\x1b[A',b'\x1bOA')):selected=(selected-1)%3;buf=buf[3:];render()
+   if buf==b'\x1b' and (root/'reset').exists():
+    buf=b''
+    if not (root/'hold-dialog').exists():os.write(1,'\x1b[2J\x1b[H› Ask Codex to do anything\r\n  ? for shortcuts'.encode())
+   elif buf.startswith((b'\x1b[A',b'\x1bOA')):selected=(selected-1)%3;buf=buf[3:];render()
    elif buf.startswith((b'\x1b[B',b'\x1bOB')):selected=(selected+1)%3;buf=buf[3:];render()
    elif buf.startswith(b'\r'):
     buf=buf[1:];(root/'submitted').write_text(labels[selected])
@@ -103,6 +111,53 @@ class CodexRateLimit(unittest.TestCase):
                 self.assertEqual(self.answer(request),receipt)
                 self.assertEqual(self.received()[len(before):],delivered)
                 self.assertEqual(self.inspect()['pending_questions'],[])
+
+    def show_reset(self):
+        self.redraw('reset','8:53 AM on 26 Dec 2026','Usage limit resets')
+        state=self.inspect()
+        self.assertEqual(state['phase'],'input')
+        self.assertIn('usage limit reset',state['status_detail'])
+        self.assertEqual(len(state['pending_questions']),1)
+        self.card=state['pending_questions'][0]
+        self.assertEqual(state['attention_id'],self.card['question_id'])
+        self.assertTrue(self.card['can_answer'])
+        self.assertEqual([o['id'] for o in self.card['questions'][0]['options']],['dismiss_reset'])
+
+    def test_usage_reset_blocks_input_and_only_explicit_escape_releases_it(self):
+        old=self.payload('keep_model')
+        self.show_reset()
+        listing=fixtures.run_with_helpers(self,[str(fixtures.HGS),'ls','--json','--local'],
+                                          env=self.env,text=True,capture_output=True,timeout=15)
+        self.assertEqual(listing.returncode,0,listing.stderr)
+        row=next(r for r in json.loads(listing.stdout)['sessions'] if r['name']==self.name)
+        self.assertEqual(row['phase'],'input')
+        self.assertEqual(row['attention_id'],self.card['question_id'])
+        self.answer(old,success=False)
+        self.answer(self.payload('full_reset'),success=False)
+        self.assertIn('usage limit reset',fixtures.InputTransport.send(self,fixtures.InputTransport.payload(self),success=False))
+        self.assertEqual(self.received(),b'')
+        request=self.payload('dismiss_reset')
+        receipt=self.answer(request)
+        self.assertEqual(receipt['status'],'answered')
+        self.assertEqual(self.answer(request),receipt)
+        self.assertEqual(self.received(),b'\x1b')
+        self.assertFalse((self.root/'submitted').exists())
+        self.assertEqual(self.inspect()['pending_questions'],[])
+
+    def test_usage_reset_rechecks_expiry_before_escape(self):
+        self.show_reset()
+        request=self.payload('dismiss_reset')
+        self.redraw('reset','9:24 AM on 27 Dec 2026','27 Dec')
+        self.answer(request,success=False)
+        self.assertEqual(self.received(),b'')
+
+    def test_usage_reset_unconfirmed_escape_is_not_replayed(self):
+        self.show_reset()
+        (self.root/'hold-dialog').touch()
+        request=self.payload('dismiss_reset')
+        for _ in range(2):
+            self.assertIn('uncertain',self.answer(request,success=False))
+            self.assertEqual(self.received(),b'\x1b')
 
     def test_highlight_change_keeps_identity_and_navigates_from_current_row(self):
         original=self.card['question_hash'];self.redraw('selection','2','› 3.')
@@ -215,14 +270,18 @@ class NativeCodexRateLimit(unittest.TestCase):
         self.assertEqual(self.answer(request),receipt)
         self.assertEqual(self.inspect()['pending_questions'],[])
 
+    def wait_for_model(self, name):
+        # Codex 0.180 separates the model family and name with a space.
+        footer = re.compile(r'^  ' + name + r'\b', re.MULTILINE)
+        self.wait_for(lambda: footer.search(self.tmux('capture-pane','-p','-t',self.pane)))
+
     def test_native_keep_choice_resolves_attention_without_switching(self):
         self.choose('keep_model')
-        screen=self.tmux('capture-pane','-p','-t',self.pane)
-        self.assertIn('GPT-6.1-Sol',screen)
+        self.wait_for_model(r'GPT-6\.1[ -]Sol')
 
     def test_native_switch_choice_changes_only_the_fixture_model(self):
         self.choose('switch_model')
-        self.wait_for(lambda: 'GPT-6-Luna' in self.tmux('capture-pane','-p','-t',self.pane))
+        self.wait_for_model(r'GPT-6[ -]Luna')
 
     def test_native_never_show_choice_resolves_attention(self):
         self.choose('keep_model_never')
