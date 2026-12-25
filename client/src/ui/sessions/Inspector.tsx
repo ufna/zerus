@@ -31,6 +31,8 @@ import { openFilterAccounts } from "../../store/accountFilters";
 import { sessionUsageView } from "./session-usage-ui";
 import { planOrder, type PlanPart } from "../../extensions/layouts";
 import { useInspectorPackages } from "../../extensions/inspectorPackages";
+import { activityBreakdown } from "../../extensions/activityBreakdown";
+import { PackageActivity } from "./PackageActivity";
 import { PackageProgress, PackageSubagents } from "./SessionPackageCards";
 import { inspectorCards } from "./inspector-cards";
 import { InspectorCard as Card } from "./InspectorCard";
@@ -115,7 +117,7 @@ function PlanAgents() {
   const inspection = () => activity.target()?.id === s()?.key ? activity.currentSummary() : undefined;
   // The host can keep a previous transcript visible across reconnects and
   // resumes. Only the current parent observation can back package counters.
-  const observed = (field: "task_lists" | "subagents") => {
+  const observed = (field: "task_lists" | "subagents" | "events") => {
     const row = s();
     if (!row?.runId || !row.conversationId || row.archiveId || subagentOpen() || !computerFresh(row.computer)) return;
     const state = inspection();
@@ -123,6 +125,28 @@ function PlanAgents() {
         (row.sessionId && state.session_id !== row.sessionId) || state.stream_truncated === true ||
         (Array.isArray(state.stream_truncated) && state.stream_truncated.includes(field))) return;
     return { row, state };
+  };
+  // A state or catalog update alone need not scan the same event window
+  // again. The active follow is stable until the host changes the source.
+  const activityScope = createMemo(() => {
+    if (!sources()["package-activity"].length) return;
+    const data = observed("events");
+    if (!data || data.row.state === "archived" || data.row.status === "offline" ||
+        !activity.loaded() || activity.hasNewerNative()) return;
+    const target = activity.target();
+    if (target?.runId === data.row.runId && target?.conversationId === data.row.conversationId) return target;
+  });
+  const breakdown = () => {
+    const scope = activityScope();
+    if (!scope) return;
+    const events = activity.events();
+    return activityBreakdown(events.length, index => {
+      const event = events[index];
+      if (!event || event.inherited_from !== undefined ||
+          (event.run_id !== undefined && event.run_id !== scope.runId) ||
+          (event.conversation_id !== undefined && event.conversation_id !== scope.conversationId)) return;
+      return event.type;
+    });
   };
   const progress = () => {
     const data = observed("task_lists");
@@ -177,6 +201,7 @@ function PlanAgents() {
     </Card>,
     "package-progress": () => <PackageProgress sources={sources()["package-progress"]} read={progress} />,
     "package-subagents": () => <PackageSubagents sources={sources()["package-subagents"]} read={subagents} />,
+    "package-activity": () => <PackageActivity sources={sources()["package-activity"]} read={breakdown} />,
   };
   return <div class="insp-body">
     <InspectorQueue />

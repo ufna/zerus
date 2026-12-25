@@ -328,3 +328,37 @@ fn adding_an_inspector_card_requires_exact_grants_and_fresh_activation() {
     let accepted = change(&reopened, enable(3, item["digest"].as_str().unwrap())).unwrap();
     assert_eq!(accepted["packages"][0]["enabled"], true);
 }
+
+#[test]
+fn activity_package_accepts_only_the_render_grant_and_no_snapshot_data() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    let text = include_str!("../../../../src/extensions/examples/activity.json");
+    let request = package(text, 0, None);
+    let mut bad = request.clone();
+    bad["text"] = json!(text.replace("activity.breakdown.render/1", "activity.journal.read/1"));
+    assert_eq!(change(&store, bad), Err(Error::Permissions));
+    let mut embedded: Value = serde_json::from_str(text).unwrap();
+    embedded["contributes"][0]["snapshot"] = json!({"total": 12});
+    let mut bad = request.clone();
+    bad["text"] = json!(embedded.to_string());
+    assert_eq!(change(&store, bad), Err(Error::Invalid));
+    assert_eq!(store.read().unwrap().revision, 0);
+
+    let installed = change(&store, request).unwrap();
+    let item = &installed["packages"][0];
+    assert_eq!(item["enabled"], false);
+    assert_eq!(
+        item["manifest"]["permissions"],
+        json!(["activity.breakdown.render/1"])
+    );
+    let enable = json!({
+        "action": "enable", "revision": 1, "id": "studio.activity", "current": item["digest"]
+    });
+    let mut injected = enable.clone();
+    injected["snapshot"] = json!({"total": 12});
+    assert!(serde_json::from_value::<Change>(injected).is_err());
+    let active = change(&store, enable).unwrap();
+    assert_eq!(active["packages"][0]["enabled"], true);
+    assert_eq!(active["packages"][0]["manifest"], item["manifest"]);
+}

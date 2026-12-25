@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createRoot } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import activity from "./examples/activity.json";
 import sample from "./examples/fleet-review.json";
 import inspector from "./examples/inspector.json";
 import { createPackages, MAX_PACKAGE_BYTES, type PackageManifest, type PackagePort, type PackageSnapshot } from "./packages";
@@ -149,6 +150,28 @@ it("accepts the inspector example with both grants and rejects mismatched IPC pr
     port.preview.mockResolvedValueOnce({ ...inspected, manifest: { ...inspector, contributes } as PackageManifest });
     await expect(store.preview(input)).rejects.toBe("storage");
   }
+  expect(port.change).not.toHaveBeenCalled();
+});
+
+it("admits Activity counts only for the selected-session inspector and preserves the native grant decision", async () => {
+  const { port, store } = setup();
+  const input = JSON.stringify(activity);
+  const manifest = activity as PackageManifest;
+  port.preview.mockResolvedValue({ ...preview, manifest });
+  const reviewed = await store.preview(input);
+  expect(reviewed.manifest.contributes).toEqual([
+    { id: "breakdown", slot: "session.inspector/1", query: "activity.breakdown/1", scope: "selection" },
+  ]);
+  expect(reviewed.manifest.permissions).toEqual(["activity.breakdown.render/1"]);
+  for (const edit of [{ slot: "sessions.view/1" }, { scope: "history" }, { query: "activity.text/1" }]) {
+    const contributes = [{ ...activity.contributes[0], ...edit }];
+    port.preview.mockResolvedValueOnce({ ...preview, manifest: { ...activity, contributes } as PackageManifest });
+    await expect(store.preview(input)).rejects.toBe("storage");
+  }
+  const extra = JSON.stringify({ ...activity, permissions: ["activity.breakdown.render/1", "activity.text.read/1"] });
+  port.preview.mockRejectedValueOnce("permissions");
+  await expect(store.preview(extra)).rejects.toBe("permissions");
+  expect(port.preview).toHaveBeenLastCalledWith(extra);
   expect(port.change).not.toHaveBeenCalled();
 });
 

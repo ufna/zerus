@@ -7,6 +7,7 @@ import * as sidePanel from "../../../store/inspector";
 import { restoreSettings, setSetting } from "../../../store/settings";
 import { page, setPage } from "../../../store/ui";
 import * as bridge from "../../../bridge";
+import activity from "../../../extensions/examples/activity.json";
 import mixed from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -20,6 +21,7 @@ vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>()
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: ipc.listen }));
 const first = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
 const cards = { manifest: inspector as PackageManifest, digest: "d".repeat(64) };
+const counts = { manifest: activity as PackageManifest, digest: "e".repeat(64) };
 const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
 const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
 let dispose: () => void;
@@ -47,14 +49,15 @@ async function mount(initial: InstalledPackage[] = [], manager = false) {
     if (name === "extension_packages_list") return snapshot;
     if (name === "extension_package_preview") {
       if (payload.text === "invalid") throw "permissions";
-      if (payload.text.includes(inspector.id)) return cards;
+      const example = [cards, counts].find(item => payload.text.includes(item.manifest.id));
+      if (example) return example;
       if (payload.text.includes(mixed.id)) return { manifest: mixed, digest: "c".repeat(64) };
       return payload.text.includes("0.2.0") ? next : first;
     }
     if (name !== "extension_package_change") throw new Error(name);
     mutations.push(payload.change);
     const change = payload.change as PackageChange;
-    const current = change.id === inspector.id ? { ...installed, ...cards } : installed;
+    const current = { ...installed, ...[cards, counts].find(item => item.manifest.id === change.id) };
     const updated = { ...installed, ...next, previous: first };
     const rows = change.action === "remove" ? [] : change.action === "update" ? [updated]
       : [{ ...current, enabled: change.action === "enable" }];
@@ -195,6 +198,8 @@ it("reviews exactly the selected-session counts, installs disabled and shows the
       .toEqual(["session.progress.render/1", "session.subagents.render/1", "SHA-256 " + cards.digest]);
     expect(details.textContent).not.toContain("Background sessions");
     expect(details.textContent).not.toContain("Overview totals");
+    expect(details.textContent).not.toContain("256 recent entries");
+    expect(details.textContent).not.toContain("snapshot for comparison");
   };
   check("dialog .pkg-details");
   expect(host.querySelector("dialog .notice")?.textContent).toContain("Starts disabled.");
@@ -215,6 +220,63 @@ it("reviews exactly the selected-session counts, installs disabled and shows the
   button("Disable").click();
   await vi.waitFor(() => expect(activePackages()).toEqual([]));
   expect(mutations.map(m => m.action)).toEqual(["install", "enable", "disable"]);
+});
+
+it("reviews only loaded Activity counts and keeps the device comparison manageable after removal", async () => {
+  const { mutations } = await mount([], true);
+  button("Import JSON…").click();
+  button("Activity example").click();
+  const input = host.querySelector("textarea")!.value;
+  expect(JSON.parse(input)).toEqual(activity);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  const details = host.querySelector("dialog .pkg-details")!;
+  expect(details.querySelector("li")?.textContent).toBe("Activity breakdown");
+  expect(details.textContent).toContain("The package receives no session text.");
+  expect(details.textContent).toContain("256 recent entries already loaded in Activity, excluding inherited entries.");
+  expect(details.textContent).toContain("It does not read more history.");
+  expect(details.textContent).toContain("You can save an anonymous snapshot for comparison. The package cannot read it.");
+  expect(details.querySelector("details code")?.textContent).toBe("activity.breakdown.render/1");
+  expect(mutations).toEqual([]);
+  button("Install").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(mutations).toEqual([{ action: "install", id: activity.id, revision: 1, digest: counts.digest, text: input }]);
+  expect(activePackages()).toEqual([]);
+  button("Enable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([activity]));
+  const diagnostics = host.querySelector<HTMLDetailsElement>(".pkg-diagnostics")!;
+  diagnostics.open = true;
+  diagnostics.dispatchEvent(new Event("toggle"));
+  expect(diagnostics.textContent).toContain("Side panel cards enabled by packages (1)");
+  expect(host.querySelector(".ipkg-snapshot")).toBeNull();
+  await setSetting("client/activitySnapshot", JSON.stringify({
+    version: 1, at: 123456789, prompts: 1, replies: 2, tools: 3, other: 4, truncated: false,
+  }), { persist: false });
+  const saved = host.querySelector<HTMLDetailsElement>(".ipkg-snapshot")!;
+  const savedCounts = () => [...saved.querySelectorAll("dd")].map(el => el.textContent);
+  expect(savedCounts()).toEqual(["1", "2", "3", "4"]);
+  expect(saved.closest(".pkg-installed")).toBeNull();
+  button("Disable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([]));
+  button("Remove…").click();
+  button("Remove").click();
+  await vi.waitFor(() => expect(host.querySelector(".pkg-installed")).toBeNull());
+  const search = host.querySelector<HTMLInputElement>(".extension-tools input")!;
+  search.value = "Saved Activity snapshot";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(host.querySelector(".ipkg-snapshot")).toBe(saved);
+  saved.open = true;
+  button("Delete snapshot…").click();
+  expect(saved.textContent).toContain("Delete the saved counts on this device?");
+  button("Cancel").click();
+  expect(savedCounts()).toEqual(["1", "2", "3", "4"]);
+  button("Delete snapshot…").click();
+  button("Delete").click();
+  await vi.waitFor(() => expect(host.querySelector(".ipkg-snapshot")).toBeNull());
+  expect(mutations.map(m => m.action)).toEqual(["install", "enable", "disable", "remove"]);
+  expect([...new Set(ipc.invoke.mock.calls.map(([name]) => name))]).toEqual([
+    "extension_packages_list", "extension_package_preview", "extension_package_change",
+  ]);
 });
 
 it("offers one explicit Plan & agents link for both cards and invalidates it across revisions", async () => {

@@ -372,6 +372,83 @@ fn inspector_rejects_other_scopes_slots_queries_and_data_access() {
     }
 }
 
+const ACTIVITY: &str = include_str!("../../../client/src/extensions/examples/activity.json");
+
+#[test]
+fn activity_breakdown_is_a_selection_card_without_data_or_storage_access() {
+    let preview = Preview::parse(ACTIVITY).unwrap();
+    assert_eq!(preview.manifest.id(), "studio.activity");
+    assert_eq!(preview.manifest.version(), Ok([0, 1, 0]));
+    assert_eq!(
+        preview.digest,
+        "99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c"
+    );
+    preview.verify().unwrap();
+    let required = requirements(preview.manifest.contributions()).unwrap();
+    assert_eq!(
+        required.features,
+        ["session.inspector/1", "activity.breakdown/1"]
+    );
+    assert_eq!(required.permissions, ["activity.breakdown.render/1"]);
+
+    for (field, replacement, expected) in [
+        ("/contributes/0/scope", "all", Error::Incompatible),
+        (
+            "/contributes/0/slot",
+            "sessions.view/1",
+            Error::Incompatible,
+        ),
+        (
+            "/contributes/0/slot",
+            "overview.metric/1",
+            Error::Incompatible,
+        ),
+        (
+            "/contributes/0/query",
+            "activity.journal/1",
+            Error::Incompatible,
+        ),
+        (
+            "/contributes/0/query",
+            "activity.breakdown/2",
+            Error::Incompatible,
+        ),
+        (
+            "/permissions/0",
+            "activity.breakdown.read/1",
+            Error::Permissions,
+        ),
+        (
+            "/permissions/0",
+            "activity.snapshot.write/1",
+            Error::Permissions,
+        ),
+    ] {
+        let mut bad = json!(preview.manifest);
+        *bad.pointer_mut(field).unwrap() = json!(replacement);
+        assert_eq!(
+            Preview::parse(&bad.to_string()).unwrap_err(),
+            expected,
+            "{field}"
+        );
+    }
+    for field in [
+        "snapshot",
+        "session",
+        "query_text",
+        "limit",
+        "include_inherited",
+    ] {
+        let mut bad = json!(preview.manifest);
+        bad["contributes"][0][field] = json!(true);
+        assert_eq!(
+            Preview::parse(&bad.to_string()).unwrap_err(),
+            Error::Invalid,
+            "{field}"
+        );
+    }
+}
+
 #[test]
 fn all_three_slots_share_one_ordered_four_contribution_budget() {
     let mut mixed: Value = serde_json::from_str(INSPECTOR_EXAMPLE).unwrap();
@@ -413,6 +490,20 @@ fn all_three_slots_share_one_ordered_four_contribution_budget() {
             .swap(0, 1);
         assert_eq!(Preview::parse(&bad.to_string()).unwrap_err(), error);
     }
+    // Sharing the inspector slot does not let the original card's grant
+    // authorize a breakdown, even if all other contributions are unchanged.
+    let activity: Value = serde_json::from_str(ACTIVITY).unwrap();
+    mixed["contributes"][3] = activity["contributes"][0].clone();
+    mixed["requires"]["features"][6] = json!("activity.breakdown/1");
+    assert_eq!(
+        Preview::parse(&mixed.to_string()).unwrap_err(),
+        Error::Permissions
+    );
+    mixed["permissions"][3] = json!("activity.breakdown.render/1");
+    Preview::parse(&mixed.to_string())
+        .unwrap()
+        .verify()
+        .unwrap();
     mixed["contributes"]
         .as_array_mut()
         .unwrap()

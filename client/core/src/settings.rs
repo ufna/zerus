@@ -352,6 +352,8 @@ pub const KEYS: &[Key] = &[
     // the native account list untouched. The client validates each permutation.
     client("client/launcherOrder", Kind::BoundedText(512)),
     client("client/planOrder", Kind::BoundedText(512)),
+    // One manually saved, anonymous Activity comparison for this device.
+    client("client/activitySnapshot", Kind::BoundedText(256)),
     // Per-device visibility of bundled client extensions. These preferences
     // never change collection on an owning computer or mutate a session.
     client("extensions/analytics.tokens", Kind::Flag(true)),

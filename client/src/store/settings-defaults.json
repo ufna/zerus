@@ -10,6 +10,7 @@
   "automaticApprovals/enabled": false,
   "automaticApprovals/error": "",
   "automaticApprovals/qtEnabledAtSwitch": false,
+  "client/activitySnapshot": "",
   "client/analyticsFullWidth": false,
   "client/analyticsWidth": 1200,
   "client/darkSkin": "zerus-dark",

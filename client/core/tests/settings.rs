@@ -600,6 +600,30 @@ fn extension_orders_are_bounded_device_preferences_independent_of_card_visibilit
 }
 
 #[test]
+fn activity_snapshot_is_one_bounded_device_preference() {
+    let scratch = Scratch::new("activity-snapshot");
+    let path = scratch.0.join("settings.json");
+    let key = "client/activitySnapshot";
+    let settings = Settings::open(path.clone(), None);
+    assert!(!find(key).unwrap().seeded);
+    assert_eq!(settings.get(key), "");
+    let sample = json!(
+        r#"{"version":1,"at":1798193151000,"prompts":2,"replies":4,"tools":6,"other":2,"truncated":false}"#
+    );
+    settings.set(key, sample.clone()).unwrap();
+    assert!(settings.set(key, json!("é".repeat(129))).is_err());
+    assert!(settings.set(key, json!([1, 2])).is_err());
+    assert!(settings.flush_within(FLUSH));
+    drop(settings);
+    let reopened = Settings::open(path.clone(), None);
+    assert_eq!(reopened.get(key), sample);
+    reopened.set(key, json!("")).unwrap();
+    assert!(reopened.flush_within(FLUSH));
+    drop(reopened);
+    assert_eq!(Settings::open(path, None).get(key), "");
+}
+
+#[test]
 fn machine_appearance_editing_is_local_and_color_reset_preserves_style() {
     let scratch = Scratch::new("machine-appearance-edit");
     let path = scratch.0.join("settings.json");

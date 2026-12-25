@@ -5,10 +5,12 @@ import { activePackages, usePackages, validPackageId, type PackageManifest } fro
 
 type Sources = Readonly<Record<PackagePart, readonly string[]>>;
 
-// Only the host's two display slots cross into the inspector. Multiple
+// Only the host's declared display slots cross into the inspector. Multiple
 // enabled packages share a card, including its collapse state and position.
 export function inspectorSources(manifests: readonly PackageManifest[]): Sources {
-  const sources: Record<PackagePart, string[]> = { "package-progress": [], "package-subagents": [] };
+  const sources: Record<PackagePart, string[]> = {
+    "package-progress": [], "package-subagents": [], "package-activity": [],
+  };
   for (const manifest of manifests) {
     if (!validPackageId(manifest.id)) continue;
     for (const id of packageParts) {

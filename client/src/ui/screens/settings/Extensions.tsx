@@ -135,6 +135,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   };
   const localGroup = () => matches(names(filters.packages), names(trNoop("Import JSON…")),
     names(trNoop("Package diagnostics")), ...optionNames("local-packages"));
+  // The host's saved comparison and import example remain discoverable
+  // even when the last package requesting this card has been removed.
+  const activityTools = () => matches(names(trNoop("Saved Activity snapshot")), names(trNoop("Activity example")),
+    names(trNoop("Activity breakdown")));
   const local = createMemo(() => packages.snapshot()?.packages.filter(item => localGroup() || matchPackage(item)) ?? []);
   const disabled = (id: ExtensionId) => settingsAvailable() && !extensionEnabled(id);
   const launcherStatus = saveStatus();
@@ -148,7 +152,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   }));
   const showing = (kind: Filter) => filter() === "all" || filter() === kind;
   const visibleAdapters = createMemo(() => showing("providers") ? adapters() : filter() === "disabled" ? hidden() : []);
-  const showPackages = () => showing("packages") ? localGroup() || !!local().length :
+  const showPackages = () => showing("packages") ? localGroup() || activityTools() || !!local().length :
     filter() === "disabled" && local().some(p => !p.enabled);
   const visible = (id: ExtensionId) => features().includes(id)
     && (showing("features") || (filter() === "disabled" && disabled(id)));

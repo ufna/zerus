@@ -157,12 +157,42 @@ data.
   a current, complete roster. Missing or conflicting counts, grouped rows
   and stale data suppress the card.
 
+**Activity example** loads [studio.activity](../client/src/extensions/examples/activity.json).
+Install and enable it, then open **Plan & agents** for a connected session
+with Activity. **Activity breakdown** follows the loaded window. New
+events, revisions and replacement windows update the counts automatically.
+The host examines at most the last 256 loaded positions and labels the
+limit when it clips the window. It skips inherited events, missing event
+types and conflicting source identities without fetching earlier entries.
+The card disappears when no eligible events remain or the host can no
+longer verify the selected parent session.
+
+| Counter | Activity event types |
+|---|---|
+| Prompts | `UserPromptSubmit` |
+| Replies | `AgentMessage` |
+| Tool events | `PreToolUse`, `PostToolUse`, `PostToolUseFailure` |
+| Other events | All other eligible types, including turn and permission events |
+
+These are counts of events in a moving window. A single tool call can
+produce both a start and a finish. For a report across retained journal
+pages, use the separate [local Activity summary](analytics.md#local-activity-summary).
+
+**Save snapshot** keeps one comparison on this device. The saved row stays
+visible below the current counts even when you select another session.
+It contains the four counts, capture time, window limit flag and format
+version. No name or session identifier is stored. **Replace snapshot…**
+asks for confirmation. To review or delete it after disabling or removing
+the package, go to **Settings → Extensions → Local packages → Saved Activity
+snapshot**. Changing the saved comparison never changes the underlying
+Activity history.
+
 **Customize order → Plan & agents** lists each requested card once.
 Multiple packages share the same position, disclosure state and source
 label. The last source leaving removes the card and stops its projection.
-Re-enabling a package restores its position. Layouts saved before these
-slots were introduced keep their five existing positions and append the
-new cards. No package ID or activation flag is stored in the layout.
+Re-enabling a package restores its position. Complete five- and seven-card
+layouts keep their existing order and append the new cards. No package ID
+or activation flag is stored in the layout.
 
 Use **Copy JSON** on a package to get its manifest without local state.
 Edit the ID to create a separate package, or increase the version to
@@ -228,6 +258,7 @@ paths, task titles, subagent names or computer identities.
 | `sessions.background/1` | `sessions.view.render/1` | Background view in Sessions |
 | `session.progress/1` | `session.progress.render/1` | Plan progress in the side panel |
 | `session.subagents/1` | `session.subagents.render/1` | Subagent activity in the side panel |
+| `activity.breakdown/1` | `activity.breakdown.render/1` | Activity breakdown in the side panel |
 
 List each distinct slot once in first occurrence order, then all the queries
 in contribution order in `requires.features`. List the corresponding
@@ -251,6 +282,14 @@ the selection and current Activity identity. Its [display components](../client/
 receive only counts, a partial flag where applicable and validated package
 IDs. They reuse the existing Activity and catalog views. Enabling a card
 adds no session read, worker, machine subscription or timer.
+
+The [Activity processor](../client/src/extensions/activityBreakdown.ts)
+receives a length and a host accessor for eligible event types. It runs once
+per relevant window change for all requesting packages. The [comparison
+store](../client/src/extensions/activitySnapshot.ts) accepts a single
+bounded device preference of at most 256 bytes. Saving, replacing and
+deleting are explicit host controls. A manifest grants no access to the
+snapshot or its storage.
 
 **Before downgrading** to a client without these slots, remove any package
 that uses them, including in its rollback version. Older hosts validate

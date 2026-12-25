@@ -2,15 +2,18 @@ import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js"
 import { packageNotice } from "../../../extensions/packageNotices";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { copyVerbatim } from "../../../bridge";
+import activity from "../../../extensions/examples/activity.json";
 import background from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
+import { packageCards } from "../../../extensions/inspectorSlots";
 import {
   MAX_PACKAGE_BYTES, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
 import { TextArea } from "../../lib/TextField";
+import { SavedActivitySnapshot } from "../../sessions/PackageActivity";
 import { Actions, Group } from "./ui";
 
 function message(error: unknown) {
@@ -40,6 +43,10 @@ function Details(props: { item: PackagePreview }) {
     <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1")}>
       <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
       <ul><For each={manifest().contributes}>{c => c.slot === "session.inspector/1" && <li>{inspectorLabel(c.query)}</li>}</For></ul>
+      <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1" && c.query === packageCards["package-activity"].query)}>
+        <p>{tr("Zerus counts up to 256 recent entries already loaded in Activity, excluding inherited entries. It does not read more history.")}</p>
+        <p>{tr("You can save an anonymous snapshot for comparison. The package cannot read it.")}</p>
+      </Show>
     </Show>
     <details><summary>{tr("Permissions")}</summary>
       <For each={manifest().permissions}>{name => <div><code>{name}</code></div>}</For>
@@ -142,6 +149,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
           <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
           <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
           <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
+          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
         </Actions>
         <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
           value={text()} onInput={event => edit(event.currentTarget.value)} />
@@ -229,5 +237,6 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
       <PackageDiagnostics />
       <Show when={intent()} keyed>{i => <PackageDialog intent={i} close={() => open(undefined)} />}</Show>
     </Show>
+    <SavedActivitySnapshot />
   </Group></Show>;
 }

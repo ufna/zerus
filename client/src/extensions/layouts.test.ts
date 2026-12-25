@@ -21,7 +21,7 @@ afterEach(async () => {
 it("preserves native ordering until explicitly grouped, including when grouping by the suggested list", async () => {
   expect(defaultLaunchers).toEqual([...providerPresentations.map(entry => entry.id), "grok"]);
   expect(builtinPlan).toEqual(["loops", "main", "goal", "plan", "agents"]);
-  expect(defaultPlan).toEqual([...builtinPlan, "package-progress", "package-subagents"]);
+  expect(defaultPlan).toEqual([...builtinPlan, "package-progress", "package-subagents", "package-activity"]);
   expect(Object.isFrozen(defaultLaunchers)).toBe(true);
   expect(Object.isFrozen(defaultPlan)).toBe(true);
   expect(launcherOrder()).toBeUndefined();
@@ -33,13 +33,22 @@ it("preserves native ordering until explicitly grouped, including when grouping 
   expect(preferences.text(launchKey)).toBe("");
 });
 
-it("extends only an exact old plan permutation without rewriting the saved preference", async () => {
+it("extends exact five- and seven-card permutations without rewriting the saved preference", async () => {
   const legacy = [...builtinPlan].reverse();
-  await tryValue(planKey, stored(legacy));
-  expect(planOrder()).toEqual([...legacy, "package-progress", "package-subagents"]);
-  expect(preferences.text(planKey)).toBe(stored(legacy));
-  expect(await savePlanOrder(legacy)).toBe(false);
-  for (const bad of [[...legacy.slice(1), "package-progress"], [...legacy, "package-subagents"], [legacy[1], ...legacy.slice(1)]]) {
+  const seven: PlanPart[] = ["package-subagents", ...legacy, "package-progress"];
+  for (const order of [legacy, seven]) {
+    await tryValue(planKey, stored(order));
+    const added = order.length === 5 ? ["package-progress", "package-subagents", "package-activity"] : ["package-activity"];
+    expect(planOrder()).toEqual([...order, ...added]);
+    expect(Object.isFrozen(planOrder())).toBe(true);
+    expect(preferences.text(planKey)).toBe(stored(order));
+    expect(await savePlanOrder(order)).toBe(false);
+  }
+  for (const bad of [
+    [...legacy.slice(1), "package-progress"], [...legacy, "package-subagents"], [legacy[1], ...legacy.slice(1)],
+    [...legacy, "package-progress", "package-activity"], [...legacy, "package-subagents", "package-subagents"],
+    ["studio.activity", ...seven.slice(1)], ["package-activity", ...seven.slice(1)],
+  ]) {
     await tryValue(planKey, stored(bad));
     expect(planOrder()).toBe(defaultPlan);
   }
@@ -81,7 +90,7 @@ it("falls back on malformed, oversized, partial, duplicated, foreign or future o
     for (const bad of [
       "{", "null", JSON.stringify(reversed), JSON.stringify({ version: 2, order: reversed }),
       JSON.stringify({ version: 1, order: reversed, hidden: ["goal"] }),
-      stored(reversed.slice(1)), stored([...reversed, reversed[0]]),
+      stored(reversed.slice(0, -1)), stored([...reversed, reversed[0]]),
       stored([reversed[1], ...reversed.slice(1)]), stored(["local.package", ...reversed.slice(1)]),
       stored([null, ...reversed.slice(1)]), valid.padEnd(513),
     ]) {
