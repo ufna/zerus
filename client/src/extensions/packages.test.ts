@@ -2,6 +2,7 @@
 import { createRoot } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import sample from "./examples/fleet-review.json";
+import inspector from "./examples/inspector.json";
 import { createPackages, MAX_PACKAGE_BYTES, type PackageManifest, type PackagePort, type PackageSnapshot } from "./packages";
 
 const preview = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
@@ -128,6 +129,48 @@ it("checks UTF-8 bytes before IPC and preserves duplicate keys for the native pa
   port.preview.mockRejectedValue("invalid");
   await expect(store.preview(input)).rejects.toBe("invalid");
   expect(port.preview).toHaveBeenCalledWith(input);
+});
+
+it("accepts the inspector example with both grants and rejects mismatched IPC projections", async () => {
+  const { port, store } = setup();
+  const input = JSON.stringify(inspector);
+  const inspected = { ...preview, manifest: inspector as PackageManifest };
+  port.preview.mockResolvedValue(inspected);
+  const result = await store.preview(input);
+  expect(result.manifest.contributes.map(c => c.query)).toEqual(["session.progress/1", "session.subagents/1"]);
+  expect(result.manifest.permissions).toEqual(["session.progress.render/1", "session.subagents.render/1"]);
+  const wrong = [
+    { slot: "session.inspector/2" }, { slot: "sessions.view/1" }, { slot: "overview.metric/1" },
+    { query: "sessions.background/1" }, { query: "overview.all/1" }, { query: "session.text/1" },
+    { scope: "all" }, { scope: undefined },
+  ];
+  for (const change of wrong) {
+    const contributes = [inspector.contributes[0], { ...inspector.contributes[1], ...change }];
+    port.preview.mockResolvedValueOnce({ ...inspected, manifest: { ...inspector, contributes } as PackageManifest });
+    await expect(store.preview(input)).rejects.toBe("storage");
+  }
+  expect(port.change).not.toHaveBeenCalled();
+});
+
+it("drops active grants if the native list contains an invalid inspector scope or permission list", async () => {
+  const { port, store, mount, notify } = setup();
+  const live = { ...item, manifest: inspector as PackageManifest };
+  port.list.mockResolvedValue({ revision: 1, packages: [live] });
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()?.packages).toEqual([live]));
+  const malformed: PackageManifest = {
+    ...live.manifest,
+    // @ts-expect-error Untrusted IPC can violate the selected-session scope.
+    contributes: [{ ...live.manifest.contributes[0], scope: "fleet" }],
+  };
+  port.list.mockResolvedValue({ revision: 2, packages: [{ ...live, manifest: malformed }] });
+  await notify();
+  expect(store.snapshot()).toBeUndefined();
+  expect(store.failed()).toBe(true);
+  port.list.mockResolvedValue({ revision: 3, packages: [{ ...live, manifest: { ...live.manifest, permissions: ["<script>"] } }] });
+  await store.refresh();
+  expect(store.snapshot()).toBeUndefined();
+  expect(store.failed()).toBe(true);
 });
 
 it("counts a failed subscription and a late read without keeping state or starting any retries", async () => {

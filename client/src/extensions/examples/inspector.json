@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "studio.inspector",
+  "version": "0.1.0",
+  "requires": {
+    "extensions": 1,
+    "features": [
+      "session.inspector/1",
+      "session.progress/1",
+      "session.subagents/1"
+    ]
+  },
+  "contributes": [
+    {
+      "id": "progress",
+      "slot": "session.inspector/1",
+      "query": "session.progress/1",
+      "scope": "selection"
+    },
+    {
+      "id": "subagents",
+      "slot": "session.inspector/1",
+      "query": "session.subagents/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": [
+    "session.progress.render/1",
+    "session.subagents.render/1"
+  ]
+}

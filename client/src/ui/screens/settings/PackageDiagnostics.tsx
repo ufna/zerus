@@ -9,12 +9,14 @@ function Measurements() {
   const totals = createMemo(() => {
     const enabled = packages.snapshot()?.packages.filter(p => p.enabled) ?? [];
     const metrics = new Set<string>();
+    const cards = new Set<string>();
     let views = 0;
     for (const pkg of enabled) for (const c of pkg.manifest.contributes) {
       if (c.slot === "overview.metric/1") metrics.add(c.query);
-      else views++;
+      else if (c.slot === "sessions.view/1") views++;
+      else cards.add(c.query);
     }
-    return { enabled: enabled.length, metrics: metrics.size, views };
+    return { enabled: enabled.length, metrics: metrics.size, views, cards: cards.size };
   });
   const hidden = () => readLayout(text("client/overviewLayout")).hidden.metrics;
   return <>
@@ -29,6 +31,7 @@ function Measurements() {
     </dl>
     <Show when={packages.snapshot()}>{snapshot => <>
       <p>{tr("%1 of %2 packages enabled", totals().enabled, snapshot().packages.length)}</p>
+      <Show when={totals().cards}><p>{tr("Side panel cards enabled by packages (%1)", totals().cards)}</p></Show>
       <Show when={totals().metrics > 0 && hidden()}><p>{tr("Extension metrics are hidden in the Overview layout.")}</p></Show>
       <Show when={totals().views > 1}><p>{tr("Several packages share the Background filter.")}</p></Show>
     </>}</Show>

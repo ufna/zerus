@@ -1,0 +1,15 @@
+import { tr } from "../i18n";
+
+// One inert table serves review, search, ordering and the two renderers.
+// The native contract separately checks each slot, query and permission.
+export const packageCards = {
+  "package-progress": { query: "session.progress/1", label: () => tr("Plan progress"), icon: "list-todo" },
+  "package-subagents": { query: "session.subagents/1", label: () => tr("Subagent activity"), icon: "users" },
+} as const;
+export type PackagePart = keyof typeof packageCards;
+export type InspectorQuery = (typeof packageCards)[PackagePart]["query"];
+export const packageParts = Object.freeze(Object.keys(packageCards) as PackagePart[]);
+
+export function inspectorLabel(query: InspectorQuery): string {
+  return Object.values(packageCards).find(card => card.query === query)?.label() ?? "";
+}

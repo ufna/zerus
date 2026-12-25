@@ -7,7 +7,7 @@ import { newSessionFromWorktree } from "./newsession-view";
 import { KeepWarmRow } from "./KeepWarmRow";
 import { catalogStatus, catalogRoots } from "./worktree-dialogs";
 import { openWorktreeReview, worktreeReviewDialog } from "../../store/worktreeCleanup";
-import { catalog, computerOffline, orderedRows, sessionRowId } from "../../store/catalog";
+import { catalog, computerFresh, computerOffline, orderedRows, sessionRowId } from "../../store/catalog";
 import { groupOf, grouping, INBOX } from "../../store/organization";
 import { detailsFromInspection, sessionIdentity, snapshotOf, terminal as hasTerminal } from "./actions-ui";
 import { tasks } from "../../store/tasks";
@@ -30,6 +30,8 @@ import { accountsPage } from "../../store/accounts";
 import { openFilterAccounts } from "../../store/accountFilters";
 import { sessionUsageView } from "./session-usage-ui";
 import { planOrder, type PlanPart } from "../../extensions/layouts";
+import { useInspectorPackages } from "../../extensions/inspectorPackages";
+import { PackageProgress, PackageSubagents } from "./SessionPackageCards";
 import { inspectorCards } from "./inspector-cards";
 import { InspectorCard as Card } from "./InspectorCard";
 import { composer } from "../../store/composer";
@@ -107,8 +109,52 @@ function Subagents(props: { session: Session | undefined; online: boolean }) {
 }
 function PlanAgents() {
   const s = selected;
+  const sources = useInspectorPackages();
   const online = () => !!s() && !computerOffline(s()!.computer);
+  const workingCount = createMemo(() => s() ? workingChildren(s()!, online()) : 0);
   const inspection = () => activity.target()?.id === s()?.key ? activity.currentSummary() : undefined;
+  // The host can keep a previous transcript visible across reconnects and
+  // resumes. Only the current parent observation can back package counters.
+  const observed = (field: "task_lists" | "subagents") => {
+    const row = s();
+    if (!row?.runId || !row.conversationId || row.archiveId || subagentOpen() || !computerFresh(row.computer)) return;
+    const state = inspection();
+    if (state?.run_id !== row.runId || state.conversation_id !== row.conversationId ||
+        (row.sessionId && state.session_id !== row.sessionId) || state.stream_truncated === true ||
+        (Array.isArray(state.stream_truncated) && state.stream_truncated.includes(field))) return;
+    return { row, state };
+  };
+  const progress = () => {
+    const data = observed("task_lists");
+    if (!data) return;
+    const main = object(object(data.state.task_lists).main);
+    if (!Array.isArray(main.items) || (main.run_id !== undefined && main.run_id !== data.row.runId)) return;
+    const plan = sessionPlan(data.state);
+    if (!plan.length) return;
+    let done = 0, working = 0, pending = 0;
+    for (const { status } of plan) {
+      if (status === "completed") done++;
+      else if (status === "in_progress") working++;
+      else if (status === "pending") pending++;
+    }
+    return { done, working, pending, total: plan.length, partial: main.truncated === true || main.items.length !== plan.length };
+  };
+  const subagents = () => {
+    const data = observed("subagents");
+    if (!data) return;
+    const { row, state } = data;
+    const children = row.subagents;
+    // The catalog can clip the roster after computing counts. Never treat a
+    // partial list, grouped profiles or stale work as an exact idle count.
+    if (!currentChildren(row, true) || !children?.length || !row.subagentCountsComplete ||
+        state.runtime_state !== "live" || state.activity === "unknown" || state.subagent_counts_complete !== true ||
+        (typeof state.subagent_process_unknown_count === "number" && state.subagent_process_unknown_count > 0) ||
+        state.subagent_total_count !== children.length || state.subagents_truncated === true ||
+        children.some(child => child.group || child.state === "unknown" || (child.state === "ready" && !child.inactive))) return;
+    const working = workingCount();
+    if (state.subagent_active_count !== working) return;
+    return { working, total: children.length, attention: children.filter(child => child.state === "attention").length };
+  };
   const jobs = (at: number) => claudeLoopRows(s(), inspection(), online() && !subagentOpen(), at);
   const handoff = (id: string) => {
     notify("info", tr("Ask Claude in Terminal to run CronDelete for job %1.", id), true);
@@ -126,9 +172,11 @@ function PlanAgents() {
     </Card>,
     goal: () => <inspectorCards.goal read={() => sessionGoal(raw())} />,
     plan: () => <inspectorCards.plan read={() => sessionPlan(raw())} />,
-    agents: () => <Card id="plan-agents" title={tr("Subagents")} aside={<span class="dim">{tr("%1 active / %2 total", s() ? workingChildren(s()!, online()) : 0, s()?.subagents?.length ?? 0)}</span>}>
+    agents: () => <Card id="plan-agents" title={tr("Subagents")} aside={<span class="dim">{tr("%1 active / %2 total", workingCount(), s()?.subagents?.length ?? 0)}</span>}>
       <Subagents session={s()} online={online()} />
     </Card>,
+    "package-progress": () => <PackageProgress sources={sources()["package-progress"]} read={progress} />,
+    "package-subagents": () => <PackageSubagents sources={sources()["package-subagents"]} read={subagents} />,
   };
   return <div class="insp-body">
     <InspectorQueue />

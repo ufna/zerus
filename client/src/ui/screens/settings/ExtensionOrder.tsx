@@ -1,8 +1,9 @@
 import { createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import {
-  defaultLaunchers, defaultPlan, launcherOrder, planOrder, saveLauncherOrder, savePlanOrder,
-  planCards, planCardVisible, type LayoutKind, type PlanPart,
+  defaultLaunchers, defaultPlan, launcherOrder, planOrder, saveLauncherOrder,
+  isPackagePart, planCards, planCardVisible, type LayoutKind, type PlanPart,
 } from "../../../extensions/layouts";
+import { inspectorEditor } from "../../../extensions/inspectorPackages";
 import { providerAdapters } from "../../../extensions/providerAdapters";
 import { launcherVisible, type LauncherId } from "../../../extensions/providerVisibility";
 import { tr } from "../../../i18n";
@@ -19,6 +20,7 @@ function OrderList<T extends string>(props: {
   label(id: T): string;
   icon(id: T): JSX.Element;
   visible(id: T): boolean;
+  badge?(id: T): string | undefined;
   custom: boolean;
   save(ids?: readonly T[]): Promise<boolean>;
 }) {
@@ -101,6 +103,7 @@ function OrderList<T extends string>(props: {
           <span class="order-number">{index() + 1}</span>
           {props.icon(id)}
           <strong>{props.label(id)}</strong>
+          <Show when={props.badge?.(id)}>{label => <span class="chip">{label()}</span>}</Show>
           <Show when={!props.visible(id)}><span class="chip">{tr("Hidden")}</span></Show>
           {arrow(-1)}{arrow(1)}
         </li>;
@@ -110,6 +113,7 @@ function OrderList<T extends string>(props: {
 }
 
 export function ExtensionOrder(props: { kind: LayoutKind; select(kind: LayoutKind): void }) {
+  const editor = inspectorEditor();
   const agents = () => props.kind === "launchers";
   return <section class="set-group extension-order" data-setting={agents() ? "launcher-order" : "plan-order"}>
     <div class="extension-filters" role="group" aria-label={tr("Customize order")}>
@@ -122,8 +126,9 @@ export function ExtensionOrder(props: { kind: LayoutKind; select(kind: LayoutKin
         : tr("Each computer supplies its own order. Move an agent to group accounts in the order below.")
       : tr("The message queue stays first. Moving a hidden card keeps it hidden.")}</p>
     <Show when={agents()} fallback={
-      <OrderList<PlanPart> ids={planOrder()} custom={planOrder() !== defaultPlan} save={savePlanOrder}
-        title={tr("Card order in Plan & agents")} label={id => planCards[id].label()} visible={planCardVisible}
+      <OrderList<PlanPart> ids={editor.items()} custom={planOrder() !== defaultPlan} save={editor.save}
+        title={tr("Card order in Plan & agents")} label={id => planCards[id].label()}
+        visible={id => isPackagePart(id) || planCardVisible(id)} badge={id => isPackagePart(id) ? tr("Local package") : undefined}
         icon={id => <Icon name={planCards[id].icon} size={17} />} />
     }>
       <OrderList<LauncherId> ids={launcherOrder() ?? defaultLaunchers} custom={!!launcherOrder()} save={saveLauncherOrder}

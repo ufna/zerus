@@ -128,8 +128,8 @@ unchanged. Exporting a package does not include layout preferences.
 Open **Settings → Extensions → Local packages → Import JSON…**. Choose a
 UTF-8 file or paste JSON. **Load example** fills in the editable
 [fleet review package](../client/src/extensions/examples/fleet-review.json).
-Select **Review package** to see its ID, version, totals and SHA-256
-fingerprint. **Install** saves it on this device. Choose **Enable** and
+Select **Review package** to see its ID, version, contributions, permissions
+and SHA-256 fingerprint. **Install** saves it on this device. Choose **Enable** and
 open **Overview** to see the counters. Disable hides them immediately.
 None of these operations starts a session or changes data collection.
 
@@ -144,10 +144,30 @@ Removing the last contribution clears the view, preserving the open
 conversation and the narrower scopes. The view selection lasts for the
 mounted list. Restart and the native catalog priority hint use All.
 
+**Side panel example** loads [studio.inspector](../client/src/extensions/examples/inspector.json).
+Review and install it, then choose **Enable**. Open a live conversation with
+a reported task plan or subagents and select **Plan & agents**. The two
+cards appear independently when the current parent session has matching
+data.
+
+- **Plan progress** counts completed, in-progress and pending steps from
+  up to 100 loaded plan items. Other statuses are marked unknown. A clipped
+  list is marked partial. You can hide the detailed task plan separately.
+- **Subagent activity** shows the working, attention and total counts for
+  a current, complete roster. Missing or conflicting counts, grouped rows
+  and stale data suppress the card.
+
+**Customize order → Plan & agents** lists each requested card once.
+Multiple packages share the same position, disclosure state and source
+label. The last source leaving removes the card and stops its projection.
+Re-enabling a package restores its position. Layouts saved before these
+slots were introduced keep their five existing positions and append the
+new cards. No package ID or activation flag is stored in the layout.
+
 Use **Copy JSON** on a package to get its manifest without local state.
 Edit the ID to create a separate package, or increase the version to
 update the same package through Import. Review the replacement and its
-requested totals. Only the immediately preceding version is retained.
+requested permissions. Only the immediately preceding version is retained.
 **Roll back** shows the target version before confirmation and consumes
 that saved copy. Install, update and rollback always start disabled.
 **Remove** asks for confirmation and discards both versions.
@@ -156,8 +176,8 @@ that saved copy. Install, update and rollback always start disabled.
 
 **Local package notices** controls in-window notices for confirmed changes
 you make in this window. A later notice replaces an earlier one. After
-activation, the notice can open Sessions or Overview for the supplied
-views. It rechecks the current revision, enabled digest and visibility
+activation, the notice can open Sessions, Overview or Plan & agents for
+the supplied views. It rechecks the current revision, enabled digest and visibility
 before navigating. A package cannot supply an action or send notifications.
 Turning off notices leaves validation errors and review prompts visible.
 
@@ -169,7 +189,8 @@ The counters cover the current window's lifetime, including reads still
 finishing after the screen closes. They measure package list reads, excluding
 session data, previews, writes and remote activity. Only aggregate values
 are kept in memory. Expanding the panel sends no commands and starts no
-polling. The panel flags hidden metrics and shared Background filters.
+polling. The panel counts distinct side panel cards and flags hidden metrics and
+shared Background filters.
 
 ### Check a package locally
 
@@ -194,15 +215,19 @@ Declare one to four contributions, each with a distinct query. The only
 scope is `selection`. The `overview.metric/1` slot uses the current
 window's Overview across all computers, including local marks.
 The `sessions.view/1` slot selects a host-defined filter in the current
-window. The package receives no rows, paths or computer identities.
+window. The `session.inspector/1` slot selects host-rendered counters
+for the selected session in that window. The package receives no rows,
+paths, task titles, subagent names or computer identities.
 
-| Query | Required permission | Displayed total |
+| Query | Required permission | Contribution |
 | --- | --- | --- |
 | `overview.attention/1` | `overview.attention.read/1` | Needs attention |
 | `overview.active/1` | `overview.active.read/1` | Active |
 | `overview.all/1` | `overview.all.read/1` | All sessions |
 | `overview.offline/1` | `overview.offline.read/1` | Sessions without current data |
 | `sessions.background/1` | `sessions.view.render/1` | Background view in Sessions |
+| `session.progress/1` | `session.progress.render/1` | Plan progress in the side panel |
+| `session.subagents/1` | `session.subagents.render/1` | Subagent activity in the side panel |
 
 List each distinct slot once in first occurrence order, then all the queries
 in contribution order in `requires.features`. List the corresponding
@@ -220,6 +245,18 @@ Missing streams, incomplete service baselines or offline rows mark the
 display partial. With an older service, coverage is limited to known
 sources. The cards reuse Overview totals without a new session scan,
 subscription to a machine, timer or history read.
+
+The [inspector host](../client/src/ui/sessions/Inspector.tsx) validates
+the selection and current Activity identity. Its [display components](../client/src/ui/sessions/SessionPackageCards.tsx)
+receive only counts, a partial flag where applicable and validated package
+IDs. They reuse the existing Activity and catalog views. Enabling a card
+adds no session read, worker, machine subscription or timer.
+
+**Before downgrading** to a client without these slots, remove any package
+that uses them, including in its rollback version. Older hosts validate
+the entire local package list, including disabled packages and previous
+versions. If an older host cannot open that list, use a compatible version
+to remove unsupported packages.
 
 ### Trust and storage
 

@@ -15,7 +15,7 @@ import { teams } from "../../store/teams";
 import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
 import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
 import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
-import { defaultPlan, launcherOrder, planOrder, saveLauncherOrder, savePlanOrder } from "../../extensions/layouts";
+import { builtinPlan, defaultPlan, launcherOrder, planOrder, saveLauncherOrder, savePlanOrder } from "../../extensions/layouts";
 import { launcherVisible, setLauncherVisible } from "../../extensions/providerVisibility";
 import * as preferences from "../../store/settings";
 
@@ -371,7 +371,7 @@ it("moves hidden launchers without enabling them and resets separately from the 
     expect(document.activeElement).toBe(claude);
     expect(launcherVisible("claude")).toBe(false);
     find(".extension-order [aria-pressed=false]").click();
-    expect(parts()).toEqual(defaultPlan);
+    expect(parts()).toEqual(builtinPlan);
     const goal = find('[data-part="goal"]');
     goal.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }));
     await settledOrder();
@@ -403,7 +403,7 @@ it("opens the right editor from Settings search and exits for an individual cont
     await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe(anchor));
   };
   await jump("Card order in Plan & agents", "plan-order");
-  expect(parts()).toEqual(defaultPlan);
+  expect(parts()).toEqual(builtinPlan);
   await jump("Agent order in New session", "launcher-order");
   expect(parts()).toHaveLength(10);
   await jump("Session goal", "session.goal");

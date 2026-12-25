@@ -1,0 +1,10 @@
+@layer components {
+  .ipkg-sources { display: flex; gap: 5px; min-width: 0; color: var(--z-color-muted); }
+  .ipkg-sources [aria-hidden] { flex: none; }
+  .ipkg-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+  .ipkg-progress { width: 100%; height: 6px; margin: 6px 0 8px; accent-color: var(--z-color-accent); }
+  .ipkg-counts { display: flex; flex-wrap: wrap; margin: 0; gap: 6px 12px; }
+  .ipkg-counts > div { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  .ipkg-counts dt { font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .ipkg-counts dd { margin: 2px 0 0; font-size: var(--fs-md); font-weight: 600; }
+}

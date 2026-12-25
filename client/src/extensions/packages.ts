@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { batch, createSignal, onCleanup, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr } from "../i18n";
+import { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
+export { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 
 // Local schema 1 offers only display slots. The native validator owns
 // parsing, compatibility and the exact mapping from features to permissions.
@@ -10,6 +12,7 @@ export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overvi
 export type PackageContribution = { id: string; scope: "selection" } & (
   | { slot: "overview.metric/1"; query: MetricQuery }
   | { slot: "sessions.view/1"; query: "sessions.background/1" }
+  | { slot: "session.inspector/1"; query: InspectorQuery }
 );
 export interface PackageManifest {
   schema: 1;
@@ -63,14 +66,20 @@ const native: PackagePort = {
 
 // Treat unexpected IPC shapes as unavailable. Native owns validation of
 // untrusted package text, permissions, digests and durable state.
+const capabilityList = (value: unknown, limit: number) => Array.isArray(value) &&
+  value.length > 0 && value.length <= limit &&
+  value.every(name => typeof name === "string" && /^[a-z][a-z.-]{0,62}\/1$/.test(name));
+
 function checkPreview(value: PackagePreview) {
   const m = value?.manifest;
   if (!validPackageId(m?.id) || m.schema !== 1 || typeof m.version !== "string" ||
       !/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(m.version) ||
       typeof value.digest !== "string" || !/^[a-f0-9]{64}$/.test(value.digest) ||
+      m.requires?.extensions !== 1 || !capabilityList(m.requires.features, 8) || !capabilityList(m.permissions, 4) ||
       !Array.isArray(m.contributes) || !m.contributes.length || m.contributes.length > 4 ||
       !m.contributes.every(c => c?.scope === "selection" && (
         (c.slot === "overview.metric/1" && metricLabel(c.query)) ||
+        (c.slot === "session.inspector/1" && inspectorLabel(c.query)) ||
         (c.slot === "sessions.view/1" && c.query === "sessions.background/1"))))
     throw "storage";
   return value;

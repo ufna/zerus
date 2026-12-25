@@ -291,3 +291,40 @@ fn deployed_v1_bytes_survive_the_contract_move_and_a_mixed_update_rolls_back() {
     assert_eq!(restored["packages"][0]["enabled"], false);
     assert_eq!(restored["packages"][0]["previous"], Value::Null);
 }
+
+#[test]
+fn adding_an_inspector_card_requires_exact_grants_and_fresh_activation() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    let both = include_str!("../../../../src/extensions/examples/inspector.json");
+    let mut progress: Value = serde_json::from_str(both).unwrap();
+    progress["version"] = json!("0.0.1");
+    progress["contributes"].as_array_mut().unwrap().pop();
+    progress["requires"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    progress["permissions"].as_array_mut().unwrap().pop();
+    let installed = change(&store, package(&progress.to_string(), 0, None)).unwrap();
+    let original = installed["packages"][0]["digest"].as_str().unwrap();
+    let enable = |revision: u64, current: &str| json!({"action":"enable","id":"studio.inspector","revision":revision,"current":current});
+    let active = change(&store, enable(1, original)).unwrap();
+    let update = package(both, 2, Some(original));
+    let mut wrong = update.clone();
+    wrong["text"] = json!(both.replace("session.subagents.render/1", "session.subagents.read/1"));
+    assert_eq!(change(&store, wrong), Err(Error::Permissions));
+    assert_eq!(json!(store.read().unwrap()), active);
+
+    let updated = change(&store, update).unwrap();
+    let item = &updated["packages"][0];
+    assert_eq!(item["enabled"], false);
+    assert_eq!(item["previous"]["manifest"], progress);
+    assert_eq!(
+        item["manifest"]["permissions"],
+        json!(["session.progress.render/1", "session.subagents.render/1"])
+    );
+    let reopened = Packages::new(temp.path(), false);
+    assert_eq!(change(&reopened, enable(3, original)), Err(Error::Stale));
+    let accepted = change(&reopened, enable(3, item["digest"].as_str().unwrap())).unwrap();
+    assert_eq!(accepted["packages"][0]["enabled"], true);
+}

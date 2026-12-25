@@ -287,3 +287,138 @@ fn interleaved_contributions_declare_distinct_slots_first_and_each_query_once() 
         Error::Invalid
     );
 }
+
+const INSPECTOR_EXAMPLE: &str =
+    include_str!("../../../client/src/extensions/examples/inspector.json");
+
+#[test]
+fn inspector_cards_declare_independent_render_permissions() {
+    let both = Preview::parse(INSPECTOR_EXAMPLE).unwrap();
+    assert_eq!(both.manifest.id(), "studio.inspector");
+    assert_eq!(both.manifest.version(), Ok([0, 1, 0]));
+    assert_eq!(
+        both.digest,
+        "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47"
+    );
+    both.verify().unwrap();
+    for (index, query, grant) in [
+        (0, "session.progress/1", "session.progress.render/1"),
+        (1, "session.subagents/1", "session.subagents.render/1"),
+    ] {
+        let mut single = json!(both.manifest);
+        single["contributes"] = json!([both.manifest.contributions()[index]]);
+        single["requires"]["features"] = json!(["session.inspector/1", query]);
+        single["permissions"] = json!([grant]);
+        let checked = Preview::parse(&single.to_string()).unwrap();
+        let required = requirements(checked.manifest.contributions()).unwrap();
+        assert_eq!(required.permissions, [grant]);
+        assert_eq!(required.features, ["session.inspector/1", query]);
+        single["permissions"] = json!(both.manifest.permissions);
+        assert_eq!(
+            Preview::parse(&single.to_string()).unwrap_err(),
+            Error::Permissions
+        );
+    }
+}
+
+#[test]
+fn inspector_rejects_other_scopes_slots_queries_and_data_access() {
+    let manifest: Value = serde_json::from_str(INSPECTOR_EXAMPLE).unwrap();
+    for (field, replacement, expected) in [
+        ("/contributes/0/scope", "fleet", Error::Incompatible),
+        (
+            "/contributes/1/slot",
+            "sessions.view/1",
+            Error::Incompatible,
+        ),
+        (
+            "/contributes/0/query",
+            "session.messages/1",
+            Error::Incompatible,
+        ),
+        (
+            "/contributes/0/query",
+            "session.subagents/1",
+            Error::Invalid,
+        ),
+        ("/contributes/1/id", "progress", Error::Invalid),
+        (
+            "/permissions/0",
+            "session.progress.read/1",
+            Error::Permissions,
+        ),
+        (
+            "/permissions/1",
+            "session.subagents.read/1",
+            Error::Permissions,
+        ),
+    ] {
+        let mut bad = manifest.clone();
+        *bad.pointer_mut(field).unwrap() = json!(replacement);
+        assert_eq!(
+            Preview::parse(&bad.to_string()).unwrap_err(),
+            expected,
+            "{field}"
+        );
+    }
+    for extra in ["session", "fields", "filter", "command", "script", "url"] {
+        let mut bad = manifest.clone();
+        bad["contributes"][0][extra] = json!("forbidden");
+        assert_eq!(
+            Preview::parse(&bad.to_string()).unwrap_err(),
+            Error::Invalid,
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn all_three_slots_share_one_ordered_four_contribution_budget() {
+    let mut mixed: Value = serde_json::from_str(INSPECTOR_EXAMPLE).unwrap();
+    let background: Value = serde_json::from_str(BACKGROUND).unwrap();
+    mixed["contributes"] = json!([
+        mixed["contributes"][1],
+        background["contributes"][0],
+        background["contributes"][1],
+        mixed["contributes"][0]
+    ]);
+    mixed["requires"]["features"] = json!([
+        "session.inspector/1",
+        "overview.metric/1",
+        "sessions.view/1",
+        "session.subagents/1",
+        "overview.attention/1",
+        "sessions.background/1",
+        "session.progress/1"
+    ]);
+    mixed["permissions"] = json!([
+        "session.subagents.render/1",
+        "overview.attention.read/1",
+        "sessions.view.render/1",
+        "session.progress.render/1"
+    ]);
+    Preview::parse(&mixed.to_string())
+        .unwrap()
+        .verify()
+        .unwrap();
+    for (path, error) in [
+        ("/requires/features", Error::Incompatible),
+        ("/permissions", Error::Permissions),
+    ] {
+        let mut bad = mixed.clone();
+        bad.pointer_mut(path)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1);
+        assert_eq!(Preview::parse(&bad.to_string()).unwrap_err(), error);
+    }
+    mixed["contributes"]
+        .as_array_mut()
+        .unwrap()
+        .push(sample()["contributes"][1].clone());
+    assert_eq!(
+        Preview::parse(&mixed.to_string()).unwrap_err(),
+        Error::Limit
+    );
+}

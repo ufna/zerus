@@ -3,10 +3,12 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
 import { bus } from "../../../store/notices";
+import * as sidePanel from "../../../store/inspector";
 import { restoreSettings, setSetting } from "../../../store/settings";
 import { page, setPage } from "../../../store/ui";
 import * as bridge from "../../../bridge";
 import mixed from "../../../extensions/examples/background.json";
+import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activePackages, packages, type InstalledPackage, type PackageChange, type PackageManifest,
   type PackageSnapshot } from "../../../extensions/packages";
@@ -17,6 +19,7 @@ const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: ipc.invoke }));
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: ipc.listen }));
 const first = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
+const cards = { manifest: inspector as PackageManifest, digest: "d".repeat(64) };
 const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
 const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
 let dispose: () => void;
@@ -44,15 +47,17 @@ async function mount(initial: InstalledPackage[] = [], manager = false) {
     if (name === "extension_packages_list") return snapshot;
     if (name === "extension_package_preview") {
       if (payload.text === "invalid") throw "permissions";
+      if (payload.text.includes(inspector.id)) return cards;
       if (payload.text.includes(mixed.id)) return { manifest: mixed, digest: "c".repeat(64) };
       return payload.text.includes("0.2.0") ? next : first;
     }
     if (name !== "extension_package_change") throw new Error(name);
     mutations.push(payload.change);
     const change = payload.change as PackageChange;
+    const current = change.id === inspector.id ? { ...installed, ...cards } : installed;
     const updated = { ...installed, ...next, previous: first };
     const rows = change.action === "remove" ? [] : change.action === "update" ? [updated]
-      : [{ ...installed, enabled: change.action === "enable" }];
+      : [{ ...current, enabled: change.action === "enable" }];
     snapshot = { packages: rows, revision: snapshot.revision + 1 };
     refresh();
     return snapshot;
@@ -169,6 +174,79 @@ it("shows shared reader costs without new subscriptions, commands or raw session
   expect(ipc.invoke).toHaveBeenCalledOnce();
   dispose();
   expect(packages.diagnostics()).toMatchObject({ viewers: 0, subscribed: false, pending: 0 });
+});
+
+it("reviews exactly the selected-session counts, installs disabled and shows the same grants in the list", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  button("Side panel example").click();
+  const input = host.querySelector("textarea")!.value;
+  expect(JSON.parse(input)).toEqual(inspector);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  const check = (selector: string) => {
+    const details = host.querySelector(selector)!;
+    expect(details.textContent).toContain("studio.inspector");
+    expect(details.textContent).toContain("0.1.0");
+    expect(details.textContent).toContain("Zerus shows counts for the selected session in the side panel.");
+    expect(details.textContent).toContain("The package receives no session text.");
+    expect([...details.querySelectorAll("li")].map(el => el.textContent)).toEqual(["Plan progress", "Subagent activity"]);
+    expect([...details.querySelectorAll("details code")].map(el => el.textContent))
+      .toEqual(["session.progress.render/1", "session.subagents.render/1", "SHA-256 " + cards.digest]);
+    expect(details.textContent).not.toContain("Background sessions");
+    expect(details.textContent).not.toContain("Overview totals");
+  };
+  check("dialog .pkg-details");
+  expect(host.querySelector("dialog .notice")?.textContent).toContain("Starts disabled.");
+  expect(mutations).toEqual([]);
+  button("Install").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(mutations).toEqual([{ action: "install", id: inspector.id, text: input, digest: cards.digest, revision: 1 }]);
+  expect(activePackages()).toEqual([]);
+  check(".pkg-installed .pkg-details");
+  button("Enable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([inspector]));
+  const diagnostics = host.querySelector<HTMLDetailsElement>(".pkg-diagnostics")!;
+  diagnostics.open = true;
+  diagnostics.dispatchEvent(new Event("toggle"));
+  expect(diagnostics.textContent).toContain("1 of 1 packages enabled");
+  expect(diagnostics.textContent).toContain("Side panel cards enabled by packages (2)");
+  expect(diagnostics.textContent).not.toContain("Several packages share the Background filter.");
+  button("Disable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([]));
+  expect(mutations.map(m => m.action)).toEqual(["install", "enable", "disable"]);
+});
+
+it("offers one explicit Plan & agents link for both cards and invalidates it across revisions", async () => {
+  const old = page();
+  const navigate = vi.spyOn(sidePanel, "openInspector").mockImplementation(() => {});
+  const notice = () => bus.notices().find(n => n.key === "extension-package-change");
+  try {
+    setPage("settings");
+    await setSetting("client/extensionPackageNotices", true, { persist: false });
+    await mount([{ ...installed, ...cards }], true);
+    const input = host.querySelector<HTMLInputElement>(".extension-tools input")!;
+    input.value = "Subagent activity";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(host.querySelector(".pkg-installed")?.textContent).toContain(inspector.id);
+    button("Enable").click();
+    await vi.waitFor(() => expect(notice()?.actions?.map(action => action.label)).toEqual(["Plan & agents"]));
+    const stale = notice()!.actions![0];
+    expect(navigate).not.toHaveBeenCalled();
+    expect(page()).toBe("settings");
+    button("Disable").click();
+    await vi.waitFor(() => expect(notice()?.text).toBe("Package disabled."));
+    button("Enable").click();
+    await vi.waitFor(() => expect(notice()?.actions).toHaveLength(1));
+    expect(stale.disabled!()).toBe(true);
+    await stale.run();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(page()).toBe("settings");
+    await notice()!.actions![0].run();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("plan");
+    expect(page()).toBe("sessions");
+    expect(notice()).toBeUndefined();
+  } finally { setPage(old); }
 });
 
 it("offers only current navigation targets, replaces notices and honors the device switch", async () => {

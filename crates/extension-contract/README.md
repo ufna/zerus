@@ -66,6 +66,10 @@ then **Enable**. In Overview, make sure **Extension metrics** is visible under
 Use one to four contributions, each with a unique ID and a unique query.
 Every scope is `selection`. Overview totals cover the window's computers.
 The Background view respects the existing filters in Sessions.
+Inspector cards show counts from the selected session's already loaded plan
+and subagents. Each card needs its own render permission. Adding a card
+does not load session details or expose plan text, agent names or messages
+to the package.
 
 | Slot | Query | Required permission |
 | --- | --- | --- |
@@ -74,6 +78,8 @@ The Background view respects the existing filters in Sessions.
 | `overview.metric/1` | `overview.all/1` | `overview.all.read/1` |
 | `overview.metric/1` | `overview.offline/1` | `overview.offline.read/1` |
 | `sessions.view/1` | `sessions.background/1` | `sessions.view.render/1` |
+| `session.inspector/1` | `session.progress/1` | `session.progress.render/1` |
+| `session.inspector/1` | `session.subagents/1` | `session.subagents.render/1` |
 
 1. In `requires.features`, list distinct slots in order of first use. Append
    all queries in contribution order.
@@ -87,6 +93,17 @@ The Background view respects the existing filters in Sessions.
 5. For an update, keep the same ID and increase the version. Use three
    decimal components from 0 through 4294967295, with no leading zeros.
 
+The [inspector example](../../client/src/extensions/examples/inspector.json)
+uses both cards. To show progress alone, remove the `subagents` contribution,
+`session.subagents/1` from the features and `session.subagents.render/1`
+from the permissions. Keep `session.inspector/1` first in the feature list.
+All slots share the same four-contribution limit.
+
+Older desktops reject unknown features when reading the local package list.
+Before switching to a build without inspector support, remove packages
+that use inspector cards in either their current or their rollback version.
+The desktop also validates disabled packages.
+
 ## Compare fingerprints
 
 The digest is SHA-256 over compact JSON in schema field order. Changing
@@ -94,7 +111,7 @@ indentation or object key order preserves it. Changing an array's order
 can change the digest or invalidate the package. A matching digest confirms
 the manifest content. Publisher identity needs separate verification.
 
-These commands check both shipped examples against known fingerprints.
+These commands check the three shipped examples against known fingerprints.
 The second command uses `-` to read standard input.
 
 ```sh
@@ -105,6 +122,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe \
   - < client/src/extensions/examples/background.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47 \
+  client/src/extensions/examples/inspector.json
 ```
 
 ## Handle a failed check
