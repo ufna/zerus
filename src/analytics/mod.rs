@@ -154,7 +154,15 @@ pub(crate) fn handle(root: &Path, machine: &str, value: &Value) -> Result<Value>
 }
 
 pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
-    let activity = args == ["--json", "--activity-summary"];
+    let job = match args {
+        [json, summary, job, verb]
+            if json == "--json" && summary == "--activity-summary" && job == "--job" =>
+        {
+            Some(verb.as_str())
+        }
+        _ => None,
+    };
+    let activity = args == ["--json", "--activity-summary"] || job.is_some();
     let read_only = args == ["--json", "--read-only"];
     let detail = args == ["--json", "--token-usage"];
     let report =
@@ -168,8 +176,12 @@ pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i3
         return Err(bad("Analytics request exceeds 4 KiB"));
     }
     if activity {
-        let reply =
-            crate::state::activity_summary(crate::state::without_bom(&bytes)).map_err(bad)?;
+        let input = crate::state::without_bom(&bytes);
+        let reply = match job {
+            Some(verb) => crate::state::activity_summary_job(verb, input),
+            None => crate::state::activity_summary(input),
+        }
+        .map_err(bad)?;
         println!("{reply}");
         return Ok(0);
     }

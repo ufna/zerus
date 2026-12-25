@@ -9,6 +9,21 @@ export const extensions = {
     label: trNoop("Token usage"),
     hint: trNoop("Show the Tokens tab in Analytics and the shortcut in Accounts. Turning it off keeps collection and history unchanged."),
   },
+  "analytics.activity": {
+    slot: "analytics.tab",
+    label: trNoop("Activity"),
+    hint: trNoop("Show daily work, completed turns and wait times in Analytics."),
+  },
+  "analytics.reliability": {
+    slot: "analytics.tab",
+    label: trNoop("Reliability"),
+    hint: trNoop("Show interrupted turns, delivery failures and recovery attempts in Analytics."),
+  },
+  "analytics.voice": {
+    slot: "analytics.tab",
+    label: trNoop("Voice"),
+    hint: trNoop("Show voice processing statistics in Analytics. Recording and transcription stay available."),
+  },
   "activity.reply-media": {
     slot: "activity.reply",
     label: trNoop("Media previews in replies"),

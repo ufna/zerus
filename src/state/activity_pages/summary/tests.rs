@@ -190,6 +190,65 @@ fn busy_and_expired_reads_publish_nothing_and_allow_a_fresh_retry() {
     });
 }
 
+fn job(verb: &str, request: &Value) -> Result<Value> {
+    activity_summary_job(verb, request.to_string().as_bytes())
+}
+
+#[test]
+fn owner_job_does_not_mix_latest_rows_or_repeat_an_acknowledged_prefix_after_busy() {
+    fixture(|db, _| {
+        seed(&db);
+        let mut input = selected();
+        input["max_pages"] = json!(1);
+        let first = job("start", &input).unwrap();
+        assert_eq!(first["reason"], "budget");
+        assert_eq!(first["rows"], 128);
+        input["job_id"] = first["job_id"].clone();
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let paused = job("resume", &input).unwrap();
+        assert_eq!(paused["reason"], "busy");
+        assert_eq!(paused["rows"], 128);
+        db.execute_batch(
+            r#"ROLLBACK;
+            INSERT INTO events VALUES(144,'original','active','{"type":"Stop"}')"#,
+        )
+        .unwrap();
+        let last = job("resume", &input).unwrap();
+        assert_eq!(last["status"], "complete");
+        assert_eq!(last["counts"], json!({"PreToolUse":140,"other":1}));
+        assert_eq!(last["rows"], 141);
+        assert_eq!(last["pages"], 2);
+        assert_eq!(job("inspect", &json!({"schema":1})).unwrap(), last);
+        assert!(job("resume", &input).is_err());
+    });
+}
+
+#[test]
+fn invalidated_jobs_drop_their_saved_counts_and_require_an_explicit_restart() {
+    fixture(|db, mut record| {
+        seed(&db);
+        let mut input = selected();
+        input["max_pages"] = json!(1);
+        for reason in ["source_changed", "retention_gap"] {
+            let first = job("start", &input).unwrap();
+            input["job_id"] = first["job_id"].clone();
+            if reason == "source_changed" {
+                record["run_id"] = json!("replacement");
+                std::fs::write(storage::label_record_path(NAME), record.to_string()).unwrap();
+            } else {
+                db.execute_batch("DELETE FROM events WHERE seq=129")
+                    .unwrap();
+            }
+            let invalid = job("resume", &input).unwrap();
+            assert_eq!(invalid["status"], "invalid");
+            assert_eq!(invalid["reason"], reason);
+            assert_eq!(invalid["rows"], 0);
+            assert_eq!(invalid["counts"], json!({}));
+            assert!(job("resume", &input).is_err());
+        }
+    });
+}
+
 // One independent owner with 500 interleaved timelines. Keep a WAL writer
 // open through the first read, then publish its append between the pages.
 fn owner() -> [Duration; 2] {

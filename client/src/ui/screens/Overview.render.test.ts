@@ -4,6 +4,9 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { ViewMemory } from "../view-memory";
 import * as accounts from "../../store/accounts";
+import * as overview from "../../store/overview";
+import * as packages from "../../extensions/packages";
+import { readLayout } from "../../extensions/overviewLayout";
 import * as dashboard from "../../store/dashboard";
 import { NOW, machineMeta, projected, rowOut, usageOf } from "../../store/testing";
 import { applyBatch } from "../../store/catalog";
@@ -311,4 +314,77 @@ it("mounts each optional block once and keeps the session list in place across c
   expect(host.querySelector(".ov-limits, .ov-shortcut")).toBeNull();
   expect(host.querySelector(".ov-live .ov-cell")).toBe(session);
   expect(document.activeElement).toBe(session);
+});
+
+it("reorders keyed blocks and restores geometry while leaving disabled extensions alone", async () => {
+  const feed = vi.spyOn(dashboard, "useDashboardFeed");
+  const use = vi.spyOn(packages, "usePackages");
+  const rows = [rowOut("", 1, { status: "working", title: "Work" })];
+  let host = mount(rows);
+  const click = async (selector: string) => {
+    host.querySelector<HTMLButtonElement>(selector)!.click();
+    await Promise.resolve();
+  };
+  const cell = host.querySelector(".ov-cell");
+  const machine = host.querySelector(".ov-mcard");
+  const order = () => [...host.querySelectorAll(".ov-layout > :is(.ov-shelf, .ov-feed, .ov-limits)")].map(el => el.classList[0]);
+  expect(order()).toEqual(["ov-shelf", "ov-feed", "ov-limits"]);
+  await click(".ov-edit");
+  await click('[data-part=sessions] .icon-btn');
+  await click('[data-part=sessions] .ov-size');
+  expect(order()).toEqual(["ov-feed", "ov-shelf", "ov-limits"]);
+  expect(host.querySelector(".ov-layout.ov-arranged.ov-wide-sessions")).toBeTruthy();
+  expect(host.querySelector(".ov-cell")).toBe(cell);
+  expect(host.querySelector(".ov-mcard")).toBe(machine);
+  expect(feed).toHaveBeenCalledOnce();
+  expect(use).toHaveBeenCalledOnce();
+  expect(accounts.accountsPage).toHaveBeenCalledOnce();
+
+  for (const id of ["metrics", "machines", "sessions", "limits"]) await click('[data-part=' + id + '] [role=switch]');
+  expect(order()).toEqual([]);
+  dispose!();
+  host.remove();
+  vi.mocked(accounts.accountsPage).mockClear();
+  host = mount(rows);
+  expect(order()).toEqual([]);
+  expect(host.querySelector(".ov-layout.ov-arranged.ov-wide-sessions")).toBeTruthy();
+  expect(use).toHaveBeenCalledOnce();
+  expect(feed).toHaveBeenCalledOnce();
+  expect(accounts.accountsPage).not.toHaveBeenCalled();
+  await click(".ov-edit");
+  await click(".ov-editor footer button");
+  expect(order()).toEqual(["ov-feed"]);
+  expect(use).toHaveBeenCalledTimes(2);
+  expect(host.querySelector(".ov-arranged")).toBeNull();
+  expect(feed).toHaveBeenCalledOnce();
+  expect(accounts.accountsPage).not.toHaveBeenCalled();
+  await click("[data-part=machines] [role=switch]");
+  await click("[data-part=limits] [role=switch]");
+  expect(order()).toEqual(["ov-shelf", "ov-feed", "ov-limits"]);
+});
+
+it("does not construct session lanes or request optional stats when hidden", async () => {
+  const original = overview.createOverview;
+  const feeds = vi.fn();
+  vi.spyOn(overview, "createOverview").mockImplementation((...args) => {
+    const selectors = original(...args);
+    return { ...selectors, createFeed: () => { feeds(); return selectors.createFeed(); } };
+  });
+  const use = vi.spyOn(packages, "usePackages");
+  const layout = { version: 1, ...readLayout(""), hidden: { metrics: true, sessions: true } };
+  await setSetting("client/overviewLayout", JSON.stringify(layout), { persist: false });
+  const host = mount([rowOut("", 1, { status: "working", title: "Work" })]);
+  applyBatch({ ...emptyBatch(), upserts: [rowOut("", 2, { status: "working", title: "More" })] });
+  expect(host.querySelector(".ov-feed")).toBeNull();
+  expect(feeds).not.toHaveBeenCalled();
+  expect(use).not.toHaveBeenCalled();
+  for (const broken of ["{", "x".repeat(513), JSON.stringify({ ...layout, version: 2 }),
+    JSON.stringify({ ...layout, order: ["metrics", "machines", "machines", "unknown"] }),
+    JSON.stringify({ ...layout, wide: { ...layout.wide, sessions: "false" } })]) {
+    expect(readLayout(broken)).toEqual(readLayout(""));
+  }
+  await setSetting("client/overviewLayout", "{", { persist: false });
+  expect(host.querySelectorAll(".ov-live .ov-cell")).toHaveLength(2);
+  expect(feeds).toHaveBeenCalledOnce();
+  expect(use).toHaveBeenCalledOnce();
 });

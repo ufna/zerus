@@ -161,15 +161,19 @@ export function createOverview(
   compute: typeof overviewStats = overviewStats,
   view: (s: Session) => Session = (s) => s,
 ) {
-  let order: string[][] = [];
-  const bands = createMemo(() => {
-    const next = liveBands(rows(), computers(), order);
-    order = next.map(lane => lane.map(s => s.key));
-    return [next[0].concat(next[1]), next[2], next[3]];
-  });
-  return {
-    bands,
-    stats: createMemo(() => compute(rows(), computers())),
-    live: createMemo(() => { const live = bands().flat(); return untrack(() => live.map(view)); }),
-  };
+  // The totals in the header do not need sorted session lanes. Allocate
+  // those selectors under the feed owner so hiding it releases them.
+  function createFeed() {
+    let order: string[][] = [];
+    const bands = createMemo(() => {
+      const next = liveBands(rows(), computers(), order);
+      order = next.map(lane => lane.map(s => s.key));
+      return [next[0].concat(next[1]), next[2], next[3]];
+    });
+    return {
+      bands,
+      live: createMemo(() => { const live = bands().flat(); return untrack(() => live.map(view)); }),
+    };
+  }
+  return { stats: createMemo(() => compute(rows(), computers())), createFeed };
 }

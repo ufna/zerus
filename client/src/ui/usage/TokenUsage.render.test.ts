@@ -498,3 +498,27 @@ it("renames a profile from the account legend and resets it from the table after
     profile = "a";
   }
 });
+
+it("retains a requested daily report across a temporary fallback to Tokens and a return visit", async () => {
+  const root = document.body.appendChild(document.createElement("div"));
+  const open = analyticsVisits(root);
+  const selected = () => root.querySelector(".tu-nav [aria-pressed=true]")?.textContent;
+  const daily = ["analytics.activity", "analytics.voice", "analytics.reliability"] as const;
+  let stop = open();
+  try {
+    await vi.waitFor(() => expect(root.querySelector(".tu-bar")).toBeTruthy());
+    root.querySelectorAll<HTMLButtonElement>(".tu-nav .tu-segment button")[2].click();
+    expect(selected()).toBe("Reliability");
+    for (const id of daily) await setExtensionEnabled(id, false);
+    expect(selected()).toBe("Tokens");
+    stop();
+    stop = open();
+    expect(selected()).toBe("Tokens");
+    await setExtensionEnabled("analytics.reliability", true);
+    expect(selected()).toBe("Reliability");
+  } finally {
+    stop();
+    root.remove();
+    for (const id of daily) await setExtensionEnabled(id, true);
+  }
+});

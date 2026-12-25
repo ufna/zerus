@@ -4,9 +4,10 @@
     --gap: clamp(18px, 2cqi, 28px);
     display: grid; align-items: start; column-gap: var(--gap);
     grid-template-columns: minmax(0, 1fr) max(354px, calc((100% - 2 * var(--gap)) / 3));
-    grid-template-areas: "top top" "machines machines" "feed limits";
+    grid-template-areas: "top top" "metrics metrics" "machines machines" "feed limits";
   }
-  .ov-layout.ov-no-limits { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "machines" "feed"; }
+  .ov-layout.ov-no-limits { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "metrics" "machines" "feed"; }
+  .ov-layout > .ov-ext { grid-area: metrics; order: 0; margin: 0 0 18px; }
   .ov-top { grid-area: top; min-height: 34px; margin-bottom: 16px; flex-wrap: wrap; }
   .ov-top h1 { font-size: var(--fs-2xl); }
   .ov-top .ov-refresh { flex: none; margin-right: 6px; padding: 0; justify-content: center; }
@@ -25,9 +26,9 @@
   .ov-mgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); padding-bottom: 20px; }
   @container overview (min-width: 860px) {
     .ov-mgrid[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .ov-mgrid[data-count="1"] { grid-template-columns: 1fr; }
-    .ov-mgrid[data-count="1"] .ov-mcard { display: grid; align-items: center; grid-template-columns: 1fr 1.7fr; gap: var(--gap); height: 88px; }
-    .ov-mgrid[data-count="1"] :is(.ov-meters, .ov-offline) { margin-top: 0; }
+    .ov-layout.ov-wide-machines .ov-mgrid[data-count="1"] { grid-template-columns: 1fr; }
+    .ov-layout.ov-wide-machines .ov-mgrid[data-count="1"] .ov-mcard { display: grid; align-items: center; grid-template-columns: 1fr 1.7fr; gap: var(--gap); height: 88px; }
+    .ov-layout.ov-wide-machines .ov-mgrid[data-count="1"] :is(.ov-meters, .ov-offline) { margin-top: 0; }
   }
   .ov-mcard, .ov-preview, .ov-empty, .ov-directory {
     border: 1px solid var(--z-color-border); background: var(--z-color-surface); border-radius: 11px; min-width: 0;
@@ -184,15 +185,15 @@
     .ov-preview .ov-sort button:last-child { margin-left: calc(var(--gutter) - 2px); }
   }
   @container overview (max-width: 859px) {
-    .ov-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "top top" "feed feed" "machines limits"; }
+    .ov-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "top top" "metrics metrics" "feed feed" "machines limits"; }
     .ov-feed { margin-bottom: 22px; }
     .ov-top .ov-shortcut { display: inline-flex; color: var(--z-color-warn); }
     .ov-mgrid { grid-template-columns: minmax(0,1fr); gap: 10px; }
-    .ov-layout.ov-no-limits { grid-template-areas: "top" "feed" "machines"; }
+    .ov-layout.ov-no-limits { grid-template-areas: "top" "metrics" "feed" "machines"; }
     .ov-no-machines .ov-limits, .ov-shelf[inert] ~ .ov-limits { grid-column: 1 / -1; }
   }
   @container overview (max-width: 690px) {
-    .ov-layout { grid-template-columns: minmax(0,1fr); grid-template-areas: "top" "feed" "machines" "limits"; }
+    .ov-layout { grid-template-columns: minmax(0,1fr); grid-template-areas: "top" "metrics" "feed" "machines" "limits"; }
     .ov-machines { order: 2; width: 100%; }
   }
   @media (max-width: 630px) {

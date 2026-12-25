@@ -12,7 +12,7 @@ import { LocalPackages } from "./ExtensionPackages";
 const workspace = trNoop("Workspace"), sessions = trNoop("Sessions");
 const activity = trNoop("Activity"), tasks = trNoop("Tasks and Teams");
 const groups = {
-  "overview.block": workspace, "workspace.page": workspace, "analytics.tab": workspace,
+  "overview.block": workspace, "workspace.page": workspace, "analytics.tab": trNoop("Analytics"),
   "session.tab": sessions, "composer.launcher": sessions,
   "activity.reply": activity, "activity.history": activity, "activity.tasks": activity,
   "tasks.attachment": tasks, "teams.phase": tasks,

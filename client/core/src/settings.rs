@@ -317,12 +317,16 @@ pub const KEYS: &[Key] = &[
     client("client/analyticsFullWidth", Kind::Flag(false)),
     client("client/overviewWidth", page_width(1200)),
     client("client/overviewFullWidth", Kind::Flag(false)),
+    client("client/overviewLayout", Kind::Text("")),
     client("client/overviewSubSessions", Kind::Flag(false)),
     client("client/teamsWidth", page_width(1440)),
     client("client/teamsFullWidth", Kind::Flag(false)),
     // Per-device visibility of bundled client extensions. These preferences
     // never change collection on an owning computer or mutate a session.
     client("extensions/analytics.tokens", Kind::Flag(true)),
+    client("extensions/analytics.activity", Kind::Flag(true)),
+    client("extensions/analytics.reliability", Kind::Flag(true)),
+    client("extensions/analytics.voice", Kind::Flag(true)),
     client("extensions/activity.reply-media", Kind::Flag(true)),
     client("extensions/workspace.model-servers", Kind::Flag(true)),
     client("extensions/overview.machines", Kind::Flag(true)),

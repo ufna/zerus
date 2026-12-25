@@ -109,9 +109,13 @@ with a local model, or the [OpenCode native adapter](docs/opencode.md).
 ### Extensions
 
 Use **Settings → Extensions** to customize Overview, Activity, the composer,
-Processes, Tasks, Teams, model server controls and token reports on this device.
-All eleven switches default to on. Processes and Teams still require their
+Processes, Tasks, Teams, model server controls and Analytics reports on this device.
+Built-in switches default to on. Processes and Teams still require their
 own opt-ins. Hiding a feature preserves active work and stored history.
+
+In **Overview**, select **Customize Overview** to move, resize or hide blocks.
+The layout stays on this device. Use **Reset layout** to restore the
+original arrangement while keeping your choices in Extensions.
 
 Try **Local packages → Import JSON… → Load example** to customize Overview
 with aggregate counters. **Background view example** adds a Sessions filter
