@@ -2,18 +2,19 @@ import { settingsAvailable, text, type Settings } from "../store/settings";
 import { defaultLaunchers, defaultPlan, launcherOrder, planOrder, type PlanPart } from "./layouts";
 import { extensionOption, extensionOptions, optionIds, validExtensionOption, type OptionId } from "./options";
 import { readLayout, type OverviewPart } from "./overviewLayout";
+import { normalizePackages, type ProfilePackage } from "./profilePackages";
 import { launcherVisible, type LauncherId } from "./providerVisibility";
 import { extensionEnabled, extensionIds, type ExtensionId } from "./registry";
 
 export const MAX_PROFILE_BYTES = 8192;
+export const MAX_PACKAGE_PROFILE_BYTES = 16384;
 export const MAX_PROFILES = 12;
 export const MAX_PROFILE_NAME_LENGTH = 64;
 const maxListBytes = 128 * 1024;
 const overviewParts = readLayout("").order;
 const hideable = ["metrics", "sessions"] as const;
 
-export interface ExtensionProfile {
-  schema: 1;
+interface Preferences {
   name: string;
   extensions: Record<ExtensionId, boolean>;
   launchers: Record<LauncherId, boolean>;
@@ -23,6 +24,13 @@ export interface ExtensionProfile {
   planOrder: readonly PlanPart[];
   overview: ReturnType<typeof readLayout>;
 }
+
+export type ExtensionProfile = Preferences & (
+  | { schema: 1 }
+  | { schema: 2; packages: readonly ProfilePackage[] }
+);
+type Schema = ExtensionProfile["schema"];
+const profileLimit = (schema: Schema) => schema === 1 ? MAX_PROFILE_BYTES : MAX_PACKAGE_PROFILE_BYTES;
 
 export function validProfileName(name: string): boolean {
   if (typeof name !== "string" || /[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(name)) return false;
@@ -34,8 +42,8 @@ export function validProfileName(name: string): boolean {
 const bounded = (value: string, limit: number) =>
   value.length <= limit && new TextEncoder().encode(value).length <= limit;
 
-function decode(value: string, list: boolean): unknown {
-  if (typeof value !== "string" || !bounded(value, list ? maxListBytes : MAX_PROFILE_BYTES)) return;
+function decode(value: string, library?: Schema): unknown {
+  if (typeof value !== "string" || !bounded(value, library ? maxListBytes : MAX_PACKAGE_PROFILE_BYTES)) return;
   try {
     const data: unknown = JSON.parse(value);
     // JSON.parse checks the grammar but discards earlier duplicate fields.
@@ -49,7 +57,7 @@ function decode(value: string, list: boolean): unknown {
         objects.push({ keys: new Set(), start: token.index });
       } else if (raw === "}") {
         const { start } = objects.pop()!;
-        if (list && objects.length === 1 && !bounded(value.slice(start, token.index + 1), MAX_PROFILE_BYTES)) return;
+        if (library && objects.length === 1 && !bounded(value.slice(start, token.index + 1), profileLimit(library))) return;
       } else if (raw.endsWith(":")) {
         const key: string = JSON.parse(raw.slice(0, -1));
         const { keys } = objects[objects.length - 1];
@@ -79,11 +87,13 @@ function permutation<Id extends string>(value: unknown, ids: readonly Id[]): rea
   if (Array.isArray(value) && value.length === ids.length && ids.every(id => value.includes(id))) return [...value];
 }
 
+const fields = ["schema", "name", "extensions", "launchers", "options", "launcherOrder", "planOrder", "overview"];
 // Rebuild every object in host order. Import requires a complete current
 // inventory, even when the local preference readers could fill in defaults.
 function normalize(value: unknown): ExtensionProfile | undefined {
-  if (!exact(value, ["schema", "name", "extensions", "launchers", "options", "launcherOrder", "planOrder", "overview"]) ||
-      value.schema !== 1 || typeof value.name !== "string" || !validProfileName(value.name)) return;
+  const schema = value && typeof value === "object" && "schema" in value ? value.schema : undefined;
+  if ((schema !== 1 && schema !== 2) || !exact(value, schema === 1 ? fields : [...fields, "packages"]) ||
+      typeof value.name !== "string" || !validProfileName(value.name)) return;
   const { options, overview } = value;
   if (!exact(options, optionIds) || !optionIds.every(id => validExtensionOption(id, options[id])) ||
       !exact(overview, ["order", "wide", "hidden"])) return;
@@ -95,17 +105,20 @@ function normalize(value: unknown): ExtensionProfile | undefined {
   const wide = switches<OverviewPart>(overview.wide, overviewParts);
   const hidden = switches(overview.hidden, hideable);
   if (!extensions || !launchers || launch === undefined || !plan || !order || !wide || !hidden) return;
-  return {
-    schema: 1, name: value.name.trim(), extensions, launchers,
+  const preferences = {
+    name: value.name.trim(), extensions, launchers,
     options: collect(optionIds, id => options[id]) as ExtensionProfile["options"],
     launcherOrder: launch, planOrder: plan, overview: { order, wide, hidden },
   };
+  if (schema === 1) return { schema, ...preferences };
+  const packages = normalizePackages(value.packages);
+  if (packages) return { schema, ...preferences, packages };
 }
 
-export function captureProfile(name: string): ExtensionProfile | undefined {
-  if (!settingsAvailable()) return;
+export function captureProfile(name: string, packages: readonly ProfilePackage[] = []): ExtensionProfile | undefined {
+  if (!settingsAvailable() || !Array.isArray(packages)) return;
   return normalize({
-    schema: 1, name,
+    ...(packages.length ? { schema: 2, packages } : { schema: 1 }), name,
     extensions: collect(extensionIds, extensionEnabled),
     launchers: collect(defaultLaunchers, launcherVisible),
     options: collect(optionIds, extensionOption),
@@ -115,7 +128,8 @@ export function captureProfile(name: string): ExtensionProfile | undefined {
 }
 
 export function parseProfile(value: string): ExtensionProfile | undefined {
-  return normalize(decode(value, false));
+  const profile = normalize(decode(value));
+  if (profile && (profile.schema === 2 || bounded(value, MAX_PROFILE_BYTES))) return profile;
 }
 
 // Only the host can select a settings key. A profile carries preferences,
@@ -131,26 +145,28 @@ export function profileValues(profile: ExtensionProfile): Settings {
   return values;
 }
 
-function normalizedList(input: unknown): ExtensionProfile[] | undefined {
+function normalizedList(input: unknown, schema: Schema): ExtensionProfile[] | undefined {
   if (!Array.isArray(input) || input.length > MAX_PROFILES) return;
   const profiles: ExtensionProfile[] = [];
   for (const item of input) {
     const profile = normalize(item);
-    if (!profile || profiles.some(other => other.name === profile.name)) return;
+    if (profile?.schema !== schema || profiles.some(other => other.name === profile.name)) return;
     profiles.push(profile);
   }
   return profiles;
 }
 
-export function readProfiles(value: string): ExtensionProfile[] | undefined {
+export function readProfiles(value: string, schema: Schema = 1): ExtensionProfile[] | undefined {
+  if (schema !== 1 && schema !== 2) return;
   if (value === "") return [];
-  const data = decode(value, true);
-  if (exact(data, ["schema", "profiles"]) && data.schema === 1) return normalizedList(data.profiles);
+  const data = decode(value, schema);
+  if (exact(data, ["schema", "profiles"]) && data.schema === schema) return normalizedList(data.profiles, schema);
 }
 
-export function encodeProfiles(profiles: readonly ExtensionProfile[]): string | undefined {
-  const clean = normalizedList(profiles);
-  if (!clean || !clean.every(profile => bounded(JSON.stringify(profile), MAX_PROFILE_BYTES))) return;
-  const value = JSON.stringify({ schema: 1, profiles: clean });
+export function encodeProfiles(profiles: readonly ExtensionProfile[], schema: Schema = 1): string | undefined {
+  if (schema !== 1 && schema !== 2) return;
+  const clean = normalizedList(profiles, schema);
+  if (!clean || !clean.every(profile => bounded(JSON.stringify(profile), profileLimit(schema)))) return;
+  const value = JSON.stringify({ schema, profiles: clean });
   return bounded(value, maxListBytes) ? value : undefined;
 }

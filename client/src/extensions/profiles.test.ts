@@ -3,8 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import focus from "./examples/profiles/focus.json";
 import * as preferences from "../store/settings";
 import { builtinPlan, defaultLaunchers, defaultPlan } from "./layouts";
+import { MAX_PROFILE_PACKAGES, PROFILE_PACKAGE_PERMISSIONS } from "./profilePackages";
 import {
-  captureProfile, encodeProfiles, MAX_PROFILE_BYTES, MAX_PROFILE_NAME_LENGTH, MAX_PROFILES,
+  captureProfile, encodeProfiles, MAX_PACKAGE_PROFILE_BYTES, MAX_PROFILE_BYTES, MAX_PROFILE_NAME_LENGTH, MAX_PROFILES,
   parseProfile, profileValues, readProfiles, validProfileName,
 } from "./profiles";
 
@@ -171,4 +172,94 @@ it("validates the full saved list in both directions, with case-sensitive unique
 it("opens the published v1 profile both alone and inside a saved library", () => {
   expect(parseProfile(JSON.stringify(focus))).toEqual(focus);
   expect(readProfiles(envelope([focus]))).toEqual([focus]);
+});
+
+const reference = {
+  id: "studio.inspector", version: "0.1.0", digest: "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47",
+  permissions: ["session.progress.render/1", "session.subagents.render/1"],
+};
+
+it("captures detached v2 references without affecting the 35 settings or the v1 wire format", () => {
+  const ordinary = current();
+  expect(captureProfile("Focus", [])).toEqual(ordinary);
+  const input = [{ ...reference, permissions: [...reference.permissions] }];
+  const profile = captureProfile(" Focus ", input)!;
+  input[0].permissions.reverse();
+  input[0].id = "changed.id";
+  input.pop();
+  expect(profile).toEqual({ ...ordinary, schema: 2, packages: [reference] });
+  expect(profileValues(profile)).toEqual(profileValues(ordinary));
+  expect(parseProfile(JSON.stringify(profile))).toEqual(profile);
+  const { schema, ...v1 } = focus;
+  expect(schema).toBe(1);
+  expect(JSON.stringify(parseProfile(JSON.stringify(focus)))).toBe(JSON.stringify(focus));
+  expect(parseProfile(JSON.stringify({ schema: 2, ...v1, packages: [reference] })))
+    .toEqual({ schema: 2, ...v1, packages: [reference] });
+});
+
+it("keeps libraries separate, rejecting mixed entries, bad references and duplicate escaped fields", () => {
+  const p1 = current(), p2 = captureProfile("Focus", [reference])!;
+  const library = encodeProfiles([p2], 2)!;
+  expect(readProfiles("", 2)).toEqual([]);
+  expect(readProfiles(library, 2)).toEqual([p2]);
+  expect(readProfiles(library)).toBeUndefined();
+  expect(readProfiles(envelope([p1]), 2)).toBeUndefined();
+  expect(readProfiles(envelope([p2]))).toBeUndefined();
+  expect(readProfiles(JSON.stringify({ schema: 2, profiles: [p1] }), 2)).toBeUndefined();
+  expect(encodeProfiles([p1], 2)).toBeUndefined();
+  expect(encodeProfiles([p2])).toBeUndefined();
+  expect(encodeProfiles([p2, { ...p2, name: " Focus" }], 2)).toBeUndefined();
+  const extra = { ...reference, manifest: {}, enabled: true };
+  expect(captureProfile("Focus", [extra])).toBeUndefined();
+  expect(captureProfile("Focus", [reference, { ...reference, version: "0.2.0" }])).toBeUndefined();
+  for (const packages of [undefined, [], null, [null], [reference, reference], [extra], [{ ...reference, permissions: [] }]]) {
+    const bad = { ...p2, packages };
+    expect(parseProfile(JSON.stringify(bad))).toBeUndefined();
+    expect(readProfiles(JSON.stringify({ schema: 2, profiles: [bad] }), 2)).toBeUndefined();
+  }
+  expect(parseProfile(JSON.stringify({ ...p1, packages: [reference] }))).toBeUndefined();
+  expect(parseProfile(JSON.stringify({ ...p2, schema: 3 }))).toBeUndefined();
+  expect(parseProfile(JSON.stringify({ ...p2, options: {} }))).toBeUndefined();
+  expect(parseProfile(JSON.stringify(p2).replace('"digest":', '"\\u0064igest":"fake","digest":'))).toBeUndefined();
+  expect(readProfiles(library.replace('"id":', '"id":"fake.id","id":'), 2)).toBeUndefined();
+});
+
+it("applies the 16 KiB UTF-8 limit to standalone and embedded v2 entries", () => {
+  const p = captureProfile("Пакеты", [reference])!;
+  const value = JSON.stringify(p);
+  const atLimit = "{".padEnd(1 + MAX_PACKAGE_PROFILE_BYTES - bytes(value)) + value.slice(1);
+  const over = "{ " + atLimit.slice(1);
+  const wrap = (s: string) => '{"schema":2,"profiles":[' + s + ']}';
+  expect(bytes(atLimit)).toBe(16384);
+  expect(parseProfile(atLimit)).toEqual(p);
+  expect(parseProfile(over)).toBeUndefined();
+  expect(readProfiles(wrap(atLimit), 2)).toEqual([p]);
+  expect(readProfiles(wrap(over), 2)).toBeUndefined();
+});
+
+it("fits twelve profiles with sixteen maximum-length package references, including pretty export", () => {
+  const permissions = [...PROFILE_PACKAGE_PERMISSIONS].sort((a, b) => b.length - a.length).slice(0, 4);
+  const packages = Array.from({ length: 16 }, (_, i) => ({
+    id: ("m".repeat(40) + ".").repeat(2) + ("p" + i).padEnd(14, "x"),
+    version: "4294967295.4294967295.4294967295", digest: "a".repeat(64), permissions,
+  }));
+  expect(packages).toHaveLength(MAX_PROFILE_PACKAGES);
+  expect(packages[0].id).toHaveLength(96);
+  expect(captureProfile("Too many", [...packages, reference])).toBeUndefined();
+  const captured = captureProfile("Full", packages)!;
+  const full = { ...captured, launcherOrder: defaultLaunchers, options: {
+    machineCards: 3, limitPreview: 12, tokenShortcut: false, packageNotices: false,
+  } };
+  const largest = parseProfile(JSON.stringify(full, (_, v) => typeof v === "boolean" ? false : v))!;
+  const profiles = Array.from({ length: 12 }, (_, i) => ({ ...largest, name: String.fromCodePoint(0x1f600 + i).repeat(64) }));
+  for (const profile of profiles) {
+    const pretty = JSON.stringify(profile, null, 2) + "\n";
+    expect(bytes(pretty)).toBeLessThanOrEqual(MAX_PACKAGE_PROFILE_BYTES);
+    expect(parseProfile(pretty)).toEqual(profile);
+  }
+  const library = encodeProfiles(profiles, 2)!;
+  expect(bytes(library)).toBeLessThanOrEqual(128 * 1024);
+  expect(readProfiles(library, 2)).toEqual(profiles);
+  expect(readProfiles(library + " ".repeat(128 * 1024 - bytes(library) + 1), 2)).toBeUndefined();
+  expect(encodeProfiles([...profiles, captured], 2)).toBeUndefined();
 });

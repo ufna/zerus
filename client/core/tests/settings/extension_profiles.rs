@@ -3,6 +3,7 @@ use serde_json::Map;
 use std::sync::Barrier;
 
 const LIST: &str = "client/extensionProfiles";
+const LINKED: &str = "client/extensionProfilesWithPackages";
 const PLAN: &str = "extensions/session.plan";
 
 fn object(value: Value) -> Map<String, Value> {
@@ -21,8 +22,10 @@ fn all_controls_share_one_revision_and_the_batch_arrives_before_changed_keys() {
     let before = settings.all();
     assert_eq!(before[LIST], "");
     assert!(settings.set(LIST, json!("")).is_err());
+    assert_eq!(before[LINKED], "");
+    assert!(settings.set(LINKED, json!("")).is_err());
     let mut expected = object(json!({
-        (LIST): "", "client/extensionMachineCards": 3, "client/extensionLimitPreview": 12,
+        (LIST): "", (LINKED): "", "client/extensionMachineCards": 3, "client/extensionLimitPreview": 12,
         "client/extensionPackageNotices": true, "client/extensionTokenShortcut": true,
         "client/launcherOrder": "", "client/planOrder": "", "client/overviewLayout": ""
     }));
@@ -31,7 +34,7 @@ fn all_controls_share_one_revision_and_the_batch_arrives_before_changed_keys() {
             expected.insert(name.clone(), value.clone());
         }
     }
-    assert_eq!(expected.len(), 36);
+    assert_eq!(expected.len(), 37);
     let mut changed = expected.clone();
     changed.insert(PLAN.into(), json!(false));
     changed.insert("client/launcher/grok".into(), json!(false));
@@ -284,7 +287,7 @@ fn damaged_paused_and_oversized_stores_keep_their_contents() {
         .unwrap();
     assert!(settings.flush_within(FLUSH));
     let before = fs::read(&path).unwrap();
-    let list = json!({"schema":1,"profiles":[{"name":"a".repeat(2048)}]}).to_string();
+    let list = json!({"schema":1,"profiles":[{"schema":1,"name":"a".repeat(2048)}]}).to_string();
     assert!(apply(
         &settings,
         json!({(PLAN):true,(LIST):""}),
@@ -304,3 +307,6 @@ fn damaged_paused_and_oversized_stores_keep_their_contents() {
     assert!(settings.flush_within(FLUSH));
     assert_eq!(fs::read(path).unwrap(), before);
 }
+
+#[path = "portable_profiles.rs"]
+mod portable;

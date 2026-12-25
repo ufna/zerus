@@ -133,18 +133,47 @@ New session, extension options including local package notices, and the
 layouts of New session, Plan & agents and Overview. A native account order
 remains native on the destination. A custom order groups the destination's
 own accounts by agent. Package positions refer to fixed host slots.
-Profiles exclude accounts, credentials, permissions, session data,
-Activity snapshots, package manifests and package activation. A package
-file belongs in **Local packages → Import JSON…**.
+Profiles exclude accounts, credentials, access grants, session data,
+Activity snapshots, package manifests and package activation.
 
-The [v1 format](../client/src/extensions/profiles.ts) requires the full
-supported inventory. The client rejects unknown or duplicate keys,
-incorrect option types, incomplete orders and invalid names. A profile
-is limited to 8 KiB and a name to 64 Unicode code points. Each device
-stores up to 12 profiles in a bounded 128 KiB library. An unreadable
-library blocks edits and remains intact. When adding a control or card,
-preserve the published v1 example and test reading old libraries before
-changing the accepted inventory.
+#### Share package requirements
+
+Open **Include package requirements** before saving. Choose the enabled
+local packages that matter for this setup. The selection starts empty.
+Each selected package adds its ID, exact version, SHA-256 fingerprint
+and ordered list of requested permissions. Share the package files
+separately. A matching fingerprint ties a file to the reviewed profile.
+It does not establish who published either file.
+
+Try importing [Studio](../client/src/extensions/examples/profiles/studio.json).
+It uses [Activity groups](../client/src/extensions/examples/activity-groups.json)
+and the [side panel](../client/src/extensions/examples/inspector.json).
+
+1. **Review changes** compares each requirement with local packages.
+   Expand a row's details to inspect permissions and fingerprints.
+   Only an enabled, exact match counts as ready.
+2. For a missing or older package, choose **Check package file…** and
+   supply its JSON. Zerus checks the native preview against all four
+   fields before offering **Install** or **Update**. Both start disabled.
+   A newer or conflicting copy stays in place. **Review rollback…**
+   appears only when the previous copy matches exactly.
+3. Use **Review and enable…** and confirm **Enable** for each package
+   you want to activate. The review updates as local packages change.
+   Package changes persist even if you leave the profile review.
+4. **Apply settings only** works even with missing packages. Saving,
+   importing or applying a profile never installs, enables or rolls back
+   a package, downloads files or grants permissions.
+
+The [profile formats](../client/src/extensions/profiles.ts) require the
+full supported preference inventory. Profiles without requirements stay
+on v1 (8 KiB). Version 2 adds 1–16 distinct package references (16 KiB
+total). The client rejects unknown or duplicate keys, incorrect option
+types, incomplete orders and invalid names. Names allow up to 64 Unicode
+code points. The manager enforces a shared limit of 12 saved profiles.
+Each format has a separate 128 KiB library so older clients can still
+use v1 profiles and do not display v2 profiles. An unreadable library
+blocks new saves and leaves the other library readable. When adding a
+control or card, preserve the published examples and test old libraries.
 
 Apply compares the reviewed settings with the current values under the
 native store lock. A mismatch cancels the entire change. Review again

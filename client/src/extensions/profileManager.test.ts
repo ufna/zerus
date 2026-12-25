@@ -1,12 +1,21 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyExtensionSettings, restoreSettings, setSetting, settings, settingsReady, STORAGE_KEY, text } from "../store/settings";
+import inspector from "./examples/inspector.json";
 import { defaultLaunchers, launcherOrder, planOrder } from "./layouts";
-import { captureProfile, type ExtensionProfile } from "./profiles";
-import { exportProfileFile, removeProfile, reviewProfile, saveProfile, savedProfiles } from "./profileManager";
+import { packages, type InstalledPackage, type PackageManifest } from "./packages";
+import { packageReference } from "./profilePackages";
+import { captureProfile, encodeProfiles, MAX_PROFILES, type ExtensionProfile } from "./profiles";
+import { exportProfileFile, profileLibraries, removeProfile, reviewProfile, saveProfile, savedProfiles } from "./profileManager";
 
 const library = "client/extensionProfiles";
+const linked = "client/extensionProfilesWithPackages";
 const goal = "extensions/session.goal";
+const installed: InstalledPackage = {
+  manifest: inspector as PackageManifest, digest: "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47",
+  enabled: true, source: "local", previous: null,
+};
+const withPackage = (name = "Linked") => captureProfile(name, [packageReference(installed)])!;
 let original: ExtensionProfile;
 beforeEach(async () => {
   await settingsReady;
@@ -15,7 +24,9 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   restoreSettings();
-  if (text(library)) await applyExtensionSettings({ [library]: text(library) }, { [library]: "" });
+  for (const key of [library, linked]) {
+    if (text(key)) expect(await applyExtensionSettings({ [key]: text(key) }, { [key]: "" })).toBe(true);
+  }
   const reset = reviewProfile(original);
   if (reset?.changes.length) expect(await reset.apply()).toBe(true);
 });
@@ -89,4 +100,117 @@ it("keeps a damaged profile library untouched, never merges unrecognized fields"
   expect(await removeProfile(original)).toBe(false);
   expect(text(library)).toBe("not json");
   expect(reviewProfile(Object.assign({}, original, { accounts: [] }))).toBeUndefined();
+});
+
+it("shares the limit and trimmed names across libraries without rewriting the other format", async () => {
+  const ordinary = Array.from({ length: MAX_PROFILES - 2 }, (_, i) => captureProfile("Local " + i)!);
+  const padded = "  " + encodeProfiles(ordinary) + "\n";
+  await setSetting(library, padded);
+  expect(await saveProfile(withPackage("Local 0"))).toBe(false);
+  expect(await saveProfile(withPackage())).toBe(true);
+  expect(text(library)).toBe(padded);
+  const saved = text(linked);
+  expect(await saveProfile({ ...original, name: " Linked " })).toBe(false);
+  expect(await saveProfile(original)).toBe(true);
+  expect(text(linked)).toBe(saved);
+  expect(savedProfiles()).toHaveLength(MAX_PROFILES);
+  expect(await saveProfile(captureProfile("Another")!)).toBe(false);
+  expect(await saveProfile(withPackage("Another"))).toBe(false);
+  expect(savedProfiles()).toEqual([...ordinary, original, withPackage()]);
+});
+
+it("checks both libraries atomically when another window has claimed the selected name", async () => {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  const external = JSON.stringify({ ...JSON.parse(raw ?? "{}"), [library]: encodeProfiles([original]) });
+  try {
+    localStorage.setItem(STORAGE_KEY, external);
+    expect(await saveProfile(withPackage(original.name))).toBe(false);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(external);
+    expect(text(linked)).toBe("");
+  } finally {
+    if (raw === null) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, raw);
+  }
+});
+
+it.each([library, linked])("preserves damaged %s while allowing access to the other library", async damaged => {
+  const healthy = damaged === library ? withPackage() : original;
+  expect(await saveProfile(healthy)).toBe(true);
+  await setSetting(damaged, "truncated{");
+  expect(profileLibraries()).toEqual({ damaged: true, entries: [healthy] });
+  expect(savedProfiles()).toEqual([healthy]);
+  expect(await saveProfile(withPackage("More"))).toBe(false);
+  expect(await saveProfile(captureProfile("More")!)).toBe(false);
+  expect(await removeProfile(healthy)).toBe(true);
+  expect(savedProfiles()).toBeUndefined();
+  expect(text(damaged)).toBe("truncated{");
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)[damaged]).toBe("truncated{");
+});
+
+it("captures only the selected, still-enabled exact copy and rechecks the live settings", async () => {
+  const profile = withPackage();
+  const snapshot = vi.spyOn(packages, "snapshot").mockReturnValue(undefined);
+  const saving = vi.spyOn(packages, "saving").mockReturnValue(false);
+  expect(await saveProfile(profile, true)).toBe(false);
+  const { manifest } = installed;
+  for (const patch of [
+    { enabled: false }, { digest: "a".repeat(64) }, { manifest: { ...manifest, id: "another.id" } },
+    { manifest: { ...manifest, version: "1.0.0" } }, { manifest: { ...manifest, permissions: [...manifest.permissions].reverse() } },
+  ]) {
+    snapshot.mockReturnValue({ revision: 1, packages: [{ ...installed, ...patch }] });
+    expect(await saveProfile(profile, true)).toBe(false);
+  }
+  snapshot.mockReturnValue({ revision: 2, packages: [installed] });
+  saving.mockReturnValue(true);
+  expect(await saveProfile(profile, true)).toBe(false);
+  saving.mockReturnValue(false);
+  await setSetting(goal, false);
+  expect(await saveProfile(profile, true)).toBe(false);
+  expect(text(linked)).toBe("");
+  const fresh = withPackage();
+  expect(await saveProfile(fresh, true)).toBe(true);
+  expect(savedProfiles()).toEqual([fresh]);
+});
+
+it("applies v2 preferences without installing packages and binds removal to the exact saved reference", async () => {
+  const change = vi.spyOn(packages, "change");
+  const snapshot = vi.spyOn(packages, "snapshot").mockReturnValue(undefined);
+  const imported = withPackage();
+  imported.extensions["session.goal"] = false;
+  expect(await saveProfile(imported)).toBe(true);
+  const review = reviewProfile(imported)!;
+  expect(review.changes).toHaveLength(1);
+  expect(settings[goal]).toBe(true);
+  expect(await saveProfile(original)).toBe(true);
+  const untouched = text(library);
+  expect(review.stale()).toBe(false);
+  expect(await review.apply()).toBe(true);
+  expect(settings[goal]).toBe(false);
+  expect(review.stale()).toBe(true);
+  expect(await review.apply()).toBe(false);
+  const pending = reviewProfile(imported)!;
+  expect(pending.changes).toHaveLength(0);
+  expect(await pending.apply()).toBe(false);
+  expect(await removeProfile(imported)).toBe(true);
+  expect(text(library)).toBe(untouched);
+  expect(savedProfiles()).toEqual([original]);
+  expect(settings[goal]).toBe(false);
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("rejects a stale v2 review and removal after replacement with the same name and different digest", async () => {
+  const profile = withPackage();
+  profile.extensions["session.goal"] = false;
+  expect(await saveProfile(profile)).toBe(true);
+  const review = reviewProfile(profile)!;
+  const replacement = { ...profile, schema: 2 as const, packages: [{ ...packageReference(installed), digest: "b".repeat(64) }] };
+  await setSetting(linked, encodeProfiles([replacement], 2)!);
+  expect(review.stale()).toBe(true);
+  expect(await review.apply()).toBe(false);
+  expect(settings[goal]).toBe(true);
+  expect(await removeProfile(profile)).toBe(false);
+  expect(savedProfiles()).toEqual([replacement]);
+  await expect(exportProfileFile(profile)).rejects.toThrow();
+  expect(await removeProfile(replacement)).toBe(true);
 });
