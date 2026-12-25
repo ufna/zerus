@@ -117,6 +117,8 @@ ClaudePermissionMode = observing('ClaudePermissionMode', test_claude_permission.
 CodexHooksTrust = observing('CodexHooksTrust', test_codex_hooks_trust.HooksTrust, 'codex_hooks_trust')
 CodexUpdate = observing('CodexUpdate', test_codex_update.CodexUpdate, 'codex_update')
 CodexRateLimit = observing('CodexRateLimit', test_codex_rate_limit.CodexRateLimit, 'codex_rate_limit')
+CodexUsageReset = observing('CodexUsageReset', test_codex_rate_limit.CodexRateLimit, 'codex_rate_limit',
+                            test_codex_rate_limit.CodexRateLimit.show_reset)
 CodexFolderTrust = observing('CodexFolderTrust', test_codex_trust.FolderTrust, 'codex_folder_trust')
 CodexFolderTrustOverview = observing('CodexFolderTrustOverview', test_codex_trust.FolderTrust,
                                     'codex_folder_trust', lambda case: case.overview())

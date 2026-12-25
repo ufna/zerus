@@ -3890,6 +3890,13 @@ a model change or an ordinary message. Each answer pins the process, run,
 conversation and complete panel before every key, and uncertain delivery is never
 replayed.
 
+Codex can also open **Usage limit resets** after a turn finishes. While the
+menu blocks input, Zerus shows **Needs input** and keeps queued messages in
+order. For the complete single-reset menu, **Continue without resetting**
+sends one Escape after rechecking the same session and menu. The queue
+resumes when the agent can accept input again. To spend a reset, use
+Terminal. An incomplete or changed menu requires Terminal review.
+
 After a resume, Codex asks **Resume paused goal?** when the conversation's goal
 is paused, stalled or limited by usage. Activity shows the goal from Codex's goal
 database once the centered dialog over the transcript shows the same goal and

@@ -856,8 +856,9 @@ fn checked_bound_record_gate(
     if codex_update::current(&record).is_some() {
         return Err(Gate::Waiting { reason: "Codex is waiting for an update choice. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::CodexUpdate) });
     }
-    if codex_rate_limit::current(&record).is_some() {
-        return Err(Gate::Waiting { reason: codex_rate_limit::WAIT.into(), dialog: Some(Dialog::CodexRateLimit) });
+    if let Some(question) = codex_rate_limit::current(&record) {
+        let reason = if codex_rate_limit::is_reset(&question) { codex_rate_limit::RESET_WAIT } else { codex_rate_limit::WAIT };
+        return Err(Gate::Waiting { reason: reason.into(), dialog: Some(Dialog::CodexRateLimit) });
     }
     if codex_goal_resume::current(&record).is_some() {
         return Err(Gate::Waiting { reason: codex_goal_resume::WAIT.into(), dialog: Some(Dialog::CodexGoalResume) });
