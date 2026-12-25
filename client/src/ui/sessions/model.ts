@@ -197,7 +197,7 @@ function measureSessions(rows: readonly Session[]) {
   const header = { attention: 0, unread: 0, working: 0 };
   const inScope = matchesOtherScopes();
   let parents = 0, rosters = 0, shownAttention = 0;
-  let all = 0, active = 0, attention = 0, working = 0, paused = 0;
+  let all = 0, active = 0, attention = 0, working = 0, paused = 0, background = 0;
   for (const row of rows) {
     const s = countRow(row), up = online(s);
     addHeader(header, s, up, computerConnected(s.computer));
@@ -212,9 +212,10 @@ function measureSessions(rows: readonly Session[]) {
     if (listedByFilter(s, "attention")) attention++;
     if (isWorking(s, up)) working++;
     if (listedByFilter(s, "paused")) paused++;
+    if (s.status === "background" && listedByFilter(s, "background")) background++;
   }
   return { parents, rosters, shownAttention, shown: rows.length, unread: header.unread,
-    headerAttention: header.attention, headerWorking: header.working, all, active, attention, working, paused };
+    headerAttention: header.attention, headerWorking: header.working, all, active, attention, working, paused, background };
 }
 
 // A growing tail belongs to its own project. Keep the project's owner
@@ -292,7 +293,7 @@ function listScope(byProject = false) {
   const projects = independent ? [] : projectFilter();
   const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), folder: folderFilter() });
   const matchesRow = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
-  const visible = byProject && !independent && f === "active" ? blockVisibility(orderedRowBlocks, matchesRow) : matchesRow;
+  const visible = byProject && !independent && (f === "active" || f === "background") ? blockVisibility(orderedRowBlocks, matchesRow) : matchesRow;
   return {
     independent, agentTeams, grouping: grouping(), members: independent ? new Map<string, Session[]>() : agentTeamProjects(listedMembers(), agentTeams, visible, projects),
     visible, online, projects,
@@ -431,7 +432,7 @@ function linkedSection(view: ReturnType<typeof projectView>, project: ProjectInp
     }
     return keys;
   }, undefined, { equals: sameEntries });
-  const visible = project.filter === "active" ? blockVisibility(() => inputs().map(block => block.rows), project.visible) : project.visible;
+  const visible = (project.filter === "active" || project.filter === "background") ? blockVisibility(() => inputs().map(block => block.rows), project.visible) : project.visible;
   const build = (rows: Session[], forceHeader: boolean) => groupRows({ ...project, forceHeader, visible,
     members: new Map([[id, rows]]), parentKey: row => targets().get(row.key) });
   const eligible = createMemo(() => !project.selected && showAll(project) && !view.totals().rosters);
@@ -594,7 +595,7 @@ function choiceBlocks(id: string, rows: readonly Session[]) {
 const selectedProjects = createMemo(() => new Set(projectFilter()));
 
 function sumTabs(groups: readonly ReturnType<typeof projectView>[], wanted?: Set<string>) {
-  const total = { all: 0, active: 0, attention: 0, working: 0, paused: 0 };
+  const total = { all: 0, active: 0, attention: 0, working: 0, paused: 0, background: 0 };
   for (const group of groups) {
     if (wanted && !wanted.has(group.id)) continue;
     const part = group.totals();
@@ -603,6 +604,7 @@ function sumTabs(groups: readonly ReturnType<typeof projectView>[], wanted?: Set
     total.attention += part.attention;
     total.working += part.working;
     total.paused += part.paused;
+    total.background += part.background;
   }
   return total;
 }

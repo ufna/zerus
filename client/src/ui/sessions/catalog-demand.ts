@@ -1,8 +1,8 @@
-import type { StateFilter } from "../../store/ui";
+import type { NativeStateFilter } from "../../store/ui";
 import type { FolderScope } from "./scope-filters";
 
 export interface CatalogDemand {
-  window: { filter: StateFilter; query: string; accounts: string[]; folder?: FolderScope };
+  window: { filter: NativeStateFilter; query: string; accounts: string[]; folder?: FolderScope };
   machines: string[];
   projects: string[];
   limit: number;

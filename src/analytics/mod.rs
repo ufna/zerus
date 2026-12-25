@@ -154,17 +154,24 @@ pub(crate) fn handle(root: &Path, machine: &str, value: &Value) -> Result<Value>
 }
 
 pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
+    let activity = args == ["--json", "--activity-summary"];
     let read_only = args == ["--json", "--read-only"];
     let detail = args == ["--json", "--token-usage"];
     let report =
         args == ["--json", "--token-report"] || args == ["--json", "--token-report", "--read-only"];
-    if dry || (args != ["--json"] && !read_only && !detail && !report) {
+    if dry || (args != ["--json"] && !read_only && !detail && !report && !activity) {
         return Err(bad("usage: hgs [@host] analytics --json"));
     }
     let mut bytes = Vec::new();
     io::stdin().take(4097).read_to_end(&mut bytes)?;
     if bytes.len() > 4096 {
         return Err(bad("Analytics request exceeds 4 KiB"));
+    }
+    if activity {
+        let reply =
+            crate::state::activity_summary(crate::state::without_bom(&bytes)).map_err(bad)?;
+        println!("{reply}");
+        return Ok(0);
     }
     let value: Value = serde_json::from_slice(crate::state::without_bom(&bytes))
         .map_err(|_| bad("Invalid analytics JSON"))?;

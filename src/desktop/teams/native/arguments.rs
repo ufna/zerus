@@ -1,4 +1,5 @@
 use super::*;
+use crate::providers::launch as options;
 use zerus_client_core::{
     launch::{self, Launch},
     ComputerId,
@@ -46,21 +47,14 @@ pub(super) fn launch(plan: &Plan, tree: &Worktree) -> Result<Vec<String>> {
     }
     let mut native = Vec::new();
     if !plan.model.is_empty() {
-        native.extend(["--model".into(), plan.model.clone()]);
+        native.extend(options::model(&plan.model));
     }
     if !plan.effort.is_empty() {
-        match plan.agent.as_str() {
-            "codex" => native.extend([
-                "-c".into(),
-                format!("model_reasoning_effort={}", json!(plan.effort)),
-            ]),
-            "claude" => native.extend(["--effort".into(), plan.effort.clone()]),
-            _ => {
-                return Err(invalid(
-                    "This agent has no supported launch effort argument",
-                ))
-            }
-        }
+        // Teams accepts only the native effort dialects qualified for team plans.
+        let codec = options::get(&plan.agent)
+            .filter(|_| matches!(plan.agent.as_str(), "codex" | "claude"))
+            .ok_or_else(|| invalid("This agent has no supported launch effort argument"))?;
+        native.extend(codec.effort(&plan.effort));
     }
     if plan.agent == "dsh" && !native.is_empty() {
         return Err(invalid("DeepSeek model is managed in its native account"));

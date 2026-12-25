@@ -140,12 +140,10 @@ REMOTE
 # Каталог назначения постоянный (~/.local/src/hgs, как в README для линукса), а не /tmp:
 # там переживает build/, поэтому повторный прогон собирается инкрементально, а install.sh
 # по cdhash бандла видит, что ничего не изменилось, и не дёргает живой LaunchAgent.
-# The Tauri client's sources travel too, so tray/install.sh can build it
-# (HGS_MAC_GUI=client), with
-# VERSION, crates/watch-protocol and the desktop read-policy and migration crates,
-# which client/core and client/src-tauri take by path. Source folders are replaced;
-# their build caches stay. A numbered Dev build needs a clean Git checkout on the
-# Mac instead (docs/macos-distribution.md).
+# The Tauri build (HGS_MAC_GUI=client) needs the client, version files and
+# the path dependencies of client/core and client/src-tauri. Replace source
+# folders and keep their build caches. A numbered Dev build needs a clean Git
+# checkout on the Mac (docs/macos-distribution.md).
 # Cargo resolves target-specific dependency manifests on the Mac too, including
 # the Linux notification adapter and Windows private file helpers.
 tar czf - -C "$here" --exclude='tray/build' --exclude='tray/.cache' \
@@ -155,11 +153,12 @@ tar czf - -C "$here" --exclude='tray/build' --exclude='tray/.cache' \
   tray client crates/watch-protocol/Cargo.toml crates/watch-protocol/src \
   crates/desktop-read-policy/Cargo.toml crates/desktop-read-policy/src \
   crates/desktop-migration/Cargo.toml crates/desktop-migration/src \
+  crates/extension-contract/Cargo.toml crates/extension-contract/src \
   crates/file-lock/Cargo.toml crates/file-lock/src \
   crates/team-plan/Cargo.toml crates/team-plan/src \
   services/mobile/windows-private/Cargo.toml services/mobile/windows-private/src \
   crates/freedesktop-notify/Cargo.toml crates/freedesktop-notify/src DEV_VERSION VERSION \
-  | ssh -o BatchMode=yes "$host" 'mkdir -p ~/.local/src/hgs && cd ~/.local/src/hgs && rm -rf client/src client/core/src client/media/src client/src-tauri/src client/src-tauri/capabilities crates/watch-protocol/src crates/desktop-read-policy/src crates/desktop-migration/src crates/file-lock/src crates/team-plan/src crates/freedesktop-notify/src && tar xzf -'
+  | ssh -o BatchMode=yes "$host" 'mkdir -p ~/.local/src/hgs && cd ~/.local/src/hgs && rm -rf client/src client/core/src client/media/src client/src-tauri/src client/src-tauri/capabilities crates/watch-protocol/src crates/desktop-read-policy/src crates/desktop-migration/src crates/extension-contract/src crates/file-lock/src crates/team-plan/src crates/freedesktop-notify/src && tar xzf -'
 # PATH неинтерактивного ssh на маке — без Homebrew; npm tray/install.sh ищет сам
 # (find_tool в его маковской ветке). Signing uses the Mac's existing keychain;
 # an optional exact identity selector travels as one literal environment value.

@@ -3,13 +3,13 @@ import { catalog, computerFresh, restoreGit } from "./catalog";
 import { gitHint } from "./git";
 import { hintOf, identity, idOf, matchesIdentity, priorities, readViewport, saveViewport, type Snapshot } from "./catalogStart";
 import { accountFilter, folderFilter, machineFilter, page, projectFilter, search, selectedKey, setAccountFilter, setFolderFilter,
-  setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter, stateFilter } from "./ui";
+  setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter, stateFilter, nativeStateFilter } from "./ui";
 import { recentSessionIds } from "../ui/sessions/goTo";
 
 let saving = false;
 let anchor: Snapshot["anchor"];
 let pending: Snapshot["selected"];
-const scope = () => ({ state: stateFilter(), machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), folder: folderFilter() });
+const scope = () => ({ state: nativeStateFilter(), machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), folder: folderFilter() });
 
 /** Boot once, before mounting the first list. A link or any user navigation
  * takes precedence even while several computers are still reconnecting. */

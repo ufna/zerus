@@ -1,5 +1,6 @@
-use super::{manifest::digest, Change, Error, Result, Snapshot, LIMIT, MAX_PACKAGES, MAX_REVISION};
+use super::{Change, Error, Result, Snapshot, LIMIT, MAX_PACKAGES, MAX_REVISION};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -20,6 +21,10 @@ struct Disk {
     schema: u8,
     snapshot: Snapshot,
     checksum: String,
+}
+
+pub(super) fn checksum(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(unix)]
@@ -74,12 +79,12 @@ impl Snapshot {
         }
         let mut ids = BTreeSet::new();
         for package in &self.packages {
-            if !ids.insert(&package.manifest.id) || package.digest != package.manifest.digest()? {
+            if !ids.insert(package.manifest.id()) || package.digest != package.manifest.digest()? {
                 return Err(Error::Storage);
             }
             if let Some(old) = &package.previous {
                 old.verify()?;
-                if old.manifest.id != package.manifest.id
+                if old.manifest.id() != package.manifest.id()
                     || old.manifest.version()? >= package.manifest.version()?
                 {
                     return Err(Error::Storage);
@@ -93,7 +98,7 @@ impl Snapshot {
         let disk = Disk {
             schema: 1,
             snapshot: self.clone(),
-            checksum: digest(&serde_json::to_vec(self).map_err(|_| Error::Storage)?),
+            checksum: checksum(&serde_json::to_vec(self).map_err(|_| Error::Storage)?),
         };
         let bytes = serde_json::to_vec(&disk).map_err(|_| Error::Storage)?;
         if bytes.len() > LIMIT {

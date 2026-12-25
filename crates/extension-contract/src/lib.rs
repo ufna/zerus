@@ -1,0 +1,210 @@
+//! Schema 1 describes built-in projections. No manifest field supplies text to
+//! render, a reader implementation, or an address to open.
+//!
+//! Use [`Preview::parse`] on the original JSON text. Serde decoding is for
+//! stored records, which must be rechecked with [`Preview::verify`] or
+//! [`Manifest::digest`] before use. This crate performs no I/O.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+pub const MAX_BYTES: usize = 64 << 10;
+pub const MAX_CONTRIBUTIONS: usize = 4;
+pub const MAX_ID_BYTES: usize = 96;
+const OVERVIEW: &str = "overview.metric/1";
+const VIEW: &str = "sessions.view/1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Error {
+    Invalid,
+    Incompatible,
+    Permissions,
+    Version,
+    Limit,
+}
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    pub manifest: Manifest,
+    pub digest: String,
+}
+
+// This field order is also the wire order for canonical SHA-256 digests.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    schema: u32,
+    id: String,
+    version: String,
+    requires: Requires,
+    contributes: Vec<Contribution>,
+    permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Requires {
+    extensions: u32,
+    features: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contribution {
+    pub id: String,
+    pub slot: String,
+    pub query: String,
+    pub scope: String,
+}
+
+/// A host can also derive these declarations for an authoring tool. The
+/// manifest must carry the exact same ordered lists, without extra grants.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Requirements<'a> {
+    pub features: Vec<&'a str>,
+    pub permissions: Vec<&'static str>,
+}
+
+pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
+    if items.is_empty() {
+        return Err(Error::Invalid);
+    }
+    if items.len() > MAX_CONTRIBUTIONS {
+        return Err(Error::Limit);
+    }
+    let mut ids = BTreeSet::new();
+    let mut features = Vec::new();
+    let mut queries = Vec::new();
+    let mut permissions = Vec::new();
+    for item in items {
+        if item.scope != "selection" {
+            return Err(Error::Incompatible);
+        }
+        let query = item.query.as_str();
+        let slot = item.slot.as_str();
+        if !label(&item.id) || !ids.insert(&item.id) || queries.contains(&query) {
+            return Err(Error::Invalid);
+        }
+        let permission = match (slot, query) {
+            (OVERVIEW, "overview.attention/1") => "overview.attention.read/1",
+            (OVERVIEW, "overview.active/1") => "overview.active.read/1",
+            (OVERVIEW, "overview.all/1") => "overview.all.read/1",
+            (OVERVIEW, "overview.offline/1") => "overview.offline.read/1",
+            (VIEW, "sessions.background/1") => "sessions.view.render/1",
+            _ => return Err(Error::Incompatible),
+        };
+        if !features.contains(&slot) {
+            features.push(slot);
+        }
+        if !permissions.contains(&permission) {
+            permissions.push(permission);
+        }
+        queries.push(query);
+    }
+    features.extend(queries);
+    Ok(Requirements {
+        features,
+        permissions,
+    })
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn label(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl Manifest {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn contributions(&self) -> &[Contribution] {
+        &self.contributes
+    }
+
+    pub fn version(&self) -> Result<[u32; 3]> {
+        let mut parts = self.version.split('.');
+        let mut version = [0; 3];
+        for component in &mut version {
+            let digits = parts.next().ok_or(Error::Version)?;
+            if (digits.len() > 1 && digits.starts_with('0'))
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(Error::Version);
+            }
+            *component = digits.parse().map_err(|_| Error::Version)?;
+        }
+        if parts.next().is_some() {
+            return Err(Error::Version);
+        }
+        Ok(version)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.schema != 1 || self.requires.extensions != 1 {
+            return Err(Error::Incompatible);
+        }
+        if self.id.len() > MAX_ID_BYTES || !self.id.contains('.') || !self.id.split('.').all(label)
+        {
+            return Err(Error::Invalid);
+        }
+        self.version()?;
+        let derived = requirements(&self.contributes)?;
+        if self.requires.features != derived.features {
+            return Err(Error::Incompatible);
+        }
+        if self.permissions != derived.permissions {
+            return Err(Error::Permissions);
+        }
+        Ok(())
+    }
+
+    /// Compact schema-order JSON. A value map may reorder keys.
+    pub fn canonical_json(&self) -> Result<Vec<u8>> {
+        self.validate()?;
+        serde_json::to_vec(self).map_err(|_| Error::Invalid)
+    }
+
+    pub fn digest(&self) -> Result<String> {
+        Ok(digest(&self.canonical_json()?))
+    }
+}
+
+impl Preview {
+    pub fn parse(text: &str) -> Result<Self> {
+        if text.len() > MAX_BYTES {
+            return Err(Error::Limit);
+        }
+        // Decode the original string into strict structs first. Going through
+        // Value would silently collapse duplicate keys. The shape comparison
+        // also excludes serde's positional-array representation of structs.
+        let manifest: Manifest = serde_json::from_str(text).map_err(|_| Error::Invalid)?;
+        let digest = manifest.digest()?;
+        if serde_json::from_str::<serde_json::Value>(text).map_err(|_| Error::Invalid)?
+            != serde_json::to_value(&manifest).map_err(|_| Error::Invalid)?
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Self { manifest, digest })
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        if self.manifest.digest()? != self.digest {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

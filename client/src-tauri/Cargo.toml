@@ -19,7 +19,7 @@ default = ["live"]
 # Streams from `hgs watch` through zerus-client-core. Without it the app builds
 # with no data source and the frontend uses its built-in replay.
 # On Linux it talks to Konsole over D-Bus (libdbus) for terminal tabs.
-live = ["dep:qrcodegen", "dep:zerus-client-core", "zerus-client-core/konsole", "zerus-client-core/macos-native-peer"]
+live = ["dep:qrcodegen", "dep:zerus-client-core", "dep:zerus-extension-contract", "zerus-client-core/konsole", "zerus-client-core/macos-native-peer"]
 # Voice messages: microphone capture through client/media (cpal). Linux
 # builds need the ALSA development package; nothing else does.
 media = ["live", "dep:zerus-client-media"]
@@ -53,6 +53,7 @@ tokio = { version = "1", default-features = false, features = ["sync", "process"
 # Windows canonical paths lose their \\?\ prefix before a notice or an opener sees them.
 dunce = "1"
 zerus-watch-protocol = { path = "../../crates/watch-protocol" }
+zerus-extension-contract = { path = "../../crates/extension-contract", optional = true }
 uuid = { version = "1", features = ["v4"] }
 # The composer's cache details show the expiry in local time (Qt's `d MMM HH:mm:ss`).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

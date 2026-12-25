@@ -7,12 +7,16 @@ import { tr } from "../i18n";
 // Local schema 1 has a single display-only slot. The native validator owns
 // parsing, compatibility and the exact mapping from features to permissions.
 export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overview.all/1" | "overview.offline/1";
+export type PackageContribution = { id: string; scope: "selection" } & (
+  | { slot: "overview.metric/1"; query: MetricQuery }
+  | { slot: "sessions.view/1"; query: "sessions.background/1" }
+);
 export interface PackageManifest {
   schema: 1;
   id: string;
   version: string;
   requires: { extensions: 1; features: string[] };
-  contributes: { id: string; slot: "overview.metric/1"; query: MetricQuery; scope: "selection" }[];
+  contributes: PackageContribution[];
   permissions: string[];
 }
 export interface PackagePreview { manifest: PackageManifest; digest: string }
@@ -65,7 +69,9 @@ function checkPreview(value: PackagePreview) {
       !/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(m.version) ||
       typeof value.digest !== "string" || !/^[a-f0-9]{64}$/.test(value.digest) ||
       !Array.isArray(m.contributes) || !m.contributes.length || m.contributes.length > 4 ||
-      !m.contributes.every(c => c?.slot === "overview.metric/1" && c.scope === "selection" && metricLabel(c.query)))
+      !m.contributes.every(c => c?.scope === "selection" && (
+        (c.slot === "overview.metric/1" && metricLabel(c.query)) ||
+        (c.slot === "sessions.view/1" && c.query === "sessions.background/1"))))
     throw "storage";
   return value;
 }

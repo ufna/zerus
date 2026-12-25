@@ -1,7 +1,7 @@
 import { stableBlocks, countRow } from "./countBlocks";
 import { batch, mapArray, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
-import { catalog, computerConnected, orderedRows, sectionDensity } from "./catalog";
+import { catalog, computerConnected, computerFresh, orderedRows, sectionDensity } from "./catalog";
 import { documentVisibility } from "./visibility";
 import { countedAttention, filterActive, filterAttention, isActive, isWorking, needsAttention } from "./attention";
 import { settings, settingsReady, setSetting, num } from "./settings";
@@ -25,7 +25,14 @@ export type MenuEntry =
   | { heading: string };
 
 export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "account-priority" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "settings";
-export type StateFilter = "all" | "attention" | "active" | "paused" | "archived";
+export type NativeStateFilter = "all" | "attention" | "active" | "paused" | "archived";
+export type StateFilter = NativeStateFilter | "background";
+// Package views live in this window. Startup and the native priority hint
+// must remain usable with older hosts and after the package is removed.
+export const nativeStateFilter = (): NativeStateFilter => {
+  const filter = stateFilter();
+  return filter === "background" ? "all" : filter;
+};
 /** The Zerus mark's motion; the owner chose the two-turn spin-up (2026-10-27). */
 export type LogoMotion = "spin";
 
@@ -239,6 +246,7 @@ export function matchesFilter(s: Session, f: StateFilter): boolean {
     // eligibility still reads catalog freshness where the action runs.
     case "attention": return filterAttention(s, computerConnected(s.computer));
     case "active": return filterActive(s, computerConnected(s.computer));
+    case "background": return s.status === "background" && s.state !== "archived" && computerFresh(s.computer);
     case "paused": return s.status === "paused";
     case "archived": return s.state === "archived";
   }

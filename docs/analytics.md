@@ -316,6 +316,36 @@ limits** requests provider checks. The report worker matches numeric slots
 to filtered rows. Account readings stay in memory on the desktop and
 forecasts require no extra history scans or writes.
 
+## Local Activity summary
+
+On the computer that owns a tracked session, request one page of counts
+from its retained Activity journal. For example, run
+
+```sh
+printf '%s\n' '{"schema":1,"name":"codex/example/review"}' | hgs analytics --json --activity-summary
+```
+
+Provide the exact local session name. Add `session_id` from `hgs ls --json`
+when the name alone is ambiguous. The local command does not start
+collection, open transcripts or modify the analytics store. The standard
+remote and mobile analytics interfaces do not expose this command.
+
+Each reply covers at most 128 journal rows and 2 MiB on a cooperative
+250 ms budget. It returns `schema`, `scope` (`retained_activity`), `rows`,
+`counts`, `malformed`, `oversized`, `partial` and `checkpoint`.
+Counts represent hook events. A single user request can produce several
+events. Unknown kinds count as `other`, and absent keys mean zero. The
+projection never returns event bodies. Malformed events and payloads
+larger than 1 MiB make the page partial.
+
+For the next page, send the same request plus the returned `checkpoint`
+object. Stop when it is null. Accumulate each successful page exactly
+once and retain the partial flag across pages. The upper bound is fixed
+at the first read. A paused read can retry its unchanged request. On
+a retention gap or changed source, discard accumulated totals and restart.
+Coverage only includes the retained events for this session and its
+verified predecessors across Clear. No automatic background task is created.
+
 ## CLI and mobile read contracts
 
 First probe the selected executable's help for `hgs [@host] analytics --json`.

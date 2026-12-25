@@ -78,8 +78,8 @@ it("uses the window's local attention rules once for all packages and preserves 
   expect(totals.per[""].attention + totals.per.peer.attention).toBe(1);
   const manifests = Array.from({ length: 16 }, (_, i) => ({ ...fleet, id: `studio.review-${i}`, contributes: [
     ...fleet.contributes,
-    { ...fleet.contributes[0], id: "busy", query: "overview.active/1" as const },
-    { ...fleet.contributes[0], id: "total", query: "overview.all/1" as const },
+    { ...fleet.contributes[0], slot: "overview.metric/1" as const, id: "busy", query: "overview.active/1" as const },
+    { ...fleet.contributes[0], slot: "overview.metric/1" as const, id: "total", query: "overview.all/1" as const },
   ] }));
   vi.spyOn(packages, "activePackages").mockReturnValue(manifests);
   dispose = render(() => createComponent(OverviewMetrics, { stats: () => totals }), host);

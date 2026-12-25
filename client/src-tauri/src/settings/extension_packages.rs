@@ -1,17 +1,17 @@
 //! Reviewed, data-only local packages. The only installation input is the JSON
 //! text reviewed by the person. Applying it never invokes a provider or task.
-mod manifest;
 mod storage;
 #[cfg(test)]
 mod tests;
 
-use manifest::{Manifest, Preview};
 use serde::{Deserialize, Serialize};
 pub use storage::Packages;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Semaphore;
+use zerus_extension_contract::{
+    Error as ContractError, Manifest, Preview, MAX_BYTES as LIMIT, MAX_ID_BYTES,
+};
 
-const LIMIT: usize = 64 << 10;
 const MAX_PACKAGES: usize = 16;
 const MAX_REVISION: u64 = (1 << 53) - 1;
 static WORK: Semaphore = Semaphore::const_new(4);
@@ -28,6 +28,18 @@ pub enum Error {
     Storage,
 }
 type Result<T> = std::result::Result<T, Error>;
+
+impl From<ContractError> for Error {
+    fn from(error: ContractError) -> Self {
+        match error {
+            ContractError::Invalid => Self::Invalid,
+            ContractError::Incompatible => Self::Incompatible,
+            ContractError::Permissions => Self::Permissions,
+            ContractError::Version => Self::Version,
+            ContractError::Limit => Self::Limit,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -97,10 +109,14 @@ impl Snapshot {
         let index = self
             .packages
             .iter()
-            .position(|p| p.manifest.id == change.id);
+            .position(|p| p.manifest.id() == change.id);
         let candidate = match (&change.action, change.text, change.digest) {
             (Action::Install | Action::Update, Some(text), Some(digest)) => {
-                Some(Preview::pinned(&text, &change.id, &digest)?)
+                let package = Preview::parse(&text)?;
+                if package.manifest.id() != change.id || package.digest != digest {
+                    return Err(Error::Stale);
+                }
+                Some(package)
             }
             (Action::Enable | Action::Disable | Action::Rollback | Action::Remove, None, None) => {
                 None
@@ -168,7 +184,7 @@ pub async fn extension_package_preview(text: String) -> Result<Preview> {
     if text.len() > LIMIT {
         return Err(Error::Limit);
     }
-    background(move || Preview::parse(&text)).await
+    background(move || Preview::parse(&text).map_err(Error::from)).await
 }
 
 #[tauri::command]
@@ -178,7 +194,7 @@ pub async fn extension_package_change(
     change: Change,
 ) -> Result<Snapshot> {
     if change.text.as_ref().is_some_and(|s| s.len() > LIMIT)
-        || change.id.len() > 96
+        || change.id.len() > MAX_ID_BYTES
         || change
             .digest
             .iter()

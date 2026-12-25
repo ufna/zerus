@@ -6035,6 +6035,7 @@ dependencies = [
  "zbus",
  "zerus-client-core",
  "zerus-client-media",
+ "zerus-extension-contract",
  "zerus-freedesktop-notify",
  "zerus-watch-protocol",
 ]
@@ -6103,6 +6104,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "zerus-extension-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

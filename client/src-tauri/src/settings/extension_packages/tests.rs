@@ -14,7 +14,7 @@ fn sample() -> Value {
 fn package(text: &str, revision: u64, current: Option<&str>) -> Value {
     let candidate = Preview::parse(text).unwrap();
     let mut request = json!({
-        "action": "install", "id": candidate.manifest.id, "revision": revision,
+        "action": "install", "id": candidate.manifest.id(), "revision": revision,
         "digest": candidate.digest, "text": text
     });
     if let Some(current) = current {
@@ -32,156 +32,6 @@ fn change(store: &Packages, request: Value) -> Result<Value> {
     let result = json!(store.change(serde_json::from_value(request).unwrap())?);
     assert_eq!(json!(store.read().unwrap()), result);
     Ok(result)
-}
-
-#[test]
-fn shared_example_and_canonical_digest() {
-    let package = Preview::parse(EXAMPLE).unwrap();
-    assert_eq!(json!(package.manifest), sample());
-    assert_eq!(
-        package.digest,
-        "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d"
-    );
-    assert_eq!(
-        Preview::parse(&sample().to_string()).unwrap().digest,
-        package.digest
-    );
-    let at_cap = format!("{EXAMPLE}{}", " ".repeat(LIMIT - EXAMPLE.len()));
-    assert_eq!(Preview::parse(&at_cap).unwrap().digest, package.digest);
-    assert_eq!(Preview::parse(&(at_cap + " ")).unwrap_err(), Error::Limit);
-    let mut one = sample();
-    one["contributes"].as_array_mut().unwrap().pop();
-    one["permissions"].as_array_mut().unwrap().pop();
-    one["requires"]["features"].as_array_mut().unwrap().pop();
-    Preview::parse(&one.to_string()).unwrap();
-}
-
-#[test]
-fn strict_json_shapes_and_duplicate_keys_at_every_level() {
-    for text in [
-        EXAMPLE.replace("\"schema\":", "\"schema\":1, \"schema\":"),
-        EXAMPLE.replace("\"extensions\":", r#""\u0065xtensions":1, "extensions":"#),
-        EXAMPLE.replace("\"scope\":", "\"scope\":\"selection\", \"scope\":"),
-        EXAMPLE.replace("\"schema\":", "\"script\":\"run()\", \"schema\":"),
-        EXAMPLE.replace(
-            "\"extensions\":",
-            "\"url\":\"https://example.test/\", \"extensions\":",
-        ),
-        EXAMPLE.replace("\"scope\":", "\"label\":\"<html>\", \"scope\":"),
-        EXAMPLE.replace("\"query\":", "\"path\":\"../secrets\", \"query\":"),
-        format!("{EXAMPLE}{{}}"),
-    ] {
-        assert_eq!(Preview::parse(&text).unwrap_err(), Error::Invalid);
-    }
-    let mut positional = sample();
-    positional["requires"] = json!([1, sample()["requires"]["features"]]);
-    assert_eq!(
-        Preview::parse(&positional.to_string()).unwrap_err(),
-        Error::Invalid
-    );
-}
-
-#[test]
-fn capability_set_is_derived_exactly_from_the_ordered_metrics() {
-    let mut extra = sample()["contributes"].clone();
-    extra[1] = extra[0].clone();
-    let mut too_many = extra.clone();
-    too_many.as_array_mut().unwrap().resize(5, extra[0].clone());
-    for (field, replacement, expected) in [
-        ("/schema", json!(2), Error::Incompatible),
-        ("/requires/extensions", json!(0), Error::Incompatible),
-        (
-            "/requires/features/1",
-            json!("overview.offline/1"),
-            Error::Incompatible,
-        ),
-        ("/requires/features", json!([]), Error::Incompatible),
-        ("/contributes/0/id", json!("unavailable"), Error::Invalid),
-        ("/contributes/0/id", json!("../folder"), Error::Invalid),
-        (
-            "/contributes/0/query",
-            json!("overview.offline/1"),
-            Error::Invalid,
-        ),
-        (
-            "/contributes/0/query",
-            json!("file:///keys"),
-            Error::Incompatible,
-        ),
-        (
-            "/contributes/0/slot",
-            json!("overview.metric/2"),
-            Error::Incompatible,
-        ),
-        ("/contributes/0/scope", json!("fleet"), Error::Incompatible),
-        ("/contributes", too_many, Error::Limit),
-        ("/contributes", json!([]), Error::Invalid),
-        (
-            "/permissions/1",
-            json!("overview.attention.read/1"),
-            Error::Permissions,
-        ),
-        ("/permissions", json!([]), Error::Permissions),
-        (
-            "/permissions/2",
-            json!("commands.run/1"),
-            Error::Permissions,
-        ),
-    ] {
-        let mut candidate = sample();
-        if field == "/permissions/2" {
-            candidate["permissions"]
-                .as_array_mut()
-                .unwrap()
-                .push(replacement);
-        } else {
-            *candidate.pointer_mut(field).unwrap() = replacement;
-        }
-        assert_eq!(
-            Preview::parse(&candidate.to_string()).unwrap_err(),
-            expected,
-            "{field}"
-        );
-    }
-}
-
-#[test]
-fn strict_names_and_numeric_versions() {
-    for id in [
-        "name",
-        ".name",
-        "a..b",
-        "0a.bar",
-        "a.b-",
-        "a.B",
-        "a.b c",
-        "a.b/../c",
-        "a.b\n",
-        "a.b:script",
-        "a.è",
-        &format!("a.{}", "b".repeat(41)),
-    ] {
-        assert_eq!(
-            Preview::parse(&EXAMPLE.replace(ID, id)).unwrap_err(),
-            Error::Invalid
-        );
-    }
-    for version in [
-        "1",
-        "1.2",
-        "1.2.3.4",
-        "1.0.0-beta",
-        "01.2.3",
-        "+1.2.3",
-        "1..3",
-        "1.0.0 ",
-        "4294967296.0.0",
-    ] {
-        assert_eq!(
-            Preview::parse(&EXAMPLE.replace("0.1.0", version)).unwrap_err(),
-            Error::Version
-        );
-    }
 }
 
 #[test]
@@ -321,7 +171,7 @@ fn tampering_or_corruption_never_publishes_or_overwrites_a_partial_store() {
     let invalid = json!({
         "schema":1,
         "snapshot":checksummed,
-        "checksum":manifest::digest(&serde_json::to_vec(&checksummed).unwrap())
+        "checksum":storage::checksum(&serde_json::to_vec(&checksummed).unwrap())
     });
     for content in [
         original.replace("\"enabled\":false", "\"enabled\":true"),
@@ -402,4 +252,42 @@ fn linked_or_public_store_and_linked_lock_are_refused() {
     let fifo = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     assert_eq!(store.read().unwrap_err(), Error::Storage);
+}
+
+#[test]
+fn deployed_v1_bytes_survive_the_contract_move_and_a_mixed_update_rolls_back() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    let path = temp.path().join("extension-packages-v1.json");
+    change(&store, package(EXAMPLE, 0, None)).unwrap();
+    let original = fs::read(&path).unwrap();
+    // SHA-256 of the entire pre-extraction v1 document, including its
+    // envelope, activation bit, rollback field and nested checksum.
+    assert_eq!(
+        storage::checksum(&original),
+        "7bc37f92824479b29981d2f6fd2ad9e2e156b038add1f7ea5ee49182aa0cf420"
+    );
+    let digest = Preview::parse(EXAMPLE).unwrap().digest;
+    change(&store, control("enable", 1, &digest)).unwrap();
+    let mixed = include_str!("../../../../src/extensions/examples/background.json")
+        .replace("studio.background", ID)
+        .replace("0.1.0", "0.2.0");
+    let updated = change(&store, package(&mixed, 2, Some(&digest))).unwrap();
+    assert_eq!(updated["packages"][0]["enabled"], false);
+    assert_eq!(updated["packages"][0]["previous"]["manifest"], sample());
+    assert_eq!(
+        updated["packages"][0]["manifest"]["permissions"][1],
+        "sessions.view.render/1"
+    );
+    assert_eq!(
+        change(&store, control("enable", 3, &digest)),
+        Err(Error::Stale)
+    );
+    let current = Preview::parse(&mixed).unwrap().digest;
+    change(&store, control("enable", 3, &current)).unwrap();
+    let reopened = Packages::new(temp.path(), false);
+    let restored = change(&reopened, control("rollback", 4, &current)).unwrap();
+    assert_eq!(restored["packages"][0]["manifest"], sample());
+    assert_eq!(restored["packages"][0]["enabled"], false);
+    assert_eq!(restored["packages"][0]["previous"], Value::Null);
 }

@@ -2,6 +2,7 @@
 //! native TUI only after verifying the exact process and an empty idle composer.
 //! Neither shared defaults nor the user's draft are changed by this adapter.
 use super::*;
+use crate::providers::safe_scalar as safe_model;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -563,13 +564,6 @@ impl ModelOption {
     fn claude_selected(&self, rows: &picker_list::List) -> Result<bool> {
         Ok(rows.selected_matches_alias(&self.label, self.claude_alias.as_deref())?)
     }
-}
-
-fn safe_model(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 120
-        && !value.chars().any(char::is_control)
-        && !value.starts_with('-')
 }
 
 fn agy_catalog_from_path(path: &Path) -> Vec<ModelOption> {
@@ -2661,61 +2655,39 @@ pub(super) fn resume_argv(record: &Value, mut args: Vec<String>) -> Vec<String> 
     let effective = effective_resume_settings(record);
     let settings = &effective;
     if let Some(model) = settings["model"].as_str().filter(|m| safe_model(m)) {
-        // argparse rejects duplicate scalar options in some providers. Remove
-        // only the two owned overrides; keep every unrelated launch option.
+        let agent = string(record, "agent");
+        let options = crate::providers::launch::get(agent);
+        // Keep unrelated arguments when replacing scalar settings on resume.
         let mut clean = Vec::new();
         let mut i = 0;
         while i < args.len() {
-            let key = args[i].split('=').next().unwrap_or("");
-            if ["--model", "-m"].contains(&key) {
-                i += if args[i].contains('=') { 1 } else { 2 };
+            let (key, attached) = args[i].split_once('=')
+                .map_or((args[i].as_str(), None), |(key, value)| (key, Some(value)));
+            let value = attached.or_else(|| args.get(i + 1).map(String::as_str));
+            if matches!(key, "--model" | "-m")
+                || options.is_some_and(|options| options.owns_override(key, value))
+            {
+                i += if attached.is_some() { 1 } else { 2 };
                 continue;
-            }
-            if matches!(string(record, "agent"), "claude" | "agy") && key == "--effort" {
-                i += if args[i].contains('=') { 1 } else { 2 };
-                continue;
-            }
-            if string(record, "agent") == "codex" && ["-c", "--config"].contains(&key) {
-                let value = if let Some((_, v)) = args[i].split_once('=') {
-                    Some(v)
-                } else {
-                    args.get(i + 1).map(String::as_str)
-                };
-                if value.is_some_and(|v| {
-                    v.starts_with("model=") || v.starts_with("model_reasoning_effort=")
-                }) {
-                    i += if args[i].contains('=') { 1 } else { 2 };
-                    continue;
-                }
             }
             clean.push(args[i].clone());
             i += 1;
         }
         args = clean;
-        if string(record, "agent") == "agy" {
-            let effort = settings["effort"].as_str().filter(|v| valid(v)).unwrap_or("");
+        let effort = settings["effort"].as_str().filter(|v| valid_for(agent, v));
+        let resolved = (agent == "agy").then(|| {
             let catalog = crate::config::Config::load()
                 .ok()
                 .and_then(|c| crate::accounts::agy_catalog::cached_models_json(&c));
-            let resolved =
-                crate::accounts::agy_catalog::resolve_cli_model(model, effort, catalog.as_ref());
-            args.extend(["--model".into(), resolved]);
-            if !effort.is_empty() {
-                args.extend(["--effort".into(), effort.into()]);
-            }
-            return args;
-        }
-        args.extend(["--model".into(), model.into()]);
-        if string(record, "agent") == "codex" {
-            if let Some(effort) = settings["effort"].as_str().filter(|v| valid_for("codex", v)) {
-                args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
-            }
-        }
-        // Claude's --effort applies to the launched session only.
-        if string(record, "agent") == "claude" {
-            if let Some(effort) = settings["effort"].as_str().filter(|v| valid(v)) {
-                args.extend(["--effort".into(), effort.into()]);
-            }
+            crate::accounts::agy_catalog::resolve_cli_model(
+                model,
+                effort.unwrap_or_default(),
+                catalog.as_ref(),
+            )
+        });
+        args.extend(crate::providers::launch::model(resolved.as_deref().unwrap_or(model)));
+        if let (Some(options), Some(effort)) = (options, effort) {
+            args.extend(options.effort(effort));
         }
     }
     args
@@ -4020,6 +3992,29 @@ auth={command="/bin/false"}
         assert_eq!(claude_receipt_since(&path, id, offset, &models[1]).unwrap(), Some(String::new()));
         assert_eq!(claude_receipt_since(&path, "other", offset, &models[1]).unwrap(), None);
         assert_eq!(claude_receipt_since(&path, id, offset, &models[0]).unwrap(), None);
+    }
+
+    #[test]
+    fn resume_replaces_only_the_selected_agents_overrides() {
+        let resume = |agent: &str, effort: &str| {
+            let record = json!({"agent":agent,"resume_settings":{"model":"new","effort":effort}});
+            let args = ["-m", "old", "--effort=low", "--config=model=old", "-c=model_reasoning_effort=low",
+                "-c", "other=keep", "--profile", "work"];
+            resume_argv(&record, args.map(String::from).into())
+        };
+        assert_eq!(resume("codex", "persistent"), [
+            "--effort=low", "-c", "other=keep", "--profile", "work", "--model", "new",
+            "-c", r#"model_reasoning_effort="persistent""#,
+        ]);
+        assert_eq!(resume("claude", "persistent"), [
+            "--config=model=old", "-c=model_reasoning_effort=low", "-c", "other=keep",
+            "--profile", "work", "--model", "new",
+        ]);
+        assert_eq!(resume("claude", "on").last().unwrap(), "on");
+        assert_eq!(resume("future", "high"), [
+            "--effort=low", "--config=model=old", "-c=model_reasoning_effort=low", "-c", "other=keep",
+            "--profile", "work", "--model", "new",
+        ]);
     }
 
     #[test]

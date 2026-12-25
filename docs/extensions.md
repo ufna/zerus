@@ -3,7 +3,7 @@
 Zerus ships trusted built-ins with separate capabilities for desktop
 presentation, Activity processing and provider integration. The host owns
 permissions and operations. Separately, people can install local JSON
-packages that select existing Overview metrics. Zerus never executes
+packages that select existing Overview metrics and session views. Zerus never executes
 package code.
 
 ## What a person can change
@@ -41,6 +41,17 @@ fingerprint. **Install** saves it on this device. Choose **Enable** and
 open **Overview** to see the counters. Disable hides them immediately.
 None of these operations starts a session or changes data collection.
 
+**Background view example** loads a [mixed package](../client/src/extensions/examples/background.json).
+It adds an attention counter to Overview and a **Background** filter
+below the standard Sessions controls. This view lists sessions reporting
+Background on computers with current data. Running a native turn or
+waiting for a decision takes precedence under the usual status rules.
+The host applies the existing machine, project, account, folder and search
+filters. Multiple packages requesting the view share one control.
+Removing the last contribution clears the view, preserving the open
+conversation and the narrower scopes. The view selection lasts for the
+mounted list. Restart and the native catalog priority hint use All.
+
 Use **Copy JSON** on a package to get its manifest without local state.
 Edit the ID to create a separate package, or increase the version to
 update the same package through Import. Review the replacement and its
@@ -51,7 +62,7 @@ that saved copy. Install, update and rollback always start disabled.
 
 ### Package format
 
-The [native validator](../client/src-tauri/src/settings/extension_packages/manifest.rs)
+The [shared Rust validator](../crates/extension-contract/src/lib.rs)
 accepts one JSON object of at most 64 KiB, with exactly the fields in the
 example. Both `schema` and `requires.extensions` are 1. Package IDs have
 at least two dot-separated labels and at most 96 ASCII bytes. Each label
@@ -60,10 +71,11 @@ and ends in a letter or digit. Contribution IDs are unique single labels.
 Versions contain three dot-separated unsigned 32-bit decimal integers
 without leading zeros. Updates compare these numerically.
 
-Declare one to four contributions, each with a distinct query. Each
-uses the `overview.metric/1` slot and the `selection` scope. The scope
-is the window's current Overview across all computers, including local
-marks. It cannot select another window, session or computer.
+Declare one to four contributions, each with a distinct query. The only
+scope is `selection`. The `overview.metric/1` slot uses the current
+window's Overview across all computers, including local marks.
+The `sessions.view/1` slot selects a host-defined filter in the current
+window. The package receives no rows, paths or computer identities.
 
 | Query | Required permission | Displayed total |
 | --- | --- | --- |
@@ -71,9 +83,11 @@ marks. It cannot select another window, session or computer.
 | `overview.active/1` | `overview.active.read/1` | Active |
 | `overview.all/1` | `overview.all.read/1` | All sessions |
 | `overview.offline/1` | `overview.offline.read/1` | Sessions without current data |
+| `sessions.background/1` | `sessions.view.render/1` | Background view in Sessions |
 
-List the slot once, then the queries in order in `requires.features`.
-List the matching permissions in the same order in `permissions`.
+List each distinct slot once in first occurrence order, then all the queries
+in contribution order in `requires.features`. List the corresponding
+permissions once each in first occurrence order in `permissions`.
 To customize the example, replace `overview.offline/1` in both features
 and contributions with `overview.active/1`, then replace the second
 permission with `overview.active.read/1`. No client rebuild is needed.
@@ -104,7 +118,7 @@ installed digest and any reviewed replacement before atomic publication.
 An unreadable or corrupt store leaves packages inactive and cannot be
 overwritten by importing another file. Built-in preferences remain separate.
 The [client](../client/src/extensions/packages.ts) subscribes only while
-Overview or Extensions is mounted. An event triggers a fresh native read.
+Sessions, Overview or Extensions is mounted. An event triggers a fresh native read.
 An event payload cannot authorize a package. A lost write reply prompts
 a fresh read without replaying the action.
 
@@ -294,6 +308,11 @@ WAL snapshots, mixed-version catch-up and 50,000 interleaved rows across
 Network fan-out and a sustained multi-computer workload still need separate
 qualification.
 
+The [local Activity summary](analytics.md#local-activity-summary) uses
+the same reader with a separate bounded projection. It only classifies
+event kinds and returns counts. A checkpoint pins the upper bound so
+newer events cannot extend a report already in progress.
+
 The existing worker runs on demand, independently of mounted rows. It
 creates no permanent live subscription. Untrusted processors, a general
 background event feed and automated actions remain out of scope.
@@ -312,6 +331,15 @@ selection checks. Registering a model source grants no launch, delivery,
 Fork, Resume or account-switch operation. The directory is a narrow input
 to a trusted Rust module, not a filesystem sandbox. The client cannot
 disable a provider that an active session depends on.
+
+The [account defaults readers](../src/providers/defaults.rs) decode the
+selected account's bounded settings text. The account host chooses the
+directory, reads the file and applies precedence. Codex honors the active
+TOML profile and falls back to root defaults for missing values.
+The separate [launch options](../src/providers/launch.rs) describe native
+scalar arguments for account defaults, resume and Teams. Hosts still decide
+which providers are allowed and when an existing override may be replaced.
+Reading a model catalog or settings file grants no launch authority.
 
 ### Protocol and public history
 

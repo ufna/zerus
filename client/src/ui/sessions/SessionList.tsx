@@ -1,3 +1,4 @@
+import { useSessionViews } from "../../extensions/sessionViews";
 import { shortSessionId } from "./session-address";
 import { ResizeHandle } from "../components/ResizeHandle";
 import { sessionTitle } from "../../store/rename";
@@ -51,7 +52,7 @@ import { accessibleText as creationText } from "./creations-ui";
 import { creationCount, creationFooter, creationStatusMenu } from "../../store/creations";
 import {
   now, selectedKey, setSelectedKey, setExpandedChildren, expandedChildren,
-  setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, search, setSearch, stripMode, setStripMode, STRIP_WIDTH,
+  setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, nativeStateFilter, search, setSearch, stripMode, setStripMode, STRIP_WIDTH,
   setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, folderFilter, setFolderFilter, setPage,
   multi, peek, setPeek, setSubagentOpen, sessionsWidth, menu, subagentOpen,
   revealing, setRevealing, setDetailTab, showLatestActivity,
@@ -100,6 +101,10 @@ const FILTERS: { id: StateFilter; icon: string; tip: string; count: () => string
   { id: "paused", icon: "paused", tip: trNoop("Saved sessions (paused or stopped)"), count: () => String(counts().paused) },
   { id: "archived", icon: "archived", tip: trNoop("Archive"), count: archiveCount, tipText: archiveTip },
 ];
+
+const backgroundFilter: (typeof FILTERS)[number] = {
+  id: "background", icon: "square-terminal", tip: trNoop("Background"), count: () => String(counts().background),
+};
 
 const filterTone = (id: StateFilter) => ({
   "t-attention": id === "attention" && counts().attention > 0,
@@ -620,6 +625,7 @@ function slideOpenLater(el: () => HTMLElement | undefined, width: () => number) 
 const publishDemand = demandWriter(value => catalogDemand(value));
 
 export function SessionList() {
+  const views = useSessionViews();
   compactNewChildren(hasParents);
   const refreshAccounts = () => { void openFilterAccounts().catch(() => {}); };
   onCleanup(cancelFilterAccountReads);
@@ -654,7 +660,7 @@ export function SessionList() {
       return;
     }
     publishDemand({
-      window: { filter: stateFilter(), query: search().trim(), accounts: [...accountFilterSet()], folder: folderFilter() },
+      window: { filter: nativeStateFilter(), query: search().trim(), accounts: [...accountFilterSet()], folder: folderFilter() },
       machines: machineFilter(), projects: projectFilter(), limit: demandLimit(),
     });
   });
@@ -882,6 +888,15 @@ export function SessionList() {
           <ScopeButton icon="projects" label="projects" selected={projectFilter()} set={setProjectFilter} choices={projectChoices()} />
           <ScopeButton icon="accounts" label="accounts" selected={selectedFilterAccounts().map((a) => a.id)} set={chooseFilterAccounts} choices={accountChoices()} total={[...pickerCounts().account.values()].reduce((n, v) => n + v, 0)} open={refreshAccounts} />
         </div>
+        <Show when={views.background()}>{sources =>
+          <div class="filter-chips">
+            <button class="fchip session-view" classList={{ on: stateFilter() === "background" }}
+              aria-pressed={stateFilter() === "background"} data-tip={tr("Background sessions on connected computers") + "\n" + sources()}
+              onClick={() => stateFilter() === "background" ? views.clear() : setStateFilter("background")}>
+              <Icon name="square-terminal" size={14} />{tr("Background")}<span class="tabular">{counts().background}</span>
+            </button>
+          </div>
+        }</Show>
         <FilterChips />
         <Show when={stateFilter() !== "archived" && hiddenFormerParentKey()}>
           <div class="filter-chips"><button class="fchip-sel" onClick={() => setHiddenFormerParentKey(undefined)}>{tr("Show hidden parent container")}</button></div>
@@ -1228,7 +1243,8 @@ function Strip(props: { onEnter: () => void; onToggle: () => void; onGitRows: (r
   // The active filter plus the first of attention, active, all that is not checked and has sessions.
   const shown = createMemo(() => {
     const urgent = (["attention", "active", "all"] as StateFilter[]).find((id) => id !== stateFilter() && (id === "all" || Number(FILTERS.find((f) => f.id === id)!.count()) > 0));
-    return FILTERS.filter((f) => f.id === stateFilter() || f.id === urgent);
+    const filters = stateFilter() === "background" ? [...FILTERS, backgroundFilter] : FILTERS;
+    return filters.filter((f) => f.id === stateFilter() || f.id === urgent);
   });
   return (
     <div class="strip-col" onPointerEnter={props.onEnter}>

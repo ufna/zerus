@@ -3,6 +3,7 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
 import * as bridge from "../../../bridge";
+import mixed from "../../../extensions/examples/background.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activePackages, packages, type InstalledPackage, type PackageChange, type PackageManifest,
   type PackageSnapshot } from "../../../extensions/packages";
@@ -39,6 +40,7 @@ async function mount(initial: InstalledPackage[] = []) {
     if (name === "extension_packages_list") return snapshot;
     if (name === "extension_package_preview") {
       if (payload.text === "invalid") throw "permissions";
+      if (payload.text.includes(mixed.id)) return { manifest: mixed, digest: "c".repeat(64) };
       return payload.text.includes("0.2.0") ? next : first;
     }
     if (name !== "extension_package_change") throw new Error(name);
@@ -126,5 +128,22 @@ it("cannot remove a changed installation with a stale dialog", async () => {
   await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(2));
   expect(button("Remove").disabled).toBe(true);
   button("Remove").click();
+  expect(mutations).toEqual([]);
+});
+
+it("reviews a mixed package with separate host labels and discards the old review on edit", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  button("Background view example").click();
+  expect(JSON.parse(host.querySelector("textarea")!.value)).toEqual(mixed);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  const labels = () => [...host.querySelectorAll("dialog li")].map(el => el.textContent);
+  expect(labels()).toEqual(["Needs attention", "Background sessions on connected computers"]);
+  button("Back").click();
+  button("Load example").click();
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  expect(labels()).toEqual(["Needs attention", "Sessions without current data"]);
   expect(mutations).toEqual([]);
 });
