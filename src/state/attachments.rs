@@ -3,7 +3,7 @@ use super::*;
 mod codex_queue;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use codex_queue::native_queue_snapshot;
-use codex_queue::{codex_queue_page, mark_native_consumed};
+use codex_queue::codex_queue_page;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::fs::OpenOptions;
 #[cfg(all(test, unix))]
@@ -281,11 +281,11 @@ pub(super) fn decorate(record:&Value,agent:&str,output:&mut Value) {
     output["attachment_messages"]=messages;
     output["receipt_projection"]=metadata;
     if record["agent"] == "codex" && agent.is_empty() && !string(record, "conversation_id").is_empty() {
-        match codex_queue_page(record, agent, "", receipt_index::PAGE_LIMIT) {
-            Ok((mut rows, meta)) => {
-                mark_native_consumed(&mut rows, &output["user_message_bodies"]);
-                output["codex_queued_messages"] = json!(rows);
-                output["codex_queue_projection"] = meta;
+        match codex_queue_page(record, agent, "", receipt_index::PAGE_LIMIT, Some(&output["user_message_bodies"])) {
+            Ok(page) => {
+                output["codex_task_queue_states"] = Value::Array(page.task_states);
+                output["codex_queued_messages"] = Value::Array(page.rows);
+                output["codex_queue_projection"] = page.metadata;
             }
             Err(_) => {
                 output["codex_queued_messages"] = json!([]);
@@ -326,9 +326,9 @@ pub(super) fn page_dispatch(args:&[String])->Result<i32> {
     }
     let limit = request.limit.unwrap_or(receipt_index::PAGE_LIMIT);
     if request.projection == "codex_queue" {
-        let (rows, metadata) = codex_queue_page(&record, &request.agent_id, &request.cursor, limit)?;
+        let page = codex_queue_page(&record, &request.agent_id, &request.cursor, limit, None)?;
         println!("{}", json!({"run_id":record["run_id"],"conversation_id":record["conversation_id"],
-            "codex_queued_messages":rows,"codex_queue_projection":metadata}));
+            "codex_queued_messages":page.rows,"codex_queue_projection":page.metadata}));
         return Ok(0);
     }
     if !request.projection.is_empty() { return Err("Unknown receipt projection".into()); }

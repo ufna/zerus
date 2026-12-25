@@ -8,12 +8,11 @@ fn uuid(value: &str) -> bool {
 
 /// A submitted native queue receipt proves queue acceptance. Its optional client
 /// identity comes only from the queue row, never from similar text in a turn.
-fn codex_queue_receipt(record: &Value, agent: &str, receipt: &Value) -> Option<Value> {
+fn queue_identity(record: &Value, agent: &str, receipt: &Value) -> Option<Value> {
     if record["agent"] != "codex"
         || !agent.is_empty()
         || !belongs(receipt, record, agent)
         || receipt["transport"] != "codex_queue"
-        || receipt["codex_outbox"] != true
         || receipt["first_message"] == true
         || receipt["run_id"] != record["run_id"]
         || string(record, "run_id").is_empty()
@@ -27,11 +26,27 @@ fn codex_queue_receipt(record: &Value, agent: &str, receipt: &Value) -> Option<V
     {
         return None;
     }
-    let mut row = json!({"type":"CodexQueueReceipt","source":"hgs_delivery","transport":"codex_queue",
-        "status":"submitted","request_id":receipt["request_id"],"message_id":receipt["request_id"],
-        "native_queued_message_id":receipt["native_queued_message_id"],"at":receipt["submitted_at"],
-        "run_id":receipt["run_id"],"conversation_id":receipt["conversation_id"],"detail":message_text(receipt),
-        "attachments":public_files(receipt)});
+    let mut row = json!({"request_id":receipt["request_id"],"native_queued_message_id":receipt["native_queued_message_id"],
+        "run_id":receipt["run_id"],"conversation_id":receipt["conversation_id"]});
+    if uuid(string(receipt, "codex_client_id")) {
+        row["codex_client_id"] = receipt["codex_client_id"].clone();
+    }
+    Some(row)
+}
+
+fn codex_queue_receipt(record: &Value, agent: &str, receipt: &Value) -> Option<Value> {
+    if receipt["codex_outbox"] != true {
+        return None;
+    }
+    let mut row = queue_identity(record, agent, receipt)?;
+    row["type"] = json!("CodexQueueReceipt");
+    row["source"] = json!("hgs_delivery");
+    row["transport"] = json!("codex_queue");
+    row["status"] = json!("submitted");
+    row["message_id"] = receipt["request_id"].clone();
+    row["at"] = receipt["submitted_at"].clone();
+    row["detail"] = json!(message_text(receipt));
+    row["attachments"] = json!(public_files(receipt));
     // Keep the original text for identity and expose the parsed answer for
     // display only on a receipt the question writer marked.
     if receipt["codex_answer"] == true {
@@ -40,10 +55,13 @@ fn codex_queue_receipt(record: &Value, agent: &str, receipt: &Value) -> Option<V
             row["question_replies"] = json!(replies);
         }
     }
-    if uuid(string(receipt, "codex_client_id")) {
-        row["codex_client_id"] = receipt["codex_client_id"].clone();
-    }
     Some(row)
+}
+
+pub(super) struct QueuePage {
+    pub rows: Vec<Value>,
+    pub metadata: Value,
+    pub task_states: Vec<Value>,
 }
 
 pub(super) fn codex_queue_page(
@@ -51,7 +69,8 @@ pub(super) fn codex_queue_page(
     agent: &str,
     cursor: &str,
     limit: usize,
-) -> Result<(Vec<Value>, Value)> {
+    live_bodies: Option<&Value>,
+) -> Result<QueuePage> {
     if record["agent"] != "codex" || !agent.is_empty() || !uuid(string(record, "conversation_id")) {
         return Err("Native queue history is unavailable for this target".into());
     }
@@ -59,6 +78,7 @@ pub(super) fn codex_queue_page(
     // versions. Its cursor advances across non-queue receipts as well.
     let (catalog, mut page) = receipt_index::scoped_page(record, agent, cursor, limit, false)?;
     let mut rows = Vec::new();
+    let mut tasks = Vec::new();
     let mut gaps = Vec::new();
     // Leave room in a Watch frame for the rest of the session. A single row
     // may exceed this budget; its entire original is bounded to 384 KiB.
@@ -79,18 +99,36 @@ pub(super) fn codex_queue_page(
                     }
                     encoded += bytes;
                     rows.push(row);
+                } else if live_bodies.is_some() && receipt.get("codex_outbox").is_none() {
+                    // Ordinary Send in a multi-task process already has a local
+                    // Activity row. Never publish another message or its contents.
+                    if let Some(identity) = queue_identity(record, agent, &receipt) {
+                        tasks.push(identity);
+                    }
                 }
             }
             Err(reason) => gaps.push(json!({"request_id":locator.id,"state":reason})),
         }
     }
+    // One bounded native read. Check duplicate identities across both routes.
+    let outbox_len = rows.len();
+    rows.append(&mut tasks);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     mark_native_queued(record, &mut rows);
+    if let Some(bodies) = live_bodies {
+        mark_native_consumed(&mut rows, bodies);
+    }
+    let mut task_states = rows.split_off(outbox_len);
+    task_states.retain(|row| row.get("native_queue_state").is_some());
     if !gaps.is_empty() {
         page.metadata["state"] = json!("partial");
     }
     page.metadata["gaps"] = json!(gaps);
-    Ok((rows, page.metadata))
+    Ok(QueuePage {
+        rows,
+        metadata: page.metadata,
+        task_states,
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -161,7 +199,7 @@ fn duplicate_identities(rows: &[Value], field: &str) -> HashSet<String> {
         .collect()
 }
 
-pub(super) fn mark_native_consumed(rows: &mut [Value], bodies: &Value) {
+fn mark_native_consumed(rows: &mut [Value], bodies: &Value) {
     let duplicate_clients = duplicate_identities(rows, "codex_client_id");
     let duplicate_offers = duplicate_identities(rows, "native_queued_message_id");
     for receipt in rows {
@@ -182,6 +220,12 @@ pub(super) fn mark_native_consumed(rows: &mut [Value], bodies: &Value) {
                     && body["type"] == "UserMessageBody"
                     && body["codex_client_id"] == client
                     && body["conversation_id"] == receipt["conversation_id"]
+                    && body
+                        .get("run_id")
+                        .is_none_or(|run| run == &receipt["run_id"])
+                    && body
+                        .get("turn_origin")
+                        .is_none_or(|origin| origin == "user")
                     && string(body, "agent_id").is_empty()
                     && body.get("origin").is_none()
                     && body.get("inherited_from").is_none()
@@ -197,6 +241,38 @@ pub(super) fn mark_native_consumed(rows: &mut [Value], bodies: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_queue_state_requires_native_identity_and_does_not_publish_an_outbox_copy() {
+        let thread = uuid::Uuid::new_v4().to_string();
+        let client = uuid::Uuid::new_v4().to_string();
+        let record = json!({"agent":"codex","conversation_id":thread,"run_id":"run"});
+        let receipt = json!({"status":"submitted","transport":"codex_queue","submitted_at":2.0,
+            "request_id":uuid::Uuid::new_v4().to_string(),"native_queued_message_id":uuid::Uuid::new_v4().to_string(),
+            "conversation_id":thread,"run_id":"run","text":"repeat","attachments":[]});
+        assert!(codex_queue_receipt(&record, "", &receipt).is_none());
+        let mut row = queue_identity(&record, "", &receipt).unwrap();
+        assert_eq!(row.as_object().unwrap().len(), 4);
+        let body = json!({"source":"codex_transcript","type":"UserMessageBody","conversation_id":thread,
+            "codex_client_id":client,"detail":"repeat"});
+        mark_native_consumed(std::slice::from_mut(&mut row), &json!([body]));
+        assert!(row.get("native_queue_state").is_none());
+        let mut saved = receipt.clone();
+        saved["codex_client_id"] = json!(client);
+        let mut row = queue_identity(&record, "", &saved).unwrap();
+        for (field, wrong) in [
+            ("run_id", "another"),
+            ("turn_origin", "timer"),
+            ("codex_client_id", "other"),
+        ] {
+            let mut invalid = body.clone();
+            invalid[field] = json!(wrong);
+            mark_native_consumed(std::slice::from_mut(&mut row), &json!([invalid]));
+            assert!(row.get("native_queue_state").is_none());
+        }
+        mark_native_consumed(std::slice::from_mut(&mut row), &json!([body]));
+        assert_eq!(row["native_queue_state"], "consumed");
+    }
+
     #[test]
     fn native_codex_queue_preserves_legacy_text_without_assigning_a_turn() {
         let thread = uuid::Uuid::new_v4().to_string();

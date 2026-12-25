@@ -3580,8 +3580,8 @@ fn submit_core(
             }
             let id = queue.offer()?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if mode == SendMode::CodexQueue {
-                if let Some(client_id) = queue.client_id(&id) { receipt["codex_client_id"] = json!(client_id); }
+            if let Some(client_id) = queue.client_id(&id) {
+                receipt["codex_client_id"] = json!(client_id);
             }
             receipt["native_queued_message_id"] = json!(id);
             receipt["status"] = json!("submitted");

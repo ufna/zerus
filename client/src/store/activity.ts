@@ -291,12 +291,15 @@ export function createActivity(port: ActivityPort) {
     return receipt;
   }
   function displayedReceipts() {
-    const current = transcriptSummary(), page = receiptPage(), t = target();
-    const recent = current?.codex_queued_messages;
-    if (!current || !Array.isArray(recent)) return current;
-    const live = current === currentSummary()
-      && (!t?.runId || current.run_id === t.runId)
-      && (!t?.conversationId || current.conversation_id === t.conversationId);
+    const snapshot = transcriptSummary(), page = receiptPage(), t = target();
+    if (!snapshot) return;
+    const live = snapshot === currentSummary()
+      && (!t?.runId || snapshot.run_id === t.runId)
+      && (!t?.conversationId || snapshot.conversation_id === t.conversationId);
+    const current = !live && snapshot.codex_task_queue_states
+      ? { ...snapshot, codex_task_queue_states: undefined } : snapshot;
+    const recent = current.codex_queued_messages;
+    if (!Array.isArray(recent)) return current;
     // Retained transcript and earlier pages can preserve their receipts.
     // Only this follow's current snapshot describes the live native queue.
     const first = live ? recent : recent.map(historicalReceipt);

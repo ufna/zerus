@@ -133,6 +133,38 @@ class FakeNativeTaskQueue(unittest.TestCase):
                          [f'{command} {account}' for command in ('--version', 'queue --help', 'queue')])
         self.assertEqual(self.received(), b'')
 
+    def test_ordinary_queue_state_follows_the_native_client_without_an_outbox_copy(self):
+        account = self.prepare_queue()
+        db = sqlite3.connect(account / 'queue_1.sqlite', isolation_level=None)
+        self.addCleanup(db.close)
+        db.executescript('PRAGMA journal_mode=WAL; CREATE TABLE queued_items('
+                         'id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);')
+        client = str(uuid.uuid4())
+        db.execute('INSERT INTO queued_items VALUES(?,?,?)', (self.queue_id, self.conversation_id,
+                   json.dumps({'UserInput': {'client_id': client}})))
+        request = self.payload(text='Exact message for the original private task')
+        receipt = self.send(request)
+        identity = dict(request_id=request['request_id'], run_id=self.run_id, conversation_id=self.conversation_id,
+                        native_queued_message_id=self.queue_id, codex_client_id=client)
+
+        def states():
+            view = self.inspect_once()
+            self.assertEqual(view['codex_queued_messages'], [])
+            return view['codex_task_queue_states']
+
+        self.assertEqual(states(), [dict(identity, native_queue_state='queued')])
+        db.execute('DELETE FROM queued_items WHERE id=?', (self.queue_id,))
+        self.assertEqual(states(), [])
+        self.transcript = account / 'sessions' / f'rollout-{self.conversation_id}.jsonl'
+        for observed in (str(uuid.uuid4()), client):
+            self.append(dict(type='event_msg', payload=dict(type='item_completed', thread_id=self.conversation_id,
+                turn_id=str(uuid.uuid4()), completed_at_ms=int(time.time()*1000),
+                item=dict(type='UserMessage', id=str(uuid.uuid4()), client_id=observed,
+                          content=[dict(type='text', text=request['text'])]))))
+            self.assertEqual(states(), [dict(identity, native_queue_state='consumed')] if observed == client else [])
+        self.assertEqual(self.send(request), receipt)
+        self.assertEqual(self.received(), b'')
+
     def test_pending_peer_queue_needs_the_exact_native_offer_and_thread(self):
         account = self.prepare_queue()
         self.record.update(activity='busy', phase='tool', main_done=False)

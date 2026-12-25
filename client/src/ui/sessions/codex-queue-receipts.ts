@@ -12,6 +12,23 @@ const sameScope = (a: ActivityEvent, b: ActivityEvent) => a.run_id === b.run_id 
 const mainPrompt = (event: ActivityEvent) => event.type === "UserPromptSubmit" && !event.origin && !event.inherited_from
   && (!event.agent_id || event.agent_id === "main") && (!event.turn_origin || event.turn_origin === "user");
 
+/** A multi-task Send has a local row, separate from the busy outbox. The
+ * queue ID on the row only proves admission. Never infer consumption from
+ * a nearby prompt, a reply, or absence from the bounded native snapshot. */
+export function taskQueueState(row: LocalMessage, summary?: Record<string, unknown>): "queued" | "consumed" | undefined {
+  const states = summary?.codex_task_queue_states;
+  if (!Array.isArray(states) || states.length > 100 || !summary || !uuid(row.id) || !uuid(row.codex_task_queue_id)
+    || !row.run_id || !row.conversation_id || row.run_id !== summary.run_id || row.conversation_id !== summary.conversation_id
+    || row.status !== "sent" || row.uncertain || row.message_id !== row.id) return;
+  const matches = states.filter(state => obj(state)
+    && (state.request_id === row.id || state.native_queued_message_id === row.codex_task_queue_id));
+  const state = matches.length === 1 ? matches[0] : undefined;
+  if (!state || !sameScope(state, summary) || state.request_id !== row.id
+    || state.native_queued_message_id !== row.codex_task_queue_id || !uuid(state.codex_client_id)
+    || states.some(other => other !== state && other?.codex_client_id === state.codex_client_id)) return;
+  if (state.native_queue_state === "queued" || state.native_queue_state === "consumed") return state.native_queue_state;
+}
+
 export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summary: Record<string, unknown> | undefined,
   local: readonly LocalMessage[], validFiles: (request: string, files: unknown) => boolean, pending?: ReadonlySet<string>): readonly ActivityEvent[] {
   const receipts = new Map<string, ActivityEvent>();

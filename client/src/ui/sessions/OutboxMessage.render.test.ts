@@ -254,6 +254,8 @@ it("distinguishes confirmed queue admission, terminal submission and native hist
   const local: LocalItem = { id: "m", stamp: "Sent", sent: true, error: "", uncertain: false, actions: [], inspectLabel: "", available: [] };
   const rows: Partial<ActivityItem>[] = [
     { local: { ...local, transport: "codex-queue", stampHint: "Accepted into the Codex queue" } },
+    { local: { ...local, transport: "codex-queue", codexQueueState: "queued" } },
+    { local: { ...local, transport: "codex-queue", codexQueueState: "consumed" } },
     { local: { ...local, transport: "terminal", stampHint: "Submitted to terminal" } },
     { receipt: "Sent", terminalReceipt: true }, { receipt: "Sent" },
   ];
@@ -262,7 +264,9 @@ it("distinguishes confirmed queue admission, terminal submission and native hist
     item: { id: String(i), kind: "user", at: "14:30", ...row },
   })), host);
   expect([...host.querySelectorAll<HTMLElement>("[data-delivery]")].map(e => [e.dataset.delivery, e.textContent])).toEqual([
-    ["waiting", "Queued in Codex"], ["sent", "Sent to terminal"], ["sent", "Sent to terminal"], ["sent", "Sent"],
+    ["sent", "Sent"], ["waiting", "Queued in Codex"], ["sent", "Received by Codex"],
+    ["sent", "Sent to terminal"], ["sent", "Sent to terminal"], ["sent", "Sent"],
   ]);
-  expect(host.querySelectorAll(".act-time")).toHaveLength(4);
+  expect(host.querySelector<HTMLElement>("[data-delivery]")?.title).toBe("Accepted into the Codex queue");
+  expect(host.querySelectorAll(".act-time")).toHaveLength(rows.length);
 });

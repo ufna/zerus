@@ -3257,8 +3257,15 @@ terminal send, hover over **Sent** to see the time of a matching Codex input.
 An ordinary send routed to a Codex task queue can also have an independent
 input with no request ID. If the next row is a unique, complete text match
 in the same run and conversation within ten seconds, expand **Codex input**
-to inspect it. The original keeps its own queue status. Ambiguous repeats
-remain separate.
+to inspect it. Ambiguous repeats remain separate.
+
+On the original message, **Queued in Codex** and the clock require a live
+queue entry for that request in the same run and conversation. **Received by
+Codex** requires the native queue entry's client ID to identify a unique
+user input in that conversation. When only queue admission is known,
+including on older sends, **Sent** shows the handoff and its tooltip gives
+the route. A similar prompt, a reply or context compaction alone cannot
+confirm receipt. These status changes never resend the message.
 
 Diagnostic screen samples keep only the latest private
 `input_diagnostics/codex.json` or `claude.json` under the session state directory.

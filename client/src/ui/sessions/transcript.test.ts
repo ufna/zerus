@@ -1686,6 +1686,37 @@ it("keeps one visible copy beside an unbound Codex terminal receipt without clai
   expect(original(build([native], [receipt, { ...receipt, request_id: "another-request" }]))).not.toHaveProperty("compactTerminalReceipt");
 });
 
+it("refreshes only the exact task queue stamp across input, replies, compaction and missing snapshots", () => {
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29b";
+  const send = local("sent", false, { ...scope, id: request, source: "zerus_outbox", text: "Check the build",
+    submitted_at: 100, message_id: request, codex_task_queue_id: "78456006-9c7c-4ee9-bab7-893489a3a29c" });
+  const queued = { ...scope, request_id: request, native_queued_message_id: send.codex_task_queue_id,
+    codex_client_id: "78456006-9c7c-4ee9-bab7-893489a3a29d", native_queue_state: "queued" };
+  const native: ActivityEvent = { run_id: scope.run_id, type: "UserPromptSubmit", seq: 10, at: 104,
+    codex_activity_turn: "native-turn", message_text: send.text, detail: send.text, message_text_truncated: false };
+  const reply = { ...scope, type: "Stop", seq: 11, at: 108, detail: "Done" };
+  const p = createTranscriptProjection();
+  const build = (states?: unknown[], events: ActivityEvent[] = [native, reply]) =>
+    p.build(events, { ...scope, phase: "compacting", codex_task_queue_states: states }, [send], [], [], { terminalScope: scope });
+  const check = (states: unknown[] | undefined, expected: string | undefined) => {
+    const rows = build(states);
+    expect(rows.filter(item => item.id === "local-" + request)).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: "local-" + request, local: { stamp: "Sent", codexQueueState: expected } });
+    expect(rows[1]).toMatchObject({ id: "s10", compactNativeInput: "codex" });
+  };
+  expect(build([queued], [])[0]).toMatchObject({ local: { codexQueueState: "queued" } });
+  check([queued], "queued");
+  check([{ ...queued, native_queue_state: "consumed" }], "consumed");
+  check(undefined, undefined);
+  check([], undefined);
+  check([queued, queued], undefined);
+  for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { request_id: "other" },
+    { native_queued_message_id: "other" }, { codex_client_id: undefined }, { native_queue_state: "bogus" }]) {
+    check([{ ...queued, ...change }], undefined);
+  }
+});
+
 it("folds only an adjacent, unique, complete Codex input after an acknowledged task queue send", () => {
   const scope = { run_id: "run", conversation_id: "conversation" };
   const request = "78456006-9c7c-4ee9-bab7-893489a3a29b";

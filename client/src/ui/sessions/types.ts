@@ -243,6 +243,7 @@ export interface LocalItem {
   stampHint?: string;
   sent?: boolean;
   transport?: "codex-queue" | "terminal";
+  codexQueueState?: "queued" | "consumed";
   /** A failed row's error line. */
   error: string;
   uncertain: boolean;
