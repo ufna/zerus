@@ -170,7 +170,7 @@ longer verify the selected parent session.
 | Counter | Activity event types |
 |---|---|
 | Prompts | `UserPromptSubmit` |
-| Replies | `AgentMessage` |
+| Replies | `AgentMessage` and `Stop` events displayed as assistant messages in Activity |
 | Tool events | `PreToolUse`, `PostToolUse`, `PostToolUseFailure` |
 | Other events | All other eligible types, including turn and permission events |
 

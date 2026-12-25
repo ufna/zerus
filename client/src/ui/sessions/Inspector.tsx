@@ -32,6 +32,7 @@ import { sessionUsageView } from "./session-usage-ui";
 import { planOrder, type PlanPart } from "../../extensions/layouts";
 import { useInspectorPackages } from "../../extensions/inspectorPackages";
 import { activityBreakdown } from "../../extensions/activityBreakdown";
+import { messageRole } from "./transcript";
 import { PackageActivity } from "./PackageActivity";
 import { PackageProgress, PackageSubagents } from "./SessionPackageCards";
 import { inspectorCards } from "./inspector-cards";
@@ -145,6 +146,9 @@ function PlanAgents() {
       if (!event || event.inherited_from !== undefined ||
           (event.run_id !== undefined && event.run_id !== scope.runId) ||
           (event.conversation_id !== undefined && event.conversation_id !== scope.conversationId)) return;
+      // Some providers carry their final reply on Stop. Use the same
+      // distinction as Activity without passing a message to the processor.
+      if (event.type === "Stop" && messageRole(event) === "assistant") return "AgentMessage";
       return event.type;
     });
   };

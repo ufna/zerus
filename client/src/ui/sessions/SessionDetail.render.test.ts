@@ -484,6 +484,15 @@ it("observes only the granted loaded Activity window, including replacements and
   send("event", { id: reply.id, rev: 1, event: reply });
   expect(counts()).toEqual(["1", "0", "2", "1"]);
   expect(scan).toHaveBeenCalledTimes(2);
+  send("replace", { events: [
+    { seq: 1, type: "Stop", source: "claude_transcript", detail: "Private final answer" },
+    { seq: 2, type: "Stop", source: "claude_hooks" },
+    { seq: 3, type: "Stop", detail: "Private child answer", agent_id: "child" },
+    { seq: 4, type: "Stop", detail: "Private peer message", origin: "peer_message" },
+    { seq: 5, type: "Stop", detail: "Private parent answer", inherited_from: "parent" },
+  ] });
+  expect(counts()).toEqual(["0", "1", "0", "3"]);
+  expect(card()!.textContent).not.toMatch(/private/i);
   send("replace", { events: [{ seq: 10, type: "Inherited" }] });
   expect(card()).toBeNull();
   send("events", { events: [{ seq: 11, type: "AgentMessage" }] });
