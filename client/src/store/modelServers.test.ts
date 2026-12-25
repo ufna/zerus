@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createRoot } from "solid-js";
-import { createModelServers, INTERVAL, MAX_READS, UP_POLL, type Clock, type Port } from "./modelServers";
+import { CATALOG_INTERVAL, createModelServers, INTERVAL, MAX_READS, SETTLE_POLL, type Clock, type Port } from "./modelServers";
 import type { ModelServer, ModelServerStatus } from "../bridge";
 
 // Qt's ModelServers::Controller over client/core's hgs calls.
@@ -21,8 +21,12 @@ function fixture(over: Partial<Port> = {}) {
   const calls: string[] = [];
   const pending: (() => void)[] = [];
   let now = 1_000;
-  const timers: { every?: () => void; after: (() => void)[] } = { after: [] };
-  const clock: Clock = { now: () => now, every: (_ms, run) => { timers.every = run; return () => { timers.every = undefined; }; }, after: (_ms, run) => { timers.after.push(run); } };
+  const timers = { every: new Map<() => void, number>(), after: [] as (() => void)[] };
+  const clock: Clock = {
+    now: () => now,
+    every: (ms, run) => { timers.every.set(run, ms); return () => timers.every.delete(run); },
+    after: (_ms, run) => { timers.after.push(run); },
+  };
   const port: Port = {
     list: async () => { calls.push("list"); return [server("a"), server("b"), server("c")]; },
     status: (name) => { calls.push(`status ${name}`); return new Promise((resolve) => pending.push(() => resolve(status([{ name: "m", state: "running" }])))); },
@@ -43,11 +47,11 @@ function fixture(over: Partial<Port> = {}) {
 }
 
 describe("model servers", () => {
-  it("shares the rail read with Settings and keeps unchanged server identities", async () => {
+  it("shares discovery with Settings and keeps unchanged server identities", async () => {
     const { store, calls } = fixture();
-    const rail = store.refreshList();
-    expect(store.refreshList()).toBe(rail);
-    await rail;
+    const discovery = store.refreshList();
+    expect(store.refreshList()).toBe(discovery);
+    await discovery;
     expect(calls).toEqual(["list"]);
     const first = store.server("a");
     await store.refreshList();
@@ -60,7 +64,7 @@ describe("model servers", () => {
     await store.refreshList();
     expect(store.available()).toBe(true);
     expect(calls).toEqual(["list"]);
-    store.setActive(true);
+    const release = store.watchStatus();
     expect(calls.filter((c) => c.startsWith("status"))).toHaveLength(MAX_READS);
     expect(store.entry("c").reading).toBe(true);
     store.refreshStatus("a");
@@ -69,10 +73,9 @@ describe("model servers", () => {
     expect(calls).toContain("status c");
     expect(store.entry("a").known).toBe(true);
     expect(store.entry("a").status?.running).toBe(1);
-    expect(timers.every).toBeTypeOf("function");
-    store.setActive(false);
-    expect(timers.every).toBeUndefined();
-    void INTERVAL;
+    expect([...timers.every.values()]).toEqual([INTERVAL, CATALOG_INTERVAL]);
+    release();
+    expect(timers.every.size).toBe(0);
   });
 
   it("an hgs without model servers lists none, so there is no tab", async () => {
@@ -82,19 +85,74 @@ describe("model servers", () => {
     expect(store.available()).toBe(false);
   });
 
-  it("Up detaches, then reads its own outcome until it ends", async () => {
-    const { store, calls, timers } = fixture({ status: async () => status() });
-    await store.refreshList();
+  it("does not restore a deleted server from an older discovery", async () => {
+    let finish!: (servers: ModelServer[]) => void;
+    const { store } = fixture({ list: () => new Promise(resolve => { finish = resolve; }) });
+    const pending = store.refreshList();
+    await store.remove("a");
+    finish([server("a")]);
+    await pending;
+    expect(store.available()).toBe(false);
+  });
+
+  it("shares catalog usage only for visible cards and always reads fresh for confirmation", async () => {
+    let calls = 0;
+    const { store } = fixture({ sessions: async () => { calls++; return {}; } });
+    const first = store.watchStatus();
+    const second = store.watchStatus();
+    const snapshot = store.catalogSessions("a", 1000);
+    first();
+    expect(store.catalogSessions("a", 1000 + CATALOG_INTERVAL)).toBe(snapshot);
+    await store.sessions("a");
+    expect(calls).toBe(2);
+    second();
+    const release = store.watchStatus();
+    expect(store.catalogSessions("a", 1000 + CATALOG_INTERVAL)).not.toBe(snapshot);
+    expect(calls).toBe(3);
+    release();
+  });
+
+  it("shares discovery and timers until the final reader leaves, including settling polls", async () => {
+    const { store, timers, calls, pending } = fixture({ variant: async () => null });
+    const list = store.refreshList();
+    const first = store.watchStatus();
+    await list;
+    const second = store.watchStatus();
+    expect(calls).toEqual(["list", "status a", "status b"]);
+    first();
+    first();
+    await store.variant("a", "m", "medium", false);
+    expect([...timers.every.values()]).toEqual([INTERVAL, CATALOG_INTERVAL, SETTLE_POLL]);
+    second();
+    expect(timers.every.size).toBe(0);
+    for (const resolve of pending) resolve();
+    await tick();
+    expect(store.entry("a").known).toBe(false);
+    expect(calls).toEqual(["list", "status a", "status b"]);
+    const release = store.watchStatus();
+    expect(calls.filter(c => c === "status a")).toHaveLength(2);
+    release();
+  });
+
+  it("Up detaches and retains its own outcome after the last reader leaves", async () => {
+    const { store, calls, timers, pending } = fixture();
+    const release = store.watchStatus();
+    await tick();
+    pending.shift()!();
+    await tick();
+    expect(store.entry("a").known).toBe(true);
     store.up("a", "m");
+    release();
     expect(store.upRunning("a", "m")).toBe(true);
     store.up("a", "m");
     await tick();
     expect(calls.filter((c) => c === "up a m")).toHaveLength(1);
     expect(store.notice()?.text).toBe("Starting m on a. The result will appear here when the command finishes.");
-    void UP_POLL;
     for (const fire of timers.after.splice(0)) fire();
     await tick();
     expect(calls).toContain("up-result r1 false");
+    expect(calls.filter(c => c === "status a")).toHaveLength(1);
+    expect(store.entry("a").known).toBe(false);
     expect(store.upRunning("a", "m")).toBe(false);
     expect(store.notice()).toEqual({ text: "The start command for m on a finished with exit code 0. It will not run again automatically.", error: false });
   });
@@ -112,8 +170,8 @@ describe("model servers", () => {
   it("stops queued status reads when the tab closes", async () => {
     const { store, calls, pending } = fixture();
     await store.refreshList();
-    store.setActive(true);
-    store.setActive(false);
+    const release = store.watchStatus();
+    release();
     for (const finish of pending) finish();
     await tick();
     expect(calls).not.toContain("status c");
@@ -147,4 +205,50 @@ describe("model servers", () => {
     expect(calls.at(-1)).toBe("session codex /work/app small a small");
     expect(store.notice()?.text).toBe("Starting small on a with codex…");
   });
+});
+
+it("keeps a pending session read across page churn but discards hidden results", async () => {
+  let calls = 0;
+  let finish!: (users: Record<string, string[]>) => void;
+  const { store } = fixture({ sessions: () => {
+    calls++;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const start = store.watchStatus();
+  await tick();
+  const first = store.catalogSessions("a", 1000);
+  start();
+  for (let i = 1; i <= 20; i++) {
+    const stop = store.watchStatus();
+    await tick();
+    expect(store.catalogSessions("a", 1000 + i * INTERVAL)).toBe(first);
+    stop();
+  }
+  expect(calls).toBe(1);
+  finish({});
+  await first;
+  const stop = store.watchStatus();
+  expect(store.catalogSessions("a", 1000)).not.toBe(first);
+  expect(calls).toBe(2);
+  stop();
+  finish({});
+});
+
+it("coalesces repeated reactivation into a single new discovery after an obsolete read", async () => {
+  const reads: ((list: ModelServer[]) => void)[] = [];
+  const { store } = fixture({ list: () => new Promise(resolve => reads.push(resolve)) });
+  const first = store.refreshList();
+  for (let i = 0; i < 50; i++) {
+    store.suspendDiscovery();
+    expect(store.refreshList()).toBe(first);
+  }
+  expect(reads.length).toBe(1);
+  reads.shift()!([server("obsolete")]);
+  await tick();
+  expect(store.listed()).toBe(false);
+  expect(store.available()).toBe(false);
+  expect(reads.length).toBe(1);
+  reads.shift()!([server("current")]);
+  await first;
+  expect(store.servers().map(s => s.name)).toEqual(["current"]);
 });

@@ -10,6 +10,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::time::Duration;
 
+mod history;
+
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
@@ -612,41 +614,6 @@ fn bounded_line(
     }
 }
 
-fn text_parts(value: &Value, allowed: &[&str]) -> String {
-    if let Some(text) = value.as_str() {
-        return text.to_owned();
-    }
-    value
-        .as_array()
-        .map(|parts| {
-            parts
-                .iter()
-                .filter(|part| allowed.contains(&string(part, "type")))
-                .filter_map(|part| part["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
-/// Complete raw-string local-command/stdout envelopes without human-origin
-/// evidence, matched before pasted content is unwrapped. Explicit human-origin
-/// records, structured content and pasted wrappers are not rejected here.
-/// An identical raw literal without origin evidence is inherently ambiguous and
-/// is filtered too; independently recorded hook user rows remain separate.
-fn claude_local_command(event: &Value) -> bool {
-    static COMMAND: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    const OUTPUT: (&str, &str) = ("<local-command-stdout>", "</local-command-stdout>");
-    let Some(text) = event["message"]["content"].as_str() else { return false };
-    if event["origin"]["kind"] == "human" {
-        return false;
-    }
-    let output = text.strip_prefix(OUTPUT.0).and_then(|rest| rest.strip_suffix(OUTPUT.1))
-        .is_some_and(|body| !body.contains(OUTPUT.0) && !body.contains(OUTPUT.1));
-    output || COMMAND.get_or_init(|| Regex::new(
-        r"\A<command-name>[^<]*</command-name>\s*<command-message>[^<]*</command-message>\s*<command-args>[^<]*</command-args>\z",
-    ).unwrap()).is_match(text)
-}
 fn public_user(text: &str) -> bool {
     let text = text.trim_start();
     ![
@@ -662,197 +629,11 @@ fn public_user(text: &str) -> bool {
     .any(|prefix| text.starts_with(prefix))
 }
 
-fn extract_agy_user_request(raw: &str) -> String {
-    if let Some(start) = raw.find("<USER_REQUEST>") {
-        let after = &raw[start + "<USER_REQUEST>".len()..];
-        if let Some(end) = after.find("</USER_REQUEST>") {
-            return after[..end].trim().to_owned();
-        }
-    }
-    // Strip trailing metadata tags if present without <USER_REQUEST>.
-    let trimmed = raw
-        .split("<ADDITIONAL_METADATA>")
-        .next()
-        .unwrap_or(raw)
-        .split("<USER_SETTINGS_CHANGE>")
-        .next()
-        .unwrap_or(raw);
-    trimmed.trim().to_owned()
-}
-
 pub(super) fn provider_event(agent: &str, event: &Value) -> Option<(Value, &'static str)> {
-    let agy_step_id = if agent == "agy" {
-        event["step_index"]
-            .as_u64()
-            .map(|n| format!("agy-step-{n}"))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let (role, text, id, at, source) = match agent {
-        "agy" => {
-            let at = timestamp(&event["created_at"]);
-            match (string(event, "source"), string(event, "type")) {
-                ("USER_EXPLICIT", "USER_INPUT") => (
-                    "user",
-                    extract_agy_user_request(string(event, "content")),
-                    agy_step_id.as_str(),
-                    at,
-                    "agy_transcript",
-                ),
-                ("MODEL", "PLANNER_RESPONSE") => (
-                    "assistant",
-                    string(event, "content").trim().to_owned(),
-                    agy_step_id.as_str(),
-                    // `agy` stamps `created_at` at whole-second turn start; bump
-                    // same-second replies past UserPromptSubmit hooks.
-                    if at > 0.0 && at.fract() == 0.0 {
-                        at + 0.95
-                    } else {
-                        at
-                    },
-                    "agy_transcript",
-                ),
-                _ => return None,
-            }
-        }
-        "kimi" => {
-            if string(event, "type") != "agent.message.appended"
-                || !["", "main"].contains(&string(event, "agentId"))
-            {
-                return None;
-            }
-            let message = &event["message"]["message"];
-            let role = match string(message, "role") {
-                "user" => "user",
-                "assistant" => "assistant",
-                _ => return None,
-            };
-            (
-                role,
-                text_parts(&message["content"], &["text"]),
-                string(&event["message"]["meta"], "messageId"),
-                number(event, "time") / 1000.0,
-                "kimi_wire",
-            )
-        }
-        // Hgs writes a Hermes session's turns in Claude's format.
-        "claude" | "hermes" => {
-            // A compaction summary is Claude's own context, written as a user turn.
-            if event["isMeta"] == true || event["isSidechain"] == true || event["isCompactSummary"] == true {
-                return None;
-            }
-            let role = match string(event, "type") {
-                "user" => "user",
-                "assistant" => "assistant",
-                _ => return None,
-            };
-            let message = &event["message"];
-            // Claude records finished background work as a system "user" turn.
-            if string(message, "role") != role
-                || ["task-notification", "peer"].contains(&string(&event["origin"], "kind"))
-                || (role == "user"
-                    && (journal::system_prompt(&text_parts(&message["content"], &["text"])).is_some()
-                        || claude_local_command(event)))
-            {
-                return None;
-            }
-            (
-                role,
-                journal::pasted_text(&text_parts(&message["content"], &["text"])).into_owned(),
-                string(event, "uuid"),
-                timestamp(&event["timestamp"]),
-                "claude_transcript",
-            )
-        }
-        "codex" => {
-            let payload = &event["payload"];
-            if string(event, "type") == "event_msg" && string(payload, "type") == "item_completed" {
-                let item = &payload["item"];
-                if ["analysis", "summary"].contains(&string(item, "phase")) {
-                    return None;
-                }
-                let role = match string(item, "type") {
-                    "UserMessage" => "user",
-                    "AgentMessage" => "assistant",
-                    _ => return None,
-                };
-                let at = if number(payload, "completed_at_ms") > 0.0 {
-                    number(payload, "completed_at_ms") / 1000.0
-                } else {
-                    timestamp(&event["timestamp"])
-                };
-                (
-                    role,
-                    text_parts(
-                        &item["content"],
-                        &["text", "input_text", "output_text", "Text"],
-                    ),
-                    string(item, "id"),
-                    at,
-                    "codex_transcript",
-                )
-            } else if string(event, "type") == "event_msg"
-                && ["user_message", "agent_message"].contains(&string(payload, "type"))
-                && !["analysis", "summary"].contains(&string(payload, "phase"))
-            {
-                let role = if string(payload, "type") == "user_message" {
-                    "user"
-                } else {
-                    "assistant"
-                };
-                (
-                    role,
-                    string(payload, "message").to_owned(),
-                    string(payload, "id"),
-                    timestamp(&event["timestamp"]),
-                    "codex_transcript",
-                )
-            } else if string(event, "type") == "response_item"
-                && string(payload, "type") == "message"
-                && string(payload, "role") == "user"
-            {
-                (
-                    "user",
-                    text_parts(&payload["content"], &["input_text", "text"]),
-                    string(payload, "id"),
-                    timestamp(&event["timestamp"]),
-                    "codex_transcript",
-                )
-            } else if string(event, "type") == "response_item"
-                && string(payload, "type") == "message"
-                && string(payload, "role") == "assistant"
-                && ["", "final", "commentary"].contains(&string(payload, "channel"))
-                && ["", "final", "final_answer", "commentary"].contains(&string(payload, "phase"))
-            {
-                (
-                    "assistant",
-                    text_parts(&payload["content"], &["output_text", "text"]),
-                    string(payload, "id"),
-                    timestamp(&event["timestamp"]),
-                    "codex_transcript",
-                )
-            } else {
-                return None;
-            }
-        }
-        // Qwen Code 0.27.4's chat log: the person's prompt (`real_user`) and
-        // the model's reply, without its thoughts or tool calls.
-        "qwen" => {
-            let role = match (string(event, "type"), string(event, "provenance")) {
-                ("user", "real_user") => "user",
-                ("assistant", _) => "assistant",
-                _ => return None,
-            };
-            let parts = event["message"]["parts"].as_array().cloned().unwrap_or_default();
-            let texts = parts.iter().filter(|part| part["thought"] != true).filter_map(|part| part["text"].as_str());
-            // The person's prompt is its first part: Qwen Code appends the
-            // contents of @-referenced files as further parts.
-            let text = if role == "user" { texts.take(1).collect::<String>() } else { texts.collect::<Vec<_>>().join("") };
-            (role, text, string(event, "uuid"), timestamp(&event["timestamp"]), "qwen_transcript")
-        }
-        _ => return None,
-    };
+    let decoder = history::get(agent)?;
+    let history::Message { role, text, id, at } = (decoder.read)(event)?;
+    let role = role.as_str();
+    let source = decoder.source;
     if text.trim().is_empty() || (role == "user" && !public_user(&text)) {
         return None;
     }

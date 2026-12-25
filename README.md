@@ -108,9 +108,10 @@ with a local model, or the [OpenCode native adapter](docs/opencode.md).
 
 ### Built-in extensions
 
-In **Settings → Extensions**, choose whether this device shows token reports
-and media previews in agent replies. Both are on by default. Turning off
-the report leaves collection and stored history unchanged.
+In **Settings → Extensions**, choose which Overview cards, media previews,
+model server controls and token reports to show on this device. All six
+features are on by default. Hiding them preserves sessions, services,
+collection and stored history.
 [Built-in extension contracts and lifecycle](docs/extensions.md).
 
 ### Voice control across agents and devices

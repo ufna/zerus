@@ -55,13 +55,14 @@ describe("agent-named media", () => {
     expect(toolMedia([{ tool: "read", detail: "<path>D:\\x\\shot.png</path>\n<type>image</type>" }])).toEqual(["D:\\x\\shot.png"]);
   });
 
-  it("puts a tool group's pictures on its item", () => {
+  it("marks only finished tool output for deferred image discovery", () => {
     const events = [
       { seq: 1, type: "PreToolUse", tool: "Bash", detail: "make shots", at: 1 },
       { seq: 2, type: "PostToolUse", tool: "Bash", detail: "Saved /work/shots/home.png", at: 2 },
     ] as ActivityEvent[];
-    expect((buildTranscript(events)[0] as ActivityItem).media).toEqual(["/work/shots/home.png"]);
-    expect((buildTranscript([events[0]])[0] as ActivityItem).media).toBeUndefined();
+    const group = (buildTranscript(events)[0] as ActivityItem).events!;
+    expect(group.map(event => event.resultTool)).toEqual([undefined, "Bash"]);
+    expect(group[1].detail()).toBe("Saved /work/shots/home.png");
   });
 
   it("words a tile's state", () => {

@@ -131,6 +131,7 @@ it("keeps a model server draft and search focus when the list arrives late", asy
   vi.spyOn(modelServers, "refreshList").mockReturnValueOnce(pending);
   setSection("modelservers");
   mount();
+  await vi.waitFor(() => expect(find("#msf-name")).toBeTruthy());
   type(find("#msf-name"), "draft");
   const search = find(".set-sidebar input");
   type(search, "SSH");
@@ -139,6 +140,37 @@ it("keeps a model server draft and search focus when the list arrives late", asy
   await Promise.resolve();
   expect(document.activeElement).toBe(search);
   expect((find("#msf-name") as HTMLInputElement).value).toBe("draft");
+});
+
+it("removes the model server form and SSH search on disable without reopening an old link", async () => {
+  await settingsReady;
+  const reads = vi.spyOn(modelServers, "refreshList").mockResolvedValue();
+  setSection("modelservers");
+  mount();
+  try {
+    await vi.waitFor(() => expect(find("#msf-name")).toBeTruthy());
+    await setExtensionEnabled("workspace.model-servers", false);
+    expect(section()).toBe("extensions");
+    expect(find("#msf-name")).toBeNull();
+    expect(find("#set-nav-modelservers")).toBeNull();
+    expect(resolveSection("modelservers")).toBe("extensions");
+    openSettings("modelservers");
+    expect(section()).toBe("extensions");
+    const search = find(".set-sidebar input");
+    type(search, "SSH");
+    expect(find(".set-result")).toBeNull();
+    type(search, "Model servers");
+    expect(find(".set-result small")?.textContent).toBe("Extensions");
+    type(search, "SSH");
+    await setExtensionEnabled("workspace.model-servers", true);
+    expect(find(".set-result small")?.textContent).toBe("Model servers");
+    expect(section()).toBe("extensions");
+    expect(reads).toHaveBeenCalledOnce();
+    find(".set-result").click();
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+  } finally {
+    await setExtensionEnabled("workspace.model-servers", true);
+  }
 });
 
 it("keeps navigation and filtering passive and reads a new section once", async () => {

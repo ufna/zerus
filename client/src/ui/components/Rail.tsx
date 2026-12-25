@@ -1,4 +1,4 @@
-import { For, Show, createEffect, onMount } from "solid-js";
+import { For, Show, onMount } from "solid-js";
 import { Icon } from "../lib/icons";
 import { ZerusLogo } from "./ZerusLogo";
 import { page, setPage, counts, setMenu, logoMotion, type Page } from "../../store/ui";
@@ -14,7 +14,7 @@ import { trNoop, tr } from "../../i18n";
 import { appBuildInfo, refreshAppBuildInfo } from "../../store/buildInfo";
 import { installedAppName, railVersion } from "../screens/settings/about-version";
 import { teams } from "../../store/teams";
-import { modelServers } from "../../store/modelServers";
+import { workspacePages } from "../../extensions/workspace";
 
 // The side screen switcher stays on the side (owner decision 2026-10-27).
 // Order follows SessionsWindow: brand -> Overview, New session, Sessions,
@@ -28,8 +28,6 @@ const ITEMS: { id: Page; icon: string; label: string; tip: string; command: stri
   { id: "machines", icon: "machines", label: "Machines", tip: trNoop("Machines and connection status"), command: "go.machines" },
   { id: "accounts", icon: "accounts", label: "Accounts", tip: trNoop("Agent accounts"), command: "go.accounts" },
   { id: "analytics", icon: "analytics", label: trNoop("Analytics"), tip: trNoop("Analytics"), command: "go.analytics" },
-  // Model servers, shown while this computer has one.
-  { id: "modelservers", icon: "hard-drive", label: trNoop("Model servers"), tip: trNoop("Model servers"), command: "go.modelservers" },
 ];
 
 export function Rail() {
@@ -38,10 +36,8 @@ export function Rail() {
     return count > 0 ? tr("Waiting for you — %1", count) : tr("Waiting for you");
   };
   onMount(() => { void refreshAppBuildInfo(); });
-  onMount(() => { void modelServers.refreshList(); });
-  createEffect(() => { if (!modelServers.available() && modelServers.listed() && page() === "modelservers") setPage("sessions"); });
   const active = (id: string) => page() === id || (id === "accounts" && page() === "account-priority");
-  const shown = () => ITEMS.filter((item) => item.id !== "modelservers" || modelServers.available());
+  const shown = () => [...ITEMS, ...workspacePages.filter(item => item.visible()).map(item => item.rail)];
   const labeled = () => skin().layout.rail === "labeled";
   return (
     <nav class="rail" classList={{ labeled: labeled() }} aria-label={tr("Screens")}>

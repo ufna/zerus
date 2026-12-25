@@ -66,6 +66,9 @@ const READ = /<path>([^<\r\n]+)<\/path>\s*<type>image<\/type>/g;
 const PATH = /(?<=^|[\s"'(<\[=])(?:[A-Za-z]:[\\/]|\/(?!\/))[^\s"'<>|*?()\]]*\.(?:png|jpe?g|gif|webp)/gim;
 // Do not treat paths from web fetches or search results as session files.
 const WEB = /^(?:web[_-]?(?:fetch|search)|websearch|webfetch|fetch|web-search-.*)$/i;
+export const permitsToolMedia = (tool: string) => !WEB.test(tool);
+export const MAX_TOOL_MEDIA = 4;
+export const TOOL_MEDIA_SCAN = 128 * 1024;
 // A path a shell or listing printed counts only on a line that says the
 // command made or saved that picture, not in a plain listing.
 const LISTERS = /^(?:bash|pwsh|powershell|shell|sh|cmd|grep|glob|ls|list|find|search|read|view)$/i;
@@ -83,13 +86,13 @@ export function toolMedia(results: readonly ToolResult[]): string[] {
   const add = (href: string) => {
     const value = href.trim();
     const kind = mediaKind(value);
-    if (media.length < 4 && value && kind !== "none" && kind !== "video" && !media.includes(value)) media.push(value);
+    if (media.length < MAX_TOOL_MEDIA && value && kind !== "none" && kind !== "video" && !media.includes(value)) media.push(value);
   };
-  let remaining = 128 * 1024;
+  let remaining = TOOL_MEDIA_SCAN;
   for (const result of results) {
-    if (media.length >= 4 || !remaining) break;
+    if (media.length >= MAX_TOOL_MEDIA || !remaining) break;
     const { tool = "", detail: output } = typeof result === "string" ? { detail: result } : result;
-    if (WEB.test(tool)) continue;
+    if (!permitsToolMedia(tool)) continue;
     const detail = output.slice(0, remaining);
     remaining -= detail.length;
     for (const match of detail.matchAll(READ)) add(match[1]);

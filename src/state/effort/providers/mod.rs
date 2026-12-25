@@ -2,6 +2,7 @@
 //! The caller resolves the profile. A catalog reader receives only its
 //! directory, with no session, transport, or model change operation.
 use super::ModelOption;
+use crate::providers::Provider;
 use std::path::Path;
 
 mod claude;
@@ -25,7 +26,7 @@ impl From<Vec<ModelOption>> for Snapshot {
 }
 
 pub(super) struct ModelCatalog {
-    extension_id: &'static str,
+    provider: Provider,
     pub native_directory: &'static str,
     pub read: fn(&Path) -> Snapshot,
     // The active model may be absent from the provider's picker list.
@@ -34,19 +35,19 @@ pub(super) struct ModelCatalog {
 
 const BUILTINS: &[ModelCatalog] = &[
     ModelCatalog {
-        extension_id: "provider.claude",
+        provider: Provider::CLAUDE,
         native_directory: ".claude",
         read: claude::catalog,
         efforts: claude::efforts,
     },
     ModelCatalog {
-        extension_id: "provider.codex",
+        provider: Provider::CODEX,
         native_directory: ".codex",
         read: codex::catalog,
         efforts: codex::efforts,
     },
     ModelCatalog {
-        extension_id: "provider.kimi",
+        provider: Provider::KIMI,
         native_directory: ".kimi-code",
         read: kimi::catalog,
         efforts: kimi::efforts,
@@ -55,9 +56,7 @@ const BUILTINS: &[ModelCatalog] = &[
 
 /// Resolve only exact native provider IDs. Session records keep their existing IDs.
 pub(super) fn get(agent: &str) -> Option<&'static ModelCatalog> {
-    BUILTINS
-        .iter()
-        .find(|entry| entry.extension_id.strip_prefix("provider.") == Some(agent))
+    BUILTINS.iter().find(|entry| entry.provider.matches(agent))
 }
 
 #[cfg(test)]
@@ -71,18 +70,18 @@ mod tests {
     fn exact_provider_ids_select_unique_model_extensions() {
         let mut ids = BTreeSet::new();
         for entry in BUILTINS {
-            assert!(ids.insert(entry.extension_id));
-            let agent = entry.extension_id.strip_prefix("provider.").unwrap();
+            assert!(ids.insert(entry.provider.id()));
+            let agent = entry.provider.id().strip_prefix("provider.").unwrap();
             assert!(!agent.is_empty());
-            assert_eq!(get(agent).unwrap().extension_id, entry.extension_id);
+            assert_eq!(get(agent).unwrap().provider.id(), entry.provider.id());
         }
         for (agent, dir) in [
             ("claude", ".claude"),
             ("codex", ".codex"),
             ("kimi", ".kimi-code"),
         ] {
-            let (provider, native) = model_profile(&json!({"agent":agent})).unwrap();
-            assert_eq!(provider.extension_id, format!("provider.{agent}"));
+            let (catalog, native) = model_profile(&json!({"agent":agent})).unwrap();
+            assert_eq!(catalog.provider.id(), format!("provider.{agent}"));
             assert!(native.ends_with(dir));
         }
         for other in [
@@ -92,6 +91,9 @@ mod tests {
             "provider.claude",
             "agy",
             "cursor",
+            "grok",
+            "qwen",
+            "hermes",
         ] {
             assert!(model_profile(&json!({"agent":other})).is_none());
         }

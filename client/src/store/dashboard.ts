@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { dashboardWatch, fleetRefresh } from "../bridge";
+import { showOverviewLimits, showOverviewMachines } from "../extensions/overview";
 import { tr } from "../i18n";
 import { loadAccounts } from "./accounts";
 import { plainComputers } from "./catalog";
@@ -51,17 +52,32 @@ export function useDashboardFeed() {
 const [refreshingDashboard, setRefreshingDashboard] = createSignal(false);
 export { refreshingDashboard };
 
+export function dashboardRefreshLabel() {
+  if (showOverviewMachines()) return showOverviewLimits()
+    ? tr("Refresh machines, sessions and account limits") : tr("Refresh machines and sessions");
+  // The native fast refresh also subscribes to machine metrics. Without the
+  // cards, the remaining fleet action can only reconnect unavailable peers.
+  const reconnect = Object.values(plainComputers()).some(c =>
+    c.status !== "live" && c.status !== "polled" && c.status !== "ended");
+  if (showOverviewLimits()) return reconnect
+    ? tr("Reconnect unavailable computers and refresh account limits") : tr("Refresh account limits");
+  return reconnect ? tr("Reconnect unavailable computers") : undefined;
+}
+
 /** Shared by the header and the window Refresh command. Keep the existing
  * reconnect action for unavailable hosts alongside live catalog refreshes. */
 export async function refreshDashboard() {
-  if (refreshingDashboard() || pageHidden()) return;
+  if (refreshingDashboard() || pageHidden() || !dashboardRefreshLabel()) return;
+  const metrics = showOverviewMachines();
   setRefreshingDashboard(true);
   try {
     const results = await Promise.allSettled([
-      send(true, true), fleetRefresh(), loadAccounts(true),
+      metrics && send(true, true),
+      fleetRefresh(),
+      showOverviewLimits() && loadAccounts(true),
       // Mirror the native minimum gap for manual refresh. Account inspects
       // have their own progress indicator and may run longer.
-      new Promise(resolve => setTimeout(resolve, 2000)),
+      metrics && new Promise(resolve => setTimeout(resolve, 2000)),
     ]);
     if (results.some(r => r.status === "rejected")) {
       toast(tr("Overview"), tr("Some dashboard data could not be refreshed."), "warn");

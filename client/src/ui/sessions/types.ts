@@ -271,6 +271,9 @@ export interface InboxItem {
   removable: boolean;
 }
 
+/** Adjacent operational events per row. Also bounds the replay of one tool group. */
+export const TOOL_GROUP_LIMIT = 24;
+
 /** One event of a tool row, shown when the row is expanded (ActivityView.cpp:1122-1140). */
 export interface ToolEvent {
   /** The event's title, tool and subagent, e.g. "Tool finished / Bash". */
@@ -281,6 +284,8 @@ export interface ToolEvent {
   size: number;
   /** The recorded process the event started, when it names one. */
   process?: string;
+  /** Present only for completed tool output. An empty name is valid. */
+  resultTool?: string;
   /** The whole recorded output, read only to show or copy the part that shows. */
   detail: () => string;
 }
@@ -337,8 +342,6 @@ export interface ActivityItem {
   receiptUnconfirmed?: boolean;
   /** Operational group that contains an attention event (approval, failure). */
   warn?: boolean;
-  /** The pictures a tool group worked with, previewed under it. */
-  media?: string[];
   /** A header other than "You" or "Agent" (recorded context, answers). */
   label?: string;
   /** A local message row (this app's send) and its buttons. */

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSignal } from "solid-js";
 import * as bridge from "../bridge";
 import { screenOf, startScreens } from "./screens";
+import { restoreSettings, setSetting } from "./settings";
 import { latest } from "./latest";
 import { emptyAccounts, emptyMachines, emptyProjects } from "../types";
 import type { Page } from "./ui";
@@ -134,5 +135,66 @@ it("loads project names when Teams is opened first and follows the existing scre
     setPage("sessions"); await settle();
     expect(mocked.screenVisible.mock.calls.at(-1)).toEqual(["projects", false]);
     fire("projects"); await settle(); expect(mocked.projectsView).toHaveBeenCalledTimes(2);
+  } finally { stop(); }
+});
+
+it("releases a revoked Overview read even during activation, retaining Accounts independently", async () => {
+  vi.clearAllMocks();
+  let fire!: (screen: "overview" | "accounts") => void;
+  mocked.onScreensChanged.mockImplementation(listener => { fire = listener; return () => {}; });
+  const toggle = (on: boolean) => setSetting("extensions/overview.account-limits", on, { persist: false });
+  await toggle(false);
+  const [page, setPage] = createSignal<Page>("dashboard");
+  const stop = startScreens(page, { hidden: () => false, onChange: () => () => {} });
+  try {
+    await settle();
+    fire("overview");
+    expect(mocked.screenVisible).not.toHaveBeenCalled();
+    expect(mocked.accountsView).not.toHaveBeenCalled();
+    let release!: () => void;
+    mocked.screenVisible.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await toggle(true);
+    for (let i = 0; i < 50; i++) {
+      await toggle(false);
+      await toggle(true);
+    }
+    await toggle(false);
+    fire("overview");
+    release();
+    await settle();
+    expect(mocked.screenVisible.mock.calls).toEqual([["overview", true], ["overview", false]]);
+    expect(mocked.accountsView).not.toHaveBeenCalled();
+    setPage("accounts");
+    await settle();
+    expect(mocked.accountsView).toHaveBeenCalledOnce();
+    fire("overview");
+    expect(mocked.accountsView).toHaveBeenCalledOnce();
+    fire("accounts");
+    expect(mocked.accountsView).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+    restoreSettings();
+  }
+  await settle();
+  expect(mocked.screenVisible.mock.calls.at(-1)).toEqual(["accounts", false]);
+});
+
+it("keeps the Overview lease through a superseded page until Accounts is visible", async () => {
+  vi.clearAllMocks();
+  const [page, setPage] = createSignal<Page>("dashboard");
+  const stop = startScreens(page, { hidden: () => false, onChange: () => () => {} });
+  try {
+    await settle();
+    let release!: () => void;
+    mocked.screenVisible.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    setPage("projects");
+    setPage("accounts");
+    release();
+    await settle();
+    expect(mocked.screenVisible.mock.calls).toEqual([
+      ["overview", true], ["projects", true], ["projects", false], ["accounts", true], ["overview", false],
+    ]);
+    expect(mocked.projectsView).not.toHaveBeenCalled();
+    expect(mocked.accountsView).toHaveBeenCalledTimes(2);
   } finally { stop(); }
 });

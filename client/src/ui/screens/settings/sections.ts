@@ -5,7 +5,8 @@ import { openPriority, setPage } from "../../../store/ui";
 import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
 import { ExtensionsSection } from "./Extensions";
-import { extensionIds, extensions } from "../../../extensions/registry";
+import { extensionIds, extensions, extensionsReady } from "../../../extensions/registry";
+import { workspacePages } from "../../../extensions/workspace";
 import { SessionsSection } from "./Sessions";
 import { ClaudeGatewaySection } from "./ClaudeGateway";
 import { KeyboardSection } from "./Keyboard";
@@ -15,7 +16,6 @@ import { FilesSection } from "./Files";
 import { ApprovalsSection } from "./Approvals";
 import { TeamsSection } from "./Teams";
 import { AgentsSection } from "./Agents";
-import { ModelServersSection } from "./ModelServersSection";
 import { WorktreesSection, refreshWorktrees } from "./Worktrees";
 import { MobileSection } from "./Mobile";
 import { ProcessesSection } from "./Processes";
@@ -36,6 +36,7 @@ export interface Section {
   label: string;
   icon: string;
   component: () => JSX.Element;
+  visible?: () => boolean;
   /** Initial reads belong to the component. Only re-read on an explicit reopen. */
   refresh?: () => void;
   topics: readonly Topic[];
@@ -110,9 +111,7 @@ export const SECTIONS: readonly Section[] = [
   { group: agents, id: "teams", label: trNoop("Agent Teams"), icon: "users", component: TeamsSection, topics: [
     topic(trNoop("Agent Teams (preview)")),
   ] },
-  { group: agents, id: "modelservers", label: trNoop("Model servers"), icon: "cpu", component: ModelServersSection, topics: [
-    topic(trNoop("Server root")), topic(trNoop("API key")), topic(trNoop("SSH host")),
-  ] },
+  ...workspacePages.map(item => ({ group: agents, ...item.settings })),
   { group: agents, id: "claude-gateway", label: trNoop("Claude Code backend"), icon: "plug", component: ClaudeGatewaySection, topics: [
     topic(trNoop("Enable OmniRoute test sessions")), topic(trNoop("Exact Codex model ID")), topic(trNoop("Loopback port")),
   ] },
@@ -158,12 +157,14 @@ export const SECTIONS: readonly Section[] = [
   ] },
 ];
 
-export const available = () => SECTIONS;
+export const available = () => SECTIONS.filter(s => !s.visible || s.visible());
 
 export function resolveSection(requested: string | null): SectionId {
   if (requested === "analytics") return "files";
   if (requested === "antigravity") return "agents";
-  return SECTIONS.find(s => s.id === requested)?.id ?? "appearance";
+  const destination = SECTIONS.find(s => s.id === requested);
+  if (destination?.visible && extensionsReady() && !destination.visible()) return "extensions";
+  return destination?.id ?? "appearance";
 }
 
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
@@ -173,6 +174,6 @@ export let settingsDestination = 0;
 export function openSettings(id: SectionId = section()) {
   if (id === "priority") { openPriority({ from: "settings" }); return; }
   settingsDestination++;
-  setSection(id);
+  setSection(resolveSection(id));
   setPage("settings");
 }

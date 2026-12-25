@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 mod protocol;
-use crate::cursor::Dialect;
+use crate::cursor::VerifiedAcp;
 use protocol::Protocol;
 pub(super) use protocol::SOURCE;
 
@@ -493,7 +493,13 @@ fn command(
     publish(name, run, p)
 }
 
-fn run_acp(argv: &[String], name: &str, run: &str, version: &str, dialect: Dialect) -> Result<i32> {
+fn run_acp(
+    argv: &[String],
+    name: &str,
+    run: &str,
+    version: &str,
+    adapter: VerifiedAcp,
+) -> Result<i32> {
     let mut resume = String::new();
     let mut model = None;
     let mut prompt = String::new();
@@ -508,24 +514,13 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str, dialect: Diale
             _ => { if !prompt.is_empty(){prompt.push(' ');} prompt.push_str(arg); }
         }
     }
-    let mut native = vec![argv[0].clone()];
-    if dialect == Dialect::Grok {
-        native.extend(["agent".into(), "--no-leader".into()]);
+    if model
+        .as_deref()
+        .is_some_and(|id| id.starts_with('-') || !protocol::token(id))
+    {
+        return Err("Invalid model ID".into());
     }
-    if let Some(model) = model {
-        if model.starts_with('-') || !protocol::token(&model) {
-            return Err("Invalid model ID".into());
-        }
-        native.extend(["--model".into(), model]);
-    }
-    native.push(
-        if dialect == Dialect::Cursor {
-            "acp"
-        } else {
-            "stdio"
-        }
-        .into(),
-    );
+    let native = adapter.argv(&argv[0], model);
     let mut cmd = crate::cursor::command(&native)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -539,14 +534,7 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str, dialect: Diale
     write_frame(&mut out, &init)?;
     p.initialized(&reply(&rx, &init["id"])?)?;
     // Use existing CLI sign-in only. ACP authenticate can open a browser.
-    let account = if dialect == Dialect::Cursor {
-        "native-cursor"
-    } else {
-        "native-grok"
-    };
-    let account = nonempty_env("HGS_ACCOUNT_ID")
-        .filter(|id| matches!(id.as_str(), "native-cursor" | "native-grok"))
-        .unwrap_or_else(|| account.to_owned());
+    let account = adapter.account(nonempty_env("HGS_ACCOUNT_ID").as_deref());
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let open = p.open(&cwd.to_string_lossy(), &resume)?;
     write_frame(&mut out, &open)?;
@@ -617,7 +605,7 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str, dialect: Diale
         )
     })?;
     publish(name, run, &p)?;
-    let _ = remember_models(&account, &p.models);
+    let _ = remember_models(account, &p.models);
     println!("Cursor / Grok Build {version}\nACP session {}\nType a message. /stop cancels the current turn; /quit closes this terminal.\nPermission answers require /answer QUESTION_ID OPTION_ID, or the exact card in Activity.",p.session);
     let terminal = terminal_input();
     if !prompt.is_empty() {
@@ -724,7 +712,7 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str, dialect: Diale
                         Some("current_model_update" | "config_option_update")
                     ) {
                         if frame["params"]["update"]["sessionUpdate"] == "config_option_update" {
-                            let _ = remember_models(&account, &p.models);
+                            let _ = remember_models(account, &p.models);
                         }
                         publish(name, run, &p)?;
                     }
@@ -803,17 +791,15 @@ pub(crate) fn run(argv: &[String]) -> Result<i32> {
     }
     own(&name, &run)?;
     let _signals = crate::platform::ShutdownGuard::install().map_err(|e| e.to_string())?;
-    let (dialect, version) = crate::cursor::discover(program).unwrap_or((
-        crate::cursor::Dialect::Unknown,
-        "Capability probe unavailable".into(),
-    ));
-    if dialect == Dialect::Unknown
-        || argv
-            .iter()
-            .take_while(|a| *a != "--")
-            .any(|a| a == "--zerus-terminal")
-    {
-        let reason = if dialect != Dialect::Unknown {
+    let (adapter, version) = crate::cursor::discover(program)
+        .unwrap_or_else(|_| (None, "Capability probe unavailable".into()));
+    let terminal = argv
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--zerus-terminal");
+    let verified = adapter.is_some();
+    let Some(adapter) = adapter.filter(|_| !terminal) else {
+        let reason = if verified {
             "Native terminal mode selected. Activity and UI answers are unavailable."
         } else {
             crate::cursor::FALLBACK
@@ -843,8 +829,8 @@ pub(crate) fn run(argv: &[String]) -> Result<i32> {
             .wait()
             .map(|s| crate::platform::ExitInfo::of(s).exit_code())
             .map_err(|e| e.to_string());
-    }
-    let result = run_acp(argv, &name, &run, &version, dialect);
+    };
+    let result = run_acp(argv, &name, &run, &version, adapter);
     if matches!(result, Ok(0)) {
         let _ = save(&name, &run, |r| {
             r["session_end"] = json!({"run_id":r["run_id"],"conversation_id":r["conversation_id"],"reason":"cursor_close","at":now()});

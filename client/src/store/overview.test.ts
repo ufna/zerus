@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRoot } from "solid-js";
+import { createMemo, createRoot } from "solid-js";
 import { createCatalog, toSession } from "./catalog";
 import { connectionOf, createOverview, fleetCards, liveBands, mainSessions, overviewStats } from "./overview";
 import { machineMeta, rowOut } from "./testing";
@@ -165,7 +165,7 @@ describe("overview selectors", () => {
       const { catalog, applyBatch, setDraftKeys, plainRows, plainComputers } = createCatalog();
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], replaces: [{ computer: "", rows: [0, 1, 2, 3].map((i) => rowOut("", i)) }] });
       const compute = vi.fn(overviewStats);
-      const ov = createOverview(plainRows, plainComputers, () => ({}), compute, (s) => catalog.rows[s.key] ?? s);
+      const ov = createOverview(plainRows, plainComputers, compute, (s) => catalog.rows[s.key] ?? s);
       expect(ov.stats()).toMatchObject({ all: 4, attention: 0, active: 0, offline: 0 });
       expect(ov.live()).toEqual([]);
       // A field change in place (an upsert reconciles the existing row).
@@ -202,7 +202,7 @@ describe("overview selectors", () => {
       const { catalog, applyBatch, plainRows, plainComputers } = createCatalog(fake);
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], replaces: [{ computer: "", rows: [0, 1, 2].map((i) => rowOut("", i)) }] });
       const compute = vi.fn(overviewStats);
-      const ov = createOverview(plainRows, plainComputers, () => ({}), compute, (s) => catalog.rows[s.key] ?? s);
+      const ov = createOverview(plainRows, plainComputers, compute, (s) => catalog.rows[s.key] ?? s);
       const id = catalog.order[1];
       const row = catalog.rows[id];
       port!.patch(id, { status: row.status, summary: row.summary, unread: row.unread, caption: row.caption, attentionNeeded: true });
@@ -215,12 +215,12 @@ describe("overview selectors", () => {
 
   it("the machine cards follow a computer going offline", () => {
     createRoot((dispose) => {
-      const { applyBatch, plainRows, plainComputers } = createCatalog();
+      const { applyBatch, plainComputers } = createCatalog();
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], replaces: [{ computer: "", rows: [rowOut("", 0)] }] });
-      const ov = createOverview(plainRows, plainComputers, () => ({}));
-      expect(ov.cards()[0].connection.fresh).toBe(true);
+      const cards = createMemo(() => fleetCards(plainComputers(), {}));
+      expect(cards()[0].connection.fresh).toBe(true);
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
-      expect(ov.cards()[0].connection.fresh).toBe(false);
+      expect(cards()[0].connection.fresh).toBe(false);
       dispose();
     });
   });
@@ -233,7 +233,7 @@ describe("overview selectors", () => {
         replaces: [{ computer: "", rows: rows.filter((r) => r.computer === "") }, { computer: "studio", rows: rows.filter((r) => r.computer === "studio") }] });
       const compute = vi.fn(overviewStats);
       // As the Overview does: the catalog's plain rows, one dependency per batch.
-      const ov = createOverview(plainRows, plainComputers, () => ({}), compute, (s) => catalog.rows[s.key] ?? s);
+      const ov = createOverview(plainRows, plainComputers, compute, (s) => catalog.rows[s.key] ?? s);
       expect(ov.stats()).toMatchObject({ all: 20_000, attention: 0, offline: 10_000 });
       expect(compute).toHaveBeenCalledTimes(1);
       applyBatch({ ...emptyBatch(), upserts: Array.from({ length: 100 }, (_, i) => rowOut("", i * 2, { status: "attention", phase: "approval" })) });

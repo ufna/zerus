@@ -158,7 +158,6 @@ export function liveBands(rows: readonly Session[], computers: Record<ComputerId
 export function createOverview(
   rows: Accessor<readonly Session[]>,
   computers: Accessor<Record<ComputerId, ComputerState>>,
-  cards: Accessor<Record<ComputerId, MachineMeta>>,
   compute: typeof overviewStats = overviewStats,
   view: (s: Session) => Session = (s) => s,
 ) {
@@ -172,6 +171,5 @@ export function createOverview(
     bands,
     stats: createMemo(() => compute(rows(), computers())),
     live: createMemo(() => { const live = bands().flat(); return untrack(() => live.map(view)); }),
-    cards: createMemo(() => fleetCards(computers(), cards())),
   };
 }

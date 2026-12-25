@@ -56,6 +56,7 @@ import { markdownReady } from "./markdown";
 import { ActivitySession, Body, HighlightQuery } from "./MarkdownBody";
 import { MediaStrip, MediaViewerDialog } from "./MediaViewer";
 import { processActivityReply } from "../../extensions/activity";
+import { createToolHistory } from "../../extensions/activityHistory";
 import { onMediaNotice, type MediaScope } from "../../store/media";
 import { searchHitItems } from "./search-hit";
 import { ActivityPending } from "./ActivityPending";
@@ -267,18 +268,24 @@ function useMediaScope(): () => MediaScope | undefined {
 }
 
 /** Optional additions to this reply, recomputed on edits and extension changes. */
-function ReplyAdditions(props: { text: string }) {
+function ReplyAdditions(props: { text: string; source?: symbol }) {
   const scope = useMediaScope();
-  const refs = createMemo(() => processActivityReply(props.text).media, [], {
+  const row = Symbol();
+  let revision = 0;
+  const refs = createMemo(() => {
+    const source = props.source;
+    return source ? processActivityReply({ identity: { source, row, revision: ++revision }, text: props.text }).media : [];
+  }, [], {
     equals: (a, b) => a.length === b.length && a.every((href, i) => href === b[i]),
   });
   return <Show when={refs().length}><MediaStrip scope={scope()} refs={refs()} /></Show>;
 }
 
 /** The pictures a tool group worked with, under the group. */
-function ToolMedia(props: { refs: readonly string[] }) {
+function ToolMedia(props: { item: ActivityItem; source?: symbol }) {
   const scope = useMediaScope();
-  return <MediaStrip scope={scope()} refs={props.refs} quiet />;
+  const history = createToolHistory(() => props.source, () => props.item.events, () => !!props.item.excerpt);
+  return <Show when={history()?.media.length}><MediaStrip scope={scope()} refs={history()!.media} quiet /></Show>;
 }
 
 function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceId?: string; postersEnabled?: boolean; expanded?: boolean; onExpanded?: (open: boolean) => void }) {
@@ -760,6 +767,7 @@ function RouteReceipt(props: { item: ActivityItem; open: boolean; onToggle: () =
 }
 
 function Item(props: {
+  projection?: symbol;
   item: TranscriptItem; scope?: AttachmentScope; sourceId?: string; postersEnabled?: boolean; expanded?: boolean; onExpanded?: (open: boolean) => void;
   /** A tool row's Show more state per event, and View process links. */
   shown?: (index: number) => number | undefined; onMore?: (index: number) => void; process?: ProcessLinks;
@@ -816,7 +824,7 @@ function Item(props: {
       <>
         <ToolRow item={it} open={open()} onToggle={toggleOpen} shown={(index) => props.shown?.(index)}
           onMore={(index) => props.onMore?.(index)} process={props.process} />
-        <Show when={it.media?.length}><ToolMedia refs={it.media!} /></Show>
+        <Show when={!it.inherited && (it.kind === "tool" || it.kind === "tools")}><ToolMedia item={it} source={props.projection} /></Show>
       </>
     }>
       <Show when={ownMessage() && (it.compactTerminalReceipt || it.compactNativeInput)} fallback={
@@ -826,7 +834,7 @@ function Item(props: {
           {metadata()}
           {/* A fork's inherited row belongs to its source: never this session's attachments. */}
           <EchoBody item={it} scope={rowScope(it, props.scope)} />
-          <Show when={it.kind === "agent" && !it.inherited && it.body}><ReplyAdditions text={it.body!} /></Show>
+          <Show when={it.kind === "agent" && !it.inherited && it.body}><ReplyAdditions text={it.body!} source={props.projection} /></Show>
         </article>
       }>
         <article class="act-transport-receipt" id={`item-${it.id}`}>
@@ -1668,6 +1676,10 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   }));
 
   const scope = createMemo(() => source().attachmentScope?.(), undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  // Rows can keep the same display key across a resume or a new conversation.
+  // Keep the address in the host, mint a fresh opaque scope on each transition.
+  const projection = createMemo(on([source, () => source().target(), scope, subagentOpen],
+    ([, target]) => target ? Symbol() : undefined));
   const states = () => view.pane;
   const fileSession = () => {
     const id = source().target()?.id;
@@ -1758,7 +1770,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
             {/* The message as Activity shows it, Markdown and links with the query marked (ActivityView.cpp:664, 1592-1605). */}
             <div class="search-preview-body">
               <HighlightQuery.Provider value={() => p().query}>
-                <For each={searchHitItems(p().hit)}>{(item) => <Item item={item} scope={scope()} sourceId={source().target()?.id} postersEnabled={false} expanded={item.kind === "tool" || item.kind === "tools"}
+                <For each={searchHitItems(p().hit)}>{(item) => <Item item={item} projection={projection()} scope={scope()} sourceId={source().target()?.id} postersEnabled={false} expanded={item.kind === "tool" || item.kind === "tools"}
                   shown={(index) => hitMore()[outputKey(item.id, index)]} onMore={(index) => moreHit(item.id, index)} />}</For>
               </HighlightQuery.Provider>
             </div>
@@ -1814,7 +1826,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
                           virtualizer.measureElement(node);
                         }}
                         style={{ "margin-top": `${flow().margins.get(id) ?? 0}px` }}>
-                        <Show when={item()}>{(it) => <Item item={it()} scope={scope()} sourceId={source().target()?.id} postersEnabled={placed() && !pageHidden()} expanded={!!expanded[id]} onExpanded={(open) => expandItem(it(), open)}
+                        <Show when={item()}>{(it) => <Item item={it()} projection={projection()} scope={scope()} sourceId={source().target()?.id} postersEnabled={placed() && !pageHidden()} expanded={!!expanded[id]} onExpanded={(open) => expandItem(it(), open)}
                           shown={(index) => more[outputKey(id, index)]}
                           onMore={(index) => { heights.invalidate(id); setMore(outputKey(id, index), (more[outputKey(id, index)] ?? TOOL_OUTPUT.first) + TOOL_OUTPUT.step); }}
                           process={processLinks()} />}</Show>

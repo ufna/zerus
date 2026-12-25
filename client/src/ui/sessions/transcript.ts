@@ -4,7 +4,7 @@ import { eventKey, inheritedEvent, opencodePromptId } from "../../store/activity
 import type { ActivityItem, InboxItem, LocalItem, MediaMessage, OutboxItem, RouteLine, ToolEvent, TranscriptItem, VoiceState } from "./types";
 import type { RouteActivity } from "../../store/questionRouteActivity";
 import { imageSize } from "./attachment-image";
-import { toolMedia } from "./media";
+import { TOOL_GROUP_LIMIT } from "./types";
 import { messageTimeOf } from "../lib/dates";
 import { tr, trNoop } from "../../i18n";
 import { ownMessageText, ownMessageTruncated, restoreOwnMessages } from "./full-own-text";
@@ -346,7 +346,6 @@ function media(e: ActivityEvent, id: string): MediaMessage {
   };
 }
 
-const GROUP_LIMIT = 24;
 const PREVIEW = 110;
 /** At most this much of an output is read for its preview, whatever its whitespace (zerus-1nsc6). */
 export const TOOL_PREVIEW_SCAN = 8_192;
@@ -393,6 +392,7 @@ function toolEvent(e: ActivityEvent): ToolEvent {
   return {
     label: `${eventTitle(e.type)}${e.tool ? ` / ${e.tool}` : ""}${childEvent(e) ? tr(" (subagent %1)", e.agent_id) : ""}`,
     icon, at: timeText(e.at), size: (e.detail ?? "").length, process, detail: outputOf(e),
+    resultTool: e.type === "PostToolUse" && !e.inherited_from ? e.tool ?? "" : undefined,
   };
 }
 
@@ -1101,7 +1101,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     // Adjacent operational events form one group; messages and attention stay boundaries.
     const group = [e];
     i++;
-    while (i < events.length && group.length < GROUP_LIMIT && events[i].type !== "AgentThinking" && events[i].type !== "SessionCleared" && !routeOf(events[i]) && !(events[i] as QueueReceiptEvent)[CODEX_QUEUE_RECEIPT] && !openCodeCompaction(events[i])
+    while (i < events.length && group.length < TOOL_GROUP_LIMIT && events[i].type !== "AgentThinking" && events[i].type !== "SessionCleared" && !routeOf(events[i]) && !(events[i] as QueueReceiptEvent)[CODEX_QUEUE_RECEIPT] && !openCodeCompaction(events[i])
       && (detailed || !isDetailedActivityEvent(events[i]))
       && events[i].inherited_from === e.inherited_from
       && !messageRole(events[i]) && !attention(e) && !attention(events[i])) group.push(events[i++]);
@@ -1113,18 +1113,15 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     }
     const last = group[group.length - 1];
     const toolEvents = group.map(toolEvent);
-    // The pictures the group's finished tools worked with, previewed under it.
-    const pictures = toolMedia(group.filter((g) => g.type === "PostToolUse").map((g) => ({ tool: g.tool ?? "", detail: g.detail ?? "" })));
-    const shown = pictures.length ? pictures : undefined;
     const shownTools = tools.slice(0, 3).join(", ") + (tools.length > 3 ? " …" : "");
     if (group.length === 1) {
-      items.push({ id, kind: "tool", at: timeText(last.at), title: `${eventTitle(e.type)}${e.tool ? ` / ${e.tool}` : ""}`, body: preview(e.detail), events: toolEvents, warn: attention(e), media: shown, tone: e.type === "PermissionRequest" ? "review" : e.type === "PostToolUseFailure" || e.type === "StopFailure" ? "error" : "quiet" });
+      items.push({ id, kind: "tool", at: timeText(last.at), title: `${eventTitle(e.type)}${e.tool ? ` / ${e.tool}` : ""}`, body: preview(e.detail), events: toolEvents, warn: attention(e), tone: e.type === "PermissionRequest" ? "review" : e.type === "PostToolUseFailure" || e.type === "StopFailure" ? "error" : "quiet" });
     } else {
       const running = group.filter(event => event.type === "ToolProgress").length;
       const count = calls === 1 ? tr("1 tool call") : tr("%1 tool calls", calls);
       const title = running > 0 && calls > 0 ? tr("%1, %2 running", count, running)
         : calls > 0 ? tr("%1, %2 events", count, group.length) : tr("%1 activity events", group.length);
-      items.push({ id, kind: "tools", at: timeText(last.at), title, body: shownTools || preview(last.detail), events: toolEvents, warn: group.some(attention), media: shown });
+      items.push({ id, kind: "tools", at: timeText(last.at), title, body: shownTools || preview(last.detail), events: toolEvents, warn: group.some(attention) });
     }
   }
   inherit();
