@@ -9,6 +9,7 @@ import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
+import { catalogFields, extensionCatalog } from "../../../extensions/extensionCatalog";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
 import { inspectorLabel, metricLabel, packages, type InstalledPackage } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
@@ -18,6 +19,7 @@ import { ExtensionOrder } from "./ExtensionOrder";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { ProviderAdapters } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
+import { ExtensionCatalog } from "./ExtensionCatalog";
 
 // Group metadata only. Registering another contribution in a slot puts it
 // beside related controls without loading the contribution for discovery.
@@ -97,6 +99,7 @@ function ExtensionSetting(props: { id: ExtensionId }) {
 const filters = {
   all: trNoop("All"), providers: trNoop("Providers"), features: trNoop("Built-in features"),
   packages: trNoop("Local packages"), disabled: trNoop("Disabled and hidden"),
+  catalog: trNoop("Catalog"),
 };
 type Filter = keyof typeof filters;
 const normalize = (s: string) => s.toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -110,6 +113,12 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
+  // Only the most recently requested review may open after a native check.
+  let latest = 0;
+  const claimReview = () => {
+    const ticket = ++latest;
+    return () => ticket === latest;
+  };
   const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
   const matches = (...fields: string[]) => {
     if (!words().length) return true;
@@ -150,6 +159,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const activityTools = () => matches(names(trNoop("Saved Activity snapshot")), names(trNoop("Activity example")),
     names(trNoop("Activity breakdown")), names(trNoop("Activity groups")), names(trNoop("Groups example")));
   const local = createMemo(() => packages.snapshot()?.packages.filter(item => localGroup() || matchPackage(item)) ?? []);
+  // Discovery is separate from the inventory. No native previews on search.
+  const catalog = createMemo(() => !words().length ? extensionCatalog : extensionCatalog.filter(entry =>
+    matches(...catalogFields(entry), names(filters.catalog), names(entry.kind === "kit" ? trNoop("Extension kit") : filters.packages))));
   const disabled = (id: ExtensionId) => settingsAvailable() && !extensionEnabled(id);
   const launcherStatus = saveStatus();
   const hidden = createMemo(() => adapters().filter(entry => entry.launcher && !launcherVisible(entry.launcher)));
@@ -157,6 +169,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     providers: adapters().length,
     features: features().length,
     packages: local().length,
+    catalog: catalog().length,
     all: adapters().length + features().length + local().length,
     disabled: hidden().length + features().filter(disabled).length + local().filter(p => !p.enabled).length,
   }));
@@ -167,17 +180,30 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const visible = (id: ExtensionId) => features().includes(id)
     && (showing("features") || (filter() === "disabled" && disabled(id)));
   const reset = () => batch(() => { setFilter("all"); setQuery(""); });
+  const catalogMatches = () => filter() === "all" && words().length > 0 && catalog().length > 0;
+  function manage(id: string) {
+    batch(() => { setFilter("packages"); setQuery(id); });
+    queueMicrotask(() => {
+      if (!tools.isConnected) return;
+      const row = tools.parentElement?.querySelector<HTMLElement>(`[data-package-id="${id}"]`);
+      // Land on the package, away from immediate enable and disable actions.
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ block: "nearest" });
+    });
+  }
   // A sidebar search can jump to an item excluded by the current filters.
   createEffect(on(() => props.reveal, destination => {
     if (!destination) return;
+    claimReview();
     reset();
+    if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setProfiles(destination.anchor === "extension-profiles");
     setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
     setExpanded(providerAdapters.find(p => p.id === destination.anchor)?.id);
   }));
   let tools!: HTMLDivElement;
   const focusFirst = () => tools.parentElement?.querySelector<HTMLElement>(
-    ".adapter-toggle, [data-setting=extension-packages] button:enabled, .extension-setting button:enabled"
+    ".adapter-toggle, [data-setting=extension-packages] button:enabled, .extension-setting button:enabled, .ec-card summary, .ec-discover"
   )?.focus();
 
   return (
@@ -191,7 +217,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
             {layout() ? tr("Close order editor") : tr("Customize order")}
           </button>
           <button type="button" class="btn small" data-setting="extension-profiles" aria-haspopup="dialog"
-            onClick={() => setProfiles(true)}>
+            onClick={() => { claimReview(); setProfiles(true); }}>
             <Icon name="layers" size={14} />{tr("Profiles…")}
           </button>
         </div>
@@ -205,7 +231,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           openFirst={focusFirst} />
         <div class="extension-filters" role="group" aria-label={tr("Filter extensions")}>
           <For each={Object.keys(filters) as Filter[]}>{key =>
-            <button type="button" aria-pressed={filter() === key} data-filter={key} onClick={() => setFilter(key)}>
+            <button type="button" aria-pressed={filter() === key} data-filter={key}
+              data-setting={key === "catalog" ? "extension-catalog" : undefined} onClick={() => setFilter(key)}>
+              <Show when={key === "catalog"}><Icon name="box" size={14} /></Show>
               {tr(filters[key])} <span>{counts()[key]}</span>
             </button>
           }</For>
@@ -215,6 +243,14 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         <p class="set-foot" role="alert">{tr("Could not load preferences. Optional features stay off until Zerus can read them on startup.")}</p>
       </Show>
       {launcherStatus.error}
+      <Show when={catalogMatches()}>
+        <button type="button" class="btn small ec-discover" onClick={() => setFilter("catalog")}>
+          <Icon name="box" size={14} />{tr("View catalog matches (%1)", catalog().length)}<Icon name="arrow-right" size={14} />
+        </button>
+      </Show>
+      <Show when={filter() === "catalog" && catalog().length}>
+        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length} />
+      </Show>
       <Show when={visibleAdapters().length}>
         <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}
           disabled={launcherStatus.disabled()} onChange={(id, on) => launcherStatus.save(() => setLauncherVisible(id, on))} />
@@ -228,9 +264,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <For each={ids()}>{id => <ExtensionSetting id={id} />}</For>
         </Group></Show>;
       }}</For>
-      <Show when={!counts()[filter()] && !showPackages()}>
+      <Show when={!counts()[filter()] && !showPackages() && !catalogMatches()}>
         <div class="catalog-empty" role="status">{tr("No matching extensions")}
-          <button type="button" class="btn small" onClick={reset}>{tr("Clear filters")}</button>
+          <button type="button" class="btn small" onClick={() => filter() === "catalog" ? setQuery("") : reset()}>{tr("Clear filters")}</button>
         </div>
       </Show>
     </>

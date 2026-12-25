@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import { verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
@@ -88,7 +89,7 @@ function Details(props: { item: PackagePreview }) {
 
 type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePackage; sourceCurrent?(): boolean } & (
   | { action: "import"; editItem?: InstalledPackage }
-  | { action: "kit"; requirement: ProfilePackage; review: Review }
+  | { action: "fixed"; review: Review }
   | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
 );
 type Review = { item: PackagePreview; change: PackageChange; replaces?: string };
@@ -102,7 +103,7 @@ function importReview(text: string, item: PackagePreview, revision: number, curr
 
 function initialReview(intent: Intent): Review | undefined {
   if (intent.action === "import") return;
-  if (intent.action === "kit") return intent.review;
+  if (intent.action === "fixed") return intent.review;
   return {
     item: intent.action === "rollback" ? intent.item.previous! : intent.item,
     replaces: intent.action === "enable" ? undefined : intent.item.manifest.version,
@@ -110,7 +111,7 @@ function initialReview(intent: Intent): Review | undefined {
   };
 }
 
-function PackageDialog(props: { intent: Intent; close(): void }) {
+function PackageDialog(props: { intent: Intent; close(changedId?: string): void }) {
   const intent = props.intent;
   const installed = intent.action === "import" ? intent.editItem : undefined;
   const [editing, setEditing] = createSignal(installed && updateDraft(installed.manifest));
@@ -119,13 +120,14 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   const [error, setError] = createSignal("");
   const [review, setReview] = createSignal(initialReview(intent));
   const title = () => editing() ? tr("Edit groups") :
-    intent.action === "import" || intent.action === "kit" ? tr("Import local package") :
+    intent.action === "fixed" && !intent.requirement ? tr("Review package") :
+    intent.action === "import" || intent.action === "fixed" ? tr("Import local package") :
     intent.action === "enable" ? tr("Enable package") : intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
   const stale = () => intent.revision !== packages.snapshot()?.revision || intent.sourceCurrent?.() === false;
   let dialog!: HTMLDialogElement, body!: HTMLDivElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
   onMount(() => {
     dialog.showModal();
-    if (editing() || intent.action === "kit") focusTitle();
+    if (editing() || intent.action === "fixed") focusTitle();
   });
   onCleanup(() => {
     alive = false;
@@ -198,7 +200,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   async function commit(change: PackageChange) {
     const revision = await packages.change(change);
     packageNotice(change.action, change.id, revision);
-    if (alive) props.close();
+    if (alive) props.close(change.id);
   }
   function actionLabel() {
     switch (review()?.change.action) {
@@ -244,7 +246,9 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
             <p>{tr("Replacing installed version %1", v())}</p>}</Show>
           <Details item={r().item} />
           <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
-            intent.action === "enable" ? tr("This enables the installed package on this device. The profile settings stay unchanged.") :
+            intent.action === "enable" ? (intent.requirement
+              ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
+              : tr("This enables the installed package on this device.")) :
             tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}</p>
         </>}</Match>
       </Switch>
@@ -296,7 +300,7 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     // and the native writer checks the bytes, digest and revision again.
     if (bundled && (status === "missing" || status === "older")) return {
       label: status === "missing" ? tr("Review installation…") : tr("Review update…"),
-      intent: { ...common, action: "kit" as const, review: importReview(bundled.text, bundled.item, snapshot.revision, installed) },
+      intent: { ...common, action: "fixed" as const, review: importReview(bundled.text, bundled.item, snapshot.revision, installed) },
     };
     if (bundled && status !== "newer") return;
     if (rollback && installed && status !== "ready") return {
@@ -314,6 +318,87 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     }</Show>
     <Show when={intent()} keyed>{request =>
       <Portal><PackageDialog intent={request} close={() => open(undefined)} /></Portal>
+    }</Show>
+  </>;
+}
+
+// Catalog browsing only observes the existing snapshot. A review gesture
+// verifies one manifest and pins its bytes to a separate confirmation.
+export function CatalogPackageAction(props: { entry: CatalogPackage; claimReview?(): () => boolean }) {
+  const [intent, open] = createSignal<Intent>();
+  const [checking, setChecking] = createSignal(false);
+  const [error, setError] = createSignal<{ entry: CatalogPackage; text: string }>();
+  const locked = () => checking() || packages.saving() || !!intent();
+  let alive = true;
+  onCleanup(() => { alive = false; });
+
+  const action = () => {
+    const snapshot = packages.snapshot();
+    if (!snapshot) return;
+    const entry = props.entry;
+    const { status, installed } = comparePackage(entry.reference, snapshot);
+    const label = status === "missing" ? tr("Review installation…") : status === "older" ? tr("Review update…") :
+      status === "disabled" ? tr("Review and enable…") : undefined;
+    if (label) return { label, entry, status, installed, revision: snapshot.revision };
+  };
+  async function review(origin: HTMLElement) {
+    if (!alive || locked()) return;
+    const selected = action();
+    if (!selected) return;
+    const { entry, revision, status, installed } = selected;
+    const current = props.claimReview?.();
+    const sourceCurrent = () => props.entry === entry && (!current || current());
+    if (!sourceCurrent()) return;
+    const common = { origin, revision, sourceCurrent };
+    setError(undefined);
+    if (status === "disabled") {
+      if (installed) open({ ...common, action: "enable", item: installed });
+      return;
+    }
+
+    setChecking(true);
+    try {
+      const { item, text } = await verifyCatalogPackage(entry);
+      if (!alive || !sourceCurrent()) return;
+      if (packages.saving() || revision !== packages.snapshot()?.revision) {
+        setError({ entry, text: message("stale") });
+        return;
+      }
+      if (!matchesPackage(entry.reference, item) || !text.trim()) throw "invalid";
+      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed) });
+    } catch {
+      if (alive && sourceCurrent()) setError({ entry, text: tr("Could not verify the catalog package. Try again.") });
+    } finally { if (alive) setChecking(false); }
+  }
+  return <>
+    <Show when={action()}>{next =>
+      <button class="btn small" type="button" disabled={locked()} aria-busy={checking()}
+        onClick={event => void review(event.currentTarget)}>
+        {checking() ? tr("Checking…") : next().label}
+      </button>
+    }</Show>
+    <Show when={error()?.entry === props.entry && error()?.text}>{message =>
+      <p class="set-foot" role="alert">{message()}</p>}</Show>
+    <Show when={intent()} keyed>{request =>
+      <Portal><PackageDialog intent={request} close={() => open(undefined)} /></Portal>
+    }</Show>
+  </>;
+}
+
+export function PackageImport(props: { label: string; before(): void; installed?(id: string): void }) {
+  const [intent, open] = createSignal<Intent>();
+  return <>
+    <button type="button" class="btn small" disabled={packages.saving() || !packages.snapshot()} onClick={event => {
+      const snapshot = packages.snapshot();
+      if (!snapshot || packages.saving() || intent()) return;
+      props.before();
+      open({ action: "import", origin: event.currentTarget, revision: snapshot.revision });
+    }}>{props.label}</button>
+    <Show when={intent()} keyed>{request =>
+      <PackageDialog intent={request} close={id => {
+        open(undefined);
+        if (id) props.installed?.(id);
+      }} />
     }</Show>
   </>;
 }
@@ -347,10 +432,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
     {props.children}
     <Show when={packages.supported()}>
       <Actions>
-        <button class="btn small" disabled={locked()} onClick={e => {
-          setError("");
-          open({ action: "import", origin: e.currentTarget, revision: packages.snapshot()!.revision });
-        }}>{tr("Import JSON…")}</button>
+        <PackageImport label={tr("Import JSON…")} before={() => setError("")} />
         <Show when={packages.failed()}>
           <button class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
         </Show>
@@ -359,7 +441,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
         <p class="set-foot" role="alert">{packages.failed() ? message("storage") : error()}</p>
       </Show>
       <For each={packages.snapshot()?.packages.filter(item => !props.matches || props.matches(item))}>{item =>
-        <article class="pkg-installed">
+        <article class="pkg-installed" data-package-id={item.manifest.id} tabindex="-1" aria-label={item.manifest.id}>
           <Details item={item} />
           <Actions>
             <span class="chip">{item.enabled ? tr("Enabled") : tr("Disabled")}</span>

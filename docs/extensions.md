@@ -18,6 +18,43 @@ and disabled packages.
 An installed package and a built-in can have the same ID. They remain
 separate entries with different controls.
 
+### Browse the offline catalog
+
+Open **Settings → Extensions → Catalog**. The catalog contains five
+packages and the [Studio kit](../client/src/extensions/examples/profiles/studio-kit.json)
+shipped with this build. **All** counts the existing inventory on this
+computer. Catalog entries have their own count. Search for a title, an
+ID such as `studio.groups`, a version or a capability such as
+`session.progress.render/1`. From **All**, choose **View catalog matches**
+to keep the current search. Expand **Permissions and fingerprints** to
+inspect a listing before opening a review.
+
+| Listing | Where it appears |
+| --- | --- |
+| Fleet review | Attention and missing-data counters in Overview |
+| Background sessions | A session filter and the attention counter in Overview |
+| Plan and subagents | Plan progress and subagent activity in the side panel |
+| Activity breakdown | Counts by event kind for the selected session |
+| Activity groups | Groups for messages, tool events and errors in the side panel |
+| Studio kit | A profile with Activity groups and Plan and subagents |
+
+**Review installation…** checks the selected manifest with the native
+validator. Confirm **Install** and then **Review and enable…** separately.
+An older installed copy offers **Review update…**. If the installed copy
+is newer or differs at the same version, **Manage** takes you to the
+installed package for inspection. No catalog action silently replaces it.
+**Review kit…** checks all included files before opening the ordinary
+kit review. For a file from another computer, use **Your own JSON file**
+with the search cleared. Personal imports stay in **Local packages** or
+**Profiles…**. Importing a file never adds a new catalog source.
+
+The [catalog registry](../client/src/extensions/extensionCatalog.ts) binds
+local descriptions to the shipped examples and their expected fingerprints.
+Browsing uses the manager's existing snapshot. Searching or expanding
+details performs no native preview, file scan, provider probe or download.
+
+### Provider adapters
+
 Expand a provider to see its registered capabilities. **Open accounts**
 opens the Accounts page filtered to that provider across computers.
 Grok Build shares the Cursor account group. Claude links to its backend

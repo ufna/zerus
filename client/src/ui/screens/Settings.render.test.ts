@@ -71,6 +71,8 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["Activity breakdown", "extensions", "extension-packages"],
     ["Activity groups", "extensions", "extension-packages"],
     ["Extension profiles", "extensions", "extension-profiles"],
+    ["Каталог расширений", "extensions", "extension-catalog"],
+    ["studio.fleet-review", "extensions", "catalog-studio.fleet-review"],
     ["Профили расширений", "extensions", "extension-profiles"],
     ["Groups example", "extensions", "extension-packages"],
     ["Сводка активности", "extensions", "extension-packages"],

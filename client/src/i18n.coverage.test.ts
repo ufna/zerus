@@ -10,6 +10,8 @@ import supplement from "./i18n.next-ru.json";
 // trNoop() tables or from literal component props, never from session text,
 // agent output, identities or file names.
 const DYNAMIC_FILES: Record<string, string> = {
+  "./extensions/extensionCatalog.ts": "closed catalog search labels registered with trNoop",
+  "./ui/screens/settings/ExtensionCatalog.tsx": "only shipped titles and descriptions registered with trNoop in extensionCatalog.ts",
   "./extensions/profileManager.ts": "only built-in feature and option labels registered with trNoop, never imported profile text",
   "./ui/sessions/OpenCodeContextActions.tsx": "the backend compaction reason, like the other action dialogs; unknown prose stays verbatim",
   "./ui/teams/TeamLeadAvailability.tsx": "the closed lead recovery status and reason table built with tr()",
