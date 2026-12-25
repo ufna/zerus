@@ -151,7 +151,21 @@ impl Search {
         } else {
             string(&event, "message_id").to_owned()
         };
-        event["message_id"] = json!(id);
+        if event["source"] == "journal" {
+            // Legacy search also supplies the fallback of an indexed reply.
+            // Compute the existing ID first, then expose only the public hit
+            // and its original navigation identity, never the hook payload.
+            let mut preview = json!({
+                "type": string(&event, "type"), "source": "journal", "message_id": id,
+                "seq": event["seq"].as_u64().unwrap_or(0), "at": at, "detail": content,
+            });
+            if let Some(run) = event["run_id"].as_str() {
+                preview["run_id"] = json!(run);
+            }
+            event = preview;
+        } else {
+            event["message_id"] = json!(id);
+        }
         let result = json!({"name":record["name"],"run_id":record["run_id"],
             "conversation_id":record["conversation_id"],
             "archive_id":record.get("archive_id").cloned().unwrap_or(json!("")),
