@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 const DOMAIN: &[u8] = b"zerus-extension-catalog/v1\n";
-const KIND: &str = "zerus-signed-catalog";
+pub(super) const KIND: &str = "zerus-signed-catalog";
 
 impl Catalog {
     /// The exact bytes an external Ed25519 signer must sign.
@@ -24,7 +24,7 @@ fn lowercase_hex<const N: usize>(text: &str) -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-fn publisher_key(text: &str) -> Result<VerifyingKey> {
+pub(super) fn publisher_key(text: &str) -> Result<VerifyingKey> {
     let bytes = lowercase_hex(text)?;
     let key = VerifyingKey::from_bytes(&bytes).map_err(|_| Error::Invalid)?;
     // from_bytes retains the supplied encoding. Ask the library to encode
@@ -37,6 +37,29 @@ fn publisher_key(text: &str) -> Result<VerifyingKey> {
 
 pub fn valid_publisher_key(key: &str) -> bool {
     publisher_key(key).is_ok()
+}
+
+pub(super) fn verify(key: &VerifyingKey, bytes: &[u8], signature: &str) -> Result<()> {
+    let sig = Signature::from_bytes(&lowercase_hex(signature)?);
+    key.verify_strict(bytes, &sig).map_err(|_| Error::Invalid)
+}
+
+pub(super) fn envelope<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T> {
+    if text.len() > MAX_CATALOG_BYTES {
+        return Err(Error::Limit);
+    }
+    if !text.trim_start().starts_with('{') {
+        return Err(Error::Invalid);
+    }
+    serde_json::from_str(text).map_err(|_| Error::Invalid)
+}
+
+pub(super) fn encode(envelope: &impl Serialize) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(envelope).map_err(|_| Error::Invalid)?;
+    if bytes.len() > MAX_CATALOG_BYTES {
+        return Err(Error::Limit);
+    }
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]
@@ -60,14 +83,8 @@ pub struct SignedCatalog {
 
 impl SignedCatalog {
     pub fn parse(text: &str, public_key: &str) -> Result<Self> {
-        if text.len() > MAX_CATALOG_BYTES {
-            return Err(Error::Limit);
-        }
-        if !text.trim_start().starts_with('{') {
-            return Err(Error::Invalid);
-        }
         // Keep the original inner JSON for duplicate-key and raw-size checks.
-        let data: Envelope<'_> = serde_json::from_str(text).map_err(|_| Error::Invalid)?;
+        let data: Envelope<'_> = envelope(text)?;
         if data.schema != 1 {
             return Err(Error::Incompatible);
         }
@@ -83,9 +100,7 @@ impl SignedCatalog {
 
     pub fn seal(catalog: Catalog, public_key: &str, signature: &str) -> Result<Self> {
         let key = publisher_key(public_key)?;
-        let sig = Signature::from_bytes(&lowercase_hex(signature)?);
-        key.verify_strict(&catalog.signing_bytes()?, &sig)
-            .map_err(|_| Error::Invalid)?;
+        verify(&key, &catalog.signing_bytes()?, signature)?;
         let signed = Self {
             schema: 1,
             kind: KIND,
@@ -97,11 +112,7 @@ impl SignedCatalog {
     }
 
     pub fn canonical_json(&self) -> Result<Vec<u8>> {
-        let bytes = serde_json::to_vec(self).map_err(|_| Error::Invalid)?;
-        if bytes.len() > MAX_CATALOG_BYTES {
-            return Err(Error::Limit);
-        }
-        Ok(bytes)
+        encode(self)
     }
 
     pub fn into_catalog(self) -> Catalog {

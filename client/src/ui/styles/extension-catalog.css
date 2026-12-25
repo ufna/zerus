@@ -31,6 +31,12 @@
     overflow-wrap: anywhere;
   }
   .ec-publisher .ec-on { color: var(--z-color-accent); }
+  .ec-handover {
+    border-inline-start: 3px solid var(--z-color-warn);
+    padding: 5px 10px;
+    background: color-mix(in srgb, var(--z-color-warn) 7%, transparent);
+  }
+  .ec-handover p { margin-top: 5px; line-height: 1.45; }
   .ec-publisher p, .ec-key { font-size: var(--fs-xs); color: var(--z-color-text-2); }
   .ec-key code { display: block; color: var(--z-color-text); white-space: normal; user-select: all; }
   .ec-picker .ec-publisher { margin-top: 9px; }

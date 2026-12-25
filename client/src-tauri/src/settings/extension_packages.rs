@@ -12,8 +12,8 @@ pub use storage::Packages;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Semaphore;
 use zerus_extension_contract::{
-    Catalog, Error as ContractError, Manifest, Preview, SignedCatalog, MAX_BYTES as LIMIT,
-    MAX_CATALOG_BYTES, MAX_ID_BYTES,
+    verify_signed_catalog, Catalog, CatalogEdition, Error as ContractError, Manifest, Preview,
+    MAX_BYTES as LIMIT, MAX_CATALOG_BYTES, MAX_ID_BYTES,
 };
 
 const MAX_PACKAGES: usize = 16;
@@ -27,6 +27,8 @@ pub enum Error {
     Incompatible,
     Permissions,
     Publisher,
+    Expired,
+    Sequence,
     Stale,
     Version,
     Limit,
@@ -65,6 +67,8 @@ struct Installed {
     // legacy stores and never put a signed envelope or credentials on disk.
     #[serde(rename = "publisherKey", skip_serializing_if = "Option::is_none")]
     publisher_key: Option<String>,
+    #[serde(rename = "publisherSequence", skip_serializing_if = "Option::is_none")]
+    publisher_sequence: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -83,6 +87,8 @@ pub struct Change {
     digest: Option<String>,
     text: Option<String>,
     proof: Option<CatalogProof>,
+    #[serde(rename = "acceptNextKey")]
+    accept_next_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,23 +98,60 @@ struct CatalogProof {
     public_key: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SignedPreview {
+    #[serde(flatten)]
+    catalog: Catalog,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edition: Option<CatalogEdition>,
+}
+
+struct Publisher {
+    key: String,
+    edition: Option<CatalogEdition>,
+}
+
+fn check_time(edition: Option<&CatalogEdition>) -> Result<()> {
+    if let Some(edition) = edition {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::Expired)?;
+        if !edition.is_current(now.as_secs()) {
+            return Err(Error::Expired);
+        }
+    }
+    Ok(())
+}
+
 impl Change {
     // Preview has no authority to install anything. Recheck the envelope
     // against the candidate's exact ID and digest before taking the store lock.
-    fn verified_publisher(&self) -> Result<Option<String>> {
+    fn verified_publisher(&self) -> Result<Option<Publisher>> {
         let Some(proof) = &self.proof else {
+            if self.accept_next_key.is_some() {
+                return Err(Error::Publisher);
+            }
             return Ok(None);
         };
         if !matches!(self.action, Action::Install | Action::Update) {
             return Err(Error::Publisher);
         }
-        let catalog = verify_catalog(&proof.text, &proof.public_key)?;
+        let SignedPreview { catalog, edition } = verify_catalog(&proof.text, &proof.public_key)?;
+        let next = edition.as_ref().and_then(|e| e.next_key.as_ref());
+        if next != self.accept_next_key.as_ref()
+            || (next.is_some() && !matches!(self.action, Action::Update))
+        {
+            return Err(Error::Publisher);
+        }
         if !catalog.packages.iter().any(|entry| {
             entry.manifest.id() == self.id && self.digest.as_ref() == Some(&entry.digest)
         }) {
             return Err(Error::Publisher);
         }
-        Ok(Some(proof.public_key.clone()))
+        Ok(Some(Publisher {
+            key: proof.public_key.clone(),
+            edition,
+        }))
     }
 }
 
@@ -132,12 +175,13 @@ impl From<Preview> for Installed {
             enabled: false,
             previous: None,
             publisher_key: None,
+            publisher_sequence: None,
         }
     }
 }
 
 impl Snapshot {
-    fn apply(&mut self, change: Change, publisher_key: Option<String>) -> Result<()> {
+    fn apply(&mut self, change: Change, publisher: Option<Publisher>) -> Result<()> {
         if self.revision != change.revision {
             return Err(Error::Stale);
         }
@@ -161,27 +205,40 @@ impl Snapshot {
             }
             _ => return Err(Error::Invalid),
         };
+        // The file may expire between preview, verification and acquiring
+        // the writer. Compare time and authority against the locked snapshot.
+        let edition = publisher.as_ref().and_then(|p| p.edition.as_ref());
+        check_time(edition)?;
+        let sequence = edition.map(|e| e.sequence);
         match (change.action, index, change.current, candidate) {
             (Action::Install, None, None, Some(package)) => {
                 if self.packages.len() >= MAX_PACKAGES {
                     return Err(Error::Limit);
                 }
                 let mut installed = Installed::from(package);
-                installed.publisher_key = publisher_key;
+                installed.publisher_key = publisher.map(|p| p.key);
+                installed.publisher_sequence = sequence;
                 self.packages.push(installed);
             }
             (action, Some(i), Some(current), candidate) if self.packages[i].digest == current => {
                 let package = &mut self.packages[i];
                 match (action, candidate) {
                     (Action::Update, Some(next)) => {
-                        if package.publisher_key != publisher_key {
+                        if package.publisher_key.as_ref() != publisher.as_ref().map(|p| &p.key) {
                             return Err(Error::Publisher);
+                        }
+                        if package
+                            .publisher_sequence
+                            .is_some_and(|floor| sequence.is_none_or(|offered| offered <= floor))
+                        {
+                            return Err(Error::Sequence);
                         }
                         if next.manifest.version()? <= package.manifest.version()? {
                             return Err(Error::Version);
                         }
                         let old = std::mem::replace(package, next.into());
-                        package.publisher_key = old.publisher_key;
+                        package.publisher_key = change.accept_next_key.or(old.publisher_key);
+                        package.publisher_sequence = sequence;
                         package.previous = Some(Preview {
                             manifest: old.manifest,
                             digest: old.digest,
@@ -193,6 +250,7 @@ impl Snapshot {
                         let mut restored =
                             Installed::from(package.previous.take().ok_or(Error::Stale)?);
                         restored.publisher_key = package.publisher_key.take();
+                        restored.publisher_sequence = package.publisher_sequence;
                         *package = restored;
                     }
                     (Action::Remove, _) => {
@@ -243,20 +301,24 @@ pub async fn extension_catalog_preview(text: String) -> Result<Catalog> {
 }
 
 #[tauri::command]
-pub async fn extension_signed_catalog_preview(text: String, public_key: String) -> Result<Catalog> {
+pub async fn extension_signed_catalog_preview(
+    text: String,
+    public_key: String,
+) -> Result<SignedPreview> {
     if text.len() > MAX_CATALOG_BYTES || public_key.len() > 64 {
         return Err(Error::Limit);
     }
     background(move || verify_catalog(&text, &public_key)).await
 }
 
-fn verify_catalog(text: &str, public_key: &str) -> Result<Catalog> {
+fn verify_catalog(text: &str, public_key: &str) -> Result<SignedPreview> {
     if text.len() > MAX_CATALOG_BYTES || public_key.len() > 64 {
         return Err(Error::Limit);
     }
-    SignedCatalog::parse(text, public_key)
-        .map(SignedCatalog::into_catalog)
-        .map_err(|_| Error::Publisher)
+    let (catalog, edition) =
+        verify_signed_catalog(text, public_key).map_err(|_| Error::Publisher)?;
+    check_time(edition.as_ref())?;
+    Ok(SignedPreview { catalog, edition })
 }
 
 #[tauri::command]
@@ -266,6 +328,10 @@ pub async fn extension_package_change(
     change: Change,
 ) -> Result<Snapshot> {
     if change.text.as_ref().is_some_and(|s| s.len() > LIMIT)
+        || change
+            .accept_next_key
+            .as_ref()
+            .is_some_and(|s| s.len() > 64)
         || change
             .proof
             .as_ref()

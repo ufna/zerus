@@ -125,32 +125,77 @@ and still asks you to review permissions and enable the package separately.
 To update, choose the saved key by package ID in **Signed catalog** or
 enter the same key again. A different key, an unsigned file, an edit or
 a kit cannot replace a signed installation. A signed offer cannot take
-over an unsigned installation either. Rollback keeps the original key
-and leaves the restored package disabled. To keep local edits, copy the
-manifest and give it a new ID. To change the binding, first check the
-new source, then explicitly remove and reinstall the package. Removal
-also discards its rollback copy and key. Other packages are unaffected.
+over an unsigned installation either. To keep local edits, copy the
+manifest and give it a new ID.
+
+#### Dated editions and planned key changes
+
+The original signed format (schema 1) has no expiry or edition number.
+Schema 2 signs the catalog, edition number, validity period and key
+information together. The catalog and confirmation dialog show the issue
+and expiry times in local time. Each edition is valid for up to 30 days,
+from issue until just before expiry, using the computer clock. Check the
+clock if Zerus rejects a file. Zerus checks again under the write lock.
+Expiry closes the open catalog and clears its notices. Installed packages
+remain usable offline.
+
+**Local packages** shows the last accepted edition for each package.
+Installing or updating from a dated edition records that number. From
+then on, updates require **both** a higher edition number and a higher
+package version. An undated file cannot update that package. Opening
+another file has no effect on the recorded number. A withdrawal notice
+must match the current update key and, where a number is recorded, come
+from the same or a later edition. It remains advisory.
+
+For a planned key change, open the transition edition with the saved key.
+Zerus requires both keys to sign the same edition. Check the new public
+key with the publisher through an independent channel, review permissions
+and choose **Update and change key**. Only this package changes. New users
+need an ordinary edition signed by the current publisher.
+
+Rollback restores the previous package disabled and retains the latest
+update key and edition number. The displayed key identifies who can
+authorize the next update, even if an earlier key signed the restored
+package. Removing a package forgets its key, edition number and rollback
+copy. If a key is lost or compromised, stop updating from that source.
+Verify a replacement independently before considering removal and a fresh
+installation. A planned handover assumes the old key is still trusted.
 
 The [author guide](../crates/extension-contract/README.md#sign-a-catalog-outside-zerus)
 describes the signing input, external signer and verification commands.
-Only the public key is stored alongside an installed package. The private
+Zerus stores the public update key and, for dated editions, the last
+accepted number. It discards the envelope when the file closes. The private
 store trusts its owning OS account. Its checksum detects accidental
 corruption and does not defend against someone who can rewrite that store.
 Unbound records keep their original byte representation. **Before
-downgrading** to a client without publisher support, remove signed packages
-with a compatible client. Older clients reject the entire list if they
-encounter an unknown field.
+downgrading** to a client without publisher or edition support, remove
+packages using unsupported fields with a compatible client. Older clients
+reject the entire list if they encounter an unknown field.
 
 #### Requirements for a future repository
 
-The offline format carries no release sequence, expiry or key rotation
-chain. An earlier signed file can still verify. A repository must establish
-an independent trust root and verify fresh metadata before accepting
-offers. Evaluate an established update framework such as
-[TUF](https://theupdateframework.github.io/specification/latest/) for
-delegated namespaces, expiry, version checks and recovery after key loss.
-Keep repository metadata verification separate from the per-package
-publisher decision, local permissions and manual rollback.
+A valid offline file may be older than the newest published edition.
+Initial installation, explicit removal, clock changes and unseen editions
+limit what local history can establish. The offline checks do not provide
+repository-wide freshness or emergency revocation.
+
+For a future network source, evaluate a maintained implementation of
+[The Update Framework](https://theupdateframework.github.io/specification/latest/).
+Keep these responsibilities separate.
+
+1. The repository client starts with an independently reviewed trust root.
+   Persist version history per source, process intermediate root changes
+   in order and check timestamp, snapshot and delegated targets before
+   exposing a consistent view of the index. Bind namespaces to reviewed
+   delegations. Define recovery for lost keys and conflicting publishers.
+2. A background fetcher enforces byte, time and concurrency limits. Stage
+   files privately, check target length and digest and atomically publish
+   only complete verified metadata. A stale cache may explain an outage
+   but cannot authorize a new installation.
+3. Pass verified targets through the same bounded catalog validation,
+   publisher checks and explicit local permission review. A mirror, index
+   refresh or repository key change cannot replace a package's update key,
+   enable an extension or trigger a rollback.
 
 Before enabling downloads, test a stale or missing index, interrupted
 refresh, a compromised mirror, revoked signing authority, conflicting

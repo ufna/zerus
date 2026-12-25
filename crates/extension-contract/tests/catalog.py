@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -153,6 +154,13 @@ class CheckCatalog(unittest.TestCase):
         self.assertEqual(der[:12].hex(), "302a300506032b6570032100")
         return der[12:].hex()
 
+    def sign(self, name, payload):
+        (self.root / "payload.bin").write_bytes(payload)
+        signature = self.openssl("pkeyutl", "-sign", "-rawin", "-inkey", name,
+                                 "-in", "payload.bin").hex()
+        self.assertEqual(len(signature), 128)
+        return signature
+
     def test_external_signer_and_separate_publisher_key_cover_the_whole_catalog(self):
         document = self.accepted(catalog("build", "orbit", self.save(self.second),
                                          "--withdraw", self.save(self.first)))
@@ -161,11 +169,8 @@ class CheckCatalog(unittest.TestCase):
         payload = catalog("payload", path)
         self.assertEqual(payload.returncode, 0, payload.stderr)
         self.assertEqual(payload.stdout, b"zerus-extension-catalog/v1\n" + compact(document))
-        (self.root / "payload.bin").write_bytes(payload.stdout)
         key = self.signing_key("test.pem")
-        signature = self.openssl("pkeyutl", "-sign", "-rawin", "-inkey", "test.pem",
-                                 "-in", "payload.bin").hex()
-        self.assertEqual(len(signature), 128)
+        signature = self.sign("test.pem", payload.stdout)
 
         # Sealing and verifying tolerate whitespace changes and key order.
         path.write_bytes(compact(document))
@@ -199,6 +204,84 @@ class CheckCatalog(unittest.TestCase):
         self.rejected(catalog("seal", path, key, signature))
         sealed.write_bytes(compact(dict(envelope, catalog=changed)))
         self.rejected(catalog("verify", sealed, key))
+
+    def edition_source(self):
+        document = self.accepted(catalog("build", "orbit", self.save(self.second),
+                                         "--withdraw", self.save(self.first)))
+        path = self.root / "unsigned.json"
+        path.write_text(json.dumps(document, sort_keys=True, indent=2), encoding="utf-8")
+        return path, document, self.signing_key("issuer.pem")
+
+    def test_editions_can_be_prepared_offline_but_verify_only_during_their_window(self):
+        path, document, key = self.edition_source()
+        now = int(time.time())
+        sealed = self.root / "edition.json"
+        for issued, expires, current in [
+            (now - 3600, now + 3600, True),
+            (now - 7200, now - 3600, False),
+            (now + 3600, now + 7200, False),
+        ]:
+            args = [path, key, "7", str(issued), str(expires)]
+            fields = dict(sequence=7, issuedAt=issued, expiresAt=expires)
+            payload = catalog("edition-payload", *args)
+            self.assertEqual(payload.returncode, 0, payload.stderr)
+            self.assertEqual(payload.stdout, b"zerus-extension-catalog/v2\n" +
+                             compact(dict(publicKey=key, **fields, catalog=document)))
+            signature = self.sign("issuer.pem", payload.stdout)
+            edition = self.accepted(catalog("edition-seal", *args, signature))
+            self.assertEqual(edition, dict(schema=2, kind="zerus-signed-catalog", catalog=document,
+                                           **fields, signature=signature))
+            sealed.write_bytes(compact(edition))
+            result = catalog("verify", sealed, key)
+            if current:
+                self.assertEqual(self.accepted(result), dict(namespace="orbit", publisherKey=key,
+                                 packages=[pin(self.second)], withdrawn=[pin(self.first)], **fields))
+            else:
+                self.rejected(result)
+
+    def test_handover_requires_both_signatures_on_the_same_edition(self):
+        path, document, key = self.edition_source()
+        successor = self.signing_key("next.pem")
+        now = int(time.time())
+        args = [path, key, "8", str(now - 3600), str(now + 3600)]
+        fields = dict(sequence=8, issuedAt=now - 3600, expiresAt=now + 3600, nextKey=successor)
+        payload = catalog("edition-payload", *args, successor)
+        self.assertEqual(payload.returncode, 0, payload.stderr)
+        self.assertEqual(payload.stdout, b"zerus-extension-catalog/v2\n" +
+                         compact(dict(publicKey=key, **fields, catalog=document)))
+        old = self.sign("issuer.pem", payload.stdout)
+        new = self.sign("next.pem", payload.stdout)
+        self.rejected(catalog("edition-seal", *args, old, successor), "usage")
+        self.rejected(catalog("edition-seal", *args, old))
+        self.rejected(catalog("edition-seal", *args, old, successor, old))
+        self.rejected(catalog("edition-seal", *args, new, successor, old))
+        signed = self.accepted(catalog("edition-seal", *args, old, successor, new))
+        self.assertEqual(signed, dict(schema=2, kind="zerus-signed-catalog", catalog=document,
+                                      **fields, signature=old, nextSignature=new))
+        sealed = self.root / "handover.json"
+        sealed.write_text(json.dumps(signed, sort_keys=True), encoding="utf-8")
+        self.assertEqual(self.accepted(catalog("verify", sealed, key)),
+                         dict(namespace="orbit", publisherKey=key, packages=[pin(self.second)],
+                              withdrawn=[pin(self.first)], **fields))
+        self.rejected(catalog("verify", sealed, successor))
+        for changed in [dict(signed, sequence=9), dict(signed, expiresAt=now + 7200),
+                        dict(signed, nextSignature=old), dict(signed, catalog=dict(document, withdrawn=[]))]:
+            sealed.write_bytes(compact(changed))
+            self.rejected(catalog("verify", sealed, key))
+
+    def test_edition_argument_and_time_bounds(self):
+        path, _, key = self.edition_source()
+        end, span = 253402300799, 30 * 86400
+        args = [path, key, "4294967295", str(end - span), str(end)]
+        self.assertEqual(catalog("edition-payload", *args).returncode, 0)
+        self.rejected(catalog("edition-payload", *args, key))
+        self.rejected(catalog("edition-payload", *args[:-1]), "usage")
+        self.rejected(catalog("edition-payload", *args, key, key), "usage")
+        self.rejected(catalog("edition-seal", *args), "usage")
+        for seq in ("0", "01", "+1", "-1", "4294967296", "private-value"):
+            self.rejected(catalog("edition-payload", path, key, seq, "1", "2"))
+        for issued, expires in [(0, 1), (2, 1), (2, 2), (1, span + 2), (end, end + 1), ("01", 2), (1, "+2")]:
+            self.rejected(catalog("edition-payload", path, key, "1", str(issued), str(expires)))
 
     def test_signing_commands_reject_ambiguous_arguments_and_oversized_input(self):
         key, signature = "a" * 64, "b" * 128

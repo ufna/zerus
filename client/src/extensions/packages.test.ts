@@ -148,6 +148,33 @@ it("accepts only canonical public key text, leaving key validity to native verif
   }
 });
 
+it("keeps edition refusals final and commits a key handover only from a new native snapshot", async () => {
+  const { port, store, mount } = setup();
+  const bound = { ...item, publisherKey, publisherSequence: 1 };
+  port.list.mockResolvedValue({ revision: 1, packages: [bound] });
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()?.packages).toEqual([bound]));
+  const next = { ...bound, enabled: false, manifest: { ...item.manifest, version: "2.0.0" },
+    digest: "d".repeat(64), publisherKey: "b".repeat(64), publisherSequence: 0xffffffff, previous: preview };
+  const update = { action: "update" as const, revision: 1, id: sample.id, text: JSON.stringify(next.manifest),
+    current: item.digest, digest: next.digest, proof: { publicKey: publisherKey, text: "signed edition" },
+    acceptNextKey: next.publisherKey };
+  for (const refusal of ["expired", "sequence"]) {
+    port.change.mockRejectedValueOnce(refusal);
+    await expect(store.change(update)).rejects.toBe(refusal);
+    expect(store.snapshot()?.packages).toEqual([bound]);
+    expect(store.saving()).toBe(false);
+  }
+  port.change.mockResolvedValueOnce({ revision: 2, packages: [next] });
+  await store.change(update);
+  expect(port.change).toHaveBeenLastCalledWith(update);
+  expect(port.change).toHaveBeenCalledTimes(3);
+  expect(store.snapshot()?.packages).toEqual([next]);
+  expect(packageReference(next)).not.toHaveProperty("publisherSequence");
+  expect(port.list).toHaveBeenCalledOnce();
+  expect(port.listen).toHaveBeenCalledOnce();
+});
+
 it.each([{}, { ...enabled, revision: -1 }, { ...enabled, packages: Array(17).fill(item) },
   { ...enabled, packages: [{ ...item, enabled: "false" }] }, { ...enabled, packages: [item, item] },
   { ...enabled, packages: [{ ...item, source: "remote", publisherKey }] },
@@ -155,6 +182,10 @@ it.each([{}, { ...enabled, revision: -1 }, { ...enabled, packages: Array(17).fil
   { ...enabled, packages: [{ ...item, publisherKey: undefined }] },
   { ...enabled, packages: [{ ...item, publisherKey: publisherKey.toUpperCase() }] },
   { ...enabled, packages: [{ ...item, publisherKey, proof: { publicKey: publisherKey, text: "private" } }] },
+  { ...enabled, packages: [{ ...item, publisherSequence: 1 }] },
+  { ...enabled, packages: [{ ...item, publisherKey, previous: { ...preview, publisherSequence: 1 } }] },
+  ...[undefined, null, 0, -1, 0x100000000, 1.5, "1"].map(publisherSequence =>
+    ({ ...enabled, packages: [{ ...item, publisherKey, publisherSequence }] })),
   { ...enabled, packages: [{ ...item, previous: { ...preview, publisherKey } }] },
   { ...enabled, packages: [{ ...item, manifest: { ...sample, contributes: [{}] } }] },
 ])("deactivates packages on malformed replies", async bad => {

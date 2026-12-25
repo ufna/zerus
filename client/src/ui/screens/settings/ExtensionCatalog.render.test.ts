@@ -23,9 +23,17 @@ function sample(version: string) {
 const external = sample("1.0.0");
 const catalog = { schema: 1, kind: "zerus-extension-catalog", namespace: "orbit", packages: [external], withdrawn: [] };
 const publisherKey = "ab12".repeat(16);
+const nextKey = "cd34".repeat(16);
 const signed = (file: object) => JSON.stringify({
   schema: 1, kind: "zerus-signed-catalog", catalog: file, signature: "c".repeat(128),
 }, null, 2);
+function numbered(sequence: number, file: object = catalog, rotate = false) {
+  const now = Math.floor(Date.now() / 1000);
+  const edition = { sequence, issuedAt: now - 60, expiresAt: now + 60, ...(rotate && { nextKey }) };
+  const text = JSON.stringify({ schema: 2, kind: "zerus-signed-catalog", catalog: file, ...edition,
+    signature: "c".repeat(128), ...(rotate && { nextSignature: "d".repeat(128) }) }, null, 2);
+  return { text, response: { ...file, edition } };
+}
 const preview = (id: string) => id === external.manifest.id ? external :
   { manifest: entry(id).manifest, digest: entry(id).reference.digest };
 const installed = (id: string): InstalledPackage => ({ ...preview(id), enabled: false, previous: null, source: "local" });
@@ -78,9 +86,12 @@ async function mount(initial: InstalledPackage[] = []) {
     const change: PackageChange = payload.change;
     writes.push(change);
     const prior = snapshot.packages.find(p => p.manifest.id === change.id);
-    const key = change.proof?.publicKey ?? prior?.publisherKey;
+    const key = (change.action === "update" ? change.acceptNextKey : undefined)
+      ?? change.proof?.publicKey ?? prior?.publisherKey;
+    const sequence = change.proof ? JSON.parse(change.proof.text).sequence : prior?.publisherSequence;
     const item = installed(change.id);
     if (key) item.publisherKey = key;
+    if (sequence) item.publisherSequence = sequence;
     if (prior && change.action === "update") item.previous = { manifest: prior.manifest, digest: prior.digest };
     item.enabled = change.action === "enable";
     snapshot = { packages: [item], revision: snapshot.revision + 1 };
@@ -497,4 +508,129 @@ it("keeps local group editing and manual package imports from updating a bound p
   expect(dialog().textContent).not.toContain("Edit groups…");
   expect([...dialog().querySelectorAll("button")].map(b => b.textContent)).not.toContain("Update");
   expect(writes).toEqual([]);
+});
+
+it("reports an expired signed preview without falling back or opening the file", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  field(signedPicker(), publisherKey);
+  const { text } = numbered(4);
+  ipc.invoke.mockRejectedValueOnce("expired");
+  paste(text);
+  await vi.waitFor(() => expect(host.querySelector(".ec-picker [role=alert]")?.textContent)
+    .toContain("This catalog has expired or is not valid yet."));
+  expect(host.querySelector(".ec-file")).toBeNull();
+  expect(ipc.invoke.mock.calls).toEqual([
+    ["extension_packages_list"], ["extension_signed_catalog_preview", { text, publicKey: publisherKey }],
+  ]);
+  expect(writes).toEqual([]);
+});
+
+it("closes a pending review exactly at expiration on window focus", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  field(signedPicker(), publisherKey);
+  const { text, response } = numbered(4);
+  ipc.invoke.mockResolvedValueOnce(response);
+  paste(text);
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(host.querySelector(".ec-file")!.textContent).toContain("Edition 4");
+  click(listing(), "Review installation…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("Edition 4"));
+  const now = vi.spyOn(Date, "now").mockReturnValue(response.edition.expiresAt * 1000 - 1);
+  window.dispatchEvent(new Event("focus"));
+  expect(dialog()).toBeTruthy();
+  now.mockReturnValue(response.edition.expiresAt * 1000);
+  window.dispatchEvent(new Event("focus"));
+  expect(host.querySelector(".ec-file")).toBeNull();
+  expect(dialog()).toBeNull();
+  expect(host.textContent).toContain("Zerus closed the catalog because its validity period ended or the clock changed.");
+  expect(writes).toEqual([]);
+});
+
+it("blocks replayed updates, including unnumbered files, and hides obsolete withdrawal notices", async () => {
+  const current = sample("0.9.0");
+  const writes = await mount([{ ...current, previous: null, enabled: true, source: "local", publisherKey, publisherSequence: 4 }]);
+  const file = { ...catalog, withdrawn: [
+    { id: current.manifest.id, version: current.manifest.version, digest: current.digest },
+  ] };
+  filter("catalog").click();
+  for (const sequence of [undefined, 3, 4]) {
+    field(signedPicker(), publisherKey);
+    const { response, text } = sequence ? numbered(sequence, file) : { response: file, text: signed(file) };
+    ipc.invoke.mockResolvedValueOnce(response);
+    paste(text);
+    await vi.waitFor(() => expect(listing()?.textContent).toContain("Newer edition required"));
+    expect([...listing().querySelectorAll("button")].map(b => b.textContent)).toEqual(["Manage"]);
+    expect(host.querySelector(".ec-withdrawals [data-match]")?.getAttribute("data-match"))
+      .toBe(sequence === 4 ? "current" : "absent");
+    click(host, "Close catalog");
+  }
+  expect(writes).toEqual([]);
+  expect(ipc.invoke).toHaveBeenCalledTimes(4);
+});
+
+it("allows a separate enable for the exact copy just installed from this edition", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  field(signedPicker(), publisherKey);
+  const { text, response } = numbered(5);
+  ipc.invoke.mockResolvedValueOnce(response);
+  paste(text);
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  click(listing(), "Review installation…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("Edition 5"));
+  click(dialog(), "Install");
+  await vi.waitFor(() => expect(packages.snapshot()?.packages[0].publisherSequence).toBe(5));
+  expect(writes[0]).not.toHaveProperty("acceptNextKey");
+  click(listing(), "Review and enable…");
+  click(dialog(), "Enable");
+  await vi.waitFor(() => expect(listing().querySelector("[data-status=ready]")).toBeTruthy());
+  expect(writes[1]).toStrictEqual({ action: "enable", id: external.manifest.id, current: external.digest, revision: 2 });
+});
+
+it("never offers a first install from a key handover", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  field(signedPicker(), publisherKey);
+  const { text, response } = numbered(5, catalog, true);
+  ipc.invoke.mockResolvedValueOnce(response);
+  paste(text);
+  await vi.waitFor(() => expect(listing()?.textContent).toContain("Update only"));
+  expect(host.querySelector(".ec-handover")?.textContent).toContain(nextKey);
+  expect(listing().querySelector("button")).toBeNull();
+  expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  expect(writes).toEqual([]);
+});
+
+it("shows both keys and binds explicit handover approval to the new key and original signed edition", async () => {
+  const current = sample("0.9.0");
+  const writes = await mount([{ ...current, previous: null, enabled: true, source: "local", publisherKey, publisherSequence: 4 }]);
+  filter("catalog").click();
+  field(signedPicker(), publisherKey);
+  const file = { ...catalog, withdrawn: [
+    { id: current.manifest.id, version: current.manifest.version, digest: current.digest },
+  ] };
+  const { text, response } = numbered(5, file, true);
+  ipc.invoke.mockResolvedValueOnce(response);
+  paste(text);
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(host.querySelector(".ec-withdrawals [data-match=current]")).toBeTruthy();
+  click(listing(), "Review update…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("Update and change key"));
+  expect(dialog().textContent).toContain(publisherKey);
+  expect(dialog().textContent).toContain(nextKey);
+  expect(dialog().textContent).toContain("Edition 5");
+  expect(writes).toEqual([]);
+  click(dialog(), "Update and change key");
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(writes).toStrictEqual([{ action: "update", revision: 1, id: external.manifest.id, current: current.digest,
+    text: JSON.stringify(external.manifest), digest: external.digest, proof: { text, publicKey: publisherKey },
+    acceptNextKey: nextKey }]);
+  expect(packages.snapshot()?.packages[0]).toMatchObject({ publisherKey: nextKey, publisherSequence: 5, previous: current });
+  expect(listing().textContent).toContain("Different publisher key");
+  expect(host.querySelector(".ec-withdrawals [data-match=absent]")).toBeTruthy();
+  click(listing(), "Manage");
+  expect(host.querySelector(".pkg-installed .ec-warning")).toBeNull();
+  expect(host.querySelector(".pkg-installed")?.textContent).toContain(nextKey);
 });

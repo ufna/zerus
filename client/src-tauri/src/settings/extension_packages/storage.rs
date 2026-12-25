@@ -79,6 +79,12 @@ impl Snapshot {
         }
         let mut ids = BTreeSet::new();
         for package in &self.packages {
+            if package
+                .publisher_sequence
+                .is_some_and(|n| n == 0 || package.publisher_key.is_none())
+            {
+                return Err(Error::Storage);
+            }
             if let Some(key) = &package.publisher_key {
                 if !zerus_extension_contract::valid_publisher_key(key)
                     || package.manifest.id().starts_with("studio.")
@@ -194,10 +200,10 @@ impl Packages {
     }
 
     pub(super) fn change(&self, change: Change) -> Result<Snapshot> {
-        let publisher_key = change.verified_publisher()?;
+        let publisher = change.verified_publisher()?;
         let _guard = self.writer()?;
         let mut snapshot = self.read()?;
-        snapshot.apply(change, publisher_key)?;
+        snapshot.apply(change, publisher)?;
         fsx::write_private_durable(&self.path, &snapshot.encode()?).map_err(|_| Error::Storage)?;
         Ok(snapshot)
     }

@@ -9,7 +9,6 @@ import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
-import type { CatalogFile } from "../../../extensions/catalogFile";
 import { catalogFields, catalogPackageFor, extensionCatalog } from "../../../extensions/extensionCatalog";
 import { featureDetails } from "../../../extensions/featureDetails";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
@@ -22,7 +21,7 @@ import { ExtensionProfiles } from "./ExtensionProfiles";
 import { ProviderAdapters, providerRequirements } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 import { ExtensionCatalog } from "./ExtensionCatalog";
-import { CatalogWithdrawals } from "./CatalogFile";
+import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
 
@@ -139,7 +138,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [filter, setFilter] = createSignal<Filter>("all");
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
-  const [file, setFile] = createSignal<CatalogFile>();
+  const { file, open: setFile, expired } = useCatalogFile();
   const [expanded, setExpanded] = createSignal<string>();
   // Only the most recently requested review may open after a native check.
   let latest = 0;
@@ -303,6 +302,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           }</For>
         </div>
       </div>
+      <Show when={expired()}>
+        <p class="set-foot" role="status">{tr("Zerus closed the catalog because its validity period ended or the clock changed. Open a current edition.")}</p>
+      </Show>
       <Show when={extensionsReady() && !settingsAvailable()}>
         <p class="set-foot" role="alert">{tr("Could not load preferences. Optional features stay off until Zerus can read them on startup.")}</p>
       </Show>
