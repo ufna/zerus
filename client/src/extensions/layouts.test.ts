@@ -21,7 +21,7 @@ afterEach(async () => {
 it("preserves native ordering until explicitly grouped, including when grouping by the suggested list", async () => {
   expect(defaultLaunchers).toEqual([...providerPresentations.map(entry => entry.id), "grok"]);
   expect(builtinPlan).toEqual(["loops", "main", "goal", "plan", "agents"]);
-  expect(defaultPlan).toEqual([...builtinPlan, "package-progress", "package-subagents", "package-activity"]);
+  expect(defaultPlan).toEqual([...builtinPlan, "package-progress", "package-subagents", "package-activity", "package-groups"]);
   expect(Object.isFrozen(defaultLaunchers)).toBe(true);
   expect(Object.isFrozen(defaultPlan)).toBe(true);
   expect(launcherOrder()).toBeUndefined();
@@ -33,12 +33,16 @@ it("preserves native ordering until explicitly grouped, including when grouping 
   expect(preferences.text(launchKey)).toBe("");
 });
 
-it("extends exact five- and seven-card permutations without rewriting the saved preference", async () => {
+it("extends exact five-, seven- and eight-card permutations without rewriting the saved preference", async () => {
   const legacy = [...builtinPlan].reverse();
   const seven: PlanPart[] = ["package-subagents", ...legacy, "package-progress"];
-  for (const order of [legacy, seven]) {
+  const eight: PlanPart[] = ["package-activity", ...seven];
+  for (const [order, added] of [
+    [legacy, ["package-progress", "package-subagents", "package-activity", "package-groups"]],
+    [seven, ["package-activity", "package-groups"]],
+    [eight, ["package-groups"]],
+  ] as const) {
     await tryValue(planKey, stored(order));
-    const added = order.length === 5 ? ["package-progress", "package-subagents", "package-activity"] : ["package-activity"];
     expect(planOrder()).toEqual([...order, ...added]);
     expect(Object.isFrozen(planOrder())).toBe(true);
     expect(preferences.text(planKey)).toBe(stored(order));
@@ -48,6 +52,7 @@ it("extends exact five- and seven-card permutations without rewriting the saved 
     [...legacy.slice(1), "package-progress"], [...legacy, "package-subagents"], [legacy[1], ...legacy.slice(1)],
     [...legacy, "package-progress", "package-activity"], [...legacy, "package-subagents", "package-subagents"],
     ["studio.activity", ...seven.slice(1)], ["package-activity", ...seven.slice(1)],
+    ["package-groups", ...seven], ["package-progress", ...seven], ["studio.groups", ...seven],
   ]) {
     await tryValue(planKey, stored(bad));
     expect(planOrder()).toBe(defaultPlan);

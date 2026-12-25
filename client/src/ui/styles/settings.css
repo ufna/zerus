@@ -246,6 +246,12 @@
   .pkg-details ul { list-style: disc; margin: 2px 0 6px; padding-left: 1.5em; }
   .pkg-details details { font-size: var(--fs-sm); color: var(--z-color-muted); }
   .pkg-details summary { cursor: pointer; }
+  .pkg-rules { margin: 8px 0; font-size: var(--fs-sm); }
+  .pkg-rules > div { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-block: 4px; border-bottom: 1px solid var(--z-color-divider); }
+  .pkg-rules dt { flex: 0 1 10em; font-weight: 600; }
+  .pkg-rules dd { flex: 1 1 16em; margin: 0; }
+  .pkg-rules code { white-space: normal; overflow-wrap: anywhere; }
+  .pkg-dialog .set-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
   .pkg-dialog textarea.field { width: 100%; min-height: 112px; height: min(320px, 42vh); resize: vertical; }
   .pkg-dialog .notice { margin-top: 12px; }
 }

@@ -83,6 +83,7 @@ export const SECTIONS: readonly Section[] = [
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
       topic(trNoop("Activity breakdown"), "extension-packages", trNoop("Activity example")),
+      topic(trNoop("Activity groups"), "extension-packages", trNoop("Groups example")),
       topic(trNoop("Saved Activity snapshot"), "extension-packages"),
       topic(trNoop("Provider adapters"), "provider-adapters", trNoop("Plugins and integrations")),
       topic(trNoop("Agent order in New session"), "launcher-order", trNoop("Customize order")),

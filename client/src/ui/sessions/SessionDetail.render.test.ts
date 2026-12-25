@@ -78,6 +78,7 @@ import { setExtensionEnabled } from "../../extensions/registry";
 import * as packages from "../../extensions/packages";
 import * as activityCounts from "../../extensions/activityBreakdown";
 import activityExample from "../../extensions/examples/activity.json";
+import groupsExample from "../../extensions/examples/activity-groups.json";
 import inspectorExample from "../../extensions/examples/inspector.json";
 import * as inspectorData from "./inspector-data";
 import { composer } from "../../store/composer";
@@ -449,15 +450,18 @@ it("drops stale package counts on identity and connection changes and marks boun
   expect(agents()).toBeNull();
 });
 
-it("observes only the granted loaded Activity window, including replacements and higher revisions", async () => {
+it("shares one scan of the granted Activity window across counts and groups, including higher revisions", async () => {
   const { row, key, install, publish } = await packageSession();
-  const scan = vi.spyOn(activityCounts, "activityBreakdown");
+  const scan = vi.spyOn(activityCounts, "activityHistogram");
   onTestFinished(() => scan.mockRestore());
   const card = () => host.querySelector("#icard-plan-package-activity");
   const counts = () => [...card()!.querySelectorAll(".ipkg-activity-counts:not(.ipkg-saved) dd")].map(el => el.textContent);
+  const groupCard = () => host.querySelector("#icard-plan-package-groups");
+  const groups = () => [...groupCard()!.querySelectorAll(".ipkg-group-value")].map(el => el.textContent);
   const send = (kind: string, payload: unknown) =>
     activity.applyActivity([{ computer: "", key: key.slice(1), kind, payload }]);
   const manifest = activityExample as packages.PackageManifest;
+  const grouped = groupsExample as packages.PackageManifest;
   const follows = vi.mocked(bridge.activityPort.follow).mock.calls.length;
   const reads = vi.mocked(bridge.inspectSession).mock.calls.length;
   const reply = { seq: 2, id: "private-message", type: "AgentMessage", detail: "Private reply" };
@@ -474,15 +478,19 @@ it("observes only the granted loaded Activity window, including replacements and
   install([manifest]);
   expect(counts()).toEqual(["1", "1", "1", "1"]);
   expect(card()!.textContent).not.toMatch(/private/i);
+  expect(groupCard()).toBeNull();
   const original = card();
-  install([manifest, { ...manifest, id: "studio.another" }]);
+  install([manifest, { ...manifest, id: "studio.another" }, grouped]);
   publish({ activity: "idle" });
   expect(card()).toBe(original);
+  expect(groups()).toEqual(["2", "1", "0"]);
+  expect(groupCard()!.textContent).not.toMatch(/private/i);
   expect(scan).toHaveBeenCalledOnce();
   send("event", { id: reply.id, rev: 2, event: { ...reply, type: "PreToolUse" } });
   expect(counts()).toEqual(["1", "0", "2", "1"]);
   send("event", { id: reply.id, rev: 1, event: reply });
   expect(counts()).toEqual(["1", "0", "2", "1"]);
+  expect(groups()).toEqual(["1", "2", "0"]);
   expect(scan).toHaveBeenCalledTimes(2);
   send("replace", { events: [
     { seq: 1, type: "Stop", source: "claude_transcript", detail: "Private final answer" },
@@ -492,13 +500,32 @@ it("observes only the granted loaded Activity window, including replacements and
     { seq: 5, type: "Stop", detail: "Private parent answer", inherited_from: "parent" },
   ] });
   expect(counts()).toEqual(["0", "1", "0", "3"]);
+  expect(groups()).toEqual(["1", "0", "0"]);
   expect(card()!.textContent).not.toMatch(/private/i);
+  install([grouped]);
+  expect(card()).toBeNull();
+  expect(groups()).toEqual(["1", "0", "0"]);
+  expect(scan).toHaveBeenCalledTimes(3);
+  send("replace", { events: [{ seq: 6, type: "PostToolUseFailure" }, { seq: 7, type: "StopFailure" }] });
+  expect(groups()).toEqual(["0", "0", "2"]);
+  const edited = structuredClone(groupsExample);
+  edited.contributes[0].rules.display = "counts";
+  edited.contributes[0].rules.groups[0].kinds = ["PostToolUseFailure"];
+  edited.contributes[0].rules.groups[2].kinds = ["StopFailure"];
+  install([edited as packages.PackageManifest]);
+  expect(groups()).toEqual(["1", "0", "1"]);
+  install([manifest, grouped]);
+  expect(groups()).toEqual(["0", "0", "2"]);
+  expect(counts()).toEqual(["0", "0", "1", "1"]);
+  expect(scan).toHaveBeenCalledTimes(4);
   send("replace", { events: [{ seq: 10, type: "Inherited" }] });
   expect(card()).toBeNull();
+  expect(groupCard()).toBeNull();
   send("events", { events: [{ seq: 11, type: "AgentMessage" }] });
   expect(counts()).toEqual(["0", "1", "0", "0"]);
   install([]);
   expect(card()).toBeNull();
+  expect(groupCard()).toBeNull();
   scan.mockClear();
   send("replace", { events: [
     { seq: 1, type: "AgentMessage" },
@@ -506,17 +533,23 @@ it("observes only the granted loaded Activity window, including replacements and
     { seq: 257, type: "Stop" },
   ] });
   expect(scan).not.toHaveBeenCalled();
+  install([grouped]);
+  expect(groups()).toEqual(["0", "0", "0"]);
+  expect(scan).toHaveBeenCalledOnce();
   install([manifest]);
+  expect(groupCard()).toBeNull();
+  expect(scan).toHaveBeenCalledOnce();
   expect(counts()).toEqual(["0", "0", "0", "1"]);
   expect(card()!.textContent).toContain("Last 256 entries only");
   expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
   expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
 });
 
-it("revokes Activity counts on stale snapshots, child selection, disconnects and session changes", async () => {
+it.each(["activity", "groups"] as const)("revokes %s on stale snapshots, child selection, disconnects and session changes", async part => {
   const { row, key, install, publish } = await packageSession();
-  const card = () => host.querySelector("#icard-plan-package-activity");
-  install([activityExample as packages.PackageManifest]);
+  const card = () => host.querySelector(`#icard-plan-package-${part}`);
+  const manifest = part === "activity" ? activityExample : groupsExample;
+  install([manifest as packages.PackageManifest]);
   publish();
   expect(card()).toBeNull();
   activity.applyActivity([{ computer: "", key: key.slice(1), kind: "replace",

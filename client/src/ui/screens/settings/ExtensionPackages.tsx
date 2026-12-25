@@ -1,15 +1,17 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { packageNotice } from "../../../extensions/packageNotices";
+import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { copyVerbatim } from "../../../bridge";
 import activity from "../../../extensions/examples/activity.json";
+import groups from "../../../extensions/examples/activity-groups.json";
 import background from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { packageCards } from "../../../extensions/inspectorSlots";
 import {
   MAX_PACKAGE_BYTES, inspectorLabel, metricLabel, packages, usePackages,
-  type InstalledPackage, type PackageChange, type PackagePreview,
+  type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
 import { TextArea } from "../../lib/TextField";
@@ -28,8 +30,24 @@ function message(error: unknown) {
   }
 }
 
+function groupRules(manifest: PackageManifest) {
+  return manifest.contributes.find(c =>
+    c.slot === "session.inspector/1" && c.query === packageCards["package-groups"].query)?.rules;
+}
+
+function updateDraft(manifest: PackageManifest): PackageManifest {
+  const [major, minor, patch] = manifest.version.split(".");
+  // The native contract caps each component at u32. Leave a larger version
+  // choice to the author in the JSON step when the patch is already maximal.
+  const version = Number(patch) < 0xffffffff ? `${major}.${minor}.${Number(patch) + 1}` : manifest.version;
+  return { ...manifest, version };
+}
+
 function Details(props: { item: PackagePreview }) {
   const manifest = () => props.item.manifest;
+  const breakdown = () => manifest().contributes.some(c =>
+    c.slot === "session.inspector/1" && c.query === packageCards["package-activity"].query);
+  const rules = () => groupRules(manifest());
   return <div class="pkg-details">
     <strong>{manifest().id}</strong> <span class="chip">{manifest().version}</span>
     <Show when={manifest().contributes.some(c => c.slot === "overview.metric/1")}>
@@ -43,10 +61,21 @@ function Details(props: { item: PackagePreview }) {
     <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1")}>
       <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
       <ul><For each={manifest().contributes}>{c => c.slot === "session.inspector/1" && <li>{inspectorLabel(c.query)}</li>}</For></ul>
-      <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1" && c.query === packageCards["package-activity"].query)}>
+      <Show when={breakdown() || rules()}>
         <p>{tr("Zerus counts up to 256 recent entries already loaded in Activity, excluding inherited entries. It does not read more history.")}</p>
+      </Show>
+      <Show when={breakdown()}>
         <p>{tr("You can save an anonymous snapshot for comparison. The package cannot read it.")}</p>
       </Show>
+      <Show when={rules()}>{rule => <>
+        <p>{tr("Zerus groups events by the kinds below. A Stop event with an assistant message counts as AgentMessage. Snapshots exclude custom groups.")}</p>
+        <dl class="pkg-rules">
+          <div><dt>{tr("Display")}</dt><dd>{rule().display === "bars" ? tr("Bars") : tr("Counts")}</dd></div>
+          <For each={rule().groups}>{group =>
+            <div><dt><code>{group.id}</code></dt><dd><code>{group.kinds.join(", ")}</code></dd></div>
+          }</For>
+        </dl>
+      </>}</Show>
     </Show>
     <details><summary>{tr("Permissions")}</summary>
       <For each={manifest().permissions}>{name => <div><code>{name}</code></div>}</For>
@@ -56,13 +85,15 @@ function Details(props: { item: PackagePreview }) {
 }
 
 type Intent = { origin: HTMLElement; revision: number } & (
-  | { action: "import" }
+  | { action: "import"; editItem?: InstalledPackage }
   | { action: "remove" | "rollback"; item: InstalledPackage }
 );
 type Review = { item: PackagePreview; change: PackageChange; replaces?: string };
 
 function PackageDialog(props: { intent: Intent; close(): void }) {
   const intent = props.intent;
+  const installed = intent.action === "import" ? intent.editItem : undefined;
+  const [editing, setEditing] = createSignal(installed && updateDraft(installed.manifest));
   const [text, setText] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -71,25 +102,44 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
     replaces: intent.item.manifest.version,
     change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
   });
-  const title = intent.action === "import" ? tr("Import local package") :
+  const title = () => editing() ? tr("Edit groups") : intent.action === "import" ? tr("Import local package") :
     intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
   const stale = () => intent.revision !== packages.snapshot()?.revision;
-  let dialog!: HTMLDialogElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
-  onMount(() => dialog.showModal());
+  let dialog!: HTMLDialogElement, body!: HTMLDivElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
+  onMount(() => {
+    dialog.showModal();
+    if (editing()) focusTitle();
+  });
   onCleanup(() => {
     alive = false;
     dialog.close();
     if (intent.origin.isConnected) intent.origin.focus();
   });
 
+  function focusTitle() {
+    body.scrollTop = 0;
+    titleNode.focus();
+  }
+  function cancel() {
+    if (packages.saving()) return;
+    if (editing() && review()) {
+      setEditing(undefined);
+      focusTitle();
+    } else props.close();
+  }
   function edit(value: string) {
     const oversize = value.length > MAX_PACKAGE_BYTES;
     setText(oversize ? "" : value);
     setError(oversize ? message("limit") : "");
     setReview(undefined);
   }
+  function showJson(value: string) {
+    edit(value);
+    setEditing(undefined);
+    dialog.querySelector("textarea")?.focus();
+  }
   async function run(action: () => Promise<void>) {
-    if (busy() || stale()) return;
+    if (!alive || busy() || stale() || editing()) return;
     setError("");
     setBusy(true);
     try { await action(); }
@@ -113,14 +163,19 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
     const item = await packages.preview(input);
     if (!alive || stale()) return;
     const id = item.manifest.id;
+    if (installed && installed.manifest.id !== id) {
+      setError(tr("Keep the installed package ID when editing groups."));
+      return;
+    }
     const current = packages.snapshot()?.packages.find(p => p.manifest.id === id);
+    if (installed && installed.digest !== current?.digest) throw "stale";
     const pin = { text: input, digest: item.digest, id, revision: intent.revision };
     setReview({ item, replaces: current?.manifest.version, change: current
       ? { ...pin, action: "update", current: current.digest }
       : { ...pin, action: "install" } });
     // Review replaces the invoking button. Keep keyboard focus in the
     // dialog without placing it on the newly available install action.
-    titleNode.focus();
+    focusTitle();
   }
   async function commit(change: PackageChange) {
     const revision = await packages.change(change);
@@ -137,44 +192,58 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   }
 
   return <dialog ref={dialog} class="dlg pkg-dialog" aria-labelledby="pkg-title"
-    onCancel={event => { event.preventDefault(); if (!packages.saving()) props.close(); }}>
-    <div class="dlg-head"><h2 id="pkg-title" ref={titleNode} tabIndex={-1}>{title}</h2></div>
-    <div class="dlg-body">
-      <Show when={review()} fallback={<>
-        <p>{tr("Paste a JSON package or choose a UTF-8 file up to 64 KiB.")}</p>
-        <Actions>
-          <button class="btn small" disabled={busy()} onClick={() => picker.click()}>{tr("Choose file…")}</button>
-          <input ref={picker} type="file" accept=".json,application/json" hidden disabled={busy()}
-            onChange={event => choose(event.currentTarget.files?.[0])} />
-          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
-          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
-          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
-          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
-        </Actions>
+    onCancel={event => { event.preventDefault(); cancel(); }}>
+    <div class="dlg-head"><h2 id="pkg-title" ref={titleNode} tabIndex={-1}>{title()}</h2></div>
+    <div class="dlg-body" ref={body}>
+      <Switch fallback={<>
+        <Show when={installed} fallback={<>
+          <p>{tr("Paste a JSON package or choose a UTF-8 file up to 64 KiB.")}</p>
+          <Actions>
+            <button class="btn small" disabled={busy()} onClick={() => picker.click()}>{tr("Choose file…")}</button>
+            <input ref={picker} type="file" accept=".json,application/json" hidden disabled={busy()}
+              onChange={event => choose(event.currentTarget.files?.[0])} />
+            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
+            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
+            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
+            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
+            <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(groups, null, 2))}>{tr("Groups example")}</button>
+          </Actions>
+        </>}>{item => <p>{tr("Replacing installed version %1", item().manifest.version)}</p>}</Show>
         <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
           value={text()} onInput={event => edit(event.currentTarget.value)} />
-      </>}>{r => <>
-        <Show when={r().change.action !== "remove" && r().replaces}>{v =>
-          <p>{tr("Replacing installed version %1", v())}</p>}</Show>
-        <Details item={r().item} />
-        <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
-          tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}</p>
-      </>}</Show>
+      </>}>
+        <Match when={editing()} keyed>{manifest =>
+          <ActivityRuleEditor manifest={manifest} apply={showJson} cancel={cancel} />}
+        </Match>
+        <Match when={review()}>{r => <>
+          <Show when={r().change.action !== "remove" && r().replaces}>{v =>
+            <p>{tr("Replacing installed version %1", v())}</p>}</Show>
+          <Details item={r().item} />
+          <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
+            tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}</p>
+        </>}</Match>
+      </Switch>
       <Show when={error() || (stale() && !busy())}>
         <p class="notice danger" role="alert">{error() || message("stale")}</p>
       </Show>
     </div>
-    <div class="dlg-foot">
-      <button class="btn" disabled={packages.saving()} onClick={props.close}>{tr("Cancel")}</button>
+    <Show when={!editing()}><div class="dlg-foot">
+      <button class="btn" disabled={packages.saving()} onClick={cancel}>{tr("Cancel")}</button>
       <span class="spacer" />
-      <Show when={intent.action === "import" && review()}>
-        <button class="btn" disabled={busy()} onClick={() => { edit(text()); dialog.querySelector("textarea")?.focus(); }}>{tr("Back")}</button>
-      </Show>
+      <Show when={intent.action === "import" && review()}>{r => <>
+        <button class="btn" disabled={busy()} onClick={() => showJson(text())}>{tr("Back")}</button>
+        <Show when={groupRules(r().item.manifest)}>
+          <button class="btn" disabled={busy() || stale()} onClick={() => {
+            setEditing(r().item.manifest);
+            focusTitle();
+          }}>{tr("Edit groups…")}</button>
+        </Show>
+      </>}</Show>
       <Show when={review()} fallback={
         <button class="btn primary" disabled={busy() || stale() || !text().trim()} onClick={() => void run(inspect)}>{tr("Review package")}</button>
       }>{r => <button class={intent.action === "remove" ? "btn danger" : "btn primary"} disabled={busy() || stale()}
         onClick={() => void run(() => commit(r().change))}>{actionLabel()}</button>}</Show>
-    </div>
+    </div></Show>
   </dialog>;
 }
 
@@ -225,6 +294,14 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             <span class="chip">{item.enabled ? tr("Enabled") : tr("Disabled")}</span>
             <button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>{item.enabled ? tr("Disable") : tr("Enable")}</button>
             <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>
+            <Show when={groupRules(item.manifest)}>
+              <button class="btn small" disabled={locked()} onClick={e => {
+                const snapshot = packages.snapshot();
+                if (!snapshot?.packages.includes(item)) return;
+                setError("");
+                open({ action: "import", editItem: item, origin: e.currentTarget, revision: snapshot.revision });
+              }}>{tr("Edit groups…")}</button>
+            </Show>
             <Show when={item.previous}>
               <button class="btn small" disabled={locked()} onClick={e => open({ action: "rollback", item,
                 origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Roll back…")}</button>

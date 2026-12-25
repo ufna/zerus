@@ -15,6 +15,7 @@ FINGERPRINTS = {
     SAMPLES / "background.json": "aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe",
     SAMPLES / "inspector.json": "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47",
     SAMPLES / "activity.json": "99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c",
+    SAMPLES / "activity-groups.json": "ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6",
 }
 
 
@@ -99,6 +100,23 @@ class CheckPackage(unittest.TestCase):
         self.rejected(check("-", data=json.dumps(manifest).encode()), "permissions")
         manifest["permissions"].pop()
         manifest["contributes"][0]["snapshot"] = {"private-field": "private-value"}
+        self.rejected(check("-", data=json.dumps(manifest).encode()), "invalid")
+
+    def test_activity_rules_change_the_fingerprint_without_new_permissions(self):
+        source = SAMPLES / "activity-groups.json"
+        manifest = json.loads(source.read_bytes())
+        rules = manifest["contributes"][0]["rules"]
+        rules["display"] = "counts"
+        rules["groups"].append({"id": "interrupts", "kinds": ["Interrupt"]})
+        updated = json.dumps(manifest).encode()
+        self.rejected(check("--expect-sha256", FINGERPRINTS[source], "-", data=updated),
+                      "digest_mismatch")
+        result = check("-", data=updated)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["permissions"], ["activity.groups.render/1"])
+        rules["groups"][-1]["kinds"] = ["AgentMessage"]
+        self.rejected(check("-", data=json.dumps(manifest).encode()), "invalid")
+        rules["groups"][-1]["kinds"] = ["private-kind"]
         self.rejected(check("-", data=json.dumps(manifest).encode()), "invalid")
 
 

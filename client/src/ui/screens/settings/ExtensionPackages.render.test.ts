@@ -8,6 +8,7 @@ import { restoreSettings, setSetting } from "../../../store/settings";
 import { page, setPage } from "../../../store/ui";
 import * as bridge from "../../../bridge";
 import activity from "../../../extensions/examples/activity.json";
+import groups from "../../../extensions/examples/activity-groups.json";
 import mixed from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -22,6 +23,9 @@ vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(
 const first = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
 const cards = { manifest: inspector as PackageManifest, digest: "d".repeat(64) };
 const counts = { manifest: activity as PackageManifest, digest: "e".repeat(64) };
+const grouped = { manifest: groups as PackageManifest, digest: "f".repeat(64) };
+const editedDigest = "9".repeat(64);
+const examples = [cards, counts, grouped];
 const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
 const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
 let dispose: () => void;
@@ -38,6 +42,7 @@ function write(input: string) {
 async function mount(initial: InstalledPackage[] = [], manager = false) {
   vi.spyOn(bridge, "inTauri").mockReturnValue(true);
   let snapshot: PackageSnapshot = { packages: initial, revision: 1 };
+  let edited: typeof grouped | undefined;
   let refresh!: () => void;
   const mutations: PackageChange[] = [];
   ipc.listen.mockImplementation(async (name, callback) => {
@@ -49,7 +54,11 @@ async function mount(initial: InstalledPackage[] = [], manager = false) {
     if (name === "extension_packages_list") return snapshot;
     if (name === "extension_package_preview") {
       if (payload.text === "invalid") throw "permissions";
-      const example = [cards, counts].find(item => payload.text.includes(item.manifest.id));
+      const example = examples.find(item => payload.text.includes(item.manifest.id));
+      if (example === grouped && payload.text !== JSON.stringify(groups, null, 2)) {
+        edited = { manifest: JSON.parse(payload.text), digest: editedDigest };
+        return edited;
+      }
       if (example) return example;
       if (payload.text.includes(mixed.id)) return { manifest: mixed, digest: "c".repeat(64) };
       return payload.text.includes("0.2.0") ? next : first;
@@ -57,8 +66,9 @@ async function mount(initial: InstalledPackage[] = [], manager = false) {
     if (name !== "extension_package_change") throw new Error(name);
     mutations.push(payload.change);
     const change = payload.change as PackageChange;
-    const current = { ...installed, ...[cards, counts].find(item => item.manifest.id === change.id) };
-    const updated = { ...installed, ...next, previous: first };
+    const example = examples.find(item => item.manifest.id === change.id);
+    const current = { ...installed, ...(example === grouped && edited ? edited : example) };
+    const updated = example === grouped ? { ...current, previous: grouped } : { ...installed, ...next, previous: first };
     const rows = change.action === "remove" ? [] : change.action === "update" ? [updated]
       : [{ ...current, enabled: change.action === "enable" }];
     snapshot = { packages: rows, revision: snapshot.revision + 1 };
@@ -90,10 +100,12 @@ it("reviews exactly what is submitted, enables separately, and requires explicit
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
   expect(document.activeElement).toBe(host.querySelector("#pkg-title"));
   expect(host.querySelector("dialog")?.textContent).toContain("Needs attention");
+  expect(button("Edit groups…")).toBeUndefined();
   expect(host.querySelector("dialog")?.textContent).toContain("Sessions without current data");
   expect(mutations).toEqual([]);
   button("Install").click();
   await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(button("Edit groups…")).toBeUndefined();
   expect(mutations).toEqual([{ action: "install", id: sample.id, text: input, digest: first.digest, revision: 1 }]);
   expect(activePackages()).toEqual([]);
   button("Enable").click();
@@ -277,6 +289,158 @@ it("reviews only loaded Activity counts and keeps the device comparison manageab
   expect([...new Set(ipc.invoke.mock.calls.map(([name]) => name))]).toEqual([
     "extension_packages_list", "extension_package_preview", "extension_package_change",
   ]);
+});
+
+it("reviews each group and event kind before installation and leaves custom counts out of snapshots", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  button("Groups example").click();
+  const input = host.querySelector("textarea")!.value;
+  expect(JSON.parse(input)).toEqual(groups);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  const check = (selector: string) => {
+    const details = host.querySelector(selector)!;
+    expect(details.querySelector("li")?.textContent).toBe("Activity groups");
+    expect(details.querySelector("details code")?.textContent).toBe("activity.groups.render/1");
+    expect(details.textContent).toContain("256 recent entries already loaded in Activity, excluding inherited entries.");
+    expect(details.textContent).toContain("A Stop event with an assistant message counts as AgentMessage.");
+    expect(details.textContent).toContain("Snapshots exclude custom groups.");
+    expect(details.textContent).not.toContain("You can save an anonymous snapshot");
+    const rows = [...details.querySelectorAll(".pkg-rules > div")];
+    expect(rows[0].querySelector("dd")?.textContent).toBe("Bars");
+    expect(rows.slice(1).map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]))
+      .toEqual(groups.contributes[0].rules.groups.map(g => [g.id, g.kinds.join(", ")]));
+  };
+  check("dialog .pkg-details");
+  expect(mutations).toEqual([]);
+  button("Install").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(activePackages()).toEqual([]);
+  expect(mutations).toEqual([{ action: "install", id: groups.id, revision: 1, digest: grouped.digest, text: input }]);
+  check(".pkg-installed .pkg-details");
+  button("Enable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([groups]));
+  const diagnostics = host.querySelector<HTMLDetailsElement>(".pkg-diagnostics")!;
+  diagnostics.open = true;
+  diagnostics.dispatchEvent(new Event("toggle"));
+  expect(diagnostics.textContent).toContain("Side panel cards enabled by packages (1)");
+  expect(host.querySelector(".ipkg-snapshot")).toBeNull();
+  expect([...new Set(ipc.invoke.mock.calls.map(([name]) => name))]).toEqual([
+    "extension_packages_list", "extension_package_preview", "extension_package_change",
+  ]);
+});
+
+it("shows counts and bars separately for two packages that share the groups position", async () => {
+  const alternate = {
+    ...groups, id: "studio.counts", contributes: groups.contributes.map(c => ({ ...c, rules: { ...c.rules, display: "counts" } })),
+  } as PackageManifest;
+  await mount([{ ...installed, ...grouped, enabled: true }, { ...installed, manifest: alternate, enabled: true }]);
+  expect([...host.querySelectorAll(".pkg-rules > div:first-child dd")].map(el => el.textContent)).toEqual(["Bars", "Counts"]);
+  const diagnostics = host.querySelector<HTMLDetailsElement>(".pkg-diagnostics")!;
+  diagnostics.open = true;
+  diagnostics.dispatchEvent(new Event("toggle"));
+  expect(diagnostics.textContent).toContain("2 of 2 packages enabled");
+  expect(diagnostics.textContent).toContain("Side panel cards enabled by packages (1)");
+  expect(ipc.listen).toHaveBeenCalledOnce();
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+});
+
+it("edits only verified groups, cancels back to review and requires a fresh preview for changed JSON", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  button("Groups example").click();
+  const original = host.querySelector("textarea")!.value;
+  expect(button("Edit groups…")).toBeUndefined();
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Edit groups…")).toBeTruthy());
+  button("Edit groups…").click();
+  expect(host.querySelector("#pkg-title")?.textContent).toBe("Edit groups");
+  expect(document.activeElement).toBe(host.querySelector("#pkg-title"));
+  expect(button("Install")).toBeUndefined();
+  expect(button("Review package")).toBeUndefined();
+  expect(host.querySelector("dialog .pkg-details")).toBeNull();
+  const kind = () => host.querySelector<HTMLButtonElement>('dialog button[aria-label="AgentMessage"]')!;
+  expect(kind().getAttribute("aria-pressed")).toBe("true");
+  kind().click();
+  host.querySelector("dialog")!.dispatchEvent(new Event("cancel", { cancelable: true }));
+  expect(button("Install")).toBeTruthy();
+  expect(document.activeElement).toBe(host.querySelector("#pkg-title"));
+  button("Edit groups…").click();
+  expect(kind().getAttribute("aria-pressed")).toBe("true");
+  kind().click();
+  button("Use JSON").click();
+  const input = host.querySelector("textarea")!;
+  expect(document.activeElement).toBe(input);
+  const edited = input.value;
+  expect(JSON.parse(edited).contributes[0].rules.groups[0].kinds).toEqual(["UserPromptSubmit"]);
+  expect(button("Install")).toBeUndefined();
+  expect(button("Edit groups…")).toBeUndefined();
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  expect(host.querySelector("dialog .pkg-rules")?.textContent).not.toContain("AgentMessage");
+  expect(ipc.invoke.mock.calls.filter(([name]) => name === "extension_package_preview").map(([, p]) => p.text))
+    .toEqual([original, edited]);
+  expect(mutations).toEqual([]);
+  button("Install").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(mutations).toEqual([{ action: "install", id: groups.id, revision: 1, digest: editedDigest, text: edited }]);
+  expect(activePackages()).toEqual([]);
+});
+
+it("edits an installed copy, pins its identity and version and requires an explicit reviewed update", async () => {
+  const { mutations } = await mount([{ ...installed, ...grouped, enabled: true }]);
+  const edit = button("Edit groups…");
+  edit.click();
+  button("Cancel").click();
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(edit);
+  edit.click();
+  expect(button("Update")).toBeUndefined();
+  button("Counts").click();
+  button("Use JSON").click();
+  expect(button("Load example")).toBeUndefined();
+  expect(button("Choose file…")).toBeUndefined();
+  expect(host.querySelector("dialog")?.textContent).toContain("Replacing installed version 0.1.0");
+  const value = host.querySelector("textarea")!.value;
+  expect(JSON.parse(value)).toMatchObject({ id: groups.id, version: "0.1.1", contributes: [{ rules: { display: "counts" } }] });
+  expect(button("Update")).toBeUndefined();
+  expect(activePackages()).toEqual([groups]);
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+  write(JSON.stringify(sample));
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("dialog [role=alert]")?.textContent).toContain("Keep the installed package ID"));
+  expect(button("Install")).toBeUndefined();
+  expect(button("Update")).toBeUndefined();
+  write(value);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Update")).toBeTruthy());
+  expect(host.querySelector("dialog")?.textContent).toContain("Replacing installed version 0.1.0");
+  expect(host.querySelector("dialog .pkg-rules dd")?.textContent).toBe("Counts");
+  expect(mutations).toEqual([]);
+  button("Update").click();
+  await vi.waitFor(() => expect(button("Roll back…")).toBeTruthy());
+  expect(activePackages()).toEqual([]);
+  expect(mutations).toEqual([{ action: "update", current: grouped.digest, id: groups.id,
+    revision: 1, digest: editedDigest, text: value }]);
+  for (const action of ["Roll back…", "Remove…"]) {
+    button(action).click();
+    expect(host.querySelector("dialog")?.textContent).not.toContain("Edit groups…");
+    button("Cancel").click();
+  }
+});
+
+it("preserves the draft text but blocks a stale installed edit and avoids patch version overflow", async () => {
+  const manifest = { ...grouped.manifest, version: "1.0.4294967295" };
+  const { mutations, externalChange } = await mount([{ ...installed, ...grouped, manifest }]);
+  button("Edit groups…").click();
+  externalChange();
+  await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(2));
+  button("Use JSON").click();
+  expect(JSON.parse(host.querySelector("textarea")!.value)).toEqual(manifest);
+  expect(button("Review package").disabled).toBe(true);
+  expect(host.querySelector("dialog [role=alert]")?.textContent).toContain("installed packages changed");
+  expect(mutations).toEqual([]);
 });
 
 it("offers one explicit Plan & agents link for both cards and invalidates it across revisions", async () => {

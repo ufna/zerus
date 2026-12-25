@@ -69,6 +69,8 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["Порядок агентов в новой сессии", "extensions", "launcher-order"],
     ["Card order in Plan & agents", "extensions", "plan-order"],
     ["Activity breakdown", "extensions", "extension-packages"],
+    ["Activity groups", "extensions", "extension-packages"],
+    ["Groups example", "extensions", "extension-packages"],
     ["Сводка активности", "extensions", "extension-packages"],
     ["Saved Activity snapshot", "extensions", "extension-packages"],
     ["Сохранённый снимок активности", "extensions", "extension-packages"],
