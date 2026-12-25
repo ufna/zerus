@@ -3,7 +3,8 @@ import { createEffect, createRoot, on } from "solid-js";
 import { createStore } from "solid-js/store";
 import { machineMeta } from "./testing";
 import { fleetKey } from "./newSession";
-import { folder, NOT_LOADED, project, settle, setup, type Json, type World } from "./newSessionFake";
+import * as visibility from "../extensions/providerVisibility";
+import { folder, member, NOT_LOADED, project, settle, setup, type Json, type World } from "./newSessionFake";
 import type { Details, MachineMeta, NewSessionFormInput } from "../types";
 import type { Session } from "../ui/sessions/types";
 
@@ -13,6 +14,80 @@ import type { Session } from "../ui/sessions/types";
 vi.mock("./ui", () => ({ selected: () => undefined, machineFilter: () => [], setPage: () => {} }));
 vi.mock("../bridge", () => ({}));
 vi.mock("./creations", () => ({ creationAdmitted: () => {} }));
+
+describe("launcher visibility", () => {
+  it("keeps a hidden default unselected, preserves a manual choice and reveals for one dialog only", async () => {
+    const visible = vi.spyOn(visibility, "launcherVisible").mockImplementation(id => id !== "codex");
+    try {
+      const t = setup();
+      await t.open();
+      expect(t.row("work")).toBe(-1);
+      expect(t.state().account).toBe(-1);
+      expect(t.state().accountStatus).toContain("preferred agent is hidden");
+      expect(t.state().form?.start_enabled).toBe(false);
+      expect(t.state().hiddenAgents).toBe(true);
+      await t.choose("claude");
+      visible.mockReturnValue(true);
+      await t.tick();
+      expect(t.row("other")).toBe(-1);
+      const before = t.world.count("launchAccounts");
+      t.act.showHiddenAgents();
+      await settle();
+      expect(t.world.count("launchAccounts")).toBe(before);
+      expect(t.row("work")).toBeGreaterThanOrEqual(0);
+      expect(t.state().accountId).toBe("claude");
+      expect(t.state().hiddenAgents).toBe(false);
+      t.store.closeNewSession();
+      visible.mockImplementation(id => id !== "codex");
+      await t.open();
+      expect(t.row("work")).toBe(-1);
+      t.act.showHiddenAgents();
+      await settle();
+      expect(t.state().accountId).toBe("other");
+    } finally { visible.mockRestore(); }
+  });
+
+  it("never substitutes a shell for a hidden priority choice or filters explicit launches", async () => {
+    const visible = vi.spyOn(visibility, "launcherVisible").mockReturnValue(false);
+    try {
+      const t = setup(w => {
+        const accounts = w.accounts.bind(w);
+        w.accounts = host => ({ ...accounts(host), account_choices: { global: { codex: ["work"] }, projects: {} } });
+      });
+      await t.open();
+      expect(t.state().accounts.map(r => r.provider)).toEqual(["sh"]);
+      expect(t.state().account).toBe(-1);
+      await t.start();
+      expect(t.world.creating()).toHaveLength(0);
+      t.act.showHiddenAgents();
+      await settle();
+      expect(t.state().accountId).toBe("work");
+      t.store.closeNewSession();
+      await t.open({ agent: "codex", account: "other" });
+      expect(t.state().accountId).toBe("other");
+      expect(t.state().hiddenAgents).toBe(false);
+    } finally { visible.mockRestore(); }
+  });
+
+  it.each(["cursor", "grok"] as const)("filters %s inside a shared account group across refreshes", async hidden => {
+    const visible = vi.spyOn(visibility, "launcherVisible").mockImplementation(id => id !== hidden);
+    try {
+      const t = setup(w => {
+        const accounts = w.accounts.bind(w);
+        w.accounts = host => {
+          const result = accounts(host);
+          result.groups[0].members = [member(host, "native-grok", "cursor", "Grok"), member(host, "native-cursor", "cursor", "Cursor")];
+          return result;
+        };
+      });
+      await t.open();
+      await t.tick();
+      const id = hidden === "cursor" ? "native-grok" : "native-cursor";
+      expect(t.row("native-" + hidden)).toBe(-1);
+      expect(t.state().accounts[t.row(id)].members?.map(p => p.id)).toEqual([id]);
+    } finally { visible.mockRestore(); }
+  });
+});
 
 describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
   // macOS gives the dialog's first focus to the list: while it loads, its only row (Run shell) is no choice.

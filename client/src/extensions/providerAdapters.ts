@@ -43,6 +43,7 @@ export const providerAdapters = inventory.map(entry => {
   return {
     id: entry.id, agent, kind: presentation?.kind,
     label: presentation?.label ?? (grok ? "Grok Build" : agent),
+    launcher: grok ? "grok" as const : presentation?.id,
     accountProvider: grok ? "cursor" as const : presentation?.id,
     capabilities: entry.capabilities as (keyof typeof capabilities)[],
   };

@@ -11,6 +11,7 @@ import { Group, Row, SectionHead, Select, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
 import { metricLabel, packages, type InstalledPackage } from "../../../extensions/packages";
+import { launcherVisible, setLauncherVisible } from "../../../extensions/providerVisibility";
 import { ProviderAdapters } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 
@@ -91,7 +92,7 @@ function ExtensionSetting(props: { id: ExtensionId }) {
 
 const filters = {
   all: trNoop("All"), providers: trNoop("Providers"), features: trNoop("Built-in features"),
-  packages: trNoop("Local packages"), disabled: trNoop("Disabled"),
+  packages: trNoop("Local packages"), disabled: trNoop("Disabled and hidden"),
 };
 type Filter = keyof typeof filters;
 const normalize = (s: string) => s.toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -126,14 +127,17 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     names(trNoop("Package diagnostics")), ...optionNames("local-packages"));
   const local = createMemo(() => packages.snapshot()?.packages.filter(item => localGroup() || matchPackage(item)) ?? []);
   const disabled = (id: ExtensionId) => settingsAvailable() && !extensionEnabled(id);
+  const launcherStatus = saveStatus();
+  const hidden = createMemo(() => adapters().filter(entry => entry.launcher && !launcherVisible(entry.launcher)));
   const counts = createMemo(() => ({
     providers: adapters().length,
     features: features().length,
     packages: local().length,
     all: adapters().length + features().length + local().length,
-    disabled: features().filter(disabled).length + local().filter(p => !p.enabled).length,
+    disabled: hidden().length + features().filter(disabled).length + local().filter(p => !p.enabled).length,
   }));
   const showing = (kind: Filter) => filter() === "all" || filter() === kind;
+  const visibleAdapters = createMemo(() => showing("providers") ? adapters() : filter() === "disabled" ? hidden() : []);
   const showPackages = () => showing("packages") ? localGroup() || !!local().length :
     filter() === "disabled" && local().some(p => !p.enabled);
   const visible = (id: ExtensionId) => features().includes(id)
@@ -167,8 +171,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <Show when={extensionsReady() && !settingsAvailable()}>
         <p class="set-foot" role="alert">{tr("Could not load preferences. Optional features stay off until Zerus can read them on startup.")}</p>
       </Show>
-      <Show when={showing("providers") && adapters().length}>
-        <ProviderAdapters entries={adapters()} selected={expanded()} select={setExpanded} />
+      {launcherStatus.error}
+      <Show when={visibleAdapters().length}>
+        <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}
+          disabled={launcherStatus.disabled()} onChange={(id, on) => launcherStatus.save(() => setLauncherVisible(id, on))} />
       </Show>
       <LocalPackages visible={showPackages()} matches={p => local().includes(p) && (filter() !== "disabled" || !p.enabled)}>
         <Options owner="local-packages" />

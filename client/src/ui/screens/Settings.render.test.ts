@@ -15,6 +15,7 @@ import { teams } from "../../store/teams";
 import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
 import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
 import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
+import { launcherVisible, setLauncherVisible } from "../../extensions/providerVisibility";
 import * as preferences from "../../store/settings";
 
 const reads = vi.hoisted(() => ({ mount: vi.fn(), refresh: vi.fn() }));
@@ -164,6 +165,7 @@ it("keeps default-on extensions inactive if device preferences were unavailable"
   setSection("extensions");
   mount();
   expect(find("#set-content [role=alert]").textContent).toContain("Could not load preferences");
+  expect(document.querySelectorAll(".adapter-row [role=switch]:disabled")).toHaveLength(10);
   expect(extensionOption("packageNotices")).toBe(false);
   expect(extensionOption("tokenShortcut")).toBe(false);
   expect(await setExtensionOption("machineCards", 1)).toBe(false);
@@ -314,7 +316,7 @@ it("restores a window search, opens a direct destination and can go back to resu
   expect(find(".set-result")).toBeNull();
 });
 
-it("discovers provider adapters and their real capabilities without activation controls", async () => {
+it("discovers provider adapters and their capabilities with launcher visibility controls", async () => {
   await settingsReady;
   setSection("extensions");
   mount();
@@ -324,7 +326,7 @@ it("discovers provider adapters and their real capabilities without activation c
     "provider.cursor", "provider.agy", "provider.dsh", "provider.opencode", "provider.grok"]);
   find("[data-filter=providers]").click();
   expect(find(".extension-setting")).toBeNull();
-  expect(find(".adapter-row [role=switch]")).toBeNull();
+  expect(document.querySelectorAll('.adapter-row [role=switch][aria-label$="in New session"]')).toHaveLength(10);
   type(search, "ACP");
   expect(rows()).toEqual(["provider.cursor", "provider.grok"]);
   type(search, "Model catalog");
@@ -342,6 +344,37 @@ it("discovers provider adapters and their real capabilities without activation c
   expect(find("[data-found] .adapter-info").textContent).toContain("Cursor account group");
   expect((find(".extension-tools input") as HTMLInputElement).value).toBe("");
   expect(find(".extension-setting")).toBeTruthy();
+});
+
+it("filters hidden agents and changes Grok visibility independently of Cursor", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  const grok = () => find('[data-setting="provider.grok"] [role=switch]');
+  try {
+    expect(grok().getAttribute("aria-label")).toBe("Show Grok Build in New session");
+    grok().click();
+    await vi.waitFor(() => expect(grok().hasAttribute("disabled")).toBe(false));
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)["client/launcher/grok"]).toBe(false);
+    expect(launcherVisible("cursor")).toBe(true);
+    expect(find(".adapter-info")).toBeNull();
+    find("[data-filter=disabled]").click();
+    expect(document.querySelectorAll(".adapter-row")).toHaveLength(1);
+    expect(grok().getAttribute("aria-checked")).toBe("false");
+    grok().click();
+    await vi.waitFor(() => expect(find(".adapter-row")).toBeNull());
+    expect(launcherVisible("grok")).toBe(true);
+  } finally { await setLauncherVisible("grok", true); }
+});
+
+it("reports a refused launcher preference without changing the saved visibility", async () => {
+  await settingsReady;
+  vi.spyOn(preferences, "setSetting").mockResolvedValueOnce(false);
+  setSection("extensions");
+  mount();
+  find(".adapter-row [role=switch]").click();
+  await vi.waitFor(() => expect(find("#set-content [role=alert]").textContent).toContain("Could not save"));
+  expect(launcherVisible("codex")).toBe(true);
 });
 
 it("finds disabled features, their options and exact destinations under restrictive filters", async () => {

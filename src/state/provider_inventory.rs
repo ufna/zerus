@@ -1,7 +1,7 @@
 //! Build-time documentation of the native adapter tables. The desktop imports
 //! the checked-in JSON. No running CLI, account or session is inspected.
 use super::{effort, provider_binding, search};
-use crate::providers::{defaults, launch, Provider};
+use crate::providers::{self, Provider};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -24,8 +24,7 @@ fn desktop_matches_registrations() {
         list.push(capability);
     };
     effort::registered_catalogs().for_each(|id| add("catalog", id));
-    defaults::registered().for_each(|id| add("defaults", id));
-    launch::registered().for_each(|id| add("launch", id));
+    providers::registered().for_each(|(id, capability)| add(capability, id));
     search::registered_history().for_each(|id| add("history", id));
     crate::cursor::registered_adapters().for_each(|id| add("acp", id));
     provider_binding::registered().for_each(|id| add("binding", id));

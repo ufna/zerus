@@ -13,7 +13,8 @@ Open **Settings → Extensions**, or choose **Manage extensions** in
 build, optional built-in features and local packages. Search by name,
 capability or ID. For example, search for `provider.codex` to see the
 Codex adapter or `ACP` to compare transports. The counts follow the search.
-**Disabled** shows optional features and installed packages that are off.
+**Disabled and hidden** shows hidden agents, optional features that are off
+and disabled packages.
 An installed package and a built-in can have the same ID. They remain
 separate entries with different controls.
 
@@ -24,6 +25,16 @@ preferences. Preview providers link to the existing agent controls,
 including their confirmation rules. Browsing adapters performs no agent
 probes or account reads. Check Accounts for actual installation and sign-in
 on each computer. The native adapters stay available to existing sessions.
+
+**Show in New session** controls which agents appear in the ordinary
+account picker on this device. All start visible. Grok Build and Cursor
+have separate switches even though they share a provider. If the preferred
+account is hidden, select an account explicitly or choose **Show hidden
+agents** to restore the full list for this dialog. The dialog keeps the
+same preferences across refreshes and computer changes. Explicit launch
+targets, task assignments and retries keep their original choices. The
+setting leaves account priorities, existing sessions and the CLI unchanged.
+If preferences cannot be read, every eligible agent stays visible.
 
 Optional built-in switches default to on. The desktop
 waits for its initial settings read before activating the features. If the
@@ -455,13 +466,16 @@ Fork, Resume or account-switch operation. The directory is a narrow input
 to a trusted Rust module, not a filesystem sandbox. The client cannot
 disable a provider that an active session depends on.
 
-The [account defaults readers](../src/providers/defaults.rs) decode the
-selected account's bounded settings text. The account host chooses the
-directory, reads the file and applies precedence. Codex honors the active
-TOML profile and falls back to root defaults for missing values.
-The separate [launch options](../src/providers/launch.rs) describe native
-scalar arguments for account defaults, resume and Teams. Hosts still decide
-which providers are allowed and when an existing override may be replaced.
+[Four built-in modules](../src/providers.rs) register independent
+[account defaults readers](../src/providers/defaults.rs) and
+[launch options](../src/providers/launch.rs) in a private table.
+Codex honors the active TOML profile and falls back to root defaults for
+missing values. Kimi contributes only a reader. Claude and Antigravity
+share file and argument formats with their own effort choices.
+
+The account host chooses the directory, reads bounded settings text and
+applies precedence. Launch hosts decide which providers are allowed for
+account defaults, resume and Teams, and when they can replace an override.
 Reading a model catalog or settings file grants no launch authority.
 
 ### Protocol and public history
@@ -476,7 +490,9 @@ dialects retain the terminal fallback. The host still owns credentials
 policy, native processes, question identity, delivery and receipts.
 
 [Public history decoders](../src/state/search/history.rs) cover Claude,
-Hermes, Codex, Kimi, Qwen and Antigravity. Each receives one parsed event
+Hermes, Codex, Kimi, Qwen and Antigravity. Each [module](../src/state/search/history)
+registers a provider, a source label and a reader. Hermes reuses Claude's
+reader and retains its own source label. Each reader receives one parsed event
 and returns a typed public-message candidate. The host selects the
 transcript, rejects private scaffolding, clips text and applies native
 identity and phase rules. Registering a decoder confers no transport,

@@ -536,6 +536,34 @@ fn built_in_options_keep_exact_page_sizes_and_independent_local_switches() {
 }
 
 #[test]
+fn new_session_launcher_visibility_is_local_and_never_seeded_from_qt() {
+    let scratch = Scratch::new("launcher-visibility");
+    let path = scratch.0.join("settings.json");
+    let settings = Settings::open(path.clone(), None);
+    for key in KEYS
+        .iter()
+        .filter(|k| k.name.starts_with("client/launcher/"))
+    {
+        let qt = BTreeMap::from([(key.name.to_owned(), QtValue::Bool(false))]);
+        assert!(seed_values(&qt, &[key.name]).is_empty());
+        assert!(settings.flag(key.name));
+        assert_eq!(effective(key.kind, Some(&json!("false"))), true);
+    }
+    assert!(settings.set("client/launcher/sh", json!(false)).is_err());
+    assert!(settings
+        .set("client/launcher/deepseek", json!(false))
+        .is_err());
+    assert!(settings.set("client/launcher/dsh", json!(0)).is_err());
+    settings.set("client/launcher/grok", json!(false)).unwrap();
+    assert!(settings.flush_within(FLUSH));
+    drop(settings);
+    let reopened = Settings::open(path, None);
+    assert!(!reopened.flag("client/launcher/grok"));
+    assert!(reopened.flag("client/launcher/cursor"));
+    assert!(reopened.flag("client/launcher/dsh"));
+}
+
+#[test]
 fn machine_appearance_editing_is_local_and_color_reset_preserves_style() {
     let scratch = Scratch::new("machine-appearance-edit");
     let path = scratch.0.join("settings.json");
