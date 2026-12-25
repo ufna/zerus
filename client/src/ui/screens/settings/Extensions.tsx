@@ -10,7 +10,7 @@ import { settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
-import { metricLabel, packages, type InstalledPackage } from "../../../extensions/packages";
+import { inspectorLabel, metricLabel, packages, type InstalledPackage } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
 import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
 import { Icon } from "../../lib/icons";
@@ -131,7 +131,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     const manifest = item.manifest;
     return matches(manifest.id, manifest.version, ...manifest.requires.features, ...manifest.permissions,
       ...manifest.contributes.flatMap(c => [c.id, c.slot === "overview.metric/1" ? metricLabel(c.query)
-        : names(trNoop("Background sessions on connected computers"))]));
+        : c.slot === "session.inspector/1" ? inspectorLabel(c.query) : names(trNoop("Background sessions on connected computers"))]));
   };
   const localGroup = () => matches(names(filters.packages), names(trNoop("Import JSON…")),
     names(trNoop("Package diagnostics")), ...optionNames("local-packages"));

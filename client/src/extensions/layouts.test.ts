@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as preferences from "../store/settings";
 import { providerPresentations } from "./providerPresentation";
 import {
-  defaultLaunchers, defaultPlan, launcherOrder, planOrder, saveLauncherOrder, savePlanOrder, type PlanPart,
+  builtinPlan, defaultLaunchers, defaultPlan, launcherOrder, planOrder, saveLauncherOrder, savePlanOrder, type PlanPart,
 } from "./layouts";
 
 const launchKey = "client/launcherOrder", planKey = "client/planOrder";
@@ -20,7 +20,8 @@ afterEach(async () => {
 
 it("preserves native ordering until explicitly grouped, including when grouping by the suggested list", async () => {
   expect(defaultLaunchers).toEqual([...providerPresentations.map(entry => entry.id), "grok"]);
-  expect(defaultPlan).toEqual(["loops", "main", "goal", "plan", "agents"]);
+  expect(builtinPlan).toEqual(["loops", "main", "goal", "plan", "agents"]);
+  expect(defaultPlan).toEqual([...builtinPlan, "package-progress", "package-subagents"]);
   expect(Object.isFrozen(defaultLaunchers)).toBe(true);
   expect(Object.isFrozen(defaultPlan)).toBe(true);
   expect(launcherOrder()).toBeUndefined();
@@ -30,6 +31,18 @@ it("preserves native ordering until explicitly grouped, including when grouping 
   expect(await saveLauncherOrder(undefined)).toBe(true);
   expect(launcherOrder()).toBeUndefined();
   expect(preferences.text(launchKey)).toBe("");
+});
+
+it("extends only an exact old plan permutation without rewriting the saved preference", async () => {
+  const legacy = [...builtinPlan].reverse();
+  await tryValue(planKey, stored(legacy));
+  expect(planOrder()).toEqual([...legacy, "package-progress", "package-subagents"]);
+  expect(preferences.text(planKey)).toBe(stored(legacy));
+  expect(await savePlanOrder(legacy)).toBe(false);
+  for (const bad of [[...legacy.slice(1), "package-progress"], [...legacy, "package-subagents"], [legacy[1], ...legacy.slice(1)]]) {
+    await tryValue(planKey, stored(bad));
+    expect(planOrder()).toBe(defaultPlan);
+  }
 });
 
 it("persists immutable, independent snapshots and resets order without altering visibility", async () => {

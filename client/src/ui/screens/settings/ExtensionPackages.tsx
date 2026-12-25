@@ -3,9 +3,10 @@ import { packageNotice } from "../../../extensions/packageNotices";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { copyVerbatim } from "../../../bridge";
 import background from "../../../extensions/examples/background.json";
+import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import {
-  MAX_PACKAGE_BYTES, metricLabel, packages, usePackages,
+  MAX_PACKAGE_BYTES, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
@@ -36,6 +37,13 @@ function Details(props: { item: PackagePreview }) {
       <p>{tr("Session views in the current selection")}</p>
       <ul><li>{tr("Background sessions on connected computers")}</li></ul>
     </Show>
+    <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1")}>
+      <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
+      <ul><For each={manifest().contributes}>{c => c.slot === "session.inspector/1" && <li>{inspectorLabel(c.query)}</li>}</For></ul>
+    </Show>
+    <details><summary>{tr("Permissions")}</summary>
+      <For each={manifest().permissions}>{name => <div><code>{name}</code></div>}</For>
+    </details>
     <details><summary>{tr("Package fingerprint")}</summary><code>SHA-256 {props.item.digest}</code></details>
   </div>;
 }
@@ -133,6 +141,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
             onChange={event => choose(event.currentTarget.files?.[0])} />
           <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
           <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
+          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
         </Actions>
         <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
           value={text()} onInput={event => edit(event.currentTarget.value)} />
@@ -185,7 +194,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
     } catch { setError(tr("Could not copy the package.")); }
   }
   return <Show when={props.visible !== false}><Group anchor="extension-packages" title={trNoop("Local packages")}
-    hint={packages.supported() ? trNoop("Add Overview counters and session views using JSON. Try an example or import your own package.")
+    hint={packages.supported() ? trNoop("Add Overview counters, session views and side panel cards using JSON. Try an example or import your own package.")
       : trNoop("Open the desktop app to manage local packages.")}>
     {props.children}
     <Show when={packages.supported()}>

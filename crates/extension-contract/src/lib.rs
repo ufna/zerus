@@ -13,6 +13,7 @@ pub const MAX_CONTRIBUTIONS: usize = 4;
 pub const MAX_ID_BYTES: usize = 96;
 const OVERVIEW: &str = "overview.metric/1";
 const VIEW: &str = "sessions.view/1";
+const INSPECTOR: &str = "session.inspector/1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +95,8 @@ pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
             (OVERVIEW, "overview.all/1") => "overview.all.read/1",
             (OVERVIEW, "overview.offline/1") => "overview.offline.read/1",
             (VIEW, "sessions.background/1") => "sessions.view.render/1",
+            (INSPECTOR, "session.progress/1") => "session.progress.render/1",
+            (INSPECTOR, "session.subagents/1") => "session.subagents.render/1",
             _ => return Err(Error::Incompatible),
         };
         if !features.contains(&slot) {

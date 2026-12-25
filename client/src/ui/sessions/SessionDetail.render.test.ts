@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 
 const transport = vi.hoisted(() => ({
@@ -75,6 +75,9 @@ import { App } from "../../App";
 import { receive, activity, processesTarget } from "../../store/session";
 import { processes, processViewKey } from "../../store/processes";
 import { setExtensionEnabled } from "../../extensions/registry";
+import * as packages from "../../extensions/packages";
+import inspectorExample from "../../extensions/examples/inspector.json";
+import * as inspectorData from "./inspector-data";
 import { composer } from "../../store/composer";
 import { selected, setSelectedKey, setDetailTab, detailTab, setSubagentOpen, setMenu, menu, setStateFilter, setSearch, now, setNow } from "../../store/ui";
 import { inspectorTab, type InspectorTab } from "../../store/inspector";
@@ -324,6 +327,124 @@ it("reorders mounted Plan cards below the queue and keeps the Activity shortcut 
   expect(host.querySelector("#icard-plan-tasks")?.textContent).toContain("Latest");
   expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
   expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
+});
+
+async function packageSession() {
+  const [active, install] = createSignal<readonly packages.PackageManifest[]>([]);
+  const source = vi.spyOn(packages, "activePackages").mockImplementation(active);
+  const planReads = vi.spyOn(inspectorData, "sessionPlan");
+  onTestFinished(() => { source.mockRestore(); planReads.mockRestore(); });
+  await setSetting("extensions/session.plan", false, { persist: false });
+  await setSetting("extensions/session.goal", false, { persist: false });
+  const row: ViewRow = {
+    ...fixtureRow(), activity: "busy", process_state: "running", subagent_counts_complete: true,
+    subagents: { a: { state: "working", name: "Private child" }, b: { state: "finished", detail: "Private detail" } },
+  };
+  const key = await open(row);
+  const items = ["completed", "in_progress", "pending"].map(status => ({ title: "Private task", status }));
+  let rev = 1;
+  const publish = (extra: Record<string, unknown> = {}) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "state", payload: { rev: ++rev, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, session_id: row.session_id,
+      runtime_state: "live", process_state: "running", subagent_counts_complete: true,
+      subagent_active_count: 1, subagent_total_count: 2, task_lists: { main: { run_id: row.run_id, items } }, ...extra,
+    } },
+  }]);
+  const progress = () => host.querySelector("#icard-plan-package-progress");
+  const agents = () => host.querySelector("#icard-plan-package-subagents");
+  return { row, key, items, publish, progress, agents, install, planReads, manifest: inspectorExample as packages.PackageManifest };
+}
+
+it("shares one aggregate card per query and revokes projections independently of the agent's task list", async () => {
+  const { publish, progress, agents, install, planReads, manifest } = await packageSession();
+  const diagnostics = packages.packages.diagnostics();
+  const follows = vi.mocked(bridge.activityPort.follow).mock.calls.length;
+  const reads = vi.mocked(bridge.inspectSession).mock.calls.length;
+  publish();
+  expect(planReads).not.toHaveBeenCalled();
+  expect(progress()).toBeNull();
+  expect(agents()).toBeNull();
+  const extra = { ...manifest, id: "studio.extra", contributes: [manifest.contributes[0]] };
+  install([manifest, extra, { ...manifest, id: "<img>" }]);
+  expect(planReads).toHaveBeenCalledOnce();
+  expect(host.querySelectorAll(".ipkg-sources")).toHaveLength(2);
+  expect(host.querySelector("#icard-plan-tasks")).toBeNull();
+  const card = progress()!;
+  expect(card.closest(".icard")?.querySelector("bdi")?.title).toBe("studio.inspector, studio.extra");
+  expect(card.querySelector("progress")?.value).toBe(1);
+  expect(card.querySelector("progress")?.max).toBe(3);
+  expect([...card.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["1", "1", "1"]);
+  expect([...agents()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["1", "0", "2"]);
+  for (const body of [card, agents()!]) expect(body.closest(".icard")?.textContent).not.toMatch(/Private|<img>/);
+  install([extra]);
+  expect(progress()).toBe(card);
+  expect(agents()).toBeNull();
+  expect(card.closest(".icard")?.querySelector("bdi")?.title).toBe("studio.extra");
+  const order = ["package-progress", "package-subagents", "agents", "plan", "goal", "main", "loops"];
+  await setSetting("client/planOrder", JSON.stringify({ version: 1, order }), { persist: false });
+  expect(host.querySelector(".insp-body > .icard:first-child .icard-body")).toBe(card);
+  expect(planReads).toHaveBeenCalledOnce();
+  install([]);
+  publish();
+  expect(progress()).toBeNull();
+  expect(planReads).toHaveBeenCalledOnce();
+  install([manifest]);
+  expect(planReads).toHaveBeenCalledTimes(2);
+  expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
+  expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
+  expect(packages.packages.diagnostics().reads).toBe(diagnostics.reads);
+  await setSetting("workspace/inspectorOpen", false, { persist: false });
+  expect(packages.packages.diagnostics().viewers).toBe(diagnostics.viewers - 1);
+  publish();
+  expect(planReads).toHaveBeenCalledTimes(2);
+});
+
+it("drops stale package counts on identity and connection changes and marks bounded plan coverage", async () => {
+  const { row, key, publish, items, progress, agents, install, manifest } = await packageSession();
+  install([manifest]);
+  expect(progress()).toBeNull();
+  expect(agents()).toBeNull();
+  publish({ task_lists: { main: { items: Array(101).fill({ title: "Old", status: "unknown" }) } } });
+  expect(progress()?.textContent).toContain("Partial data");
+  expect(progress()?.querySelector("progress")?.max).toBe(100);
+  expect([...progress()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["0", "0", "0", "100"]);
+  expect(agents()).not.toBeNull();
+  publish({ task_lists: { main: { items, truncated: true } } });
+  expect(progress()?.textContent).toContain("Partial data");
+  publish({ task_lists: { main: { run_id: "old-run", items } } });
+  expect(progress()).toBeNull();
+  for (const mismatch of [{ subagent_counts_complete: false }, { subagent_total_count: 3 },
+    { subagent_active_count: 2 }, { runtime_state: "unavailable" }, { stream_truncated: ["subagents"] },
+    { subagent_process_unknown_count: 1 }, { activity: "unknown" }]) {
+    publish(mismatch);
+    expect(agents()).toBeNull();
+  }
+  for (const mismatch of [{ session_id: uuid(99100) }, { conversation_id: "old" }, { run_id: "different" },
+    { stream_truncated: true }]) {
+    publish(mismatch);
+    expect(progress()).toBeNull();
+    expect(agents()).toBeNull();
+  }
+  publish();
+  expect(progress()).not.toBeNull();
+  expect(agents()).not.toBeNull();
+  receive({ ...emptyBatch(), activity: [false, true].map(ready => ({
+    computer: "", key: key.slice(1), kind: "connection" as const, payload: { ready },
+  })) });
+  expect(progress()).toBeNull();
+  expect(agents()).toBeNull();
+  publish();
+  expect(agents()).not.toBeNull();
+  receive({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
+  expect(progress()).toBeNull();
+  expect(agents()).toBeNull();
+  put({ ...row, subagent_counts_complete: false });
+  publish();
+  expect(agents()).toBeNull();
+  expect(progress()).not.toBeNull();
+  put({ ...row, conversation_id: "changed" });
+  expect(progress()).toBeNull();
+  expect(agents()).toBeNull();
 });
 
 it("keeps a deferred external result and the main usage card independently of the optional breakdown", async () => {
