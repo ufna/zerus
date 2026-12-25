@@ -6,7 +6,7 @@ import { comparePackage, matchesPackage, type ProfilePackage } from "../../../ex
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
-import { WithdrawalNote } from "./CatalogFile";
+import { PublisherKey, WithdrawalNote } from "./CatalogFile";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
@@ -18,7 +18,7 @@ import sample from "../../../extensions/examples/fleet-review.json";
 import { packageCards } from "../../../extensions/inspectorSlots";
 import {
   MAX_PACKAGE_BYTES, inspectorLabel, metricLabel, packages, usePackages,
-  type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
+  type CatalogProof, type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
 import { TextArea } from "../../lib/TextField";
@@ -29,6 +29,7 @@ function message(error: unknown) {
   switch (error) {
     case "invalid": return tr("Check the JSON, package ID and contribution IDs. Unknown or repeated fields are rejected.");
     case "permissions": return tr("The requested permissions must match the contributions in order.");
+    case "publisher": return tr("This package requires a signed catalog with its saved publisher key.");
     case "incompatible": return tr("This version of Zerus does not support the requested package features.");
     case "version": return tr("Use a three-part version number higher than the installed version.");
     case "limit": return tr("Check the limits of 64 KiB, four contributions and 16 installed packages. If within limits, try again shortly.");
@@ -118,11 +119,11 @@ type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePack
   | { action: "fixed"; review: Review }
   | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
 );
-type Review = { item: PackagePreview; change: PackageChange; replaces?: string };
+type Review = { item: PackagePreview; change: PackageChange; replaces?: string; publisherKey?: string };
 
-function importReview(text: string, item: PackagePreview, revision: number, current?: InstalledPackage): Review {
-  const pin = { text, digest: item.digest, id: item.manifest.id, revision };
-  return { item, replaces: current?.manifest.version, change: current
+function importReview(text: string, item: PackagePreview, revision: number, current?: InstalledPackage, proof?: CatalogProof): Review {
+  const pin = { text, digest: item.digest, id: item.manifest.id, revision, ...(proof && { proof }) };
+  return { item, replaces: current?.manifest.version, publisherKey: proof?.publicKey, change: current
     ? { ...pin, action: "update", current: current.digest }
     : { ...pin, action: "install" } };
 }
@@ -132,6 +133,7 @@ function initialReview(intent: Intent): Review | undefined {
   if (intent.action === "fixed") return intent.review;
   return {
     item: intent.action === "rollback" ? intent.item.previous! : intent.item,
+    publisherKey: intent.item.publisherKey,
     replaces: intent.action === "enable" ? undefined : intent.item.manifest.version,
     change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
   };
@@ -218,6 +220,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
     }
     const current = packages.snapshot()?.packages.find(p => p.manifest.id === id);
     if (installed && installed.digest !== current?.digest) throw "stale";
+    if (current?.publisherKey) throw "publisher";
     setReview(importReview(input, item, intent.revision, current));
     // Review replaces the invoking button. Keep keyboard focus in the
     // dialog without placing it on the newly available install action.
@@ -271,7 +274,17 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           <Show when={r().change.action !== "remove" && r().replaces}>{v =>
             <p>{tr("Replacing installed version %1", v())}</p>}</Show>
           <Details item={r().item} />
-          <WithdrawalNote item={r().item} />
+          <Show when={r().publisherKey}>{key => <div class="ec-publisher">
+            <PublisherKey value={key()} />
+            <Show when={r().change.action === "install"}>
+              <p>{tr("Installing saves this key on this computer. Only catalogs signed with this key can update this package.")}</p>
+              <p>{tr("Older versions of Zerus cannot read the local package list while signed packages are installed.")}</p>
+            </Show>
+            <Show when={r().change.action === "remove"}>
+              <p>{tr("Removing this package also forgets its publisher key.")}</p>
+            </Show>
+          </div>}</Show>
+          <WithdrawalNote item={r().item} publisherKey={r().publisherKey} />
           <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
             intent.action === "enable" ? (intent.requirement
               ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
@@ -322,6 +335,7 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     if (status === "disabled" && installed) return {
       label: tr("Review and enable…"), intent: { ...common, action: "enable" as const, item: installed },
     };
+    if (status === "older" && installed?.publisherKey) return;
     // The kit reader already obtained a native preview for these exact bytes.
     // Freeze the proposed change on entry. Only the dialog can submit it,
     // and the native writer checks the bytes, digest and revision again.
@@ -365,6 +379,7 @@ export function CatalogPackageAction(props: { entry: Listing; claimReview?(): ()
     if (!snapshot) return;
     const entry = props.entry;
     const { status, installed } = comparePackage(entry.reference, snapshot);
+    if (installed && installed.publisherKey !== ("kind" in entry ? undefined : entry.proof?.publicKey)) return;
     const label = status === "missing" ? tr("Review installation…") : status === "older" ? tr("Review update…") :
       status === "disabled" ? tr("Review and enable…") : undefined;
     if (label) return { label, entry, status, installed, revision: snapshot.revision };
@@ -394,7 +409,8 @@ export function CatalogPackageAction(props: { entry: Listing; claimReview?(): ()
         return;
       }
       if (!matchesPackage(entry.reference, item) || !text.trim()) throw "invalid";
-      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed) });
+      const proof = "kind" in entry ? undefined : entry.proof;
+      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed, proof) });
     } catch {
       if (alive && sourceCurrent()) setError({ entry, text: tr("Could not verify the catalog package. Try again.") });
     } finally { if (alive) setChecking(false); }
@@ -475,8 +491,9 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
           title={entry ? tr(entry.title) : item.manifest.id}
           summary={<>
             {entry ? tr(entry.description) : contributionSummary(item.manifest)}
-            <WithdrawalNote item={item} />
-            {item.previous && <WithdrawalNote item={item.previous} rollback />}
+            <Show when={item.publisherKey}> <span class="chip">{tr("Signed package")}</span></Show>
+            <WithdrawalNote item={item} publisherKey={item.publisherKey} />
+            {item.previous && <WithdrawalNote item={item.previous} rollback publisherKey={item.publisherKey} />}
           </>}
           status={item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
           control={<button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>
@@ -484,7 +501,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
           </button>}
           footer={<Actions>
             <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>
-            <Show when={groupRules(item.manifest)}>
+            <Show when={!item.publisherKey && groupRules(item.manifest)}>
               <button class="btn small" disabled={locked()} onClick={e => {
                 const snapshot = packages.snapshot();
                 if (!snapshot?.packages.includes(item)) return;
@@ -500,6 +517,12 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
               origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Remove…")}</button>
           </Actions>}>
           <Details item={item} inCard />
+          <Show when={item.publisherKey}>{key =>
+            <div class="ec-publisher">
+              <PublisherKey value={key()} />
+              <p>{tr("Use a catalog signed with this key to update. A local edit needs a new package ID.")}</p>
+            </div>
+          }</Show>
         </ExtensionCard>;
       }}</For>
       <PackageDiagnostics />

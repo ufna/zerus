@@ -94,7 +94,9 @@ at the same version or an older offer cannot overwrite the installed copy.
 
 **Withdrawn versions** lists advisories from the open file. Zerus compares
 the ID, version and fingerprint with both the installed package and its
-rollback copy. **Manage** opens an exact match in **Local packages**.
+rollback copy. The publisher key must match too. Unsigned notices can
+match only unsigned installations. **Manage** opens an exact match in
+**Local packages**.
 An update may move a withdrawn version into the rollback slot. The
 notice follows the exact copy into Local packages and the rollback
 confirmation while the file remains open. A notice never disables, removes or
@@ -104,6 +106,57 @@ The [author guide](../crates/extension-contract/README.md#share-an-offline-catal
 covers building and checking a catalog with up to 16 offers and 32
 withdrawals in 256 KiB. The manifests contain data only. There is
 no publisher registration, remote index, subscription or automatic update.
+
+### Verify a signed catalog
+
+Obtain the publisher's **public** Ed25519 key from a separate trusted
+source. In **Settings → Extensions → Catalog**, select **Signed catalog**,
+paste the 64 lowercase hexadecimal characters, then choose the file or
+paste the catalog JSON. The file cannot supply its own verification key.
+Zerus checks the signature over the entire catalog, including withdrawals.
+Failed verification never falls back to unsigned import.
+
+**Signature verified** relates the file to the selected key. Confirm who
+owns that key and whether this edition is current. Opening a file saves
+no key. Installing one offer saves the key for that package ID on this
+computer. Zerus checks the signed offer again at installation or update
+and still asks you to review permissions and enable the package separately.
+
+To update, choose the saved key by package ID in **Signed catalog** or
+enter the same key again. A different key, an unsigned file, an edit or
+a kit cannot replace a signed installation. A signed offer cannot take
+over an unsigned installation either. Rollback keeps the original key
+and leaves the restored package disabled. To keep local edits, copy the
+manifest and give it a new ID. To change the binding, first check the
+new source, then explicitly remove and reinstall the package. Removal
+also discards its rollback copy and key. Other packages are unaffected.
+
+The [author guide](../crates/extension-contract/README.md#sign-a-catalog-outside-zerus)
+describes the signing input, external signer and verification commands.
+Only the public key is stored alongside an installed package. The private
+store trusts its owning OS account. Its checksum detects accidental
+corruption and does not defend against someone who can rewrite that store.
+Unbound records keep their original byte representation. **Before
+downgrading** to a client without publisher support, remove signed packages
+with a compatible client. Older clients reject the entire list if they
+encounter an unknown field.
+
+#### Requirements for a future repository
+
+The offline format carries no release sequence, expiry or key rotation
+chain. An earlier signed file can still verify. A repository must establish
+an independent trust root and verify fresh metadata before accepting
+offers. Evaluate an established update framework such as
+[TUF](https://theupdateframework.github.io/specification/latest/) for
+delegated namespaces, expiry, version checks and recovery after key loss.
+Keep repository metadata verification separate from the per-package
+publisher decision, local permissions and manual rollback.
+
+Before enabling downloads, test a stale or missing index, interrupted
+refresh, a compromised mirror, revoked signing authority, conflicting
+namespace claims and key rotation across restart. A failed refresh must
+leave the installed copy usable without relaxing the key check. Complete
+the fleet latency trial and independent author review first.
 
 ### Provider adapters
 
@@ -272,7 +325,11 @@ Other preferences can change independently.
 
 #### Take a profile and its packages to another computer
 
-Use an extension kit to transfer everything in one offline JSON file.
+Use an extension kit to transfer a profile and unsigned packages in one
+offline JSON file. A v1 kit cannot carry a publisher signature. For a
+profile requiring a signed package, use **Export JSON…** and share the
+signed catalog separately. Profiles reference exact package contents.
+They never transfer a publisher key or authorize installation.
 Try the [Studio kit](../client/src/extensions/examples/profiles/studio-kit.json)
 with the Activity groups and side panel packages.
 

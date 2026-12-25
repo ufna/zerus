@@ -139,6 +139,85 @@ class CheckCatalog(unittest.TestCase):
             self.rejected(catalog("check", "-", data=compact(document)))
         self.rejected(catalog("check", "-", data=b'{"schema":1,' + compact(valid)[1:]))
 
+    def openssl(self, *args):
+        return subprocess.run(
+            ["openssl", *args], cwd=self.root, input=b"", check=True, capture_output=True, timeout=30,
+        ).stdout
+
+    def signing_key(self, name):
+        # Only OpenSSL accesses the disposable test key. The public DER must
+        # be an Ed25519 SubjectPublicKeyInfo with a 32-byte raw public key.
+        self.openssl("genpkey", "-algorithm", "ED25519", "-out", name)
+        der = self.openssl("pkey", "-in", name, "-pubout", "-outform", "DER")
+        self.assertEqual(len(der), 44)
+        self.assertEqual(der[:12].hex(), "302a300506032b6570032100")
+        return der[12:].hex()
+
+    def test_external_signer_and_separate_publisher_key_cover_the_whole_catalog(self):
+        document = self.accepted(catalog("build", "orbit", self.save(self.second),
+                                         "--withdraw", self.save(self.first)))
+        path = self.root / "orbit.json"
+        path.write_text(json.dumps(document, sort_keys=True, indent=2), encoding="utf-8")
+        payload = catalog("payload", path)
+        self.assertEqual(payload.returncode, 0, payload.stderr)
+        self.assertEqual(payload.stdout, b"zerus-extension-catalog/v1\n" + compact(document))
+        (self.root / "payload.bin").write_bytes(payload.stdout)
+        key = self.signing_key("test.pem")
+        signature = self.openssl("pkeyutl", "-sign", "-rawin", "-inkey", "test.pem",
+                                 "-in", "payload.bin").hex()
+        self.assertEqual(len(signature), 128)
+
+        # Sealing and verifying tolerate whitespace changes and key order.
+        path.write_bytes(compact(document))
+        envelope = self.accepted(catalog("seal", path, key, signature))
+        self.assertEqual(envelope, dict(schema=1, kind="zerus-signed-catalog", catalog=document,
+                                        signature=signature))
+        sealed = self.root / "orbit-signed.json"
+        sealed.write_text(json.dumps(envelope, sort_keys=True), encoding="utf-8")
+        summary = self.accepted(catalog("verify", sealed, key))
+        self.assertEqual(summary, dict(namespace="orbit", publisherKey=key, packages=[pin(self.second)],
+                                       withdrawn=[pin(self.first)]))
+
+        wrong_key = self.signing_key("unrelated.pem")
+        self.rejected(catalog("verify", sealed, wrong_key))
+        self.rejected(catalog("seal", path, wrong_key, signature))
+        if key.upper() != key:
+            self.rejected(catalog("verify", sealed, key.upper()))
+        if signature.upper() != signature:
+            self.rejected(catalog("seal", path, key, signature.upper()))
+        self.rejected(catalog("check", sealed))
+        self.rejected(catalog("payload", sealed))
+        self.rejected(catalog("verify", path, key))
+        sealed.write_bytes(compact(dict(envelope, publisherKey=key)))
+        self.rejected(catalog("verify", sealed, key))
+
+        # Changing a withdrawn fingerprint still produces a valid unsigned catalog.
+        # Both signed paths must reject the change even with identical listings.
+        changed = dict(document, withdrawn=[dict(pin(self.first), digest="d" * 64)])
+        path.write_bytes(compact(changed))
+        self.accepted(catalog("check", path))
+        self.rejected(catalog("seal", path, key, signature))
+        sealed.write_bytes(compact(dict(envelope, catalog=changed)))
+        self.rejected(catalog("verify", sealed, key))
+
+    def test_signing_commands_reject_ambiguous_arguments_and_oversized_input(self):
+        key, signature = "a" * 64, "b" * 128
+        path = self.root / "private-catalog.json"
+        path.write_bytes(compact(self.accepted(catalog("build", "orbit", self.save(self.first)))))
+        for args in [
+            ["payload"], ["payload", "-"], ["payload", path, key],
+            ["seal", path, signature], ["seal", path, key, signature, "private-extra"],
+            ["verify", path], ["verify", path, key, signature],
+        ]:
+            self.rejected(catalog(*args), "usage")
+        for public, sig in [(key.upper(), signature), (key, signature.upper()),
+                            (key[:-1], signature), (key, signature[:-1]), (signature, key)]:
+            self.rejected(catalog("seal", path, public, sig))
+        path.write_bytes(b" " * (256 << 10) + b"\xff")
+        self.rejected(catalog("payload", path), "limit")
+        self.rejected(catalog("seal", path, key, signature), "limit")
+        self.rejected(catalog("verify", path, key), "limit")
+
     def test_help_usage_and_private_io_errors(self):
         help_text = catalog("--help")
         self.assertEqual(help_text.returncode, 0)

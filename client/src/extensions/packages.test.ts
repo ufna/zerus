@@ -6,7 +6,11 @@ import grouped from "./examples/activity-groups.json";
 import { activityKinds } from "./activityRules";
 import sample from "./examples/fleet-review.json";
 import inspector from "./examples/inspector.json";
-import { createPackages, MAX_PACKAGE_BYTES, type PackageManifest, type PackagePort, type PackageSnapshot } from "./packages";
+import {
+  createPackages, MAX_PACKAGE_BYTES, validPublisherKey,
+  type CatalogProof, type PackageManifest, type PackagePort, type PackageSnapshot,
+} from "./packages";
+import { packageReference } from "./profilePackages";
 
 const preview = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
 const item = { ...preview, enabled: true, source: "local" as const, previous: null };
@@ -107,8 +111,51 @@ it("reconciles an unknown outcome without replaying the operation", async () => 
   expect(port.change).toHaveBeenCalledOnce();
 });
 
+const publisherKey = "ab12".repeat(16);
+it("keeps a publisher binding local, forwards proof for install and update, and treats a publisher refusal as final", async () => {
+  const { port, store, mount } = setup();
+  const bound = { ...item, enabled: false, publisherKey };
+  port.list.mockResolvedValueOnce({ revision: 1, packages: [] });
+  port.change.mockResolvedValueOnce({ revision: 2, packages: [bound] }).mockRejectedValueOnce("publisher");
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()?.revision).toBe(1));
+  const proof: CatalogProof = { publicKey: publisherKey, text: "original signed catalog" };
+  const install = { action: "install" as const, id: sample.id, text: JSON.stringify(sample),
+    revision: 1, digest: preview.digest, proof };
+  await store.change(install);
+  expect(port.change).toHaveBeenCalledWith(install);
+  const local = store.snapshot()!.packages[0];
+  expect(local).toEqual(bound);
+  expect(local).not.toHaveProperty("proof");
+  expect(packageReference(local)).toStrictEqual(packageReference(preview));
+  expect(local.manifest).not.toHaveProperty("publisherKey");
+  const update = { ...install, action: "update" as const, revision: 2, current: preview.digest,
+    proof: { ...proof, publicKey: "c".repeat(64) } };
+  await expect(store.change(update)).rejects.toBe("publisher");
+  expect(port.change).toHaveBeenLastCalledWith(update);
+  expect(store.saving()).toBe(false);
+  expect(store.snapshot()?.packages).toEqual([bound]);
+  expect(port.change).toHaveBeenCalledTimes(2);
+  expect(port.listen).toHaveBeenCalledOnce();
+  expect(port.list).toHaveBeenCalledOnce();
+});
+
+it("accepts only canonical public key text, leaving key validity to native verification", () => {
+  expect(validPublisherKey(publisherKey)).toBe(true);
+  for (const value of ["", publisherKey.slice(1), publisherKey + "0", publisherKey.toUpperCase(),
+    publisherKey + "\n", "x".repeat(64), 1, null, undefined, [publisherKey]]) {
+    expect(validPublisherKey(value)).toBe(false);
+  }
+});
+
 it.each([{}, { ...enabled, revision: -1 }, { ...enabled, packages: Array(17).fill(item) },
   { ...enabled, packages: [{ ...item, enabled: "false" }] }, { ...enabled, packages: [item, item] },
+  { ...enabled, packages: [{ ...item, source: "remote", publisherKey }] },
+  { ...enabled, packages: [{ ...item, publisherKey: null }] },
+  { ...enabled, packages: [{ ...item, publisherKey: undefined }] },
+  { ...enabled, packages: [{ ...item, publisherKey: publisherKey.toUpperCase() }] },
+  { ...enabled, packages: [{ ...item, publisherKey, proof: { publicKey: publisherKey, text: "private" } }] },
+  { ...enabled, packages: [{ ...item, previous: { ...preview, publisherKey } }] },
   { ...enabled, packages: [{ ...item, manifest: { ...sample, contributes: [{}] } }] },
 ])("deactivates packages on malformed replies", async bad => {
   const { port, store, mount, notify, off } = setup();

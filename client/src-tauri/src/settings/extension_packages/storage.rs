@@ -14,7 +14,7 @@ pub struct Packages {
 }
 
 // The checksum covers activation and rollback state too. It detects accidental
-// corruption, not provenance. This store has no trusted publisher identities.
+// corruption. Verifying a catalog at write time is separate from local storage.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Disk {
@@ -79,6 +79,14 @@ impl Snapshot {
         }
         let mut ids = BTreeSet::new();
         for package in &self.packages {
+            if let Some(key) = &package.publisher_key {
+                if !zerus_extension_contract::valid_publisher_key(key)
+                    || package.manifest.id().starts_with("studio.")
+                    || package.manifest.id().starts_with("zerus.")
+                {
+                    return Err(Error::Storage);
+                }
+            }
             if !ids.insert(package.manifest.id()) || package.digest != package.manifest.digest()? {
                 return Err(Error::Storage);
             }
@@ -94,7 +102,7 @@ impl Snapshot {
         Ok(())
     }
 
-    fn encode(&self) -> Result<Vec<u8>> {
+    pub(super) fn encode(&self) -> Result<Vec<u8>> {
         let disk = Disk {
             schema: 1,
             snapshot: self.clone(),
@@ -186,9 +194,10 @@ impl Packages {
     }
 
     pub(super) fn change(&self, change: Change) -> Result<Snapshot> {
+        let publisher_key = change.verified_publisher()?;
         let _guard = self.writer()?;
         let mut snapshot = self.read()?;
-        snapshot.apply(change)?;
+        snapshot.apply(change, publisher_key)?;
         fsx::write_private_durable(&self.path, &snapshot.encode()?).map_err(|_| Error::Storage)?;
         Ok(snapshot)
     }

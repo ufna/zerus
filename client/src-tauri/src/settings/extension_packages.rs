@@ -12,8 +12,8 @@ pub use storage::Packages;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Semaphore;
 use zerus_extension_contract::{
-    Catalog, Error as ContractError, Manifest, Preview, MAX_BYTES as LIMIT, MAX_CATALOG_BYTES,
-    MAX_ID_BYTES,
+    Catalog, Error as ContractError, Manifest, Preview, SignedCatalog, MAX_BYTES as LIMIT,
+    MAX_CATALOG_BYTES, MAX_ID_BYTES,
 };
 
 const MAX_PACKAGES: usize = 16;
@@ -26,6 +26,7 @@ pub enum Error {
     Invalid,
     Incompatible,
     Permissions,
+    Publisher,
     Stale,
     Version,
     Limit,
@@ -60,6 +61,10 @@ struct Installed {
     digest: String,
     enabled: bool,
     previous: Option<Preview>,
+    // Both versions share one update authority. Omit for byte-compatible
+    // legacy stores and never put a signed envelope or credentials on disk.
+    #[serde(rename = "publisherKey", skip_serializing_if = "Option::is_none")]
+    publisher_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -77,6 +82,34 @@ pub struct Change {
     current: Option<String>,
     digest: Option<String>,
     text: Option<String>,
+    proof: Option<CatalogProof>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CatalogProof {
+    text: String,
+    public_key: String,
+}
+
+impl Change {
+    // Preview has no authority to install anything. Recheck the envelope
+    // against the candidate's exact ID and digest before taking the store lock.
+    fn verified_publisher(&self) -> Result<Option<String>> {
+        let Some(proof) = &self.proof else {
+            return Ok(None);
+        };
+        if !matches!(self.action, Action::Install | Action::Update) {
+            return Err(Error::Publisher);
+        }
+        let catalog = verify_catalog(&proof.text, &proof.public_key)?;
+        if !catalog.packages.iter().any(|entry| {
+            entry.manifest.id() == self.id && self.digest.as_ref() == Some(&entry.digest)
+        }) {
+            return Err(Error::Publisher);
+        }
+        Ok(Some(proof.public_key.clone()))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,12 +131,13 @@ impl From<Preview> for Installed {
             digest: package.digest,
             enabled: false,
             previous: None,
+            publisher_key: None,
         }
     }
 }
 
 impl Snapshot {
-    fn apply(&mut self, change: Change) -> Result<()> {
+    fn apply(&mut self, change: Change, publisher_key: Option<String>) -> Result<()> {
         if self.revision != change.revision {
             return Err(Error::Stale);
         }
@@ -132,16 +166,22 @@ impl Snapshot {
                 if self.packages.len() >= MAX_PACKAGES {
                     return Err(Error::Limit);
                 }
-                self.packages.push(package.into());
+                let mut installed = Installed::from(package);
+                installed.publisher_key = publisher_key;
+                self.packages.push(installed);
             }
             (action, Some(i), Some(current), candidate) if self.packages[i].digest == current => {
                 let package = &mut self.packages[i];
                 match (action, candidate) {
                     (Action::Update, Some(next)) => {
+                        if package.publisher_key != publisher_key {
+                            return Err(Error::Publisher);
+                        }
                         if next.manifest.version()? <= package.manifest.version()? {
                             return Err(Error::Version);
                         }
                         let old = std::mem::replace(package, next.into());
+                        package.publisher_key = old.publisher_key;
                         package.previous = Some(Preview {
                             manifest: old.manifest,
                             digest: old.digest,
@@ -150,7 +190,10 @@ impl Snapshot {
                     (Action::Enable, _) => package.enabled = true,
                     (Action::Disable, _) => package.enabled = false,
                     (Action::Rollback, _) => {
-                        *package = package.previous.take().ok_or(Error::Stale)?.into();
+                        let mut restored =
+                            Installed::from(package.previous.take().ok_or(Error::Stale)?);
+                        restored.publisher_key = package.publisher_key.take();
+                        *package = restored;
                     }
                     (Action::Remove, _) => {
                         self.packages.remove(i);
@@ -200,12 +243,33 @@ pub async fn extension_catalog_preview(text: String) -> Result<Catalog> {
 }
 
 #[tauri::command]
+pub async fn extension_signed_catalog_preview(text: String, public_key: String) -> Result<Catalog> {
+    if text.len() > MAX_CATALOG_BYTES || public_key.len() > 64 {
+        return Err(Error::Limit);
+    }
+    background(move || verify_catalog(&text, &public_key)).await
+}
+
+fn verify_catalog(text: &str, public_key: &str) -> Result<Catalog> {
+    if text.len() > MAX_CATALOG_BYTES || public_key.len() > 64 {
+        return Err(Error::Limit);
+    }
+    SignedCatalog::parse(text, public_key)
+        .map(SignedCatalog::into_catalog)
+        .map_err(|_| Error::Publisher)
+}
+
+#[tauri::command]
 pub async fn extension_package_change(
     app: AppHandle,
     packages: State<'_, Packages>,
     change: Change,
 ) -> Result<Snapshot> {
     if change.text.as_ref().is_some_and(|s| s.len() > LIMIT)
+        || change
+            .proof
+            .as_ref()
+            .is_some_and(|p| p.text.len() > MAX_CATALOG_BYTES || p.public_key.len() > 64)
         || change.id.len() > MAX_ID_BYTES
         || change
             .digest

@@ -6,12 +6,15 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use zerus_extension_contract::{
-    Catalog, Error, Preview, Withdrawal, MAX_BYTES, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES,
-    MAX_WITHDRAWALS,
+    Catalog, Error, Preview, SignedCatalog, Withdrawal, MAX_BYTES, MAX_CATALOG_BYTES,
+    MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS,
 };
 
 const USAGE: &str = "catalog build NAMESPACE [MANIFEST.json ...] [--withdraw OLD.json] ...\n\
-                     catalog check <CATALOG.json|->";
+                     catalog check <CATALOG.json|->\n\
+                     catalog payload CATALOG.json\n\
+                     catalog seal CATALOG.json PUBLIC_KEY_HEX SIGNATURE_HEX\n\
+                     catalog verify SIGNED.json PUBLIC_KEY_HEX";
 const MAX_ARGS: usize = 2 + MAX_CATALOG_PACKAGES + 2 * MAX_WITHDRAWALS;
 
 #[derive(Serialize)]
@@ -67,7 +70,7 @@ fn manifests(paths: Vec<&OsStr>) -> Result<Vec<Preview>> {
 }
 
 fn build(namespace: &OsStr, inputs: &[OsString]) -> Result<Vec<u8>> {
-    let namespace = namespace.to_str().ok_or(Failure::Usage)?;
+    let namespace = argument(namespace)?;
     if namespace.is_empty() || namespace.starts_with('-') || inputs.is_empty() {
         return Err(Failure::Usage);
     }
@@ -98,25 +101,37 @@ fn build(namespace: &OsStr, inputs: &[OsString]) -> Result<Vec<u8>> {
 }
 
 #[derive(Serialize)]
-struct Summary {
+struct Summary<'a> {
     namespace: String,
     packages: Vec<Withdrawal>,
     withdrawn: Vec<Withdrawal>,
+    #[serde(rename = "publisherKey", skip_serializing_if = "Option::is_none")]
+    publisher_key: Option<&'a str>,
 }
 
-fn check(path: &OsStr) -> Result<Vec<u8>> {
-    let text = if path == "-" {
-        read(io::stdin().lock(), MAX_CATALOG_BYTES)?
-    } else {
-        file(path, MAX_CATALOG_BYTES)?
-    };
-    let catalog = Catalog::parse(&text)?;
+fn summary(catalog: Catalog, publisher_key: Option<&str>) -> Result<Vec<u8>> {
     let summary = Summary {
         namespace: catalog.namespace,
         packages: catalog.packages.into_iter().map(Withdrawal::from).collect(),
         withdrawn: catalog.withdrawn,
+        publisher_key,
     };
     serde_json::to_vec(&summary).map_err(|_| Error::Invalid.into())
+}
+
+fn unsigned(path: &OsStr) -> Result<Catalog> {
+    Ok(Catalog::parse(&file(path, MAX_CATALOG_BYTES)?)?)
+}
+
+fn argument(value: &OsStr) -> Result<&str> {
+    value.to_str().ok_or(Failure::Usage)
+}
+
+fn write(bytes: &[u8]) -> Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(bytes)
+        .and_then(|()| out.flush())
+        .map_err(|_| Failure::Io)
 }
 
 fn run(args: &[OsString]) -> Result<()> {
@@ -126,14 +141,27 @@ fn run(args: &[OsString]) -> Result<()> {
     let mut line = match args {
         [arg] if arg == "--help" => USAGE.as_bytes().to_vec(),
         [arg, namespace, inputs @ ..] if arg == "build" => build(namespace, inputs)?,
-        [arg, path] if arg == "check" => check(path)?,
+        [arg, path] if arg == "check" && path == "-" => {
+            let text = read(io::stdin().lock(), MAX_CATALOG_BYTES)?;
+            summary(Catalog::parse(&text)?, None)?
+        }
+        [arg, path] if arg == "check" => summary(unsigned(path)?, None)?,
+        // The external signer must receive exactly these bytes without the
+        // line terminator used by the human-readable commands.
+        [arg, path] if arg == "payload" => return write(&unsigned(path)?.signing_bytes()?),
+        [arg, path, key, signature] if arg == "seal" => {
+            SignedCatalog::seal(unsigned(path)?, argument(key)?, argument(signature)?)?
+                .canonical_json()?
+        }
+        [arg, path, key] if arg == "verify" => {
+            let key = argument(key)?;
+            let signed = SignedCatalog::parse(&file(path, MAX_CATALOG_BYTES)?, key)?;
+            summary(signed.into_catalog(), Some(key))?
+        }
         _ => return Err(Failure::Usage),
     };
     line.push(b'\n');
-    let mut out = io::stdout().lock();
-    out.write_all(&line)
-        .and_then(|()| out.flush())
-        .map_err(|_| Failure::Io)
+    write(&line)
 }
 
 fn main() -> ExitCode {
