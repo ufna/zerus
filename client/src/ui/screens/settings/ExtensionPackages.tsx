@@ -1,10 +1,12 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import { verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
+import { catalogPackageFor, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
+import { ExtensionCard } from "./ExtensionCard";
 import { PackageDiagnostics } from "./PackageDiagnostics";
+import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
 import activity from "../../../extensions/examples/activity.json";
 import groups from "../../../extensions/examples/activity-groups.json";
@@ -46,13 +48,25 @@ function updateDraft(manifest: PackageManifest): PackageManifest {
   return { ...manifest, version };
 }
 
-function Details(props: { item: PackagePreview }) {
+function contributionSummary(manifest: PackageManifest) {
+  return manifest.contributes.map(c => {
+    switch (c.slot) {
+      case "overview.metric/1": return metricLabel(c.query);
+      case "sessions.view/1": return tr("Background sessions");
+      case "session.inspector/1": return inspectorLabel(c.query);
+    }
+  }).join(", ");
+}
+
+function Details(props: { item: PackagePreview; inCard?: boolean }) {
   const manifest = () => props.item.manifest;
   const breakdown = () => manifest().contributes.some(c =>
     c.slot === "session.inspector/1" && c.query === packageCards["package-activity"].query);
   const rules = () => groupRules(manifest());
   return <div class="pkg-details">
-    <strong>{manifest().id}</strong> <span class="chip">{manifest().version}</span>
+    <Show when={props.inCard} fallback={<><strong>{manifest().id}</strong> <span class="chip">{manifest().version}</span></>}>
+      <strong>{tr("Capabilities")}</strong>
+    </Show>
     <Show when={manifest().contributes.some(c => c.slot === "overview.metric/1")}>
       <p>{tr("Overview totals for all computers")}</p>
       <ul><For each={manifest().contributes}>{c => c.slot === "overview.metric/1" && <li>{metricLabel(c.query)}</li>}</For></ul>
@@ -80,8 +94,18 @@ function Details(props: { item: PackagePreview }) {
         </dl>
       </>}</Show>
     </Show>
+    <Show when={props.inCard}>
+      <div class="pkg-dependencies">
+        <strong>{tr("Dependencies")}</strong>
+        <p>{tr("Extensions API %1", manifest().requires.extensions)}</p>
+        <For each={manifest().requires.features}>{feature => <div><code dir="ltr">{feature}</code></div>}</For>
+      </div>
+    </Show>
     <details><summary>{tr("Permissions")}</summary>
-      <For each={manifest().permissions}>{name => <div><code>{name}</code></div>}</For>
+      <For each={manifest().permissions}>{name => <div>
+        <Show when={props.inCard}><span>{permissionLabel(name)} </span></Show>
+        <code dir="ltr">{name}</code>
+      </div>}</For>
     </details>
     <details><summary>{tr("Package fingerprint")}</summary><code>SHA-256 {props.item.digest}</code></details>
   </div>;
@@ -440,12 +464,16 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
       <Show when={packages.failed() || error()}>
         <p class="set-foot" role="alert">{packages.failed() ? message("storage") : error()}</p>
       </Show>
-      <For each={packages.snapshot()?.packages.filter(item => !props.matches || props.matches(item))}>{item =>
-        <article class="pkg-installed" data-package-id={item.manifest.id} tabindex="-1" aria-label={item.manifest.id}>
-          <Details item={item} />
-          <Actions>
-            <span class="chip">{item.enabled ? tr("Enabled") : tr("Disabled")}</span>
-            <button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>{item.enabled ? tr("Disable") : tr("Enable")}</button>
+      <For each={packages.snapshot()?.packages.filter(item => !props.matches || props.matches(item))}>{item => {
+        const entry = catalogPackageFor(item);
+        return <ExtensionCard kind="package" id={item.manifest.id} version={item.manifest.version}
+          title={entry ? tr(entry.title) : item.manifest.id}
+          summary={entry ? tr(entry.description) : contributionSummary(item.manifest)}
+          status={item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
+          control={<button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>
+            {item.enabled ? tr("Disable") : tr("Enable")}
+          </button>}
+          footer={<Actions>
             <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>
             <Show when={groupRules(item.manifest)}>
               <button class="btn small" disabled={locked()} onClick={e => {
@@ -461,9 +489,10 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             </Show>
             <button class="btn small" disabled={locked()} onClick={e => open({ action: "remove", item,
               origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Remove…")}</button>
-          </Actions>
-        </article>
-      }</For>
+          </Actions>}>
+          <Details item={item} inCard />
+        </ExtensionCard>;
+      }}</For>
       <PackageDiagnostics />
       <Show when={intent()} keyed>{i => <PackageDialog intent={i} close={() => open(undefined)} />}</Show>
     </Show>

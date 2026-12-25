@@ -127,7 +127,51 @@ it("keeps an exact search destination for each grouped extension", async () => {
   find(".set-result").click();
   await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("teams.observed-timing"));
   expect(find("[data-found]")?.closest(".set-group")?.querySelector("h3")?.textContent).toBe("Tasks and Teams");
-  expect(document.querySelectorAll(".extension-setting [role=switch]")).toHaveLength(extensionIds.length);
+  expect(find("[data-found] .extension-disclosure").getAttribute("aria-expanded")).toBe("true");
+  expect(find("[data-found] .extension-panel").textContent).toContain("Agent Teams (preview)");
+  expect(document.querySelectorAll(".extension-setting .extension-control [role=switch]")).toHaveLength(extensionIds.length);
+});
+
+it("opens a card from the keyboard, keeps owner settings visible and only navigates on request", async () => {
+  await settingsReady;
+  setSection("extensions");
+  const save = vi.spyOn(preferences, "setSetting");
+  mount();
+  const input = find(".extension-tools input");
+  type(input, "SESSION.PLAN");
+  expect(document.querySelectorAll(".extension-card")).toHaveLength(1);
+  key(input, "Enter");
+  const button = find(".extension-disclosure");
+  expect(document.activeElement).toBe(button);
+  const panel = document.getElementById(button.getAttribute("aria-controls")!)!;
+  expect(panel.hidden).toBe(true);
+  button.click();
+  expect(panel.hidden).toBe(false);
+  expect(panel.textContent).toContain("steps for the current plan");
+  expect(button.textContent).toContain("Plan & agents");
+  type(input, "live metrics require");
+  expect(find(".extension-card").dataset.setting).toBe("overview.machines");
+  expect(find(".extension-card [data-setting=machineCards]").closest("[hidden]")).toBeNull();
+  type(input, "session.processes");
+  find(".extension-disclosure").click();
+  expect(section()).toBe("extensions");
+  expect(save).not.toHaveBeenCalled();
+  find(".extension-panel .set-actions button").click();
+  expect(section()).toBe("processes");
+});
+
+it("searches account groups and preview requirements but keeps full adapter IDs exact", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  const input = find(".extension-tools input");
+  const ids = () => [...document.querySelectorAll<HTMLElement>(".adapter-row")].map(node => node.dataset.setting);
+  type(input, "Cursor");
+  expect(ids()).toEqual(["provider.cursor", "provider.grok"]);
+  type(input, "provider.cursor");
+  expect(ids()).toEqual(["provider.cursor"]);
+  type(input, "agent preview");
+  expect(ids()).toEqual(["provider.qwen", "provider.hermes", "provider.agy"]);
 });
 
 it("stores only the offered device options and keeps their values while the owner is off", async () => {
@@ -492,7 +536,7 @@ it("finds disabled features, their options and exact destinations under restrict
     await setExtensionEnabled("overview.machines", false);
     find("[data-filter=disabled]").click();
     expect(find(".adapter-row")).toBeNull();
-    find(".extension-setting button").click();
+    find(".extension-setting [role=switch]").click();
     await vi.waitFor(() => expect(find(".extension-setting")).toBeNull());
     expect(extensionEnabled("overview.machines")).toBe(true);
     type(find(".set-sidebar input"), "Claude loops in the side panel");

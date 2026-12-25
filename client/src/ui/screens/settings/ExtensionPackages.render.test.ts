@@ -7,6 +7,7 @@ import * as sidePanel from "../../../store/inspector";
 import { restoreSettings, setSetting } from "../../../store/settings";
 import { page, setPage } from "../../../store/ui";
 import * as bridge from "../../../bridge";
+import { catalogPackageFor, extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import activity from "../../../extensions/examples/activity.json";
 import groups from "../../../extensions/examples/activity-groups.json";
 import mixed from "../../../extensions/examples/background.json";
@@ -88,6 +89,70 @@ afterEach(() => {
   host.remove();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it("keeps installed controls visible and exposes exact dependencies, permissions and fingerprint without more reads", async () => {
+  const entry = extensionCatalog.find((item): item is CatalogPackage => item.kind === "package" && item.id === sample.id)!;
+  const exact = { ...installed, digest: entry.reference.digest, enabled: true };
+  const { mutations } = await mount([exact]);
+  const copy = vi.spyOn(bridge, "copyVerbatim").mockResolvedValue();
+  const card = host.querySelector<HTMLElement>(".pkg-installed")!;
+  expect(card.dataset.packageId).toBe(sample.id);
+  expect(card.getAttribute("tabindex")).toBe("-1");
+  expect(card.textContent).toContain(entry.title);
+  expect(card.textContent).toContain(entry.description);
+  expect(card.textContent).toContain("Enabled");
+  expect(card.textContent!.split(sample.id)).toHaveLength(2);
+  expect(card.textContent!.split(sample.version)).toHaveLength(2);
+  const toggle = card.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  const body = card.querySelector(".pkg-details")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(body.closest("[hidden]")).toBeTruthy();
+  for (const label of ["Disable", "Copy JSON", "Remove…"]) {
+    expect(card.contains(button(label))).toBe(true);
+    expect(button(label).closest("[hidden]")).toBeNull();
+  }
+  button("Copy JSON").click();
+  await vi.waitFor(() => expect(button("Copied")).toBeTruthy());
+  expect(copy).toHaveBeenCalledExactlyOnceWith(JSON.stringify(sample, null, 2));
+  toggle.click();
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(body.closest("[hidden]")).toBeNull();
+  expect(body.textContent).toContain("Capabilities");
+  expect(body.textContent).toContain("Dependencies");
+  expect(body.textContent).toContain("Extensions API 1");
+  expect([...body.querySelectorAll(".pkg-dependencies code")].map(el => el.textContent)).toEqual(sample.requires.features);
+  expect(body.textContent).toContain("Count sessions needing attention");
+  expect([...body.querySelectorAll("details code")].map(el => el.textContent)).toEqual([
+    ...sample.permissions, "SHA-256 " + exact.digest,
+  ]);
+  toggle.click();
+  expect(body.closest("[hidden]")).toBeTruthy();
+  expect(mutations).toEqual([]);
+  expect(ipc.listen).toHaveBeenCalledOnce();
+  expect(ipc.invoke).toHaveBeenCalledExactlyOnceWith("extension_packages_list");
+});
+
+it("uses the actual ID and contribution summary for modified and personal packages", async () => {
+  const entry = extensionCatalog.find((item): item is CatalogPackage => item.kind === "package" && item.id === sample.id)!;
+  const custom = { ...installed, manifest: { ...mixed, id: "local.team" } as PackageManifest };
+  await mount([installed, custom]);
+  const [changed, personal] = host.querySelectorAll<HTMLElement>(".pkg-installed");
+  expect(changed.textContent).not.toContain(entry.title);
+  expect(changed.textContent).not.toContain(entry.description);
+  expect(changed.textContent!.split(sample.id)).toHaveLength(2);
+  expect(changed.textContent).toContain("Needs attention, Sessions without current data");
+  expect(changed.textContent).toContain("Disabled");
+  expect(personal.textContent!.split(custom.manifest.id)).toHaveLength(2);
+  expect(personal.textContent).toContain("Needs attention, Background sessions");
+  expect([...personal.querySelectorAll(".pkg-dependencies code")].map(el => el.textContent)).toEqual(mixed.requires.features);
+  const exact = { manifest: entry.manifest, digest: entry.reference.digest };
+  expect(catalogPackageFor(exact)).toBe(entry);
+  for (const manifest of [
+    { ...entry.manifest, id: "local.other" }, { ...entry.manifest, version: "0.1.1" },
+    { ...entry.manifest, permissions: [...entry.manifest.permissions].reverse() },
+  ]) expect(catalogPackageFor({ ...exact, manifest })).toBeUndefined();
+  expect(ipc.invoke).toHaveBeenCalledOnce();
 });
 
 it("reviews exactly what is submitted, enables separately, and requires explicit removal", async () => {
@@ -201,8 +266,9 @@ it("reviews exactly the selected-session counts, installs disabled and shows the
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
   const check = (selector: string) => {
     const details = host.querySelector(selector)!;
-    expect(details.textContent).toContain("studio.inspector");
-    expect(details.textContent).toContain("0.1.0");
+    const owner = details.closest(".pkg-installed") ?? details;
+    expect(owner.textContent).toContain("studio.inspector");
+    expect(owner.textContent).toContain("0.1.0");
     expect(details.textContent).toContain("Zerus shows counts for the selected session in the side panel.");
     expect(details.textContent).toContain("The package receives no session text.");
     expect([...details.querySelectorAll("li")].map(el => el.textContent)).toEqual(["Plan progress", "Subagent activity"]);
@@ -508,6 +574,22 @@ it("offers only current navigation targets, replaces notices and honors the devi
   } finally { setPage(old); }
 });
 
+it("finds a verified package by its catalog name and focuses its disclosure before any action", async () => {
+  const entry = extensionCatalog.find((item): item is CatalogPackage => item.kind === "package" && item.id === sample.id)!;
+  const { mutations } = await mount([{ ...installed, digest: entry.reference.digest }], true);
+  const input = host.querySelector<HTMLInputElement>(".extension-tools input")!;
+  input.value = entry.title;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  const disclosure = host.querySelector<HTMLButtonElement>(".pkg-installed .extension-disclosure")!;
+  expect(document.activeElement).toBe(disclosure);
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  disclosure.click();
+  expect(host.querySelector<HTMLElement>(".pkg-installed .extension-panel")!.hidden).toBe(false);
+  expect(mutations).toEqual([]);
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+});
+
 it("filters packages and native adapters without re-reading, re-subscribing or confusing their IDs", async () => {
   const local = { ...installed, manifest: { ...installed.manifest, id: "provider.codex" } };
   await mount([local, { ...installed, enabled: true, manifest: mixed as PackageManifest }], true);
@@ -517,6 +599,10 @@ it("filters packages and native adapters without re-reading, re-subscribing or c
   input.dispatchEvent(new Event("input", { bubbles: true }));
   expect(host.querySelectorAll(".adapter-row")).toHaveLength(1);
   expect(host.querySelectorAll(".pkg-installed")).toHaveLength(1);
+  const controls = [...host.querySelectorAll(".extension-disclosure")].map(node => node.getAttribute("aria-controls"));
+  expect(controls).toHaveLength(2);
+  expect(new Set(controls).size).toBe(2);
+  expect(host.querySelectorAll('[data-setting="provider.codex"]')).toHaveLength(1);
   select("providers");
   expect(host.querySelector(".pkg-installed")).toBeNull();
   host.querySelector<HTMLButtonElement>(".adapter-toggle")!.click();

@@ -7,9 +7,10 @@ import {
 } from "../../../extensions/registry";
 import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
-import { Group, Row, SectionHead, Select, ToggleRow } from "./ui";
+import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
-import { catalogFields, extensionCatalog } from "../../../extensions/extensionCatalog";
+import { catalogFields, catalogPackageFor, extensionCatalog } from "../../../extensions/extensionCatalog";
+import { featureDetails } from "../../../extensions/featureDetails";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
 import { inspectorLabel, metricLabel, packages, validPackageId, type InstalledPackage } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
@@ -17,9 +18,11 @@ import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
 import { Icon } from "../../lib/icons";
 import { ExtensionOrder } from "./ExtensionOrder";
 import { ExtensionProfiles } from "./ExtensionProfiles";
-import { ProviderAdapters } from "./ProviderAdapters";
+import { ProviderAdapters, providerRequirements } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 import { ExtensionCatalog } from "./ExtensionCatalog";
+import { ExtensionCard } from "./ExtensionCard";
+import { openSettings, type SectionId } from "./sections";
 
 // Group metadata only. Registering another contribution in a slot puts it
 // beside related controls without loading the contribution for discovery.
@@ -34,6 +37,18 @@ const groups = {
 const sections = [...new Set(Object.values(groups))].map(title => ({
   title, ids: extensionIds.filter(id => groups[extensions[id].slot] === title),
 }));
+const featureIcons = {
+  "overview.block": "layout-dashboard", "workspace.page": "monitor", "analytics.tab": "activity",
+  "session.inspector": "panel-right", "session.tab": "terminal", "composer.launcher": "mic",
+  "activity.reply": "message-square", "activity.history": "file-text", "activity.tasks": "list-todo",
+  "tasks.attachment": "paperclip", "teams.phase": "users",
+} satisfies Record<keyof typeof groups, string>;
+const relatedSettings: Partial<Record<ExtensionId, { section: SectionId; label: string }>> = {
+  "session.processes": { section: "processes", label: trNoop("Processes") },
+  "teams.observed-timing": { section: "teams", label: trNoop("Agent Teams") },
+  "workspace.model-servers": { section: "modelservers", label: trNoop("Model servers") },
+  "composer.recording": { section: "voice", label: trNoop("Voice input") },
+};
 
 function saveStatus() {
   const [saving, setSaving] = createSignal(false);
@@ -81,19 +96,29 @@ function Options(props: { owner: ExtensionId | "local-packages" }) {
   </For>;
 }
 
-function ExtensionSetting(props: { id: ExtensionId }) {
+function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id?: string): void }) {
   const status = saveStatus();
-  return (
-    <>
-      <div class="extension-setting" data-setting={props.id}>
-        <ToggleRow label={extensions[props.id].label} hint={extensions[props.id].hint}
-          checked={extensionEnabled(props.id)} disabled={status.disabled()}
-          onChange={on => status.save(() => setExtensionEnabled(props.id, on))} />
-        {status.error}
+  const feature = extensions[props.id];
+  const enabled = () => extensionEnabled(props.id);
+  const details = createMemo(() => featureDetails(props.id));
+  const link = relatedSettings[props.id];
+  return <ExtensionCard kind="feature" id={props.id} title={tr(feature.label)} location={details().location}
+    icon={<Icon name={featureIcons[feature.slot]} size={17} />} summary={tr(feature.hint)}
+    status={!settingsAvailable() ? tr("Unavailable") : enabled() ? tr("Enabled") : tr("Disabled")}
+    tone={!settingsAvailable() ? "neutral" : enabled() ? "active" : "muted"}
+    expanded={props.expanded} onExpand={open => props.select(open ? props.id : undefined)}
+    control={<Switch label={feature.label} checked={enabled()} disabled={status.disabled()}
+      onChange={on => status.save(() => setExtensionEnabled(props.id, on))} />}
+    footer={<>{status.error}<Options owner={props.id} /></>}>
+    <p>{details().requirement}</p>
+    <Show when={link?.section !== "modelservers" || enabled() ? link : undefined}>{target =>
+      <div class="set-actions">
+        <button type="button" class="btn small" onClick={() => openSettings(target().section)}>
+          <Icon name="settings" size={14} />{tr(target().label)}
+        </button>
       </div>
-      <Options owner={props.id} />
-    </>
-  );
+    }</Show>
+  </ExtensionCard>;
 }
 
 const filters = {
@@ -120,14 +145,27 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     return () => ticket === latest;
   };
   const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
+  // Match a whole registration before splitting punctuation. A personal
+  // package and a trusted registration can legitimately share the same ID.
+  const exactId = createMemo(() => {
+    const id = query().trim().toLowerCase();
+    if (!validPackageId(id)) return;
+    if (Object.hasOwn(extensions, id) || providerAdapters.some(entry => entry.id === id)
+      || extensionCatalog.some(entry => entry.kind === "package" && entry.id === id)
+      || packages.snapshot()?.packages.some(item => item.manifest.id === id)) return id;
+  });
   const matches = (...fields: string[]) => {
     if (!words().length) return true;
     const text = normalize(fields.join(" "));
     return words().every(word => text.includes(word));
   };
   const features = createMemo(() => extensionIds.filter(id => {
+    if (exactId()) return exactId() === id;
+    if (!words().length) return true;
     const item = extensions[id];
-    return matches(id, item.slot, names(item.label), names(item.hint), names(groups[item.slot]), ...optionNames(id));
+    const details = featureDetails(id);
+    return matches(id, item.slot, names(item.label), names(item.hint), names(groups[item.slot]),
+      details.location, details.requirement, ...optionNames(id));
   }));
   const ordered = createMemo(() => {
     const ids = launcherOrder();
@@ -135,12 +173,19 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     const rank = (id: LauncherId | undefined) => id ? ids.indexOf(id) : ids.length;
     return [...providerAdapters].sort((a, b) => rank(a.launcher) - rank(b.launcher));
   });
-  const adapters = createMemo(() => ordered().filter(entry => matches(entry.id, entry.label,
-    names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
-      [key, names(capabilities[key].label), names(capabilities[key].hint)]))));
+  const adapters = createMemo(() => {
+    if (!words().length) return ordered();
+    const id = exactId();
+    if (id) return ordered().filter(entry => entry.id === id);
+    return ordered().filter(entry => matches(entry.id, entry.label, ...providerRequirements(entry),
+      names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
+        [key, names(capabilities[key].label), names(capabilities[key].hint)])));
+  });
   const matchPackage = (item: InstalledPackage) => {
     const manifest = item.manifest;
+    const registered = catalogPackageFor(item);
     return matches(manifest.id, manifest.version, ...manifest.requires.features, ...manifest.permissions,
+      ...(registered ? catalogFields(registered) : []),
       ...manifest.contributes.flatMap(c => {
         if (c.slot === "overview.metric/1") return [c.id, metricLabel(c.query)];
         if (c.slot === "sessions.view/1") return [c.id, names(trNoop("Background sessions on connected computers"))];
@@ -158,22 +203,14 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   // even when the last package requesting this card has been removed.
   const activityTools = () => matches(names(trNoop("Saved Activity snapshot")), names(trNoop("Activity example")),
     names(trNoop("Activity breakdown")), names(trNoop("Activity groups")), names(trNoop("Groups example")));
-  // Keep a known ID intact. Otherwise "studio.inspector" also matches
-  // every Studio package that requires the session.inspector slot.
-  const exactPackage = createMemo(() => {
-    const id = query().trim().toLowerCase();
-    if (!validPackageId(id)) return;
-    if (extensionCatalog.some(entry => entry.kind === "package" && entry.id === id)
-      || packages.snapshot()?.packages.some(item => item.manifest.id === id)) return id;
-  });
   const local = createMemo(() => {
-    const id = exactPackage();
+    const id = exactId();
     return packages.snapshot()?.packages.filter(item =>
       id ? item.manifest.id === id : localGroup() || matchPackage(item)) ?? [];
   });
   // Discovery is separate from the inventory. No native previews on search.
   const catalog = createMemo(() => {
-    const id = exactPackage();
+    const id = exactId();
     if (id) return extensionCatalog.filter(entry => entry.kind === "kit"
       ? entry.references.some(ref => ref.id === id) : entry.id === id);
     return !words().length ? extensionCatalog : extensionCatalog.filter(entry =>
@@ -216,12 +253,16 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setProfiles(destination.anchor === "extension-profiles");
     setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
-    setExpanded(providerAdapters.find(p => p.id === destination.anchor)?.id);
+    const option = optionIds.find(id => id === destination.anchor);
+    setExpanded(option ? extensionOptions[option].owner : destination.anchor);
   }));
   let tools!: HTMLDivElement;
-  const focusFirst = () => tools.parentElement?.querySelector<HTMLElement>(
-    ".adapter-toggle, [data-setting=extension-packages] button:enabled, .extension-setting button:enabled, .ec-card summary, .ec-discover"
-  )?.focus();
+  const focusFirst = () => {
+    const root = tools.parentElement;
+    const target = root?.querySelector<HTMLElement>(".extension-disclosure, .ec-card summary")
+      ?? root?.querySelector<HTMLElement>(".ec-discover, [data-setting=extension-packages] button:enabled");
+    target?.focus();
+  };
 
   return (
     <>
@@ -278,7 +319,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <For each={sections}>{section => {
         const ids = createMemo(() => section.ids.filter(visible));
         return <Show when={ids().length}><Group title={section.title}>
-          <For each={ids()}>{id => <ExtensionSetting id={id} />}</For>
+          <For each={ids()}>{id => <ExtensionSetting id={id} expanded={expanded() === id} select={setExpanded} />}</For>
         </Group></Show>;
       }}</For>
       <Show when={!counts()[filter()] && !showPackages() && !catalogMatches()}>

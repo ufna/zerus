@@ -12,6 +12,7 @@ import supplement from "./i18n.next-ru.json";
 const DYNAMIC_FILES: Record<string, string> = {
   "./extensions/extensionCatalog.ts": "closed catalog search labels registered with trNoop",
   "./ui/screens/settings/ExtensionCatalog.tsx": "only shipped titles and descriptions registered with trNoop in extensionCatalog.ts",
+  "./ui/screens/settings/ExtensionPackages.tsx": "only shipped labels for packages matching the catalog entry and fingerprint",
   "./extensions/profileManager.ts": "only built-in feature and option labels registered with trNoop, never imported profile text",
   "./ui/sessions/OpenCodeContextActions.tsx": "the backend compaction reason, like the other action dialogs; unknown prose stays verbatim",
   "./ui/teams/TeamLeadAvailability.tsx": "the closed lead recovery status and reason table built with tr()",
