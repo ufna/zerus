@@ -799,9 +799,20 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
     if (bucket) bucket.push(i); else seconds.set(second, [i]);
   };
   events.forEach(index);
-  for (const value of summary.provider_messages.slice(-100)) {
+  const recent = summary.provider_messages.slice(-100);
+  // Older hosts send both the async question card and its completed
+  // AgentMessage, in either order. Only the card owns the question status.
+  const questionCalls = new Set<string>();
+  for (const row of recent) {
+    if (row?.type !== "AgentMessage" || row.source !== "codex_transcript" || row.inherited_from || childEvent(row)) continue;
+    const card = typeof row.message_id === "string" && /^codex-async:(.+):\d+$/.exec(row.message_id);
+    if (card) questionCalls.add(card[1]);
+  }
+  for (const value of recent) {
     if (!value || typeof value !== "object") continue;
     const message = inheritedEvent(value) ?? value as ActivityEvent;
+    if (message.type === "AgentMessage" && message.source === "codex_transcript" && !message.inherited_from
+      && message.message_id && questionCalls.has(message.message_id)) continue;
     const inheritedCodexPrompt = message.type === "UserPromptSubmit" && message.source === "codex_transcript" && !!message.inherited_from;
     if (!PROVIDER_SOURCES.has(message.source ?? "") || childEvent(message)
       || (message.type !== "AgentMessage" && !inheritedCodexPrompt

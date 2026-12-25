@@ -123,6 +123,36 @@ class CodexAsync(unittest.TestCase):
         self.append(dict(type='response_item',timestamp='2026-10-07T15:00:00Z',payload=dict(type='function_call',name='request_user_input_async',call_id='call_one',arguments=json.dumps(dict(questions=[dict(title='Which option?',**({'options':self.options} if self.options else {}))])))))
         self.append(dict(type='response_item',payload=dict(type='function_call_output',call_id='call_one',output='{"accepted":true}')))
         return self.inspect()['pending_questions'][0]
+    def completed_question(self,call,questions=None):
+        questions=questions or [dict(title='Which option?',options=self.options)]
+        text='\n'.join(q['title']+''.join('\n- '+o for o in q.get('options',[])) for q in questions)
+        item=dict(type='AgentMessage',id=call,phase='final_answer',delivery='async',
+                  questions=questions,content=[dict(type='Text',text=text)])
+        self.append(dict(type='event_msg',timestamp='2026-10-07T15:00:00.031Z',
+                         payload=dict(type='item_completed',thread_id=self.conversation_id,item=item)))
+    def test_completed_question_keeps_one_card_through_answer(self):
+        card=self.request()
+        self.completed_question('call_one')
+        # A separate public message with the same wording must survive.
+        self.append(dict(type='event_msg',timestamp='2026-10-07T15:00:00.032Z',
+                         payload=dict(type='agent_message',id='message_other',message='Which option?\n- One\n- Two')))
+        def messages():
+            return [(m['message_id'],m['detail'].splitlines()[0]) for m in self.inspect()['provider_messages']]
+        self.assertEqual(messages(),[(card['question_id'],'Optional'),('message_other','Which option?')])
+        result,_=self.answer(card)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(messages(),[(card['question_id'],'Answered'),('message_other','Which option?')])
+    def test_completed_question_is_a_fallback_until_its_call_is_accepted(self):
+        questions=[dict(title='Which option?',options=self.options),dict(title='Why?')]
+        self.append(dict(type='response_item',timestamp='2026-10-07T15:00:00Z',
+                         payload=dict(type='function_call',name='request_user_input_async',call_id='call_one',
+                                      arguments=json.dumps(dict(questions=questions)))))
+        self.completed_question('call_one',questions)
+        def ids():
+            return [m['message_id'] for m in self.inspect()['provider_messages']]
+        self.assertEqual(ids(),['call_one'])
+        self.append(dict(type='response_item',payload=dict(type='function_call_output',call_id='call_one',output='{"accepted":true}')))
+        self.assertEqual(ids(),['codex-async:call_one:0','codex-async:call_one:1'])
     def inspect_once(self):
         result=fixtures.run_with_helpers(self, [str(fixtures.HGS),'inspect',self.name],env=self.env,text=True,capture_output=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stderr);return json.loads(result.stdout)
@@ -464,10 +494,10 @@ db.close()
         return first
     def test_repeated_calls_share_one_card_and_one_exact_answer(self):
         first=self.repeat_batch()
+        self.completed_question('call_2')
         self.assertEqual(self.optional(),dict(count=1,ids=[first['question_id']],latest_at=first['created_at']))
         def history(view):
-            return [(m['message_id'],m['detail'].splitlines()[0]) for m in view['provider_messages']
-                    if m.get('message_id','').startswith('codex-async:')]
+            return [(m['message_id'],m['detail'].splitlines()[0]) for m in view['provider_messages']]
         view=self.inspect()
         pending=view['pending_questions']
         self.assertEqual(history(view),[(first['question_id'],'Optional')])

@@ -3925,6 +3925,9 @@ for your message. A dialog too narrow to read, or for another goal, stays in
 Terminal.
 
 Optional Codex questions preserve the regular composer and support **Skip**.
+Activity shows each question once, including its current status, even when
+Codex also records it as an agent message. Your answer stays in a separate
+reply card.
 If Codex repeats a single question with identical wording and choices within
 one minute of the first call in the same turn, Zerus shows one pending card.
 Answering or skipping it retires the repeated cards. An answer goes only to
