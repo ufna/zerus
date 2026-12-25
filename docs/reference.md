@@ -251,8 +251,12 @@ be archived, the action is **Terminate**. The confirmation shows how many
 will have no archive and identifies them under **Show details**.
 
 **Open folder** opens the local session's working directory in the file
-manager without switching sessions or resuming a saved session. Zerus checks
-the directory when you click. The action is disabled for remote sessions.
+manager without switching sessions or resuming a saved session. It works for
+a tracked run before it has a conversation ID, archived sessions and child
+agents with a reported directory. Zerus checks the session and directory
+when you click. If the folder was deleted or moved, the notice includes its
+path. Zerus never recreates it. A child uses its own reported directory.
+The action is disabled for remote sessions.
 
 Open terminal connects to the selected existing run in the external terminal
 configured for this computer, including connections to remote computers. It uses

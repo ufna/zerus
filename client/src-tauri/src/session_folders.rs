@@ -1,6 +1,6 @@
 //! Session folder actions and external terminal connections.
-//! Folder availability does only a local stat; a folder click rechecks its
-//! exact inspection. External connections bind the indexed run and use the
+//! Folder availability checks only path syntax. A click verifies the exact
+//! inspection and directory. External connections bind the indexed run and use the
 //! attach-only CLI guard. Menus and renders never launch a process.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -55,6 +55,28 @@ struct FolderLaunch {
 }
 
 impl Folder {
+    // A tracked run or archive can have a working directory without a
+    // conversation binding. This permits revealing that directory only.
+    fn local_record_folder(&self) -> bool {
+        self.target.computer.is_empty()
+            && (self.target.conversation_id.is_empty() || self.target.run_id.is_empty())
+            && match &self.archive_id {
+                Some(id) => !id.is_empty(),
+                None => !self.target.run_id.is_empty(),
+            }
+            && self.agent_id.is_none()
+            && self.folder_launch.is_none()
+    }
+
+    fn permits(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Folder => {
+                self.target.computer.is_empty() && (self.identified() || self.local_record_folder())
+            }
+            Kind::Shell => self.identified(),
+        }
+    }
+
     fn identified(&self) -> bool {
         let Some(launch) = &self.folder_launch else {
             return !self.target.run_id.is_empty() && !self.target.conversation_id.is_empty();
@@ -69,6 +91,14 @@ impl Folder {
     }
 
     fn row(&self, pump: &crate::pump::Pump) -> Option<ViewRow> {
+        if self.archive_id.as_deref().is_some_and(|id| !id.is_empty()) {
+            // A live namesake cannot provide an archived directory.
+            return None;
+        }
+        if self.local_record_folder() {
+            let key = zerus_watch_protocol::key_for(Some(&self.target.run_id), "");
+            return pump.row(&self.target.computer, &key);
+        }
         match &self.folder_launch {
             Some(launch) => pump.row_for_launch(&self.target.computer, &launch.id),
             None => pump.row_named(&self.target.computer, &self.target.name),
@@ -97,14 +127,9 @@ fn absolute(computer: &str, directory: &str) -> bool {
         && paths::absolute(directory, paths::of(None, computer.is_empty()))
 }
 
-fn availability(
-    computer: &str,
-    directory: &str,
-    is_dir: impl FnOnce(&Path) -> bool,
-) -> Availability {
+fn availability(computer: &str, directory: &str) -> Availability {
     let shell = absolute(computer, directory);
-    // Never stat a peer's path on this computer, even if the names match.
-    let folder = computer.is_empty() && shell && is_dir(Path::new(directory));
+    let folder = computer.is_empty() && shell;
     Availability {
         folder,
         shell,
@@ -123,12 +148,44 @@ pub async fn session_folder_status(
     computer: String,
     directory: String,
 ) -> Result<Availability, String> {
-    tauri::async_runtime::spawn_blocking(move || availability(&computer, &directory, Path::is_dir))
-        .await
-        .map_err(|error| error.to_string())
+    Ok(availability(&computer, &directory))
+}
+
+fn reveal_directory(path: &Path, open: impl FnOnce(&Path) -> bool) -> Result<(), String> {
+    use std::io::ErrorKind;
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_dir() => return Err("The session path is not a folder.".into()),
+        Ok(_) => {}
+        Err(error) => {
+            return Err(match error.kind() {
+                ErrorKind::NotFound => "The session folder was deleted or moved.",
+                ErrorKind::NotADirectory => "The session path is not a folder.",
+                ErrorKind::PermissionDenied => "Permission denied for the session folder.",
+                _ => "Could not check the session folder.",
+            }
+            .into())
+        }
+    }
+    if !open(path) {
+        return Err("Could not open the session folder in the file manager.".into());
+    }
+    Ok(())
 }
 
 fn current(row: Option<&ViewRow>, folder: &Folder) -> bool {
+    if folder.local_record_folder() {
+        return row.is_some_and(|row| {
+            folder.archive_id.is_none()
+                && row.tracked
+                && row.name == folder.target.name
+                && row.run_id.as_deref() == Some(&folder.target.run_id)
+                && row
+                    .conversation_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .is_empty()
+        });
+    }
     if let Some(launch) = &folder.folder_launch {
         return folder.identified()
             && row.is_some_and(|row| {
@@ -236,7 +293,34 @@ fn inspected_directory(
     exit: zerus_client_core::Exit,
     fallback: &str,
 ) -> Option<String> {
-    if let Some(launch) = &folder.folder_launch {
+    if folder.local_record_folder() {
+        // A catalog path alone cannot authorize an open for an unbound run.
+        // Require the same tracked session and an explicit current directory.
+        #[derive(Deserialize)]
+        struct Inspection {
+            name: String,
+            #[serde(default)]
+            tracked: bool,
+            archive_id: Option<String>,
+            run_id: Option<String>,
+            conversation_id: Option<String>,
+            cwd: String,
+        }
+        let zerus_client_core::Exit::Code {
+            code: 0, stdout, ..
+        } = exit
+        else {
+            return None;
+        };
+        let fresh: Inspection = serde_json::from_slice(&stdout).ok()?;
+        ((fresh.tracked || folder.archive_id.is_some())
+            && fresh.archive_id == folder.archive_id
+            && fresh.name == folder.target.name
+            && fresh.run_id.as_deref().unwrap_or_default() == folder.target.run_id
+            && fresh.conversation_id.as_deref().unwrap_or_default()
+                == folder.target.conversation_id)
+            .then_some(fresh.cwd)
+    } else if let Some(launch) = &folder.folder_launch {
         // Never use the catalog's fallback path for an untracked terminal.
         // The current pane must report the launch and directory together.
         #[derive(Deserialize)]
@@ -279,7 +363,7 @@ pub async fn session_folder_open(
     if crate::actions::blocked() {
         return Err(crate::actions::REPLAY_NEEDS_HGS.into());
     }
-    if !absolute(&input.target.computer, &input.directory) || !input.identified() {
+    if !absolute(&input.target.computer, &input.directory) || !input.permits(kind) {
         return Err(UNAVAILABLE.into());
     }
     let pump = app.pump();
@@ -323,12 +407,7 @@ pub async fn session_folder_open(
     // Keep the maintained launcher in app state; no second shell/process stack.
     match kind {
         Kind::Folder => tauri::async_runtime::spawn_blocking(move || {
-            if !availability(&input.target.computer, &input.directory, Path::is_dir).folder {
-                return Err(UNAVAILABLE.into());
-            }
-            if !(opener.open)(Path::new(&input.directory)) {
-                return Err("Could not open the session folder in the file manager.".into());
-            }
+            reveal_directory(Path::new(&input.directory), &*opener.open)?;
             Ok(None)
         })
         .await
@@ -354,7 +433,6 @@ pub async fn session_folder_open(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::cell::Cell;
 
     fn folder() -> Folder {
         Folder {
@@ -492,7 +570,7 @@ mod tests {
                 terminal_arguments(Some(&row), &target, true).unwrap(),
                 ["@peer", "a", &row.name, "--existing", "--run-id", "run-1"]
             );
-            // Folder inspection still requires both IDs, even for this run.
+            // A remote folder still requires both IDs.
             assert!(!current_target(Some(&row), &target));
         }
     }
@@ -632,35 +710,107 @@ mod tests {
 
     #[test]
     fn peer_shell_never_stats_or_opens_a_local_namesake() {
-        let called = Cell::new(false);
-        let state = availability("peer", "/srv/sample-project", |_| {
-            called.set(true);
-            true
-        });
+        let state = availability("peer", "/srv/sample-project");
         assert!(state.shell);
         assert!(!state.folder);
-        assert!(!called.get());
+        assert!(!folder().permits(Kind::Folder));
+        assert!(folder().permits(Kind::Shell));
         assert_eq!(
             state.folder_hint,
             "Available only for sessions on this computer"
         );
-        assert!(!availability("peer", "relative", |_| panic!("peer stat")).shell);
-        assert!(!availability("peer", "C:/project", |_| panic!("peer stat")).shell);
+        assert!(!availability("peer", "relative").shell);
+        assert!(!availability("peer", "C:/project").shell);
     }
 
     #[test]
-    fn only_existing_absolute_local_directories_enable_the_file_manager() {
-        let directory = std::env::temp_dir().join(format!("zerus-folder-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
+    fn known_paths_stay_clickable_and_report_missing_or_replaced_directories_on_click() {
+        let parent = tempfile::tempdir().unwrap();
+        let directory = parent.path().join("working folder");
         let path = directory.to_str().unwrap();
-        assert!(availability("", path, Path::is_dir).folder);
+        std::fs::create_dir(&directory).unwrap();
+        assert!(availability("", path).folder);
+        assert!(reveal_directory(&directory, |selected| selected == directory).is_ok());
+        assert_eq!(
+            reveal_directory(&directory, |_| false).unwrap_err(),
+            "Could not open the session folder in the file manager."
+        );
         std::fs::remove_dir(&directory).unwrap();
-        let state = availability("", path, Path::is_dir);
-        assert!(!state.folder);
-        assert!(state.shell); // Qt permits a shell to try a missing absolute folder.
-        assert_eq!(state.folder_hint, "Session folder is unavailable");
-        assert!(!availability("", "relative", |_| panic!("relative stat")).folder);
-        assert!(!availability("", "", |_| panic!("empty stat")).shell);
+        let state = availability("", path);
+        assert!(state.folder && state.shell);
+        assert_eq!(
+            reveal_directory(&directory, |_| panic!("missing folder")).unwrap_err(),
+            "The session folder was deleted or moved."
+        );
+        assert!(!directory.exists());
+        std::fs::write(&directory, b"file").unwrap();
+        assert_eq!(
+            reveal_directory(&directory, |_| panic!("file")).unwrap_err(),
+            "The session path is not a folder."
+        );
+        assert!(!availability("", "relative").folder);
+        assert!(!availability("", "").shell);
+    }
+
+    #[test]
+    fn a_local_folder_before_conversation_binding_requires_the_same_tracked_run() {
+        let mut input = folder();
+        input.target.computer.clear();
+        input.target.conversation_id.clear();
+        let row = ViewRow {
+            tracked: true,
+            conversation_id: None,
+            ..terminal_row()
+        };
+        assert!(input.permits(Kind::Folder));
+        assert!(!input.permits(Kind::Shell));
+        assert!(current(Some(&row), &input));
+        for other in [
+            ViewRow {
+                tracked: false,
+                ..row.clone()
+            },
+            ViewRow {
+                conversation_id: Some("bound".into()),
+                ..row.clone()
+            },
+            ViewRow {
+                run_id: Some("other".into()),
+                ..row.clone()
+            },
+        ] {
+            assert!(!current(Some(&other), &input));
+        }
+        let fresh = json!({"tracked":true,"name":input.target.name,"run_id":"run-1","cwd":"/work","phase":"unknown"});
+        assert_eq!(
+            inspected_directory(&input, exit(fresh.clone()), "").as_deref(),
+            Some("/work")
+        );
+        for (field, value) in [
+            ("run_id", json!("other")),
+            ("name", json!("different")),
+            ("conversation_id", json!("new")),
+            ("tracked", json!(false)),
+            ("cwd", json!(null)),
+        ] {
+            let mut other = fresh.clone();
+            other[field] = value;
+            assert!(inspected_directory(&input, exit(other), "/work").is_none());
+        }
+        input.agent_id = Some("child".into());
+        assert!(!input.permits(Kind::Folder));
+        input.agent_id = None;
+        input.target.run_id.clear();
+        assert!(!input.permits(Kind::Folder));
+        input.archive_id = Some("saved".into());
+        assert!(input.permits(Kind::Folder));
+        assert!(!input.permits(Kind::Shell));
+        assert!(inspected_directory(&input, exit(fresh), "/work").is_none());
+        let archived = json!({"name":input.target.name,"archive_id":"saved","cwd":"/saved"});
+        assert_eq!(
+            inspected_directory(&input, exit(archived), "/live").as_deref(),
+            Some("/saved")
+        );
     }
 
     #[test]
