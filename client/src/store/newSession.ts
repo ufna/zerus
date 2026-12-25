@@ -1,4 +1,5 @@
 import { agentLabel } from "../ui/sessions/switch-ui";
+import { hiddenLaunchers, visibleGroups } from "../extensions/launchers";
 import { providerPresentations } from "../extensions/providerPresentation";
 import { createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js";
 import { trText } from "../text";
@@ -133,6 +134,7 @@ export interface NewSessionState extends OpenCodeView {
     createVisible: boolean;
   };
   accounts: AccountRow[];
+  hiddenAgents?: boolean;
   /** The selected row, -1 for none. */
   account: number;
   /** "Loading accounts…", "Could not load accounts: …", "Could not start OpenCode: …" or "". */
@@ -176,6 +178,7 @@ export interface NewSessionActions {
   chooseAccount(index: number): void;
   selectAccount(account: string): void;
   refreshAccounts(): void;
+  showHiddenAgents(): void;
   setName(text: string): void;
   setOpenTerminal(on: boolean): void;
   chooseModel(value: string): void;
@@ -205,7 +208,7 @@ export interface NewSessionActions {
 const ACTION_KEYS: Record<keyof NewSessionActions, true> = {
   chooseProject: true, chooseComputer: true, chooseFolder: true, selectPath: true, setSource: true, setUrl: true,
   setDestination: true, setRepositoryParent: true, browseRepositoryLocal: true, setNewProjectName: true, setAuto: true, chooseAccount: true, resetAccount: true, selectAccount: true,
-  refreshAccounts: true, setName: true, setOpenTerminal: true, chooseModel: true, chooseEffort: true, openModelPicker: true,
+  refreshAccounts: true, showHiddenAgents: true, setName: true, setOpenTerminal: true, chooseModel: true, chooseEffort: true, openModelPicker: true,
   closeModelPicker: true, useNativeModel: true, pickerClick: true, pickerSelect: true, pickerToggleAll: true, pickerSearch: true,
   startOpenCode: true, browseLocal: true, applyBrowsedFolder: true, chooseExistingWorktree: true, worktreeCreated: true, manageFolders: true,
   openMachines: true,
@@ -239,7 +242,7 @@ interface Leave {
 }
 
 /** One open dialog: Qt's NewSessionDialog members and slots. */
-function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { host: string; agent: string; project: string; task?: import("./taskExecutors").TaskLaunchContext }, emit: () => void, leave: Leave) {
+function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { host: string; agent: string; project: string; targeted: boolean; task?: import("./taskExecutors").TaskLaunchContext }, emit: () => void, leave: Leave) {
   const b = deps.bridge;
   let closed = false;
   let ticket = 0;
@@ -247,6 +250,10 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
 
   // Agents and the intended choice (221-224, 263).
   const requestedAgent = init.agent;
+  // Explicit agent, task and recovery recipes retain their complete native choices.
+  const hidden = init.targeted ? undefined : hiddenLaunchers();
+  let reveal = false, hiddenAgents = false, hiddenSelection = false;
+  const pickerGroups = () => hidden && !reveal ? visibleGroups(groups, hidden) : groups;
   const agents: string[] = providerPresentations.map(entry => entry.id);
   if (requestedAgent && requestedAgent !== "sh" && !agents.includes(requestedAgent)) agents.push(requestedAgent);
   const lastAgent = context.remembered.agent;
@@ -306,7 +313,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     return order ? order[0] ?? "" : undefined;
   }
   function accountHints() {
-    if (!accountChoices || !accountLoaded || accountRequest || !["codex", "claude", "kimi"].includes(agent())) return {};
+    if (hiddenSelection || !accountChoices || !accountLoaded || accountRequest || !["codex", "claude", "kimi"].includes(agent())) return {};
     const provider = agent();
     const id = account() || "native-" + provider;
     const project = accountChoices.projects[projectId()];
@@ -850,6 +857,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   }
 
   function updateAccounts() {
+    hiddenAgents = hiddenSelection = false;
     if (!machines.length) {
       rows = [];
       accountIndex = -1;
@@ -858,9 +866,21 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       return;
     }
     accountStyle = style(host());
-    const built = accountRows(groups, choiceOf());
-    rows = built.rows;
-    accountIndex = built.selected;
+    const choice = choiceOf();
+    const available = pickerGroups();
+    const original = accountRows(groups, choice);
+    hiddenAgents = available !== groups;
+    if (hiddenAgents) {
+      // Rank on the complete catalog first. A hidden default, priority
+      // account or remembered choice must never select another identity.
+      const intended = original.rows[original.selected];
+      rows = accountRows(available, choice).rows;
+      accountIndex = intended ? rows.findIndex(row => row.key === intended.key) : -1;
+      hiddenSelection = !!intended && accountIndex < 0;
+    } else {
+      rows = original.rows;
+      accountIndex = original.selected;
+    }
     updateModels();
     updateForm();
   }
@@ -879,7 +899,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
         const fresh = answer.groups.find((f) => f.key === g.key);
         return fresh ? { ...g, usage: fresh.usage, members: g.members.map((m) => fresh.members.find((f) => f.provider === m.provider && f.id === m.id) ?? m) } : g;
       });
-      rows = refreshRows(rows, groups, choiceOf());
+      rows = refreshRows(rows, pickerGroups(), choiceOf());
       emit();
     }, () => {});
   }
@@ -887,6 +907,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   function chooseAccount(index: number) {
     if ((index === accountIndex && (index < 0 || accountPreset || !accountChoices)) || index < -1 || index >= rows.length) return;
     accountIndex = index;
+    hiddenSelection = false;
     preferredAgent = agent();
     preferredAccount = account();
     resetByComputer = false;
@@ -917,7 +938,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
 
   // OpenCode's models, folder catalogs, favorites and service (1145-1313).
   const oc = createOpenCode({
-    bridge: b, host, path, agent, machineName, openCodeProfile, online, emit, updateForm,
+    bridge: b, host, path, agent: () => hiddenSelection ? "" : agent(), machineName, openCodeProfile, online, emit, updateForm,
     accountsLoading: () => accountRequest !== 0,
     reloadAccounts: () => loadAccounts(true),
     markRowFavorite(value, favorite) {
@@ -1039,7 +1060,9 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       folders, folder: folderIndex, folderPath: native(path(), style(host())), autoPreferred,
       worktrees: { catalog: worktreeCatalog, chooseVisible: array(worktreeCatalog.worktrees).length > 0, createVisible: worktreeCatalog.state === "ok" },
       ...accountHints(),
-      accounts: rows, account: accountIndex, accountStatus: accountStatus || (priorityChoice() != null && accountIndex < 0
+      accounts: rows, account: accountIndex, hiddenAgents,
+      accountStatus: accountStatus || (hiddenSelection ? tr("The preferred agent is hidden. Choose an account or show hidden agents.")
+        : priorityChoice() != null && accountIndex < 0
         ? tr("No account in this order is available. Choose an account or refresh.") : ""), refreshEnabled: machines.length > 0 && !accountRequest,
       agent: agent(), accountId: account(),
       ...oc.view(),
@@ -1095,6 +1118,11 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     },
     selectAccount: (id) => selectAccount(id),
     refreshAccounts,
+    showHiddenAgents() {
+      if (!hiddenAgents || starting || submitted || closed) return;
+      reveal = true;
+      updateAccounts();
+    },
     setName(text) { name = text; updateForm(); },
     setOpenTerminal(on) { openTerminal = on; updateForm(); },
     ...oc.actions,
@@ -1185,7 +1213,9 @@ export function createNewSessionStore(deps: NewSessionDeps, launches: FolderLaun
       const computer = context ? context.row.computer : options.computer ?? selectedHostTarget();
       const started = await deps.bridge.newSessionContext();
       launches.setBuildStyle(started.build_style);
-      const open = createDialog(deps, started, { host: computer, agent: options.agent ?? "", project: launchProject, task: options.task }, emit, {
+      const open = createDialog(deps, started, { host: computer, agent: options.agent ?? "", project: launchProject, task: options.task,
+        targeted: !!options.agent || !!options.task || !!options.recipe || options.account != null,
+      }, emit, {
         folders: (project) => { closeNewSession(); deps.openProjects(project); },
         machines: () => { closeNewSession(); deps.openMachines(); },
       });

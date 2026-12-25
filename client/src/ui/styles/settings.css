@@ -261,6 +261,8 @@
   .adapter-row { container-type: inline-size; }
   .adapter-row + .adapter-row { border-top: 1px solid var(--z-color-divider); }
   .adapter-row[data-found] { outline: 1px solid var(--z-color-accent); border-radius: var(--z-radius-md); }
+  .adapter-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+  .adapter-head > span { display: flex; }
   .adapter-toggle { width: 100%; display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 10px;
     align-items: center; padding: 9px 5px; text-align: left; border-radius: var(--z-radius-md); }
   .adapter-toggle strong { font-weight: 600; font-size: var(--fs-md); overflow-wrap: anywhere; }

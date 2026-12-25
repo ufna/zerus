@@ -1,8 +1,38 @@
-//! Stable identities shared by capability-specific built-in registries.
-//! A provider has no implicit operations. Each host looks only in its own
-//! registry, and session records keep their existing native identifiers.
+//! Native account settings and argument adapters. Hosts access only their
+//! own capability. Other domains share the identity, not the operations.
+mod agy;
+mod claude;
+mod codex;
 pub(crate) mod defaults;
+mod kimi;
 pub(crate) mod launch;
+
+struct Adapter {
+    provider: Provider,
+    defaults: Option<defaults::Reader>,
+    launch: Option<launch::Options>,
+}
+
+const BUILTINS: &[Adapter] = &[agy::ADAPTER, claude::ADAPTER, codex::ADAPTER, kimi::ADAPTER];
+
+fn adapter(agent: &str) -> Option<&'static Adapter> {
+    BUILTINS.iter().find(|entry| entry.provider.matches(agent))
+}
+
+#[cfg(test)]
+pub(crate) fn registered() -> impl Iterator<Item = (Provider, &'static str)> {
+    BUILTINS.iter().flat_map(|entry| {
+        [
+            entry
+                .defaults
+                .as_ref()
+                .map(|_| (entry.provider, "defaults")),
+            entry.launch.as_ref().map(|_| (entry.provider, "launch")),
+        ]
+        .into_iter()
+        .flatten()
+    })
+}
 
 /// Shared model and effort field limits for account and session settings.
 pub(crate) fn safe_scalar(value: &str) -> bool {
@@ -40,6 +70,67 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_adapters_are_unique_nonempty_and_reachable() {
+        let mut ids = std::collections::BTreeSet::new();
+        for entry in BUILTINS {
+            assert!(ids.insert(entry.provider));
+            let name = entry.provider.id().strip_prefix("provider.").unwrap();
+            assert!(!name.is_empty());
+            assert!(entry.defaults.is_some() || entry.launch.is_some());
+            assert_eq!(adapter(name).unwrap().provider, entry.provider);
+            assert_eq!(defaults::get(name).is_some(), entry.defaults.is_some());
+            assert_eq!(launch::get(name).is_some(), entry.launch.is_some());
+        }
+    }
+
+    #[test]
+    fn native_settings_with_the_same_filename_keep_their_own_keys() {
+        let text = r#"
+            default_model = "kimi-choice"
+            default_reasoning_effort = "high"
+            model = "root"
+            model_reasoning_effort = "medium"
+            profile = "active"
+            [profiles.active]
+            model = "-unusable"
+            model_reasoning_effort = true
+        "#;
+        let codex = (defaults::get("codex").unwrap().decode)(text);
+        assert!(codex.model.is_empty());
+        assert_eq!(codex.effort, "medium");
+        let kimi = (defaults::get("kimi").unwrap().decode)(text);
+        assert_eq!(kimi.model, "kimi-choice");
+        assert_eq!(kimi.effort, "high");
+        assert!(launch::get("kimi").is_none());
+    }
+
+    #[test]
+    fn native_argv_dialects_and_account_efforts_remain_provider_local() {
+        let codex = launch::get("codex").unwrap();
+        assert!(codex.valid_account_effort("persistent"));
+        assert_eq!(
+            codex.effort("high"),
+            ["-c", r#"model_reasoning_effort="high""#]
+        );
+        for key in ["-c", "--config"] {
+            assert!(codex.owns_override(key, Some("model=alternate")));
+            assert!(codex.owns_override(key, Some("model_reasoning_effort=high")));
+            assert!(!codex.owns_override(key, Some("model_provider=alternate")));
+            assert!(!codex.owns_override(key, None));
+        }
+        assert!(!codex.owns_override("--effort", Some("high")));
+        for (name, extra) in [("claude", true), ("agy", false)] {
+            let flags = launch::get(name).unwrap();
+            assert!(flags.valid_account_effort("high"));
+            assert_eq!(flags.valid_account_effort("ultra"), extra);
+            assert!(!flags.valid_account_effort("persistent"));
+            assert_eq!(flags.effort("high"), ["--effort", "high"]);
+            assert!(flags.owns_override("--effort", None));
+            assert!(!flags.owns_override("-c", Some("model=alternate")));
+        }
+    }
 
     #[test]
     fn native_defaults_and_effort_options_resolve_independently() {

@@ -412,6 +412,12 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
             )}</Show>
             <div class="row ns-acc-status">
               <span class="grow ns-status">{s().accountStatus}</span>
+              <Show when={s().hiddenAgents}>
+                <button type="button" class="btn small" data-keys="button" disabled={!fields()}
+                  title={tr("Show hidden agents in this dialog only")} onClick={() => act.showHiddenAgents()}>
+                  {tr("Show hidden agents")}
+                </button>
+              </Show>
               <button type="button" class="btn small" data-keys="button" aria-label={tr("Refresh accounts")} disabled={!s().refreshEnabled} onClick={() => act.refreshAccounts()}>
                 <Icon name="refresh" size={12} />{tr("Refresh")}
               </button>

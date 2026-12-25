@@ -26,6 +26,7 @@ vi.mock("../../store/newSession", async () => {
     newSession: state, closeNewSession: () => setState(undefined), startNewSession: vi.fn(),
     newSessionActions: {
       chooseProject: vi.fn((project: number) => update({ project })),
+      showHiddenAgents: vi.fn(() => update({ hiddenAgents: false })),
       chooseAccount: vi.fn((account: number) => update({ account })),
       setName: (name: string) => update({ name }), setUrl: (url: string) => update({ url }),
       setDestination: (destination: string) => update({ destination }),
@@ -85,6 +86,17 @@ describe("New session account picker", () => {
     ...account, key: "sh\n", id: "", provider: "sh", shell: true, name: "Run shell",
     summary: "Interactive terminal session", tooltip: "", accessible: "Run shell",
   };
+
+  it("reveals hidden agents only on request", async () => {
+    fixture.write({ ...fixture.read()!, hiddenAgents: true });
+    await settle();
+    const button = () => document.querySelector<HTMLButtonElement>('[title="Show hidden agents in this dialog only"]');
+    expect(button()?.textContent).toContain("Show hidden agents");
+    button()!.click();
+    await settle();
+    expect(newSessionActions.showHiddenAgents).toHaveBeenCalledOnce();
+    expect(button()).toBeNull();
+  });
 
   it("keeps the existing choice, arrows, launch and in-place refresh", async () => {
     const state = fixture.read()!;

@@ -334,6 +334,18 @@ pub const KEYS: &[Key] = &[
     ),
     client("client/extensionTokenShortcut", Kind::Flag(true)),
     client("client/extensionPackageNotices", Kind::Flag(true)),
+    // New session picker only. These choices do not affect account,
+    // provider or session availability on this or another computer.
+    client("client/launcher/codex", Kind::Flag(true)),
+    client("client/launcher/claude", Kind::Flag(true)),
+    client("client/launcher/kimi", Kind::Flag(true)),
+    client("client/launcher/qwen", Kind::Flag(true)),
+    client("client/launcher/hermes", Kind::Flag(true)),
+    client("client/launcher/cursor", Kind::Flag(true)),
+    client("client/launcher/grok", Kind::Flag(true)),
+    client("client/launcher/agy", Kind::Flag(true)),
+    client("client/launcher/dsh", Kind::Flag(true)),
+    client("client/launcher/opencode", Kind::Flag(true)),
     // Per-device visibility of bundled client extensions. These preferences
     // never change collection on an owning computer or mutate a session.
     client("extensions/analytics.tokens", Kind::Flag(true)),
