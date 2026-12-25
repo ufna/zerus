@@ -237,6 +237,23 @@ describe("session context targeting", () => {
     expect(sessionTerminalOpen).not.toHaveBeenCalled();
   });
 
+  it("opens the listed folder of a tracked Status unknown row before the first conversation", () => {
+    const row: ViewRow = { name: "codex/example/startup", agent: "codex", state: "running",
+      tracked: true, run_id: "startup", activity: "unknown", cwd: "/tmp/example project" };
+    const key = "run:startup";
+    applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key, row }] });
+    const entry = menuItem("Open folder", sessionMenu(toSession("", key, row)));
+    expect(entry.disabled).toBe(false);
+    expect(sessionFolderOpen).not.toHaveBeenCalled();
+    entry.action?.();
+    expect(sessionFolderOpen).toHaveBeenCalledExactlyOnceWith({
+      target: { computer: "", name: row.name, run_id: row.run_id, conversation_id: "" },
+      directory: row.cwd, archive_id: null, agent_id: null,
+    }, "folder");
+    expect(sessionTerminalOpen).not.toHaveBeenCalled();
+    applyBatch({ ...emptyBatch(), removes: [{ computer: "", key }] });
+  });
+
   it("refuses a peer path, unknown directory, mismatched inspection or replaced conversation", () => {
     const [, target] = contextRows();
     const peer = menuItem("Open folder", sessionMenu({ ...target, computer: "peer" }));

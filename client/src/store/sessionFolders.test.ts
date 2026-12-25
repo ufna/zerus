@@ -61,13 +61,50 @@ describe("session folder actions", () => {
     entries.shell.action?.(); await tick();
     expect(bridge.sessionFolderOpen).toHaveBeenCalledTimes(1);
   });
-  it("disables unknown paths or identity and reports an unavailable folder with Qt's hint", () => {
+  it("leaves a known local path clickable before and after the availability reply", () => {
     const row = session();
     const request = folderRequest(row);
-    expect(folderEntries(row, request).folder.disabled).toBe(true);
-    expect(folderEntries(row, request).folder.hint).toBe("Session folder is unavailable");
+    expect(folderEntries(row, request).folder.disabled).toBe(false);
+    expect(folderEntries(row, request, { folder: false, shell: true }).folder.disabled).toBe(false);
+    expect(folderEntries(row, { ...request, directory: "" }).folder.hint).toBe("Session folder is unavailable");
     expect(folderEntries(row, { ...request, target: { ...request.target, run_id: "" } }, available).shell.disabled).toBe(true);
     expect(folderEntries(row, request, available).folder.disabled).toBe(false);
+  });
+  it("opens a tracked local run without a conversation and keeps shell and peer guards", async () => {
+    const row = { ...session(), tracked: true, conversationId: undefined, activity: "unknown" };
+    const request = folderRequest(row);
+    const entries = folderEntries(row, request, available);
+    expect(entries.shell.disabled).toBe(true);
+    expect(entries.folder.disabled).toBe(false);
+    entries.folder.action?.(); await tick();
+    expect(bridge.sessionFolderOpen).toHaveBeenCalledExactlyOnceWith(request, "folder");
+    for (const change of [{ tracked: false }, { computer: "peer" }, { runId: undefined }]) {
+      const other = { ...row, ...change };
+      expect(folderEntries(other, folderRequest(other), available).folder.disabled).toBe(true);
+    }
+  });
+  it("tries an archived directory without a live run or conversation and reports its missing path", async () => {
+    const row = { ...session(), archiveId: "saved", state: "archived", runId: undefined, conversationId: undefined };
+    const request = folderRequest(row);
+    const entries = folderEntries(row, request, { folder: false, shell: true });
+    expect(entries.folder.disabled).toBe(false);
+    expect(entries.shell.disabled).toBe(true);
+    vi.mocked(bridge.sessionFolderOpen).mockRejectedValueOnce("The session folder was deleted or moved.");
+    entries.folder.action?.(); await tick();
+    expect(bridge.sessionFolderOpen).toHaveBeenCalledExactlyOnceWith(request, "folder");
+    expect(toast).toHaveBeenCalledExactlyOnceWith("Open folder",
+      "The session folder was deleted or moved.\n/srv/parent", "error", true);
+  });
+  it("opens an archived child's own folder only, even when the previous stat failed", async () => {
+    const row = { ...session(), archiveId: "saved", state: "archived" };
+    const child = { id: "c", cwd: "/srv/child" };
+    const request = folderRequest(row, undefined, child);
+    const entry = folderEntries(row, request, { folder: false, shell: false }).folder;
+    expect(entry.disabled).toBe(false);
+    entry.action?.(); await tick();
+    expect(bridge.sessionFolderOpen).toHaveBeenCalledExactlyOnceWith(request, "folder");
+    expect(request).toMatchObject({ archive_id: "saved", agent_id: "c", directory: "/srv/child" });
+    expect(folderEntries(row, folderRequest(row, undefined, { id: "c" }), available).folder.disabled).toBe(true);
   });
   it("refuses a stale row and never retries an uncertain launcher result", async () => {
     const row = session(); const request = folderRequest(row);

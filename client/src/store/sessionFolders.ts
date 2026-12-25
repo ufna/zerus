@@ -32,14 +32,9 @@ export function folderRequest(s: Session, details?: Details, child?: ChildIdenti
   };
 }
 
-/** Keep right-click free of filesystem reads. The native open checks the
- * session, its current directory and existence again before launching. */
+/** The row and header both defer filesystem checks to the click. */
 export function rowFolderEntry(s: Session, details?: Details) {
-  const request = folderRequest(s, details);
-  const { target, directory } = request;
-  const folder = !target.computer && target.run_id === (s.runId ?? "") && target.conversation_id === (s.conversationId ?? "")
-    && absolute(directory, platform === "windows" ? "windows" : "posix") && !/\p{Cc}/u.test(directory);
-  return folderEntries(s, request, { folder, shell: false }).folder;
+  return folderEntries(s, folderRequest(s, details)).folder;
 }
 
 /** The existing header buttons and menus share exactly the same click path. */
@@ -52,14 +47,21 @@ export function folderEntries(s: Session, request: FolderRequest, status?: Pick<
       const advisory = await bridge.sessionFolderOpen(request, kind);
       if (advisory) toast("Zerus: session opened, but not the way you asked", advisory, "warn");
     } catch (error) {
-      toast(kind === "shell" ? tr("Could not open folder shell") : tr("Open folder"), String(error), "error", true);
+      if (kind === "folder") toast(tr("Open folder"), [tr(String(error)), request.directory].join("\n"), "error", true);
+      else toast(tr("Could not open folder shell"), String(error), "error", true);
     }
   };
   const identified = request.folder_launch
     ? shellLaunch(shown) === request.folder_launch.id && shown.created === request.folder_launch.created
       && !request.agent_id && !request.archive_id && !request.target.run_id && !request.target.conversation_id
     : !!request.target.run_id && !!request.target.conversation_id;
-  const canOpen = identified && !!status?.folder;
+  const { target, directory } = request;
+  const record = !request.folder_launch && !request.agent_id
+    && (!!request.archive_id || (shown.tracked && !!shown.runId && shown.state !== "archived"));
+  const canOpen = !shown.computer && !target.computer && (identified || record)
+    && target.name === shown.name && request.archive_id === (shown.archiveId ?? null)
+    && target.run_id === (shown.runId ?? "") && target.conversation_id === (shown.conversationId ?? "")
+    && absolute(directory, platform === "windows" ? "windows" : "posix") && !/\p{Cc}/u.test(directory);
   return {
     folder: { label: tr("Open folder"), icon: "folder-open", disabled: !canOpen,
       hint: canOpen ? tr("Open session folder in file manager\n%1", request.directory)
