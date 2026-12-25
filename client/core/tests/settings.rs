@@ -42,6 +42,9 @@ fn fixture(name: &str) -> PathBuf {
 
 const FLUSH: Duration = Duration::from_secs(5);
 
+#[path = "settings/extension_profiles.rs"]
+mod extension_profiles;
+
 #[test]
 fn qt_sources_resolve_without_opening_any_user_store() {
     let home = Path::new("/home/example");

@@ -1,0 +1,97 @@
+@layer components {
+  .extension-profiles {
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+  }
+  .extension-profiles .dlg-head > svg,
+  .extension-profiles .ep-status { color: var(--z-color-accent); }
+  .extension-profiles .dlg-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    container-type: inline-size;
+  }
+  .extension-profiles p { line-height: 1.5; color: var(--z-color-text-2); }
+  .extension-profiles h3 {
+    font-size: var(--fs-md);
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .extension-profiles bdi { min-width: 0; white-space: pre-wrap; }
+  .extension-profiles .ep-save,
+  .extension-profiles .ep-name,
+  .extension-profiles .ep-pick,
+  .extension-profiles .ep-actions,
+  .extension-profiles .ep-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .extension-profiles .ep-actions { gap: 4px; justify-content: flex-end; }
+  .extension-profiles .ep-save { padding-bottom: 2px; }
+  .extension-profiles :is(.ep-pick p, input.field) { flex: 1 1 240px; min-width: 0; }
+  .extension-profiles .ep-pick .btn { margin-left: auto; }
+  .extension-profiles textarea.field { width: 100%; height: clamp(112px, 38vh, 320px); }
+  .extension-profiles .ep-alert {
+    color: var(--z-color-danger);
+    padding: 8px 10px;
+    margin: 0 16px 8px;
+    background: var(--z-color-danger-bg);
+    border-radius: var(--z-radius-md);
+  }
+  .extension-profiles .ep-hint { margin-top: -6px; color: var(--z-color-muted); }
+  .extension-profiles .ep-empty {
+    padding: 16px;
+    border-radius: var(--z-radius-md);
+    color: var(--z-color-muted);
+    background: var(--z-color-field);
+    text-align: center;
+  }
+  .extension-profiles .ep-saved,
+  .extension-profiles .ep-diff {
+    margin: 0;
+    border: 1px solid var(--z-color-border);
+    border-radius: var(--z-radius-lg);
+  }
+  .extension-profiles .ep-saved li,
+  .extension-profiles .ep-diff > div {
+    display: grid;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 7px 10px;
+  }
+  .extension-profiles .ep-saved li { grid-template-columns: minmax(0, 1fr) auto; }
+  .extension-profiles .ep-saved li:hover { background: var(--z-color-field); }
+  .extension-profiles .ep-saved li + li,
+  .extension-profiles .ep-diff > div + div { border-top: 1px solid var(--z-color-divider); }
+  .extension-profiles .ep-saved bdi,
+  .extension-profiles .ep-diff dt { font-weight: 550; }
+  .extension-profiles .icon-btn:disabled { opacity: .5; cursor: default; }
+  .extension-profiles .ep-remove:hover:not(:disabled) {
+    background: var(--z-color-danger-bg);
+    color: var(--z-color-danger);
+  }
+  .extension-profiles .ep-diff > div { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .extension-profiles .ep-diff dd {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: var(--z-color-muted);
+  }
+  .extension-profiles .ep-diff strong { font-weight: 550; color: var(--z-color-accent); }
+  @container (width < 440px) {
+    .extension-profiles .ep-diff > div { grid-template-columns: minmax(0, 1fr); }
+    .extension-profiles .ep-diff dd { gap: 4px; }
+  }
+  @container (width < 350px) {
+    .extension-profiles .ep-saved li { grid-template-columns: minmax(0, 1fr); }
+    .extension-profiles .ep-actions { justify-content: flex-start; }
+    .extension-profiles .ep-save .btn { flex: 1; }
+  }
+}

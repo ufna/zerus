@@ -8,6 +8,7 @@
 //! it was. Loading, seeding and writing run on the store's own thread.
 
 mod capture;
+mod extension_profiles;
 pub mod geometry;
 mod upgrade;
 pub use capture::{CapturedQt, CapturedSettings};
@@ -352,6 +353,7 @@ pub const KEYS: &[Key] = &[
     // the native account list untouched. The client validates each permutation.
     client("client/launcherOrder", Kind::BoundedText(512)),
     client("client/planOrder", Kind::BoundedText(512)),
+    client(extension_profiles::LIST, Kind::BoundedText(128 * 1024)),
     // One manually saved, anonymous Activity comparison for this device.
     client("client/activitySnapshot", Kind::BoundedText(256)),
     // Per-device visibility of bundled client extensions. These preferences
@@ -1112,6 +1114,9 @@ impl Settings {
     /// [`Settings::set`] with the store's revision after the change.
     pub fn set_tracked(&self, name: &str, value: Value) -> Result<(Value, u64), String> {
         let key = find(name).ok_or_else(|| format!("Unknown setting: {name}"))?;
+        if name == extension_profiles::LIST {
+            return Err("The extension profile list requires a checked profile change.".into());
+        }
         if name == QT_AUTOMATIC_APPROVALS {
             return Err("This setting only records Qt's choice.".into());
         }
@@ -1144,13 +1149,7 @@ impl Settings {
             _ => return Err(format!("Wrong type for {name}")),
         };
         let (now, revision) = {
-            let mut state = self.loaded();
-            if state.capturing {
-                return Err("Settings are temporarily paused for the migration snapshot.".into());
-            }
-            if let Some(error) = &state.unreadable {
-                return Err(error.clone());
-            }
+            let mut state = self.writable()?;
             let mut candidate = state.contents.clone();
             match &stored {
                 Some(value) => {
@@ -1160,20 +1159,14 @@ impl Settings {
                     candidate.values.remove(name);
                 }
             }
-            if candidate.to_bytes().len() as u64 > MAX_STORE {
-                return Err("Settings exceed their byte limit; existing values were kept.".into());
-            }
-            state.contents = candidate;
-            state.dirty = true;
-            state.revision += 1;
-            self.shared.signal.notify_all();
+            let revision = self.commit(&mut state, candidate)?;
             // A removed shortcut override is null: its defaults apply again,
             // which differs from an override without chords ([]).
             let now = match &stored {
                 Some(value) => effective(key.kind, Some(value)),
                 None => Value::Null,
             };
-            (now, state.revision)
+            (now, revision)
         };
         let listeners = self
             .shared
@@ -1184,6 +1177,28 @@ impl Settings {
             listener(name, &now, revision);
         }
         Ok((now, revision))
+    }
+
+    fn writable(&self) -> Result<std::sync::MutexGuard<'_, State>, String> {
+        let state = self.loaded();
+        if state.capturing {
+            return Err("Settings are temporarily paused for the migration snapshot.".into());
+        }
+        if let Some(error) = &state.unreadable {
+            return Err(error.clone());
+        }
+        Ok(state)
+    }
+
+    fn commit(&self, state: &mut State, candidate: Contents) -> Result<u64, String> {
+        if candidate.to_bytes().len() as u64 > MAX_STORE {
+            return Err("Settings exceed their byte limit; existing values were kept.".into());
+        }
+        state.contents = candidate;
+        state.dirty = true;
+        state.revision += 1;
+        self.shared.signal.notify_all();
+        Ok(state.revision)
     }
 
     /// Calls `listener` after every change made through [`Settings::set`].

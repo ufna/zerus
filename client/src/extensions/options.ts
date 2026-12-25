@@ -35,7 +35,7 @@ type Value<Id extends OptionId> = {
   [K in OptionId]: (typeof extensionOptions)[K] extends { choices: readonly (infer N)[] } ? N : boolean
 }[Id];
 
-function valid<Id extends OptionId>(id: Id, value: unknown): value is Value<Id> {
+export function validExtensionOption<Id extends OptionId>(id: Id, value: unknown): value is Value<Id> {
   const option = extensionOptions[id];
   return option.kind === "switch" ? typeof value === "boolean" : option.choices.some(n => n === value);
 }
@@ -43,10 +43,10 @@ function valid<Id extends OptionId>(id: Id, value: unknown): value is Value<Id> 
 export function extensionOption<Id extends OptionId>(id: Id): Value<Id> {
   const option = extensionOptions[id];
   const value = settingsAvailable() ? settings[option.key] : option.kind === "switch" ? false : undefined;
-  return valid(id, value) ? value : DEFAULTS[option.key] as Value<Id>;
+  return validExtensionOption(id, value) ? value : DEFAULTS[option.key] as Value<Id>;
 }
 
 export function setExtensionOption<Id extends OptionId>(id: Id, value: Value<NoInfer<Id>>) {
-  return settingsAvailable() && valid(id, value)
+  return settingsAvailable() && validExtensionOption(id, value)
     ? setSetting(extensionOptions[id].key, value) : Promise.resolve(false);
 }

@@ -1770,6 +1770,8 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         settings::settings_qt_preferences,
         settings::settings_legacy_projects,
         settings::settings_set,
+        settings::settings_apply_extension_profile,
+        settings::save_extension_profile_file,
         desk::desk_take_pending,
         window_layer::window_layer_state,
         settings::hgs_version,

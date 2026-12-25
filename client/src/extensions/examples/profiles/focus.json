@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "name": "Focus",
+  "extensions": {
+    "analytics.tokens": true,
+    "analytics.activity": true,
+    "analytics.reliability": true,
+    "analytics.voice": false,
+    "activity.reply-media": true,
+    "workspace.model-servers": true,
+    "overview.machines": true,
+    "overview.account-limits": true,
+    "activity.tool-media": true,
+    "session.processes": true,
+    "session.claude-loops": false,
+    "session.goal": true,
+    "session.plan": true,
+    "session.usage-breakdown": true,
+    "composer.recording": true,
+    "activity.task-links": true,
+    "tasks.image-previews": true,
+    "teams.observed-timing": true
+  },
+  "launchers": {
+    "codex": true,
+    "claude": true,
+    "kimi": true,
+    "qwen": true,
+    "hermes": true,
+    "cursor": true,
+    "agy": true,
+    "dsh": true,
+    "opencode": true,
+    "grok": false
+  },
+  "options": {
+    "machineCards": 1,
+    "limitPreview": 12,
+    "tokenShortcut": true,
+    "packageNotices": true
+  },
+  "launcherOrder": null,
+  "planOrder": [
+    "main",
+    "plan",
+    "goal",
+    "agents",
+    "loops",
+    "package-progress",
+    "package-subagents",
+    "package-activity",
+    "package-groups"
+  ],
+  "overview": {
+    "order": [
+      "metrics",
+      "machines",
+      "sessions",
+      "limits"
+    ],
+    "wide": {
+      "metrics": true,
+      "machines": true,
+      "sessions": false,
+      "limits": false
+    },
+    "hidden": {
+      "metrics": true,
+      "sessions": false
+    }
+  }
+}

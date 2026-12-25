@@ -15,6 +15,7 @@ import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../e
 import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
 import { Icon } from "../../lib/icons";
 import { ExtensionOrder } from "./ExtensionOrder";
+import { ExtensionProfiles } from "./ExtensionProfiles";
 import { ProviderAdapters } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 
@@ -107,6 +108,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
   const [filter, setFilter] = createSignal<Filter>("all");
   const [layout, setLayout] = createSignal<LayoutKind>();
+  const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
   const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
   const matches = (...fields: string[]) => {
@@ -169,6 +171,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   createEffect(on(() => props.reveal, destination => {
     if (!destination) return;
     reset();
+    setProfiles(destination.anchor === "extension-profiles");
     setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
     setExpanded(providerAdapters.find(p => p.id === destination.anchor)?.id);
   }));
@@ -181,12 +184,19 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     <>
       <div class="extension-heading">
         <SectionHead title={trNoop("Extensions")} />
-        <button type="button" class="btn small" aria-expanded={!!layout()}
-          onClick={() => setLayout(layout() ? undefined : "launchers")}>
-          <Icon name={layout() ? "check" : "rows-3"} size={14} />
-          {layout() ? tr("Close order editor") : tr("Customize order")}
-        </button>
+        <div class="extension-actions">
+          <button type="button" class="btn small" aria-expanded={!!layout()}
+            onClick={() => setLayout(layout() ? undefined : "launchers")}>
+            <Icon name={layout() ? "check" : "rows-3"} size={14} />
+            {layout() ? tr("Close order editor") : tr("Customize order")}
+          </button>
+          <button type="button" class="btn small" data-setting="extension-profiles" aria-haspopup="dialog"
+            onClick={() => setProfiles(true)}>
+            <Icon name="layers" size={14} />{tr("Profiles…")}
+          </button>
+        </div>
       </div>
+      <Show when={profiles()}><ExtensionProfiles close={() => setProfiles(false)} /></Show>
       <Show when={layout()}>{kind =>
         <ExtensionOrder kind={kind()} select={setLayout} />
       }</Show>
