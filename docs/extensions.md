@@ -25,7 +25,9 @@ packages and the [Studio kit](../client/src/extensions/examples/profiles/studio-
 shipped with this build. **All** counts the existing inventory on this
 computer. Catalog entries have their own count. Search for a title, an
 ID such as `studio.groups`, a version or a capability such as
-`session.progress.render/1`. From **All**, choose **View catalog matches**
+`session.progress.render/1`. A full, known package ID narrows the package
+results to that ID and any kits containing it. Use spaces instead of dots
+to search for the words separately. From **All**, choose **View catalog matches**
 to keep the current search. Expand **Permissions and fingerprints** to
 inspect a listing before opening a review.
 

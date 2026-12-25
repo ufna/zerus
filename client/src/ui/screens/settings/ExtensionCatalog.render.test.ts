@@ -91,6 +91,39 @@ it("keeps discovery out of installed counts and browses without any extra reads"
   expect(ipc.unsubscribe).toHaveBeenCalledOnce();
 });
 
+it("keeps a full package ID together while still finding its kit and supporting capability searches", async () => {
+  const id = "studio.inspector";
+  await mount([installed("studio.groups"), installed("studio.activity"), installed(id)]);
+  filter("catalog").click();
+  type(" STUDIO.INSPECTOR ");
+  expect(count("catalog")).toBe(2);
+  expect(card(id)).toBeTruthy();
+  expect(card("studio-kit")).toBeTruthy();
+  type("session.inspector/1");
+  expect(count("catalog")).toBe(4);
+  type("studio activity");
+  expect(count("catalog")).toBeGreaterThan(1);
+  type("studio.activity");
+  expect(count("catalog")).toBe(1);
+  expect(count("packages")).toBe(1);
+  click(card("studio.activity"), "Manage");
+  expect(host.querySelectorAll(".pkg-installed")).toHaveLength(1);
+  expect(host.querySelector(".pkg-installed")?.getAttribute("data-package-id")).toBe("studio.activity");
+  expect(ipc.invoke.mock.calls.map(([name]) => name)).toEqual(["extension_packages_list"]);
+});
+
+it("recognizes installed IDs outside the catalog without taking over partial searches", async () => {
+  const custom = structuredClone(installed("studio.groups"));
+  custom.manifest.id = "studio.act";
+  await mount([custom, installed("studio.activity")]);
+  type("studio.ac");
+  expect(count("packages")).toBe(2);
+  type(custom.manifest.id);
+  expect(count("packages")).toBe(1);
+  expect(count("catalog")).toBe(0);
+  expect(host.querySelector(".pkg-installed")?.getAttribute("data-package-id")).toBe(custom.manifest.id);
+});
+
 it("checks both kit files only on request and returns to the filtered catalog on Back", async () => {
   const writes = await mount();
   filter("catalog").click();

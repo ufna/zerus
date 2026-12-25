@@ -11,7 +11,7 @@ import { Group, Row, SectionHead, Select, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
 import { catalogFields, extensionCatalog } from "../../../extensions/extensionCatalog";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
-import { inspectorLabel, metricLabel, packages, type InstalledPackage } from "../../../extensions/packages";
+import { inspectorLabel, metricLabel, packages, validPackageId, type InstalledPackage } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
 import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
 import { Icon } from "../../lib/icons";
@@ -158,10 +158,27 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   // even when the last package requesting this card has been removed.
   const activityTools = () => matches(names(trNoop("Saved Activity snapshot")), names(trNoop("Activity example")),
     names(trNoop("Activity breakdown")), names(trNoop("Activity groups")), names(trNoop("Groups example")));
-  const local = createMemo(() => packages.snapshot()?.packages.filter(item => localGroup() || matchPackage(item)) ?? []);
+  // Keep a known ID intact. Otherwise "studio.inspector" also matches
+  // every Studio package that requires the session.inspector slot.
+  const exactPackage = createMemo(() => {
+    const id = query().trim().toLowerCase();
+    if (!validPackageId(id)) return;
+    if (extensionCatalog.some(entry => entry.kind === "package" && entry.id === id)
+      || packages.snapshot()?.packages.some(item => item.manifest.id === id)) return id;
+  });
+  const local = createMemo(() => {
+    const id = exactPackage();
+    return packages.snapshot()?.packages.filter(item =>
+      id ? item.manifest.id === id : localGroup() || matchPackage(item)) ?? [];
+  });
   // Discovery is separate from the inventory. No native previews on search.
-  const catalog = createMemo(() => !words().length ? extensionCatalog : extensionCatalog.filter(entry =>
-    matches(...catalogFields(entry), names(filters.catalog), names(entry.kind === "kit" ? trNoop("Extension kit") : filters.packages))));
+  const catalog = createMemo(() => {
+    const id = exactPackage();
+    if (id) return extensionCatalog.filter(entry => entry.kind === "kit"
+      ? entry.references.some(ref => ref.id === id) : entry.id === id);
+    return !words().length ? extensionCatalog : extensionCatalog.filter(entry =>
+      matches(...catalogFields(entry), names(filters.catalog), names(entry.kind === "kit" ? trNoop("Extension kit") : filters.packages)));
+  });
   const disabled = (id: ExtensionId) => settingsAvailable() && !extensionEnabled(id);
   const launcherStatus = saveStatus();
   const hidden = createMemo(() => adapters().filter(entry => entry.launcher && !launcherVisible(entry.launcher)));
