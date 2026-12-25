@@ -8,7 +8,7 @@ import { TOOL_GROUP_LIMIT } from "./types";
 import { messageTimeOf } from "../lib/dates";
 import { tr, trNoop } from "../../i18n";
 import { ownMessageText, ownMessageTruncated, restoreOwnMessages } from "./full-own-text";
-import { CODEX_QUEUE_RECEIPT, CODEX_QUEUE_SOURCE, mergeCodexQueueReceipts, type QueueReceiptEvent } from "./codex-queue-receipts";
+import { CODEX_QUEUE_RECEIPT, CODEX_QUEUE_SOURCE, mergeCodexQueueReceipts, taskQueueState, type QueueReceiptEvent } from "./codex-queue-receipts";
 import { earlierInputRefusal } from "./send-error";
 import { advisorOutcomeLabel } from "./advisor-view";
 
@@ -471,7 +471,7 @@ export function localItem(row: LocalMessage, summary?: Record<string, unknown>):
     sent: row.status === "sent" && row.source !== OPENCODE_SOURCE,
     ...(row.status === "sent" && (row.source == null || row.source === "zerus_terminal_status" || row.source === OUTBOX_SOURCE)
       ? row.codex_task_queue_id
-        ? { transport: "codex-queue", stampHint: tr("Accepted into the Codex queue") }
+        ? { transport: "codex-queue", stampHint: tr("Accepted into the Codex queue"), codexQueueState: taskQueueState(row, summary) }
         : { transport: "terminal", stampHint: tr(TERMINAL_SUBMITTED) }
       : {}),
     error: failed ? row.error : "",
@@ -1640,6 +1640,8 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
       original.item = item;
     } else {
       item = original.item;
+      // The position can outlive the local row and the live queue snapshot.
+      if (item.local?.codexQueueState === "queued") item = { ...item, local: { ...item.local, codexQueueState: undefined } };
       if (item.outbox?.state === "waiting") item = { ...item, outbox: { ...item.outbox, state: "reserved" } };
     }
     const anchor = original.anchors.find(key => indexOf.has(key));

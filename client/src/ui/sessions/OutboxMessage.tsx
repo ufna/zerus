@@ -41,7 +41,8 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
     && composer.waitingMessages()[0]?.request_id === it.outbox.request_id;
   const label = () => cold() ? tr("Review cold cache") : compacting() ? tr("Compacting…")
     : it.outbox ? outboxStamp(it.outbox)
-    : it.local?.transport === "codex-queue" ? tr("Queued in Codex")
+    : it.local?.codexQueueState === "queued" ? tr("Queued in Codex")
+    : it.local?.codexQueueState === "consumed" ? tr("Received by Codex")
     : it.local?.transport === "terminal" || it.terminalReceipt ? tr("Sent to terminal")
     : it.local?.stamp ?? it.receipt;
   const hint = () => {
@@ -61,7 +62,7 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
     if ("outbox" in props && queue?.state === "waiting") return "waiting";
     if (queue?.state === "unknown" || queue?.blockedBy || queue?.target_changed || it.local?.uncertain || it.receiptUnconfirmed) return "unknown";
     if (it.local?.error) return "failed";
-    if (queue || it.inbox || it.receiptQueued || it.local?.transport === "codex-queue") return "waiting";
+    if (queue || it.inbox || it.receiptQueued || it.local?.codexQueueState === "queued") return "waiting";
     return it.receipt || it.local?.sent ? "sent" : "waiting";
   };
   let stamp: HTMLSpanElement | undefined;

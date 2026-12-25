@@ -2859,6 +2859,39 @@ it("updates the queued Codex card in place to You and Sent when the matching pro
   expect(host.querySelector("#item-s11")).toBeNull();
 });
 
+it("refreshes the green Codex task message in place while the next message stays queued during compaction", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Compacting Codex turn");
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const id = uuid(78611), text = "Check the build";
+  const sent: LocalMessage = { ...scope, id, text, status: "sent", attachments: [], submitted_at: 100,
+    error: "", uncertain: false, message_id: id, submitted_text: text, source: "zerus_outbox", voice: null,
+    codex_task_queue_id: uuid(78612) };
+  vi.mocked(bridge.composerOpen).mockResolvedValue({ ...sessionComposer(row), local: [sent] });
+  const key = (await open(row)).slice(1);
+  const next = { ...scope, type: "CodexQueueReceipt", source: "hgs_delivery", transport: "codex_queue",
+    status: "submitted", request_id: uuid(78613), message_id: uuid(78613), native_queued_message_id: uuid(78614),
+    codex_client_id: uuid(78615), native_queue_state: "queued", at: 110, detail: "Check again", attachments: [] };
+  const publish = (rev: number, status?: string) => activity.applyActivity([{ computer: "", key, kind: "state",
+    payload: { rev, value: { ...scope, phase: "compacting", codex_queued_messages: [next],
+      codex_task_queue_states: status ? [{ ...scope, request_id: id, native_queued_message_id: sent.codex_task_queue_id,
+        codex_client_id: uuid(78616), native_queue_state: status }] : [] } } }]);
+  const card = () => host.querySelector(`#item-local-${id}`);
+  const stamp = () => card()?.querySelector("[data-delivery]");
+  publish(2, "queued");
+  await vi.waitFor(() => expect(stamp()?.textContent).toBe("Queued in Codex"));
+  const original = card();
+  publish(3, "consumed");
+  await vi.waitFor(() => expect(stamp()?.textContent).toBe("Received by Codex"));
+  expect(stamp()?.getAttribute("data-delivery")).toBe("sent");
+  publish(4);
+  await vi.waitFor(() => expect(stamp()?.textContent).toBe("Sent"));
+  expect(card()).toBe(original);
+  expect(host.querySelector(`#item-local-${next.request_id}`)?.textContent).toContain("Queued in Codex");
+});
+
 it("renders one Kimi message through an empty prompt hook, native turn and failure", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);

@@ -84,17 +84,19 @@ describe("activity store", () => {
     const { store } = setup();
     const selected = { ...target, runId: "a", conversationId: "conversation" };
     const live = { request_id: "current", native_queue_state: "queued" };
-    const base = { run_id: "a", conversation_id: "conversation", codex_queued_messages: [live] };
+    const base = { run_id: "a", conversation_id: "conversation", codex_queued_messages: [live], codex_task_queue_states: [live] };
     store.follow(selected);
     store.applyActivity([out("state", { value: base, rev: 1 })]);
     expect(store.transcriptSummary()?.codex_queued_messages).toEqual([live]);
     store.applyActivity([out("connection", { pending: true })]);
     expect(store.transcriptSummary()?.codex_queued_messages).toEqual([{ request_id: "current" }]);
+    expect(store.transcriptSummary()?.codex_task_queue_states).toBeUndefined();
     store.applyActivity([out("connection", { ready: true })]);
     store.applyActivity([out("state", { value: { ...base, run_id: "different" }, rev: 1 })]);
     expect(store.transcriptSummary()?.codex_queued_messages).toEqual([{ request_id: "current" }]);
     store.applyActivity([out("state", { value: base, rev: 2 })]);
     expect(store.transcriptSummary()?.codex_queued_messages).toEqual([live]);
+    expect(store.transcriptSummary()?.codex_task_queue_states).toEqual([live]);
     store.follow(undefined);
   });
 
