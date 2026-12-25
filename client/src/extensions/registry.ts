@@ -54,6 +54,16 @@ export const extensions = {
     label: trNoop("Processes tab"),
     hint: trNoop("Show process details and links when Processes is enabled. Hiding them does not stop commands or change process settings."),
   },
+  "session.claude-loops": {
+    slot: "session.inspector",
+    label: trNoop("Claude loops in the side panel"),
+    hint: trNoop("Show scheduled Claude jobs in Plan & agents. Hiding them leaves the jobs running."),
+  },
+  "session.usage-breakdown": {
+    slot: "session.inspector",
+    label: trNoop("Request usage and context"),
+    hint: trNoop("Show usage by request type and context source in Details. Collection and history stay unchanged."),
+  },
   "composer.recording": {
     slot: "composer.launcher",
     label: trNoop("Voice and video recording buttons"),

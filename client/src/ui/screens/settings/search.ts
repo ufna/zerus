@@ -25,6 +25,9 @@ export function settingsIndex(sections: readonly Section[], translate: (label: s
     const tokens = normalized.split(" ");
     const matches = (text: string) => tokens.every(t => text.includes(t));
     const direct: SettingsResult[] = [], exact: SettingsResult[] = [], named: SettingsResult[] = [], related: SettingsResult[] = [];
+    // A provider name also links to its adapter. Preserve the existing
+    // direct destinations for agent previews and account controls.
+    const secondary: SettingsResult[] = [];
     for (const { section, label, group, topics } of index) {
       if (matches(label)) { direct.push({ section }); continue; }
       const seen = new Set<string | undefined>();
@@ -32,14 +35,14 @@ export function settingsIndex(sections: readonly Section[], translate: (label: s
       // over another control's alias in the same group.
       for (const rank of [exact, named, related]) for (const entry of topics) {
         const { anchor } = entry.topic;
-        if (seen.has(anchor)) continue;
+        if (seen.has(anchor) || (entry.topic.secondary && rank !== related)) continue;
         if (rank === exact ? !entry.names.includes(normalized)
           : !matches(label + " " + entry.label + (rank === related ? " " + entry.aliases : ""))) continue;
         seen.add(anchor);
-        rank.push({ section, topic: entry.topic.label, anchor });
+        (entry.topic.secondary ? secondary : rank).push({ section, topic: entry.topic.label, anchor });
       }
       if (!seen.size && matches(group)) related.push({ section });
     }
-    return [...direct, ...exact, ...named, ...related];
+    return [...direct, ...exact, ...named, ...related, ...secondary];
   };
 }

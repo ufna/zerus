@@ -1,0 +1,72 @@
+[
+  {
+    "id": "provider.agy",
+    "capabilities": [
+      "defaults",
+      "launch",
+      "history"
+    ]
+  },
+  {
+    "id": "provider.claude",
+    "capabilities": [
+      "catalog",
+      "defaults",
+      "launch",
+      "history"
+    ]
+  },
+  {
+    "id": "provider.codex",
+    "capabilities": [
+      "catalog",
+      "defaults",
+      "launch",
+      "history"
+    ]
+  },
+  {
+    "id": "provider.cursor",
+    "capabilities": [
+      "acp"
+    ]
+  },
+  {
+    "id": "provider.dsh",
+    "capabilities": [
+      "binding"
+    ]
+  },
+  {
+    "id": "provider.grok",
+    "capabilities": [
+      "acp"
+    ]
+  },
+  {
+    "id": "provider.hermes",
+    "capabilities": [
+      "history"
+    ]
+  },
+  {
+    "id": "provider.kimi",
+    "capabilities": [
+      "catalog",
+      "defaults",
+      "history"
+    ]
+  },
+  {
+    "id": "provider.opencode",
+    "capabilities": [
+      "binding"
+    ]
+  },
+  {
+    "id": "provider.qwen",
+    "capabilities": [
+      "history"
+    ]
+  }
+]

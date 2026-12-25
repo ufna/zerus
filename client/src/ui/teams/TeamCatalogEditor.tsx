@@ -4,6 +4,8 @@ import { For, Index, Show, batch, createUniqueId, createMemo, createSignal, onMo
 import { tr, trc, trNoop } from "../../i18n";
 import { catalogEditor, type CatalogEditorStore, type CatalogRemoval, type CatalogList, type FieldSpec, type Item } from "../../store/catalogEditor";
 import { Icon } from "../lib/icons";
+import { providerName } from "../../extensions/providerPresentation";
+import { MEMBER_AGENTS } from "./member-edit";
 import { TeamSelect } from "./TeamSelect";
 import { TeamConfirmation } from "./TeamConfirmDialog";
 import { TextInput, TextArea } from "../lib/TextField";
@@ -13,7 +15,9 @@ const TABS = [{ id: "roles", label: trNoop("Roles") }, { id: "pipelines", label:
 const LABELS: Record<string, string> = Object.fromEntries([
   trNoop("ID"), trNoop("Name"), trNoop("Prompt"), trNoop("Agent"), trNoop("Account"), trNoop("Account choice"), trNoop("Account ID"), trNoop("Model"), trNoop("Effort"), trNoop("Pipeline"), trNoop("Context"), trNoop("Implementer"), trNoop("Stages"), trNoop("Kind"), trNoop("Role"), trNoop("Maximum rounds"), trNoop("Final acceptance"), trNoop("Description"), trNoop("Lead"), trNoop("Lead rules"), trNoop("Roster"), trNoop("Count"), trNoop("Optional"), trNoop("Default pipeline"), trNoop("Settings"), trNoop("Delegations"), trNoop("Accept results"), trNoop("Answer members"), trNoop("Confirm folder and Zerus hook trust"), trNoop("Resume exited members"), trNoop("Merge accepted work"), trNoop("Limits"), trNoop("Maximum members"), trNoop("Maximum phase tasks"), trNoop("Maximum open tasks"), trNoop("Maximum open questions"), trNoop("Timers"), trNoop("Report timeout (seconds)"), trNoop("Start timeout (seconds)"), trNoop("Inbox interval (seconds)"), trNoop("Lead reminder (minutes)"), trNoop("Person reminder (minutes)"), trNoop("Lead stall (minutes)"), trNoop("Answer escalation (minutes)"), trNoop("Resumes per hour"), trNoop("Queue"), trNoop("Routing"), trNoop("Plan approval"), trNoop("Phase acceptance"), trNoop("Integration"), trNoop("Allow landing"),
 ].map((label) => [label, label]));
-const CHOICES: Record<string, string> = { claude: "Claude", codex: "Codex", kimi: "Kimi", dsh: "DeepSeek", cursor: "Cursor", freest: trNoop("Freest account"), named: trNoop("Named account"), keep: trNoop("Keep context"), fresh: trNoop("Fresh context"), review: trNoop("Review"), test: trNoop("Test"), land: trNoop("Land (legacy)"), land_v1: trNoop("Qualified landing"), lead: trNoop("Lead"), person: trNoop("Person"), pipeline: trNoop("Pipeline"), direct: trNoop("Direct"), auto: trNoop("Automatic"), branch: trNoop("Branch"), none: trNoop("None") };
+const CHOICES: Record<string, string> = {
+  ...Object.fromEntries(MEMBER_AGENTS.map(id => [id, providerName(id)])),
+  freest: trNoop("Freest account"), named: trNoop("Named account"), keep: trNoop("Keep context"), fresh: trNoop("Fresh context"), review: trNoop("Review"), test: trNoop("Test"), land: trNoop("Land (legacy)"), land_v1: trNoop("Qualified landing"), lead: trNoop("Lead"), person: trNoop("Person"), pipeline: trNoop("Pipeline"), direct: trNoop("Direct"), auto: trNoop("Automatic"), branch: trNoop("Branch"), none: trNoop("None") };
 const NOTICES: Record<string, string> = { "The catalog changed. Revert to read it again before saving.": trNoop("The catalog changed. Revert to read it again before saving."), "Catalog saved.": trNoop("Catalog saved."), "The save result is not known.": trNoop("The save result is not known."), "The catalog exceeds the editor size limit.": trNoop("The catalog exceeds the editor size limit.") };
 const label = (spec: FieldSpec) => LABELS[spec.label] ? tr(LABELS[spec.label]) : spec.name;
 const blank = (specs: FieldSpec[]): Item => Object.fromEntries(specs.map((spec) => [spec.name, spec.name === "account" && spec.type === "group" ? { mode: "freest" } : spec.type === "group" ? blank(spec.fields ?? []) : spec.default ?? ""]));

@@ -1,3 +1,4 @@
+import type { ProviderId } from "../extensions/providerPresentation";
 import { createSignal } from "solid-js";
 import { accountsView, accountFiltersView } from "../bridge";
 import { emptyAccounts, type Account, type AccountsView } from "../types";
@@ -26,7 +27,23 @@ export async function loadMarkCatalogs(hosts: string[]) {
 export const [accountMachine, setAccountMachine] = createSignal("*");
 /** An explicit destination clears the saved search even for the same host. */
 export let accountDestination = 0;
+let requestedProvider: ProviderId | undefined;
+
+export function targetAccountProvider(provider: ProviderId) {
+  targetAccountMachine("*");
+  setRequestedProfile(undefined);
+  requestedProvider = provider;
+}
+
+/** Consume this once, even if a newer profile request has superseded it. */
+export function takeAccountProvider() {
+  const provider = requestedProvider;
+  requestedProvider = undefined;
+  return requestedProfile() ? undefined : provider;
+}
+
 export function targetAccountMachine(host: string) {
+  requestedProvider = undefined;
   accountDestination++;
   setAccountMachine(host);
 }

@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, batch, createEffect, createMemo, createSignal, on } from "solid-js";
 import {
   extensionOption, extensionOptions, optionIds, setExtensionOption, type OptionId,
 } from "../../../extensions/options";
@@ -8,6 +8,10 @@ import {
 import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, ToggleRow } from "./ui";
+import { CatalogSearch } from "../../components/CatalogSearch";
+import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
+import { metricLabel, packages, type InstalledPackage } from "../../../extensions/packages";
+import { ProviderAdapters } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 
 // Group metadata only. Registering another contribution in a slot puts it
@@ -16,7 +20,7 @@ const workspace = trNoop("Workspace"), sessions = trNoop("Sessions");
 const activity = trNoop("Activity"), tasks = trNoop("Tasks and Teams");
 const groups = {
   "overview.block": workspace, "workspace.page": workspace, "analytics.tab": trNoop("Analytics"),
-  "session.tab": sessions, "composer.launcher": sessions,
+  "session.inspector": sessions, "session.tab": sessions, "composer.launcher": sessions,
   "activity.reply": activity, "activity.history": activity, "activity.tasks": activity,
   "tasks.attachment": tasks, "teams.phase": tasks,
 } satisfies Record<(typeof extensions)[ExtensionId]["slot"], string>;
@@ -85,18 +89,101 @@ function ExtensionSetting(props: { id: ExtensionId }) {
   );
 }
 
-export function ExtensionsSection() {
+const filters = {
+  all: trNoop("All"), providers: trNoop("Providers"), features: trNoop("Built-in features"),
+  packages: trNoop("Local packages"), disabled: trNoop("Disabled"),
+};
+type Filter = keyof typeof filters;
+const normalize = (s: string) => s.toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const names = (s: string) => s + " " + tr(s);
+const optionNames = (owner: ExtensionId | "local-packages") => optionIds
+  .filter(id => extensionOptions[id].owner === owner).map(id => names(extensionOptions[id].label));
+
+export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
+  const [query, setQuery] = createSignal("");
+  const [filter, setFilter] = createSignal<Filter>("all");
+  const [expanded, setExpanded] = createSignal<string>();
+  const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
+  const matches = (...fields: string[]) => {
+    if (!words().length) return true;
+    const text = normalize(fields.join(" "));
+    return words().every(word => text.includes(word));
+  };
+  const features = createMemo(() => extensionIds.filter(id => {
+    const item = extensions[id];
+    return matches(id, item.slot, names(item.label), names(item.hint), names(groups[item.slot]), ...optionNames(id));
+  }));
+  const adapters = createMemo(() => providerAdapters.filter(entry => matches(entry.id, entry.label,
+    names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
+      [key, names(capabilities[key].label), names(capabilities[key].hint)]))));
+  const matchPackage = (item: InstalledPackage) => {
+    const manifest = item.manifest;
+    return matches(manifest.id, manifest.version, ...manifest.requires.features, ...manifest.permissions,
+      ...manifest.contributes.flatMap(c => [c.id, c.slot === "overview.metric/1" ? metricLabel(c.query)
+        : names(trNoop("Background sessions on connected computers"))]));
+  };
+  const localGroup = () => matches(names(filters.packages), names(trNoop("Import JSON…")),
+    names(trNoop("Package diagnostics")), ...optionNames("local-packages"));
+  const local = createMemo(() => packages.snapshot()?.packages.filter(item => localGroup() || matchPackage(item)) ?? []);
+  const disabled = (id: ExtensionId) => settingsAvailable() && !extensionEnabled(id);
+  const counts = createMemo(() => ({
+    providers: adapters().length,
+    features: features().length,
+    packages: local().length,
+    all: adapters().length + features().length + local().length,
+    disabled: features().filter(disabled).length + local().filter(p => !p.enabled).length,
+  }));
+  const showing = (kind: Filter) => filter() === "all" || filter() === kind;
+  const showPackages = () => showing("packages") ? localGroup() || !!local().length :
+    filter() === "disabled" && local().some(p => !p.enabled);
+  const visible = (id: ExtensionId) => features().includes(id)
+    && (showing("features") || (filter() === "disabled" && disabled(id)));
+  const reset = () => batch(() => { setFilter("all"); setQuery(""); });
+  // A sidebar search can jump to an item excluded by the current filters.
+  createEffect(on(() => props.reveal, destination => {
+    if (!destination) return;
+    reset();
+    setExpanded(providerAdapters.find(p => p.id === destination.anchor)?.id);
+  }));
+  let tools!: HTMLDivElement;
+  const focusFirst = () => tools.parentElement?.querySelector<HTMLElement>(
+    ".adapter-toggle, [data-setting=extension-packages] button:enabled, .extension-setting button:enabled"
+  )?.focus();
+
   return (
     <>
-      <SectionHead title={trNoop("Extensions")}
-        intro={tr("Choose built-in features or add local packages on this device.")} />
+      <SectionHead title={trNoop("Extensions")} />
+      <div class="extension-tools" ref={tools}>
+        <CatalogSearch label={tr("Search extensions and capabilities")} value={query()} onChange={setQuery}
+          openFirst={focusFirst} />
+        <div class="extension-filters" role="group" aria-label={tr("Filter extensions")}>
+          <For each={Object.keys(filters) as Filter[]}>{key =>
+            <button type="button" aria-pressed={filter() === key} data-filter={key} onClick={() => setFilter(key)}>
+              {tr(filters[key])} <span>{counts()[key]}</span>
+            </button>
+          }</For>
+        </div>
+      </div>
       <Show when={extensionsReady() && !settingsAvailable()}>
-        <p class="set-foot" role="alert">{tr("Could not load preferences. Extensions are inactive until Zerus can read them on startup.")}</p>
+        <p class="set-foot" role="alert">{tr("Could not load preferences. Optional features stay off until Zerus can read them on startup.")}</p>
       </Show>
-      <LocalPackages><Options owner="local-packages" /></LocalPackages>
-      <For each={sections}>{section => <Group title={section.title}>
-        <For each={section.ids}>{id => <ExtensionSetting id={id} />}</For>
-      </Group>}</For>
+      <Show when={showing("providers") && adapters().length}>
+        <ProviderAdapters entries={adapters()} selected={expanded()} select={setExpanded} />
+      </Show>
+      <LocalPackages visible={showPackages()} matches={p => local().includes(p) && (filter() !== "disabled" || !p.enabled)}>
+        <Options owner="local-packages" />
+      </LocalPackages>
+      <For each={sections}>{section => {
+        const ids = createMemo(() => section.ids.filter(visible));
+        return <Show when={ids().length}><Group title={section.title}>
+          <For each={ids()}>{id => <ExtensionSetting id={id} />}</For>
+        </Group></Show>;
+      }}</For>
+      <Show when={!counts()[filter()] && !showPackages()}>
+        <div class="catalog-empty" role="status">{tr("No matching extensions")}
+          <button type="button" class="btn small" onClick={reset}>{tr("Clear filters")}</button>
+        </div>
+      </Show>
     </>
   );
 }

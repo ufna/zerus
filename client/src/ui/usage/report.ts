@@ -1,3 +1,5 @@
+import { providerName, type ProviderId } from "../../extensions/providerPresentation";
+
 // Display order is also the wire order. Reasoning is a subset of Output.
 export const dimensions = ["account", "session", "project", "machine", "provider", "model"] as const;
 export type Dimension = (typeof dimensions)[number];
@@ -156,16 +158,10 @@ const search = (names: Names, l: Label, term: string) =>
     .toLowerCase()
     .includes(term.trim().toLowerCase());
 
-export const providers: Record<string, string> = {
-  codex: "Codex",
-  claude: "Claude",
-  agy: "Antigravity",
-  kimi: "Kimi",
-  dsh: "DeepSeek",
-  qwen: "Qwen Code",
-  hermes: "Hermes",
-  opencode: "OpenCode",
-};
+// Reports have their own supported categories and use two shorter names.
+const reportIds = ["codex", "claude", "agy", "kimi", "dsh", "qwen", "hermes", "opencode"] as const satisfies readonly ProviderId[];
+const short: Partial<Record<ProviderId, string>> = { agy: "Antigravity", hermes: "Hermes" };
+export const providers: Record<string, string> = Object.fromEntries(reportIds.map(id => [id, short[id] ?? providerName(id)]));
 export function accountName(label: Label, aliases?: Query["aliases"]): Label {
   const name = label.original ?? label.name;
   const alias = aliases?.[label.id];

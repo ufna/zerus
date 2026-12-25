@@ -35,6 +35,7 @@ export function SettingsScreen() {
   const current = createMemo(() => sections().find(s => s.id === section()) ?? sections()[0]);
   const index = createMemo(() => settingsIndex(sections(), tr));
   const results = createMemo(() => index()(query()));
+  const [destination, setDestination] = createSignal<SettingsResult>();
   const [focused, setFocused] = createSignal<SectionId>();
   const activeTab = () => nav.querySelector<HTMLButtonElement>(`#set-nav-${current().id}`);
   const reveal = () => activeTab()?.scrollIntoView?.({ block: "nearest", behavior: "instant" });
@@ -65,6 +66,7 @@ export function SettingsScreen() {
     if (previous === undefined && returning) return;
     if (previous === id) current().refresh?.();
     setFocused(undefined);
+    setDestination(undefined);
     leaveSearch();
     reset();
     queueMicrotask(reveal);
@@ -87,6 +89,7 @@ export function SettingsScreen() {
     if (!result) return;
     const { section: target, anchor } = result;
     select(target.id);
+    setDestination({ ...result });
     queueMicrotask(() => {
       if (!scroller.isConnected || section() !== target.id) return;
       activeTab()?.focus({ preventScroll: true });
@@ -163,7 +166,7 @@ export function SettingsScreen() {
       </CatalogSidebar>
       <div class="catalog-detail set-scroll" ref={scroller} id="set-content" role={filtering() ? "region" : "tabpanel"}
         aria-label={filtering() ? tr(current().label) : undefined} aria-labelledby={filtering() ? undefined : `set-nav-${current().id}`}>
-        <div class="set-content"><Dynamic component={current().component} /></div>
+        <div class="set-content"><Dynamic component={current().component} reveal={destination()?.section.id === current().id ? destination() : undefined} /></div>
       </div>
     </div>
   );

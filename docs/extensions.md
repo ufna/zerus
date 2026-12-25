@@ -8,7 +8,24 @@ package code.
 
 ## What a person can change
 
-Open **Settings → Extensions**. Built-in switches default to on. The desktop
+Open **Settings → Extensions**, or choose **Manage extensions** in
+**Settings → Agents**. The manager lists the provider adapters in this
+build, optional built-in features and local packages. Search by name,
+capability or ID. For example, search for `provider.codex` to see the
+Codex adapter or `ACP` to compare transports. The counts follow the search.
+**Disabled** shows optional features and installed packages that are off.
+An installed package and a built-in can have the same ID. They remain
+separate entries with different controls.
+
+Expand a provider to see its registered capabilities. **Open accounts**
+opens the Accounts page filtered to that provider across computers.
+Grok Build shares the Cursor account group. Claude links to its backend
+preferences. Preview providers link to the existing agent controls,
+including their confirmation rules. Browsing adapters performs no agent
+probes or account reads. Check Accounts for actual installation and sign-in
+on each computer. The native adapters stay available to existing sessions.
+
+Optional built-in switches default to on. The desktop
 waits for its initial settings read before activating the features. If the
 read fails, the switches stay unavailable. Session controls remain available.
 Changing a switch affects this client immediately.
@@ -25,6 +42,8 @@ Changing a switch affects this client immediately.
 | Machines in Overview | Removes the cards, details and fast metrics subscription | Ordinary session updates, the Machines page and reconnect for unavailable computers |
 | Account limits in Overview | Removes the limits panel, dialog and shortcut. Releases the Overview account reader. | Accounts, session rows and other independent account readers |
 | Processes tab | Hides the tab, links and running commands menu. Releases the process reader. | The separate Processes preference, background commands and accepted Stop requests |
+| Claude loops in the side panel | Removes the scheduled jobs card from Plan & agents and cancels its display timer | Scheduled jobs and Terminal |
+| Request usage and context | Removes the usage and context breakdown from Details | Collection, history and notices about deferred external results |
 | Voice and video recording buttons | Hides idle recording shortcuts and stops probing video support | Active recording controls, review, recovery, confirmation and delivery |
 | Task links in Activity | Removes the current assignments strip and links on dispatch messages | Message text, task board, assignment and attempt state |
 | Image previews in Task View | Removes thumbnails and queued preview requests | Attachment names, explicit Open actions and draft attachments |
@@ -402,6 +421,26 @@ creates no permanent live subscription. Untrusted processors, a general
 background event feed and automated actions remain out of scope.
 
 ## Provider contracts on the owning computer
+
+The [desktop inventory](../client/src/extensions/provider-adapters.json)
+describes the adapter capabilities shipped with the source build.
+The [inventory test](../src/state/provider_inventory.rs) enumerates the
+actual Rust registrations for model catalogs, defaults, launch options,
+public history, ACP and native bindings. It rejects duplicate registrations
+and drift. After changing a registry, run the following command and review
+the JSON it prints. Update the inventory and the client capability descriptions
+as needed, then rerun the test.
+
+```sh
+cargo test --locked --bin hgs -- --exact state::provider_inventory::desktop_matches_registrations --nocapture
+```
+
+The [presentation registry](../client/src/extensions/providerPresentation.ts)
+supplies desktop names, badge identities and New session ordering. It keeps
+the `dsh` command ID distinct from its `deepseek` badge. Switch and Teams
+retain their own eligibility checks. Only the DeepSeek and OpenCode routes
+in the [native binding registry](../src/state/provider_binding.rs) resolve
+their saved identifiers through that store.
 
 The [model catalog registry](../src/state/effort/providers/mod.rs) selects
 an exact provider ID for Claude, Codex or Kimi. The session layer resolves

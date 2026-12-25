@@ -20,9 +20,11 @@ impl Provider {
     pub(crate) const CLAUDE: Self = Self("provider.claude");
     pub(crate) const CODEX: Self = Self("provider.codex");
     pub(crate) const CURSOR: Self = Self("provider.cursor");
+    pub(crate) const DSH: Self = Self("provider.dsh");
     pub(crate) const GROK: Self = Self("provider.grok");
     pub(crate) const HERMES: Self = Self("provider.hermes");
     pub(crate) const KIMI: Self = Self("provider.kimi");
+    pub(crate) const OPENCODE: Self = Self("provider.opencode");
     pub(crate) const QWEN: Self = Self("provider.qwen");
 
     pub(crate) fn matches(self, name: &str) -> bool {

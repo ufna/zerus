@@ -2,6 +2,7 @@ import type { JSX } from "solid-js";
 import { ICONS } from "./icons.generated";
 import { QT_ICONS, ZERUS_PETAL } from "./qt-icons";
 import type { AgentKind } from "../sessions/types";
+export { AGENT_LABEL } from "../../extensions/providerPresentation";
 
 // Static SVG markup: an icon costs one element and no reactive bookkeeping,
 // which matters in virtualized lists that mount rows while scrolling.
@@ -23,20 +24,6 @@ const AGENT_GLYPHS: Record<AgentKind, string> = {
   agy: `<path d="M3 18l6-9a3.6 3.6 0 0 1 6 0l6 9"/>`,
   unknown: `<path d="M7 8a5 5 0 1 1 8 4c-2 1-3 2-3 4M12 20h.01"/>`,
   sh: QT_ICONS.terminal.body,
-};
-
-export const AGENT_LABEL: Record<AgentKind, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  kimi: "Kimi",
-  cursor: "Cursor",
-  qwen: "Qwen Code",
-  hermes: "Hermes Agent",
-  deepseek: "DeepSeek",
-  opencode: "OpenCode",
-  agy: "Google Antigravity",
-  unknown: "Unknown",
-  sh: "Shell",
 };
 
 // Lucide names used across the mockup that mean the same thing as a Qt glyph.

@@ -29,7 +29,7 @@ import { tr, trNoop } from "../../i18n";
 import { accountsPage } from "../../store/accounts";
 import { openFilterAccounts } from "../../store/accountFilters";
 import { sessionUsageView } from "./session-usage-ui";
-import { SessionUsageBreakdown } from "./SessionUsageBreakdown";
+import { inspectorCards } from "./inspector-cards";
 import { InspectorCard as Card } from "./InspectorCard";
 import { composer } from "../../store/composer";
 import * as bridge from "../../bridge";
@@ -37,11 +37,10 @@ import { eventTimeOf } from "../lib/dates";
 import { OpenCodeContextActions } from "./OpenCodeContextActions";
 import "../styles/inspector.css";
 import { InspectorQueue } from "./InspectorQueue";
-import { claudeLoopRows, type ClaudeLoop } from "./claude-loops";
+import { claudeLoopRows } from "./claude-loops";
 import { useNow } from "../../store/latest";
 import { activity } from "../../store/session";
 import { terminal } from "../../store/terminal";
-import { zonedTimeOf } from "../lib/dates";
 
 // Keep the always-visible badge eager; load the board only when its tab opens.
 const TasksPanel = lazy(() => import("../screens/Tasks").then((module) => ({ default: module.TasksPanel })));
@@ -105,51 +104,21 @@ function Subagents(props: { session: Session | undefined; online: boolean }) {
     </div>
   </Show>;
 }
-function ClaudeLoops() {
-  const clock = useNow(1000);
-  const row = () => selected();
-  const inspection = () => activity.target()?.id === row()?.key ? activity.currentSummary() : undefined;
-  const readLoops = (at: number) => {
-    const s = row();
-    return claudeLoopRows(s, inspection(), !!s && !computerOffline(s.computer) && !subagentOpen(), at);
-  };
-  const loops = createMemo(() => readLoops(clock()), undefined, {
-    equals: (a, b) => a.length === b.length && a.every((job, i) =>
-      job.id === b[i].id && job.scope === b[i].scope && job.nextAt === b[i].nextAt && job.mode === b[i].mode),
-  });
-  const available = () => {
-    const s = row();
-    return !!s && hasTerminal(s, detailsFromInspection(inspection()));
-  };
-  const handoff = (shown: ClaudeLoop) => {
-    if (!available() || !readLoops(Date.now() / 1000).some((current) =>
-      current.scope === shown.scope && current.id === shown.id && current.mode === shown.mode && current.nextAt === shown.nextAt)) return;
-    notify("info", tr("Ask Claude in Terminal to run CronDelete for job %1.", shown.id), true);
-    terminal.opened();
-    setDetailTab("terminal");
-  };
-  return <Show when={loops().length}>
-    <Card id="plan-claude-loops" title={tr("Claude loops")}>
-      <For each={loops()}>{(job) => <>
-        <Row icon="clock" label={job.mode === "fixed" ? tr("Fixed interval") : tr("Dynamic wakeup")}>
-          <code>{job.id}</code>
-        </Row>
-        <div class="irow">
-          <span class="irow-val">{job.nextAt === null ? tr("Next run unavailable") : tr("Next run %1", zonedTimeOf(new Date(job.nextAt * 1000)))}</span>
-          <button type="button" class="btn small" disabled={!available()}
-            title={!available() ? tr("Terminal is unavailable for this session.") : undefined}
-            aria-label={tr("Stop loop %1 in Terminal", job.id)} onClick={() => handoff(job)}>{tr("Stop in Terminal")}</button>
-        </div>
-      </>}</For>
-    </Card>
-  </Show>;
-}
 function PlanAgents() {
   const s = selected, plan = createMemo(() => sessionPlan(raw())), goal = createMemo(() => sessionGoal(raw()));
   const online = () => !!s() && !computerOffline(s()!.computer);
+  const inspection = () => activity.target()?.id === s()?.key ? activity.currentSummary() : undefined;
+  const jobs = (at: number) => claudeLoopRows(s(), inspection(), online() && !subagentOpen(), at);
+  const handoff = (id: string) => {
+    notify("info", tr("Ask Claude in Terminal to run CronDelete for job %1.", id), true);
+    terminal.opened();
+    setDetailTab("terminal");
+  };
   return <div class="insp-body">
     <InspectorQueue />
-    <ClaudeLoops />
+    <Show when={s()?.agent === "claude" && online() && !subagentOpen()}>
+      <inspectorCards.loops jobs={jobs} available={!!s() && hasTerminal(s()!, detailsFromInspection(inspection()))} handoff={handoff} />
+    </Show>
     <Card id="plan-main" title={tr("Main agent")} aside={<span class="accent">{s() ? captionText(s()!.caption) : tr("Not reported")}</span>}><Row icon="activity" label={tr("status")}>{s() ? captionText(s()!.caption) : tr("Not reported")}</Row><Row icon="terminal" label={tr("action")} mono title={s()?.summary}>{s()?.summary || tr("Not reported")}</Row></Card>
     <Show when={goal().objective}><Card id="plan-goal" title={tr("Goal")} aside={<span class="muted">{goal().status === "active" ? tr("Pursuing goal") : goal().status}</span>}><p class="icard-text">{goal().objective}</p><Show when={goal().completion}><div class="hint">{tr("Reported by the agent. Completion: %1", goal().completion!)}</div></Show></Card></Show>
     <Show when={plan().length}><Card id="plan-tasks" title={tr("Tasks")} aside={<span class="dim">{tr("%1 of %2 completed (last recorded)", plan().filter((p) => p.status === "completed").length, plan().length)}</span>}><For each={plan()}>{(p) => <Row icon={p.status === "completed" ? "check" : "circle-dot"} label={p.status === "completed" ? tr("Done") : p.status === "in_progress" ? tr("In progress") : tr("To do")}>{p.title}</Row>}</For></Card></Show>
@@ -158,6 +127,21 @@ function PlanAgents() {
     </Card>
   </div>;
 }
+// A deferred external result is operational state. It stays visible even
+// without the optional usage projection or with its card collapsed.
+function DeferredResults(props: { wait: unknown }) {
+  const holds = createMemo(() => {
+    const items = object(props.wait).items;
+    return Array.isArray(items) ? items.slice(0, 4).map(object).flatMap((item) =>
+      item.external_delivery === "budget_deferred" && typeof item.external_hold_reason === "string"
+        ? [{ label: typeof item.label === "string" ? item.label : tr("External job"), reason: item.external_hold_reason }]
+        : []) : [];
+  });
+  return <For each={holds()}>{hold =>
+    <div class="hint" style={{ "overflow-wrap": "anywhere" }}>{tr("Deferred external result: %1", hold.label)} {hold.reason}</div>
+  }</For>;
+}
+
 function Details() {
   const s = () => selected()!;
   const details = () => detailsFor(s(), !computerOffline(s().computer), followedFor(s().key));
@@ -418,7 +402,8 @@ function Details() {
       <tr class="copyable" tabindex="0" role="button" title={tr("Click to copy")} aria-label={tr("Copy %1: %2", label, val)} onClick={() => void copyValue(val)}
         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void copyValue(val); } }}><td>{label}</td><td class="tabular"><span class="u-val">{val}<CopyMark /></span></td></tr></Show>}</For></tbody></table><Show when={usage().costNote}><div class="hint">{usage().costNote}</div></Show><div class="hint">{usage().footer}</div></Show>
     </Card>
-    <SessionUsageBreakdown usage={object(raw()).session_usage} wait={object(raw()).coordination_wait} />
+    <DeferredResults wait={object(raw()).coordination_wait} />
+    <inspectorCards.usage usage={object(raw()).session_usage} />
     <Show when={!subagentOpen()}><div class="insp-foot"><span class="muted" title={context()?.tooltip}>{tr("Context: %1", context()?.text || tr("Not reported"))}</span><span class="grow" />
       <Show when={isOpenCode()} fallback={<button class="btn small" title={clear()?.reason || undefined} disabled={!clear()?.enabled} onClick={() => composer.openClear()}>{clear()?.running ? tr("Clearing…") : tr("Clear session…")}</button>}>
         <OpenCodeContextActions row={s()} details={details()} offline={computerOffline(s().computer)} busy={updating(s().computer, s().name)} />

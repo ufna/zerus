@@ -183,3 +183,18 @@ it.each(["en", "ru"] as const)("shows enabled Antigravity terminal accounts with
   expect(host.querySelector(".acct-add")).toBeNull();
 
 });
+
+it("opens a provider from Extensions with stale machine and profile scopes cleared", () => {
+  accounts.setRequestedProfile("stale");
+  accounts.targetAccountMachine("other");
+  accounts.targetAccountProvider("codex");
+  const host = show(usageOf({ provider: "dsh", status: "configured" }));
+  expect(accounts.accountMachine()).toBe("*");
+  expect(accounts.requestedProfile()).toBeUndefined();
+  expect(host.querySelector(".acct-provider-filter")?.textContent).toContain("Codex");
+  expect(host.querySelector(".acct-row")).toBeNull();
+  expect(accounts.takeAccountProvider()).toBeUndefined();
+  accounts.targetAccountProvider("kimi");
+  accounts.targetAccountMachine("*");
+  expect(accounts.takeAccountProvider()).toBeUndefined();
+});

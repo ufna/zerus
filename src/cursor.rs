@@ -10,6 +10,8 @@ use std::{
 pub(crate) const FALLBACK: &str = "This Cursor CLI has no verified ACP transport. Use Terminal; Activity and UI answers are unavailable.";
 
 mod adapters;
+#[cfg(test)]
+pub(crate) use adapters::registered as registered_adapters;
 pub(crate) use adapters::VerifiedAcp;
 
 pub(crate) const CURSOR: &str = "native-cursor";

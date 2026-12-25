@@ -4,6 +4,7 @@ import { platform } from "../../../store/shortcuts";
 import { openPriority, setPage } from "../../../store/ui";
 import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
+import { providerAdapters } from "../../../extensions/providerAdapters";
 import { ExtensionsSection } from "./Extensions";
 import { extensionOptions, optionIds } from "../../../extensions/options";
 import { extensionIds, extensions, extensionsReady } from "../../../extensions/registry";
@@ -36,14 +37,14 @@ export interface Section {
   group: string;
   label: string;
   icon: string;
-  component: () => JSX.Element;
+  component: (props: { reveal?: { anchor?: string } }) => JSX.Element;
   visible?: () => boolean;
   /** Initial reads belong to the component. Only re-read on an explicit reopen. */
   refresh?: () => void;
   topics: readonly Topic[];
 }
 
-interface Topic { label: string; anchor?: string; aliases?: string; visible?: () => boolean }
+interface Topic { label: string; anchor?: string; aliases?: string; secondary?: boolean; visible?: () => boolean }
 const topic = (label: string, anchor?: string, aliases?: string): Topic => ({ label, anchor, aliases });
 
 const ui = trNoop("Interface");
@@ -81,6 +82,8 @@ export const SECTIONS: readonly Section[] = [
   ] },
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
+      topic(trNoop("Provider adapters"), "provider-adapters", trNoop("Plugins and integrations")),
+      ...providerAdapters.map(p => ({ ...topic(p.label, p.id, [p.id, ...p.capabilities].join(" ")), secondary: true })),
       ...extensionIds.map(id => topic(extensions[id].label, id)),
       ...optionIds.map(id => topic(extensionOptions[id].label, id))],
   },

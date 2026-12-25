@@ -3,11 +3,12 @@
 import type { Account, Usage } from "../../types";
 import type { ActionRow } from "./actions-ui";
 import { tr } from "../../i18n";
+import { providerName } from "../../extensions/providerPresentation";
 
 export const SWITCH_AGENTS = ["claude", "codex", "kimi"] as const;
 
-const LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", kimi: "Kimi" };
-export const agentLabel = (agent: string | undefined): string => LABELS[agent ?? ""] ?? agent ?? "";
+export const agentLabel = (agent: string | undefined): string =>
+  agent && SWITCH_AGENTS.some(id => id === agent) ? providerName(agent) : agent ?? "";
 
 /** A tracked Claude, Codex or Kimi session with a conversation, on a reachable computer. */
 export function switchAvailable(row: Pick<ActionRow, "cmd" | "tracked" | "state" | "conversationId">, online: boolean, busy: boolean): boolean {

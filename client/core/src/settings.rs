@@ -346,6 +346,8 @@ pub const KEYS: &[Key] = &[
     client("extensions/overview.account-limits", Kind::Flag(true)),
     client("extensions/activity.tool-media", Kind::Flag(true)),
     client("extensions/session.processes", Kind::Flag(true)),
+    client("extensions/session.claude-loops", Kind::Flag(true)),
+    client("extensions/session.usage-breakdown", Kind::Flag(true)),
     client("extensions/composer.recording", Kind::Flag(true)),
     client("extensions/activity.task-links", Kind::Flag(true)),
     client("extensions/tasks.image-previews", Kind::Flag(true)),

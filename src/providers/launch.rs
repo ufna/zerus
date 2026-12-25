@@ -49,6 +49,11 @@ pub(crate) fn get(agent: &str) -> Option<&'static Options> {
         .find(|options| options.provider.matches(agent))
 }
 
+#[cfg(test)]
+pub(crate) fn registered() -> impl Iterator<Item = Provider> {
+    BUILTINS.iter().map(|options| options.provider)
+}
+
 pub(crate) fn model(value: &str) -> [String; 2] {
     ["--model".into(), value.into()]
 }

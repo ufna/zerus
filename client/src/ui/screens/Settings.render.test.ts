@@ -10,6 +10,7 @@ import { available, openSettings, resolveSection, section, setSection } from "./
 import { settingsIndex } from "./settings/search";
 import { keys, nativeText } from "../../store/shortcuts";
 import { modelServers } from "../../store/modelServers";
+import { agentPreviews } from "../../store/agyPreview";
 import { teams } from "../../store/teams";
 import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
 import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
@@ -311,4 +312,72 @@ it("restores a window search, opens a direct destination and can go back to resu
   expect((find(".set-sidebar input") as HTMLInputElement).value).toBe("worktree");
   key(find(".set-sidebar input"), "Escape");
   expect(find(".set-result")).toBeNull();
+});
+
+it("discovers provider adapters and their real capabilities without activation controls", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  const search = find(".extension-tools input");
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".adapter-row")].map(e => e.dataset.setting);
+  expect(rows()).toEqual(["provider.codex", "provider.claude", "provider.kimi", "provider.qwen", "provider.hermes",
+    "provider.cursor", "provider.agy", "provider.dsh", "provider.opencode", "provider.grok"]);
+  find("[data-filter=providers]").click();
+  expect(find(".extension-setting")).toBeNull();
+  expect(find(".adapter-row [role=switch]")).toBeNull();
+  type(search, "ACP");
+  expect(rows()).toEqual(["provider.cursor", "provider.grok"]);
+  type(search, "Model catalog");
+  expect(rows()).toEqual(["provider.codex", "provider.claude", "provider.kimi"]);
+  type(search, "provider.kimi");
+  expect(rows()).toEqual(["provider.kimi"]);
+  find(".adapter-toggle").click();
+  expect(find(".adapter-info").textContent).toContain("Message history");
+  expect(find(".adapter-info").textContent).not.toContain("Launch options");
+  type(search, "no-such-extension");
+  expect(find("#set-content .catalog-empty").textContent).toContain("No matching extensions");
+  type(find(".set-sidebar input"), "provider.grok");
+  find(".set-result").click();
+  await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("provider.grok"));
+  expect(find("[data-found] .adapter-info").textContent).toContain("Cursor account group");
+  expect((find(".extension-tools input") as HTMLInputElement).value).toBe("");
+  expect(find(".extension-setting")).toBeTruthy();
+});
+
+it("finds disabled features, their options and exact destinations under restrictive filters", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  const search = find(".extension-tools input");
+  type(search, "Machine cards per page");
+  expect(find('.extension-setting').dataset.setting).toBe("overview.machines");
+  try {
+    await setExtensionEnabled("overview.machines", false);
+    find("[data-filter=disabled]").click();
+    expect(find(".adapter-row")).toBeNull();
+    find(".extension-setting button").click();
+    await vi.waitFor(() => expect(find(".extension-setting")).toBeNull());
+    expect(extensionEnabled("overview.machines")).toBe(true);
+    type(find(".set-sidebar input"), "Claude loops in the side panel");
+    find(".set-result").click();
+    await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("session.claude-loops"));
+  } finally { await setExtensionEnabled("overview.machines", true); }
+});
+
+it("opens a provider from another section without probing agents, then routes explicit setup", async () => {
+  await settingsReady;
+  const probes = Object.values(agentPreviews).map(agent => vi.spyOn(agent, "recheck"));
+  mount();
+  type(find(".set-sidebar input"), "provider.qwen");
+  find(".set-result").click();
+  await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("provider.qwen"));
+  const preview = find("[data-found] .adapter-info button:last-child");
+  expect(preview.textContent).toBe("Manage agent previews");
+  for (const probe of probes) expect(probe).not.toHaveBeenCalled();
+  preview.click();
+  expect(section()).toBe("agents");
+  expect(find("#set-qwen-preview")).toBeTruthy();
+  find("#set-content .set-actions button").click();
+  expect(section()).toBe("extensions");
+  expect(find("[data-setting='provider.qwen']")).toBeTruthy();
 });
