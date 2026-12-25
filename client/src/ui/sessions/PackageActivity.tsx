@@ -7,7 +7,8 @@ import { toast } from "../../store/notices";
 import { settingsAvailable } from "../../store/settings";
 import { clockOf, dayMonth } from "../lib/dates";
 import { InspectorCard } from "./InspectorCard";
-import { ActivityCounts, RetainedActivity, type HistoryInput } from "./RetainedActivity";
+import { ActivityCounts } from "./RetainedCounts";
+import { RetainedActivity, type HistoryInput } from "./RetainedActivity";
 import { counters, Sources, type CardInput } from "./SessionPackageCards";
 
 function Counts(props: { value: ActivityBreakdown; saved?: boolean }) {

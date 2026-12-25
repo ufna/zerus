@@ -178,7 +178,7 @@ pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i3
     if activity {
         let input = crate::state::without_bom(&bytes);
         let reply = match job {
-            Some(verb) => crate::state::activity_summary_job(verb, input).map_err(bad)?,
+            Some(verb) => crate::state::activity_summary_job(verb, input)?,
             None => crate::state::activity_summary(input)?,
         };
         println!("{reply}");

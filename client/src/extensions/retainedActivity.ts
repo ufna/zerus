@@ -17,9 +17,11 @@ export type Report = {
   breakdown?: Omit<ActivityBreakdown, "truncated">;
 };
 
-type Failure = "unsupported" | "stale" | "busy" | "unavailable";
+export type Failure = "unsupported" | "stale" | "busy" | "unavailable";
+export const retainedFailure = (reason: unknown): Failure =>
+  reason === "stale" || reason === "unsupported" || reason === "busy" ? reason : "unavailable";
 type State = { busy?: boolean; error?: Failure; totals?: Report; checkpoint?: string };
-type Source = {
+export type RetainedSource = {
   selection: RetainedSelection;
   id: string;
   revision: number;
@@ -30,7 +32,7 @@ type Source = {
 
 // Use only the package viewer's existing, native-validated snapshot. The
 // native command independently verifies the selected run and package.
-function source(selection: RetainedSelection, id: string): Source | undefined {
+function source(selection: RetainedSelection, id: string): RetainedSource | undefined {
   if (!validPackageId(id) || packages.saving()) return;
   const snapshot = packages.snapshot();
   const item = snapshot?.packages.find(p => p.manifest.id === id);
@@ -53,9 +55,9 @@ function source(selection: RetainedSelection, id: string): Source | undefined {
   if (groups || breakdown) return { selection, id, revision: snapshot.revision, digest, groups, breakdown };
 }
 
-const base = ["schema", "scope", "package_digest", "rows", "malformed", "oversized", "excluded", "partial", "checkpoint"];
+const base = ["schema", "scope", "package_digest", "rows", "malformed", "oversized", "excluded", "partial"];
 const categories = ["prompts", "replies", "tools", "other"] as const;
-const counter = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 1024;
+const counter = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value) &&
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -74,23 +76,18 @@ function add<K extends string>(keys: readonly K[], raw: unknown, expected: numbe
   if (sum === expected) return next;
 }
 
-// Accept an entire page or discard the prefix. Neither extra fields nor
-// aggregate values from another projection can enter the displayed report.
-function accumulate(target: Source, prior: State, page: unknown): State | undefined {
-  const keys = [...base];
+// Both paths validate the same partitions. Manual pages extend a verified
+// prefix, whereas a saved job always carries the complete totals so far.
+export function retainedCounts(target: RetainedSource, page: unknown, extra: readonly string[], prev?: Report): Report | undefined {
+  const keys = [...base, ...extra];
   if (target.groups) keys.push("groups", "ungrouped");
   if (target.breakdown) keys.push("breakdown");
   if (!exact(page, keys) || page.schema !== 2 || page.scope !== "retained_activity" ||
       page.package_digest !== target.digest) return;
-  const { rows, malformed, oversized, excluded, partial, checkpoint } = page;
+  const { rows, malformed, oversized, excluded, partial } = page;
   if (!counter(rows) || !counter(malformed) || !counter(oversized) || !counter(excluded) ||
       partial !== (malformed > 0 || oversized > 0)) return;
-  // Keep the cursor opaque. Its native positions can exceed JS safe integers.
-  if (!rows && (prior.checkpoint || checkpoint !== null)) return;
-  if (checkpoint !== null && (typeof checkpoint !== "string" || !checkpoint.trim() ||
-      checkpoint.length > 512 || new TextEncoder().encode(checkpoint).length > 512 || checkpoint === prior.checkpoint)) return;
   const valid = rows - malformed - oversized - excluded;
-  const prev = prior.totals;
   const totals: Report = {
     rows: (prev?.rows ?? 0) + rows,
     malformed: (prev?.malformed ?? 0) + malformed,
@@ -109,10 +106,21 @@ function accumulate(target: Source, prior: State, page: unknown): State | undefi
     totals.breakdown = add(categories, page.breakdown, valid, prev?.breakdown);
     if (!totals.breakdown) return;
   }
-  return { totals, checkpoint: checkpoint ?? undefined };
+  return totals;
 }
 
-export function createRetainedReport(selection: () => RetainedSelection | undefined, id: () => string) {
+function accumulate(target: RetainedSource, prior: State, page: unknown): State | undefined {
+  if (!page || typeof page !== "object" || !("rows" in page) || !("checkpoint" in page)) return;
+  const { rows, checkpoint } = page;
+  if (!counter(rows) || rows > 1024 || (!rows && (prior.checkpoint || checkpoint !== null))) return;
+  // Keep the cursor opaque. Its native positions can exceed JS safe integers.
+  if (checkpoint !== null && (typeof checkpoint !== "string" || !checkpoint.trim() ||
+      checkpoint.length > 512 || new TextEncoder().encode(checkpoint).length > 512 || checkpoint === prior.checkpoint)) return;
+  const totals = retainedCounts(target, page, ["checkpoint"], prior.totals);
+  if (totals) return { totals, checkpoint: checkpoint ?? undefined };
+}
+
+export function createRetainedSource(selection: () => RetainedSelection | undefined, id: () => string) {
   const selected = createMemo(() => {
     const row = inTauri() && selection();
     if (!row) return;
@@ -123,13 +131,17 @@ export function createRetainedReport(selection: () => RetainedSelection | undefi
     equals: (a, b) => a === b || !!a && !!b && a.name === b.name && a.session_id === b.session_id &&
       a.run_id === b.run_id && a.conversation_id === b.conversation_id,
   });
-  const target = createMemo(() => {
+  return createMemo(() => {
     const current = selected();
     return current && source(current, id());
   }, undefined, {
     equals: (a, b) => a === b || !!a && !!b && a.selection === b.selection &&
       a.id === b.id && a.revision === b.revision && a.digest === b.digest,
   });
+}
+
+export function createRetainedReport(selection: () => RetainedSelection | undefined, id: () => string) {
+  const target = createRetainedSource(selection, id);
   const [state, setState] = createSignal<State>({});
   const reset = () => { setState({}); };
   let alive = true;
@@ -155,7 +167,7 @@ export function createRetainedReport(selection: () => RetainedSelection | undefi
     } catch (reason) {
       if (!active()) return;
       if (reason === "busy") setState({ ...prior, error: "busy" });
-      else setState({ error: reason === "stale" || reason === "unsupported" ? reason : "unavailable" });
+      else setState({ error: retainedFailure(reason) });
     }
   }
 

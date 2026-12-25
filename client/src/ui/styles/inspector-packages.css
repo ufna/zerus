@@ -33,10 +33,18 @@
   .ipkg-rules summary { cursor: pointer; color: var(--z-color-muted); }
   .ipkg-rules > div { display: grid; margin: 6px 0; }
   .ipkg-rules code, .ipkg-rules p { color: var(--z-color-muted); }
-  .ipkg-retained { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--z-color-divider); overflow-wrap: anywhere; }
-  .ipkg-retained summary { cursor: pointer; font-weight: 600; }
-  .ipkg-retained p { margin: 6px 0; font-size: var(--fs-xs); color: var(--z-color-muted); }
+  :is(.ipkg-retained, .ipkg-job) { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--z-color-divider); overflow-wrap: anywhere; }
+  :is(.ipkg-retained, .ipkg-job) summary { cursor: pointer; font-weight: 600; }
+  :is(.ipkg-retained, .ipkg-job) p { margin: 6px 0; font-size: var(--fs-xs); color: var(--z-color-muted); }
   .ipkg-retained-status { margin: 10px 0 8px; font-weight: 600; }
-  .ipkg-retained .ipkg-groups dt { flex-basis: 70%; }
-  .ipkg-retained .warn { margin-top: 6px; font-size: var(--fs-xs); }
+  :is(.ipkg-retained, .ipkg-job) .ipkg-groups dt { flex-basis: 70%; }
+  :is(.ipkg-retained, .ipkg-job) .warn { margin-top: 6px; font-size: var(--fs-xs); }
+  .ipkg-job .ipkg-snapshot-actions {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr));
+  }
+  .ipkg-job .ipkg-snapshot-actions > span,
+  .ipkg-job .ipkg-snapshot-actions > .primary { grid-column: 1 / -1; }
+  .ipkg-job .ipkg-snapshot-actions .btn {
+    white-space: normal; height: auto; min-height: var(--control-h); padding: 5px 8px; line-height: 1.3;
+  }
 }

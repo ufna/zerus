@@ -1,6 +1,9 @@
-//! One explicit local read. The renderer selects an installed grant, never a
-//! manifest, route or command. No job is started or resumed by this bridge.
+//! Explicit local Activity reads and saved reports. The renderer selects
+//! an installed grant, never a manifest, route, job ID or command line.
+mod job;
+
 use super::{Manifest, Packages, MAX_ID_BYTES, MAX_REVISION};
+use job::Job;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -32,7 +35,6 @@ struct Request {
     revision: u64,
     id: String,
     digest: String,
-    checkpoint: Option<String>,
 }
 
 fn digest(value: &str) -> bool {
@@ -117,15 +119,21 @@ impl Request {
             .ok_or(STALE)
     }
 
-    fn input(&self, manifest: &Manifest, cursor: Option<&Cursor>) -> Read<Vec<u8>> {
+    fn input(&self, manifest: &Manifest, operation: &Operation) -> Read<Vec<u8>> {
         let mut input = json!({
             "schema":2, "name":self.name, "session_id":self.session_id,
-            "run_id":self.run_id, "conversation_id":self.conversation_id,
-            "package_json":serde_json::to_string(manifest).map_err(|_| UNAVAILABLE)?,
-            "max_pages":PAGES
+            "package_json":serde_json::to_string(manifest).map_err(|_| UNAVAILABLE)?
         });
-        if let Some(cursor) = cursor {
-            input["checkpoint"] = json!(cursor);
+        match operation {
+            Operation::Page(cursor) => {
+                input["run_id"] = json!(self.run_id);
+                input["conversation_id"] = json!(self.conversation_id);
+                input["max_pages"] = json!(PAGES);
+                if let Some(cursor) = cursor {
+                    input["checkpoint"] = json!(cursor);
+                }
+            }
+            Operation::Job(job) => input["view"] = job.view(self),
         }
         let bytes = serde_json::to_vec(&input).map_err(|_| UNAVAILABLE)?;
         if bytes.len() > LIMIT {
@@ -134,9 +142,8 @@ impl Request {
         Ok(bytes)
     }
 
-    fn project(&self, manifest: &Manifest, previous: Option<&Cursor>, bytes: &[u8]) -> Read<Value> {
-        let source: Value = serde_json::from_slice(bytes).map_err(|_| UNAVAILABLE)?;
-        let count = |v: &Value| v.as_u64().filter(|n| *n <= PAGES * 128).ok_or(UNAVAILABLE);
+    fn counters(&self, manifest: &Manifest, source: &Value, limit: u64) -> Read<Value> {
+        let count = |v: &Value| v.as_u64().filter(|n| *n <= limit).ok_or(UNAVAILABLE);
         let rows = count(&source["rows"])?;
         let malformed = count(&source["malformed"])?;
         let oversized = count(&source["oversized"])?;
@@ -147,7 +154,7 @@ impl Request {
         let mut reply = json!({
             "schema":2, "scope":"retained_activity", "package_digest":self.digest, "rows":rows,
             "partial":malformed + oversized > 0, "malformed":malformed, "oversized":oversized,
-            "excluded":excluded, "checkpoint":null
+            "excluded":excluded
         });
         for item in manifest.contributions() {
             match (item.query.as_str(), &item.rules) {
@@ -177,6 +184,14 @@ impl Request {
                 _ => {}
             }
         }
+        Ok(reply)
+    }
+
+    fn project(&self, manifest: &Manifest, previous: Option<&Cursor>, bytes: &[u8]) -> Read<Value> {
+        let source: Value = serde_json::from_slice(bytes).map_err(|_| UNAVAILABLE)?;
+        let mut reply = self.counters(manifest, &source, PAGES * 128)?;
+        let rows = source["rows"].as_u64().ok_or(UNAVAILABLE)?;
+        reply["checkpoint"] = Value::Null;
         if let Some(previous) = previous {
             if rows == 0 || previous.through - previous.after < rows as i64 {
                 return Err(UNAVAILABLE);
@@ -208,19 +223,53 @@ impl Request {
     }
 }
 
-fn page(
+enum Operation {
+    Page(Option<Cursor>),
+    Job(Job),
+}
+
+impl Operation {
+    fn page(mut value: Value) -> Read<(Request, Self)> {
+        let cursor = match value
+            .as_object_mut()
+            .ok_or(UNAVAILABLE)?
+            .remove("checkpoint")
+        {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(Cursor::parse(&text)?),
+            _ => return Err(UNAVAILABLE),
+        };
+        Ok((Request::parse(value)?, Self::Page(cursor)))
+    }
+
+    fn job(mut value: Value) -> Read<(Request, Self)> {
+        let job = Job::take(&mut value)?;
+        Ok((Request::parse(value)?, Self::Job(job)))
+    }
+
+    fn slot(&self) -> &'static Mutex<()> {
+        // A running read must not starve a request to pause or inspect it.
+        static DATA: Mutex<()> = Mutex::const_new(());
+        static CONTROL: Mutex<()> = Mutex::const_new(());
+        match self {
+            Self::Job(job) if job.control() => &CONTROL,
+            _ => &DATA,
+        }
+    }
+}
+
+fn execute(
     store: &Packages,
-    value: Value,
+    request: Request,
+    operation: Operation,
     mut invoke: impl FnMut(&Invocation, usize) -> Read<Exit>,
 ) -> Read<Value> {
-    let request = Request::parse(value)?;
-    let cursor = request
-        .checkpoint
-        .as_deref()
-        .map(Cursor::parse)
-        .transpose()?;
     let manifest = request.granted(store)?;
-    let input = request.input(&manifest, cursor.as_ref())?;
+    let input = request.input(&manifest, &operation)?;
+    let marker: &[u8] = match operation {
+        Operation::Page(_) => b"activity-package-v2",
+        Operation::Job(_) => b"activity-package-jobs-v1",
+    };
     let mut call = Invocation {
         args: vec!["--help".into()],
         stdin: None,
@@ -237,7 +286,7 @@ fn page(
     };
     if !help
         .split(|c| !c.is_ascii_alphanumeric() && !matches!(*c, b'_' | b'-'))
-        .any(|token| token == b"activity-package-v2")
+        .any(|token| token == marker)
     {
         return Err("unsupported");
     }
@@ -247,18 +296,25 @@ fn page(
         "--json".into(),
         "--activity-summary".into(),
     ];
+    if let Operation::Job(job) = &operation {
+        call.args.extend(["--job".into(), job.verb().into()]);
+    }
     call.stdin = Some(input);
     let result = invoke(&call, LIMIT);
     request.granted(store)?;
     match result? {
         Exit::Code {
             code: 0, stdout, ..
-        } => request.project(&manifest, cursor.as_ref(), &stdout),
+        } => match operation {
+            Operation::Page(cursor) => request.project(&manifest, cursor.as_ref(), &stdout),
+            Operation::Job(job) => job.project(&request, &manifest, &stdout),
+        },
         // A paused first page has no acknowledged prefix. Keep the last
         // reviewed position only for this explicit retry signal.
         Exit::Code {
             code: 75, stdout, ..
         } if stdout.is_empty() => Err("busy"),
+        Exit::Code { code: 76, .. } if matches!(operation, Operation::Job(_)) => Err(STALE),
         _ => Err(UNAVAILABLE),
     }
 }
@@ -270,18 +326,15 @@ fn reserve(slot: &Mutex<()>, blocked: bool, replay: bool) -> Read<MutexGuard<'_,
     slot.try_lock().map_err(|_| "busy")
 }
 
-#[tauri::command(async)]
-pub async fn extension_activity_page(packages: State<'_, Packages>, request: Value) -> Read<Value> {
+async fn run(store: Packages, request: Request, operation: Operation) -> Read<Value> {
     // Refuse contention before queueing work. The worker keeps the slot
     // until the child settles, even if the initiating view disappears.
-    static SLOT: Mutex<()> = Mutex::const_new(());
     let replay = std::env::var_os("ZERUS_CLIENT_REPLAY").is_some_and(|s| !s.is_empty());
-    let permit = reserve(&SLOT, crate::actions::blocked(), replay)?;
-    let store = packages.inner().clone();
+    let permit = reserve(operation.slot(), crate::actions::blocked(), replay)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         let hgs = default_hgs();
-        page(&store, request, |call, cap| {
+        execute(&store, request, operation, |call, cap| {
             run_limited(&hgs, call, &[], cap).map_err(|_| UNAVAILABLE)
         })
     })
@@ -289,8 +342,22 @@ pub async fn extension_activity_page(packages: State<'_, Packages>, request: Val
     .map_err(|_| UNAVAILABLE)?
 }
 
+#[tauri::command(async)]
+pub async fn extension_activity_page(packages: State<'_, Packages>, request: Value) -> Read<Value> {
+    let (request, operation) = Operation::page(request)?;
+    run(packages.inner().clone(), request, operation).await
+}
+
+#[tauri::command(async)]
+pub async fn extension_activity_job(packages: State<'_, Packages>, request: Value) -> Read<Value> {
+    let (request, operation) = Operation::job(request)?;
+    run(packages.inner().clone(), request, operation).await
+}
+
 #[cfg(test)]
 mod tests {
+    mod jobs;
+
     use super::*;
     use crate::settings::extension_packages::{Action, Change};
     use tempfile::TempDir;
@@ -301,6 +368,15 @@ mod tests {
     const OTHER: &str = include_str!("../../../../src/extensions/examples/inspector.json");
     const HELP: &[u8] = b"hgs analytics --json --activity-summary (activity-package-v2)";
     const SEQ: i64 = 9_007_199_254_740_993;
+
+    fn page(
+        store: &Packages,
+        value: Value,
+        invoke: impl FnMut(&Invocation, usize) -> Read<Exit>,
+    ) -> Read<Value> {
+        let (request, operation) = Operation::page(value)?;
+        execute(store, request, operation, invoke)
+    }
 
     fn child(code: i32, stdout: &[u8]) -> Exit {
         Exit::Code {
