@@ -31,9 +31,10 @@ import { openFilterAccounts } from "../../store/accountFilters";
 import { sessionUsageView } from "./session-usage-ui";
 import { planOrder, type PlanPart } from "../../extensions/layouts";
 import { useInspectorPackages } from "../../extensions/inspectorPackages";
-import { activityBreakdown } from "../../extensions/activityBreakdown";
+import { activityBreakdown, activityHistogram } from "../../extensions/activityBreakdown";
 import { messageRole } from "./transcript";
 import { PackageActivity } from "./PackageActivity";
+import { PackageGroups } from "./PackageGroups";
 import { PackageProgress, PackageSubagents } from "./SessionPackageCards";
 import { inspectorCards } from "./inspector-cards";
 import { InspectorCard as Card } from "./InspectorCard";
@@ -130,18 +131,18 @@ function PlanAgents() {
   // A state or catalog update alone need not scan the same event window
   // again. The active follow is stable until the host changes the source.
   const activityScope = createMemo(() => {
-    if (!sources()["package-activity"].length) return;
+    if (!sources()["package-activity"].length && !sources()["package-groups"].length) return;
     const data = observed("events");
     if (!data || data.row.state === "archived" || data.row.status === "offline" ||
         !activity.loaded() || activity.hasNewerNative()) return;
     const target = activity.target();
     if (target?.runId === data.row.runId && target?.conversationId === data.row.conversationId) return target;
   });
-  const breakdown = () => {
+  const histogram = createMemo(() => {
     const scope = activityScope();
     if (!scope) return;
     const events = activity.events();
-    return activityBreakdown(events.length, index => {
+    return activityHistogram(events.length, index => {
       const event = events[index];
       if (!event || event.inherited_from !== undefined ||
           (event.run_id !== undefined && event.run_id !== scope.runId) ||
@@ -151,7 +152,7 @@ function PlanAgents() {
       if (event.type === "Stop" && messageRole(event) === "assistant") return "AgentMessage";
       return event.type;
     });
-  };
+  });
   const progress = () => {
     const data = observed("task_lists");
     if (!data) return;
@@ -205,7 +206,8 @@ function PlanAgents() {
     </Card>,
     "package-progress": () => <PackageProgress sources={sources()["package-progress"]} read={progress} />,
     "package-subagents": () => <PackageSubagents sources={sources()["package-subagents"]} read={subagents} />,
-    "package-activity": () => <PackageActivity sources={sources()["package-activity"]} read={breakdown} />,
+    "package-activity": () => <PackageActivity sources={sources()["package-activity"]} read={() => activityBreakdown(histogram())} />,
+    "package-groups": () => <PackageGroups sources={sources()["package-groups"]} read={histogram} />,
   };
   return <div class="insp-body">
     <InspectorQueue />

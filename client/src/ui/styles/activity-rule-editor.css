@@ -1,0 +1,30 @@
+@layer components {
+  .rule-editor { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+  .rule-head, .rule-head > div, .rule-name, .rule-name label, .rule-choices, .rule-foot {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  }
+  .rule-head { justify-content: space-between; }
+  .rule-head > bdi { font-weight: 650; }
+  .rule-choices .btn { max-width: 100%; }
+  .rule-choices .tabular { margin-left: 4px; font-size: var(--fs-xs); opacity: .8; }
+  .rule-editor button[aria-pressed="true"] {
+    background: var(--z-color-accent-bg); color: var(--z-color-accent); border-color: var(--z-color-accent);
+  }
+  .rule-editor p { margin: 0; color: var(--z-color-text-2); font-size: var(--fs-sm); }
+  .rule-name label { flex: 1 1 224px; min-width: 0; }
+  .rule-name input { flex: 1; min-width: 90px; max-width: 100%; }
+  .rule-kinds { display: grid; gap: 5px 8px; grid-template-columns: repeat(auto-fit,minmax(min(100%,236px),1fr)); }
+  .rule-kinds button {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    min-width: 0; padding: 6px 9px; border: 1px solid var(--z-color-divider); border-radius: var(--z-radius-sm);
+  }
+  .rule-kinds button:hover:not(:disabled) { border-color: var(--z-color-accent); }
+  .rule-kinds code { color: inherit; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+  .rule-kinds .ell { color: var(--z-color-muted); font-size: var(--fs-xs); max-width: 36%; }
+  .rule-kinds svg { flex: none; }
+  .rule-foot {
+    position: sticky; bottom: -12px; z-index: 1; background: var(--z-color-surface);
+    border-top: 1px solid var(--z-color-divider); padding-block: 10px 12px; margin-bottom: -12px;
+  }
+  .rule-foot .primary { margin-left: auto; }
+}

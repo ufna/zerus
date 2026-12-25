@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "studio.groups",
+  "version": "0.1.0",
+  "requires": {
+    "extensions": 1,
+    "features": [
+      "session.inspector/1",
+      "activity.groups/1"
+    ]
+  },
+  "contributes": [
+    {
+      "id": "events",
+      "slot": "session.inspector/1",
+      "query": "activity.groups/1",
+      "scope": "selection",
+      "rules": {
+        "display": "bars",
+        "groups": [
+          { "id": "messages", "kinds": ["UserPromptSubmit", "AgentMessage"] },
+          { "id": "tools", "kinds": ["PreToolUse", "PostToolUse"] },
+          { "id": "errors", "kinds": ["PostToolUseFailure", "StopFailure"] }
+        ]
+      }
+    }
+  ],
+  "permissions": [
+    "activity.groups.render/1"
+  ]
+}

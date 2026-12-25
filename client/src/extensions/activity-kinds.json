@@ -1,0 +1,18 @@
+[
+  "UserPromptSubmit",
+  "AgentMessage",
+  "TurnStarted",
+  "Stop",
+  "StopFailure",
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+  "PermissionRequest",
+  "PermissionResult",
+  "SubagentStart",
+  "SubagentStop",
+  "Interrupt",
+  "CompactFailure",
+  "ToolProgress",
+  "CommandExecution"
+]

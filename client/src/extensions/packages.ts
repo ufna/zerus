@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { batch, createSignal, onCleanup, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr } from "../i18n";
+import { validActivityRules, type ActivityRules } from "./activityRules";
 import { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 export { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 
@@ -12,7 +13,8 @@ export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overvi
 export type PackageContribution = { id: string; scope: "selection" } & (
   | { slot: "overview.metric/1"; query: MetricQuery }
   | { slot: "sessions.view/1"; query: "sessions.background/1" }
-  | { slot: "session.inspector/1"; query: InspectorQuery }
+  | { slot: "session.inspector/1"; query: Exclude<InspectorQuery, "activity.groups/1"> }
+  | { slot: "session.inspector/1"; query: "activity.groups/1"; rules: ActivityRules }
 );
 export interface PackageManifest {
   schema: 1;
@@ -70,6 +72,19 @@ const capabilityList = (value: unknown, limit: number) => Array.isArray(value) &
   value.length > 0 && value.length <= limit &&
   value.every(name => typeof name === "string" && /^[a-z][a-z.-]{0,62}\/1$/.test(name));
 
+function validProjection(c: PackageContribution, manifest: PackageManifest) {
+  if (c?.scope !== "selection") return false;
+  if (c.query === "activity.groups/1") {
+    return c.slot === "session.inspector/1" && validActivityRules(c.rules) &&
+      manifest.permissions.includes("activity.groups.render/1") &&
+      manifest.requires.features.includes(c.slot) && manifest.requires.features.includes(c.query);
+  }
+  if ("rules" in c) return false;
+  return (c.slot === "overview.metric/1" && metricLabel(c.query)) ||
+    (c.slot === "session.inspector/1" && inspectorLabel(c.query)) ||
+    (c.slot === "sessions.view/1" && c.query === "sessions.background/1");
+}
+
 function checkPreview(value: PackagePreview) {
   const m = value?.manifest;
   if (!validPackageId(m?.id) || m.schema !== 1 || typeof m.version !== "string" ||
@@ -77,10 +92,7 @@ function checkPreview(value: PackagePreview) {
       typeof value.digest !== "string" || !/^[a-f0-9]{64}$/.test(value.digest) ||
       m.requires?.extensions !== 1 || !capabilityList(m.requires.features, 8) || !capabilityList(m.permissions, 4) ||
       !Array.isArray(m.contributes) || !m.contributes.length || m.contributes.length > 4 ||
-      !m.contributes.every(c => c?.scope === "selection" && (
-        (c.slot === "overview.metric/1" && metricLabel(c.query)) ||
-        (c.slot === "session.inspector/1" && inspectorLabel(c.query)) ||
-        (c.slot === "sessions.view/1" && c.query === "sessions.background/1"))))
+      !m.contributes.every(c => validProjection(c, m)))
     throw "storage";
   return value;
 }

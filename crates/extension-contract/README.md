@@ -81,6 +81,7 @@ to the package.
 | `session.inspector/1` | `session.progress/1` | `session.progress.render/1` |
 | `session.inspector/1` | `session.subagents/1` | `session.subagents.render/1` |
 | `session.inspector/1` | `activity.breakdown/1` | `activity.breakdown.render/1` |
+| `session.inspector/1` | `activity.groups/1` | `activity.groups.render/1` |
 
 1. In `requires.features`, list distinct slots in order of first use. Append
    all queries in contribution order.
@@ -112,6 +113,29 @@ Before switching to an older build, remove packages that require unsupported
 queries in either their current or their rollback version.
 The desktop also validates disabled packages.
 
+### Group Activity by event kind
+
+The [grouped Activity example](../../client/src/extensions/examples/activity-groups.json)
+counts messages, tool events and errors. Its `events` contribution has a
+`rules` object. Only `activity.groups/1` accepts this field and it is
+required for that query. Omit it entirely for every other query.
+
+* Set `display` to `bars` or `counts`.
+* List 1–4 objects in `groups`, in display order. Zerus uses each group's
+  unique `id` as its label. Follow the contribution ID rules. Supply a
+  `kinds` array with 1–8 entries and use each kind at most once across
+  the contribution.
+* Use the exact names from the [event kind list](../../client/src/extensions/activity-kinds.json).
+  An unknown name in a manifest fails validation. Events with unlisted or
+  unknown kinds do not count toward any group. Zerus counts a `Stop` that
+  represents an assistant reply as `AgentMessage`.
+
+To try a change, switch `display` to `counts` and add a group with ID
+`interrupts` and kinds `["Interrupt"]`. Run the checker again to obtain
+the new fingerprint. This card shares the fixed breakdown's pass over the
+most recent 256 loaded Activity entries, excluding inherited rows. Rules
+cannot read content, open the journal or change the comparison snapshot.
+
 ## Compare fingerprints
 
 The digest is SHA-256 over compact JSON in schema field order. Changing
@@ -138,6 +162,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c \
   client/src/extensions/examples/activity.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6 \
+  client/src/extensions/examples/activity-groups.json
 ```
 
 ## Handle a failed check
@@ -149,8 +177,8 @@ The checker writes a single error code to standard error, for example
 | --- | --- | --- |
 | 2 | `usage` | Supply one path or `-`. An optional `--expect-sha256` takes exactly 64 hexadecimal digits before the path. |
 | 1 | `io` | Confirm the file is readable and the output stream is open. |
-| 1 | `limit` | Check the byte and contribution limits. |
-| 1 | `invalid` | Check UTF-8, JSON shape, field names, IDs and duplicate keys or queries. |
+| 1 | `limit` | Check the byte, contribution, group and event kind limits. |
+| 1 | `invalid` | Check UTF-8, JSON shape, field names, IDs, event kinds, grouping rules and duplicate keys or queries. |
 | 1 | `version` | Check all three numeric version components. |
 | 1 | `incompatible` | Check the schema, extension API version, slots, queries, scope and feature order. |
 | 1 | `permissions` | Match the required permissions exactly, in order. |

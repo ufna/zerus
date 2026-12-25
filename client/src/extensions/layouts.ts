@@ -86,6 +86,7 @@ const launchers = layout("client/launcherOrder", defaultLaunchers);
 const plan = layout<PlanPart>("client/planOrder", defaultPlan, [
   builtinPlan,
   [...builtinPlan, "package-progress", "package-subagents"],
+  [...builtinPlan, "package-progress", "package-subagents", "package-activity"],
 ]);
 export const launcherOrder = launchers.read;
 export const planOrder = (): readonly PlanPart[] => plan.read() ?? defaultPlan;

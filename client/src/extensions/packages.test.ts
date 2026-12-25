@@ -2,6 +2,8 @@
 import { createRoot } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import activity from "./examples/activity.json";
+import grouped from "./examples/activity-groups.json";
+import { activityKinds } from "./activityRules";
 import sample from "./examples/fleet-review.json";
 import inspector from "./examples/inspector.json";
 import { createPackages, MAX_PACKAGE_BYTES, type PackageManifest, type PackagePort, type PackageSnapshot } from "./packages";
@@ -214,4 +216,43 @@ it("counts a failed subscription and a late read without keeping state or starti
     lastMs: expect.any(Number) });
   expect(port.list).toHaveBeenCalledOnce();
   expect(port.listen).toHaveBeenCalledTimes(2);
+});
+
+it("checks bounded disjoint Activity rules before rendering a preview or a saved version", async () => {
+  const { port, store, mount } = setup();
+  const input = JSON.stringify(grouped);
+  const manifest = grouped as PackageManifest;
+  const contribution = grouped.contributes[0];
+  const { rules } = contribution;
+  const group = rules.groups[0];
+  const reviewed = { ...preview, manifest };
+  port.preview.mockResolvedValue(reviewed);
+  expect(await store.preview(input)).toEqual(reviewed);
+  const inspect = (rules: unknown, base = grouped, overrides = {}) => {
+    const contributes = [{ ...base.contributes[0], rules }];
+    port.preview.mockResolvedValueOnce({ ...preview, manifest: { ...base, contributes, ...overrides } as PackageManifest });
+    return store.preview(input);
+  };
+  const max = { display: "counts", groups: [
+    { id: "x", kinds: activityKinds.slice(0, 8) }, { id: "y", kinds: activityKinds.slice(8) },
+  ] };
+  await expect(inspect(max)).resolves.toBeDefined();
+  for (const invalid of [null, undefined, {}, { ...rules, display: "code" }, { ...rules, fallback: true },
+    ...[[], [null], [{ ...group, id: "x".repeat(41) }], [{ ...group, id: "bad id" }],
+      [{ ...group, where: "text" }], [{ ...group, kinds: [] }], [{ ...group, kinds: ["detail"] }],
+      [{ ...group, kinds: activityKinds.slice(0, 9) }], [{ ...group, kinds: ["Stop", "Stop"] }],
+      [group, { ...group, id: "y" }], [group, { ...group, kinds: ["Stop"] }],
+      activityKinds.slice(0, 5).map((kind, i) => ({ id: "g" + i, kinds: [kind] })),
+    ].map(groups => ({ ...rules, groups })),
+  ]) await expect(inspect(invalid)).rejects.toBe("storage");
+  await expect(inspect(rules, grouped, { permissions: ["activity.breakdown.render/1"] })).rejects.toBe("storage");
+  await expect(inspect(rules, grouped, { requires: activity.requires })).rejects.toBe("storage");
+  await expect(inspect(rules, grouped, { contributes: [{ ...activity.contributes[0], rules }] })).rejects.toBe("storage");
+  const invalid = { ...manifest, contributes: [{ ...contribution, rules: null }] } as unknown as PackageManifest;
+  port.list.mockResolvedValue({ revision: 1, packages: [
+    { ...item, manifest, previous: { ...reviewed, manifest: invalid } },
+  ] });
+  mount();
+  await vi.waitFor(() => expect(store.failed()).toBe(true));
+  expect(store.snapshot()).toBeUndefined();
 });

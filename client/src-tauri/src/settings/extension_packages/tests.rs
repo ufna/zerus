@@ -5,6 +5,7 @@ use tempfile::TempDir;
 use zerus_client_core::fsx;
 
 const EXAMPLE: &str = include_str!("../../../../src/extensions/examples/fleet-review.json");
+const GROUPS: &str = include_str!("../../../../src/extensions/examples/activity-groups.json");
 const ID: &str = "studio.fleet-review";
 
 fn sample() -> Value {
@@ -109,8 +110,6 @@ fn lifecycle_is_explicit_pinned_and_durable_with_only_one_rollback() {
 
 #[test]
 fn four_metrics_and_sixteen_packages_with_rollback_fit_the_disk_bound() {
-    let temp = TempDir::new().unwrap();
-    let store = Packages::new(temp.path(), false);
     let mut full = sample();
     for metric in ["active", "all"] {
         let query = format!("overview.{metric}/1");
@@ -126,6 +125,53 @@ fn four_metrics_and_sixteen_packages_with_rollback_fit_the_disk_bound() {
             .unwrap()
             .push(json!(format!("overview.{metric}.read/1")));
     }
+    check_full_store(full);
+}
+
+#[test]
+fn four_groups_with_all_kinds_and_mixed_slots_fit_the_same_disk_bound() {
+    let mut full: Value = serde_json::from_str(GROUPS).unwrap();
+    let groups: Vec<_> = zerus_extension_contract::ACTIVITY_KINDS
+        .chunks(4)
+        .enumerate()
+        .map(|(i, kinds)| json!({"id":format!("{}{i}", "g".repeat(39)), "kinds":kinds}))
+        .collect();
+    full["contributes"][0]["rules"] = json!({"display":"counts","groups":groups});
+    let background: Value = serde_json::from_str(include_str!(
+        "../../../../src/extensions/examples/background.json"
+    ))
+    .unwrap();
+    let activity: Value = serde_json::from_str(include_str!(
+        "../../../../src/extensions/examples/activity.json"
+    ))
+    .unwrap();
+    full["contributes"] = json!([
+        full["contributes"][0],
+        background["contributes"][0],
+        background["contributes"][1],
+        activity["contributes"][0]
+    ]);
+    full["requires"]["features"] = json!([
+        "session.inspector/1",
+        "overview.metric/1",
+        "sessions.view/1",
+        "activity.groups/1",
+        "overview.attention/1",
+        "sessions.background/1",
+        "activity.breakdown/1"
+    ]);
+    full["permissions"] = json!([
+        "activity.groups.render/1",
+        "overview.attention.read/1",
+        "sessions.view.render/1",
+        "activity.breakdown.render/1"
+    ]);
+    check_full_store(full);
+}
+
+fn check_full_store(mut full: Value) {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
     for (i, item) in full["contributes"]
         .as_array_mut()
         .unwrap()
@@ -361,4 +407,38 @@ fn activity_package_accepts_only_the_render_grant_and_no_snapshot_data() {
     let active = change(&store, enable).unwrap();
     assert_eq!(active["packages"][0]["enabled"], true);
     assert_eq!(active["packages"][0]["manifest"], item["manifest"]);
+}
+
+#[test]
+fn review_pins_activity_rules_and_rollback_preserves_the_original_version() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    let request = package(GROUPS, 0, None);
+    let mut replaced = request.clone();
+    replaced["text"] = json!(GROUPS.replace("bars", "counts"));
+    assert_eq!(change(&store, replaced), Err(Error::Stale));
+    let installed = change(&store, request).unwrap();
+    let original = &installed["packages"][0];
+    let current = original["digest"].as_str().unwrap();
+    let update = GROUPS.replace("0.1.0", "0.2.0").replace("bars", "counts");
+    let mut duplicate = package(&update, 1, Some(current));
+    duplicate["text"] = json!(update.replace("AgentMessage", "PostToolUse"));
+    assert_eq!(change(&store, duplicate), Err(Error::Invalid));
+    assert_eq!(json!(store.read().unwrap()), installed);
+    let updated = change(&store, package(&update, 1, Some(current))).unwrap();
+    let item = &updated["packages"][0];
+    assert_eq!(item["enabled"], false);
+    assert_eq!(
+        item["manifest"]["contributes"][0]["rules"]["display"],
+        "counts"
+    );
+    let reopened = Packages::new(temp.path(), false);
+    let restored = change(
+        &reopened,
+        json!({
+            "action":"rollback", "id":"studio.groups", "revision":2, "current":item["digest"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(&restored["packages"][0], original);
 }

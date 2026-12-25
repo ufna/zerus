@@ -1,4 +1,5 @@
 import { createMemo } from "solid-js";
+import { validActivityRules } from "./activityRules";
 import { isPackagePart, planOrder, savePlanOrder, type PlanPart } from "./layouts";
 import { packageCards, packageParts, type PackagePart } from "./inspectorSlots";
 import { activePackages, usePackages, validPackageId, type PackageManifest } from "./packages";
@@ -9,13 +10,15 @@ type Sources = Readonly<Record<PackagePart, readonly string[]>>;
 // enabled packages share a card, including its collapse state and position.
 export function inspectorSources(manifests: readonly PackageManifest[]): Sources {
   const sources: Record<PackagePart, string[]> = {
-    "package-progress": [], "package-subagents": [], "package-activity": [],
+    "package-progress": [], "package-subagents": [], "package-activity": [], "package-groups": [],
   };
   for (const manifest of manifests) {
     if (!validPackageId(manifest.id)) continue;
     for (const id of packageParts) {
       if (manifest.contributes.some(c => c.slot === "session.inspector/1" && c.scope === "selection" &&
-          c.query === packageCards[id].query)) sources[id].push(manifest.id);
+          c.query === packageCards[id].query && (c.query !== "activity.groups/1" || validActivityRules(c.rules)))) {
+        sources[id].push(manifest.id);
+      }
     }
   }
   return sources;

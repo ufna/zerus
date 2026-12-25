@@ -187,10 +187,33 @@ the package, go to **Settings → Extensions → Local packages → Saved Activi
 snapshot**. Changing the saved comparison never changes the underlying
 Activity history.
 
+**Groups example** loads [studio.groups](../client/src/extensions/examples/activity-groups.json).
+It counts messages, tool events and failures in the same loaded Activity
+window. Open **Review package → Edit groups…** to customize it.
+
+1. Pick a group or add one. Give it a unique ID such as `approvals`.
+2. Select event kinds such as `PermissionRequest` and `PermissionResult`.
+   Selecting a kind already assigned elsewhere moves it into the current
+   group. Select it again to leave it out. Each group needs at least one kind.
+3. Choose **Bars** or **Counts**, then **Use JSON**. The editor returns an
+   editable draft. Review it again, install it and enable the package.
+4. Open **Plan & agents → Activity groups**. The card reports how many
+   eligible events matched. Each bar uses the entire eligible window as
+   its scale. Expand **Grouping rules** to inspect the assignments.
+   When several packages supply rules, select the source in the card.
+   Groups with the same name in different packages remain independent.
+
+For an installed package, use **Edit groups…** on its row. Zerus suggests
+the next patch version when possible and keeps the package ID. Changing
+the draft has no effect on the installed version. An update requires
+another review and starts disabled. The previous version is available
+for rollback. To create a separate package, start from **Import JSON…**.
+The fixed comparison snapshot excludes custom groups.
+
 **Customize order → Plan & agents** lists each requested card once.
 Multiple packages share the same position, disclosure state and source
 label. The last source leaving removes the card and stops its projection.
-Re-enabling a package restores its position. Complete five- and seven-card
+Re-enabling a package restores its position. Complete five-, seven- and eight-card
 layouts keep their existing order and append the new cards. No package ID
 or activation flag is stored in the layout.
 
@@ -259,6 +282,16 @@ paths, task titles, subagent names or computer identities.
 | `session.progress/1` | `session.progress.render/1` | Plan progress in the side panel |
 | `session.subagents/1` | `session.subagents.render/1` | Subagent activity in the side panel |
 | `activity.breakdown/1` | `activity.breakdown.render/1` | Activity breakdown in the side panel |
+| `activity.groups/1` | `activity.groups.render/1` | Author-defined groups of Activity event kinds |
+
+Only `activity.groups/1` takes a required `rules` object. Set `display`
+to `bars` or `counts`. Provide 1–4 ordered `groups`, each with a unique
+`id` following contribution ID rules and 1–8 `kinds` from the
+[supported event types](../client/src/extensions/activity-kinds.json).
+A kind may appear once per contribution. Unknown types in the manifest
+are rejected. Unmatched events still count toward the window total.
+Zerus classifies a `Stop` carrying an assistant reply as `AgentMessage`
+before grouping. See the [authoring guide](../crates/extension-contract/README.md#group-activity-by-event-kind).
 
 List each distinct slot once in first occurrence order, then all the queries
 in contribution order in `requires.features`. List the corresponding
@@ -284,8 +317,10 @@ IDs. They reuse the existing Activity and catalog views. Enabling a card
 adds no session read, worker, machine subscription or timer.
 
 The [Activity processor](../client/src/extensions/activityBreakdown.ts)
-receives a length and a host accessor for eligible event types. It runs once
-per relevant window change for all requesting packages. The [comparison
+receives a length and a host accessor for eligible event types. It builds
+one histogram of supported kinds per relevant window change, shared by
+the breakdown and all grouped views. Unknown tags never become keys.
+Changing the displayed grouping reuses this histogram. The [comparison
 store](../client/src/extensions/activitySnapshot.ts) accepts a single
 bounded device preference of at most 256 bytes. Saving, replacing and
 deleting are explicit host controls. A manifest grants no access to the

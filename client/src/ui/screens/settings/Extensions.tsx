@@ -130,15 +130,23 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const matchPackage = (item: InstalledPackage) => {
     const manifest = item.manifest;
     return matches(manifest.id, manifest.version, ...manifest.requires.features, ...manifest.permissions,
-      ...manifest.contributes.flatMap(c => [c.id, c.slot === "overview.metric/1" ? metricLabel(c.query)
-        : c.slot === "session.inspector/1" ? inspectorLabel(c.query) : names(trNoop("Background sessions on connected computers"))]));
+      ...manifest.contributes.flatMap(c => {
+        if (c.slot === "overview.metric/1") return [c.id, metricLabel(c.query)];
+        if (c.slot === "sessions.view/1") return [c.id, names(trNoop("Background sessions on connected computers"))];
+        const fields = [c.id, inspectorLabel(c.query)];
+        if (c.query === "activity.groups/1") {
+          fields.push(names(c.rules.display === "bars" ? trNoop("Bars") : trNoop("Counts")),
+            ...c.rules.groups.flatMap(group => [group.id, ...group.kinds]));
+        }
+        return fields;
+      }));
   };
   const localGroup = () => matches(names(filters.packages), names(trNoop("Import JSON…")),
     names(trNoop("Package diagnostics")), ...optionNames("local-packages"));
   // The host's saved comparison and import example remain discoverable
   // even when the last package requesting this card has been removed.
   const activityTools = () => matches(names(trNoop("Saved Activity snapshot")), names(trNoop("Activity example")),
-    names(trNoop("Activity breakdown")));
+    names(trNoop("Activity breakdown")), names(trNoop("Activity groups")), names(trNoop("Groups example")));
   const local = createMemo(() => packages.snapshot()?.packages.filter(item => localGroup() || matchPackage(item)) ?? []);
   const disabled = (id: ExtensionId) => settingsAvailable() && !extensionEnabled(id);
   const launcherStatus = saveStatus();

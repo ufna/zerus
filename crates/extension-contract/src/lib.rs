@@ -1,5 +1,5 @@
-//! Schema 1 describes built-in projections. No manifest field supplies text to
-//! render, a reader implementation, or an address to open.
+//! Schema 1 describes built-in projections. A host may show validated IDs.
+//! A manifest cannot supply free-form text, a reader or an address to open.
 //!
 //! Use [`Preview::parse`] on the original JSON text. Serde decoding is for
 //! stored records, which must be rechecked with [`Preview::verify`] or
@@ -8,12 +8,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+mod activity;
+pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
+
 pub const MAX_BYTES: usize = 64 << 10;
 pub const MAX_CONTRIBUTIONS: usize = 4;
 pub const MAX_ID_BYTES: usize = 96;
 const OVERVIEW: &str = "overview.metric/1";
 const VIEW: &str = "sessions.view/1";
 const INSPECTOR: &str = "session.inspector/1";
+const GROUPS: &str = "activity.groups/1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +63,13 @@ pub struct Contribution {
     pub slot: String,
     pub query: String,
     pub scope: String,
+    // Absent rules must stay absent in the canonical bytes of older packages.
+    #[serde(
+        default,
+        deserialize_with = "activity::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rules: Option<ActivityRules>,
 }
 
 /// A host can also derive these declarations for an authoring tool. The
@@ -98,8 +109,14 @@ pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
             (INSPECTOR, "session.progress/1") => "session.progress.render/1",
             (INSPECTOR, "session.subagents/1") => "session.subagents.render/1",
             (INSPECTOR, "activity.breakdown/1") => "activity.breakdown.render/1",
+            (INSPECTOR, GROUPS) => "activity.groups.render/1",
             _ => return Err(Error::Incompatible),
         };
+        match (query, &item.rules) {
+            (GROUPS, Some(rules)) => rules.validate()?,
+            (GROUPS, None) | (_, Some(_)) => return Err(Error::Invalid),
+            (_, None) => {}
+        }
         if !features.contains(&slot) {
             features.push(slot);
         }

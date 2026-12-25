@@ -22,4 +22,15 @@
   .ipkg-snapshot-actions > span { flex-basis: 100%; }
   .ipkg-snapshot { max-width: 440px; margin: 8px 0; }
   .ipkg-snapshot summary { cursor: pointer; }
+  .ipkg-picker { margin-bottom: 8px; max-width: 100%; }
+  .ipkg-groups { display: grid; gap: 8px; margin: 0 0 3px; }
+  .ipkg-groups > div { display: flex; align-items: center; gap: 10px; }
+  .ipkg-groups dt { flex: 0 1 36%; overflow-wrap: anywhere; }
+  .ipkg-groups dd { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin: 0; flex: 1; min-width: 0; }
+  .ipkg-groups progress { height: 7px; width: 100%; min-width: 0; accent-color: var(--z-color-accent); }
+  .ipkg-group-value { min-width: 3ch; text-align: right; font-weight: 650; color: var(--z-color-accent); }
+  .ipkg-rules { margin-top: 6px; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+  .ipkg-rules summary { cursor: pointer; color: var(--z-color-muted); }
+  .ipkg-rules > div { display: grid; margin: 6px 0; }
+  .ipkg-rules code, .ipkg-rules p { color: var(--z-color-muted); }
 }

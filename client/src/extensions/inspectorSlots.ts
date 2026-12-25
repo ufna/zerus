@@ -6,6 +6,7 @@ export const packageCards = {
   "package-progress": { query: "session.progress/1", label: () => tr("Plan progress"), icon: "list-todo" },
   "package-subagents": { query: "session.subagents/1", label: () => tr("Subagent activity"), icon: "users" },
   "package-activity": { query: "activity.breakdown/1", label: () => tr("Activity breakdown"), icon: "activity" },
+  "package-groups": { query: "activity.groups/1", label: () => tr("Activity groups"), icon: "layers" },
 } as const;
 export type PackagePart = keyof typeof packageCards;
 export type InspectorQuery = (typeof packageCards)[PackagePart]["query"];
