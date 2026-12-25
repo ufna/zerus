@@ -191,7 +191,7 @@ fn busy_and_expired_reads_publish_nothing_and_allow_a_fresh_retry() {
 }
 
 fn job(verb: &str, request: &Value) -> Result<Value> {
-    activity_summary_job(verb, request.to_string().as_bytes())
+    activity_summary_job(verb, request.to_string().as_bytes()).map_err(|e| e.message)
 }
 
 #[test]

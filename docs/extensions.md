@@ -359,10 +359,9 @@ The card shows the number of rows read, inherited entries excluded and
 any malformed or oversized rows skipped. Reaching the end of retained
 history cannot recover events deleted before the first read.
 
-**Reset counts** clears this report. The live window and saved snapshot
-stay independent. Changing the selected run, changing the package list
-or unmounting the card drops the report. For a report that survives
-restarting Zerus, use a [local report job](analytics.md#save-and-resume-a-local-report).
+**Reset counts** clears this temporary report. The live window and saved
+snapshot stay independent. Changing the selected run, changing the package
+list or unmounting the card drops the temporary report.
 
 **Save snapshot** keeps one comparison on this device. The saved row stays
 visible below the current counts even when you select another session.
@@ -410,6 +409,36 @@ requested permissions. Only the immediately preceding version is retained.
 **Roll back** shows the target version before confirmation and consumes
 that saved copy. Install, update and rollback always start disabled.
 **Remove** asks for confirmation and discards both versions.
+
+### Save a history report
+
+Open **Saved history report** on either local Activity card and choose
+**Check saved report**. Opening the card alone does no journal work.
+
+1. Choose **Start report** for an empty slot. The CLI works in the
+   background for up to 32 pages (4,096 entries) or a cooperative five
+   seconds. Counts and progress are saved after each verified page.
+2. Choose **Pause report** while a batch is running. The worker keeps
+   its last saved position and drops any uncommitted page. With short
+   histories the batch can finish before the pause control appears.
+3. Use **Refresh report** to check progress. After reopening the app,
+   select the same local session, run and package, then check the saved
+   report again. **Resume report** starts another bounded batch after a
+   pause, interruption or budget stop. Zerus never resumes it automatically.
+4. Choose **New report…** and review the replacement before starting
+   over. A changed history or a retention gap can require a new report.
+
+One extension report is shared across both cards and all sessions on
+this computer. A different package, run or unpinned CLI report occupies
+the same slot. The card shows only whether that slot is occupied and
+active. A running report cannot be replaced. A stale confirmation requires
+another check. The earlier saved snapshot and the general CLI summary
+have their own storage.
+
+Closing the panel stops progress updates. An admitted batch can still
+finish on the computer. Changing the package or session clears the view
+and ignores late results. For command details see
+[desktop report controls](analytics.md#desktop-report-controls).
 
 ### Notices and diagnostics
 
@@ -747,12 +776,16 @@ the journal. The package receives no event data, cursor or session identity.
 A checkpoint pins the upper bound and the package fingerprint.
 
 The [desktop bridge](../client/src-tauri/src/settings/extension_packages/retained.rs)
-accepts one local read at a time, independently of saved CLI jobs.
+accepts one local read or saved batch at a time. Status and pause commands
+use a separate bounded slot so they can reach an active worker.
 It resolves the enabled package from the installed list and rechecks
 the revision and digest after reading. The CLI checks the session, run
 and conversation before and after each page. The bridge validates the
 requested counters and passes the cursor as an opaque string to preserve
-64-bit sequence numbers. No work starts on card mount or expansion.
+64-bit sequence numbers. Saved reports keep their cursor on the owner.
+The desktop samples progress only during an explicit start or resume,
+at most 16 times with one status request in flight. No work starts on
+card mount or expansion.
 
 An explicit local summary job saves accumulated counts with the same
 verified continuation. It yields between pages and stops at a budget

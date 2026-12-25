@@ -433,6 +433,37 @@ The package report in `package.json` stores the fingerprint and fixed
 event counters. It shares a worker lease with the original report in
 `current.json`. Starting one preserves the other's progress.
 
+### Desktop report controls
+
+The desktop probes the local CLI for `activity-package-jobs-v1`. Its
+schema 2 job requests always include the current `name`, `session_id`,
+`package_json` and a `view` object containing `run_id` and
+`conversation_id`. The bridge resolves the enabled manifest by ID,
+revision and fingerprint on the host. The renderer cannot supply
+`package_json`, a CLI route, `max_pages` or `job_id`.
+
+| Action | `view.expected` | Allowed result |
+|---|---|---|
+| `inspect` | Omit | Empty slot, other report or the selected report |
+| `start` | `idle` or the reviewed replacement token | New report after the first verified page |
+| `pause` | Running token | Pause requested for that worker invocation |
+| `resume` | Paused token | Another batch from the acknowledged position |
+
+Inspect checks the current session binding and saved metadata without
+scanning events. A matching report returns its progress and package
+counts, with an opaque `token` in place of the job ID. An unrelated
+report returns only `schema`, `scope`, `status: "other"`, `active`
+and a token. An empty slot returns `status: "idle"` and `token: "idle"`.
+The original unpinned CLI commands remain available for their own jobs.
+
+The owner compares the token under the control lock. A replacement token
+binds both the requested selection and the reviewed report. A running
+token remains valid across page commits and expires on a pause or the
+end of that invocation. A resumed worker has a new attempt ID. Desktop
+commands distinguish busy (exit 75) and stale (exit 76) without reading
+human diagnostics. After an uncertain response, inspect again before
+making another choice. Never automatically repeat a mutation.
+
 ## CLI and mobile read contracts
 
 First probe the selected executable's help for `hgs [@host] analytics --json`.

@@ -7,6 +7,8 @@ use fs2::FileExt;
 use std::fs::File;
 use uuid::Uuid;
 
+mod view;
+
 const FOLDER: &str = "activity-summary-v1";
 const FILE: &str = "current.json";
 const PACKAGE_FILE: &str = "package.json";
@@ -25,8 +27,14 @@ struct Input {
     schema: u32,
     name: Option<String>,
     session_id: Option<String>,
-    job_id: Option<Uuid>,
-    max_pages: Option<u32>,
+    // Legacy callers may send null. A pinned desktop view must omit
+    // both fields entirely so it cannot also select a CLI job or budget.
+    #[serde(default, deserialize_with = "present_value")]
+    job_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "present_value")]
+    max_pages: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "view::parse")]
+    view: Option<view::View>,
     #[serde(default, rename = "package_json", deserialize_with = "parse_package")]
     package: Option<Projection>,
 }
@@ -63,6 +71,8 @@ enum Phase {
 struct Job {
     schema: u32,
     job_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt: Option<Uuid>,
     selection: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     package_digest: Option<String>,
@@ -91,7 +101,7 @@ impl Job {
             .chain([&c.malformed, &c.oversized, &c.excluded])
             .try_fold(0_u64, |total, n| total.checked_add(*n));
         let valid_schema = match (self.schema, &self.package_digest) {
-            (1, None) => c.excluded == 0,
+            (1, None) => c.excluded == 0 && self.attempt.is_none(),
             (2, Some(digest)) => {
                 digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
             }
@@ -247,13 +257,17 @@ impl Store {
     // durable checkpoint in either case.
     fn paused(&self, job: &mut Job) -> Result<bool> {
         let current = self.load()?.ok_or(STALE)?;
-        if current.job_id != job.job_id || current.pages != job.pages {
+        if current.job_id != job.job_id
+            || current.attempt != job.attempt
+            || current.pages != job.pages
+        {
             return Err(STALE.into());
         }
         match current.phase {
             Phase::Running => Ok(false),
             Phase::Pausing => {
                 job.phase = Phase::Paused(Reason::Requested);
+                job.attempt = None;
                 self.save(job)?;
                 Ok(true)
             }
@@ -266,26 +280,54 @@ fn idle(schema: u32) -> Value {
     json!({"schema":schema,"scope":"retained_activity","status":"idle"})
 }
 
-pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
+fn parse(bytes: &[u8]) -> Result<Input> {
     local_sessions()?;
     if bytes.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'{') {
         return Err(BAD.into());
     }
-    let input: Input = serde_json::from_slice(bytes).map_err(|_| BAD)?;
-    let limit = input.max_pages.unwrap_or(32);
+    serde_json::from_slice(bytes).map_err(|_| BAD.into())
+}
+
+pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> crate::cli::Result<Value> {
+    let input = parse(bytes).map_err(|e| crate::cli::Error::new(1, e))?;
+    let desktop = input.view.is_some();
+    execute(verb, input).map_err(|e| {
+        let code = match e.as_str() {
+            BUSY | PAUSED if desktop => 75,
+            STALE | CHANGED if desktop => 76,
+            _ => 1,
+        };
+        crate::cli::Error::new(code, e)
+    })
+}
+
+fn execute(verb: &str, input: Input) -> Result<Value> {
+    let limit = input.max_pages.flatten().unwrap_or(32);
+    let job_id = input.job_id.flatten();
     let control_only =
-        input.name.is_none() && input.session_id.is_none() && input.max_pages.is_none();
-    let valid = match verb {
-        "inspect" => control_only && input.job_id.is_none(),
-        "pause" => control_only && input.job_id.is_some(),
-        "start" => input.name.is_some(),
-        "resume" => input.name.is_some() && input.job_id.is_some(),
-        _ => false,
+        input.name.is_none() && input.session_id.is_none() && input.max_pages.flatten().is_none();
+    let view = input.view;
+    let valid = if let Some(view) = &view {
+        view.valid(verb)
+            && input.schema == 2
+            && input.name.is_some()
+            && input.session_id.is_some()
+            && input.job_id.is_none()
+            && input.max_pages.is_none()
+            && input.package.is_some()
+    } else {
+        match verb {
+            "inspect" => control_only && job_id.is_none(),
+            "pause" => control_only && job_id.is_some(),
+            "start" => input.name.is_some(),
+            "resume" => input.name.is_some() && job_id.is_some(),
+            _ => false,
+        }
     };
     if !valid
         || !(1..=2).contains(&input.schema)
         || !(1..=MAX_PAGES).contains(&limit)
-        || (input.package.is_some() && (input.schema == 1 || verb == "pause"))
+        || (input.package.is_some() && (input.schema == 1 || (verb == "pause" && view.is_none())))
     {
         return Err(BAD.into());
     }
@@ -293,8 +335,8 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
         schema: input.schema,
         name: input.name.unwrap_or_default(),
         session_id: input.session_id,
-        run_id: None,
-        conversation_id: None,
+        run_id: view.as_ref().map(|v| v.run_id.clone()),
+        conversation_id: view.as_ref().map(|v| v.conversation_id.clone()),
         max_pages: None,
         checkpoint: None,
         package: input.package,
@@ -303,7 +345,14 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
         validate(&request)?;
     }
     if verb == "inspect" && !exists(&root().join(FOLDER))? {
-        return Ok(idle(input.schema));
+        return if view.is_some() {
+            view::output(&request, None)
+        } else {
+            Ok(idle(input.schema))
+        };
+    }
+    if view.is_some() {
+        binding(&request)?;
     }
     let store = Store::open(verb == "start", input.schema)?;
     let control = store.control()?;
@@ -312,7 +361,11 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
     let package = request.package.as_ref();
     let digest = package.map(Projection::digest);
     if let Some(job) = current.as_mut() {
-        if verb != "start" && digest.is_some() && job.package_digest.as_deref() != digest {
+        if view.is_none()
+            && verb != "start"
+            && digest.is_some()
+            && job.package_digest.as_deref() != digest
+        {
             return Err(STALE.into());
         }
         if matches!(job.phase, Phase::Running | Phase::Pausing) {
@@ -328,7 +381,19 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
             };
             if !running {
                 job.phase = Phase::Paused(Reason::Interrupted);
+                job.attempt = None;
             }
+        }
+    }
+    if let Some(view) = &view {
+        if let Some(expected) = &view.expected {
+            view::admit(verb, &request, expected, current.as_ref())?;
+        } else {
+            // A status probe must release its liveness lock before another
+            // caller enters the critical section, including during rebinding.
+            drop(owner);
+            drop(control);
+            return view::output(&request, current.as_ref());
         }
     }
     if verb == "inspect" {
@@ -336,7 +401,7 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
             .as_ref()
             .map_or_else(|| idle(input.schema), |job| job.output(package)));
     }
-    if input.job_id.is_some() && input.job_id != current.as_ref().map(|j| j.job_id) {
+    if job_id.is_some() && job_id != current.as_ref().map(|j| j.job_id) {
         return Err(STALE.into());
     }
     if verb == "pause" {
@@ -345,30 +410,35 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
             job.phase = Phase::Pausing;
             store.save(&job)?;
         }
-        return Ok(job.output(None));
+        drop(owner);
+        drop(control);
+        return if view.is_some() {
+            view::output(&request, Some(&job))
+        } else {
+            Ok(job.output(None))
+        };
     }
 
-    let _package_worker = if input.schema == 2 {
+    let package_worker = if input.schema == 2 {
         Some(store.lock(PACKAGE_LEASE)?.ok_or(BUSY)?)
     } else {
         None
     };
-    let _worker = owner.ok_or(BUSY)?;
-    let selection = format!(
-        "{:x}",
-        Sha256::digest(json!([request.name, request.session_id]).to_string())
-    );
+    let worker = owner.ok_or(BUSY)?;
+    let selection = view::selection(&request);
+    let attempt = view.is_some().then(Uuid::new_v4);
     let job = if verb == "resume" {
         let mut job = current.ok_or(STALE)?;
         if job.selection != selection || !matches!(job.phase, Phase::Paused(_)) {
             return Err(STALE.into());
         }
         job.phase = Phase::Running;
+        job.attempt = attempt;
         store.save(&job)?;
         job
     } else {
         if let Some(old) = current.filter(|j| matches!(j.phase, Phase::Paused(_))) {
-            if input.job_id.is_none() {
+            if view.is_none() && job_id.is_none() {
                 return Err("Supply the paused job_id to replace its saved counts".into());
             }
             store.save(&old)?;
@@ -376,6 +446,7 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
         Job {
             schema: input.schema,
             job_id: Uuid::new_v4(),
+            attempt,
             selection,
             package_digest: digest.map(str::to_owned),
             phase: Phase::Running,
@@ -385,10 +456,18 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
         }
     };
     drop(control);
-    run(&store, request, job, limit)
+    let mut request = request;
+    let job = run(&store, &mut request, job, limit)?;
+    drop(package_worker);
+    drop(worker);
+    if view.is_some() {
+        view::output(&request, Some(&job))
+    } else {
+        Ok(job.output(request.package.as_ref()))
+    }
 }
 
-fn run(store: &Store, mut request: Request, mut job: Job, limit: u32) -> Result<Value> {
+fn run(store: &Store, request: &mut Request, mut job: Job, limit: u32) -> Result<Job> {
     let until = Instant::now() + BUDGET;
     for index in 1..=limit {
         if index > 1 {
@@ -399,12 +478,13 @@ fn run(store: &Store, mut request: Request, mut job: Job, limit: u32) -> Result<
             }
             if Instant::now() >= until {
                 job.phase = Phase::Paused(Reason::Budget);
+                job.attempt = None;
                 store.save(&job)?;
                 break;
             }
         }
         request.checkpoint = job.checkpoint.take();
-        let page = read_page(&request, until.min(Instant::now() + WINDOW));
+        let page = read_page(request, until.min(Instant::now() + WINDOW));
         job.checkpoint = request.checkpoint.take();
         let _guard = store.control()?;
         if job.pages > 0 && store.paused(&mut job)? {
@@ -418,10 +498,14 @@ fn run(store: &Store, mut request: Request, mut job: Job, limit: u32) -> Result<
             Err(error) if job.pages == 0 => return Err(error),
             Err(error) => job.interrupted(&error),
         }
+        // Keep settled reports compatible with the original on-disk schema.
+        if !matches!(job.phase, Phase::Running) {
+            job.attempt = None;
+        }
         store.save(&job)?;
         if !matches!(job.phase, Phase::Running) {
             break;
         }
     }
-    Ok(job.output(request.package.as_ref()))
+    Ok(job)
 }

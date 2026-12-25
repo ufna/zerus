@@ -103,8 +103,18 @@ class ActivitySummary(unittest.TestCase):
         self.assertFalse((self.state / "analytics").exists())
         self.assertFalse((self.state / "activity-summary-v1").exists())
 
+    def invoke_job(self, verb, request):
+        # A writer may briefly hold the control lock while saving progress.
+        # Retry only the explicit pre-admission refusal, never an unknown result.
+        for _ in range(3):
+            reply = self.invoke([*ARGS, "--job", verb], request)
+            if (verb not in ("inspect", "pause") or reply.returncode not in (1, 75)
+                    or reply.stdout or reply.stderr != "hgs: Activity summary job is busy\n"):
+                break
+        return reply
+
     def job(self, verb, **fields):
-        reply = self.invoke([*ARGS, "--job", verb], dict(schema=1, **fields))
+        reply = self.invoke_job(verb, dict(schema=1, **fields))
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertNotIn("private", reply.stdout)
         self.assertNotIn("checkpoint", reply.stdout)
@@ -180,11 +190,8 @@ class ActivitySummary(unittest.TestCase):
         self.assertTrue(path.is_symlink())
         self.assertEqual(other.read_text(), corrupt)
 
-    def start_worker(self, name, *, package_json=None):
-        request = dict(schema=1, name=name, max_pages=64)
-        if package_json is not None:
-            request.update(schema=2, package_json=package_json)
-        worker = subprocess.Popen([str(HGS), *ARGS, "--job", "start"], cwd=self.root, env=self.env,
+    def spawn_worker(self, request, verb="start"):
+        worker = subprocess.Popen([str(HGS), *ARGS, "--job", verb], cwd=self.root, env=self.env,
                                   text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE)
 
@@ -197,12 +204,19 @@ class ActivitySummary(unittest.TestCase):
         worker.stdin.write(json.dumps(request))
         worker.stdin.close()
         worker.stdin = None
+        return worker
+
+    def start_worker(self, name, *, package_json=None):
+        request = dict(schema=1, name=name, max_pages=64)
+        if package_json is not None:
+            request.update(schema=2, package_json=package_json)
+        worker = self.spawn_worker(request)
         end = time.monotonic() + 5
         while worker.poll() is None and time.monotonic() < end:
             if package_json is None:
                 status = self.job("inspect")
             else:
-                reply = self.invoke([*ARGS, "--job", "inspect"], {"schema": 2})
+                reply = self.invoke_job("inspect", {"schema": 2})
                 self.assertEqual(reply.returncode, 0, reply.stderr)
                 status = json.loads(reply.stdout)
             if status["status"] == "running":
@@ -241,8 +255,8 @@ class ActivitySummary(unittest.TestCase):
         self.assertEqual(stepped["reason"], "budget")
 
     def projection(self, record, verb=None, *, reject=False, **fields):
-        args = ARGS if verb is None else [*ARGS, "--job", verb]
-        reply = self.invoke(args, dict(schema=2, **fields))
+        request = dict(schema=2, **fields)
+        reply = self.invoke(ARGS, request) if verb is None else self.invoke_job(verb, request)
         for secret in (record["name"], record["session_id"], record["conversation_id"],
                        record["run_id"], "private text", "private-kind"):
             self.assertNotIn(secret, reply.stdout + reply.stderr)
@@ -491,6 +505,190 @@ class ActivitySummary(unittest.TestCase):
             self.projection(record, name=name, package_json=package, reject=True)
         self.assertFalse((self.state / "activity-summary-v1").exists())
         self.assertFalse((self.state / "analytics").exists())
+
+    @staticmethod
+    def view_request(record, package=GROUPS, expected=None):
+        view = dict(run_id=record["run_id"], conversation_id=record["conversation_id"])
+        if expected is not None:
+            view["expected"] = expected
+        return dict(schema=2, name=record["name"], session_id=record["session_id"],
+                    package_json=package, view=view)
+
+    def view(self, record, verb="inspect", *, package=GROUPS, expected=None, code=0):
+        reply = self.invoke_job(verb, self.view_request(record, package, expected))
+        for secret in (record["name"], record["session_id"], record["run_id"], record["conversation_id"],
+                       "private text", "PostToolUse", "studio.groups", "studio.activity"):
+            self.assertNotIn(secret, reply.stdout + reply.stderr)
+        self.assertEqual(reply.returncode, code, reply.stderr)
+        if reply.returncode:
+            self.assertFalse(reply.stdout)
+            return
+        result = json.loads(reply.stdout)
+        base = dict(schema=2, scope="retained_activity")
+        if result["status"] == "idle":
+            self.assertEqual(result, dict(base, status="idle", token="idle"))
+            return result
+        self.assertRegex(result["token"], r"^[a-f0-9]{64}\Z")
+        if result["status"] == "other":
+            self.assertIsInstance(result["active"], bool)
+            self.assertEqual(result, dict(base, status="other", token=result["token"], active=result["active"]))
+            return result
+        # These fixtures contain only tool events. Check the entire response
+        # so an internal job ID or checkpoint cannot reach a desktop report.
+        rows = result["rows"]
+        counts = (dict(package_digest=GROUPS_DIGEST, groups=dict(messages=0, tools=rows, errors=0), ungrouped=0)
+                  if package == GROUPS else
+                  dict(package_digest=BREAKDOWN_DIGEST, breakdown=dict(prompts=0, replies=0, tools=rows, other=0)))
+        self.assertEqual(result, dict(base, **counts, rows=rows, malformed=0, oversized=0, excluded=0,
+                                      partial=False, pages=result["pages"], token=result["token"],
+                                      status=result["status"], reason=result["reason"]))
+        return result
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_only_legacy_jobs_allow_explicit_null_job_id_and_max_pages(self):
+        record, _, _ = self.fixture(1)
+        for schema in (1, 2):
+            request = dict(schema=schema, name=record["name"], job_id=None, max_pages=None)
+            if schema == 2:
+                request["package_json"] = GROUPS
+            reply = self.invoke_job("start", request)
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            self.assertEqual(json.loads(reply.stdout)["status"], "complete")
+        for key in ("job_id", "max_pages"):
+            request = self.view_request(record)
+            request[key] = None
+            reply = self.invoke_job("inspect", request)
+            self.assertEqual((reply.returncode, reply.stdout), (1, ""))
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_desktop_view_requires_current_pins_and_explicit_review(self):
+        record, binding, _ = self.fixture()
+        self.assertEqual(self.view(record)["status"], "idle")
+        request = self.view_request(record, expected="idle")
+        for view in ([record["run_id"], record["conversation_id"]],
+                     dict(request["view"], expected=None)):
+            reply = self.invoke_job("inspect", dict(request, view=view))
+            self.assertEqual((reply.returncode, reply.stdout), (1, ""))
+        for invalid in [
+            {k: v for k, v in request.items() if k != "session_id"},
+            {k: v for k, v in request.items() if k != "package_json"},
+            dict(request, schema=1), dict(request, job_id=str(uuid.uuid4())), dict(request, max_pages=1),
+            dict(request, view=[record["run_id"], record["conversation_id"], "idle"]),
+            dict(request, view={"run_id": record["run_id"], "expected": "idle"}),
+            dict(request, view=dict(request["view"], extra=True)),
+        ]:
+            reply = self.invoke_job("start", invalid)
+            self.assertEqual(reply.returncode, 1)
+            self.assertFalse(reply.stdout)
+        for verb in ("start", "pause", "resume"):
+            self.view(record, verb, code=1)
+        for verb in ("inspect", "pause", "resume"):
+            self.view(record, verb, expected="idle", code=1)
+        for token in ("", "A" * 64, "f" * 63, "g" * 64):
+            self.view(record, "start", expected=token, code=1)
+        self.view(record, "start", expected="0" * 64, code=76)
+        done = self.view(record, "start", expected="idle")
+        self.assertEqual((done["status"], done["reason"], done["rows"], done["pages"]), ("complete", None, 130, 2))
+        self.assertEqual(done, self.view(record))
+        self.view(record, "start", expected="idle", code=76)
+        for key in ("run_id", "conversation_id"):
+            current = {**record, key: "replacement"}
+            binding.write_text(json.dumps(current))
+            for verb in ("inspect", "start", "pause", "resume"):
+                self.view(record, verb, expected=None if verb == "inspect" else done["token"], code=76)
+            other = self.view(current)
+            self.assertEqual((other["status"], other["active"]), ("other", False))
+            self.view(current, "start", expected=done["token"], code=76)
+        binding.write_text(json.dumps(record))
+        replacement = self.view(record, "start", expected=done["token"])
+        self.assertNotEqual(replacement["token"], done["token"])
+        self.view(record, "start", expected=done["token"], code=76)
+        self.assertEqual(replacement, self.view(record))
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_desktop_replacement_binds_both_the_reviewed_job_and_the_requesting_package(self):
+        record, _, _ = self.fixture()
+        # Even with matching session and manifest a CLI job has no pinned view.
+        legacy = self.projection(record, "start", name=record["name"], session_id=record["session_id"],
+                                 package_json=GROUPS, max_pages=1)
+        same = self.view(record)
+        other = self.view(record, package=BREAKDOWN)
+        for report in (same, other):
+            self.assertEqual((report["status"], report["active"]), ("other", False))
+        for verb in ("pause", "resume"):
+            self.view(record, verb, expected=same["token"], code=76)
+        self.view(record, "start", package=BREAKDOWN, expected=same["token"], code=76)
+        self.assertEqual(self.projection(record, "inspect", package_json=GROUPS), legacy)
+        done = self.view(record, "start", package=BREAKDOWN, expected=other["token"])
+        self.assertEqual((done["status"], done["rows"]), ("complete", 130))
+        self.view(record, "start", expected=same["token"], code=76)
+        reviewed = self.view(record)
+        self.assertEqual((reviewed["status"], reviewed["active"]), ("other", False))
+        self.assertEqual(self.view(record, "start", expected=reviewed["token"])["status"], "complete")
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_desktop_budget_pause_replacement_and_stale_resume(self):
+        record, _, journal = self.fixture(4100)
+        paused = self.view(record, "start", expected="idle")
+        self.assertEqual((paused["status"], paused["reason"]), ("paused", "budget"))
+        self.assertLessEqual(paused["pages"], 32)
+        self.assertEqual(paused["rows"], paused["pages"] * 128)
+        self.assertEqual(self.view(record), paused)
+        with closing(sqlite3.connect(journal)) as db:
+            db.execute("INSERT INTO events(name,conversation,payload) SELECT name,conversation,payload "
+                       "FROM events WHERE seq=1")
+            db.commit()
+        replacement = self.view(record, "start", expected=paused["token"])
+        self.assertEqual(replacement["status"], "paused")
+        self.view(record, "resume", expected=paused["token"], code=76)
+        done = self.view(record, "resume", expected=replacement["token"])
+        self.assertEqual((done["status"], done["rows"]), ("complete", 4101))
+        self.view(record, "start", expected=replacement["token"], code=76)
+        self.assertEqual(self.view(record), done)
+
+    def running_view(self, worker, record, after=0):
+        end = time.monotonic() + 5
+        while worker.poll() is None and time.monotonic() < end:
+            current = self.view(record)
+            if current["status"] == "running" and current["rows"] > after:
+                return current
+            time.sleep(0.01)
+        if worker.poll() is not None:
+            out, err = worker.communicate(timeout=10)
+            self.fail(f"Desktop worker exited before inspection ({worker.returncode}): {err or out}")
+        self.fail("Desktop worker did not advance between inspections")
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_desktop_running_review_allows_progress_before_pause(self):
+        record, _, _ = self.fixture(4096)
+        worker = self.spawn_worker(self.view_request(record, expected="idle"))
+        first = self.running_view(worker, record)
+        progress = self.running_view(worker, record, after=first["rows"])
+        self.assertEqual(progress["token"], first["token"])
+        foreign = self.view(record, package=BREAKDOWN)
+        self.assertEqual((foreign["status"], foreign["active"]), ("other", True))
+        self.view(record, "start", expected=first["token"], code=75)
+        self.view(record, "resume", expected=first["token"], code=75)
+        requested = self.view(record, "pause", expected=first["token"])
+        self.assertEqual(requested["status"], "pausing")
+        self.assertGreater(requested["rows"], first["rows"])
+        out, err = worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0, err)
+        paused = self.view(record)
+        self.assertEqual(paused, json.loads(out))
+        self.assertEqual((paused["status"], paused["reason"]), ("paused", "requested"))
+        self.assertEqual(paused["rows"], requested["rows"])
+        self.view(record, "resume", expected=first["token"], code=76)
+        # A delayed pause from the previous invocation must not stop resume.
+        worker = self.spawn_worker(self.view_request(record, expected=paused["token"]), "resume")
+        active = self.running_view(worker, record)
+        self.assertNotEqual(active["token"], first["token"])
+        self.view(record, "pause", expected=first["token"], code=76)
+        out, err = worker.communicate(timeout=10)
+        self.assertEqual(worker.returncode, 0, err)
+        done = self.view(record)
+        self.assertEqual(done, json.loads(out))
+        self.assertEqual((done["status"], done["rows"]), ("complete", 4096))
 
 
 if __name__ == "__main__":

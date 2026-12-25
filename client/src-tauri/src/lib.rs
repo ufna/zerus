@@ -1762,6 +1762,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         settings::extension_packages::extension_package_preview,
         settings::extension_packages::extension_package_change,
         settings::extension_packages::extension_activity_page,
+        settings::extension_packages::extension_activity_job,
         settings::skins::user_skins_load,
         settings::skins::user_skin_import,
         settings::skins::user_skins_open,

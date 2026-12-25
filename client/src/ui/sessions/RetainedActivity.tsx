@@ -1,16 +1,8 @@
-import { For, Show } from "solid-js";
+import { Show } from "solid-js";
 import { createRetainedReport, type RetainedSelection } from "../../extensions/retainedActivity";
-import type { ActivityBreakdown } from "../../extensions/activityBreakdown";
+import { RetainedCounts } from "./RetainedCounts";
+import { SavedActivityReport } from "./SavedActivityReport";
 import { tr } from "../../i18n";
-
-export function ActivityCounts(props: { value: Omit<ActivityBreakdown, "truncated">; saved?: boolean }) {
-  return <dl class="ipkg-counts ipkg-activity-counts tabular" classList={{ "ipkg-saved": props.saved }}>
-    <div><dt>{tr("Prompts")}</dt><dd>{props.value.prompts}</dd></div>
-    <div><dt>{tr("Replies")}</dt><dd>{props.value.replies}</dd></div>
-    <div><dt>{tr("Tool events")}</dt><dd>{props.value.tools}</dd></div>
-    <div><dt>{tr("Other events")}</dt><dd>{props.value.other}</dd></div>
-  </dl>;
-}
 
 export type HistoryInput = { selection?: RetainedSelection };
 
@@ -35,21 +27,7 @@ export function RetainedActivity(props: HistoryInput & { id: string; kind: "grou
           <div class="ipkg-retained-status">
             {report.more() ? tr("Entries read so far: %1", totals().rows) : tr("End of history. Entries read: %1", totals().rows)}
           </div>
-          <Show when={props.kind === "groups" && totals().groups}>{groups =>
-            <dl class="ipkg-groups tabular">
-              <For each={Object.entries(groups())}>{([key, count]) =>
-                <div><dt><bdi>{key}</bdi></dt><dd class="ipkg-group-value">{count}</dd></div>
-              }</For>
-              <div><dt>{tr("Ungrouped")}</dt><dd>{totals().ungrouped}</dd></div>
-            </dl>
-          }</Show>
-          <Show when={props.kind === "breakdown" && totals().breakdown}>{value =>
-            <ActivityCounts value={value()} />
-          }</Show>
-          <Show when={totals().excluded > 0}><div class="ipkg-window">{tr("Inherited entries excluded: %1", totals().excluded)}</div></Show>
-          <Show when={totals().partial}><div class="warn">
-            {tr("Incomplete counts. Invalid entries: %1, too large: %2", totals().malformed, totals().oversized)}
-          </div></Show>
+          <RetainedCounts totals={totals()} kind={props.kind} />
         </>}</Show>
         <Show when={failure()}>{message => <div class="warn">{message()}</div>}</Show>
       </div>
@@ -64,5 +42,6 @@ export function RetainedActivity(props: HistoryInput & { id: string; kind: "grou
         </Show>
       </div>
     </details>
+    <SavedActivityReport id={props.id} selection={props.selection} kind={props.kind} />
   </Show>;
 }
