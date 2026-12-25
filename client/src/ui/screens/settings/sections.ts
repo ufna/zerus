@@ -93,7 +93,7 @@ export const SECTIONS: readonly Section[] = [
       topic(trNoop("Card order in Plan & agents"), "plan-order", trNoop("Customize order")),
       ...providerAdapters.map(p => ({ ...topic(p.label, p.id, [p.id, ...p.capabilities].join(" ")), secondary: true })),
       ...extensionCatalog.map(entry => ({ ...topic(entry.title, "catalog-" + entry.id, entry.id), secondary: true })),
-      ...extensionIds.map(id => topic(extensions[id].label, id)),
+      ...extensionIds.map(id => topic(extensions[id].label, id, id)),
       ...optionIds.map(id => topic(extensionOptions[id].label, id))],
   },
   { group: workspace, id: "sessions", label: trNoop("Sessions"), icon: "rows-3", component: SessionsSection, topics: [

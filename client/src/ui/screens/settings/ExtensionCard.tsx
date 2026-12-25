@@ -1,0 +1,70 @@
+import { createSignal, createUniqueId, Show, type JSX } from "solid-js";
+import { tr } from "../../../i18n";
+import { Icon } from "../../lib/icons";
+import "../../styles/extension-card.css";
+
+type Kind = "provider" | "feature" | "package";
+const classes = { provider: "adapter-row", feature: "extension-setting", package: "pkg-installed" };
+
+// Keep disclosure separate from the primary control. Looking at a card
+// must never toggle a launcher, change a preference or grant a package.
+export function ExtensionCard(props: {
+  kind: Kind;
+  id: string;
+  title: string;
+  icon?: JSX.Element;
+  version?: string;
+  location?: string;
+  status: string;
+  tone: "active" | "muted" | "neutral";
+  summary: JSX.Element;
+  control?: JSX.Element;
+  expanded?: boolean;
+  onExpand?(open: boolean): void;
+  footer?: JSX.Element;
+  children: JSX.Element;
+}) {
+  const [disclosed, setDisclosed] = createSignal(false);
+  const open = () => props.expanded ?? disclosed();
+  const toggle = () => (props.onExpand ?? setDisclosed)(!open());
+  const panel = createUniqueId();
+  const installed = props.kind === "package";
+  const kindLabel = () => props.kind === "provider" ? tr("Provider adapter")
+    : installed ? tr("Local package") : tr("Built-in feature");
+
+  // Installed IDs may coincide with built-ins. Only trusted registrations
+  // participate in settings anchors, and the panel ID is always generated.
+  return <article class={"extension-card " + classes[props.kind]} data-kind={props.kind}
+    data-setting={installed ? undefined : props.id} data-package-id={installed ? props.id : undefined}
+    tabindex={installed ? -1 : undefined} aria-label={installed ? props.id : props.title}>
+    <div class="extension-card-head">
+      <button type="button" class="extension-disclosure" classList={{ "adapter-toggle": props.kind === "provider" }}
+        aria-expanded={open()} aria-controls={panel} onClick={toggle}>
+        <span class="extension-icon" aria-hidden="true">{props.icon ?? <Icon name="box" size={18} />}</span>
+        <span class="extension-caption">
+          <span class="extension-title">
+            <strong><bdi>{props.title}</bdi></strong>
+            <Show when={props.version}><span class="chip tabular" dir="ltr">{props.version}</span></Show>
+            <Show when={props.location}><span class="extension-location">{props.location}</span></Show>
+          </span>
+          <span class="extension-summary">{props.summary}</span>
+        </span>
+        <Icon name="chevron-down" size={15} />
+      </button>
+      <div class="extension-control">
+        <span class="extension-status" data-tone={props.tone}>{props.status}</span>
+        {props.control}
+      </div>
+    </div>
+    <div class="extension-panel" id={panel} hidden={!open()}>
+      <Show when={open() || installed}>
+        <div class="extension-identity">
+          <span>{kindLabel()}</span>
+          <Show when={props.title !== props.id}><code dir="ltr">{props.id}</code></Show>
+        </div>
+        {props.children}
+      </Show>
+    </div>
+    {props.footer}
+  </article>;
+}

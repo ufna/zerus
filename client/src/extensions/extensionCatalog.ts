@@ -43,6 +43,12 @@ export const extensionCatalog: readonly CatalogEntry[] = Object.freeze([
   ...examples,
 ]);
 
+// A local edit can keep the shipped ID. Only an exact match may borrow
+// the catalog title and description in installed cards and search results.
+export function catalogPackageFor(item: PackagePreview): CatalogPackage | undefined {
+  return examples.find(entry => matchesPackage(entry.reference, item));
+}
+
 const labels = (entry: CatalogEntry) =>
   [entry.id, entry.title, tr(entry.title), entry.description, tr(entry.description)];
 

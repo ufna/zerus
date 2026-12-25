@@ -87,19 +87,19 @@ it("shares the reader, manages card order across revocation and preserves dorman
   expect(parts()).toEqual(defaultPlan);
   expect(select('[data-part="package-progress"] .chip').textContent).toBe("Local package");
   const search = select(".extension-tools input") as HTMLInputElement;
+  const packageIds = () => [...host.querySelectorAll<HTMLElement>(".pkg-installed")].map(card => card.dataset.packageId);
   search.value = "Plan progress";
   search.dispatchEvent(new Event("input", { bubbles: true }));
-  expect(host.querySelectorAll(".pkg-details")).toHaveLength(3);
+  expect(packageIds()).toHaveLength(3);
   search.value = "Activity breakdown";
   search.dispatchEvent(new Event("input", { bubbles: true }));
-  expect(host.querySelectorAll(".pkg-details")).toHaveLength(1);
-  expect(host.querySelector(".pkg-details strong")?.textContent).toBe(activity.id);
+  expect(packageIds()).toEqual([activity.id]);
   expect(select('[data-part="package-activity"]').textContent).toContain("Activity breakdown");
   expect(select('[data-part="package-groups"]').textContent).toContain("Activity groups");
   for (const term of ["Activity groups", "errors", "PostToolUseFailure", "Bars", "tools PreToolUse"]) {
     search.value = term;
     search.dispatchEvent(new Event("input", { bubbles: true }));
-    expect([...host.querySelectorAll(".pkg-details strong")].map(el => el.textContent), term).toEqual([groups.id]);
+    expect(packageIds(), term).toEqual([groups.id]);
   }
   const moveUp = async (id: string) => {
     select('[data-part="' + id + '"] button').click();

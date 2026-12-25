@@ -18,6 +18,26 @@ and disabled packages.
 An installed package and a built-in can have the same ID. They remain
 separate entries with different controls.
 
+### Read an extension card
+
+Select the name or chevron to expand a card. You can also press **Enter**
+in the manager search to focus the first matching card, then **Enter**
+again to open its details. Browsing the cards uses registered metadata
+and the existing package list. It does not probe agents or sign-ins.
+
+| Card | What its status controls | What the details show |
+| --- | --- | --- |
+| Provider adapter | Visibility in New session on this device | Account group, preview requirements, supported capabilities and setup links |
+| Built-in feature | An optional part of the interface | Where it appears, what data or settings it needs and links to related settings where available |
+| Local package | Whether the installed version is enabled | Contributions, required API version and features, permissions, fingerprint and any grouping rules |
+
+Search for `Cursor` to see both Cursor and Grok Build, which share an
+account group. Use `provider.cursor` to find the exact ID. Device options
+stay visible when the card is collapsed. Changing a switch is separate
+from opening the details. A local package uses the catalog name and
+description only when its ID, version, permissions and fingerprint match
+the shipped entry. Other copies show their actual ID and contributions.
+
 ### Browse the offline catalog
 
 Open **Settings → Extensions → Catalog**. The catalog contains five
