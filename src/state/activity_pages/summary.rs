@@ -4,13 +4,16 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 mod job;
+mod package;
 pub(crate) use job::activity_summary_job;
+use package::Projection;
 
 const MAX_ROWS: usize = 128;
 const MAX_BYTES: usize = 2 << 20;
 const WINDOW: Duration = Duration::from_millis(250);
-const INVALID: &str =
-    "Expected Activity schema 1 with a session name and optional session_id and checkpoint";
+const YIELD: Duration = Duration::from_millis(20);
+const BATCH_PAGES: u32 = 8;
+const INVALID: &str = "Expected Activity schema 1 or 2 with a session name, optional session_id and checkpoint, and package_json only for schema 2";
 const UNAVAILABLE: &str =
     "No verified current binding and indexed Activity journal for this selection";
 const AMBIGUOUS: &str =
@@ -27,6 +30,31 @@ struct Request {
     name: String,
     session_id: Option<String>,
     checkpoint: Option<Checkpoint>,
+    #[serde(default, deserialize_with = "present_value")]
+    run_id: Option<String>,
+    #[serde(default, deserialize_with = "present_value")]
+    conversation_id: Option<String>,
+    #[serde(default, deserialize_with = "present_value")]
+    max_pages: Option<u32>,
+    #[serde(default, rename = "package_json", deserialize_with = "parse_package")]
+    package: Option<Projection>,
+}
+
+fn present_value<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+// Decode the original package string, including duplicate keys. An explicit
+// null or malformed package must never fall back to a general summary.
+fn parse_package<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<Projection>, D::Error> {
+    let text = String::deserialize(input)?;
+    Projection::parse(&text)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -62,12 +90,40 @@ pub(super) enum Category {
     PostToolUse,
     PostToolUseFailure,
     PermissionRequest,
+    PermissionResult,
+    SubagentStart,
+    SubagentStop,
+    Interrupt,
+    CompactFailure,
+    ToolProgress,
+    CommandExecution,
     #[serde(other, rename = "other")]
     Other,
 }
 
+impl Category {
+    fn from_tag(tag: &str) -> Self {
+        let tag = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(tag);
+        Self::deserialize(tag).unwrap_or(Self::Other)
+    }
+
+    fn legacy(self) -> Self {
+        match self {
+            Self::PermissionResult
+            | Self::SubagentStart
+            | Self::SubagentStop
+            | Self::Interrupt
+            | Self::CompactFailure
+            | Self::ToolProgress
+            | Self::CommandExecution => Self::Other,
+            kind => kind,
+        }
+    }
+}
+
 pub(super) enum Observation {
     Event(Category),
+    Excluded,
     Malformed,
     Oversize,
 }
@@ -88,8 +144,72 @@ pub(super) fn classify(bytes: &[u8]) -> Delivery {
     if header.kind.is_empty() {
         return Delivery::Malformed;
     }
-    let tag = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&header.kind);
-    Delivery::Summary(Category::deserialize(tag).unwrap_or(Category::Other))
+    Delivery::Summary(Category::from_tag(&header.kind).legacy())
+}
+
+/// Match the desktop's Stop normalization without constructing a message.
+/// The indexed timeline already establishes ownership across Clear. An
+/// earlier run in that timeline is valid, an inherited fork row is not.
+pub(super) fn classify_package(bytes: &[u8]) -> Delivery {
+    use serde_json::value::RawValue;
+    use std::borrow::Cow;
+
+    fn present<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<bool, D::Error> {
+        serde::de::IgnoredAny::deserialize(input).map(|_| true)
+    }
+
+    #[derive(Deserialize)]
+    struct Header<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: Cow<'a, str>,
+        #[serde(default, deserialize_with = "present")]
+        inherited_from: bool,
+        #[serde(borrow)]
+        detail: Option<&'a RawValue>,
+        #[serde(borrow)]
+        attachments: Option<&'a RawValue>,
+        #[serde(borrow)]
+        voice: Option<&'a RawValue>,
+        agent_id: Option<Cow<'a, str>>,
+        source: Option<Cow<'a, str>>,
+        origin: Option<Cow<'a, str>>,
+    }
+    if bytes.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'{') {
+        return Delivery::Malformed;
+    }
+    let Ok(h) = serde_json::from_slice::<Header>(bytes) else {
+        return Delivery::Malformed;
+    };
+    if h.inherited_from || h.kind == "Inherited" {
+        return Delivery::Excluded;
+    }
+    if h.kind.is_empty() {
+        return Delivery::Malformed;
+    }
+    if h.kind != "Stop" {
+        return Delivery::Summary(Category::from_tag(&h.kind));
+    }
+    let detail = h
+        .detail
+        .is_some_and(|v| v.get().starts_with('"') && v.get().len() > 2);
+    let attachments = h
+        .attachments
+        .and_then(|v| v.get().strip_prefix('['))
+        .is_some_and(|rest| !rest.trim_start().starts_with(']'));
+    let voice = h.source.as_deref() == Some("hgs_voice")
+        && h.voice.is_some_and(|v| v.get().starts_with(['{', '[']));
+    let assistant = (detail || attachments)
+        && !voice
+        && matches!(h.agent_id.as_deref(), None | Some("" | "main"))
+        && !matches!(
+            h.origin.as_deref(),
+            Some("peer_message" | "subagent_report" | "task_notification")
+        );
+    Delivery::Summary(if assistant {
+        Category::AgentMessage
+    } else {
+        Category::Stop
+    })
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -99,12 +219,29 @@ struct Counts {
     rows: u64,
     malformed: u64,
     oversized: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    excluded: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl Counts {
+    fn merge(&mut self, page: Counts) {
+        self.rows += page.rows;
+        self.malformed += page.malformed;
+        self.oversized += page.oversized;
+        self.excluded += page.excluded;
+        for (kind, n) in page.by_kind {
+            *self.by_kind.entry(kind).or_default() += n;
+        }
+    }
+
     fn accept(&mut self, row: Observation) -> Ack {
         match row {
             Observation::Event(kind) => *self.by_kind.entry(kind).or_default() += 1,
+            Observation::Excluded => self.excluded += 1,
             Observation::Malformed => self.malformed += 1,
             Observation::Oversize => self.oversized += 1,
         }
@@ -112,10 +249,21 @@ impl Counts {
         Ack::Advance
     }
 
-    fn output(&self) -> Value {
-        json!({"schema":1,"scope":"retained_activity","rows":self.rows,"counts":self.by_kind,
+    fn output(&self, digest: Option<&str>, package: Option<&Projection>) -> Value {
+        let mut reply = json!({"schema":1,"scope":"retained_activity","rows":self.rows,
             "malformed":self.malformed,"oversized":self.oversized,
-            "partial":self.malformed > 0 || self.oversized > 0})
+            "partial":self.malformed > 0 || self.oversized > 0});
+        if let Some(digest) = digest {
+            reply["schema"] = json!(2);
+            reply["package_digest"] = json!(digest);
+            reply["excluded"] = json!(self.excluded);
+            if let Some(package) = package {
+                package.render(self, &mut reply);
+            }
+        } else {
+            reply["counts"] = json!(self.by_kind);
+        }
+        reply
     }
 }
 
@@ -182,11 +330,22 @@ fn binding(request: &Request) -> Result<Value> {
     {
         return Err(UNAVAILABLE.into());
     }
+    if request
+        .run_id
+        .as_ref()
+        .is_some_and(|id| record["run_id"] != *id)
+        || request
+            .conversation_id
+            .as_ref()
+            .is_some_and(|id| record["conversation_id"] != *id)
+    {
+        return Err(CHANGED.into());
+    }
     Ok(record)
 }
 
-fn source(reader: &Journal, record: &Value, prior: &Value) -> String {
-    let key = json!([
+fn source(reader: &Journal, record: &Value, prior: &Value, package: Option<&Projection>) -> String {
+    let mut key = json!([
         "activity-summary-v1",
         record["name"],
         record["session_id"],
@@ -194,6 +353,9 @@ fn source(reader: &Journal, record: &Value, prior: &Value) -> String {
         record["layout"],
         record["backend"]
     ]);
+    if let Some(package) = package {
+        key = json!(["activity-package-v2", package.digest(), key]);
+    }
     reader.scope(&key.to_string(), record, prior)
 }
 
@@ -206,31 +368,80 @@ fn failure(error: ReadError) -> String {
     .into()
 }
 
-pub(crate) fn activity_summary(bytes: &[u8]) -> Result<Value> {
+fn parse_request(bytes: &[u8]) -> Result<Request> {
     local_sessions()?;
     if bytes.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'{') {
         return Err(INVALID.into());
     }
     let request: Request = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     validate(&request)?;
-    report(request, Instant::now() + WINDOW)
+    Ok(request)
+}
+
+pub(crate) fn activity_summary(bytes: &[u8]) -> crate::cli::Result<Value> {
+    let request = parse_request(bytes).map_err(|e| crate::cli::Error::new(1, e))?;
+    let budget = WINDOW * request.max_pages.unwrap_or(1);
+    let package = request.schema == 2;
+    report(request, Instant::now() + budget).map_err(|e| {
+        // Only a transient refusal permits retrying a retained prefix.
+        // Keep v1 exit codes and avoid parsing stderr in the desktop.
+        let code = if package && e == PAUSED { 75 } else { 1 };
+        crate::cli::Error::new(code, e)
+    })
 }
 
 fn validate(request: &Request) -> Result<()> {
-    if request.schema != 1
-        || request.name.is_empty()
+    let pins = match (&request.run_id, &request.conversation_id) {
+        (None, None) => true,
+        (Some(run), Some(conversation)) if request.schema == 2 && request.session_id.is_some() => {
+            [run, conversation]
+                .iter()
+                .all(|v| !v.is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control))
+        }
+        _ => false,
+    };
+    if !matches!(
+        (request.schema, request.package.is_some()),
+        (1, false) | (2, true)
+    ) || request.name.is_empty()
         || request.name.len() > 512
         || request.name.chars().any(char::is_control)
+        || !pins
+        || request
+            .max_pages
+            .is_some_and(|n| request.schema != 2 || !(1..=BATCH_PAGES).contains(&n))
     {
         return Err(INVALID.into());
     }
     Ok(())
 }
 
-fn report(request: Request, deadline: Instant) -> Result<Value> {
-    let (counts, checkpoint) = read_page(&request, deadline)?;
-    let mut output = counts.output();
-    output["checkpoint"] = json!(checkpoint);
+fn report(mut request: Request, deadline: Instant) -> Result<Value> {
+    let mut counts = Counts::default();
+    for index in 0..request.max_pages.unwrap_or(1) {
+        if index > 0 {
+            if Instant::now() + YIELD >= deadline {
+                break;
+            }
+            std::thread::sleep(YIELD);
+        }
+        // A busy reader can return its verified prefix. Errors that invalidate
+        // the source must discard the entire batch, even on the last page.
+        match read_page(&request, deadline.min(Instant::now() + WINDOW)) {
+            Err(error) if index > 0 && error == PAUSED => break,
+            Err(error) => return Err(error),
+            Ok((page, next)) => {
+                counts.merge(page);
+                request.checkpoint = next;
+                if request.checkpoint.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    let package = request.package.as_ref();
+    let mut output = counts.output(package.map(Projection::digest), package);
+    output["checkpoint"] = json!(request.checkpoint);
     Ok(output)
 }
 
@@ -243,7 +454,8 @@ fn read_page(request: &Request, deadline: Instant) -> Result<(Counts, Option<Che
     let mut reader = Journal::indexed(&root(), deadline, &mut 0)
         .map_err(failure)?
         .ok_or(UNAVAILABLE)?;
-    let scope = source(&reader, &record, &prior);
+    let package = request.package.as_ref();
+    let scope = source(&reader, &record, &prior, package);
     let (after, expected, through) = match &request.checkpoint {
         None => (0, None, None),
         Some(c)
@@ -260,7 +472,10 @@ fn read_page(request: &Request, deadline: Instant) -> Result<(Counts, Option<Che
         .grant(
             &record,
             prior,
-            Purpose::Summary { through },
+            Purpose::Summary {
+                through,
+                package: package.is_some(),
+            },
             Some(after),
             scope,
             false,
@@ -279,12 +494,19 @@ fn read_page(request: &Request, deadline: Instant) -> Result<(Counts, Option<Che
     }
     let fresh = binding(request)?;
     grant.reader.check().map_err(failure)?;
-    if source(grant.reader, &fresh, &earlier(&fresh).map_err(failure)?) != grant.scope {
+    if source(
+        grant.reader,
+        &fresh,
+        &earlier(&fresh).map_err(failure)?,
+        package,
+    ) != grant.scope
+    {
         return Err(CHANGED.into());
     }
     let checkpoint = if receipt.more {
         let Purpose::Summary {
             through: Some(through),
+            ..
         } = grant.purpose
         else {
             return Err(UNAVAILABLE.into());

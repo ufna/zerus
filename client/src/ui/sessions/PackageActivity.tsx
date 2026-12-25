@@ -7,17 +7,13 @@ import { toast } from "../../store/notices";
 import { settingsAvailable } from "../../store/settings";
 import { clockOf, dayMonth } from "../lib/dates";
 import { InspectorCard } from "./InspectorCard";
+import { ActivityCounts, RetainedActivity, type HistoryInput } from "./RetainedActivity";
 import { counters, Sources, type CardInput } from "./SessionPackageCards";
 
 function Counts(props: { value: ActivityBreakdown; saved?: boolean }) {
   const total = () => props.value.prompts + props.value.replies + props.value.tools + props.value.other;
   return <>
-    <dl class="ipkg-counts ipkg-activity-counts tabular" classList={{ "ipkg-saved": props.saved }}>
-      <div><dt>{tr("Prompts")}</dt><dd>{props.value.prompts}</dd></div>
-      <div><dt>{tr("Replies")}</dt><dd>{props.value.replies}</dd></div>
-      <div><dt>{tr("Tool events")}</dt><dd>{props.value.tools}</dd></div>
-      <div><dt>{tr("Other events")}</dt><dd>{props.value.other}</dd></div>
-    </dl>
+    <ActivityCounts value={props.value} saved={props.saved} />
     <div class="ipkg-window">{tr("Events counted in this window")} <b>{total()}</b>
       <Show when={props.value.truncated}> <span class="warn">{tr("Last %1 entries only", ACTIVITY_WINDOW_LIMIT)}</span></Show>
     </div>
@@ -83,7 +79,7 @@ export function SavedActivitySnapshot() {
   </details></Show>;
 }
 
-export function PackageActivity(props: CardInput<ActivityBreakdown>) {
+export function PackageActivity(props: CardInput<ActivityBreakdown> & HistoryInput) {
   const counts = counters(props);
   return <Show when={counts()}>{value =>
     <InspectorCard class="ipkg-activity" id="plan-package-activity" title={planCards["package-activity"].label()} aside={<Sources ids={props.sources} />}>
@@ -92,6 +88,9 @@ export function PackageActivity(props: CardInput<ActivityBreakdown>) {
       <SavedCounts />
       <SnapshotAction read={counts} />
       <span class="ipkg-window">{tr("One snapshot per device. No session text or names.")}</span>
+      <Show when={props.selection}>
+        <RetainedActivity selection={props.selection} id={props.sources[0]} kind="breakdown" />
+      </Show>
     </InspectorCard>
   }</Show>;
 }

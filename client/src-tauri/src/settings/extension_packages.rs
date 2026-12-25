@@ -1,10 +1,12 @@
 //! Reviewed, data-only local packages. The only installation input is the JSON
 //! text reviewed by the person. Applying it never invokes a provider or task.
 mod kit;
+mod retained;
 mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use retained::*;
 use serde::{Deserialize, Serialize};
 pub use storage::Packages;
 use tauri::{AppHandle, Emitter, State};

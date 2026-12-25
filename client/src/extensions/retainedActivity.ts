@@ -1,0 +1,166 @@
+import { invoke } from "@tauri-apps/api/core";
+import { createComputed, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { inTauri } from "../bridge";
+import type { ActivityBreakdown } from "./activityBreakdown";
+import { validActivityRules } from "./activityRules";
+import { packages, validPackageId } from "./packages";
+
+export type RetainedSelection = { name: string; session_id: string; run_id: string; conversation_id: string };
+export type Report = {
+  rows: number;
+  malformed: number;
+  oversized: number;
+  excluded: number;
+  partial: boolean;
+  groups?: Record<string, number>;
+  ungrouped?: number;
+  breakdown?: Omit<ActivityBreakdown, "truncated">;
+};
+
+type Failure = "unsupported" | "stale" | "busy" | "unavailable";
+type State = { busy?: boolean; error?: Failure; totals?: Report; checkpoint?: string };
+type Source = {
+  selection: RetainedSelection;
+  id: string;
+  revision: number;
+  digest: string;
+  groups?: string[];
+  breakdown: boolean;
+};
+
+// Use only the package viewer's existing, native-validated snapshot. The
+// native command independently verifies the selected run and package.
+function source(selection: RetainedSelection, id: string): Source | undefined {
+  if (!validPackageId(id) || packages.saving()) return;
+  const snapshot = packages.snapshot();
+  const item = snapshot?.packages.find(p => p.manifest.id === id);
+  if (!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 1 ||
+      item?.source !== "local" || !item.enabled || !/^[a-f0-9]{64}$/.test(item.digest)) return;
+  const { manifest, digest } = item;
+  let groups: string[] | undefined, breakdown = false;
+  for (const c of manifest.contributes) {
+    if (c.query !== "activity.groups/1" && c.query !== "activity.breakdown/1") continue;
+    if (c.slot !== "session.inspector/1" || c.scope !== "selection" ||
+        !manifest.requires.features.includes(c.slot) || !manifest.requires.features.includes(c.query)) return;
+    if (c.query === "activity.groups/1") {
+      if (groups || !validActivityRules(c.rules) || !manifest.permissions.includes("activity.groups.render/1")) return;
+      groups = c.rules.groups.map(group => group.id);
+    } else {
+      if (breakdown || !manifest.permissions.includes("activity.breakdown.render/1")) return;
+      breakdown = true;
+    }
+  }
+  if (groups || breakdown) return { selection, id, revision: snapshot.revision, digest, groups, breakdown };
+}
+
+const base = ["schema", "scope", "package_digest", "rows", "malformed", "oversized", "excluded", "partial", "checkpoint"];
+const categories = ["prompts", "replies", "tools", "other"] as const;
+const counter = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 1024;
+function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function add<K extends string>(keys: readonly K[], raw: unknown, expected: number, previous?: Record<K, number>) {
+  if (!exact(raw, keys)) return;
+  const next = {} as Record<K, number>;
+  let sum = 0;
+  for (const key of keys) {
+    const n = raw[key];
+    if (!counter(n)) return;
+    sum += n;
+    next[key] = (previous?.[key] ?? 0) + n;
+  }
+  if (sum === expected) return next;
+}
+
+// Accept an entire page or discard the prefix. Neither extra fields nor
+// aggregate values from another projection can enter the displayed report.
+function accumulate(target: Source, prior: State, page: unknown): State | undefined {
+  const keys = [...base];
+  if (target.groups) keys.push("groups", "ungrouped");
+  if (target.breakdown) keys.push("breakdown");
+  if (!exact(page, keys) || page.schema !== 2 || page.scope !== "retained_activity" ||
+      page.package_digest !== target.digest) return;
+  const { rows, malformed, oversized, excluded, partial, checkpoint } = page;
+  if (!counter(rows) || !counter(malformed) || !counter(oversized) || !counter(excluded) ||
+      partial !== (malformed > 0 || oversized > 0)) return;
+  // Keep the cursor opaque. Its native positions can exceed JS safe integers.
+  if (!rows && (prior.checkpoint || checkpoint !== null)) return;
+  if (checkpoint !== null && (typeof checkpoint !== "string" || !checkpoint.trim() ||
+      checkpoint.length > 512 || new TextEncoder().encode(checkpoint).length > 512 || checkpoint === prior.checkpoint)) return;
+  const valid = rows - malformed - oversized - excluded;
+  const prev = prior.totals;
+  const totals: Report = {
+    rows: (prev?.rows ?? 0) + rows,
+    malformed: (prev?.malformed ?? 0) + malformed,
+    oversized: (prev?.oversized ?? 0) + oversized,
+    excluded: (prev?.excluded ?? 0) + excluded,
+    partial: !!prev?.partial || partial,
+  };
+  if (valid < 0 || !Number.isSafeInteger(totals.rows)) return;
+  if (target.groups) {
+    if (!counter(page.ungrouped)) return;
+    totals.groups = add(target.groups, page.groups, valid - page.ungrouped, prev?.groups);
+    if (!totals.groups) return;
+    totals.ungrouped = (prev?.ungrouped ?? 0) + page.ungrouped;
+  }
+  if (target.breakdown) {
+    totals.breakdown = add(categories, page.breakdown, valid, prev?.breakdown);
+    if (!totals.breakdown) return;
+  }
+  return { totals, checkpoint: checkpoint ?? undefined };
+}
+
+export function createRetainedReport(selection: () => RetainedSelection | undefined, id: () => string) {
+  const selected = createMemo(() => {
+    const row = inTauri() && selection();
+    if (!row) return;
+    const { name, session_id, run_id, conversation_id } = row;
+    if ([name, session_id, run_id, conversation_id].every(v => typeof v === "string" && v.trim() && !/\p{Cc}/u.test(v)))
+      return { name, session_id, run_id, conversation_id };
+  }, undefined, {
+    equals: (a, b) => a === b || !!a && !!b && a.name === b.name && a.session_id === b.session_id &&
+      a.run_id === b.run_id && a.conversation_id === b.conversation_id,
+  });
+  const target = createMemo(() => {
+    const current = selected();
+    return current && source(current, id());
+  }, undefined, {
+    equals: (a, b) => a === b || !!a && !!b && a.selection === b.selection &&
+      a.id === b.id && a.revision === b.revision && a.digest === b.digest,
+  });
+  const [state, setState] = createSignal<State>({});
+  const reset = () => { setState({}); };
+  let alive = true;
+  createComputed(on(target, reset, { defer: true }));
+  onCleanup(() => { alive = false; reset(); });
+
+  async function read() {
+    if (!alive) return;
+    const current = target(), prior = state();
+    if (!current || prior.busy || (prior.totals && !prior.checkpoint)) return;
+    // Each pending object owns one click. Reset, revocation or a new scope
+    // invalidates its answer, even after switching back to the same target.
+    const pending = { ...prior, busy: true, error: undefined };
+    setState(pending);
+    const active = () => alive && target() === current && state() === pending;
+    if (!active()) return;
+    try {
+      const { selection, id, revision, digest } = current;
+      const page = await invoke<unknown>("extension_activity_page", {
+        request: { ...selection, revision, id, digest, checkpoint: prior.checkpoint ?? null },
+      });
+      if (active()) setState(accumulate(current, prior, page) ?? { error: "unavailable" });
+    } catch (reason) {
+      if (!active()) return;
+      if (reason === "busy") setState({ ...prior, error: "busy" });
+      else setState({ error: reason === "stale" || reason === "unsupported" ? reason : "unavailable" });
+    }
+  }
+
+  return {
+    available: () => alive && !!target(), busy: () => !!state().busy, error: () => state().error,
+    totals: () => state().totals, more: () => !!state().checkpoint, read, reset,
+  };
+}

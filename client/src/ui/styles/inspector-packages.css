@@ -33,4 +33,10 @@
   .ipkg-rules summary { cursor: pointer; color: var(--z-color-muted); }
   .ipkg-rules > div { display: grid; margin: 6px 0; }
   .ipkg-rules code, .ipkg-rules p { color: var(--z-color-muted); }
+  .ipkg-retained { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--z-color-divider); overflow-wrap: anywhere; }
+  .ipkg-retained summary { cursor: pointer; font-weight: 600; }
+  .ipkg-retained p { margin: 6px 0; font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .ipkg-retained-status { margin: 10px 0 8px; font-weight: 600; }
+  .ipkg-retained .ipkg-groups dt { flex-basis: 70%; }
+  .ipkg-retained .warn { margin-top: 6px; font-size: var(--fs-xs); }
 }

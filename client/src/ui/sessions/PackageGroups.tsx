@@ -6,11 +6,12 @@ import { activePackages } from "../../extensions/packages";
 import { tr } from "../../i18n";
 import { Dropdown } from "../lib/Dropdown";
 import { InspectorCard } from "./InspectorCard";
+import { RetainedActivity, type HistoryInput } from "./RetainedActivity";
 import { counters, Sources, type CardInput } from "./SessionPackageCards";
 
 // Each package defines its own partition. Never merge equally named groups
 // from different packages or add their totals together.
-export function PackageGroups(props: CardInput<ActivityHistogram>) {
+export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput) {
   const counts = counters(props);
   const choices = createMemo(() => activePackages().flatMap(manifest => {
     if (!props.sources.includes(manifest.id)) return [];
@@ -60,6 +61,9 @@ export function PackageGroups(props: CardInput<ActivityHistogram>) {
           }</For>
           <p>{tr("Only selected kinds appear in groups. Bars use all counted events as the scale.")}</p>
         </details>
+        <Show when={props.selection}>
+          <RetainedActivity selection={props.selection} id={source().value} kind="groups" />
+        </Show>
       </InspectorCard>
     }</Show>
   }</Show>;

@@ -346,6 +346,42 @@ a retention gap or changed source, discard accumulated totals and restart.
 Coverage only includes the retained events for this session and its
 verified predecessors across Clear. No automatic background task is created.
 
+### Count retained events with a package
+
+Check the selected CLI's help for `activity-package-v2`. To test the
+grouping example from the repository root, substitute a local session
+name and run
+
+```sh
+jq -nc --rawfile package client/src/extensions/examples/activity-groups.json \
+  '{schema:2,name:"codex/example/review",package_json:$package,max_pages:8}' |
+  hgs analytics --json --activity-summary
+```
+
+The entire stdin request must fit in 4 KiB. Pass the original manifest as
+a string so validation can reject duplicate keys. This command neither
+installs nor runs package code. A stateless schema 2 request can pin the
+current selection with all three of `session_id`, `run_id` and
+`conversation_id`. Each page rechecks the pins. An optional `max_pages`
+of 1–8 (default 1) batches pages, yielding for 20 ms between reads. A
+batch may return early with a checkpoint. Exit code 75 with empty stdout
+means the first page was busy. Retry the unchanged request in that case.
+
+The reply includes `package_digest` and the usual coverage fields.
+Use `rows - excluded - malformed - oversized` for the eligible event
+count. Inherited events are excluded. Assistant replies carried by
+`Stop` count as `AgentMessage`. The package chooses the visible totals
+in place of `counts`.
+
+| Query | Fields |
+|---|---|
+| `activity.groups/1` | `groups` keyed by declared group ID and a separate `ungrouped` count |
+| `activity.breakdown/1` | `breakdown` with `prompts`, `replies`, `tools` and `other` |
+
+A package declaring both queries yields two views of the same rows.
+Supply the same manifest on each continuation. Changing its fingerprint
+invalidates the checkpoint.
+
 ### Save and resume a local report
 
 Use `--job` to let the CLI accumulate pages and save progress. The CLI
@@ -382,11 +418,20 @@ reason `interrupted`. Resume always requires an explicit command. A changed
 source or retention gap detected on a read invalidates the report and
 discards its totals. Start a fresh report in that case.
 
-One private file under `activity-summary-v1` stores the checkpoint together
+Each private file under `activity-summary-v1` stores the checkpoint together
 with the totals and a digest of the selection. It is limited to 4 KiB and
 contains no event bodies, session names or session IDs. Inspect and pause
 use only this saved state and the local worker locks. They do not read the
-journal. Ordinary single-page requests never create a saved report.
+journal. Stateless requests never create a saved report.
+
+For a package job, use `schema: 2` and supply `package_json` on `start`
+and `resume`. Jobs take the name and optional session ID, with the same
+page budgets as schema 1. Include the same manifest on `inspect` to see
+the package totals. Without the manifest, `inspect` returns progress and
+the fingerprint only. Use `schema` and `job_id` alone for `pause`.
+The package report in `package.json` stores the fingerprint and fixed
+event counters. It shares a worker lease with the original report in
+`current.json`. Starting one preserves the other's progress.
 
 ## CLI and mobile read contracts
 

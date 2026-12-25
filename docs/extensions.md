@@ -348,8 +348,21 @@ longer verify the selected parent session.
 | Other events | All other eligible types, including turn and permission events |
 
 These are counts of events in a moving window. A single tool call can
-produce both a start and a finish. For a report across retained journal
-pages, use the separate [local Activity summary](analytics.md#local-activity-summary).
+produce both a start and a finish.
+
+On a local desktop session, open **Retained Activity** in either Activity
+card and choose **Count history**. Zerus uses the named package's rules
+to count stored events, including verified conversations kept across
+Clear. Each click reads up to 1,024 entries. **Continue counting** reads
+the next part of the same window. New events wait for a fresh report.
+The card shows the number of rows read, inherited entries excluded and
+any malformed or oversized rows skipped. Reaching the end of retained
+history cannot recover events deleted before the first read.
+
+**Reset counts** clears this report. The live window and saved snapshot
+stay independent. Changing the selected run, changing the package list
+or unmounting the card drops the report. For a report that survives
+restarting Zerus, use a [local report job](analytics.md#save-and-resume-a-local-report).
 
 **Save snapshot** keeps one comparison on this device. The saved row stays
 visible below the current counts even when you select another session.
@@ -728,9 +741,18 @@ Network fan-out and a sustained multi-computer workload still need separate
 qualification.
 
 The [local Activity summary](analytics.md#local-activity-summary) uses
-the same reader with a separate bounded projection. It only classifies
-event kinds and returns counts. A checkpoint pins the upper bound so
-newer events cannot extend a report already in progress.
+the same reader. Its package projection accepts the same validated
+manifest as the installer. Only the host interprets the rules and sees
+the journal. The package receives no event data, cursor or session identity.
+A checkpoint pins the upper bound and the package fingerprint.
+
+The [desktop bridge](../client/src-tauri/src/settings/extension_packages/retained.rs)
+accepts one local read at a time, independently of saved CLI jobs.
+It resolves the enabled package from the installed list and rechecks
+the revision and digest after reading. The CLI checks the session, run
+and conversation before and after each page. The bridge validates the
+requested counters and passes the cursor as an opaque string to preserve
+64-bit sequence numbers. No work starts on card mount or expansion.
 
 An explicit local summary job saves accumulated counts with the same
 verified continuation. It yields between pages and stops at a budget

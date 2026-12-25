@@ -79,7 +79,7 @@ function Details(props: { item: PackagePreview; inCard?: boolean }) {
       <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
       <ul><For each={manifest().contributes}>{c => c.slot === "session.inspector/1" && <li>{inspectorLabel(c.query)}</li>}</For></ul>
       <Show when={breakdown() || rules()}>
-        <p>{tr("Zerus counts up to 256 recent entries already loaded in Activity, excluding inherited entries. It does not read more history.")}</p>
+        <p>{tr("Zerus counts up to 256 recent entries already loaded in Activity, excluding inherited entries. Only you can start a separate count of retained history on this computer.")}</p>
       </Show>
       <Show when={breakdown()}>
         <p>{tr("You can save an anonymous snapshot for comparison. The package cannot read it.")}</p>
