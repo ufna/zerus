@@ -6,16 +6,16 @@ import "../styles/inspector-packages.css";
 
 type Progress = { done: number; working: number; pending: number; total: number; partial: boolean };
 type Subagents = { working: number; attention: number; total: number };
-type CardInput<T> = { sources: readonly string[]; read(): T | undefined };
+export type CardInput<T> = { sources: readonly string[]; read(): T | undefined };
 
 // Source changes update attribution. Only the first grant and final revoke
 // should change which session projections are being observed.
-function counters<T>(props: CardInput<T>) {
+export function counters<T>(props: CardInput<T>) {
   const active = createMemo(() => props.sources.length > 0);
   return createMemo(() => active() ? props.read() : undefined);
 }
 
-function Sources(props: { ids: readonly string[] }) {
+export function Sources(props: { ids: readonly string[] }) {
   return <bdi class="ipkg-sources" title={props.ids.join(", ")}>
     <span class="sr-only">{tr("Source")} </span>
     <span class="ell">{props.ids[0]}</span>

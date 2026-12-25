@@ -7,4 +7,19 @@
   .ipkg-counts > div { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
   .ipkg-counts dt { font-size: var(--fs-xs); color: var(--z-color-muted); }
   .ipkg-counts dd { margin: 2px 0 0; font-size: var(--fs-md); font-weight: 600; }
+  .ipkg-activity .icard-body, .ipkg-snapshot { container: activity-counts / inline-size; }
+  .ipkg-activity-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @container activity-counts (width < 340px) {
+    .ipkg-activity-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .ipkg-activity-counts > div { display: flex; flex-direction: column; justify-content: space-between; }
+  .ipkg-activity-counts:not(.ipkg-saved) dd { color: var(--z-color-accent); }
+  .ipkg-window, .ipkg-comparison time { color: var(--z-color-muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+  .ipkg-window { margin-top: 5px; }
+  .ipkg-comparison { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--z-color-divider); }
+  .ipkg-comparison dl { margin-top: 6px; }
+  .ipkg-snapshot-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .ipkg-snapshot-actions > span { flex-basis: 100%; }
+  .ipkg-snapshot { max-width: 440px; margin: 8px 0; }
+  .ipkg-snapshot summary { cursor: pointer; }
 }

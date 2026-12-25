@@ -97,6 +97,7 @@ pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
             (VIEW, "sessions.background/1") => "sessions.view.render/1",
             (INSPECTOR, "session.progress/1") => "session.progress.render/1",
             (INSPECTOR, "session.subagents/1") => "session.subagents.render/1",
+            (INSPECTOR, "activity.breakdown/1") => "activity.breakdown.render/1",
             _ => return Err(Error::Incompatible),
         };
         if !features.contains(&slot) {

@@ -38,7 +38,7 @@ const bounded = (value: string) => value.length <= maxBytes && new TextEncoder()
 
 // Only reorder the host's fixed, complete inventory. Visibility, package
 // contributions and account identities cannot be expressed in this format.
-function layout<Id extends string>(key: string, inventory: readonly Id[], previous?: readonly Id[]) {
+function layout<Id extends string>(key: string, inventory: readonly Id[], previous: readonly (readonly Id[])[] = []) {
   function snapshot(input: unknown): readonly Id[] | undefined {
     if (!Array.isArray(input) || input.length !== inventory.length) return undefined;
     const ids = [...input];
@@ -47,12 +47,13 @@ function layout<Id extends string>(key: string, inventory: readonly Id[], previo
   function decode(value: string) {
     try {
       const data = JSON.parse(value);
-      if (data?.version !== 1 || Object.keys(data).length !== 2) return undefined;
-      // Preserve a complete pre-package order. A partial new layout is
-      // invalid, even if it happens to contain five entries.
-      if (previous && Array.isArray(data.order) && data.order.length === previous.length &&
-          previous.every(id => data.order.includes(id))) {
-        return snapshot([...data.order, ...inventory.filter(id => !previous.includes(id))]);
+      if (data?.version !== 1 || Object.keys(data).length !== 2 || !Array.isArray(data.order)) return undefined;
+      // Upgrade only a complete historical inventory. Missing current
+      // positions get appended in host order without rewriting storage.
+      for (const prior of previous) {
+        if (data.order.length === prior.length && prior.every(id => data.order.includes(id))) {
+          return snapshot([...data.order, ...inventory.filter(id => !prior.includes(id))]);
+        }
       }
       return snapshot(data.order);
     } catch { /* An unsupported or damaged preference uses the original view. */ }
@@ -82,7 +83,10 @@ function layout<Id extends string>(key: string, inventory: readonly Id[], previo
 }
 
 const launchers = layout("client/launcherOrder", defaultLaunchers);
-const plan = layout<PlanPart>("client/planOrder", defaultPlan, builtinPlan);
+const plan = layout<PlanPart>("client/planOrder", defaultPlan, [
+  builtinPlan,
+  [...builtinPlan, "package-progress", "package-subagents"],
+]);
 export const launcherOrder = launchers.read;
 export const planOrder = (): readonly PlanPart[] => plan.read() ?? defaultPlan;
 export const saveLauncherOrder = launchers.save;

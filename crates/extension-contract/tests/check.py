@@ -14,6 +14,7 @@ FINGERPRINTS = {
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
     SAMPLES / "background.json": "aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe",
     SAMPLES / "inspector.json": "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47",
+    SAMPLES / "activity.json": "99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c",
 }
 
 
@@ -91,6 +92,14 @@ class CheckPackage(unittest.TestCase):
         at_cap = FLEET.read_bytes().ljust(65536)
         self.assertEqual(check("-", data=at_cap).returncode, 0)
         self.rejected(check("-", data=at_cap + b"\xff"), "limit")
+
+    def test_activity_card_cannot_request_a_snapshot_or_extra_access(self):
+        manifest = json.loads((SAMPLES / "activity.json").read_bytes())
+        manifest["permissions"].append("activity.snapshot.write/1")
+        self.rejected(check("-", data=json.dumps(manifest).encode()), "permissions")
+        manifest["permissions"].pop()
+        manifest["contributes"][0]["snapshot"] = {"private-field": "private-value"}
+        self.rejected(check("-", data=json.dumps(manifest).encode()), "invalid")
 
 
 if __name__ == "__main__":

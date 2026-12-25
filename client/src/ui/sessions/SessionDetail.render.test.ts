@@ -76,6 +76,8 @@ import { receive, activity, processesTarget } from "../../store/session";
 import { processes, processViewKey } from "../../store/processes";
 import { setExtensionEnabled } from "../../extensions/registry";
 import * as packages from "../../extensions/packages";
+import * as activityCounts from "../../extensions/activityBreakdown";
+import activityExample from "../../extensions/examples/activity.json";
 import inspectorExample from "../../extensions/examples/inspector.json";
 import * as inspectorData from "./inspector-data";
 import { composer } from "../../store/composer";
@@ -445,6 +447,98 @@ it("drops stale package counts on identity and connection changes and marks boun
   put({ ...row, conversation_id: "changed" });
   expect(progress()).toBeNull();
   expect(agents()).toBeNull();
+});
+
+it("observes only the granted loaded Activity window, including replacements and higher revisions", async () => {
+  const { row, key, install, publish } = await packageSession();
+  const scan = vi.spyOn(activityCounts, "activityBreakdown");
+  onTestFinished(() => scan.mockRestore());
+  const card = () => host.querySelector("#icard-plan-package-activity");
+  const counts = () => [...card()!.querySelectorAll(".ipkg-activity-counts:not(.ipkg-saved) dd")].map(el => el.textContent);
+  const send = (kind: string, payload: unknown) =>
+    activity.applyActivity([{ computer: "", key: key.slice(1), kind, payload }]);
+  const manifest = activityExample as packages.PackageManifest;
+  const follows = vi.mocked(bridge.activityPort.follow).mock.calls.length;
+  const reads = vi.mocked(bridge.inspectSession).mock.calls.length;
+  const reply = { seq: 2, id: "private-message", type: "AgentMessage", detail: "Private reply" };
+  publish();
+  send("replace", { events: [
+    { seq: 1, type: "UserPromptSubmit", run_id: row.run_id, conversation_id: row.conversation_id },
+    reply, { seq: 3, type: "PostToolUse", tool: "Private tool" }, { seq: 4, type: "PrivateKind" },
+    { seq: 5, type: "AgentMessage", inherited_from: "parent" },
+    { seq: 6, type: "PreToolUse", run_id: "other-run" },
+    { seq: 7, type: "UserPromptSubmit", conversation_id: "other-conversation" },
+  ] });
+  expect(scan).not.toHaveBeenCalled();
+  expect(card()).toBeNull();
+  install([manifest]);
+  expect(counts()).toEqual(["1", "1", "1", "1"]);
+  expect(card()!.textContent).not.toMatch(/private/i);
+  const original = card();
+  install([manifest, { ...manifest, id: "studio.another" }]);
+  publish({ activity: "idle" });
+  expect(card()).toBe(original);
+  expect(scan).toHaveBeenCalledOnce();
+  send("event", { id: reply.id, rev: 2, event: { ...reply, type: "PreToolUse" } });
+  expect(counts()).toEqual(["1", "0", "2", "1"]);
+  send("event", { id: reply.id, rev: 1, event: reply });
+  expect(counts()).toEqual(["1", "0", "2", "1"]);
+  expect(scan).toHaveBeenCalledTimes(2);
+  send("replace", { events: [{ seq: 10, type: "Inherited" }] });
+  expect(card()).toBeNull();
+  send("events", { events: [{ seq: 11, type: "AgentMessage" }] });
+  expect(counts()).toEqual(["0", "1", "0", "0"]);
+  install([]);
+  expect(card()).toBeNull();
+  scan.mockClear();
+  send("replace", { events: [
+    { seq: 1, type: "AgentMessage" },
+    ...Array.from({ length: 255 }, (_, i) => ({ seq: i + 2, type: "AgentMessage", inherited_from: "parent" })),
+    { seq: 257, type: "Stop" },
+  ] });
+  expect(scan).not.toHaveBeenCalled();
+  install([manifest]);
+  expect(counts()).toEqual(["0", "0", "0", "1"]);
+  expect(card()!.textContent).toContain("Last 256 entries only");
+  expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
+  expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
+});
+
+it("revokes Activity counts on stale snapshots, child selection, disconnects and session changes", async () => {
+  const { row, key, install, publish } = await packageSession();
+  const card = () => host.querySelector("#icard-plan-package-activity");
+  install([activityExample as packages.PackageManifest]);
+  publish();
+  expect(card()).toBeNull();
+  activity.applyActivity([{ computer: "", key: key.slice(1), kind: "replace",
+    payload: { events: [{ seq: 1, type: "UserPromptSubmit", detail: "Private prompt" }] } }]);
+  expect(card()).not.toBeNull();
+  for (const mismatch of [{ session_id: uuid(99102) }, { conversation_id: "other" }, { run_id: "other" },
+    { stream_truncated: true }, { stream_truncated: ["events"] }]) {
+    publish(mismatch);
+    expect(card()).toBeNull();
+  }
+  publish();
+  expect(card()).not.toBeNull();
+  setSubagentOpen("a");
+  expect(card()).toBeNull();
+  setSubagentOpen(undefined);
+  expect(card()).not.toBeNull();
+  receive({ ...emptyBatch(), activity: [false, true].map(ready => ({
+    computer: "", key: key.slice(1), kind: "connection", payload: { ready },
+  })) });
+  expect(card()).toBeNull();
+  publish();
+  expect(card()).not.toBeNull();
+  receive({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
+  expect(card()).toBeNull();
+  put({ ...row, archive_id: "saved" });
+  publish();
+  expect(card()).toBeNull();
+  put(row);
+  expect(card()).not.toBeNull();
+  setSelectedKey(put(fixtureRow("Different session")));
+  expect(card()).toBeNull();
 });
 
 it("keeps a deferred external result and the main usage card independently of the optional breakdown", async () => {

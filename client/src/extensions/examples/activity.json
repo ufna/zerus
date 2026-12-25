@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "studio.activity",
+  "version": "0.1.0",
+  "requires": {
+    "extensions": 1,
+    "features": [
+      "session.inspector/1",
+      "activity.breakdown/1"
+    ]
+  },
+  "contributes": [
+    {
+      "id": "breakdown",
+      "slot": "session.inspector/1",
+      "query": "activity.breakdown/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": [
+    "activity.breakdown.render/1"
+  ]
+}

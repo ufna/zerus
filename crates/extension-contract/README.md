@@ -66,8 +66,8 @@ then **Enable**. In Overview, make sure **Extension metrics** is visible under
 Use one to four contributions, each with a unique ID and a unique query.
 Every scope is `selection`. Overview totals cover the window's computers.
 The Background view respects the existing filters in Sessions.
-Inspector cards show counts from the selected session's already loaded plan
-and subagents. Each card needs its own render permission. Adding a card
+Inspector cards show counts from the selected session's already loaded plan,
+subagents and Activity. Each card needs its own render permission. Adding a card
 does not load session details or expose plan text, agent names or messages
 to the package.
 
@@ -80,6 +80,7 @@ to the package.
 | `sessions.view/1` | `sessions.background/1` | `sessions.view.render/1` |
 | `session.inspector/1` | `session.progress/1` | `session.progress.render/1` |
 | `session.inspector/1` | `session.subagents/1` | `session.subagents.render/1` |
+| `session.inspector/1` | `activity.breakdown/1` | `activity.breakdown.render/1` |
 
 1. In `requires.features`, list distinct slots in order of first use. Append
    all queries in contribution order.
@@ -94,14 +95,21 @@ to the package.
    decimal components from 0 through 4294967295, with no leading zeros.
 
 The [inspector example](../../client/src/extensions/examples/inspector.json)
-uses both cards. To show progress alone, remove the `subagents` contribution,
-`session.subagents/1` from the features and `session.subagents.render/1`
-from the permissions. Keep `session.inspector/1` first in the feature list.
-All slots share the same four-contribution limit.
+shows progress and subagent counts. To show progress alone, remove the
+`subagents` contribution, `session.subagents/1` from the features and
+`session.subagents.render/1` from the permissions. Keep `session.inspector/1`
+first in the feature list. All slots share the same four-contribution limit.
+
+The [Activity example](../../client/src/extensions/examples/activity.json)
+shows counts from up to 256 currently loaded Activity entries. Zerus excludes
+inherited entries and does not read the journal for this card. You can save
+one anonymous snapshot of the counts in Zerus for comparison. Zerus keeps
+this snapshot outside the package. A manifest cannot request entry content,
+change the limit or access the snapshot.
 
 Older desktops reject unknown features when reading the local package list.
-Before switching to a build without inspector support, remove packages
-that use inspector cards in either their current or their rollback version.
+Before switching to an older build, remove packages that require unsupported
+queries in either their current or their rollback version.
 The desktop also validates disabled packages.
 
 ## Compare fingerprints
@@ -111,7 +119,7 @@ indentation or object key order preserves it. Changing an array's order
 can change the digest or invalidate the package. A matching digest confirms
 the manifest content. Publisher identity needs separate verification.
 
-These commands check the three shipped examples against known fingerprints.
+These commands check the shipped examples against known fingerprints.
 The second command uses `-` to read standard input.
 
 ```sh
@@ -126,6 +134,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47 \
   client/src/extensions/examples/inspector.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c \
+  client/src/extensions/examples/activity.json
 ```
 
 ## Handle a failed check
