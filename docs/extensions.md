@@ -179,9 +179,13 @@ Initial installation, explicit removal, clock changes and unseen editions
 limit what local history can establish. The offline checks do not provide
 repository-wide freshness or emergency revocation.
 
-For a future network source, evaluate a maintained implementation of
-[The Update Framework](https://theupdateframework.github.io/specification/latest/).
-Keep these responsibilities separate.
+The [loopback rehearsal](../crates/extension-contract/repository-lab/README.md)
+exercises a disposable mirror with the Python reference client for
+[The Update Framework](https://theupdateframework.github.io/specification/latest/)
+and the shared Rust publisher check. It uses synthetic data and separate
+keys. Settings still opens local files only. A desktop implementation
+needs a reviewed native update client and the following separation of
+responsibilities.
 
 1. The repository client starts with an independently reviewed trust root.
    Persist version history per source, process intermediate root changes
@@ -197,11 +201,14 @@ Keep these responsibilities separate.
    refresh or repository key change cannot replace a package's update key,
    enable an extension or trigger a rollback.
 
-Before enabling downloads, test a stale or missing index, interrupted
-refresh, a compromised mirror, revoked signing authority, conflicting
-namespace claims and key rotation across restart. A failed refresh must
-leave the installed copy usable without relaxing the key check. Complete
-the fleet latency trial and independent author review first.
+The rehearsal covers a stale or missing index, interrupted transfers,
+changed target bytes, revoked delegation, mismatched namespaces and root
+rotation across updater restarts. Repeat these checks in the native host
+with durable state and test power loss, real transport failures, clock
+changes, conflicting publisher claims and emergency trust recovery.
+A failed refresh must leave the installed copy usable without relaxing
+the key check. Complete the fleet latency trial and independent author
+review before enabling any public source.
 
 ### Provider adapters
 

@@ -3,6 +3,7 @@
 use super::{signed, Catalog, Error, Result, SignedCatalog};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 const DOMAIN: &[u8] = b"zerus-extension-catalog/v2\n";
 pub const MAX_EDITION_TIME: u64 = 253_402_300_799;
@@ -17,6 +18,14 @@ pub struct CatalogEdition {
     pub expires_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_key: Option<String>,
+}
+
+/// Last accepted target for one publisher and namespace. The caller owns
+/// this scope and the durable state, including the exact file's SHA-256.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CatalogCheckpoint {
+    pub sequence: u32,
+    pub sha256: [u8; 32],
 }
 
 #[derive(Serialize)]
@@ -186,6 +195,36 @@ pub fn verify_signed_catalog(
         data.next_signature.as_deref(),
     )?;
     Ok((catalog, Some(edition)))
+}
+
+/// Verify publisher policy on the original UTF-8 bytes of a repository target.
+/// The caller checks repository metadata separately and supplies the trusted
+/// key, namespace and previous checkpoint for that publisher and namespace.
+/// Use `None` only for first acceptance. Key changes require manual review.
+pub fn verify_catalog_target(
+    text: &str,
+    namespace: &str,
+    public_key: &str,
+    now: u64,
+    previous: Option<CatalogCheckpoint>,
+) -> Result<(Catalog, CatalogEdition)> {
+    let (catalog, edition) = verify_signed_catalog(text, public_key)?;
+    let edition = edition.ok_or(Error::Invalid)?;
+    if catalog.namespace != namespace || edition.next_key.is_some() || !edition.is_current(now) {
+        return Err(Error::Invalid);
+    }
+    if let Some(last) = previous {
+        if last.sequence == 0 || edition.sequence < last.sequence {
+            return Err(Error::Invalid);
+        }
+        if edition.sequence == last.sequence {
+            let sha256: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+            if sha256 != last.sha256 {
+                return Err(Error::Invalid);
+            }
+        }
+    }
+    Ok((catalog, edition))
 }
 
 #[cfg(test)]
