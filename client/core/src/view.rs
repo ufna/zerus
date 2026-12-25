@@ -165,6 +165,8 @@ pub struct ViewRow {
     pub resumable: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub startup_retry_available: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub failed_fresh_start: bool,
     pub activity: String,
     pub process_state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1514,6 +1516,9 @@ pub fn row(value: &Value) -> ViewRow {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         startup_retry_available: !retired && flag("startup_retry_available").unwrap_or(false),
+        failed_fresh_start: session.state == "stopped"
+            && text(value, "conversation_id").is_empty()
+            && flag("failed_fresh_start") == Some(true),
         activity: session.activity.to_owned(),
         process_state: session.process_state.to_owned(),
         native_readiness: value.get("native_readiness").and_then(|proof| {
@@ -2292,6 +2297,20 @@ mod tests {
         assert_eq!(view.summary.chars().count(), SUMMARY_CHARS + 1);
         assert!(view.summary.ends_with('\u{2026}'));
         assert!(!view.summary.contains("  "));
+    }
+
+    #[test]
+    fn failed_fresh_start_belongs_only_to_the_stopped_unbound_run() {
+        let mut value = json!({"name":"codex/p/example","agent":"codex","state":"stopped",
+            "tracked":true,"failed_fresh_start":true,"allowed_actions":["archive","forget"]});
+        let saved = row(&value);
+        assert!(saved.failed_fresh_start);
+        assert!(!saved.resumable);
+        value["conversation_id"] = json!("next");
+        assert!(!row(&value).failed_fresh_start);
+        value["conversation_id"] = Value::Null;
+        value["state"] = json!("archived");
+        assert!(!row(&value).failed_fresh_start);
     }
 
     #[test]

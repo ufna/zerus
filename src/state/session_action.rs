@@ -171,6 +171,11 @@ pub(super) fn summary(
     };
     let cleanup_pending = clear_context::cleanup_pending(record);
     let restore_pending = !string(record, "restore_archive_id").is_empty() || cleanup_pending;
+    let failed_fresh = !archived && !live_pane && !confirmed && !changing && !restore_pending
+        && archive::failed_fresh_start(record, || {
+            record["_listing"]["saved_before_first_message"].as_bool()
+                .unwrap_or_else(|| lifecycle::saved_before_first_message(record))
+        });
     let name = string(record, "name");
     let native_pending = native_archive && dsh::retirement::restore_source_held(record) == Ok(true);
     let restorable = native_pending
@@ -200,7 +205,7 @@ pub(super) fn summary(
             "resume",
             !archived && !live_pane && !changing && confirmed && recipe && !cleanup_pending && !agy_preview_off,
         ),
-        ("archive", !archived && !live_pane && !changing && confirmed && !cleanup_pending),
+        ("archive", !archived && !live_pane && !changing && (confirmed || failed_fresh) && !cleanup_pending),
         ("rename", !changing && !native_pending),
         (
             "fork",
@@ -239,6 +244,9 @@ pub(super) fn summary(
         }
     }
     let mut result = json!({"allowed_actions":allowed,"action_reasons":reasons});
+    if failed_fresh {
+        result["failed_fresh_start"] = json!(true);
+    }
     if native_pending {
         result["restore_pending"] = json!(true);
     }

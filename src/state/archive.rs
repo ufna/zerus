@@ -474,6 +474,30 @@ pub(super) fn reconcile_active_records_locked(
     Ok(result)
 }
 
+/// A failed Start fresh can leave an established session without a current
+/// conversation. Its earlier conversations still belong to this journal.
+/// The listing may use its cached pre-input classification. The locked writer
+/// always checks the original launch record, including the private recipe.
+pub(super) fn failed_fresh_start(record: &Value, before_first_message: impl FnOnce() -> bool) -> bool {
+    record["agent"] == "codex"
+        && record["startup_kind"] == "new"
+        && record["conversation_id"].as_str().is_none_or(str::is_empty)
+        && record["transcript"].is_null()
+        && record["completion_source"] == "supervisor"
+        && record["completion_reason"] == "unconfirmed_exit"
+        && record["exit_code"].as_i64().is_some_and(|code| code != 0)
+        && record["termination_signal"].is_null()
+        && record["paused"] != true
+        && record["cleared_conversations"].as_array().is_some_and(|ids| {
+            (1..=clear_context::CLEARED_CONVERSATIONS).contains(&ids.len())
+                && ids.iter().all(|id| id.as_str().is_some_and(|id| {
+                    !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+                }))
+        })
+        && !telemetry::work_remains(record)
+        && before_first_message()
+}
+
 pub(super) fn manual(name: &str, dry: bool) -> Result<i32> { manual_scoped(name,dry,None,None) }
 
 /// The ordinary archive of a stopped session, returning its archive ID
@@ -521,7 +545,9 @@ fn archive_stopped(
         if process_alive(&record) {
             return Err(format!("{name}: tracked agent process is still running"));
         }
-        if string(&record, "conversation_id").is_empty() {
+        if string(&record, "conversation_id").is_empty()
+            && (reserved.is_some() || !failed_fresh_start(&record, || lifecycle::saved_before_first_message(&record)))
+        {
             return Err(format!("{name}: conversation ID is not confirmed"));
         }
         if dry {
@@ -543,6 +569,13 @@ fn archive_stopped(
         }
     };
     admit(&record)?;
+    // Archive only the existing history. No new conversation can restore
+    // this checkout, so this path never requests worktree removal.
+    let choice = if string(&record, "conversation_id").is_empty() {
+        Some(FolderChoice::Keep)
+    } else {
+        choice
+    };
     record["completion_source"] = json!("manual_archive");
     record["completion_reason"] = json!("user_archived");
     worktree_lifecycle::prepare_choice(&record, choice)?;
