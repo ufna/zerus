@@ -31,6 +31,7 @@ fn put(store: &Packages, text: &str, current: Option<String>) -> String {
     store
         .change(Change {
             proof: None,
+            accept_next_key: None,
             revision: store.read().unwrap().revision,
             id: package.manifest.id().into(),
             action,
@@ -51,6 +52,7 @@ fn kit_matches_example_in_pin_order_without_install_state_or_unrelated_packages(
     store
         .change(Change {
             proof: None,
+            accept_next_key: None,
             revision: 1,
             id: "studio.inspector".into(),
             action: Action::Enable,

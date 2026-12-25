@@ -1,12 +1,12 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import type { CatalogFileEntry } from "../../../extensions/catalogFile";
+import { catalogBlockReason, type CatalogEdition, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import { catalogPackageFor, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
-import { PublisherKey, WithdrawalNote } from "./CatalogFile";
+import { EditionDetails, PublisherKey, WithdrawalNote } from "./CatalogFile";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
@@ -18,7 +18,7 @@ import sample from "../../../extensions/examples/fleet-review.json";
 import { packageCards } from "../../../extensions/inspectorSlots";
 import {
   MAX_PACKAGE_BYTES, inspectorLabel, metricLabel, packages, usePackages,
-  type CatalogProof, type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
+  type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
 import { TextArea } from "../../lib/TextField";
@@ -30,6 +30,8 @@ function message(error: unknown) {
     case "invalid": return tr("Check the JSON, package ID and contribution IDs. Unknown or repeated fields are rejected.");
     case "permissions": return tr("The requested permissions must match the contributions in order.");
     case "publisher": return tr("This package requires a signed catalog with its saved publisher key.");
+    case "expired": return tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.");
+    case "sequence": return tr("This package requires a newer signed edition.");
     case "incompatible": return tr("This version of Zerus does not support the requested package features.");
     case "version": return tr("Use a three-part version number higher than the installed version.");
     case "limit": return tr("Check the limits of 64 KiB, four contributions and 16 installed packages. If within limits, try again shortly.");
@@ -119,12 +121,17 @@ type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePack
   | { action: "fixed"; review: Review }
   | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
 );
-type Review = { item: PackagePreview; change: PackageChange; replaces?: string; publisherKey?: string };
+type Review = {
+  item: PackagePreview; change: PackageChange; replaces?: string;
+  publisherKey?: string; publisherSequence?: number; edition?: CatalogEdition;
+};
 
-function importReview(text: string, item: PackagePreview, revision: number, current?: InstalledPackage, proof?: CatalogProof): Review {
+function importReview(text: string, item: PackagePreview, revision: number, current?: InstalledPackage, listing?: CatalogFileEntry): Review {
+  const { proof, edition } = listing ?? {};
   const pin = { text, digest: item.digest, id: item.manifest.id, revision, ...(proof && { proof }) };
-  return { item, replaces: current?.manifest.version, publisherKey: proof?.publicKey, change: current
-    ? { ...pin, action: "update", current: current.digest }
+  return { item, replaces: current?.manifest.version, publisherKey: proof?.publicKey, edition,
+    publisherSequence: current?.publisherSequence, change: current
+    ? { ...pin, action: "update", current: current.digest, ...(edition?.nextKey && { acceptNextKey: edition.nextKey }) }
     : { ...pin, action: "install" } };
 }
 
@@ -134,6 +141,7 @@ function initialReview(intent: Intent): Review | undefined {
   return {
     item: intent.action === "rollback" ? intent.item.previous! : intent.item,
     publisherKey: intent.item.publisherKey,
+    publisherSequence: intent.item.publisherSequence,
     replaces: intent.action === "enable" ? undefined : intent.item.manifest.version,
     change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
   };
@@ -236,7 +244,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
       case "remove": return tr("Remove");
       case "enable": return tr("Enable");
       case "rollback": return tr("Roll back");
-      case "update": return tr("Update");
+      case "update": return review()?.edition?.nextKey ? tr("Update and change key") : tr("Update");
       default: return tr("Install");
     }
   }
@@ -276,6 +284,13 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           <Details item={r().item} />
           <Show when={r().publisherKey}>{key => <div class="ec-publisher">
             <PublisherKey value={key()} />
+            <Show when={r().edition}>{edition => <EditionDetails edition={edition()} />}</Show>
+            <Show when={r().publisherSequence && r().change.action === "rollback"}>
+              <p>{tr("Rolling back keeps the current update key and the last accepted edition number.")}</p>
+            </Show>
+            <Show when={r().edition && r().change.action === "update" && !r().publisherSequence}>
+              <p>{tr("Future updates require a higher edition number. Earlier clients without edition support cannot read the package list.")}</p>
+            </Show>
             <Show when={r().change.action === "install"}>
               <p>{tr("Installing saves this key on this computer. Only catalogs signed with this key can update this package.")}</p>
               <p>{tr("Older versions of Zerus cannot read the local package list while signed packages are installed.")}</p>
@@ -284,7 +299,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
               <p>{tr("Removing this package also forgets its publisher key.")}</p>
             </Show>
           </div>}</Show>
-          <WithdrawalNote item={r().item} publisherKey={r().publisherKey} />
+          <WithdrawalNote item={r().item} publisherKey={r().publisherKey} publisherSequence={r().publisherSequence} />
           <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
             intent.action === "enable" ? (intent.requirement
               ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
@@ -379,7 +394,7 @@ export function CatalogPackageAction(props: { entry: Listing; claimReview?(): ()
     if (!snapshot) return;
     const entry = props.entry;
     const { status, installed } = comparePackage(entry.reference, snapshot);
-    if (installed && installed.publisherKey !== ("kind" in entry ? undefined : entry.proof?.publicKey)) return;
+    if (catalogBlockReason(entry, installed)) return;
     const label = status === "missing" ? tr("Review installation…") : status === "older" ? tr("Review update…") :
       status === "disabled" ? tr("Review and enable…") : undefined;
     if (label) return { label, entry, status, installed, revision: snapshot.revision };
@@ -409,8 +424,8 @@ export function CatalogPackageAction(props: { entry: Listing; claimReview?(): ()
         return;
       }
       if (!matchesPackage(entry.reference, item) || !text.trim()) throw "invalid";
-      const proof = "kind" in entry ? undefined : entry.proof;
-      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed, proof) });
+      const listing = "kind" in entry ? undefined : entry;
+      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed, listing) });
     } catch {
       if (alive && sourceCurrent()) setError({ entry, text: tr("Could not verify the catalog package. Try again.") });
     } finally { if (alive) setChecking(false); }
@@ -493,7 +508,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             {entry ? tr(entry.description) : contributionSummary(item.manifest)}
             <Show when={item.publisherKey}> <span class="chip">{tr("Signed package")}</span></Show>
             <WithdrawalNote item={item} publisherKey={item.publisherKey} />
-            {item.previous && <WithdrawalNote item={item.previous} rollback publisherKey={item.publisherKey} />}
+            {item.previous && <WithdrawalNote item={item.previous} rollback publisherKey={item.publisherKey} publisherSequence={item.publisherSequence} />}
           </>}
           status={item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
           control={<button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>
@@ -520,6 +535,9 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
           <Show when={item.publisherKey}>{key =>
             <div class="ec-publisher">
               <PublisherKey value={key()} />
+              <Show when={item.publisherSequence}>{number =>
+                <strong>{tr("Last accepted edition %1", number())}</strong>
+              }</Show>
               <p>{tr("Use a catalog signed with this key to update. A local edit needs a new package ID.")}</p>
             </div>
           }</Show>

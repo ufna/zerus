@@ -5,15 +5,18 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 use zerus_extension_contract::{
-    Catalog, Error, Preview, SignedCatalog, Withdrawal, MAX_BYTES, MAX_CATALOG_BYTES,
-    MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS,
+    verify_signed_catalog, Catalog, CatalogEdition, Error, Preview, SignedCatalog, Withdrawal,
+    MAX_BYTES, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS,
 };
 
 const USAGE: &str = "catalog build NAMESPACE [MANIFEST.json ...] [--withdraw OLD.json] ...\n\
                      catalog check <CATALOG.json|->\n\
                      catalog payload CATALOG.json\n\
                      catalog seal CATALOG.json PUBLIC_KEY_HEX SIGNATURE_HEX\n\
+                     catalog edition-payload CATALOG.json PUBLIC_KEY SEQUENCE ISSUED_AT EXPIRES_AT [NEXT_KEY]\n\
+                     catalog edition-seal CATALOG.json PUBLIC_KEY SEQUENCE ISSUED_AT EXPIRES_AT SIGNATURE [NEXT_KEY NEXT_SIGNATURE]\n\
                      catalog verify SIGNED.json PUBLIC_KEY_HEX";
 const MAX_ARGS: usize = 2 + MAX_CATALOG_PACKAGES + 2 * MAX_WITHDRAWALS;
 
@@ -107,14 +110,21 @@ struct Summary<'a> {
     withdrawn: Vec<Withdrawal>,
     #[serde(rename = "publisherKey", skip_serializing_if = "Option::is_none")]
     publisher_key: Option<&'a str>,
+    #[serde(flatten)]
+    edition: Option<CatalogEdition>,
 }
 
-fn summary(catalog: Catalog, publisher_key: Option<&str>) -> Result<Vec<u8>> {
+fn summary(
+    catalog: Catalog,
+    publisher_key: Option<&str>,
+    edition: Option<CatalogEdition>,
+) -> Result<Vec<u8>> {
     let summary = Summary {
         namespace: catalog.namespace,
         packages: catalog.packages.into_iter().map(Withdrawal::from).collect(),
         withdrawn: catalog.withdrawn,
         publisher_key,
+        edition,
     };
     serde_json::to_vec(&summary).map_err(|_| Error::Invalid.into())
 }
@@ -125,6 +135,57 @@ fn unsigned(path: &OsStr) -> Result<Catalog> {
 
 fn argument(value: &OsStr) -> Result<&str> {
     value.to_str().ok_or(Failure::Usage)
+}
+
+fn decimal<T: std::str::FromStr>(arg: &OsStr) -> Result<T> {
+    let text = argument(arg)?;
+    if (text.starts_with('0') && text.len() > 1) || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Invalid.into());
+    }
+    text.parse().map_err(|_| Error::Invalid.into())
+}
+
+fn edition(args: &[OsString], seal: bool) -> Result<Vec<u8>> {
+    let [path, key, sequence, issued, expires, extra @ ..] = args else {
+        return Err(Failure::Usage);
+    };
+    let (next_key, signatures) = match (seal, extra) {
+        (false, []) => (None, None),
+        (false, [next]) => (Some(argument(next)?), None),
+        (true, [sig]) => (None, Some((argument(sig)?, None))),
+        (true, [sig, next, proof]) => (
+            Some(argument(next)?),
+            Some((argument(sig)?, Some(argument(proof)?))),
+        ),
+        _ => return Err(Failure::Usage),
+    };
+    let edition = CatalogEdition {
+        sequence: decimal(sequence)?,
+        issued_at: decimal(issued)?,
+        expires_at: decimal(expires)?,
+        next_key: next_key.map(str::to_owned),
+    };
+    let catalog = unsigned(path)?;
+    let key = argument(key)?;
+    // An author can sign a future edition. A recipient verifies it against
+    // the local clock before seeing its summary.
+    Ok(match signatures {
+        Some((sig, proof)) => edition.seal(&catalog, key, sig, proof)?,
+        None => edition.signing_bytes(&catalog, key)?,
+    })
+}
+
+fn verify(path: &OsStr, key: &str) -> Result<Vec<u8>> {
+    let (catalog, edition) = verify_signed_catalog(&file(path, MAX_CATALOG_BYTES)?, key)?;
+    if let Some(window) = &edition {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Invalid)?;
+        if !window.is_current(now.as_secs()) {
+            return Err(Error::Invalid.into());
+        }
+    }
+    summary(catalog, Some(key), edition)
 }
 
 fn write(bytes: &[u8]) -> Result<()> {
@@ -143,9 +204,9 @@ fn run(args: &[OsString]) -> Result<()> {
         [arg, namespace, inputs @ ..] if arg == "build" => build(namespace, inputs)?,
         [arg, path] if arg == "check" && path == "-" => {
             let text = read(io::stdin().lock(), MAX_CATALOG_BYTES)?;
-            summary(Catalog::parse(&text)?, None)?
+            summary(Catalog::parse(&text)?, None, None)?
         }
-        [arg, path] if arg == "check" => summary(unsigned(path)?, None)?,
+        [arg, path] if arg == "check" => summary(unsigned(path)?, None, None)?,
         // The external signer must receive exactly these bytes without the
         // line terminator used by the human-readable commands.
         [arg, path] if arg == "payload" => return write(&unsigned(path)?.signing_bytes()?),
@@ -153,11 +214,9 @@ fn run(args: &[OsString]) -> Result<()> {
             SignedCatalog::seal(unsigned(path)?, argument(key)?, argument(signature)?)?
                 .canonical_json()?
         }
-        [arg, path, key] if arg == "verify" => {
-            let key = argument(key)?;
-            let signed = SignedCatalog::parse(&file(path, MAX_CATALOG_BYTES)?, key)?;
-            summary(signed.into_catalog(), Some(key))?
-        }
+        [arg, rest @ ..] if arg == "edition-payload" => return write(&edition(rest, false)?),
+        [arg, rest @ ..] if arg == "edition-seal" => edition(rest, true)?,
+        [arg, path, key] if arg == "verify" => verify(path, argument(key)?)?,
         _ => return Err(Failure::Usage),
     };
     line.push(b'\n');

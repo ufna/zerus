@@ -1,6 +1,6 @@
-import { For, Show, createContext, createMemo, createSignal, onCleanup, useContext } from "solid-js";
+import { For, Show, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
 import {
-  MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState, type CatalogFile, type Withdrawal,
+  MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState, type CatalogEdition, type CatalogFile, type Withdrawal,
 } from "../../../extensions/catalogFile";
 import { packages, validPublisherKey, type PackagePreview } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
@@ -10,27 +10,75 @@ import { TextArea, TextInput } from "../../lib/TextField";
 // Keep advisories visible during local review, scoped to this open file.
 export const CatalogWithdrawals = createContext<() => readonly Withdrawal[] | undefined>();
 
-export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean; publisherKey?: string }) {
+export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean; publisherKey?: string; publisherSequence?: number }) {
   const entries = useContext(CatalogWithdrawals);
-  return <Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item, props.publisherKey))}>
+  return <Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item, props.publisherKey, props.publisherSequence))}>
     <span class="ec-warning">{props.rollback
       ? tr("The open catalog marks rollback copy %1 as withdrawn.", props.item.manifest.version)
       : tr("The open catalog marks version %1 as withdrawn.", props.item.manifest.version)}</span>
   </Show>;
 }
 
-export function PublisherKey(props: { value: string }) {
+// One deadline per open file, including while its advisories are visible
+// outside the catalog tab. Recheck after sleep or a wall-clock change.
+export function useCatalogFile() {
+  const [file, setFile] = createSignal<CatalogFile>();
+  const [expired, setExpired] = createSignal(false);
+  createEffect(() => {
+    const edition = file()?.edition;
+    if (!edition) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function check() {
+      clearTimeout(timer);
+      if (!edition || file()?.edition !== edition) return;
+      const now = Date.now();
+      const left = edition.expiresAt * 1000 - now;
+      if (left <= 0 || now < edition.issuedAt * 1000) {
+        setExpired(true);
+        setFile(undefined);
+        return;
+      }
+      timer = setTimeout(check, Math.min(left, 2_147_483_647));
+    }
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    onCleanup(() => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    });
+    check();
+  });
+  return { file, expired, open(next?: CatalogFile) { setExpired(false); setFile(next); } };
+}
+
+export function PublisherKey(props: { value: string; next?: boolean }) {
   return <div class="ec-key">
-    <span>{tr("Publisher public key")}</span>
+    <span>{props.next ? tr("New publisher public key") : tr("Publisher public key")}</span>
     <code dir="ltr">{props.value}</code>
   </div>;
+}
+
+export function EditionDetails(props: { edition: CatalogEdition }) {
+  const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
+  return <>
+    <div class="ec-contents">
+      <strong class="chip tabular">{tr("Edition %1", props.edition.sequence)}</strong>
+      <span>{tr("Issued %1", date(props.edition.issuedAt))}</span>
+      <span>{tr("Expires %1", date(props.edition.expiresAt))}</span>
+    </div>
+    <Show when={props.edition.nextKey}>{key => <div class="ec-handover">
+      <PublisherKey value={key()} next />
+      <p>{tr("Both keys signed this edition. Verify the new key separately. Updating switches this package to the new key, even if you roll back.")}</p>
+    </div>}</Show>
+  </>;
 }
 
 export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimReview(): () => boolean }) {
   const [draft, setDraft] = createSignal<string>();
   const [key, setKey] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
-  const [failed, setFailed] = createSignal(false);
+  const [failed, setFailed] = createSignal<boolean | "expired">(false);
   const signed = () => key() !== undefined;
   const blocked = () => busy() || (signed() && !validPublisherKey(key()));
   const saved = createMemo(() => packages.snapshot()?.packages.filter(item => item.publisherKey) ?? []);
@@ -51,8 +99,8 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
       if (!alive || !current()) return;
       const file = await readCatalogFile(text, publicKey);
       if (alive && current() && key() === publicKey) props.open(file);
-    } catch {
-      if (alive && current()) setFailed(true);
+    } catch (reason) {
+      if (alive && current()) setFailed(reason === "expired" ? "expired" : true);
     } finally { if (alive) setBusy(false); }
   }
 
@@ -115,7 +163,8 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
       <button type="button" class="btn small primary" disabled={blocked() || !draft()?.trim()}
         onClick={() => void review(draft()!)}>{tr("Review catalog")}</button>
     </Show>
-    <Show when={failed()}><p role="alert">{signed()
+    <Show when={failed()}><p role="alert">{failed() === "expired"
+      ? tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.") : signed()
       ? tr("Could not verify the signed catalog. Check the public key and file. No packages were changed.")
       : <>{tr("Could not verify this catalog. Choose a valid UTF-8 catalog file up to 256 KiB.")}{" "}
         {tr("For a signed file, select Signed catalog and enter the public key first.")}</>}</p></Show>

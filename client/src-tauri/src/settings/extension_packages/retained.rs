@@ -401,6 +401,7 @@ mod tests {
         store
             .change(Change {
                 proof: None,
+                accept_next_key: None,
                 revision: request["revision"].as_u64().unwrap(),
                 id: request["id"].as_str().unwrap().into(),
                 action,
@@ -418,6 +419,7 @@ mod tests {
         store
             .change(Change {
                 proof: None,
+                accept_next_key: None,
                 revision: 0,
                 id: package.manifest.id().into(),
                 action: Action::Install,

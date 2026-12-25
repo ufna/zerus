@@ -259,32 +259,73 @@ disable or update an installed package.
 
 ## Sign a catalog outside Zerus
 
-Use a dedicated Ed25519 publishing key. People who install your signed
-package will need that same key to verify later updates. Keeping it
-separate from login and other signing keys lets you manage access to
-publishing independently. Keep the private key in your signing system.
-Zerus needs only the public key and signature.
+Use a dedicated Ed25519 publishing key. Keeping it separate from login
+and other signing keys lets you manage access to publishing independently.
+Keep the private key in your signing system. Zerus takes the raw 32-byte
+public key as 64 lowercase hex characters and each 64-byte signature as
+128 lowercase hex characters. Give recipients the sealed file and distribute
+the current public key through a separate trusted channel.
+
+### Publish a numbered edition
+
+Schema 2 adds a sequence number and validity window to the signed envelope.
+The inner catalog and its packages still use schema 1. Review the unsigned
+catalog with `catalog check`, then use these arguments after `--example catalog --`.
+
+```text
+edition-payload CATALOG.json PUBLIC_KEY SEQUENCE ISSUED_AT EXPIRES_AT [NEXT_KEY]
+edition-seal CATALOG.json PUBLIC_KEY SEQUENCE ISSUED_AT EXPIRES_AT SIGNATURE [NEXT_KEY NEXT_SIGNATURE]
+verify SIGNED.json PUBLIC_KEY
+```
+
+* Start with sequence 1 and increase it for every new edition. The maximum
+  is 4,294,967,295. An update also requires a higher package version.
+* Use whole Unix seconds from 1 through 253,402,300,799. Expiry must follow
+  issue by at most 30 days (2,592,000 seconds). Write all three numbers as
+  decimal digits without signs or leading zeros.
+* Omit the bracketed arguments for an ordinary edition. Save the exact
+  standard output of `edition-payload` and sign it externally. The bytes
+  start with `zerus-extension-catalog/v2` and one LF. The rest is compact
+  JSON in the order `publicKey`, `sequence`, `issuedAt`, `expiresAt`, optional
+  `nextKey`, `catalog`, with no final newline.
+* Pass the same catalog, key, sequence and times to `edition-seal` along
+  with the signature. It checks the signature and emits the complete
+  signed file. You can prepare a future edition. `verify` accepts it on
+  the local clock from `issuedAt` inclusive until `expiresAt` exclusive.
+
+### Hand over updates to a new key
+
+For an update to a package already pinned to the current key, include
+the new public key as `NEXT_KEY` in `edition-payload`. Have both key holders
+sign the **same payload bytes**. Pass the current signature, new key and
+new signature to `edition-seal`, in that order. Verify the file with the
+current key. Check `publisherKey` and `nextKey` before applying the update.
+
+The handover takes effect per package when the person approves a higher
+package version and a higher sequence. Future updates must use the new key.
+For fresh installs, publish an ordinary edition signed by the new key.
+
+### Support schema 1 readers
+
+The original signed format has no sequence, time limit or handover.
 
 1. Review the unsigned catalog with `catalog check`. Run
    `catalog payload CATALOG.json` and save its exact standard output.
    The bytes are the ASCII text `zerus-extension-catalog/v1`, one LF and
    the canonical compact JSON of the entire catalog, including withdrawals.
    There is no final newline. Have your external signer sign those bytes.
-2. Run `catalog seal CATALOG.json PUBLIC_KEY_HEX SIGNATURE_HEX`. Supply the
-   raw 32-byte public key as 64 lowercase hex characters and the 64-byte
-   signature as 128 lowercase hex characters. The tool verifies the
-   signature before writing the signed JSON to standard output.
-3. Give recipients the sealed file. Distribute the public key through
-   a separate trusted channel. A signed file contains `schema` 1, `kind`
+2. Run `catalog seal CATALOG.json PUBLIC_KEY_HEX SIGNATURE_HEX`. The tool
+   verifies the signature before writing the signed JSON to standard output.
+   A signed file contains `schema` 1, `kind`
    `zerus-signed-catalog`, the complete `catalog` object and `signature`.
    It contains no publisher key.
 
-### Try the workflow with a disposable key
+### Try the workflow with disposable keys
 
-Run this Bash example from the repository root with `orbit-second.json`
-from the previous steps, OpenSSL 3 or later and Python 3. It deletes the
-test key and signed file on exit. Use your protected, persistent publishing
-key for actual releases.
+Run this Bash example from the repository root with `orbit-first.json`
+and `orbit-second.json` from the previous steps, OpenSSL 3 or later and
+Python 3. It verifies a first edition and a handover, then deletes both
+test keys and signed files. Use protected, persistent keys for releases.
 
 ```sh
 (
@@ -298,10 +339,10 @@ key for actual releases.
       --example catalog -- "$@"
   }
 
-  zerus_catalog_example payload orbit-second.json > "$work/payload.bin"
-  openssl genpkey -algorithm ED25519 -out "$work/test.pem"
-  openssl pkey -in "$work/test.pem" -pubout -outform DER -out "$work/public.der"
-  public_key=$(python3 - "$work/public.der" <<'PY'
+  zerus_demo_key() {
+    openssl genpkey -algorithm ED25519 -out "$work/$1.pem" || return 1
+    openssl pkey -in "$work/$1.pem" -pubout -outform DER -out "$work/$1.der" || return 1
+    python3 - "$work/$1.der" <<'PY'
 from pathlib import Path
 import sys
 
@@ -310,32 +351,57 @@ if len(der) != 44 or der[:12].hex() != "302a300506032b6570032100":
     raise SystemExit("Expected an Ed25519 public key")
 print(der[12:].hex())
 PY
-  )
-  openssl pkeyutl -sign -rawin -inkey "$work/test.pem" \
-    -in "$work/payload.bin" -out "$work/signature.bin"
-  signature=$(python3 -c 'import sys; print(sys.stdin.buffer.read().hex())' < "$work/signature.bin")
-  zerus_catalog_example seal orbit-second.json "$public_key" "$signature" > "$work/signed.json"
-  zerus_catalog_example verify "$work/signed.json" "$public_key"
+  }
+  zerus_demo_sign() {
+    openssl pkeyutl -sign -rawin -inkey "$work/$1.pem" \
+      -in "$work/payload.bin" -out "$work/$1.sig" || return 1
+    python3 -c 'import sys; print(sys.stdin.buffer.read().hex())' < "$work/$1.sig"
+  }
+
+  current=$(zerus_demo_key current)
+  next=$(zerus_demo_key next)
+  issued=$(date +%s)
+  expires=$((issued + 86400))
+
+  first=(orbit-first.json "$current" 1 "$issued" "$expires")
+  zerus_catalog_example edition-payload "${first[@]}" > "$work/payload.bin"
+  signature=$(zerus_demo_sign current)
+  zerus_catalog_example edition-seal "${first[@]}" "$signature" > "$work/first.json"
+  zerus_catalog_example verify "$work/first.json" "$current"
+
+  second=(orbit-second.json "$current" 2 "$issued" "$expires")
+  zerus_catalog_example edition-payload "${second[@]}" "$next" > "$work/payload.bin"
+  signature=$(zerus_demo_sign current)
+  next_signature=$(zerus_demo_sign next)
+  zerus_catalog_example edition-seal "${second[@]}" "$signature" "$next" "$next_signature" \
+    > "$work/handover.json"
+  zerus_catalog_example verify "$work/handover.json" "$current"
 )
 ```
 
 ### Verify a publisher before installation
 
-Run `catalog verify SIGNED.json PUBLIC_KEY_HEX` with the public key you
-received separately. The verified summary adds `publisherKey` to the
-namespace and the two lists of package fingerprints. For the demo above,
-check that `orbit.active` version `0.2.0` is offered and `0.1.0` is withdrawn.
-The signature covers both lists. A previously signed edition can still
-verify, so confirm the current release and key status with the publisher.
-Zerus performs no online freshness or revocation checks.
+Run `catalog verify SIGNED.json PUBLIC_KEY_HEX` with the current public
+key you received separately. It detects either schema. The summary adds
+`publisherKey` to the namespace and lists of fingerprints. Schema 2 also
+shows `sequence`, `issuedAt`, `expiresAt` and, for handovers, `nextKey`.
+In the demo, the second report offers `orbit.active` version `0.2.0` and
+withdraws `0.1.0`. The signature covers both lists. The CLI keeps no
+installation history. An older edition can still verify during its window.
+Confirm the current release and key status with the publisher. Zerus
+performs no online freshness or revocation checks.
 
 In **Settings → Extensions → Catalog**, select **Signed catalog** and enter
 the separately obtained public key before selecting
 the signed file. Review the package and permissions. Opening the file
 does not grant trust or install anything. On a fresh signed install,
-Zerus pins the key to that package on this device. Updates must use the
-same key. To switch keys, edit the package locally or use an unsigned
-edition, first remove the installed package and review a fresh install.
+Zerus pins the key to that package on this device. A package pinned under
+schema 1 can move to schema 2 with a signed update. After accepting schema 2,
+Zerus requires a higher sequence for every update and rejects schema 1
+updates. Rolling back restores the previous package contents while retaining
+the latest key and highest accepted sequence, including after a handover.
+To edit locally, switch keys without a handover or use an unsigned version,
+first remove the installed package and review a fresh install.
 
 ## Handle a failed check
 
@@ -357,6 +423,7 @@ The catalog tool uses the same exit codes. Run `--example catalog -- --help`
 with the Cargo options above for its argument syntax. For `invalid`, also
 check the namespace, unique entries and manifest digests. For signed files,
 confirm the public key independently and check the exact signed payload.
+For a numbered edition, also check the validity window and local clock.
 For `limit`, check the file sizes, entry counts and the 4,096-byte limit
 per argument.
 

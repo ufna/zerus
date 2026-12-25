@@ -1,17 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { CatalogPackage } from "./extensionCatalog";
 import {
-  checkPreview, validPackageId, validPackageLabel, validPublisherKey,
-  type CatalogProof, type PackagePreview, type PackageSnapshot,
+  checkPreview, validPackageId, validPackageLabel, validPublisherKey, validPublisherSequence,
+  type CatalogProof, type InstalledPackage, type PackagePreview, type PackageSnapshot,
 } from "./packages";
-import { packageReference, validVersion, type ProfilePackage } from "./profilePackages";
+import { matchesPackage, packageReference, validVersion, type ProfilePackage } from "./profilePackages";
 
 export const MAX_CATALOG_BYTES = 256 << 10;
 type Pin = { id: string; version: string; digest: string };
-export type Withdrawal = Pin & { publisherKey?: string };
-export type CatalogFileEntry = { text: string; item: PackagePreview; reference: ProfilePackage; proof?: CatalogProof };
+export type CatalogEdition = { sequence: number; issuedAt: number; expiresAt: number; nextKey?: string };
+export type Withdrawal = Pin & { publisherKey?: string; edition?: CatalogEdition };
+export type CatalogFileEntry = {
+  text: string;
+  item: PackagePreview;
+  reference: ProfilePackage;
+  proof?: CatalogProof;
+  edition?: CatalogEdition;
+};
 export type CatalogFile = {
   namespace: string;
   publisherKey?: string;
+  edition?: CatalogEdition;
   packages: readonly CatalogFileEntry[];
   withdrawn: readonly Withdrawal[];
 };
@@ -20,6 +29,7 @@ type Preview = {
   schema: 1;
   kind: "zerus-extension-catalog";
   namespace: string;
+  edition?: CatalogEdition;
   packages: PackagePreview[];
   withdrawn: Pin[];
 };
@@ -31,8 +41,20 @@ function exact(value: unknown, ...keys: string[]) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-// Only a manifest goes back to the existing package writer. Check its
-// display fields and reject any additional data in the IPC projection.
+// Native checks time at verification and again at the actual write.
+function checkedEdition(value: CatalogEdition | undefined, publisherKey: string): CatalogEdition {
+  if (!value) invalid();
+  const handover = Object.hasOwn(value, "nextKey");
+  if (!exact(value, "sequence", "issuedAt", "expiresAt", ...(handover ? ["nextKey"] : []))) invalid();
+  const { sequence, issuedAt, expiresAt, nextKey } = value;
+  if (!validPublisherSequence(sequence) || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) ||
+      issuedAt < 1 || expiresAt > 253_402_300_799 || expiresAt <= issuedAt || expiresAt - issuedAt > 30 * 86400 ||
+      (handover && (!validPublisherKey(nextKey) || nextKey === publisherKey))) invalid();
+  return Object.freeze({ ...value });
+}
+
+// The package text contains only the checked manifest. The writer
+// receives a signed catalog separately when it needs to recheck a proof.
 function entry(item: PackagePreview): CatalogFileEntry {
   if (!exact(item, "manifest", "digest")) invalid();
   const { manifest } = checkPreview(item);
@@ -56,8 +78,10 @@ function entry(item: PackagePreview): CatalogFileEntry {
 }
 
 function project(raw: Preview, proof?: CatalogProof): CatalogFile {
-  if (!exact(raw, "schema", "kind", "namespace", "packages", "withdrawn") ||
+  const numbered = !!proof && !!raw && Object.hasOwn(raw, "edition");
+  if (!exact(raw, "schema", "kind", "namespace", "packages", "withdrawn", ...(numbered ? ["edition"] : [])) ||
       raw.schema !== 1 || raw.kind !== "zerus-extension-catalog") invalid();
+  const edition = numbered ? checkedEdition(raw.edition, proof.publicKey) : undefined;
   const { namespace, packages, withdrawn } = raw;
   if (!validPackageLabel(namespace) || namespace === "studio" || namespace === "zerus" ||
       !Array.isArray(packages) || packages.length > 16 || !Array.isArray(withdrawn) || withdrawn.length > 32 ||
@@ -76,6 +100,7 @@ function project(raw: Preview, proof?: CatalogProof): CatalogFile {
   for (const item of packages) {
     const listing = entry(item);
     if (proof) listing.proof = proof;
+    if (edition) listing.edition = edition;
     const { id } = listing.reference;
     if (active.has(id)) invalid();
     active.add(id);
@@ -87,8 +112,8 @@ function project(raw: Preview, proof?: CatalogProof): CatalogFile {
     register(ref);
   }
   if (!proof) return { namespace, packages: listings, withdrawn };
-  const publisherKey = proof.publicKey;
-  return { namespace, publisherKey, packages: listings, withdrawn: withdrawn.map(ref => ({ ...ref, publisherKey })) };
+  const binding = { publisherKey: proof.publicKey, ...(edition && { edition }) };
+  return { namespace, ...binding, packages: listings, withdrawn: withdrawn.map(ref => ({ ...ref, ...binding })) };
 }
 
 export async function readCatalogFile(text: string, publicKey?: string): Promise<CatalogFile> {
@@ -101,22 +126,42 @@ export async function readCatalogFile(text: string, publicKey?: string): Promise
     if (publicKey === undefined) return project(await invoke<Preview>("extension_catalog_preview", { text }));
     const proof = Object.freeze({ text, publicKey });
     return project(await invoke<Preview>("extension_signed_catalog_preview", proof), proof);
+  } catch (reason) {
+    if (publicKey !== undefined && reason === "expired") throw reason;
+    return invalid();
   }
-  catch { return invalid(); }
 }
 
+export function catalogBlockReason(
+  entry: CatalogFileEntry | CatalogPackage, installed?: InstalledPackage,
+): "key" | "sequence" | "handover" | undefined {
+  const file = "kind" in entry ? undefined : entry;
+  const edition = file?.edition;
+  if (!installed) return edition?.nextKey ? "handover" : undefined;
+  if (installed.publisherKey !== file?.proof?.publicKey) return "key";
+  const floor = installed.publisherSequence;
+  if (floor === undefined) return;
+  if (!edition || edition.sequence < floor) return "sequence";
+  // An exact copy can be enabled without replacing it or changing its key.
+  if (edition.sequence === floor && (edition.nextKey || !matchesPackage(entry.reference, installed))) return "sequence";
+}
+
+// An advisory from the installed edition can still apply, but an update
+// must advance it. During a handover only the signing key owns advisories.
 export function withdrawalMatches(
-  ref: Withdrawal, item: PackagePreview & { publisherKey?: string }, installedPublisherKey = item.publisherKey,
+  ref: Withdrawal, item: PackagePreview & Pick<InstalledPackage, "publisherKey" | "publisherSequence">,
+  installedPublisherKey = item.publisherKey, publisherSequence = item.publisherSequence,
 ): boolean {
-  return installedPublisherKey === ref.publisherKey && item.manifest.id === ref.id &&
-    item.manifest.version === ref.version && item.digest === ref.digest;
+  return installedPublisherKey === ref.publisherKey &&
+    (publisherSequence === undefined || (!!ref.edition && ref.edition.sequence >= publisherSequence)) &&
+    item.manifest.id === ref.id && item.manifest.version === ref.version && item.digest === ref.digest;
 }
 
 export function withdrawalState(ref: Withdrawal, snapshot: PackageSnapshot | undefined):
     "current" | "previous" | "absent" | "unknown" {
   if (!snapshot) return "unknown";
   const item = snapshot.packages.find(p => p.manifest.id === ref.id);
-  if (item && withdrawalMatches(ref, item, item.publisherKey)) return "current";
-  if (item?.previous && withdrawalMatches(ref, item.previous, item.publisherKey)) return "previous";
+  if (item && withdrawalMatches(ref, item)) return "current";
+  if (item?.previous && withdrawalMatches(ref, item.previous, item.publisherKey, item.publisherSequence)) return "previous";
   return "absent";
 }

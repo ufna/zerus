@@ -30,17 +30,20 @@ export interface InstalledPackage extends PackagePreview {
   enabled: boolean;
   previous: PackagePreview | null;
   publisherKey?: string;
+  publisherSequence?: number;
 }
 export interface PackageSnapshot { revision: number; packages: InstalledPackage[] }
 export type CatalogProof = { text: string; publicKey: string };
 export type PackageChange = { id: string; revision: number } & (
   | { action: "install"; text: string; digest: string; proof?: CatalogProof }
-  | { action: "update"; text: string; digest: string; current: string; proof?: CatalogProof }
+  | { action: "update"; text: string; digest: string; current: string; proof?: CatalogProof; acceptNextKey?: string }
   | { action: "enable" | "disable" | "rollback" | "remove"; current: string; proof?: never }
 );
 export const MAX_PACKAGE_BYTES = 64 * 1024;
 export const validPublisherKey = (v: unknown): v is string =>
   typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+export const validPublisherSequence = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v > 0 && v <= 0xffffffff;
 export const validPackageLabel = (label: unknown): label is string =>
   typeof label === "string" && /^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(label);
 export const validPackageId = (id: unknown): id is string =>
@@ -110,12 +113,14 @@ function checkSnapshot(value: PackageSnapshot) {
   for (const item of value.packages) {
     const { id } = checkPreview(item).manifest;
     if (item.source !== "local" || typeof item.enabled !== "boolean" || seen.has(id) || "proof" in item ||
-        ("publisherKey" in item && !validPublisherKey(item.publisherKey))) throw "storage";
+        ("publisherKey" in item && !validPublisherKey(item.publisherKey)) ||
+        ("publisherSequence" in item && (!item.publisherKey || !validPublisherSequence(item.publisherSequence))))
+      throw "storage";
     // The local binding covers the rollback copy too. Neither snapshot
     // carries the signed file used to authorize an install or update.
     const previous = item.previous;
     if (previous !== null && (checkPreview(previous).manifest.id !== id ||
-        "proof" in previous || "publisherKey" in previous)) throw "storage";
+        "proof" in previous || "publisherKey" in previous || "publisherSequence" in previous)) throw "storage";
     seen.add(id);
   }
   return value;
@@ -219,7 +224,8 @@ export function createPackages(port: PackagePort) {
     } catch (error) {
       // A transport failure may obscure a committed mutation. Re-read state
       // without ever replaying the submitted change.
-      if (!["invalid", "incompatible", "permissions", "publisher", "version", "limit"].includes(error as string)) void refresh();
+      if (!["invalid", "incompatible", "permissions", "publisher", "sequence", "expired", "version", "limit"]
+        .includes(error as string)) void refresh();
       throw error;
     } finally { setSaving(false); }
   }

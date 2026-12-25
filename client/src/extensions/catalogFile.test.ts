@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
-import { MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState } from "./catalogFile";
+import { catalogBlockReason, MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState } from "./catalogFile";
+import { extensionCatalog } from "./extensionCatalog";
 import type { PackageManifest, PackagePreview, PackageSnapshot } from "./packages";
 import { packageReference } from "./profilePackages";
 
@@ -23,6 +24,12 @@ const catalog = {
 };
 const publicKey = "ab12".repeat(16);
 const signed = JSON.stringify({ schema: 1, kind: "zerus-signed-catalog", catalog, signature: "c".repeat(128) }, null, 2);
+const nextKey = "cd34".repeat(16);
+const edition = { sequence: 10, issuedAt: 1_800_000_000, expiresAt: 1_800_086_400 };
+const numbered = JSON.stringify({
+  schema: 2, kind: "zerus-signed-catalog", catalog, ...edition, signature: "c".repeat(128),
+}, null, 2);
+const rotation = JSON.stringify({ ...JSON.parse(numbered), nextKey, nextSignature: "d".repeat(128) });
 
 function setup() {
   const invoke = vi.fn().mockResolvedValue(catalog);
@@ -101,6 +108,104 @@ it("never trusts publisher fields or proofs supplied by the catalog projection i
     invoke.mockResolvedValueOnce(raw).mockResolvedValueOnce(raw);
     await expect(readCatalogFile(JSON.stringify(raw))).rejects.toThrow("Invalid extension catalog");
     await expect(readCatalogFile(signed, publicKey)).rejects.toThrow("Invalid extension catalog");
+  }
+});
+
+it("shares one verified edition without adding metadata to proof, pins or package text", async () => {
+  const invoke = setup();
+  invoke.mockResolvedValueOnce({ ...catalog, edition });
+  const result = await readCatalogFile(numbered, publicKey);
+  expect(result.edition).toStrictEqual(edition);
+  expect(Object.isFrozen(result.edition)).toBe(true);
+  for (const [i, listing] of result.packages.entries()) {
+    expect(listing.edition).toBe(result.edition);
+    expect(listing.proof).toStrictEqual({ text: numbered, publicKey });
+    expect(listing.reference).toStrictEqual(packageReference(catalog.packages[i]));
+    expect(JSON.parse(listing.text)).toStrictEqual(catalog.packages[i].manifest);
+  }
+  for (const ref of result.withdrawn) expect(ref.edition).toBe(result.edition);
+  const legacy = await readCatalogFile(signed, publicKey);
+  for (const view of [legacy, ...legacy.packages, ...legacy.withdrawn]) expect(view).not.toHaveProperty("edition");
+  invoke.mockRejectedValueOnce("expired");
+  await expect(readCatalogFile(numbered, publicKey)).rejects.toBe("expired");
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
+it("bounds edition numbers, validity windows and handovers and rejects any unsigned metadata", async () => {
+  const invoke = setup();
+  const max = 253_402_300_799, span = 30 * 86400;
+  for (const valid of [
+    { sequence: 1, issuedAt: 1, expiresAt: 2 },
+    { sequence: 0xffffffff, issuedAt: max - span, expiresAt: max, nextKey },
+  ]) {
+    invoke.mockResolvedValueOnce({ ...catalog, edition: valid });
+    expect((await readCatalogFile(numbered, publicKey)).edition).toStrictEqual(valid);
+  }
+  for (const patch of [
+    { edition }, { edition: undefined }, { nextKey }, { publisherSequence: 10 },
+    { packages: [{ ...item, edition }] }, { withdrawn: [{ ...withdrawn[0], edition }] },
+  ]) {
+    invoke.mockResolvedValueOnce({ ...catalog, ...patch });
+    await expect(readCatalogFile(JSON.stringify(catalog))).rejects.toThrow("Invalid extension catalog");
+  }
+  for (const bad of [null, undefined, {}, [], ...[
+    ...[0, -1, 1.5, 0x100000000, "10"].map(sequence => ({ sequence })),
+    ...[0, 1.5, "1", edition.expiresAt].map(issuedAt => ({ issuedAt })),
+    ...[0, 1.5, "1", edition.issuedAt + span + 1].map(expiresAt => ({ expiresAt })),
+    { issuedAt: max, expiresAt: max + 1 }, { extra: 1 },
+    ...[undefined, null, "", publicKey, nextKey.toUpperCase(), "a".repeat(63)].map(nextKey => ({ nextKey })),
+  ].map(patch => ({ ...edition, ...patch }))]) {
+    invoke.mockResolvedValueOnce({ ...catalog, edition: bad });
+    await expect(readCatalogFile(numbered, publicKey)).rejects.toThrow("Invalid extension catalog");
+  }
+});
+
+it("requires a matching publisher and a newer edition for updates and disallows first installs from handovers", async () => {
+  const invoke = setup();
+  const legacy = (await readCatalogFile(signed, publicKey)).packages[0];
+  const plain = (await readCatalogFile(JSON.stringify(catalog))).packages[0];
+  invoke.mockResolvedValueOnce({ ...catalog, edition }).mockResolvedValueOnce({ ...catalog, edition: { ...edition, nextKey } });
+  const offer = (await readCatalogFile(numbered, publicKey)).packages[0];
+  const handover = (await readCatalogFile(rotation, publicKey)).packages[0];
+  const local = { ...previous, enabled: true, source: "local" as const, previous: null };
+  const pinned = { ...local, publisherKey: publicKey };
+  const floor = { ...pinned, publisherSequence: edition.sequence };
+  const bundled = extensionCatalog.find(entry => entry.kind === "package")!;
+  expect(catalogBlockReason(bundled, pinned)).toBe("key");
+  expect(catalogBlockReason(plain, pinned)).toBe("key");
+  expect(catalogBlockReason(plain, local)).toBeUndefined();
+  expect(catalogBlockReason(legacy, pinned)).toBeUndefined();
+  expect(catalogBlockReason(legacy, floor)).toBe("sequence");
+  expect(catalogBlockReason(offer)).toBeUndefined();
+  expect(catalogBlockReason(handover)).toBe("handover");
+  const exact = { ...floor, ...item, enabled: false };
+  expect(catalogBlockReason(offer, exact)).toBeUndefined();
+  expect(catalogBlockReason(offer, { ...exact, digest: previous.digest })).toBe("sequence");
+  expect(catalogBlockReason(handover, exact)).toBe("sequence");
+  for (const entry of [offer, handover]) {
+    expect(catalogBlockReason(entry, local)).toBe("key");
+    expect(catalogBlockReason(entry, { ...pinned, publisherKey: nextKey })).toBe("key");
+    expect(catalogBlockReason(entry, pinned)).toBeUndefined();
+    expect(catalogBlockReason(entry, { ...pinned, publisherSequence: 9 })).toBeUndefined();
+    expect(catalogBlockReason(entry, floor)).toBe("sequence");
+    expect(catalogBlockReason(entry, { ...pinned, publisherSequence: 11 })).toBe("sequence");
+  }
+});
+
+it("uses the current key and the installed minimum edition for withdrawal notices even after rollback", async () => {
+  const invoke = setup();
+  invoke.mockResolvedValueOnce({ ...catalog, edition: { ...edition, nextKey } });
+  const ref = (await readCatalogFile(rotation, publicKey)).withdrawn[0];
+  const installed = { ...item, previous, enabled: true, source: "local" as const, publisherKey: publicKey };
+  for (const publisherSequence of [9, 10, 11]) {
+    const active = { ...installed, publisherSequence };
+    const rolled = { ...active, ...previous, previous: item };
+    const applies = publisherSequence <= edition.sequence;
+    expect(withdrawalState(ref, { revision: 1, packages: [active] })).toBe(applies ? "previous" : "absent");
+    expect(withdrawalState(ref, { revision: 2, packages: [rolled] })).toBe(applies ? "current" : "absent");
+    expect(withdrawalMatches(ref, previous, publicKey, publisherSequence)).toBe(applies);
+    expect(withdrawalMatches(ref, previous, nextKey, publisherSequence)).toBe(false);
+    expect(withdrawalMatches({ ...pin(previous), publisherKey: publicKey }, rolled)).toBe(false);
   }
 });
 

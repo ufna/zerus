@@ -10,9 +10,11 @@ use std::collections::BTreeSet;
 
 mod activity;
 mod catalog;
+mod edition;
 mod signed;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
 pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
+pub use edition::{verify_signed_catalog, CatalogEdition, MAX_EDITION_SPAN, MAX_EDITION_TIME};
 pub use signed::{valid_publisher_key, SignedCatalog};
 
 pub const MAX_BYTES: usize = 64 << 10;

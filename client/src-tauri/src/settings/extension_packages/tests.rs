@@ -266,6 +266,7 @@ fn check_full_store(mut full: Value) {
     assert_eq!(snapshot.packages.len(), MAX_PACKAGES);
     for package in &mut snapshot.packages {
         package.publisher_key = Some("a".repeat(64));
+        package.publisher_sequence = Some(u32::MAX);
     }
     assert!(snapshot.encode().unwrap().len() <= LIMIT);
 }

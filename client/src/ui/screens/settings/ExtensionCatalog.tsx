@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
-import type { CatalogFile, CatalogFileEntry } from "../../../extensions/catalogFile";
+import { catalogBlockReason, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import type { CatalogEntry, CatalogKit, CatalogPackage } from "../../../extensions/extensionCatalog";
 import { readExtensionKit, type ExtensionKit } from "../../../extensions/extensionKits";
 import { packages } from "../../../extensions/packages";
@@ -7,7 +7,7 @@ import { comparePackage, type ProfilePackage } from "../../../extensions/profile
 import { tr } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Icon } from "../../lib/icons";
-import { CatalogFilePicker, PublisherKey, WithdrawalList } from "./CatalogFile";
+import { CatalogFilePicker, EditionDetails, PublisherKey, WithdrawalList } from "./CatalogFile";
 import { CatalogPackageAction, PackageImport } from "./ExtensionPackages";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { permissionLabel, statusLabel } from "./ProfilePackages";
@@ -101,12 +101,11 @@ function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimRev
   const bundled = "kind" in entry;
   const id = entry.reference.id;
   const comparison = createMemo(() => comparePackage(entry.reference, packages.snapshot()));
-  const conflict = () => {
-    const installed = comparison().installed;
-    return !!installed && installed.publisherKey !== (bundled ? undefined : entry.proof?.publicKey);
-  };
+  const conflict = () => packages.snapshot() && catalogBlockReason(entry, comparison().installed);
   const label = () => {
-    if (conflict()) return tr("Different publisher key");
+    if (conflict() === "handover") return tr("Update only");
+    if (conflict() === "sequence") return tr("Newer edition required");
+    if (conflict() === "key") return tr("Different publisher key");
     const state = comparison();
     if (state.status === "missing") return tr("Available");
     if (state.status === "ready") return tr("Enabled");
@@ -130,7 +129,11 @@ function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimRev
     <p>{bundled ? tr(entry.description) : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
     <Permissions references={[entry.reference]} />
     <Show when={conflict()}>
-      <p class="ec-warning">{tr("This offer cannot replace the installed package. Check the original source in Local packages.")}</p>
+      <p class="ec-warning">{conflict() === "handover"
+        ? tr("A key change requires an installed package. Ask the publisher for a regular edition for a first install.")
+        : conflict() === "sequence"
+          ? tr("Use a signed edition higher than %1.", comparison().installed!.publisherSequence!)
+          : tr("This offer cannot replace the installed package. Check the original source in Local packages.")}</p>
     </Show>
     <Show when={packages.supported()}>
       <footer>
@@ -177,6 +180,9 @@ export function ExtensionCatalog(props: {
             <strong class="ec-on">{tr("Signature verified")}</strong>
             <p>{tr("Check that this key belongs to the publisher and the catalog is current. Review permissions before installing.")}</p>
             <PublisherKey value={key()} />
+            <Show when={file.edition} fallback={<p>{tr("This catalog has no edition number or expiry date.")}</p>}>
+              {edition => <EditionDetails edition={edition()} />}
+            </Show>
           </div>
         }</Show>
         <Show when={file.withdrawn.length}>
