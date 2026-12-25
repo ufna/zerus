@@ -1,0 +1,127 @@
+# Check a Zerus extension offline
+
+A schema 1 package is a single UTF-8 JSON file. It selects views already
+implemented in Zerus. The desktop computes the values and draws the controls.
+Packages receive no session rows, messages or credentials and cannot run code.
+
+The `check` example uses the desktop's manifest validator. It reads a regular
+file or standard input, checks the declared capabilities and prints a report.
+It does not install anything. Run these commands from the repository root
+with Rust 1.100 or later and the locked dependencies already in Cargo's cache.
+
+## Start with one counter
+
+Save this example as `active.json`.
+
+```json
+{
+  "schema": 1,
+  "id": "studio.active",
+  "version": "0.1.0",
+  "requires": {
+    "extensions": 1,
+    "features": ["overview.metric/1", "overview.active/1"]
+  },
+  "contributes": [
+    {
+      "id": "active",
+      "slot": "overview.metric/1",
+      "query": "overview.active/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": ["overview.active.read/1"]
+}
+```
+
+```sh
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- active.json
+```
+
+A successful check exits with 0 and prints one JSON line. Compare
+`features` with `requires.features` and `permissions` with `permissions` in
+your manifest. The checker derives both lists from the contributions and
+requires an exact match, including order. For the counter above, the result
+is shown here with line breaks for readability.
+
+```json
+{
+  "id": "studio.active",
+  "version": "0.1.0",
+  "digest": "ebf0e6eedaf74aa6fc845ddf72cbcd9c9c7219a33b6f3f16d251874e92a29074",
+  "features": ["overview.metric/1", "overview.active/1"],
+  "permissions": ["overview.active.read/1"]
+}
+```
+
+To try it in the desktop app, open **Settings → Extensions → Local packages →
+Import JSON…**. Select the original manifest and choose **Review package**.
+Compare the ID, version, contributions and fingerprint. Choose **Install**,
+then **Enable**. In Overview, make sure **Extension metrics** is visible under
+**Customize Overview**.
+
+## Choose capabilities
+
+Use one to four contributions, each with a unique ID and a unique query.
+Every scope is `selection`. Overview totals cover the window's computers.
+The Background view respects the existing filters in Sessions.
+
+| Slot | Query | Required permission |
+| --- | --- | --- |
+| `overview.metric/1` | `overview.attention/1` | `overview.attention.read/1` |
+| `overview.metric/1` | `overview.active/1` | `overview.active.read/1` |
+| `overview.metric/1` | `overview.all/1` | `overview.all.read/1` |
+| `overview.metric/1` | `overview.offline/1` | `overview.offline.read/1` |
+| `sessions.view/1` | `sessions.background/1` | `sessions.view.render/1` |
+
+1. In `requires.features`, list distinct slots in order of first use. Append
+   all queries in contribution order.
+2. In `permissions`, list the corresponding permissions in order of first use.
+3. Keep the whole document at or below 65,536 bytes, including whitespace.
+   Duplicate keys and unknown fields are rejected.
+4. Use a package ID with two or more dot-separated labels, up to 96 bytes
+   total. Each label and each contribution ID is 1–40 characters long,
+   starts with a lowercase ASCII letter and contains only lowercase ASCII
+   letters, digits and internal hyphens.
+5. For an update, keep the same ID and increase the version. Use three
+   decimal components from 0 through 4294967295, with no leading zeros.
+
+## Compare fingerprints
+
+The digest is SHA-256 over compact JSON in schema field order. Changing
+indentation or object key order preserves it. Changing an array's order
+can change the digest or invalidate the package. A matching digest confirms
+the manifest content. Publisher identity needs separate verification.
+
+These commands check both shipped examples against known fingerprints.
+The second command uses `-` to read standard input.
+
+```sh
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d \
+  client/src/extensions/examples/fleet-review.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe \
+  - < client/src/extensions/examples/background.json
+```
+
+## Handle a failed check
+
+The checker writes a single error code to standard error, for example
+`{"error":"permissions"}`. It omits paths, file contents and parser details.
+
+| Exit | Code | Check |
+| --- | --- | --- |
+| 2 | `usage` | Supply one path or `-`. An optional `--expect-sha256` takes exactly 64 hexadecimal digits before the path. |
+| 1 | `io` | Confirm the file is readable and the output stream is open. |
+| 1 | `limit` | Check the byte and contribution limits. |
+| 1 | `invalid` | Check UTF-8, JSON shape, field names, IDs and duplicate keys or queries. |
+| 1 | `version` | Check all three numeric version components. |
+| 1 | `incompatible` | Check the schema, extension API version, slots, queries, scope and feature order. |
+| 1 | `permissions` | Match the required permissions exactly, in order. |
+| 1 | `digest_mismatch` | Confirm which version and content you intend to use before changing a pinned fingerprint. |
+
+Run the optional command-line regression tests with
+`python3 -B crates/extension-contract/tests/check.py`.

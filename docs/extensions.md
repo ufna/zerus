@@ -115,6 +115,14 @@ session data, previews, writes and remote activity. Only aggregate values
 are kept in memory. Expanding the panel sends no commands and starts no
 polling. The panel flags hidden metrics and shared Background filters.
 
+### Check a package locally
+
+Use the [offline package checker](../crates/extension-contract/README.md)
+before sharing a JSON file. It uses the same Rust contract and normalized
+fingerprint as the desktop preview. Check the permissions against the
+features you intended. The optional expected digest checks content identity
+only. A matching digest does not authenticate a publisher.
+
 ### Package format
 
 The [shared Rust validator](../crates/extension-contract/src/lib.rs)
@@ -434,6 +442,24 @@ and returns a typed public-message candidate. The host selects the
 transcript, rejects private scaffolding, clips text and applies native
 identity and phase rules. Registering a decoder confers no transport,
 model selection or filesystem capability.
+
+## Load and lifecycle checks
+
+The [opt-in WebKitGTK comparison](../client/bench/extensions/README.md)
+uses the production session list with the same package enabled and disabled.
+It exercises navigation, reconnects and reader disposal on 100 simulated
+computers and 50,000 sessions. Compare the same input phase across both
+conditions and look at the individual runs. The test records the viewport
+height because a filter row changes which Git summaries the window needs.
+The extra filter interaction runs outside the timed comparison.
+
+For a separate native control use [watch-scale](../scripts/bench/watch-scale.py)
+with an isolated scratch parent. It creates private synthetic bindings and
+reports the watch process's startup, idle I/O, memory and update latency.
+The small mode exercises 64 and 128 bindings. The full mode requires at
+least 18 GiB of free scratch space and exercises 20,000 and 50,000 bindings.
+Do not treat either test as a measurement of a deployed network, a physical
+display or the end-to-end cost of native extensions.
 
 ## Migration boundaries
 
