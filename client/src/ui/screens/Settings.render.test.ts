@@ -11,6 +11,9 @@ import { settingsIndex } from "./settings/search";
 import { keys, nativeText } from "../../store/shortcuts";
 import { modelServers } from "../../store/modelServers";
 import { teams } from "../../store/teams";
+import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
+import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
+import * as preferences from "../../store/settings";
 
 const reads = vi.hoisted(() => ({ mount: vi.fn(), refresh: vi.fn() }));
 vi.mock("./settings/Worktrees", () => ({
@@ -58,6 +61,7 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["горячие клавиши", "keyboard"], ["AGY", "agents"], ["qwen", "agents"], ["Hermes", "agents"],
     ["budget token", "files", "token-usage"], ["хранение токен", "files", "token-usage"],
     ["Analytics", "files", "analytics"], ["Аналитика", "files", "analytics"],
+    ["Расширения", "extensions"], ["media previews", "extensions", "activity.reply-media"],
     ["SessionS", "sessions"], ["SSH", "modelservers"], ["migration", "service", "migration"],
   ]) {
     const matches = search(q);
@@ -67,6 +71,41 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
   expect(search("width").filter(m => m.section.id === "appearance")).toHaveLength(1);
   expect(search("notifications").map(m => m.anchor)).toEqual(["questions", "phone-notifications"]);
   expect(search("   ")).toEqual([]);
+});
+
+it("keeps the existing built-ins on by default and stores each switch independently", async () => {
+  await settingsReady;
+  expect(Object.keys(DEFAULTS).filter(k => k.startsWith("extensions/")).sort())
+    .toEqual(extensionIds.map(id => `extensions/${id}`).sort());
+  setSection("extensions");
+  mount();
+  for (const id of extensionIds) {
+    const control = find(`[data-setting="${id}"] [role=switch]`);
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    try {
+      control.click();
+      await vi.waitFor(() => expect(control.hasAttribute("disabled")).toBe(false));
+      expect(control.getAttribute("aria-checked")).toBe("false");
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)[`extensions/${id}`]).toBe(false);
+      for (const other of extensionIds) expect(extensionEnabled(other)).toBe(other !== id);
+    } finally {
+      await setExtensionEnabled(id, true);
+    }
+    expect(control.getAttribute("aria-checked")).toBe("true");
+  }
+});
+
+it("keeps default-on extensions inactive if device preferences were unavailable", async () => {
+  await settingsReady;
+  vi.spyOn(preferences, "settingsAvailable").mockReturnValue(false);
+  setSection("extensions");
+  mount();
+  expect(find("#set-content [role=alert]").textContent).toContain("Could not load preferences");
+  for (const id of extensionIds) {
+    expect(extensionEnabled(id)).toBe(false);
+    expect(await setExtensionEnabled(id, true)).toBe(false);
+    expect(find(`[data-setting="${id}"] [role=switch]`).hasAttribute("disabled")).toBe(true);
+  }
 });
 
 it("shows the team list width in Appearance and search only during the preview", () => {

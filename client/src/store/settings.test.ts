@@ -390,6 +390,19 @@ describe("the first-paint hint", () => {
     expect(JSON.parse(storage.data[HINT_KEY])["workspace/theme"]).toBe("system");
   });
 
+  it("distinguishes native fallback defaults from a successful preference read", async () => {
+    const remember = vi.fn();
+    const store = createSettings({
+      ...storageBackend(undefined),
+      load: async () => ({ values: DEFAULTS, revision: 0, readable: false }),
+    }, { remember });
+    await store.ready;
+    expect(store.loaded()).toBe(true);
+    expect(store.available()).toBe(false);
+    expect(remember).not.toHaveBeenCalled();
+    expect(store.settings["workspace/theme"]).toBe(DEFAULTS["workspace/theme"]);
+  });
+
   it("stays as it was when the load fails", async () => {
     const before = JSON.stringify({ "workspace/theme": "dark", "workspace/contentScale": 1.5 });
     const storage = memoryStorage({ [HINT_KEY]: before });
@@ -398,6 +411,7 @@ describe("the first-paint hint", () => {
     const store = createSettings(core.backend, { hint: readHint(storage), remember: (s) => writeHint(storage, s) });
     await store.ready;
     expect(store.loaded()).toBe(true);
+    expect(store.available()).toBe(false);
     core.elsewhere("workspace/language", "ru");
     core.elsewhere("workspace/contentScale", 1.25);
     expect(storage.data[HINT_KEY]).toBe(before);

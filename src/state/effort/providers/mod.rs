@@ -1,0 +1,160 @@
+//! Built-in provider extensions for local, read-only model discovery.
+//! The caller resolves the profile. A catalog reader receives only its
+//! directory, with no session, transport, or model change operation.
+use super::ModelOption;
+use std::path::Path;
+
+mod claude;
+mod codex;
+mod kimi;
+
+#[derive(Default)]
+pub(super) struct Snapshot {
+    pub models: Vec<ModelOption>,
+    // Only providers that publish availability set this wire field.
+    pub unavailable: Option<bool>,
+}
+
+impl From<Vec<ModelOption>> for Snapshot {
+    fn from(models: Vec<ModelOption>) -> Self {
+        Self {
+            models,
+            unavailable: None,
+        }
+    }
+}
+
+pub(super) struct ModelCatalog {
+    extension_id: &'static str,
+    pub native_directory: &'static str,
+    pub read: fn(&Path) -> Snapshot,
+    // The active model may be absent from the provider's picker list.
+    pub efforts: fn(&Path, &str) -> Vec<String>,
+}
+
+const BUILTINS: &[ModelCatalog] = &[
+    ModelCatalog {
+        extension_id: "provider.claude",
+        native_directory: ".claude",
+        read: claude::catalog,
+        efforts: claude::efforts,
+    },
+    ModelCatalog {
+        extension_id: "provider.codex",
+        native_directory: ".codex",
+        read: codex::catalog,
+        efforts: codex::efforts,
+    },
+    ModelCatalog {
+        extension_id: "provider.kimi",
+        native_directory: ".kimi-code",
+        read: kimi::catalog,
+        efforts: kimi::efforts,
+    },
+];
+
+/// Resolve only exact native provider IDs. Session records keep their existing IDs.
+pub(super) fn get(agent: &str) -> Option<&'static ModelCatalog> {
+    BUILTINS
+        .iter()
+        .find(|entry| entry.extension_id.strip_prefix("provider.") == Some(agent))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{account_models, catalog, model_profile, options};
+    use super::{get, BUILTINS};
+    use serde_json::json;
+    use std::{collections::BTreeSet, fs};
+
+    #[test]
+    fn exact_provider_ids_select_unique_model_extensions() {
+        let mut ids = BTreeSet::new();
+        for entry in BUILTINS {
+            assert!(ids.insert(entry.extension_id));
+            let agent = entry.extension_id.strip_prefix("provider.").unwrap();
+            assert!(!agent.is_empty());
+            assert_eq!(get(agent).unwrap().extension_id, entry.extension_id);
+        }
+        for (agent, dir) in [
+            ("claude", ".claude"),
+            ("codex", ".codex"),
+            ("kimi", ".kimi-code"),
+        ] {
+            let (provider, native) = model_profile(&json!({"agent":agent})).unwrap();
+            assert_eq!(provider.extension_id, format!("provider.{agent}"));
+            assert!(native.ends_with(dir));
+        }
+        for other in [
+            "",
+            "Claude",
+            "claude-beta",
+            "provider.claude",
+            "agy",
+            "cursor",
+        ] {
+            assert!(model_profile(&json!({"agent":other})).is_none());
+        }
+    }
+
+    #[test]
+    fn account_and_session_share_exact_profile_catalogs_without_cross_provider_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        fs::create_dir(home.join("cache")).unwrap();
+        fs::write(home.join("settings.json"), r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.test","CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY":"true"}}"#).unwrap();
+        fs::write(home.join("cache/gateway-models.json"), r#"{"baseUrl":"https://gateway.example.test","fetchedAt":1,"models":[{"id":"claude-opus-5-6"}]}"#).unwrap();
+        fs::write(home.join("models_cache.json"), r#"{"models":[{"slug":"fixture-codex","supported_reasoning_levels":[{"effort":"high"}]}]}"#).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            r#"
+[models.fixture-kimi]
+support_efforts = ["high"]
+[models.fixture-kimi.overrides]
+support_efforts = ["medium"]
+"#,
+        )
+        .unwrap();
+
+        for (agent, id) in [
+            ("claude", "claude-opus-5-6"),
+            ("codex", "fixture-codex"),
+            ("kimi", "fixture-kimi"),
+        ] {
+            let record = json!({"agent":agent,"agent_home":home});
+            let account = account_models(agent, home);
+            assert_eq!(
+                account.get("catalog_unavailable").is_some(),
+                agent == "claude"
+            );
+            assert_eq!(account["models"].as_array().unwrap().len(), 1);
+            assert_eq!(account["models"][0]["id"], id);
+            let models = catalog(&record);
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0].id, id);
+            assert!(!models[0].efforts.is_empty());
+            assert_eq!(options(&record, id), models[0].efforts);
+            assert_eq!(
+                account["models"][0]["effort_options"],
+                json!(models[0].efforts)
+            );
+            assert!(account_models(agent, &home.join("other"))["models"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+        }
+        assert_eq!(
+            account_models("kimi", home)["models"][0]["effort_options"],
+            json!(["off", "medium"])
+        );
+        assert_eq!(
+            account_models("unknown", home),
+            json!({"models":[],"truncated":false})
+        );
+        let mut pinned =
+            json!({"agent":"claude","agent_home":home,"model_server":{"api_model":"local-only"}});
+        assert_eq!(catalog(&pinned)[0].id, "local-only");
+        pinned["model_server"] = json!({});
+        assert!(catalog(&pinned).is_empty());
+    }
+}

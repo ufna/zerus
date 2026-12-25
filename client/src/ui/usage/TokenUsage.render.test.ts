@@ -1,13 +1,15 @@
 // @vitest-environment happy-dom
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { ViewMemory } from "../view-memory";
 import { expect, it, vi } from "vitest";
 import * as bridge from "../../bridge";
+import { setExtensionEnabled } from "../../extensions/registry";
 import { emptyAccounts } from "../../types";
 import { project, type Query, type Result } from "./report";
-import { analyticsProfile, menu, setMenu, page, setPage, showProfileUsage } from "../../store/ui";
-import TokenUsage from "./TokenUsage";
+import { analyticsProfile, menu, setMenu, page, setPage, showProfileUsage, type UsageProfile } from "../../store/ui";
+import AnalyticsScreen from "./AnalyticsScreen";
 import { range, revisit } from "./time";
 
 const loads = vi.fn();
@@ -17,7 +19,7 @@ let profile = "a";
 vi.mock("./data", () => ({
   loader: (callback: (result: Result, q: Query) => void) => ({
     load: async (times: number[]) => {
-      loads(times);
+      await loads(times);
       if (withForecast) {
         const now = Date.now();
         return {
@@ -79,7 +81,7 @@ it("groups the chart by computer, drills into one and restores the grouping on B
   withMachines = true;
   const root = document.createElement("div");
   document.body.append(root);
-  const stop = render(() => createComponent(TokenUsage, {}), root);
+  const stop = render(() => createComponent(AnalyticsScreen, {}), root);
   const modes = () => [...root.querySelectorAll<HTMLButtonElement>(".tu-chart-head > .tu-segment button")];
   const selected = () => modes().find((button) => button.getAttribute("aria-pressed") === "true")?.textContent;
   try {
@@ -107,7 +109,7 @@ it("keeps projections out of totals, toggles locally and drills into a historica
   withForecast = true;
   const root = document.createElement("div");
   document.body.append(root);
-  const stop = render(() => createComponent(TokenUsage, {}), root);
+  const stop = render(() => createComponent(AnalyticsScreen, {}), root);
   const click = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click();
   const bars = (count: number) => vi.waitFor(() => expect(root.querySelectorAll(".tu-bar")).toHaveLength(count));
   try {
@@ -159,7 +161,7 @@ it("keeps projections out of totals, toggles locally and drills into a historica
 it("switches short calendar reports locally, names each day and restores the selected hour", async () => {
   const root = document.createElement("div");
   document.body.append(root);
-  const stop = render(() => createComponent(TokenUsage, {}), root);
+  const stop = render(() => createComponent(AnalyticsScreen, {}), root);
   const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click();
   const bars = (count: number) => vi.waitFor(() => expect(root.querySelectorAll(".tu-bar")).toHaveLength(count));
   const edit = (name: string, value: string) => {
@@ -217,9 +219,12 @@ it("switches short calendar reports locally, names each day and restores the sel
   }
 });
 it("keeps the opener or active tab focused, shows counts, and stages only explicit filter picks", async () => {
+  // Hold the first worker response until the lazy report has rendered.
+  let release!: () => void;
+  loads.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
   const root = document.createElement("div");
   document.body.append(root);
-  const stop = render(() => createComponent(TokenUsage, {}), root);
+  const stop = render(() => createComponent(AnalyticsScreen, {}), root);
   const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
   const click = (selector: string) => {
     const el = button(selector);
@@ -229,9 +234,14 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
   };
   const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   try {
-    const card = root.querySelector(".tu-initial");
+    const card = await vi.waitFor(() => {
+      const card = root.querySelector(".tu-initial");
+      expect(card).toBeTruthy();
+      return card;
+    });
     expect(card?.getAttribute("aria-busy")).toBe("true");
     expect(root.textContent).not.toContain("Loading…");
+    release();
     await vi.waitFor(() => expect(root.querySelectorAll(".tu-bar").length).toBe(24));
     expect(root.querySelector(".tu-box")).toBe(card);
     expect(card?.classList.contains("tu-initial")).toBe(false);
@@ -259,6 +269,7 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
     expect(root.querySelector(".tu-strip")?.textContent).toContain("gpt-6.3-astra");
     expect(document.activeElement).toBe(trigger);
   } finally {
+    release();
     stop();
     root.remove();
   }
@@ -266,7 +277,7 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
 it("keeps computer and daily range popovers off the search field", async () => {
   const root = document.createElement("div");
   document.body.append(root);
-  const stop = render(() => createComponent(TokenUsage, {}), root);
+  const stop = render(() => createComponent(AnalyticsScreen, {}), root);
   const click = (selector: string) => {
     const el = root.querySelector<HTMLButtonElement>(selector)!;
     el.focus();
@@ -300,7 +311,7 @@ it("applies a profile for one visit and returns to Accounts", async () => {
   expect(page()).toBe("analytics");
   const root = document.createElement("div");
   document.body.append(root);
-  const stop = render(() => createComponent(TokenUsage, { profile: analyticsProfile() }), root);
+  const stop = render(() => createComponent(AnalyticsScreen, { profile: analyticsProfile() }), root);
   try {
     await vi.waitFor(() => expect(root.querySelector(".tu-strip")?.textContent).toContain("Example"));
     const back = () => root.querySelector<HTMLButtonElement>(".tu-back")!;
@@ -323,14 +334,87 @@ it("applies a profile for one visit and returns to Accounts", async () => {
   }
 });
 
+function analyticsVisits(root: HTMLElement) {
+  const memory = new Map<symbol, unknown>();
+  return (profile?: UsageProfile) => render(() => createComponent(ViewMemory.Provider, {
+    value: memory,
+    get children() { return createComponent(AnalyticsScreen, { profile }); },
+  }), root);
+}
+
+it.each([
+  { choice: undefined, expected: "" },
+  { choice: 1, expected: "*" },
+  { choice: 2, expected: "peer" },
+])("only carries an explicitly selected scope into Activity on live disable ($choice)", async ({ choice, expected }) => {
+  const root = document.body.appendChild(document.createElement("div"));
+  const stop = analyticsVisits(root)({ id: "p", provider: "codex", label: "Example", machine: "Remote", host: "peer" });
+  const scope = root.querySelector<HTMLButtonElement>(".tu-scope")!;
+  try {
+    await vi.waitFor(() => expect(root.querySelector(".tu-strip")?.textContent).toContain("Example"));
+    expect(scope.textContent).toContain("peer");
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", {});
+    const refresh = vi.fn();
+    mockIPC((name, args) => {
+      if (name === "analytics_refresh") refresh(args);
+      return { peers: ["peer"], peer_limit: false };
+    }, { shouldMockEvents: true });
+    if (choice !== undefined) {
+      scope.click();
+      await vi.waitFor(() => expect(document.querySelectorAll(".tu-sources button")).toHaveLength(3));
+      document.querySelectorAll<HTMLButtonElement>(".tu-sources button")[choice].click();
+    }
+    const reads = loads.mock.calls.length;
+    await setExtensionEnabled("analytics.tokens", false);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selection: expected })));
+    expect(loads.mock.calls).toHaveLength(reads);
+    if (!expected) expect(scope.textContent).not.toContain("peer");
+  } finally {
+    stop();
+    root.remove();
+    vi.unstubAllGlobals();
+    await setExtensionEnabled("analytics.tokens", true);
+  }
+});
+
+it("keeps the saved Tokens tab and fleet separate from a profile visit while disabled", async () => {
+  const root = document.body.appendChild(document.createElement("div"));
+  const open = analyticsVisits(root);
+  const scope = () => root.querySelector<HTMLButtonElement>(".tu-scope")!;
+  const selected = () => root.querySelector(".tu-nav [aria-pressed=true]")?.textContent;
+  let stop = open();
+  try {
+    scope().click();
+    document.querySelectorAll<HTMLButtonElement>(".tu-sources button")[1].click();
+    await vi.waitFor(() => expect(root.querySelector(".tu-bar")).toBeTruthy());
+    expect(scope().textContent).toContain("All configured computers");
+    await setExtensionEnabled("analytics.tokens", false);
+    const count = loads.mock.calls.length;
+    expect(selected()).toBe("Activity");
+    stop();
+    stop = open({ id: "p", provider: "codex", label: "Example", machine: "Remote", host: "peer" });
+    expect(selected()).toBe("Activity");
+    expect(scope().textContent).not.toContain("All configured computers");
+    expect(scope().textContent).not.toContain("peer");
+    stop();
+    stop = open();
+    expect(scope().textContent).toContain("All configured computers");
+    expect(loads.mock.calls).toHaveLength(count);
+    await setExtensionEnabled("analytics.tokens", true);
+    expect(selected()).toBe("Tokens");
+    await vi.waitFor(() => expect(root.querySelector(".tu-bar")).toBeTruthy());
+    expect(scope().textContent).toContain("All configured computers");
+  } finally {
+    stop();
+    root.remove();
+    await setExtensionEnabled("analytics.tokens", true);
+  }
+});
+
 it("restores only the applied report, independently of profile links and unfinished calendar edits", async () => {
   const root = document.body.appendChild(document.createElement("div"));
-  const memory = new Map<symbol, unknown>();
-  const open = (direct = false) => render(() => createComponent(ViewMemory.Provider, {
-    value: memory,
-    get children() { return createComponent(TokenUsage, { profile: direct
-      ? { id: "p", provider: "codex", label: "Example", machine: "local" } : undefined }); },
-  }), root);
+  const open = analyticsVisits(root);
   const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click();
   const bars = (count: number) => vi.waitFor(() => expect(root.querySelectorAll(".tu-bar")).toHaveLength(count));
   let stop = open();
@@ -348,7 +432,7 @@ it("restores only the applied report, independently of profile links and unfinis
     from.value = "2024-12-14";
     from.dispatchEvent(new Event("input", { bubbles: true }));
     stop();
-    stop = open(true);
+    stop = open({ id: "p", provider: "codex", label: "Example", machine: "local" });
     await vi.waitFor(() => expect(root.querySelector(".tu-strip")?.textContent).toContain("Example"));
     expect(root.querySelector(".tu-period [aria-pressed=true]")?.textContent).toBe("24 hours");
     stop();
@@ -373,7 +457,7 @@ it("renames a profile from the account legend and resets it from the table after
   profile = "local:" + "c".repeat(64);
   const root = document.createElement("div");
   document.body.append(root);
-  const mount = () => render(() => createComponent(TokenUsage, {}), root);
+  const mount = () => render(() => createComponent(AnalyticsScreen, {}), root);
   let stop = mount();
   const name = () => root.querySelector(".tu-keys .tu-name");
   const open = (el: Element) => {

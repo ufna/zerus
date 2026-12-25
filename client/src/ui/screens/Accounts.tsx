@@ -19,7 +19,8 @@ import { machineCards } from "../../store/machines";
 import { accountDestination, accountMachine, accountsPage, activeAccounts, loadAccounts, requestedProfile, setAccountMachine, setRequestedProfile } from "../../store/accounts";
 import { connectionOf, osOf } from "../../store/overview";
 import { useNow } from "../../store/latest";
-import { setPage, showProfileUsage } from "../../store/ui";
+import { setPage } from "../../store/ui";
+import { tokenUsage } from "../usage/tokens";
 import { balanceCompact, balanceKind, balanceLow, balanceTitle, clock, providerName, rateLimitNotice, stateText, windowsAt } from "../lib/usage";
 import { UsageMeters } from "../components/UsageMeter";
 import { compactCount, exactCount, localUsageGroups, localUsageNotes, spendNotes, spendRows } from "../lib/deepseek-usage";
@@ -437,8 +438,8 @@ function Detail(props: { a: Account }) {
           </div>
         </Show>
       </section>
-      <Show when={m().id}>
-        <button type="button" class="btn" onClick={()=>showProfileUsage(m())}><Icon name="analytics" size={16}/>{tr("Token usage")}</button>
+      <Show when={m().id && tokenUsage.enabled()}>
+        <button type="button" class="btn" onClick={()=>tokenUsage.accountAction.open(m())}><Icon name="analytics" size={16}/>{tokenUsage.accountAction.label()}</button>
       </Show>
       <UsagePanel a={props.a} />
     </div>

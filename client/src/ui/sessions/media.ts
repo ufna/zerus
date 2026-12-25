@@ -34,9 +34,11 @@ export function mediaKind(href: string): MediaKind {
 /** The file's name, for the tile's strip and the viewer's title. */
 export const mediaName = (href: string) => referencePath(href).split(/[\\/]/).pop() || href;
 
+export const MAX_REPLY_MEDIA = 12;
+
 function walkInlines(parts: Inline[], out: string[]) {
   for (const part of parts) {
-    if (out.length >= 12) return;
+    if (out.length >= MAX_REPLY_MEDIA) return;
     if (part.kind === "file") { if (mediaKind(part.href) !== "none" && !out.includes(part.href)) out.push(part.href); }
     if ("children" in part) walkInlines(part.children, out);
   }
@@ -45,7 +47,7 @@ function walkInlines(parts: Inline[], out: string[]) {
 /** The first twelve distinct media links. All other links remain ordinary links. */
 export function mediaReferences(tree: MarkdownBlock[], out: string[] = []): string[] {
   for (const block of tree) {
-    if (out.length >= 12) break;
+    if (out.length >= MAX_REPLY_MEDIA) break;
     switch (block.kind) {
       case "p": case "text": case "heading": walkInlines(block.inline, out); break;
       case "quote": mediaReferences(block.blocks, out); break;

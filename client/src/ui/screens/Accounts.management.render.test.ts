@@ -4,6 +4,8 @@ import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { ViewMemory } from "../view-memory";
 import { accountEditApply, accountEditOpen } from "../../bridge";
+import { setExtensionEnabled } from "../../extensions/registry";
+import { settingsReady } from "../../store/settings";
 import * as accounts from "../../store/accounts";
 import * as ui from "../../store/ui";
 import { accountManagement } from "../../store/accountManagement";
@@ -42,6 +44,24 @@ function mount() {
   dispose = render(() => createComponent(AccountsScreen, {}), document.body.appendChild(document.createElement("div")));
   return (list: Account[]) => update({ ...view(), accounts: list });
 }
+
+it("only offers the profile shortcut while the Tokens report is enabled", async () => {
+  await settingsReady;
+  const open = vi.spyOn(ui, "showProfileUsage").mockImplementation(() => {});
+  mount();
+  const shortcut = () => [...document.querySelectorAll<HTMLButtonElement>(".acct-detail button")]
+    .find(button => button.textContent === "Token usage");
+  try {
+    expect(shortcut()).toBeDefined();
+    await setExtensionEnabled("analytics.tokens", false);
+    expect(shortcut()).toBeUndefined();
+    await setExtensionEnabled("analytics.tokens", true);
+    shortcut()!.click();
+    expect(open).toHaveBeenCalledExactlyOnceWith(a);
+  } finally {
+    await setExtensionEnabled("analytics.tokens", true);
+  }
+});
 
 it("keeps priority navigation available while refreshing and without any account hosts", () => {
   const navigate = vi.spyOn(ui, "setPage").mockReturnValue("account-priority");

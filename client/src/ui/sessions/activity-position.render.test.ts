@@ -5,6 +5,11 @@ import { render } from "solid-js/web";
 import type { ActivityEvent } from "../../types";
 import type { ActivitySource } from "../../store/activitySource";
 import { restoreSettings, setSetting } from "../../store/settings";
+import * as catalog from "../../store/catalog";
+import * as mediaStore from "../../store/media";
+import { setExtensionEnabled } from "../../extensions/registry";
+import * as media from "./media";
+import type { Session } from "./types";
 
 // Exercise Activity's navigation and placement with deterministic row geometry.
 // The virtualizer's own measurement/anchor behavior has separate coverage.
@@ -467,4 +472,41 @@ it("honors an enabled navigation click once the existing scroll gesture settles"
   await vi.advanceTimersByTimeAsync(250); await settle();
   expect(highlighted(view.host)).toBe("item-s1");
   expect(view.host.querySelector("#item-s1")!.getBoundingClientRect().top).toBe(0);
+});
+
+it("removes reply previews on revision and disable without changing the message", async ({ onTestFinished }) => {
+  const id = "activity.reply-media";
+  onTestFinished(async () => { await setExtensionEnabled(id, true); });
+  vi.stubGlobal("IntersectionObserver", undefined);
+  const cancel = vi.fn();
+  const preview = vi.spyOn(mediaStore, "previewMedia").mockImplementation(() => cancel);
+  const view = mount();
+  vi.spyOn(catalog, "orderedRows").mockReturnValue([{ key: view.target(), computer: "", machine: "local", cwdPath: "/work" } as Session]);
+  const detect = vi.spyOn(media, "mediaReferences");
+  const revise = async (file: string) => {
+    view.setRows([
+      own(1, { detail: "[own](own.png)" }),
+      { ...events(2, 1)[0], detail: "[parent](parent.png)", inherited_from: "parent" },
+      { ...events(3, 1)[0], detail: `Result [preview](${file})` },
+    ]);
+    await settle();
+  };
+  await revise("first.png");
+  expect(preview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionKey: view.target() }), "first.png");
+  await revise("second.png");
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(view.scroller.querySelector(".media-name")?.textContent).toBe("second.png");
+  await setExtensionEnabled(id, false); await settle();
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(view.scroller.querySelector(".media-strip")).toBeNull();
+  detect.mockClear();
+  await revise("latest.png");
+  expect(view.scroller.querySelector("#item-s3 .act-body")?.textContent).toContain("Result preview");
+  expect(detect).not.toHaveBeenCalled();
+  expect(preview).toHaveBeenCalledTimes(2);
+  await setExtensionEnabled(id, true); await settle();
+  expect(detect).toHaveBeenCalledTimes(1);
+  expect(view.scroller.querySelector(".media-name")?.textContent).toBe("latest.png");
+  view.setRows([]); await settle();
+  expect(cancel).toHaveBeenCalledTimes(3);
 });

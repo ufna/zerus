@@ -52,10 +52,10 @@ import { NOT_DELIVERED_HINT } from "./inbox-actions";
 import { createInboxRemoveScope, InboxRemove, RemoveQueuedDialog, type InboxRemovePorts, type InboxRemoveScope } from "./InboxRemove";
 import { emptyActivity } from "./activity-empty";
 import { inspectionRouteActivity, refreshRouteActivity, routeActivityOf, routeSessionOf } from "../../store/questionRouteActivity";
-import { markdownReady, markdownTree } from "./markdown";
+import { markdownReady } from "./markdown";
 import { ActivitySession, Body, HighlightQuery } from "./MarkdownBody";
 import { MediaStrip, MediaViewerDialog } from "./MediaViewer";
-import { mediaReferences } from "./media";
+import { processActivityReply } from "../../extensions/activity";
 import { onMediaNotice, type MediaScope } from "../../store/media";
 import { searchHitItems } from "./search-hit";
 import { ActivityPending } from "./ActivityPending";
@@ -266,11 +266,13 @@ function useMediaScope(): () => MediaScope | undefined {
   };
 }
 
-/** The pictures, animations and videos a reply names, previewed under it. */
-function ReplyMedia(props: { text: string }) {
+/** Optional additions to this reply, recomputed on edits and extension changes. */
+function ReplyAdditions(props: { text: string }) {
   const scope = useMediaScope();
-  const refs = createMemo(() => { markdownReady(); return mediaReferences(markdownTree(props.text)); }, [], { equals: (a, b) => a.join("\n") === b.join("\n") });
-  return <MediaStrip scope={scope()} refs={refs()} />;
+  const refs = createMemo(() => processActivityReply(props.text).media, [], {
+    equals: (a, b) => a.length === b.length && a.every((href, i) => href === b[i]),
+  });
+  return <Show when={refs().length}><MediaStrip scope={scope()} refs={refs()} /></Show>;
 }
 
 /** The pictures a tool group worked with, under the group. */
@@ -824,7 +826,7 @@ function Item(props: {
           {metadata()}
           {/* A fork's inherited row belongs to its source: never this session's attachments. */}
           <EchoBody item={it} scope={rowScope(it, props.scope)} />
-          <Show when={reply && !it.inherited && it.body}><ReplyMedia text={it.body!} /></Show>
+          <Show when={it.kind === "agent" && !it.inherited && it.body}><ReplyAdditions text={it.body!} /></Show>
         </article>
       }>
         <article class="act-transport-receipt" id={`item-${it.id}`}>

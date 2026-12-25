@@ -50,7 +50,7 @@ const WorktreeReviewDialog = lazy(() => import("./ui/screens/WorktreeReviewDialo
 const OverviewScreen = lazy(() => import("./ui/screens/Overview").then((m) => ({ default: m.OverviewScreen })));
 const MachinesScreen = lazy(() => import("./ui/screens/Machines").then((m) => ({ default: m.MachinesScreen })));
 const AccountsScreen = lazy(() => import("./ui/screens/Accounts").then((m) => ({ default: m.AccountsScreen })));
-const AnalyticsScreen = lazy(() => import("./ui/usage/TokenUsage"));
+const AnalyticsScreen = lazy(() => import("./ui/usage/AnalyticsScreen"));
 const ProjectsScreen = lazy(() => import("./ui/screens/Projects").then((m) => ({ default: m.ProjectsScreen })));
 // The rail checks server availability at startup. Load the screen and its
 // Settings section dependencies only when someone opens the page.
