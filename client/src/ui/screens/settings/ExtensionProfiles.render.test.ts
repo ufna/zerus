@@ -139,7 +139,7 @@ it("bounds pasted text and file reads, rejects invalid UTF-8 and applies a revie
   const close = mount();
   button("Import JSON…").click();
   expect(document.activeElement).toBe(textarea());
-  type(textarea(), "Я".repeat(8193));
+  type(textarea(), "Я".repeat(524289));
   expect(alert()).toContain("8 KiB");
   expect(button("Review changes").disabled).toBe(true);
   const input = JSON.stringify(imported());
@@ -150,7 +150,7 @@ it("bounds pasted text and file reads, rejects invalid UTF-8 and applies a revie
     expect(alert()).toContain("profile format");
     expect(host.querySelector(".ep-diff")).toBeNull();
   }
-  const large = new File([" ".repeat(16385)], "large.json");
+  const large = new File([" ".repeat(1048577)], "large.json");
   const read = vi.spyOn(large, "arrayBuffer");
   choose(large);
   await vi.waitFor(() => expect(button("Choose file…").disabled).toBe(false));

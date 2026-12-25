@@ -1,5 +1,6 @@
 //! Reviewed, data-only local packages. The only installation input is the JSON
 //! text reviewed by the person. Applying it never invokes a provider or task.
+mod kit;
 mod storage;
 #[cfg(test)]
 mod tests;

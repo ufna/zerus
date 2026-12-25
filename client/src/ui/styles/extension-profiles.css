@@ -108,7 +108,7 @@
     .extension-profiles .ep-diff > div { grid-template-columns: minmax(0, 1fr); }
     .extension-profiles .ep-diff dd { gap: 4px; }
   }
-  @container (width < 350px) {
+  @container (width < 520px) {
     .extension-profiles .ep-saved li { grid-template-columns: minmax(0, 1fr); }
     .extension-profiles .ep-actions { justify-content: flex-start; }
     .extension-profiles .ep-save .btn { flex: 1; }

@@ -47,7 +47,7 @@
     background: color-mix(in srgb, currentColor 10%, transparent);
   }
   .pp-state svg, .pp-rollback svg { flex: none; }
-  .pp-row[data-status="ready"] .pp-state { color: var(--z-color-accent); }
+  .pp-state.pp-match { color: var(--z-color-accent); }
   .pp-row:is([data-status="different"], [data-status="permissions"]) .pp-state,
   .pp-row .pp-different { color: var(--z-color-danger); }
   .pp-claims, .pp-details dl, .pp-row dd { margin: 0; }
