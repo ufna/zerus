@@ -9,7 +9,23 @@ import { computerOffline } from "./catalog";
 import { stillListed } from "./actions";
 import { toast } from "./notices";
 import * as bridge from "../bridge";
-import { tr } from "../i18n";
+import { tr, trNoop } from "../i18n";
+
+// Only translate the desktop's own diagnostics. Keep OS messages and paths verbatim.
+const FOLDER_ERRORS = [
+  trNoop("Session folder is unavailable."),
+  trNoop("The session state changed. Open its actions again."),
+  trNoop("The session folder was deleted or moved."),
+  trNoop("The session path is not a folder."),
+  trNoop("Permission denied for the session folder."),
+  trNoop("Could not check the session folder."),
+  trNoop("Could not open the session folder in the file manager."),
+];
+
+function folderError(reason: string, directory: string): string {
+  const known = FOLDER_ERRORS.find((source) => source === reason);
+  return [known ? tr(known) : reason, directory].join("\n");
+}
 
 export interface FolderRequest {
   target: Target;
@@ -47,7 +63,7 @@ export function folderEntries(s: Session, request: FolderRequest, status?: Pick<
       const advisory = await bridge.sessionFolderOpen(request, kind);
       if (advisory) toast("Zerus: session opened, but not the way you asked", advisory, "warn");
     } catch (error) {
-      if (kind === "folder") toast(tr("Open folder"), [tr(String(error)), request.directory].join("\n"), "error", true);
+      if (kind === "folder") toast(tr("Open folder"), folderError(String(error), request.directory), "error", true);
       else toast(tr("Could not open folder shell"), String(error), "error", true);
     }
   };

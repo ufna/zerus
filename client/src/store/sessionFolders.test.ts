@@ -3,6 +3,7 @@ import { folderEntries, folderRequest } from "./sessionFolders";
 import { toSession } from "./catalog";
 import type { Details } from "../types";
 import * as bridge from "../bridge";
+import * as i18n from "../i18n";
 import { stillListed } from "./actions";
 import { toast } from "./notices";
 
@@ -105,6 +106,24 @@ describe("session folder actions", () => {
     expect(bridge.sessionFolderOpen).toHaveBeenCalledExactlyOnceWith(request, "folder");
     expect(request).toMatchObject({ archive_id: "saved", agent_id: "c", directory: "/srv/child" });
     expect(folderEntries(row, folderRequest(row, undefined, { id: "c" }), available).folder.disabled).toBe(true);
+  });
+  it("translates only known folder diagnostics and keeps arbitrary errors and paths verbatim", async () => {
+    const row = session();
+    const request = { ...folderRequest(row), directory: "/srv/%1" };
+    const entry = folderEntries(row, request).folder;
+    const translate = vi.spyOn(i18n, "tr");
+    try {
+      const known = "Permission denied for the session folder.";
+      vi.mocked(bridge.sessionFolderOpen).mockRejectedValueOnce(known).mockRejectedValueOnce("Access error %1");
+      entry.action?.(); await tick();
+      expect(translate).toHaveBeenCalledWith(known);
+      entry.action?.(); await tick();
+      expect(translate).not.toHaveBeenCalledWith("Access error %1");
+      expect(translate).not.toHaveBeenCalledWith(request.directory);
+      expect(toast).toHaveBeenLastCalledWith("Open folder", "Access error %1\n/srv/%1", "error", true);
+    } finally {
+      translate.mockRestore();
+    }
   });
   it("refuses a stale row and never retries an uncertain launcher result", async () => {
     const row = session(); const request = folderRequest(row);

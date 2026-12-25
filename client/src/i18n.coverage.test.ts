@@ -31,6 +31,7 @@ const DYNAMIC_FILES: Record<string, string> = {
   "./ui/sessions/Inspector.tsx": "its own tab table and actions-ui identity titles",
   "./ui/sessions/ActionDialogs.tsx": "actions-ui menu labels, reasons and notices; detail reasons from the core",
   "./store/sessionTerminal.ts": "actions-ui change reasons and its own marked Resume and open terminal notices",
+  "./store/sessionFolders.ts": "only native folder diagnostics matched against its trNoop table",
   "./ui/sessions/mark-entries.ts": "the actions store notice constants",
   "./store/actions.ts": "its own notice constants",
   "./store/content-search-model.ts": "its own identity label table, registered with trNoop",
