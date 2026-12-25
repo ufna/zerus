@@ -1,6 +1,9 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { copyVerbatim } from "../../../bridge";
 import {
+  KitPackageError, MAX_KIT_BYTES, canExportKit, exportKitFile, readExtensionKit, type ExtensionKit,
+} from "../../../extensions/extensionKits";
+import {
   currentReferencesAvailable, exportProfileFile, profileLibraries, removeProfile, reviewProfile, saveProfile, type ProfileReview,
 } from "../../../extensions/profileManager";
 import {
@@ -19,11 +22,12 @@ import "../../styles/extension-profiles.css";
 // DOM limits count UTF-16 units. Allow a full name of surrogate pairs and
 // one extra unit so excess input stays invalid instead of being silently saved.
 const nameLimit = 2 * MAX_PROFILE_NAME_LENGTH + 1;
-const fits = (value: string) => value.length <= MAX_PACKAGE_PROFILE_BYTES && new TextEncoder().encode(value).length <= MAX_PACKAGE_PROFILE_BYTES;
-const invalid = () => tr("Check the profile format. The limit is 8 KiB for settings or 16 KiB with packages.");
+const fits = (value: string) => value.length <= MAX_KIT_BYTES && new TextEncoder().encode(value).length <= MAX_KIT_BYTES;
+const invalid = () => tr("Check the profile format. Limits are 8 KiB for settings, 16 KiB with requirements and 1 MiB for a kit.");
 const unavailable = () => tr("Could not read the saved profiles on this device.");
 
-type Step = "list" | "import" | { remove: ExtensionProfile } | { review: ProfileReview; imported: boolean };
+type Step = "list" | "import" | { remove: ExtensionProfile } | { export: ExtensionKit["profile"] }
+  | { review: ProfileReview; imported: boolean; kit?: ExtensionKit };
 
 export function ExtensionProfiles(props: { close(): void }) {
   const libraries = createMemo(profileLibraries);
@@ -47,16 +51,26 @@ export function ExtensionProfiles(props: { close(): void }) {
     const s = step();
     return typeof s === "object" && "remove" in s && s.remove;
   };
+  const exporting = () => {
+    const s = step();
+    return typeof s === "object" && "export" in s && s.export;
+  };
   const stale = createMemo(() => {
     const r = review();
     if (r && r.review.stale()) return true;
-    const profile = r && !r.imported ? r.review.profile : removing();
+    const profile = r && !r.imported ? r.review.profile : removing() || exporting();
     if (!profile) return false;
     const current = saved()?.find(p => p.schema === profile.schema && p.name === profile.name);
     return !current || JSON.stringify(current) !== JSON.stringify(profile);
   });
-  const title = () => step() === "list" ? tr("Extension profiles") : step() === "import" ? tr("Import profile") :
-    removing() ? tr("Remove profile") : tr("Review profile");
+  function title() {
+    if (step() === "list") return tr("Extension profiles");
+    if (step() === "import") return tr("Import profile or kit");
+    if (exporting()) return tr("Export extension kit");
+    if (removing()) return tr("Remove profile");
+    const r = review();
+    return r && r.kit ? tr("Review extension kit") : tr("Review profile");
+  }
   const alert = () => !saved() || libraries()?.damaged ? unavailable() :
     stale() && !busy() ? tr("Settings changed. Review the profile again.") : error();
   let dialog!: HTMLDialogElement, heading!: HTMLHeadingElement, file!: HTMLInputElement;
@@ -127,21 +141,52 @@ export function ExtensionProfiles(props: { close(): void }) {
     if (!profile) return setError(tr("Could not save this change."));
     write(() => saveProfile(profile, !imported), tr("Profile saved."));
   }
-  function inspect(profile: ExtensionProfile | undefined, imported = false) {
-    if (locked()) return;
+  function inspect(profile: ExtensionProfile, imported = false, kit?: ExtensionKit) {
     clear();
-    if (!profile) return setError(invalid());
     const snapshot = reviewProfile(profile);
     if (!snapshot) return setError(unavailable());
     if (imported) setImportName(profile.name);
-    show({ review: snapshot, imported });
+    show({ review: snapshot, imported, kit });
+  }
+  function reviewImport() {
+    if (locked()) return;
+    const input = json();
+    const profile = parseProfile(input);
+    if (profile) return inspect(profile, true);
+    // Keep malformed standalone profiles on the ordinary validation path.
+    // Only the strict kit reader can authorize a bundled file for review.
+    if (input.length <= MAX_PACKAGE_PROFILE_BYTES) {
+      try {
+        const data = JSON.parse(input);
+        if (!data || !Object.hasOwn(data, "kind")) return setError(invalid());
+      } catch { return setError(invalid()); }
+    }
+    void run(async () => {
+      try {
+        const kit = await readExtensionKit(input);
+        if (alive && input === json()) inspect(kit.profile, true, kit);
+      } catch (error) {
+        if (alive) setError(error instanceof KitPackageError
+          ? tr("Could not verify %1 against the profile. Check the version, permissions and fingerprint.", error.id)
+          : tr("Invalid kit. Include one profile and all its package files in the listed order."));
+      }
+    });
+  }
+  function exportKit(profile: ExtensionKit["profile"]) {
+    if (stale() || !canExportKit(profile)) return;
+    void run(async () => {
+      if (await exportKitFile(profile) && alive) {
+        show("list");
+        setStatus(tr("Kit exported."));
+      }
+    }, tr("Could not export the kit. Review the saved profile and installed packages again."));
   }
   function choose(picked?: File) {
     if (!picked) return;
     file.value = "";
     setJson("");
     void run(async () => {
-      if (picked.size > MAX_PACKAGE_PROFILE_BYTES) { setError(invalid()); return; }
+      if (picked.size > MAX_KIT_BYTES) { setError(invalid()); return; }
       const text = new TextDecoder("utf-8", { fatal: true }).decode(await picked.arrayBuffer());
       if (alive) setJson(text);
     }, invalid());
@@ -209,6 +254,11 @@ export function ExtensionProfiles(props: { close(): void }) {
                     </span>
                     <div class="ep-actions" role="group" aria-label={profile.name}>
                       <button class="btn small" disabled={locked()} onClick={() => inspect(profile)}>{tr("Review…")}</button>
+                      <Show when={profile.schema === 2 && profile} keyed>{p =>
+                        <button class="btn small" disabled={locked()} onClick={() => show({ export: p })}>
+                          <Icon name="box" size={14} />{tr("Export kit…")}
+                        </button>
+                      }</Show>
                       <button class="icon-btn" disabled={locked()} title={tr("Copy JSON")} aria-label={tr("Copy JSON")}
                         onClick={() => copy(profile)}><Icon name="copy" size={15} /></button>
                       <button class="icon-btn" disabled={locked()} title={tr("Export JSON…")} aria-label={tr("Export JSON…")}
@@ -234,7 +284,7 @@ export function ExtensionProfiles(props: { close(): void }) {
       <Match when={step() === "import"}>
         <div class="dlg-body">
           <div class="ep-pick">
-            <p>{tr("Paste a profile or choose a UTF-8 JSON file. Settings can use 8 KiB or 16 KiB with packages.")}</p>
+            <p>{tr("Paste JSON or choose a UTF-8 file. A kit includes the profile and package files in one document up to 1 MiB.")}</p>
             <button class="btn small" disabled={locked()} onClick={() => file.click()}>{tr("Choose file…")}</button>
             <input ref={file} type="file" accept=".json,application/json" hidden disabled={locked()}
               onChange={event => choose(event.currentTarget.files?.[0])} />
@@ -250,15 +300,17 @@ export function ExtensionProfiles(props: { close(): void }) {
         <div class="dlg-foot">
           <button class="btn" disabled={busy()} onClick={back}>{tr("Back")}</button>
           <span class="spacer" />
-          <button class="btn primary" disabled={locked() || !json().trim()} onClick={() => inspect(parseProfile(json()), true)}>
-            {tr("Review changes")}
+          <button class="btn primary" disabled={locked() || !json().trim()} onClick={reviewImport}>
+            {busy() ? tr("Checking…") : tr("Review changes")}
           </button>
         </div>
       </Match>
       <Match when={review()} keyed>{r => <>
         <div class="dlg-body">
           <Show when={r.imported} fallback={<h3><bdi>{r.review.profile.name}</bdi></h3>}>
-            <p>{tr("Save a copy on this device or apply the changes without saving.")}</p>
+            <Show when={!r.kit}>
+              <p>{tr("Save a copy on this device or apply the changes without saving.")}</p>
+            </Show>
             <label class="ep-name">{tr("Profile name")}
               <TextInput class="field" disabled={locked()} autocomplete="off" maxlength={nameLimit} value={importName()}
                 onInput={e => { clear(); setImportName(e.currentTarget.value); }} />
@@ -266,7 +318,8 @@ export function ExtensionProfiles(props: { close(): void }) {
             <Show when={nameError(importName())}>{problem => <p class="ep-hint" role="status">{problem()}</p>}</Show>
           </Show>
           <Show when={r.review.profile.schema === 2 && r.review.profile.packages}>{requirements =>
-            <ProfilePackages requirements={requirements()} action={reference => <ProfilePackageAction reference={reference} />} />
+            <ProfilePackages requirements={requirements()} mode={r.kit ? "kit" : undefined}
+              action={reference => <ProfilePackageAction reference={reference} bundled={r.kit?.items.get(reference.id)} />} />
           }</Show>
           <Show when={r.review.changes.length} fallback={<p class="ep-empty">{tr("This profile matches your current settings.")}</p>}>
             <dl class="ep-diff">
@@ -293,6 +346,21 @@ export function ExtensionProfiles(props: { close(): void }) {
             onClick={() => write(() => r.review.apply(), r.review.profile.schema === 2 ? tr("Settings applied.") : tr("Profile applied."))}>
             {r.review.profile.schema === 2 ? tr("Apply settings only") : tr("Apply")}
           </button>
+        </div>
+      </>}</Match>
+      <Match when={exporting()} keyed>{profile => <>
+        <div class="dlg-body">
+          <h3><bdi>{profile.name}</bdi></h3>
+          <ProfilePackages requirements={profile.packages} mode="export" />
+          <Show when={!canExportKit(profile) && !packages.saving()}>
+            <p class="ep-hint" role="status">{tr("Install the exact versions shown above to export this kit. Packages can stay disabled.")}</p>
+          </Show>
+        </div>
+        <div class="dlg-foot">
+          <button class="btn" disabled={busy()} onClick={back}>{tr("Back")}</button>
+          <span class="spacer" />
+          <button class="btn primary" disabled={locked() || stale() || !canExportKit(profile)}
+            onClick={() => exportKit(profile)}><Icon name="download" size={15} />{tr("Save kit file…")}</button>
         </div>
       </>}</Match>
       <Match when={removing()} keyed>{profile => <>

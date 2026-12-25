@@ -86,11 +86,29 @@ function Details(props: { item: PackagePreview }) {
   </div>;
 }
 
-type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePackage } & (
+type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePackage; sourceCurrent?(): boolean } & (
   | { action: "import"; editItem?: InstalledPackage }
+  | { action: "kit"; requirement: ProfilePackage; review: Review }
   | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
 );
 type Review = { item: PackagePreview; change: PackageChange; replaces?: string };
+
+function importReview(text: string, item: PackagePreview, revision: number, current?: InstalledPackage): Review {
+  const pin = { text, digest: item.digest, id: item.manifest.id, revision };
+  return { item, replaces: current?.manifest.version, change: current
+    ? { ...pin, action: "update", current: current.digest }
+    : { ...pin, action: "install" } };
+}
+
+function initialReview(intent: Intent): Review | undefined {
+  if (intent.action === "import") return;
+  if (intent.action === "kit") return intent.review;
+  return {
+    item: intent.action === "rollback" ? intent.item.previous! : intent.item,
+    replaces: intent.action === "enable" ? undefined : intent.item.manifest.version,
+    change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
+  };
+}
 
 function PackageDialog(props: { intent: Intent; close(): void }) {
   const intent = props.intent;
@@ -99,18 +117,15 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   const [text, setText] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [review, setReview] = createSignal<Review | undefined>(intent.action === "import" ? undefined : {
-    item: intent.action === "rollback" ? intent.item.previous! : intent.item,
-    replaces: intent.action === "enable" ? undefined : intent.item.manifest.version,
-    change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
-  });
-  const title = () => editing() ? tr("Edit groups") : intent.action === "import" ? tr("Import local package") :
+  const [review, setReview] = createSignal(initialReview(intent));
+  const title = () => editing() ? tr("Edit groups") :
+    intent.action === "import" || intent.action === "kit" ? tr("Import local package") :
     intent.action === "enable" ? tr("Enable package") : intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
-  const stale = () => intent.revision !== packages.snapshot()?.revision;
+  const stale = () => intent.revision !== packages.snapshot()?.revision || intent.sourceCurrent?.() === false;
   let dialog!: HTMLDialogElement, body!: HTMLDivElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
   onMount(() => {
     dialog.showModal();
-    if (editing()) focusTitle();
+    if (editing() || intent.action === "kit") focusTitle();
   });
   onCleanup(() => {
     alive = false;
@@ -175,10 +190,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
     }
     const current = packages.snapshot()?.packages.find(p => p.manifest.id === id);
     if (installed && installed.digest !== current?.digest) throw "stale";
-    const pin = { text: input, digest: item.digest, id, revision: intent.revision };
-    setReview({ item, replaces: current?.manifest.version, change: current
-      ? { ...pin, action: "update", current: current.digest }
-      : { ...pin, action: "install" } });
+    setReview(importReview(input, item, intent.revision, current));
     // Review replaces the invoking button. Keep keyboard focus in the
     // dialog without placing it on the newly available install action.
     focusTitle();
@@ -262,17 +274,31 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
 
 // Only these explicit gestures can leave the read-only profile review.
 // The ordinary package dialog owns file validation and the final mutation.
-export function ProfilePackageAction(props: { reference: ProfilePackage }) {
+export function ProfilePackageAction(props: { reference: ProfilePackage; bundled?: { text: string; item: PackagePreview } }) {
   const [intent, open] = createSignal<Intent>();
   const action = () => {
     const snapshot = packages.snapshot();
     if (!snapshot) return;
-    const requirement = props.reference;
+    const { reference: requirement, bundled } = props;
+    if (bundled && (!matchesPackage(requirement, bundled.item) || !bundled.text.trim())) return;
     const { status, rollback, installed } = comparePackage(requirement, snapshot);
-    const common = { revision: snapshot.revision, requirement };
+    const text = bundled?.text;
+    const sourceCurrent = bundled && (() => {
+      const live = props.bundled;
+      return !!live && live.text === text && matchesPackage(requirement, live.item) && matchesPackage(props.reference, live.item);
+    });
+    const common = { revision: snapshot.revision, requirement, sourceCurrent };
     if (status === "disabled" && installed) return {
       label: tr("Review and enable…"), intent: { ...common, action: "enable" as const, item: installed },
     };
+    // The kit reader already obtained a native preview for these exact bytes.
+    // Freeze the proposed change on entry. Only the dialog can submit it,
+    // and the native writer checks the bytes, digest and revision again.
+    if (bundled && (status === "missing" || status === "older")) return {
+      label: status === "missing" ? tr("Review installation…") : tr("Review update…"),
+      intent: { ...common, action: "kit" as const, review: importReview(bundled.text, bundled.item, snapshot.revision, installed) },
+    };
+    if (bundled && status !== "newer") return;
     if (rollback && installed && status !== "ready") return {
       label: tr("Review rollback…"), intent: { ...common, action: "rollback" as const, item: installed },
     };

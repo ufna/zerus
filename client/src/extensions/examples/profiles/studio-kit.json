@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "kind": "zerus.extension-kit",
+  "profile": {
+    "schema": 2,
+    "name": "Studio",
+    "extensions": {
+      "analytics.tokens": true,
+      "analytics.activity": true,
+      "analytics.reliability": true,
+      "analytics.voice": false,
+      "activity.reply-media": true,
+      "workspace.model-servers": true,
+      "overview.machines": true,
+      "overview.account-limits": true,
+      "activity.tool-media": true,
+      "session.processes": true,
+      "session.claude-loops": false,
+      "session.goal": true,
+      "session.plan": true,
+      "session.usage-breakdown": true,
+      "composer.recording": true,
+      "activity.task-links": true,
+      "tasks.image-previews": true,
+      "teams.observed-timing": true
+    },
+    "launchers": {
+      "codex": true,
+      "claude": true,
+      "kimi": true,
+      "qwen": true,
+      "hermes": true,
+      "cursor": true,
+      "agy": true,
+      "dsh": true,
+      "opencode": true,
+      "grok": false
+    },
+    "options": {
+      "machineCards": 1,
+      "limitPreview": 12,
+      "tokenShortcut": true,
+      "packageNotices": true
+    },
+    "launcherOrder": null,
+    "planOrder": [
+      "main",
+      "package-groups",
+      "package-progress",
+      "plan",
+      "goal",
+      "agents",
+      "package-subagents",
+      "loops",
+      "package-activity"
+    ],
+    "overview": {
+      "order": [
+        "metrics",
+        "machines",
+        "sessions",
+        "limits"
+      ],
+      "wide": {
+        "metrics": true,
+        "machines": true,
+        "sessions": false,
+        "limits": false
+      },
+      "hidden": {
+        "metrics": true,
+        "sessions": false
+      }
+    },
+    "packages": [
+      {
+        "id": "studio.groups",
+        "version": "0.1.0",
+        "digest": "ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6",
+        "permissions": [
+          "activity.groups.render/1"
+        ]
+      },
+      {
+        "id": "studio.inspector",
+        "version": "0.1.0",
+        "digest": "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47",
+        "permissions": [
+          "session.progress.render/1",
+          "session.subagents.render/1"
+        ]
+      }
+    ]
+  },
+  "packages": [
+    {
+      "schema": 1,
+      "id": "studio.groups",
+      "version": "0.1.0",
+      "requires": {
+        "extensions": 1,
+        "features": [
+          "session.inspector/1",
+          "activity.groups/1"
+        ]
+      },
+      "contributes": [
+        {
+          "id": "events",
+          "slot": "session.inspector/1",
+          "query": "activity.groups/1",
+          "scope": "selection",
+          "rules": {
+            "display": "bars",
+            "groups": [
+              {
+                "id": "messages",
+                "kinds": [
+                  "UserPromptSubmit",
+                  "AgentMessage"
+                ]
+              },
+              {
+                "id": "tools",
+                "kinds": [
+                  "PreToolUse",
+                  "PostToolUse"
+                ]
+              },
+              {
+                "id": "errors",
+                "kinds": [
+                  "PostToolUseFailure",
+                  "StopFailure"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "permissions": [
+        "activity.groups.render/1"
+      ]
+    },
+    {
+      "schema": 1,
+      "id": "studio.inspector",
+      "version": "0.1.0",
+      "requires": {
+        "extensions": 1,
+        "features": [
+          "session.inspector/1",
+          "session.progress/1",
+          "session.subagents/1"
+        ]
+      },
+      "contributes": [
+        {
+          "id": "progress",
+          "slot": "session.inspector/1",
+          "query": "session.progress/1",
+          "scope": "selection"
+        },
+        {
+          "id": "subagents",
+          "slot": "session.inspector/1",
+          "query": "session.subagents/1",
+          "scope": "selection"
+        }
+      ],
+      "permissions": [
+        "session.progress.render/1",
+        "session.subagents.render/1"
+      ]
+    }
+  ]
+}

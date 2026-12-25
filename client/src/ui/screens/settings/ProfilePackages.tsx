@@ -56,6 +56,7 @@ function Evidence(props: { source: string; item: ProfilePackage; expected?: read
 
 export function ProfilePackages(props: {
   requirements: readonly ProfilePackage[];
+  mode?: "kit" | "export";
   action?(reference: ProfilePackage): JSX.Element;
 }) {
   // The host owns the listener. Reading that same snapshot keeps the review
@@ -64,13 +65,25 @@ export function ProfilePackages(props: {
     const snapshot = packages.snapshot();
     return props.requirements.map(ref => comparePackage(ref, snapshot));
   });
-  const ready = () => comparisons().filter(c => c.status === "ready").length;
+  const included = (state: PackageComparison["status"]) =>
+    state === "ready" || (props.mode === "export" && state === "disabled");
+  const ready = () => comparisons().filter(c => included(c.status)).length;
+  const title = () => props.mode ? tr("Packages in the kit") : tr("Package requirements");
+  function description() {
+    if (props.mode === "export")
+      return tr("One JSON file will contain this profile and the listed packages, including their rules. Activation stays on this device.");
+    if (props.mode === "kit")
+      return tr("All files match the profile. Check the source before installing. Saving the profile keeps only the requirements. Applying settings leaves packages unchanged.");
+    return tr("Until matched locally, these requirements are unverified. Applying a profile grants no permissions and leaves packages unchanged.");
+  }
   return <Show when={props.requirements.length}>
-    <section class="profile-packages" aria-label={tr("Package requirements")}>
-      <h3>{tr("Package requirements")}
-        <span class="tabular" role="status">{tr("%1 of %2 ready", ready(), props.requirements.length)}</span>
+    <section class="profile-packages" aria-label={title()}>
+      <h3>{title()}
+        <span class="tabular" role="status">{props.mode === "export"
+          ? tr("%1 of %2 matched", ready(), props.requirements.length)
+          : tr("%1 of %2 ready", ready(), props.requirements.length)}</span>
       </h3>
-      <p>{tr("Until matched locally, these requirements are unverified. Applying a profile grants no permissions and leaves packages unchanged.")}</p>
+      <p>{description()}</p>
       <ul class="pp-list">
         <For each={props.requirements}>{(reference, index) => {
           const comparison = () => comparisons()[index()];
@@ -89,8 +102,8 @@ export function ProfilePackages(props: {
             <div class="pp-head">
               <strong><bdi dir="ltr">{reference.id}</bdi></strong>
               <span class="pp-version tabular" dir="ltr">{reference.version}</span>
-              <span class="pp-state">
-                <Icon name={state() === "ready" ? "check" : "circle-alert"} size={14} />
+              <span class="pp-state" classList={{ "pp-match": included(state()) }}>
+                <Icon name={included(state()) ? "check" : "circle-alert"} size={14} />
                 {statusLabel(comparison())}
               </span>
             </div>

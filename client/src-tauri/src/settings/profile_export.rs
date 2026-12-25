@@ -1,5 +1,6 @@
-//! Export one selected, saved preference profile. The native picker owns the path.
-use super::Store;
+//! Export one saved preference profile, optionally with its exact packages.
+//! The native picker owns the path and both exports share the same guard.
+use super::{extension_packages::Packages, Store};
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -12,17 +13,46 @@ pub async fn save_extension_profile_file(
     store: State<'_, Store>,
     profile: String,
 ) -> Result<bool, String> {
-    let window = crate::main_window(&app);
     let settings = store.0.clone();
+    save(app, "zerus-extension-profile.json", move || {
+        settings
+            .extension_profile_for_export(&profile)
+            .ok_or("Review the saved extension profile again.")
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_extension_kit_file(
+    app: AppHandle,
+    store: State<'_, Store>,
+    packages: State<'_, Packages>,
+    profile: String,
+    revision: u64,
+) -> Result<bool, String> {
+    let settings = store.0.clone();
+    let packages = packages.inner().clone();
+    save(app, "zerus-extension-kit.json", move || {
+        packages
+            .kit_for_export(&settings, &profile, revision)
+            .map_err(|_| "Review the saved extension profile and its packages again.")
+    })
+    .await
+}
+
+async fn save(
+    app: AppHandle,
+    filename: &'static str,
+    prepare: impl Fn() -> Result<Vec<u8>, &'static str> + Send + 'static,
+) -> Result<bool, String> {
+    let window = crate::main_window(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = EXPORT.try_lock().map_err(|_| "Profile export is busy.")?;
-        let bytes = settings
-            .extension_profile_for_export(&profile)
-            .ok_or("Review the saved extension profile again.")?;
+        let bytes = prepare()?;
         let mut dialog = app
             .dialog()
             .file()
-            .set_file_name("zerus-extension-profile.json")
+            .set_file_name(filename)
             .add_filter("JSON", &["json"]);
         if let Some(window) = &window {
             dialog = dialog.set_parent(window);
@@ -31,6 +61,11 @@ pub async fn save_extension_profile_file(
             return Ok(false);
         };
         let path = file.into_path().map_err(|e| e.to_string())?;
+        // A picker can stay open while another window changes the selection.
+        // Recheck with the original profile and package revision before saving.
+        if prepare()? != bytes {
+            return Err("The selected export changed. Review it again.".into());
+        }
         zerus_client_core::fsx::write_private_atomic(&path, &bytes, true)
             .map_err(|e| e.to_string())?;
         Ok(true)

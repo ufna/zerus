@@ -4,6 +4,8 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import groups from "../../../extensions/examples/activity-groups.json";
 import studio from "../../../extensions/examples/profiles/studio.json";
+import kit from "../../../extensions/examples/profiles/studio-kit.json";
+import * as kits from "../../../extensions/extensionKits";
 import { packages, type InstalledPackage, type PackageManifest, type PackageSnapshot } from "../../../extensions/packages";
 import { savedProfiles, reviewProfile } from "../../../extensions/profileManager";
 import { captureProfile, type ExtensionProfile } from "../../../extensions/profiles";
@@ -143,4 +145,86 @@ it("can keep a profile while every dependency is missing", async () => {
   expect(host.querySelectorAll(".pp-row[data-status=missing]")).toHaveLength(2);
   expect(packages.change).not.toHaveBeenCalled();
   expect(packages.preview).not.toHaveBeenCalled();
+});
+
+const inspector: InstalledPackage = {
+  ...installed, manifest: kit.packages[1] as PackageManifest, digest: studio.packages[1].digest,
+};
+
+it("checks a whole kit before offering any installs and never persists package files in the profile", async () => {
+  const before = captureProfile("Before");
+  const input = " ".repeat(16384) + JSON.stringify(kit);
+  button("Import JSON…").click();
+  const picker = host.querySelector<HTMLInputElement>("[type=file]")!;
+  Object.defineProperty(picker, "files", { configurable: true, value: [new File([input], "kit.json")] });
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  await vi.waitFor(() => expect(host.querySelector("textarea")?.value).toBe(input));
+  // The first file passes. The second returns an unexpected fingerprint.
+  button("Review changes").click();
+  await vi.waitFor(() => expect(host.querySelector("[role=alert]")?.textContent).toContain(inspector.manifest.id));
+  expect(packages.preview).toHaveBeenCalledTimes(2);
+  expect(row()).toBeNull();
+  expect(savedProfiles()).toEqual([]);
+  expect(packages.change).not.toHaveBeenCalled();
+
+  vi.mocked(packages.preview).mockResolvedValueOnce(preview).mockResolvedValueOnce(inspector);
+  button("Review changes").click();
+  await vi.waitFor(() => expect(host.querySelector("h2")?.textContent).toBe("Review extension kit"));
+  expect(host.querySelectorAll(".pp-row")).toHaveLength(2);
+  expect(host.textContent).not.toContain("Check package file…");
+  expect(packages.change).not.toHaveBeenCalled();
+  button("Review installation…", row()).click();
+  expect(dialog().querySelector("textarea")).toBeNull();
+  expect(packages.change).not.toHaveBeenCalled();
+  button("Install", dialog()).click();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(packages.change).toHaveBeenCalledExactlyOnceWith({
+    action: "install", id: pin.id, text: JSON.stringify(kit.packages[0]), digest: pin.digest, revision: 1,
+  });
+  expect(row().dataset.status).toBe("disabled");
+  expect(host.querySelectorAll(".pp-row[data-status=missing]")).toHaveLength(1);
+  button("Save profile").click();
+  await vi.waitFor(() => expect(savedProfiles()).toEqual([studio]));
+  button("Review…").click();
+  expect(host.querySelector("h2")?.textContent).toBe("Review profile");
+  expect(host.textContent).toContain("Check package file…");
+  expect(captureProfile("Before")).toEqual(before);
+  expect(packages.change).toHaveBeenCalledTimes(1);
+});
+
+it("checks the live selection for export, including disabled exact copies, and handles cancellation", async () => {
+  const output = vi.spyOn(kits, "exportKitFile").mockResolvedValueOnce(false).mockResolvedValue(true);
+  review();
+  button("Save profile").click();
+  await vi.waitFor(() => expect(savedProfiles()).toEqual([studio]));
+  button("Export kit…").click();
+  const save = () => button("Save kit file…");
+  expect(save().disabled).toBe(true);
+  expect(host.textContent).toContain("0 of 2 matched");
+  publish({ revision: 2, packages: [inspector, installed] });
+  expect(host.textContent).toContain("2 of 2 matched");
+  expect(save().disabled).toBe(false);
+  publish({ revision: 3, packages: [inspector, { ...installed, digest: "0".repeat(64) }] });
+  expect(save().disabled).toBe(true);
+  expect(output).not.toHaveBeenCalled();
+  publish({ revision: 4, packages: [inspector, installed] });
+  save().click();
+  await vi.waitFor(() => expect(save().disabled).toBe(false));
+  expect(output).toHaveBeenCalledExactlyOnceWith(studio);
+  expect(host.textContent).not.toContain("Kit exported.");
+  save().click();
+  await vi.waitFor(() => expect(host.textContent).toContain("Kit exported."));
+  expect(packages.change).not.toHaveBeenCalled();
+});
+
+it("blocks a stale kit export when the saved profile disappears", async () => {
+  publish({ revision: 2, packages: [inspector, installed] });
+  review();
+  button("Save profile").click();
+  await vi.waitFor(() => expect(savedProfiles()).toEqual([studio]));
+  button("Export kit…").click();
+  expect(button("Save kit file…").disabled).toBe(false);
+  await setSetting("client/extensionProfilesWithPackages", null);
+  expect(button("Save kit file…").disabled).toBe(true);
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Settings changed.");
 });

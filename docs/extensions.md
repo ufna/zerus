@@ -181,6 +181,46 @@ after another window makes an edit. A successful change publishes one
 settings revision and uses the ordinary asynchronous settings writer.
 Other preferences can change independently.
 
+#### Take a profile and its packages to another computer
+
+Use an extension kit to transfer everything in one offline JSON file.
+Try the [Studio kit](../client/src/extensions/examples/profiles/studio-kit.json)
+with the Activity groups and side panel packages.
+
+1. In **Settings → Extensions → Profiles…**, save a profile with
+   **Include package requirements**. Choose **Export kit…** on its row.
+   Review the name, package IDs, versions and permissions. Custom rules
+   are included in the exported packages. Each current package must match its requirement exactly.
+   Disabled packages qualify. Previous versions and activation state stay
+   on this device. Choose **Save kit file…**. The desktop rechecks the
+   saved profile and package revision after you select a destination.
+2. On the other computer, use **Import JSON…** in **Profiles…**. Choose
+   the file or paste its contents and select **Review changes**. Zerus
+   validates every package before offering any installation. Check the
+   source yourself. Someone who changes both a package and its reference
+   can produce a matching pair.
+3. Use **Review installation…** or **Review update…** to see a package's
+   contributions. Confirm **Install** or **Update** and then review
+   activation separately. An exact installed copy can be enabled directly
+   from its own review. A newer installation is never overwritten by the
+   kit. A local rollback still requires its own confirmation.
+4. Choose **Save profile** to keep the preferences and requirements.
+   Package files are only available during this review. Keep the original
+   kit if you plan to install them later. **Apply settings only** works
+   independently of the package choices. Closing the review keeps any
+   installations and activations already confirmed.
+
+A [kit](../client/src/extensions/extensionKits.ts) uses schema 1 with
+`kind` set to `zerus.extension-kit`, a single v2 `profile` object and
+a `packages` array of 1–16 manifest objects in profile order. The whole
+UTF-8 file is limited to 1 MiB, the embedded profile to 16 KiB and each
+manifest to 64 KiB. Duplicate fields, unknown fields, missing or extra
+packages and mismatched references reject the entire import. The native
+validator checks the original manifest text during review and again on
+each confirmed change. The kit contains no executable code, credentials,
+paths to resolve or remote sources. Older versions can still receive the
+profile and package files separately if they support each format.
+
 ## Customize Overview
 
 Use **Customize Overview** in the header to change the order, width and
