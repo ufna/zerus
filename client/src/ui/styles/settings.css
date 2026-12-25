@@ -257,7 +257,7 @@
 }
 
 @layer components {
-  .extension-heading, .extension-order-caption { display: flex; align-items: center; justify-content: space-between;
+  .extension-heading, .extension-actions, .extension-order-caption { display: flex; align-items: center; justify-content: space-between;
     flex-wrap: wrap; gap: 8px; }
   .extension-order { container-type: inline-size; padding-block: 12px; }
   .extension-order .set-group-hint { padding-block: 9px; }

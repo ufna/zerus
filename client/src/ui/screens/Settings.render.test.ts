@@ -70,6 +70,8 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["Card order in Plan & agents", "extensions", "plan-order"],
     ["Activity breakdown", "extensions", "extension-packages"],
     ["Activity groups", "extensions", "extension-packages"],
+    ["Extension profiles", "extensions", "extension-profiles"],
+    ["Профили расширений", "extensions", "extension-profiles"],
     ["Groups example", "extensions", "extension-packages"],
     ["Сводка активности", "extensions", "extension-packages"],
     ["Saved Activity snapshot", "extensions", "extension-packages"],
@@ -323,6 +325,18 @@ it("restores a window search, opens a direct destination and can go back to resu
   expect((find(".set-sidebar input") as HTMLInputElement).value).toBe("worktree");
   key(find(".set-sidebar input"), "Escape");
   expect(find(".set-result")).toBeNull();
+});
+
+it("opens extension profiles from Settings search and the manager button", async () => {
+  await settingsReady;
+  mount();
+  type(find(".set-sidebar input"), "Extension profiles");
+  find(".set-result").click();
+  await vi.waitFor(() => expect(find("dialog.extension-profiles")?.hasAttribute("open")).toBe(true));
+  find("dialog.extension-profiles").dispatchEvent(new Event("cancel", { cancelable: true }));
+  expect(find("dialog.extension-profiles")).toBeNull();
+  find('[data-setting="extension-profiles"]').click();
+  expect(find("dialog.extension-profiles").hasAttribute("open")).toBe(true);
 });
 
 it("discovers provider adapters and their capabilities with launcher visibility controls", async () => {

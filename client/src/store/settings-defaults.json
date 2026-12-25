@@ -17,6 +17,7 @@
   "client/extensionLimitPreview": 12,
   "client/extensionMachineCards": 3,
   "client/extensionPackageNotices": true,
+  "client/extensionProfiles": "",
   "client/extensionTokenShortcut": true,
   "client/launcher/agy": true,
   "client/launcher/claude": true,

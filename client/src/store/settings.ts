@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -45,6 +45,14 @@ export interface SettingsStorage {
 
 /** A store answer: the value in effect (null for a removed override) and the revision. */
 export interface Saved { value: SettingValue | null; revision: number }
+interface ProfileChange { values: Settings; revision: number }
+
+const profileKeys = new Set([
+  "client/extensionProfiles", "client/extensionMachineCards", "client/extensionLimitPreview",
+  "client/extensionPackageNotices", "client/extensionTokenShortcut",
+  "client/overviewLayout", "client/planOrder", "client/launcherOrder",
+  ...Object.keys(DEFAULTS).filter(k => k.startsWith("extensions/") || k.startsWith("client/launcher/")),
+]);
 
 /** Where settings live: the core store in the app, local storage outside it. */
 export interface SettingsBackend {
@@ -52,8 +60,10 @@ export interface SettingsBackend {
   load(): Promise<{ values: Settings; revision: number; readable?: boolean }>;
   /** Stores one setting. */
   save(key: string, value: SettingValue | null): Promise<Saved>;
+  /** One conditional edit of the extension preferences, committed at one revision. */
+  applyProfile?(expected: Settings, values: Settings): Promise<{ revision: number }>;
   /** Changes made elsewhere; resolves to the unregister function. */
-  listen(onChange: (key: string, change: Saved) => void): Promise<() => void>;
+  listen(onChange: (key: string, change: Saved) => void, onProfile: (change: ProfileChange) => void): Promise<() => void>;
 }
 
 /** The stored object, or an empty one when it is missing or not a JSON object. */
@@ -126,6 +136,16 @@ export function storageBackend(storage: SettingsStorage | undefined): SettingsBa
       storage?.setItem(STORAGE_KEY, JSON.stringify(stored));
       return { value: value ?? DEFAULTS[key] ?? null, revision: ++revision };
     },
+    applyProfile: async (expected, values) => {
+      if (!storage) throw new Error("No settings storage");
+      const stored = JSON.parse(storage.getItem(STORAGE_KEY) ?? "{}");
+      if (!stored || typeof stored !== "object" || Array.isArray(stored) ||
+        Object.entries(expected).some(([key, value]) => (Object.hasOwn(stored, key) ? stored[key] : DEFAULTS[key]) !== value)) {
+        throw new Error("Settings changed");
+      }
+      storage.setItem(STORAGE_KEY, JSON.stringify({ ...stored, ...values }));
+      return { revision: ++revision };
+    },
     listen: async () => () => {},
   };
 }
@@ -197,6 +217,7 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
   const revisions = new Map<string, number>();
   const tried = new Set<string>();
   const slots = new Map<string, Slot>();
+  const applying = new Set<string>();
 
   const show = (key: string, value: SettingValue | null | undefined) => {
     // Undefined removes the key: a shortcut's defaults apply again.
@@ -255,6 +276,7 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
 
   /** Stores one setting; whether the store took it. */
   function set(key: string, value: SettingValue | null, options: { persist?: boolean } = {}): Promise<boolean> {
+    if (applying.has(key)) return Promise.resolve(false);
     if (options.persist === false) {
       if (value === null) return Promise.resolve(true);
       tried.add(key);
@@ -285,11 +307,36 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
     confirm(key, change.value);
     if (!slots.has(key)) { show(key, change.value); remember(key); }
   };
+  // Apply the entire change before reactive readers run. Older answers and
+  // the ordinary per-key notifications for the same revision become no-ops.
+  const profileChanged = ({ values, revision }: ProfileChange) => batch(() => {
+    for (const [key, value] of Object.entries(values)) {
+      if (profileKeys.has(key) && sameType(key, value) !== undefined) changed(key, { value, revision });
+    }
+  });
+  async function applyProfile(expected: Settings, values: Settings): Promise<boolean> {
+    const keys = Object.keys(expected);
+    if (!backend.applyProfile || !complete || !loaded() || !keys.length ||
+      keys.length !== Object.keys(values).length || keys.some(k =>
+        !profileKeys.has(k) || !Object.hasOwn(values, k) || sameType(k, values[k]) === undefined ||
+        applying.has(k) || slots.has(k) || tried.has(k) || chosen[k] !== expected[k])) return false;
+    for (const key of keys) applying.add(key);
+    const submitted = { ...values };
+    try {
+      const { revision } = await backend.applyProfile({ ...expected }, submitted);
+      profileChanged({ values: submitted, revision });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      for (const key of keys) applying.delete(key);
+    }
+  }
 
   let unlisten: (() => void) | undefined;
   const ready = (async () => {
     try {
-      unlisten = await backend.listen(changed);
+      unlisten = await backend.listen(changed, profileChanged);
     } catch (error) {
       console.warn(`settings: changes made elsewhere will not show: ${String(error)}`);
     }
@@ -318,7 +365,7 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
     setLoaded(true);
   })();
 
-  return { settings, set, restore, loaded, available: () => loaded() && complete, ready, dispose: () => unlisten?.() };
+  return { settings, set, applyProfile, restore, loaded, available: () => loaded() && complete, ready, dispose: () => unlisten?.() };
 }
 
 function browserStorage(): SettingsStorage | undefined {
@@ -336,8 +383,14 @@ function tauriBackend(): SettingsBackend {
   return {
     load: () => invoke<{ values: Settings; revision: number; readable?: boolean }>("settings_get"),
     save: (key, value) => invoke<Saved>("settings_set", { key, value }),
-    listen: (onChange) => listen<{ key: string; value: SettingValue | null; revision: number }>("settings-changed",
-      (e) => onChange(e.payload.key, { value: e.payload.value, revision: e.payload.revision })),
+    applyProfile: (expected, values) => invoke("settings_apply_extension_profile", { expected, values }),
+    listen: async (onChange, onProfile) => {
+      const off = await listen<{ key: string; value: SettingValue | null; revision: number }>("settings-changed",
+        (e) => onChange(e.payload.key, { value: e.payload.value, revision: e.payload.revision }));
+      const offProfile = await listen<ProfileChange>("settings-extension-profile-changed", e => onProfile(e.payload))
+        .catch(() => undefined);
+      return () => { off(); offProfile?.(); };
+    },
   };
 }
 
@@ -350,6 +403,7 @@ const store = inTauri()
 export const settings = store.settings;
 /** Changes one setting and stores it (unless `persist: false`); `null` removes a supported override; whether it was stored. */
 export const setSetting = store.set;
+export const applyExtensionSettings = store.applyProfile;
 /** Undoes values tried with `persist: false`. */
 export const restoreSettings = store.restore;
 /** Initial loading has finished, including a failed attempt. */

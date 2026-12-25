@@ -454,3 +454,66 @@ describe("local project style", () => {
     expect((await backend.load()).values).toEqual({ "projects/vivid/alpha": false, "projects/vivid/nested/project": true });
   });
 });
+
+describe("extension profile transactions", () => {
+  const first = "extensions/session.plan", second = "client/launcher/cursor";
+  const before = { [first]: true, [second]: true };
+  const after = { [first]: false, [second]: false };
+
+  it("uses one storage operation and refuses changes outside the allowlist", async () => {
+    const disk = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ "workspace/theme": "system" }) });
+    const write = vi.spyOn(disk, "setItem");
+    const store = createSettings(storageBackend(disk));
+    await store.ready;
+    expect(await store.applyProfile(before, { [first]: false })).toBe(false);
+    expect(await store.applyProfile({ "automaticApprovals/enabled": false }, { "automaticApprovals/enabled": true })).toBe(false);
+    expect(await store.applyProfile(before, { ...after, [second]: "false" })).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(await store.applyProfile(before, after)).toBe(true);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(disk.data[STORAGE_KEY])).toEqual({ ...after, "workspace/theme": "system" });
+    expect(await store.applyProfile(before, after)).toBe(false);
+  });
+
+  it("avoids optimistic changes on failure and refuses unreadable or trial settings", async () => {
+    const disk = memoryStorage();
+    disk.setItem = () => { throw Error("Storage is full"); };
+    const store = createSettings(storageBackend(disk));
+    await store.ready;
+    expect(await store.applyProfile(before, after)).toBe(false);
+    expect(store.settings).toMatchObject(before);
+    await store.set(first, false, { persist: false });
+    expect(await store.applyProfile(before, after)).toBe(false);
+    store.restore();
+    const unreadable = createSettings({ ...storageBackend(memoryStorage()), load: async () => ({ values: {}, readable: false, revision: 1 }) });
+    await unreadable.ready;
+    expect(await unreadable.applyProfile(before, after)).toBe(false);
+  });
+
+  it("guards in-flight edits, handles duplicate notifications and preserves later revisions", async () => {
+    let finish!: (value: { revision: number }) => void;
+    let publish!: Parameters<SettingsBackend["listen"]>[1];
+    const core = fakeCore();
+    const store = createSettings({
+      ...core.backend,
+      applyProfile: () => new Promise(resolve => { finish = resolve; }),
+      listen: (onChange, onProfile) => { publish = onProfile; return core.backend.listen(onChange, onProfile); },
+    });
+    await store.ready;
+    const pending = store.set(first, true);
+    expect(await store.applyProfile(before, after)).toBe(false);
+    core.saves[0].answer();
+    await pending;
+    const applied = store.applyProfile(before, after);
+    expect(await store.set(first, false)).toBe(false);
+    expect(await store.applyProfile(before, after)).toBe(false);
+    expect(store.settings).toMatchObject(before);
+    publish({ values: after, revision: 2 });
+    expect(store.settings).toMatchObject(after);
+    core.late(first, true, 3);
+    core.late(first, false, 2);
+    finish({ revision: 2 });
+    expect(await applied).toBe(true);
+    expect(store.settings).toMatchObject({ [first]: true, [second]: false });
+  });
+});

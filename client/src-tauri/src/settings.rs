@@ -6,9 +6,11 @@
 //! `app.state::<settings::Store>().0.number("processes/activeSeconds")`.
 
 pub mod extension_packages;
+mod profile_export;
+pub use profile_export::*;
 pub mod skins;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
@@ -209,6 +211,29 @@ pub async fn settings_set(
         store.0.set_tracked(&key, value)?
     };
     Ok(json!({ "value": value, "revision": revision }))
+}
+
+/// Publish the reviewed subset as one revision before the normal per-key
+/// events. Existing listeners keep their normal revision checks.
+#[tauri::command]
+pub async fn settings_apply_extension_profile(
+    app: AppHandle,
+    store: State<'_, Store>,
+    expected: Map<String, Value>,
+    values: Map<String, Value>,
+) -> Result<Value, String> {
+    let settings = store.0.clone();
+    let revision = tauri::async_runtime::spawn_blocking(move || {
+        settings.apply_extension_profile(&expected, values, |changed, revision| {
+            let _ = app.emit(
+                "settings-extension-profile-changed",
+                json!({ "values": changed, "revision": revision }),
+            );
+        })
+    })
+    .await
+    .map_err(|_| "Could not apply extension profile.".to_owned())??;
+    Ok(json!({ "revision": revision }))
 }
 
 #[cfg(test)]

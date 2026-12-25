@@ -1,0 +1,267 @@
+import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { copyVerbatim } from "../../../bridge";
+import {
+  exportProfileFile, removeProfile, reviewProfile, saveProfile, savedProfiles, type ProfileReview,
+} from "../../../extensions/profileManager";
+import {
+  MAX_PROFILE_BYTES, MAX_PROFILE_NAME_LENGTH, MAX_PROFILES, captureProfile, parseProfile, validProfileName,
+  type ExtensionProfile,
+} from "../../../extensions/profiles";
+import { tr } from "../../../i18n";
+import { Icon } from "../../lib/icons";
+import { TextArea, TextInput } from "../../lib/TextField";
+import "../../styles/extension-profiles.css";
+
+// DOM limits count UTF-16 units. Allow a full name of surrogate pairs and
+// one extra unit so excess input stays invalid instead of being silently saved.
+const nameLimit = 2 * MAX_PROFILE_NAME_LENGTH + 1;
+const fits = (value: string) => value.length <= MAX_PROFILE_BYTES && new TextEncoder().encode(value).length <= MAX_PROFILE_BYTES;
+const invalid = () => tr("Check the profile format and the 8 KiB size limit.");
+const unavailable = () => tr("Could not read the saved profiles on this device.");
+
+type Step = "list" | "import" | { remove: ExtensionProfile } | { review: ProfileReview; imported: boolean };
+
+export function ExtensionProfiles(props: { close(): void }) {
+  const saved = createMemo(savedProfiles);
+  const [step, setStep] = createSignal<Step>("list");
+  const [name, setName] = createSignal("");
+  const [importName, setImportName] = createSignal("");
+  const [json, setJson] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [status, setStatus] = createSignal("");
+  const locked = () => busy() || !saved();
+  const review = () => {
+    const s = step();
+    return typeof s === "object" && "review" in s && s;
+  };
+  const removing = () => {
+    const s = step();
+    return typeof s === "object" && "remove" in s && s.remove;
+  };
+  const stale = createMemo(() => {
+    const r = review();
+    if (r && r.review.stale()) return true;
+    const profile = r && !r.imported ? r.review.profile : removing();
+    if (!profile) return false;
+    const current = saved()?.find(p => p.name === profile.name);
+    return !current || JSON.stringify(current) !== JSON.stringify(profile);
+  });
+  const title = () => step() === "list" ? tr("Extension profiles") : step() === "import" ? tr("Import profile") :
+    removing() ? tr("Remove profile") : tr("Review profile");
+  const alert = () => !saved() ? unavailable() : stale() && !busy() ? tr("Settings changed. Review the profile again.") : error();
+  let dialog!: HTMLDialogElement, heading!: HTMLHeadingElement, file!: HTMLInputElement;
+  let origin: HTMLElement | undefined, alive = true;
+  onMount(() => {
+    if (document.activeElement instanceof HTMLElement) origin = document.activeElement;
+    dialog.showModal();
+    heading.focus();
+  });
+  onCleanup(() => {
+    alive = false;
+    dialog.close();
+    if (origin?.isConnected) origin.focus();
+  });
+
+  function clear() { setError(""); setStatus(""); }
+  function show(next: Step) {
+    clear();
+    setStep(next);
+    if (next === "import") dialog.querySelector("textarea")?.focus();
+    else heading.focus();
+  }
+  function back() {
+    if (busy()) return;
+    if (step() === "list") return props.close();
+    const r = review();
+    if (r && r.imported) return show("import");
+    setJson("");
+    show("list");
+  }
+  function nameError(value: string) {
+    const list = saved();
+    if (!list) return "";
+    if (list.length >= MAX_PROFILES) return tr("You can save up to 12 profiles on this device.");
+    if (!value) return "";
+    if (!validProfileName(value)) return tr("Use a valid profile name of up to 64 characters.");
+    return list.some(p => p.name === value.trim()) ? tr("A profile with this name already exists.") : "";
+  }
+  const canSave = (value: string) => !locked() && !!value.trim() && !nameError(value);
+
+  async function run(action: () => Promise<void>, failure = tr("Could not save this change.")) {
+    if (!alive || locked()) return;
+    clear();
+    setBusy(true);
+    try { await action(); }
+    catch { if (alive) setError(failure); }
+    finally { if (alive) setBusy(false); }
+  }
+  function write(action: () => Promise<boolean>, success: string) {
+    if (stale()) return;
+    void run(async () => {
+      if (!await action()) {
+        if (alive) setError(tr("Could not save this change."));
+        return;
+      }
+      if (!alive) return;
+      if (step() === "list") setName("");
+      setJson("");
+      show("list");
+      setStatus(success);
+    });
+  }
+  function save(imported?: ExtensionProfile) {
+    const value = imported ? importName() : name();
+    if (!canSave(value)) return;
+    const profile = imported ? { ...imported, name: value.trim() } : captureProfile(value.trim());
+    if (!profile) return setError(tr("Could not save this change."));
+    write(() => saveProfile(profile, !imported), tr("Profile saved."));
+  }
+  function inspect(profile: ExtensionProfile | undefined, imported = false) {
+    if (locked()) return;
+    clear();
+    if (!profile) return setError(invalid());
+    const snapshot = reviewProfile(profile);
+    if (!snapshot) return setError(unavailable());
+    if (imported) setImportName(profile.name);
+    show({ review: snapshot, imported });
+  }
+  function choose(picked?: File) {
+    if (!picked) return;
+    file.value = "";
+    setJson("");
+    void run(async () => {
+      if (picked.size > MAX_PROFILE_BYTES) { setError(invalid()); return; }
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await picked.arrayBuffer());
+      if (alive) setJson(text);
+    }, invalid());
+  }
+  function copy(profile: ExtensionProfile) {
+    void run(async () => {
+      await copyVerbatim(JSON.stringify(profile, null, 2));
+      if (alive) setStatus(tr("Copied"));
+    }, tr("Could not copy the profile."));
+  }
+
+  return <dialog class="dlg extension-profiles" aria-labelledby="extension-profiles-title" ref={dialog}
+    onCancel={event => { event.preventDefault(); back(); }}>
+    <div class="dlg-head">
+      <Icon name="layers" size={18} />
+      <h2 id="extension-profiles-title" ref={heading} tabindex={-1}>{title()}</h2>
+    </div>
+    <Show when={alert()}>{message => <p role="alert" class="ep-alert">{message()}</p>}</Show>
+    <Switch>
+      <Match when={step() === "list"}>
+        <div class="dlg-body">
+          <p>{tr("Save built-in extensions, agent visibility, options and layout. Accounts, sessions and local packages stay unchanged.")}</p>
+          <form class="ep-save" onSubmit={event => { event.preventDefault(); save(); }}>
+            <TextInput class="field" placeholder={tr("Profile name")} aria-label={tr("Profile name")}
+              autocomplete="off" maxlength={nameLimit} disabled={locked()} value={name()} onInput={e => { clear(); setName(e.currentTarget.value); }} />
+            <button type="submit" class="btn primary" disabled={!canSave(name())}>
+              <Icon name="plus" />{tr("Save current")}
+            </button>
+          </form>
+          <Show when={nameError(name())}>{problem => <p class="ep-hint" role="status">{problem()}</p>}</Show>
+          <Show when={saved()}>{profiles => <>
+            <h3>{tr("Saved profiles")}<span class="chip tabular">{profiles().length} / {MAX_PROFILES}</span></h3>
+            <Show when={profiles().length} fallback={<p class="ep-empty">{tr("No saved profiles yet.")}</p>}>
+              <ul aria-label={tr("Saved profiles")} class="ep-saved">
+                <For each={profiles()}>{profile =>
+                  <li>
+                    <bdi>{profile.name}</bdi>
+                    <div class="ep-actions" role="group" aria-label={profile.name}>
+                      <button class="btn small" disabled={locked()} onClick={() => inspect(profile)}>{tr("Review…")}</button>
+                      <button class="icon-btn" disabled={locked()} title={tr("Copy JSON")} aria-label={tr("Copy JSON")}
+                        onClick={() => copy(profile)}><Icon name="copy" size={15} /></button>
+                      <button class="icon-btn" disabled={locked()} title={tr("Export JSON…")} aria-label={tr("Export JSON…")}
+                        onClick={() => void run(async () => { await exportProfileFile(profile); }, tr("Could not export the profile."))}>
+                        <Icon name="download" size={15} />
+                      </button>
+                      <button class="icon-btn ep-remove" disabled={locked()} title={tr("Remove…")} aria-label={tr("Remove…")}
+                        onClick={() => show({ remove: profile })}><Icon name="trash" size={15} /></button>
+                    </div>
+                  </li>
+                }</For>
+              </ul>
+            </Show>
+          </>}</Show>
+        </div>
+        <div class="dlg-foot">
+          <button class="btn" disabled={locked()} onClick={() => show("import")}>{tr("Import JSON…")}</button>
+          <span class="spacer" />
+          <Show when={status()}>{message => <span class="ep-status" role="status"><Icon name="check" />{message()}</span>}</Show>
+          <button class="btn" disabled={busy()} onClick={back}>{tr("Close")}</button>
+        </div>
+      </Match>
+      <Match when={step() === "import"}>
+        <div class="dlg-body">
+          <div class="ep-pick">
+            <p>{tr("Paste a profile or choose a UTF-8 JSON file up to 8 KiB.")}</p>
+            <button class="btn small" disabled={locked()} onClick={() => file.click()}>{tr("Choose file…")}</button>
+            <input ref={file} type="file" accept=".json,application/json" hidden disabled={locked()}
+              onChange={event => choose(event.currentTarget.files?.[0])} />
+          </div>
+          <TextArea class="field mono" aria-label={tr("Profile JSON")} spellcheck={false} disabled={locked()}
+            value={json()} onInput={event => {
+              clear();
+              const field = event.currentTarget;
+              if (!fits(field.value)) { field.value = ""; setError(invalid()); }
+              setJson(field.value);
+            }} />
+        </div>
+        <div class="dlg-foot">
+          <button class="btn" disabled={busy()} onClick={back}>{tr("Back")}</button>
+          <span class="spacer" />
+          <button class="btn primary" disabled={locked() || !json().trim()} onClick={() => inspect(parseProfile(json()), true)}>
+            {tr("Review changes")}
+          </button>
+        </div>
+      </Match>
+      <Match when={review()} keyed>{r => <>
+        <div class="dlg-body">
+          <Show when={r.imported} fallback={<h3><bdi>{r.review.profile.name}</bdi></h3>}>
+            <p>{tr("Save a copy on this device or apply the changes without saving.")}</p>
+            <label class="ep-name">{tr("Profile name")}
+              <TextInput class="field" disabled={locked()} autocomplete="off" maxlength={nameLimit} value={importName()}
+                onInput={e => { clear(); setImportName(e.currentTarget.value); }} />
+            </label>
+            <Show when={nameError(importName())}>{problem => <p class="ep-hint" role="status">{problem()}</p>}</Show>
+          </Show>
+          <Show when={r.review.changes.length} fallback={<p class="ep-empty">{tr("This profile matches your current settings.")}</p>}>
+            <dl class="ep-diff">
+              <For each={r.review.changes}>{item =>
+                <div>
+                  <dt>{item.label}</dt>
+                  <dd>
+                    <span><span class="sr-only">{tr("Current")} </span>{item.before}</span>
+                    <Icon name="arrow-right" />
+                    <strong><span class="sr-only">{tr("Profile")} </span>{item.after}</strong>
+                  </dd>
+                </div>
+              }</For>
+            </dl>
+          </Show>
+        </div>
+        <div class="dlg-foot">
+          <button class="btn" disabled={busy()} onClick={back}>{tr("Back")}</button>
+          <span class="spacer" />
+          <Show when={r.imported}>
+            <button class="btn" disabled={stale() || !canSave(importName())} onClick={() => save(r.review.profile)}>{tr("Save profile")}</button>
+          </Show>
+          <button class="btn primary" disabled={locked() || stale() || !r.review.changes.length}
+            onClick={() => write(() => r.review.apply(), tr("Profile applied."))}>{tr("Apply")}</button>
+        </div>
+      </>}</Match>
+      <Match when={removing()} keyed>{profile => <>
+        <div class="dlg-body">
+          <p>{tr("Remove “%1” from saved profiles? Your current settings will stay the same.", profile.name)}</p>
+        </div>
+        <div class="dlg-foot">
+          <button class="btn" disabled={busy()} onClick={back}>{tr("Cancel")}</button>
+          <button class="btn danger" disabled={locked() || stale()} onClick={() =>
+            write(() => removeProfile(profile), tr("Profile removed."))}>{tr("Remove")}</button>
+        </div>
+      </>}</Match>
+    </Switch>
+  </dialog>;
+}

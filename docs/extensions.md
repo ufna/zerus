@@ -107,6 +107,51 @@ another computer. The [account action](../client/src/extensions/accountActions.t
 receives a profile navigation target. A change of profile, a revoked option
 or an unmounted button invalidates the previous callback.
 
+### Save and share an extension profile
+
+Open **Settings → Extensions → Profiles…**. Enter a name and choose
+**Save current** to keep a copy of the active preferences. Save your usual
+setup before trying another profile so you can switch back. The saved
+copy stays unchanged when you edit the live settings. Choose another
+name to save a variation.
+
+- Use **Review…** to see the differences from the current setup, then
+  **Apply** to change the settings on this device. Removing a saved profile
+  leaves the live settings in place.
+- Use **Copy JSON** or **Export JSON…** on a saved profile. The desktop
+  opens a native Save dialog for a single profile. Choose the destination
+  yourself and check the profile name before sharing it.
+- Use **Import JSON…** in **Profiles…** to paste JSON or choose a UTF-8
+  file. Try the [Focus profile](../client/src/extensions/examples/profiles/focus.json).
+  **Review changes** shows the proposed settings. **Save profile** keeps
+  a local copy without changing the current setup. **Apply** uses the
+  reviewed settings without saving a copy. A duplicate name requires a
+  new name before saving.
+
+The profile carries the built-in feature switches, agent visibility in
+New session, extension options including local package notices, and the
+layouts of New session, Plan & agents and Overview. A native account order
+remains native on the destination. A custom order groups the destination's
+own accounts by agent. Package positions refer to fixed host slots.
+Profiles exclude accounts, credentials, permissions, session data,
+Activity snapshots, package manifests and package activation. A package
+file belongs in **Local packages → Import JSON…**.
+
+The [v1 format](../client/src/extensions/profiles.ts) requires the full
+supported inventory. The client rejects unknown or duplicate keys,
+incorrect option types, incomplete orders and invalid names. A profile
+is limited to 8 KiB and a name to 64 Unicode code points. Each device
+stores up to 12 profiles in a bounded 128 KiB library. An unreadable
+library blocks edits and remains intact. When adding a control or card,
+preserve the published v1 example and test reading old libraries before
+changing the accepted inventory.
+
+Apply compares the reviewed settings with the current values under the
+native store lock. A mismatch cancels the entire change. Review again
+after another window makes an edit. A successful change publishes one
+settings revision and uses the ordinary asynchronous settings writer.
+Other preferences can change independently.
+
 ## Customize Overview
 
 Use **Customize Overview** in the header to change the order, width and
