@@ -12,7 +12,8 @@ pub use storage::Packages;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Semaphore;
 use zerus_extension_contract::{
-    Error as ContractError, Manifest, Preview, MAX_BYTES as LIMIT, MAX_ID_BYTES,
+    Catalog, Error as ContractError, Manifest, Preview, MAX_BYTES as LIMIT, MAX_CATALOG_BYTES,
+    MAX_ID_BYTES,
 };
 
 const MAX_PACKAGES: usize = 16;
@@ -188,6 +189,14 @@ pub async fn extension_package_preview(text: String) -> Result<Preview> {
         return Err(Error::Limit);
     }
     background(move || Preview::parse(&text).map_err(Error::from)).await
+}
+
+#[tauri::command]
+pub async fn extension_catalog_preview(text: String) -> Result<Catalog> {
+    if text.len() > MAX_CATALOG_BYTES {
+        return Err(Error::Limit);
+    }
+    background(move || Catalog::parse(&text).map_err(Error::from)).await
 }
 
 #[tauri::command]

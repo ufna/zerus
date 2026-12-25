@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 mod activity;
+mod catalog;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
+pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
 
 pub const MAX_BYTES: usize = 64 << 10;
 pub const MAX_CONTRIBUTIONS: usize = 4;
@@ -144,6 +146,24 @@ fn label(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn version_parts(text: &str) -> Result<[u32; 3]> {
+    let mut parts = text.split('.');
+    let mut version = [0; 3];
+    for component in &mut version {
+        let digits = parts.next().ok_or(Error::Version)?;
+        if (digits.len() > 1 && digits.starts_with('0'))
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(Error::Version);
+        }
+        *component = digits.parse().map_err(|_| Error::Version)?;
+    }
+    if parts.next().is_some() {
+        return Err(Error::Version);
+    }
+    Ok(version)
+}
+
 impl Manifest {
     pub fn id(&self) -> &str {
         &self.id
@@ -154,21 +174,7 @@ impl Manifest {
     }
 
     pub fn version(&self) -> Result<[u32; 3]> {
-        let mut parts = self.version.split('.');
-        let mut version = [0; 3];
-        for component in &mut version {
-            let digits = parts.next().ok_or(Error::Version)?;
-            if (digits.len() > 1 && digits.starts_with('0'))
-                || !digits.bytes().all(|b| b.is_ascii_digit())
-            {
-                return Err(Error::Version);
-            }
-            *component = digits.parse().map_err(|_| Error::Version)?;
-        }
-        if parts.next().is_some() {
-            return Err(Error::Version);
-        }
-        Ok(version)
+        version_parts(&self.version)
     }
 
     pub fn validate(&self) -> Result<()> {
