@@ -54,6 +54,11 @@ const BUILTINS: &[Adapter] = &[
     },
 ];
 
+#[cfg(test)]
+pub(crate) fn registered() -> impl Iterator<Item = Provider> {
+    BUILTINS.iter().map(|adapter| adapter.provider)
+}
+
 fn profile(account: &str) -> Option<&'static Adapter> {
     let name = account.strip_prefix("native-")?;
     BUILTINS

@@ -16,7 +16,7 @@ import type { Account, Profile, AccountHost, LocalUsage, ModelUsage, Spend, Subs
 import type { UsageKeyAction } from "../../bridge";
 import { agentKind, catalog } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
-import { accountDestination, accountMachine, accountsPage, activeAccounts, loadAccounts, requestedProfile, setAccountMachine, setRequestedProfile } from "../../store/accounts";
+import { accountDestination, accountMachine, accountsPage, takeAccountProvider, activeAccounts, loadAccounts, requestedProfile, setAccountMachine, setRequestedProfile } from "../../store/accounts";
 import { connectionOf, osOf } from "../../store/overview";
 import { useNow } from "../../store/latest";
 import { setPage } from "../../store/ui";
@@ -576,9 +576,10 @@ export function AccountsScreen() {
   }
   const view = accountsPage;
   const saved = useAccountsView();
-  const returning = saved.destination === accountDestination && !requestedProfile();
+  const targetProvider = takeAccountProvider();
+  const returning = !targetProvider && saved.destination === accountDestination && !requestedProfile();
   const [query, setQuery] = createSignal(returning ? saved.query : "");
-  const [provider, setProvider] = createSignal(returning ? saved.provider : "*");
+  const [provider, setProvider] = createSignal(returning ? saved.provider : targetProvider ?? "*");
   const [sort, setSort] = createSignal(saved.sort);
   onCleanup(() => Object.assign(saved, { query: query(), provider: provider(), sort: sort(), destination: accountDestination }));
   const accounts = createMemo(() => activeAccounts(view().accounts));

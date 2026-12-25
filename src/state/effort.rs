@@ -13,6 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 mod claude_gateway;
 mod picker_list;
 mod providers;
+#[cfg(test)]
+pub(super) use providers::registered as registered_catalogs;
 
 // Original ID Effort/Settings custody. The borrowed facade remains separate;
 // legacy controllers keep their existing native behavior.

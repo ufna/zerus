@@ -2,6 +2,7 @@
 //! place; it is never inferred from a label, recreated after loss, or published
 //! by this module. Duplicate-label creation remains a separate gated writer.
 use super::*;
+use crate::providers::Provider as Adapter;
 mod native_identity;
 #[cfg(test)]
 pub(in crate::state) use native_identity::{
@@ -19,6 +20,21 @@ pub(super) enum Provider {
     OpenCode,
 }
 
+// These routes are the only adapters with native binding storage. Persisted
+// directory names and record validation remain owned by the binding host.
+const ROUTES: &[(Adapter, Provider)] = &[
+    (Adapter::DSH, Provider::DeepSeek),
+    (Adapter::OPENCODE, Provider::OpenCode),
+];
+
+#[cfg(test)]
+pub(super) fn registered() -> impl Iterator<Item = Adapter> {
+    ROUTES.iter().map(|&(adapter, route)| {
+        assert!(adapter.matches(route.backend()));
+        adapter
+    })
+}
+
 impl Provider {
     pub(super) fn native_caller(self, native: &str, home: &Path) -> Result<Option<Value>> {
         native_identity::find(self, native, home)
@@ -30,11 +46,10 @@ impl Provider {
     }
 
     pub(super) fn named(name: &str) -> Option<Self> {
-        match name.split('/').next() {
-            Some("dsh") => Some(Self::DeepSeek),
-            Some("opencode") => Some(Self::OpenCode),
-            _ => None,
-        }
+        let backend = name.split('/').next()?;
+        ROUTES
+            .iter()
+            .find_map(|&(adapter, route)| adapter.matches(backend).then_some(route))
     }
     fn backend(self) -> &'static str {
         match self {

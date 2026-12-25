@@ -1,4 +1,5 @@
 import { unwrap } from "solid-js/store";
+import { providerPresentation } from "../../extensions/providerPresentation";
 import { countedHeaderAttention, isWorking, needsAttention, quietAttention, visibleUnreadReply } from "../../store/attention";
 import { countRow } from "../../store/countBlocks";
 import type { CreationCard, GroupingOut } from "../../types";
@@ -107,8 +108,6 @@ export interface ListInput {
 /** A listed parent that has ended: not running (stopped or paused) or its agent ended, and not archived. */
 export const endedParent = (s: Session) => s.state !== "archived" && (s.state !== "running" || s.status === "ended");
 
-const AGENTS: readonly AgentKind[] = ["claude", "codex", "kimi", "qwen", "hermes", "cursor", "agy", "deepseek", "opencode", "sh"];
-
 /** The title of a session name `agent/project/tag`: its tag. */
 const tagOf = (name: string) => name.slice(name.lastIndexOf("/") + 1) || name;
 
@@ -172,7 +171,7 @@ export function withContainers(listed: readonly Session[], all: readonly Session
     if (key === input.hiddenFormerParentKey) continue;
     if (!containers.has(key)) {
       const prefix = link.name.slice(0, Math.max(0, link.name.indexOf("/")));
-      const agent: AgentKind = prefix === "dsh" ? "deepseek" : (AGENTS as readonly string[]).includes(prefix) ? prefix as AgentKind : s.agent;
+      const agent = prefix === "sh" ? "sh" : providerPresentation(prefix)?.kind ?? s.agent;
       containers.set(key, { formerParentKey: key, name: link.name, title: tagOf(link.name), agent, computer: s.computer, machine: s.machine,
                             state: link.state === "archived" ? "archived" : "ended" });
       ghosts.set(key, { key } as Session);

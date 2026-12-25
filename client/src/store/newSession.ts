@@ -1,4 +1,5 @@
 import { agentLabel } from "../ui/sessions/switch-ui";
+import { providerPresentations } from "../extensions/providerPresentation";
 import { createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js";
 import { trText } from "../text";
 import * as bridge from "../bridge";
@@ -211,7 +212,6 @@ const ACTION_KEYS: Record<keyof NewSessionActions, true> = {
 };
 const ACTIONS = Object.keys(ACTION_KEYS) as (keyof NewSessionActions)[];
 const EMPTY: Json = Object.freeze({}) as Json;
-const AGENTS = ["codex", "claude", "kimi", "qwen", "hermes", "cursor", "agy", "dsh", "opencode"];
 const INBOX = "ungrouped";
 const folderChanged = () => tr("This project folder changed. Select it again.");
 /** The folders of one project the dialog keeps (`project_folders` answers at most these). */
@@ -247,7 +247,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
 
   // Agents and the intended choice (221-224, 263).
   const requestedAgent = init.agent;
-  const agents = [...AGENTS];
+  const agents: string[] = providerPresentations.map(entry => entry.id);
   if (requestedAgent && requestedAgent !== "sh" && !agents.includes(requestedAgent)) agents.push(requestedAgent);
   const lastAgent = context.remembered.agent;
   let preferredAgent = requestedAgent || (agents.includes(lastAgent) || lastAgent === "sh" ? lastAgent : "codex");

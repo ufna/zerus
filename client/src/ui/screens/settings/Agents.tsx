@@ -5,7 +5,8 @@ import { agentPreviews } from "../../../store/agyPreview";
 import type { AgentPreviewProvider } from "../../../bridge";
 import { providerName } from "../../lib/usage";
 import { catalog } from "../../../store/catalog";
-import { Group, Row, SectionHead, Switch } from "./ui";
+import { Actions, Group, Row, SectionHead, Switch } from "./ui";
+import { openSettings } from "./sections";
 import { Icon, AgentGlyph } from "../../lib/icons";
 import type { Status } from "../../sessions/types";
 
@@ -59,11 +60,18 @@ export function AgentsSection() {
   return (
     <>
       <SectionHead title={trNoop("Agents")} />
+      <Group title={trNoop("Provider adapters")} hint={trNoop("See the capabilities Zerus provides for each agent and open its accounts.")}>
+        <Actions>
+          <button type="button" class="btn small" onClick={() => openSettings("extensions")}>
+            <Icon name="layers" size={14} />{tr("Manage extensions")}
+          </button>
+        </Actions>
+      </Group>
       <Group
         title={trc("agent release", "Preview")}
         hint={trNoop("Applies to this computer. Manage installations and sign-ins in Accounts.")}
       >
-        <For each={["qwen", "agy", "hermes"] as const}>{(provider) => <AgentSwitch provider={provider} />}</For>
+        <For each={Object.keys(agentPreviews) as AgentPreviewProvider[]}>{(provider) => <AgentSwitch provider={provider} />}</For>
       </Group>
     </>
   );

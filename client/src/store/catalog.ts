@@ -5,7 +5,8 @@ import { checkTerminalReplacement, saveTerminal, terminalParent } from "./discov
 import { applyMachines, machineCards } from "./machines";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { Batch, ComputerId, RowOut, ViewRow } from "../types";
-import type { AgentKind, Session, Status } from "../ui/sessions/types";
+import type { Session, Status } from "../ui/sessions/types";
+import { agentKind } from "../extensions/providerPresentation";
 import { marks as appMarks, replyKey, type RowMarks } from "./marks";
 import { connectionOf } from "./overview";
 import { childRows } from "../ui/sessions/subagents";
@@ -45,15 +46,7 @@ export interface CatalogState {
 }
 
 const KINDS = new Set<Status>(["attention", "working", "background", "scheduled", "ready", "error", "offline", "paused", "waiting", "starting", "ended"]);
-const AGENTS = new Set<AgentKind>(["claude", "codex", "kimi", "qwen", "hermes", "cursor", "deepseek", "opencode", "agy", "sh"]);
-
-/** The presentation kind of a view row; Qt gives `sh` its own Shell badge. */
-export function agentKind(agent: string | undefined): AgentKind {
-  const a = (agent ?? "").toLowerCase();
-  if (a === "dsh") return "deepseek";
-  if (["bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "shell"].includes(a)) return "sh";
-  return AGENTS.has(a as AgentKind) ? (a as AgentKind) : "unknown";
-}
+export { agentKind };
 
 /**
  * The presentation status. The core sends a status kind; raw listing

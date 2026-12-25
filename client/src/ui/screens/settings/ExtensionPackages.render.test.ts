@@ -10,6 +10,7 @@ import mixed from "../../../extensions/examples/background.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activePackages, packages, type InstalledPackage, type PackageChange, type PackageManifest,
   type PackageSnapshot } from "../../../extensions/packages";
+import { ExtensionsSection } from "./Extensions";
 import { LocalPackages } from "./ExtensionPackages";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
@@ -29,7 +30,7 @@ function write(input: string) {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function mount(initial: InstalledPackage[] = []) {
+async function mount(initial: InstalledPackage[] = [], manager = false) {
   vi.spyOn(bridge, "inTauri").mockReturnValue(true);
   let snapshot: PackageSnapshot = { packages: initial, revision: 1 };
   let refresh!: () => void;
@@ -57,7 +58,7 @@ async function mount(initial: InstalledPackage[] = []) {
     return snapshot;
   });
   document.body.append(host);
-  dispose = render(() => createComponent(LocalPackages, {}), host);
+  dispose = render(() => manager ? createComponent(ExtensionsSection, {}) : createComponent(LocalPackages, {}), host);
   await vi.waitFor(() => expect(button("Import JSON…").disabled).toBe(false));
   return { mutations, externalChange: () => { snapshot = { ...snapshot, revision: 2 }; refresh(); } };
 }
@@ -201,4 +202,28 @@ it("offers only current navigation targets, replaces notices and honors the devi
     await vi.waitFor(() => expect(activePackages()).toEqual([]));
     expect(notice()).toBeUndefined();
   } finally { setPage(old); }
+});
+
+it("filters packages and native adapters without re-reading, re-subscribing or confusing their IDs", async () => {
+  const local = { ...installed, manifest: { ...installed.manifest, id: "provider.codex" } };
+  await mount([local, { ...installed, enabled: true, manifest: mixed as PackageManifest }], true);
+  const input = host.querySelector<HTMLInputElement>(".extension-tools input")!;
+  const select = (filter: string) => host.querySelector<HTMLButtonElement>(`[data-filter="${filter}"]`)!.click();
+  input.value = "provider.codex";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(host.querySelectorAll(".adapter-row")).toHaveLength(1);
+  expect(host.querySelectorAll(".pkg-installed")).toHaveLength(1);
+  select("providers");
+  expect(host.querySelector(".pkg-installed")).toBeNull();
+  host.querySelector<HTMLButtonElement>(".adapter-toggle")!.click();
+  expect(host.querySelector(".adapter-info")?.textContent).toContain("Launch options");
+  select("disabled");
+  expect(host.querySelector(".adapter-row")).toBeNull();
+  expect(host.querySelector(".pkg-installed")?.textContent).toContain("provider.codex");
+  select("features");
+  select("packages");
+  expect(ipc.listen).toHaveBeenCalledOnce();
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+  expect(ipc.invoke.mock.calls[0][0]).toBe("extension_packages_list");
+  expect(packages.diagnostics().viewers).toBe(1);
 });

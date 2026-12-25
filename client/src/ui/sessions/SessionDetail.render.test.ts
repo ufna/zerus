@@ -277,6 +277,34 @@ it("waits for fresh Claude loop state after reconnect before handing off to Term
   expect(write).not.toHaveBeenCalled();
 });
 
+it("keeps a deferred external result and the main usage card independently of the optional breakdown", async () => {
+  const toggle = (on: boolean) => setSetting("extensions/session.usage-breakdown", on, { persist: false });
+  await toggle(false);
+  const row = fixtureRow();
+  const key = await open(row, "activity", "details");
+  activity.applyActivity([{ computer: "", key: key.slice(1), kind: "state", payload: { rev: 2, value: {
+    run_id: row.run_id, conversation_id: row.conversation_id, session_id: row.session_id,
+    session_usage: { usage_by_trigger: { external_job: { requests: 2 } }, context_inputs: { zerus: { largest_bytes: 83 } } },
+    coordination_wait: { items: [{ label: "Import", external_delivery: "budget_deferred", external_hold_reason: "Waiting for budget" }] },
+  } } }]);
+  await flush();
+  const main = host.querySelector("#icard-details-usage");
+  const detail = () => host.querySelector("#icard-details-usage-breakdown");
+  expect(main).toBeTruthy();
+  expect(detail()).toBeNull();
+  expect(host.textContent).toContain("Deferred external result: Import Waiting for budget");
+  const reads = vi.mocked(bridge.inspectSession).mock.calls.length;
+  await toggle(true);
+  expect(detail()?.textContent).toContain("External job");
+  expect(detail()?.textContent).toContain("Zerus: largest observed context 83 bytes");
+  await toggle(false);
+  expect(detail()).toBeNull();
+  expect(host.textContent).toContain("Deferred external result: Import Waiting for budget");
+  expect(host.querySelector("#icard-details-usage")).toBe(main);
+  expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
+  expect(detailTab()).toBe("activity");
+});
+
 it("ignores an outdated OpenCode terminal status for the same selected row", async () => {
   const row = { ...fixtureRow(), name: "opencode/example/terminal-status", agent: "opencode" };
   const key = put(row);

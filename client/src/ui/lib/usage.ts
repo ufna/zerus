@@ -6,6 +6,8 @@
 import type { ProjectedWindow, Usage } from "../../types";
 import { tr } from "../../i18n";
 import { clockOf, dayTimeOf } from "./dates";
+import { providerName } from "../../extensions/providerPresentation";
+export { providerName };
 
 export interface UsageWindow {
   /** Window length in minutes (300 = 5 h, 10080 = 7 d); null when the provider reports none. */
@@ -122,10 +124,6 @@ export function severest(windows: readonly UsageWindow[]): Tone | undefined {
   }
   return tone;
 }
-
-const PROVIDERS: Record<string, string> = { cursor: "Cursor", claude: "Claude", codex: "Codex", kimi: "Kimi", qwen: "Qwen Code", hermes: "Hermes Agent", opencode: "OpenCode", agy: "Google Antigravity", dsh: "DeepSeek", deepseek: "DeepSeek", sh: "Shell" };
-/** IdentityBadges::providerName. */
-export const providerName = (provider: string) => PROVIDERS[provider] ?? provider;
 
 /** No window to draw yet: the meters show their placeholders. */
 export const usageLoading = (u: Usage) => u.status === "loading" && !u.windows.length;

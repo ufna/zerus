@@ -1,9 +1,9 @@
 import type { NativeReadiness, ParentLinkOut, Reply } from "../../types";
+import type { AgentKind } from "../../extensions/providerPresentation";
+export type { AgentKind };
 // View models the session list and Activity render. A `Session` is the
 // catalog store's row: the Rust view row plus the presentation fields derived
 // from it once per upsert (store/catalog.ts `toSession`).
-
-export type AgentKind = "unknown" | "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "deepseek" | "opencode" | "agy" | "sh";
 
 /** Whether a session row or its inspected details belong to a legacy retired Antigravity ACP record. */
 export const isRetiredAgy = (

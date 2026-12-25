@@ -60,6 +60,11 @@ pub(super) fn get(agent: &str) -> Option<&'static ModelCatalog> {
 }
 
 #[cfg(test)]
+pub(in crate::state) fn registered() -> impl Iterator<Item = Provider> {
+    BUILTINS.iter().map(|entry| entry.provider)
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::{account_models, catalog, model_profile, options};
     use super::{get, BUILTINS};

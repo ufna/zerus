@@ -1,6 +1,6 @@
 import { For, Show, createMemo } from "solid-js";
 import { tr } from "../../i18n";
-import { agentKind } from "../../store/catalog";
+import { providerPresentation } from "../../extensions/providerPresentation";
 import { now } from "../../store/ui";
 import { UsageMeters } from "../components/UsageMeter";
 import { AgentGlyph, Icon } from "../lib/icons";
@@ -8,20 +8,22 @@ import { composing } from "../lib/keys";
 import { launchWindows, type AccountRow } from "./newsession-ui";
 import "../styles/newsession.css";
 
-const AGENTS = new Set(["codex", "claude", "kimi", "qwen", "hermes", "cursor", "agy", "dsh", "opencode"]);
-
 export type AccountPickerRow = Pick<AccountRow, "key" | "provider" | "shell" | "usage" | "name" | "summary" | "tone" | "tooltip" | "accessible">
   & { disabled?: boolean; mark?: string };
 
 function AccountLine(props: { row: AccountPickerRow; selected: boolean }) {
   const minute = createMemo(() => Math.floor(now() / 60) * 60);
   const windows = createMemo(() => launchWindows(props.row.usage, minute()));
-  const provider = () => props.row.provider;
+  const glyph = createMemo(() => {
+    const entry = providerPresentation(props.row.provider);
+    // The account picker recognizes exact command IDs only.
+    return entry && entry.id === props.row.provider ? entry.kind : undefined;
+  });
   return (
     <>
-      <span class="ns-acc-logo" style={{ color: AGENTS.has(provider()) ? `var(--z-agent-${agentKind(provider())})` : undefined }} aria-hidden="true">
-        <Show when={!props.row.shell && AGENTS.has(provider())} fallback={<Icon name="terminal" size={26} />}>
-          <AgentGlyph agent={agentKind(provider())} size={26} />
+      <span class="ns-acc-logo" style={{ color: glyph() ? `var(--z-agent-${glyph()})` : undefined }} aria-hidden="true">
+        <Show when={!props.row.shell && glyph()} fallback={<Icon name="terminal" size={26} />}>
+          {(kind) => <AgentGlyph agent={kind()} size={26} />}
         </Show>
       </span>
       <span class="ns-acc-text">

@@ -224,6 +224,8 @@ pub(crate) use labels::prove as prove_label_index;
 pub(crate) use storage::is_id_layout_record;
 mod provider_messages;
 mod provider_binding;
+#[cfg(test)]
+mod provider_inventory;
 mod processes;
 mod prompt_suggestion;
 mod listing_fields;

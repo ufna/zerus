@@ -5,6 +5,7 @@ import { TeamSelect } from "./TeamSelect";
 // Accounts > Default model and effort reads (zerus-efeo3 G16), never typed.
 import { Show, batch, createEffect, createMemo, createResource, createSignal, createUniqueId, on, onMount, untrack } from "solid-js";
 import { teamMemberModels } from "../../bridge";
+import { providerName } from "../../extensions/providerPresentation";
 import { accountsPage, loadAccounts } from "../../store/accounts";
 import { tr } from "../../i18n";
 import { Dropdown } from "../lib/Dropdown";
@@ -88,7 +89,7 @@ export function MemberChoices(props: { initial: MemberChoice; saved?: SavedChoic
   // closes, and WebKitGTK reopened it.
   return <div class="team-member-edit-fields">
     <TeamSelect label={tr("Agent")} value={agent()} disabled={props.disabled}
-      options={MEMBER_AGENTS.map(a => ({ value: a, label: a === "dsh" ? "DeepSeek" : a[0].toUpperCase() + a.slice(1) }))}
+      options={MEMBER_AGENTS.map(a => ({ value: a, label: providerName(a) }))}
       onChange={next => { batch(() => { setAgent(next); setAccount(""); setModel(""); setEffort(""); setAdjusted(""); }); changed(); }} />
     <TeamSelect label={tr("Account")} value={account()} disabled={props.disabled} options={[
       { value: "", label: tr("The freest account") },

@@ -161,7 +161,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
   </dialog>;
 }
 
-export function LocalPackages(props: { children?: JSX.Element }) {
+export function LocalPackages(props: { children?: JSX.Element; visible?: boolean; matches?(item: InstalledPackage): boolean }) {
   usePackages();
   const [intent, open] = createSignal<Intent>();
   const [error, setError] = createSignal("");
@@ -184,7 +184,7 @@ export function LocalPackages(props: { children?: JSX.Element }) {
       setCopied(item.digest);
     } catch { setError(tr("Could not copy the package.")); }
   }
-  return <Group anchor="extension-packages" title={trNoop("Local packages")}
+  return <Show when={props.visible !== false}><Group anchor="extension-packages" title={trNoop("Local packages")}
     hint={packages.supported() ? trNoop("Add Overview counters and session views using JSON. Try an example or import your own package.")
       : trNoop("Open the desktop app to manage local packages.")}>
     {props.children}
@@ -201,7 +201,7 @@ export function LocalPackages(props: { children?: JSX.Element }) {
       <Show when={packages.failed() || error()}>
         <p class="set-foot" role="alert">{packages.failed() ? message("storage") : error()}</p>
       </Show>
-      <For each={packages.snapshot()?.packages}>{item =>
+      <For each={packages.snapshot()?.packages.filter(item => !props.matches || props.matches(item))}>{item =>
         <article class="pkg-installed">
           <Details item={item} />
           <Actions>
@@ -220,5 +220,5 @@ export function LocalPackages(props: { children?: JSX.Element }) {
       <PackageDiagnostics />
       <Show when={intent()} keyed>{i => <PackageDialog intent={i} close={() => open(undefined)} />}</Show>
     </Show>
-  </Group>;
+  </Group></Show>;
 }

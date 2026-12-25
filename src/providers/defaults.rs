@@ -50,6 +50,11 @@ pub(crate) fn get(agent: &str) -> Option<&'static Reader> {
     READERS.iter().find(|reader| reader.provider.matches(agent))
 }
 
+#[cfg(test)]
+pub(crate) fn registered() -> impl Iterator<Item = Provider> {
+    READERS.iter().map(|reader| reader.provider)
+}
+
 fn settings(text: &str) -> NativeDefaults {
     let data: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
     NativeDefaults {

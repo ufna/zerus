@@ -19,6 +19,8 @@ const DYNAMIC_FILES: Record<string, string> = {
   "./ui/screens/Machines.tsx": "field labels passed as literal props",
   "./ui/screens/MachineConnectionDialog.tsx": "its own option tables",
   "./ui/screens/Settings.tsx": "the section table",
+  "./ui/screens/settings/Extensions.tsx": "filter and search vocabulary from the built-in feature, option and provider tables registered with trNoop",
+  "./ui/screens/settings/ProviderAdapters.tsx": "capability names and descriptions from the built-in provider table registered with trNoop",
   "./ui/screens/settings/Analytics.tsx": "the closed daily metrics table registered with trNoop",
   "./ui/screens/settings/ui.tsx": "titles, labels and hints passed as literal props",
   "./ui/sessions/SessionList.tsx": "its filter and scope tables",
