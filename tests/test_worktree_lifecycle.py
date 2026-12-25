@@ -223,6 +223,23 @@ class WorktreeLifecycle(test_pause.Harness):
         with closing(sqlite3.connect(self.root/'state/worktree-maintenance/queue.sqlite3')) as db:
             self.assertEqual(db.execute('SELECT status FROM checkouts').fetchall(),[('protected',)])
 
+    def test_failed_fresh_archive_protects_even_an_unchanged_generated_checkout(self):
+        name = self.start("codex")
+        previous = self.binding(name)
+        self.hgs("pause", name)
+        self.script("codex", test_pause.AGENT.replace('if "--no-hook" in args:', 'if True:'))
+        self.hgs("resume", name, "--fresh", "--expected-run-id", previous["run_id"], "-d")
+        self.wait(lambda: self.binding(name).get("run_id") != previous["run_id"]
+                  and self.binding(name).get("pid") != self.binding(name).get("supervisor", {}).get("pid"))
+        self.t("send-keys", "-t", "=" + name + ":", "crash", "Enter")
+        test_pause.Archive.wait_stopped(self, name)
+        self.wait(lambda: self.binding(name).get("completion_reason") == "unconfirmed_exit")
+        self.hgs("archive", name)
+        self.assertTrue((self.project / "tracked").is_file())
+        self.assertNotIn("worktree_cleanup", self.archives()[0])
+        with closing(sqlite3.connect(self.root / "state/worktree-maintenance/queue.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT status FROM checkouts").fetchall(), [("protected",)])
+
     def test_two_guarded_archives_survive_the_first_folders_restore_metadata_write(self):
         first=self.project
         one=self.start('codex','one')

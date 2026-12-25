@@ -84,6 +84,17 @@ const row = (extra: Partial<Session> = {}): Session => ({
 const chip = (html: string) => html.match(/<span\b[^>]*\bclass="qchip[^"]*"[^>]*>[\s\S]*?<\/span>/)?.[0];
 const text = (html: string) => html.replace(/<[^>]*>/g, "");
 
+it("explains failed Start fresh without promising an unavailable resume", () => {
+  const saved = row({ state: "stopped", status: "paused", processState: "exited", caption: "Stopped" });
+  const failed = { ...saved, failedFreshStart: true, resumable: false };
+  const html = render(false, failed);
+  expect(text(html)).toContain("Failed to start a new conversation");
+  expect(text(html)).not.toContain("Resume to continue");
+  expect(text(render(false, failed, true, undefined, "ru"))).toContain("Не удалось начать новый разговор");
+  expect(text(render(false, { ...saved, resumable: false }))).not.toContain("Resume to continue");
+  expect(text(render(false, saved))).toContain("Resume to continue");
+});
+
 describe("compact checkout status", () => {
   const git = { state: "synced", changed: 0, ahead: 0, behind: 0, root: "/fixture/project" } as const;
   it("omits Git for plain folders, archived conversations and ended sessions", () => {

@@ -143,6 +143,7 @@ export interface Session {
   tracked: boolean;
   resumable: boolean;
   startupRetryAvailable?: boolean;
+  failedFreshStart?: boolean;
   /** The raw activity (`idle`, `busy`, ...). */
   activity: string;
   processState: string;

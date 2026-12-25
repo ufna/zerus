@@ -231,6 +231,13 @@ look in **Saved**. Choose **Start fresh…** to open a new conversation with the
 same session name, folder, account and model. Until the agent confirms a
 conversation, **Resume** is unavailable and **Resume all** skips this row.
 
+If Codex exits with an error during **Start fresh…** before confirming a new
+conversation, Zerus keeps the stopped session in **Saved**. When the session
+has earlier conversations, **Archive** moves the record and its existing
+Activity history to Archive and keeps the working folder. The failed launch
+has no new conversation to restore. **Start fresh…** remains available from
+Saved if you want to try again.
+
 The session list context menu offers **Clear session…** for a live session
 where a stopped one offers **Start fresh…**. For a session that is not open, it
 becomes available once that session's own inspection confirms the conversation

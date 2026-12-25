@@ -461,10 +461,11 @@ const titleReserve = (name: string, max: number) => ({ "min-width": `${Math.min(
 
 function detailText(s: Session): string {
   if (s.discovered) return "";
+  if (s.failedFreshStart) return tr("Failed to start a new conversation");
   if (s.summary) return s.summary;
   if (visibleUnreadReply(s, computerConnected(s.computer))) return tr("Response ready to read");
   if (s.status === "ready") return tr("Waiting for your next message");
-  if (s.status === "paused") return tr("Resume to continue");
+  if (s.status === "paused" && s.resumable) return tr("Resume to continue");
   return "";
 }
 

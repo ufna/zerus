@@ -133,6 +133,7 @@ export interface ViewRow {
   tracked?: boolean;
   resumable?: boolean;
   startup_retry_available?: boolean;
+  failed_fresh_start?: boolean;
   activity?: string;
   process_state?: string;
   /** `process_work.count`, -1 when unknown. */

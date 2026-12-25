@@ -180,6 +180,7 @@ export function toSession(computer: ComputerId, key: string, v: ViewRow, marks: 
     tracked: !!v.tracked,
     resumable: !!v.resumable,
     startupRetryAvailable: v.startup_retry_available === true || undefined,
+    failedFreshStart: v.failed_fresh_start === true || undefined,
     activity: text(v.activity),
     processState: text(v.process_state),
     conversationState: text(v.conversation_state),

@@ -147,6 +147,22 @@ describe("the owner's compact session row menu", () => {
     expect(menuItem("Forget saved session…", entries)).toMatchObject({ icon: "trash", danger: true });
   });
 
+  it("offers Archive after a failed Start fresh only when the host confirms it", () => {
+    const raw: ViewRow = {
+      name: "codex/example/start", agent: "codex", state: "stopped", status: "paused", tracked: true,
+      run_id: "failed-start", conversation_id: null, failed_fresh_start: true, resumable: false,
+      allowed_actions: ["archive", "forget"],
+    };
+    const saved = toSession("", "run:failed-start", raw);
+    expect(saved.failedFreshStart).toBe(true);
+    const menu = sessionMenu(saved);
+    expect(menuItem("Archive", menu).disabled).toBe(false);
+    expect(menuItem("Resume session", menu).disabled).toBe(true);
+    expect(menuItem("Forget saved session…", menu).danger).toBe(true);
+    const blocked = toSession("", "run:failed-start", { ...raw, allowed_actions: ["forget"] });
+    expect(menuItem("Archive", sessionMenu(blocked)).disabled).toBe(true);
+  });
+
   it("offers Archive separately from Forget when a running OpenCode binding allows it", () => {
     const row: ViewRow = {
       name: "opencode/example/ready", agent: "opencode", state: "running", status: "ready",
