@@ -1,12 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
-import { checkPreview, validPackageId, validPackageLabel, type PackagePreview, type PackageSnapshot } from "./packages";
+import {
+  checkPreview, validPackageId, validPackageLabel, validPublisherKey,
+  type CatalogProof, type PackagePreview, type PackageSnapshot,
+} from "./packages";
 import { packageReference, validVersion, type ProfilePackage } from "./profilePackages";
 
 export const MAX_CATALOG_BYTES = 256 << 10;
-export type Withdrawal = { id: string; version: string; digest: string };
-export type CatalogFileEntry = { text: string; item: PackagePreview; reference: ProfilePackage };
+type Pin = { id: string; version: string; digest: string };
+export type Withdrawal = Pin & { publisherKey?: string };
+export type CatalogFileEntry = { text: string; item: PackagePreview; reference: ProfilePackage; proof?: CatalogProof };
 export type CatalogFile = {
   namespace: string;
+  publisherKey?: string;
   packages: readonly CatalogFileEntry[];
   withdrawn: readonly Withdrawal[];
 };
@@ -16,7 +21,7 @@ type Preview = {
   kind: "zerus-extension-catalog";
   namespace: string;
   packages: PackagePreview[];
-  withdrawn: Withdrawal[];
+  withdrawn: Pin[];
 };
 
 function invalid(): never { throw new Error("Invalid extension catalog"); }
@@ -50,7 +55,7 @@ function entry(item: PackagePreview): CatalogFileEntry {
   return { text: JSON.stringify(manifest), item, reference: packageReference(item) };
 }
 
-function project(raw: Preview): CatalogFile {
+function project(raw: Preview, proof?: CatalogProof): CatalogFile {
   if (!exact(raw, "schema", "kind", "namespace", "packages", "withdrawn") ||
       raw.schema !== 1 || raw.kind !== "zerus-extension-catalog") invalid();
   const { namespace, packages, withdrawn } = raw;
@@ -59,7 +64,7 @@ function project(raw: Preview): CatalogFile {
       !(packages.length || withdrawn.length)) invalid();
 
   const active = new Set<string>(), versions = new Set<string>(), digests = new Set<string>();
-  function register({ id, version, digest }: Withdrawal) {
+  function register({ id, version, digest }: Pin) {
     if (!validPackageId(id) || !id.startsWith(namespace + ".") || !validVersion(version) ||
         typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) invalid();
     const key = id + "@" + version;
@@ -70,6 +75,7 @@ function project(raw: Preview): CatalogFile {
   const listings: CatalogFileEntry[] = [];
   for (const item of packages) {
     const listing = entry(item);
+    if (proof) listing.proof = proof;
     const { id } = listing.reference;
     if (active.has(id)) invalid();
     active.add(id);
@@ -80,27 +86,37 @@ function project(raw: Preview): CatalogFile {
     if (!exact(ref, "id", "version", "digest")) invalid();
     register(ref);
   }
-  return { namespace, packages: listings, withdrawn };
+  if (!proof) return { namespace, packages: listings, withdrawn };
+  const publisherKey = proof.publicKey;
+  return { namespace, publisherKey, packages: listings, withdrawn: withdrawn.map(ref => ({ ...ref, publisherKey })) };
 }
 
-export async function readCatalogFile(text: string): Promise<CatalogFile> {
+export async function readCatalogFile(text: string, publicKey?: string): Promise<CatalogFile> {
   if (typeof text !== "string" || !text.length || text.length > MAX_CATALOG_BYTES ||
       new TextEncoder().encode(text).length > MAX_CATALOG_BYTES) invalid();
-  // Native validates the original bytes, including duplicate fields and
-  // canonical package digests. Never surface parser or transport details.
-  try { return project(await invoke<Preview>("extension_catalog_preview", { text })); }
+  if (publicKey !== undefined && !validPublisherKey(publicKey)) invalid();
+  // Native validates the original bytes. A signature failure must never
+  // retry as unsigned. All listings share one copy for native revalidation.
+  try {
+    if (publicKey === undefined) return project(await invoke<Preview>("extension_catalog_preview", { text }));
+    const proof = Object.freeze({ text, publicKey });
+    return project(await invoke<Preview>("extension_signed_catalog_preview", proof), proof);
+  }
   catch { return invalid(); }
 }
 
-export function withdrawalMatches(ref: Withdrawal, item: PackagePreview): boolean {
-  return item.manifest.id === ref.id && item.manifest.version === ref.version && item.digest === ref.digest;
+export function withdrawalMatches(
+  ref: Withdrawal, item: PackagePreview & { publisherKey?: string }, installedPublisherKey = item.publisherKey,
+): boolean {
+  return installedPublisherKey === ref.publisherKey && item.manifest.id === ref.id &&
+    item.manifest.version === ref.version && item.digest === ref.digest;
 }
 
 export function withdrawalState(ref: Withdrawal, snapshot: PackageSnapshot | undefined):
     "current" | "previous" | "absent" | "unknown" {
   if (!snapshot) return "unknown";
   const item = snapshot.packages.find(p => p.manifest.id === ref.id);
-  if (item && withdrawalMatches(ref, item)) return "current";
-  if (item?.previous && withdrawalMatches(ref, item.previous)) return "previous";
+  if (item && withdrawalMatches(ref, item, item.publisherKey)) return "current";
+  if (item?.previous && withdrawalMatches(ref, item.previous, item.publisherKey)) return "previous";
   return "absent";
 }

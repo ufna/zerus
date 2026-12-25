@@ -155,6 +155,10 @@ it("requires every current copy for export and sends only the saved profile and 
   expect(canExportKit(profile)).toBe(true);
   await expect(exportKitFile(profile)).rejects.toThrow();
   await save();
+  state.mockReturnValue({ revision: 1, packages: [{ ...installed[0], publisherKey: "a".repeat(64) }, installed[1]] });
+  expect(canExportKit(profile)).toBe(false);
+  await expect(exportKitFile(profile)).rejects.toThrow();
+  state.mockReturnValue(snapshot);
   busy.mockReturnValue(true);
   expect(canExportKit(profile)).toBe(false);
   await expect(exportKitFile(profile)).rejects.toThrow();

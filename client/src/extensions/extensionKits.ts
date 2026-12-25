@@ -98,7 +98,7 @@ function selection(profile: ExtensionProfile) {
   const manifests: PackageManifest[] = [];
   for (const pin of profile.packages) {
     const installed = snapshot.packages.find(item => matchesPackage(pin, item));
-    if (!installed) return;
+    if (!installed || installed.publisherKey) return;
     manifests.push(installed.manifest);
   }
   return { revision: snapshot.revision, manifests };
@@ -106,6 +106,12 @@ function selection(profile: ExtensionProfile) {
 
 export function canExportKit(profile: ExtensionProfile): boolean {
   return !!selection(profile);
+}
+
+export function needsSignedCatalog(profile: ExtensionProfile): boolean {
+  const snapshot = packages.snapshot();
+  return profile.schema === 2 && profile.packages.some(pin =>
+    snapshot?.packages.some(item => item.publisherKey && item.manifest.id === pin.id));
 }
 
 export async function exportKitFile(profile: ExtensionProfile): Promise<boolean> {

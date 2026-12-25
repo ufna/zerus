@@ -254,8 +254,88 @@ disable or update an installed package.
   both arrays.
 * Use regular local files for `build`. Each input is limited to 65,536
   bytes. The entire catalog is limited to 262,144 bytes, including
-  whitespace. Only `check` accepts `-` for standard input. Neither command
-  fetches anything or runs package code.
+  whitespace and any signature envelope. Only `check` accepts `-` for
+  standard input. The commands never fetch data or run package code.
+
+## Sign a catalog outside Zerus
+
+Use a dedicated Ed25519 publishing key. People who install your signed
+package will need that same key to verify later updates. Keeping it
+separate from login and other signing keys lets you manage access to
+publishing independently. Keep the private key in your signing system.
+Zerus needs only the public key and signature.
+
+1. Review the unsigned catalog with `catalog check`. Run
+   `catalog payload CATALOG.json` and save its exact standard output.
+   The bytes are the ASCII text `zerus-extension-catalog/v1`, one LF and
+   the canonical compact JSON of the entire catalog, including withdrawals.
+   There is no final newline. Have your external signer sign those bytes.
+2. Run `catalog seal CATALOG.json PUBLIC_KEY_HEX SIGNATURE_HEX`. Supply the
+   raw 32-byte public key as 64 lowercase hex characters and the 64-byte
+   signature as 128 lowercase hex characters. The tool verifies the
+   signature before writing the signed JSON to standard output.
+3. Give recipients the sealed file. Distribute the public key through
+   a separate trusted channel. A signed file contains `schema` 1, `kind`
+   `zerus-signed-catalog`, the complete `catalog` object and `signature`.
+   It contains no publisher key.
+
+### Try the workflow with a disposable key
+
+Run this Bash example from the repository root with `orbit-second.json`
+from the previous steps, OpenSSL 3 or later and Python 3. It deletes the
+test key and signed file on exit. Use your protected, persistent publishing
+key for actual releases.
+
+```sh
+(
+  set -eu
+  umask 077
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+
+  zerus_catalog_example() {
+    cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+      --example catalog -- "$@"
+  }
+
+  zerus_catalog_example payload orbit-second.json > "$work/payload.bin"
+  openssl genpkey -algorithm ED25519 -out "$work/test.pem"
+  openssl pkey -in "$work/test.pem" -pubout -outform DER -out "$work/public.der"
+  public_key=$(python3 - "$work/public.der" <<'PY'
+from pathlib import Path
+import sys
+
+der = Path(sys.argv[1]).read_bytes()
+if len(der) != 44 or der[:12].hex() != "302a300506032b6570032100":
+    raise SystemExit("Expected an Ed25519 public key")
+print(der[12:].hex())
+PY
+  )
+  openssl pkeyutl -sign -rawin -inkey "$work/test.pem" \
+    -in "$work/payload.bin" -out "$work/signature.bin"
+  signature=$(python3 -c 'import sys; print(sys.stdin.buffer.read().hex())' < "$work/signature.bin")
+  zerus_catalog_example seal orbit-second.json "$public_key" "$signature" > "$work/signed.json"
+  zerus_catalog_example verify "$work/signed.json" "$public_key"
+)
+```
+
+### Verify a publisher before installation
+
+Run `catalog verify SIGNED.json PUBLIC_KEY_HEX` with the public key you
+received separately. The verified summary adds `publisherKey` to the
+namespace and the two lists of package fingerprints. For the demo above,
+check that `orbit.active` version `0.2.0` is offered and `0.1.0` is withdrawn.
+The signature covers both lists. A previously signed edition can still
+verify, so confirm the current release and key status with the publisher.
+Zerus performs no online freshness or revocation checks.
+
+In **Settings → Extensions → Catalog**, select **Signed catalog** and enter
+the separately obtained public key before selecting
+the signed file. Review the package and permissions. Opening the file
+does not grant trust or install anything. On a fresh signed install,
+Zerus pins the key to that package on this device. Updates must use the
+same key. To switch keys, edit the package locally or use an unsigned
+edition, first remove the installed package and review a fresh install.
 
 ## Handle a failed check
 
@@ -275,10 +355,13 @@ The checker writes a single error code to standard error, for example
 
 The catalog tool uses the same exit codes. Run `--example catalog -- --help`
 with the Cargo options above for its argument syntax. For `invalid`, also
-check the namespace, unique entries and manifest digests. For `limit`,
-check the file sizes, entry counts and the 4,096-byte limit per argument.
+check the namespace, unique entries and manifest digests. For signed files,
+confirm the public key independently and check the exact signed payload.
+For `limit`, check the file sizes, entry counts and the 4,096-byte limit
+per argument.
 
 Run both optional command-line regression suites from the repository root.
+The catalog suite uses OpenSSL 3 or later for a disposable signing test.
 
 ```sh
 python3 -B crates/extension-contract/tests/check.py

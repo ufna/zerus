@@ -400,6 +400,7 @@ mod tests {
     fn control(store: &Packages, request: &Value, action: Action) {
         store
             .change(Change {
+                proof: None,
                 revision: request["revision"].as_u64().unwrap(),
                 id: request["id"].as_str().unwrap().into(),
                 action,
@@ -416,6 +417,7 @@ mod tests {
         let package = Preview::parse(text).unwrap();
         store
             .change(Change {
+                proof: None,
                 revision: 0,
                 id: package.manifest.id().into(),
                 action: Action::Install,

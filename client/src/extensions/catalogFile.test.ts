@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
-import { MAX_CATALOG_BYTES, readCatalogFile, withdrawalState } from "./catalogFile";
+import { MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState } from "./catalogFile";
 import type { PackageManifest, PackagePreview, PackageSnapshot } from "./packages";
 import { packageReference } from "./profilePackages";
 
@@ -21,6 +21,8 @@ const withdrawn = [pin(previous), pin(preview("orbit.events", "0.9.0"))];
 const catalog = {
   schema: 1, kind: "zerus-extension-catalog", namespace: "orbit", packages: [item, mixed], withdrawn,
 };
+const publicKey = "ab12".repeat(16);
+const signed = JSON.stringify({ schema: 1, kind: "zerus-signed-catalog", catalog, signature: "c".repeat(128) }, null, 2);
 
 function setup() {
   const invoke = vi.fn().mockResolvedValue(catalog);
@@ -49,6 +51,57 @@ it("forwards the original file once, keeps native digests and returns manifest-o
   invoke.mockResolvedValueOnce(withdrawalsOnly);
   expect((await readCatalogFile(JSON.stringify(withdrawalsOnly))).packages).toEqual([]);
   expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it("uses the supplied key only for native verification, sharing the exact input for rechecks without changing pins", async () => {
+  const invoke = setup();
+  const verified = await readCatalogFile(signed, publicKey);
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(invoke.mock.calls[0].slice(0, 2)).toEqual([
+    "extension_signed_catalog_preview", { text: signed, publicKey },
+  ]);
+  expect(verified.publisherKey).toBe(publicKey);
+  const proof = verified.packages[0].proof;
+  expect(proof).toStrictEqual({ text: signed, publicKey });
+  expect(verified.packages[1].proof).toBe(proof);
+  expect(Object.isFrozen(proof)).toBe(true);
+  expect(verified.withdrawn).toEqual(withdrawn.map(ref => ({ ...ref, publisherKey: publicKey })));
+  const plain = await readCatalogFile(JSON.stringify(catalog));
+  expect(plain).not.toHaveProperty("publisherKey");
+  expect(plain.withdrawn[0]).not.toHaveProperty("publisherKey");
+  for (const [i, listing] of plain.packages.entries()) {
+    expect(listing).not.toHaveProperty("proof");
+    expect(verified.packages[i]).toStrictEqual({ ...listing, proof });
+  }
+});
+
+it("rejects malformed or empty supplied keys and excessive signed files before IPC, never falling back to plain mode", async () => {
+  const invoke = setup();
+  for (const key of ["", " ", publicKey + " ", publicKey.slice(1), publicKey.toUpperCase(), "z".repeat(64), null, 1]) {
+    await expect(readCatalogFile(signed, key as string)).rejects.toThrow("Invalid extension catalog");
+  }
+  await expect(readCatalogFile("é".repeat(MAX_CATALOG_BYTES / 2 + 1), publicKey)).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
+  invoke.mockRejectedValueOnce(new Error("untrusted response text"));
+  await expect(readCatalogFile(signed, publicKey)).rejects.toThrow("Invalid extension catalog");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(invoke.mock.calls[0][0]).toBe("extension_signed_catalog_preview");
+  await readCatalogFile(signed.padEnd(MAX_CATALOG_BYTES), publicKey);
+  expect(invoke.mock.calls[1][0]).toBe("extension_signed_catalog_preview");
+});
+
+it("never trusts publisher fields or proofs supplied by the catalog projection itself", async () => {
+  const invoke = setup();
+  for (const raw of [
+    { ...catalog, publisherKey: publicKey },
+    { ...catalog, packages: [{ ...item, proof: { text: signed, publicKey } }] },
+    { ...catalog, withdrawn: [{ ...withdrawn[0], publisherKey: publicKey }] },
+    { ...catalog, packages: [{ ...item, manifest: { ...item.manifest, publisherKey: publicKey } }] },
+  ]) {
+    invoke.mockResolvedValueOnce(raw).mockResolvedValueOnce(raw);
+    await expect(readCatalogFile(JSON.stringify(raw))).rejects.toThrow("Invalid extension catalog");
+    await expect(readCatalogFile(signed, publicKey)).rejects.toThrow("Invalid extension catalog");
+  }
 });
 
 it("bounds UTF-8 before IPC, lets native reject duplicate spellings and hides untrusted errors", async () => {
@@ -154,4 +207,27 @@ it("matches only exact installed or rollback pins regardless of enabled state, w
     }
   }
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it("requires the same publisher binding on withdrawals for both installed and rollback copies", async () => {
+  setup();
+  const verified = await readCatalogFile(signed, publicKey);
+  const ref = verified.withdrawn[0];
+  const unbound = { ...item, previous, enabled: true, source: "local" as const };
+  const pinned = { ...unbound, publisherKey: publicKey };
+  const current = { ...pinned, ...previous, previous: null };
+  const snapshot = { revision: 1, packages: [pinned] };
+  const live = { revision: 2, packages: [current] };
+  expect(withdrawalMatches(ref, current)).toBe(true);
+  expect(withdrawalMatches(ref, previous, pinned.publisherKey)).toBe(true);
+  expect(withdrawalState(ref, live)).toBe("current");
+  expect(withdrawalState(ref, snapshot)).toBe("previous");
+  for (const other of [pin(previous), { ...ref, publisherKey: "0".repeat(64) }]) {
+    expect(withdrawalMatches(other, current)).toBe(false);
+    expect(withdrawalMatches(other, previous, pinned.publisherKey)).toBe(false);
+    expect(withdrawalState(other, live)).toBe("absent");
+    expect(withdrawalState(other, snapshot)).toBe("absent");
+  }
+  expect(withdrawalState(ref, { revision: 3, packages: [unbound] })).toBe("absent");
+  expect(withdrawalState(pin(previous), { revision: 3, packages: [unbound] })).toBe("previous");
 });

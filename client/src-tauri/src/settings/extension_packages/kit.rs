@@ -44,6 +44,10 @@ impl Packages {
                 .iter()
                 .find(|item| pin["id"] == item.manifest.id())
                 .ok_or(Error::Stale)?;
+            // A v1 kit cannot preserve the publisher's signature.
+            if installed.publisher_key.is_some() {
+                return Err(Error::Publisher);
+            }
             let raw = installed.manifest.canonical_json()?;
             if raw.len() > LIMIT {
                 return Err(Error::Limit);

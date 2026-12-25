@@ -2,33 +2,45 @@ import { For, Show, createContext, createMemo, createSignal, onCleanup, useConte
 import {
   MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState, type CatalogFile, type Withdrawal,
 } from "../../../extensions/catalogFile";
-import { packages, type PackagePreview } from "../../../extensions/packages";
+import { packages, validPublisherKey, type PackagePreview } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
 import { Icon } from "../../lib/icons";
-import { TextArea } from "../../lib/TextField";
+import { TextArea, TextInput } from "../../lib/TextField";
 
 // Keep advisories visible during local review, scoped to this open file.
 export const CatalogWithdrawals = createContext<() => readonly Withdrawal[] | undefined>();
 
-export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean }) {
+export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean; publisherKey?: string }) {
   const entries = useContext(CatalogWithdrawals);
-  return <Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item))}>
+  return <Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item, props.publisherKey))}>
     <span class="ec-warning">{props.rollback
       ? tr("The open catalog marks rollback copy %1 as withdrawn.", props.item.manifest.version)
       : tr("The open catalog marks version %1 as withdrawn.", props.item.manifest.version)}</span>
   </Show>;
 }
 
+export function PublisherKey(props: { value: string }) {
+  return <div class="ec-key">
+    <span>{tr("Publisher public key")}</span>
+    <code dir="ltr">{props.value}</code>
+  </div>;
+}
+
 export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimReview(): () => boolean }) {
   const [draft, setDraft] = createSignal<string>();
+  const [key, setKey] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
+  const signed = () => key() !== undefined;
+  const blocked = () => busy() || (signed() && !validPublisherKey(key()));
+  const saved = createMemo(() => packages.snapshot()?.packages.filter(item => item.publisherKey) ?? []);
   let input!: HTMLInputElement;
   let alive = true;
   onCleanup(() => { alive = false; });
 
   async function review(source: Blob | string) {
-    if (busy() || !alive) return;
+    if (blocked() || !alive) return;
+    const publicKey = key();
     const current = props.claimReview();
     setBusy(true);
     setFailed(false);
@@ -37,8 +49,8 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
       const text = typeof source === "string" ? source
         : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await source.arrayBuffer());
       if (!alive || !current()) return;
-      const file = await readCatalogFile(text);
-      if (alive && current()) props.open(file);
+      const file = await readCatalogFile(text, publicKey);
+      if (alive && current() && key() === publicKey) props.open(file);
     } catch {
       if (alive && current()) setFailed(true);
     } finally { if (alive) setBusy(false); }
@@ -46,21 +58,51 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
 
   return <div class="ec-picker">
     <div class="ec-contents">
-      <input ref={input} hidden type="file" accept=".json,application/json" disabled={busy()}
+      <input ref={input} hidden type="file" accept=".json,application/json" disabled={blocked()}
         onChange={event => {
           const picked = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
           if (picked) void review(picked);
         }} />
-      <button type="button" class="btn small" disabled={busy()} onClick={() => input.click()}>
+      <button type="button" class="btn small" disabled={blocked()} onClick={() => input.click()}>
         <Icon name="file-text" size={15} />{tr("Open catalog file…")}
       </button>
       <button type="button" class="btn small" disabled={busy()} aria-expanded={draft() !== undefined}
         onClick={() => { setFailed(false); setDraft(draft() === undefined ? "" : undefined); }}>
         {draft() === undefined ? tr("Paste catalog JSON…") : tr("Cancel")}
       </button>
+      <button type="button" class="btn small ec-signed" disabled={busy()} aria-pressed={signed()}
+        onClick={() => { setFailed(false); setKey(signed() ? undefined : ""); }}>
+        {tr("Signed catalog")}
+      </button>
       <Show when={busy()}><span role="status">{tr("Checking…")}</span></Show>
     </div>
+    <Show when={signed()}>
+      <div class="ec-publisher">
+        <strong>{tr("Publisher public key")}</strong>
+        <p>{tr("Get the Ed25519 public key from a trusted source separate from the catalog. Paste 64 lowercase hexadecimal characters.")}</p>
+        <TextInput class="field mono" type="text" aria-label={tr("Publisher public key")} dir="ltr"
+          autocomplete="off" spellcheck={false} disabled={busy()} value={key()}
+          aria-invalid={!!key() && !validPublisherKey(key())}
+          onInput={event => {
+            setFailed(false);
+            const field = event.currentTarget;
+            if (field.value.length > 128) field.value = "";
+            setKey(field.value.trim());
+          }} />
+        <Show when={saved().length}>
+          <div class="ec-contents">
+            {tr("Reuse the key saved for")}
+            <For each={saved()}>{item =>
+              <button type="button" class="btn small" data-publisher-package={item.manifest.id}
+                disabled={busy()} onClick={() => { setFailed(false); setKey(item.publisherKey); }}>
+                <bdi dir="ltr">{item.manifest.id}</bdi>
+              </button>
+            }</For>
+          </div>
+        </Show>
+      </div>
+    </Show>
     <Show when={draft() !== undefined}>
       <TextArea class="field mono" aria-label={tr("Catalog JSON")} spellcheck={false} disabled={busy()}
         value={draft()} onInput={event => {
@@ -70,10 +112,13 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
           setFailed(oversized);
           setDraft(field.value);
         }} />
-      <button type="button" class="btn small primary" disabled={busy() || !draft()?.trim()}
+      <button type="button" class="btn small primary" disabled={blocked() || !draft()?.trim()}
         onClick={() => void review(draft()!)}>{tr("Review catalog")}</button>
     </Show>
-    <Show when={failed()}><p role="alert">{tr("Could not verify this catalog. Choose a valid UTF-8 catalog file up to 256 KiB.")}</p></Show>
+    <Show when={failed()}><p role="alert">{signed()
+      ? tr("Could not verify the signed catalog. Check the public key and file. No packages were changed.")
+      : <>{tr("Could not verify this catalog. Choose a valid UTF-8 catalog file up to 256 KiB.")}{" "}
+        {tr("For a signed file, select Signed catalog and enter the public key first.")}</>}</p></Show>
   </div>;
 }
 

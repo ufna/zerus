@@ -22,6 +22,10 @@ function sample(version: string) {
 }
 const external = sample("1.0.0");
 const catalog = { schema: 1, kind: "zerus-extension-catalog", namespace: "orbit", packages: [external], withdrawn: [] };
+const publisherKey = "ab12".repeat(16);
+const signed = (file: object) => JSON.stringify({
+  schema: 1, kind: "zerus-signed-catalog", catalog: file, signature: "c".repeat(128),
+}, null, 2);
 const preview = (id: string) => id === external.manifest.id ? external :
   { manifest: entry(id).manifest, digest: entry(id).reference.digest };
 const installed = (id: string): InstalledPackage => ({ ...preview(id), enabled: false, previous: null, source: "local" });
@@ -40,11 +44,19 @@ function click(root: Element, label: string) {
   if (!button || button.disabled) throw new Error("Missing action " + label);
   button.click();
 }
+function field(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+function signedPicker() {
+  const picker = host.querySelector<HTMLElement>(".ec-picker")!;
+  click(picker, "Signed catalog");
+  expect(picker.querySelector("button[aria-pressed=true]")?.textContent).toBe("Signed catalog");
+  return picker.querySelector<HTMLInputElement>('input[type=text][aria-label="Publisher public key"]')!;
+}
 function paste(text: string) {
   click(host, "Paste catalog JSON…");
-  const area = host.querySelector<HTMLTextAreaElement>(".ec-picker textarea")!;
-  area.value = text;
-  area.dispatchEvent(new Event("input", { bubbles: true }));
+  field(host.querySelector<HTMLTextAreaElement>(".ec-picker textarea")!, text);
   click(host, "Review catalog");
 }
 function choose(file: File) {
@@ -65,7 +77,13 @@ async function mount(initial: InstalledPackage[] = []) {
     if (name !== "extension_package_change") throw new Error(name);
     const change: PackageChange = payload.change;
     writes.push(change);
-    snapshot = { packages: [{ ...installed(change.id), enabled: change.action === "enable" }], revision: snapshot.revision + 1 };
+    const prior = snapshot.packages.find(p => p.manifest.id === change.id);
+    const key = change.proof?.publicKey ?? prior?.publisherKey;
+    const item = installed(change.id);
+    if (key) item.publisherKey = key;
+    if (prior && change.action === "update") item.previous = { manifest: prior.manifest, digest: prior.digest };
+    item.enabled = change.action === "enable";
+    snapshot = { packages: [item], revision: snapshot.revision + 1 };
     return snapshot;
   });
   document.body.append(host);
@@ -345,5 +363,138 @@ it("rejects malformed UTF-8 before IPC and never opens a superseded catalog over
   expect(dialog()?.querySelector("textarea")).toBeTruthy();
   expect(host.querySelector(".ec-file")).toBeNull();
   expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  expect(writes).toEqual([]);
+});
+
+it("pins the signed file and separate key through confirmation, then enables without resending the proof", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  field(signedPicker(), publisherKey);
+  const proof = { text: signed(catalog), publicKey: publisherKey };
+  ipc.invoke.mockResolvedValueOnce(catalog);
+  paste(proof.text);
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(ipc.invoke.mock.calls).toEqual([
+    ["extension_packages_list"], ["extension_signed_catalog_preview", proof],
+  ]);
+  const file = host.querySelector(".ec-file")!;
+  expect(file.textContent).toContain("Signature verified");
+  expect(file.textContent).toContain(publisherKey);
+  expect(file.textContent).not.toContain("Publisher unverified");
+  click(listing(), "Review installation…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(publisherKey));
+  const { manifest, digest } = external;
+  const text = JSON.stringify(manifest);
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_package_preview", { text });
+  expect(dialog().textContent).toContain(digest);
+  expect(writes).toEqual([]);
+  click(dialog(), "Install");
+  await vi.waitFor(() => expect(listing().textContent).toContain("Installed, disabled"));
+  expect(writes).toStrictEqual([{ action: "install", id: manifest.id, text, digest, revision: 1, proof }]);
+  click(listing(), "Review and enable…");
+  click(dialog(), "Enable");
+  await vi.waitFor(() => expect(listing().querySelector("[data-status=ready]")).toBeTruthy());
+  expect(writes[1]).toStrictEqual({ action: "enable", id: manifest.id, current: digest, revision: 2 });
+  expect(packages.snapshot()?.packages[0].publisherKey).toBe(publisherKey);
+  click(listing(), "Manage");
+  expect(host.querySelector(".pkg-installed")?.textContent).toContain("Signed package");
+  expect(host.querySelector(".pkg-installed")?.textContent).toContain(publisherKey);
+});
+
+it("requires a well-formed key before preview and never retries a signature failure as an ordinary catalog", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  const key = signedPicker();
+  const text = signed(catalog);
+  click(host, "Paste catalog JSON…");
+  field(host.querySelector<HTMLTextAreaElement>(".ec-picker textarea")!, text);
+  const review = host.querySelector<HTMLButtonElement>(".ec-picker .primary")!;
+  expect(review.disabled).toBe(true);
+  field(key, publisherKey.toUpperCase());
+  expect(review.disabled).toBe(true);
+  expect(host.querySelector<HTMLInputElement>(".ec-picker input[type=file]")?.disabled).toBe(true);
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+  field(key, publisherKey);
+  expect(review.disabled).toBe(false);
+  ipc.invoke.mockRejectedValueOnce("private parser details");
+  review.click();
+  await vi.waitFor(() => expect(host.querySelector(".ec-picker [role=alert]")?.textContent)
+    .toContain("Could not verify the signed catalog"));
+  expect(host.textContent).not.toContain("private parser details");
+  expect(host.querySelector(".ec-file")).toBeNull();
+  expect(key.value).toBe(publisherKey);
+  expect(ipc.invoke.mock.calls).toEqual([
+    ["extension_packages_list"], ["extension_signed_catalog_preview", { text, publicKey: publisherKey }],
+  ]);
+  expect(writes).toEqual([]);
+});
+
+it("reuses a saved key for an update and shows matching signed withdrawals on current and rollback copies", async () => {
+  const current = sample("0.3.0"), previous = sample("0.2.0");
+  const writes = await mount([{ ...current, previous, enabled: true, source: "local", publisherKey }]);
+  filter("catalog").click();
+  const key = signedPicker();
+  expect(key.value).toBe("");
+  host.querySelector<HTMLButtonElement>('[data-publisher-package="orbit.sample"]')!.click();
+  expect(key.value).toBe(publisherKey);
+  const withdrawn = [current, previous].map(({ manifest, digest }) => ({ id: manifest.id, version: manifest.version, digest }));
+  const file = { ...catalog, withdrawn };
+  const proof = { text: signed(file), publicKey: publisherKey };
+  ipc.invoke.mockResolvedValueOnce(file);
+  choose(new File([proof.text], "signed.json"));
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_signed_catalog_preview", proof);
+  const matches = [...host.querySelectorAll<HTMLElement>(".ec-withdrawals [data-match]")];
+  expect(matches.map(el => el.dataset.match)).toEqual(["current", "previous"]);
+  click(matches[0], "Manage");
+  expect([...host.querySelectorAll(".pkg-installed .ec-warning")].map(el => el.textContent)).toEqual([
+    "The open catalog marks version 0.3.0 as withdrawn.",
+    "The open catalog marks rollback copy 0.2.0 as withdrawn.",
+  ]);
+  click(host, "Roll back…");
+  expect(dialog().textContent).toContain("The open catalog marks version 0.2.0 as withdrawn.");
+  click(dialog(), "Cancel");
+  filter("catalog").click();
+  click(listing(), "Review update…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(publisherKey));
+  expect(writes).toEqual([]);
+  click(dialog(), "Update");
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(writes).toStrictEqual([{ action: "update", id: external.manifest.id, text: JSON.stringify(external.manifest),
+    current: current.digest, digest: external.digest, revision: 1, proof }]);
+});
+
+it.each(["unsigned", "another key"])("offers only Manage for a bound package from a catalog with %s", async kind => {
+  const previous = sample("0.2.0");
+  const writes = await mount([{ ...installed(external.manifest.id), previous, publisherKey }]);
+  filter("catalog").click();
+  const file = { ...catalog, withdrawn: [
+    { id: previous.manifest.id, version: previous.manifest.version, digest: previous.digest },
+  ] };
+  if (kind === "another key") field(signedPicker(), "b".repeat(64));
+  ipc.invoke.mockResolvedValueOnce(file);
+  paste(kind === "unsigned" ? JSON.stringify(file) : signed(file));
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(listing().textContent).toContain("Different publisher key");
+  expect([...listing().querySelectorAll("button")].map(b => b.textContent)).toEqual(["Manage"]);
+  expect(host.querySelector(".ec-withdrawals [data-match]")?.getAttribute("data-match")).toBe("absent");
+  click(listing(), "Manage");
+  expect(host.querySelector(".pkg-installed .ec-warning")).toBeNull();
+  expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  expect(writes).toEqual([]);
+});
+
+it("keeps local group editing and manual package imports from updating a bound package", async () => {
+  const writes = await mount([{ ...sample("0.9.0"), previous: null, enabled: true, source: "local", publisherKey }]);
+  filter("packages").click();
+  const local = host.querySelector(".pkg-installed")!;
+  expect(local.textContent).toContain("Signed package");
+  expect(local.textContent).not.toContain("Edit groups…");
+  click(host, "Import JSON…");
+  field(dialog().querySelector("textarea")!, JSON.stringify(external.manifest));
+  click(dialog(), "Review package");
+  await vi.waitFor(() => expect(dialog().querySelector("[role=alert]")?.textContent).toMatch(/signed catalog/i));
+  expect(dialog().textContent).not.toContain("Edit groups…");
+  expect([...dialog().querySelectorAll("button")].map(b => b.textContent)).not.toContain("Update");
   expect(writes).toEqual([]);
 });

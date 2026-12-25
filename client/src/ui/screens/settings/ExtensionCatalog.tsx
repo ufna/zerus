@@ -7,7 +7,7 @@ import { comparePackage, type ProfilePackage } from "../../../extensions/profile
 import { tr } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Icon } from "../../lib/icons";
-import { CatalogFilePicker, WithdrawalList } from "./CatalogFile";
+import { CatalogFilePicker, PublisherKey, WithdrawalList } from "./CatalogFile";
 import { CatalogPackageAction, PackageImport } from "./ExtensionPackages";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { permissionLabel, statusLabel } from "./ProfilePackages";
@@ -101,7 +101,12 @@ function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimRev
   const bundled = "kind" in entry;
   const id = entry.reference.id;
   const comparison = createMemo(() => comparePackage(entry.reference, packages.snapshot()));
+  const conflict = () => {
+    const installed = comparison().installed;
+    return !!installed && installed.publisherKey !== (bundled ? undefined : entry.proof?.publicKey);
+  };
   const label = () => {
+    if (conflict()) return tr("Different publisher key");
     const state = comparison();
     if (state.status === "missing") return tr("Available");
     if (state.status === "ready") return tr("Enabled");
@@ -114,8 +119,8 @@ function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimRev
       <span class="ec-mark"><Icon name={icon(bundled ? entry.manifest : entry.item.manifest)} size={19} /></span>
       <h4>{bundled ? tr(entry.title) : <bdi dir="ltr">{id}</bdi>}</h4>
       <Show when={packages.snapshot()}>
-        <span class="ec-state" data-status={comparison().status}
-          classList={{ "ec-on": comparison().status === "ready" }} role="status">{label()}</span>
+        <span class="ec-state" data-status={conflict() ? "different" : comparison().status}
+          classList={{ "ec-on": !conflict() && comparison().status === "ready" }} role="status">{label()}</span>
       </Show>
     </header>
     <div class="ec-contents">
@@ -124,6 +129,9 @@ function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimRev
     </div>
     <p>{bundled ? tr(entry.description) : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
     <Permissions references={[entry.reference]} />
+    <Show when={conflict()}>
+      <p class="ec-warning">{tr("This offer cannot replace the installed package. Check the original source in Local packages.")}</p>
+    </Show>
     <Show when={packages.supported()}>
       <footer>
         <CatalogPackageAction entry={entry} claimReview={props.claimReview} />
@@ -162,7 +170,15 @@ export function ExtensionCatalog(props: {
             {tr("Close catalog")}
           </button>
         </header>
-        <p>{tr("Publisher unverified. Check the source, permissions and SHA-256 before installing or updating. Packages start disabled.")}</p>
+        <Show when={file.publisherKey} fallback={
+          <p>{tr("Publisher unverified. Check the source, permissions and SHA-256 before installing or updating. Packages start disabled.")}</p>
+        }>{key =>
+          <div class="ec-publisher">
+            <strong class="ec-on">{tr("Signature verified")}</strong>
+            <p>{tr("Check that this key belongs to the publisher and the catalog is current. Review permissions before installing.")}</p>
+            <PublisherKey value={key()} />
+          </div>
+        }</Show>
         <Show when={file.withdrawn.length}>
           <WithdrawalList entries={file.withdrawn} manage={props.manage} />
         </Show>

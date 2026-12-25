@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { copyVerbatim } from "../../../bridge";
 import {
-  KitPackageError, MAX_KIT_BYTES, canExportKit, exportKitFile, readExtensionKit, type ExtensionKit,
+  KitPackageError, MAX_KIT_BYTES, canExportKit, exportKitFile, needsSignedCatalog, readExtensionKit, type ExtensionKit,
 } from "../../../extensions/extensionKits";
 import {
   currentReferencesAvailable, exportProfileFile, profileLibraries, removeProfile, reviewProfile, saveProfile, type ProfileReview,
@@ -356,7 +356,9 @@ export function ExtensionProfiles(props: { close(): void; initial?: ExtensionKit
           <h3><bdi>{profile.name}</bdi></h3>
           <ProfilePackages requirements={profile.packages} mode="export" />
           <Show when={!canExportKit(profile) && !packages.saving()}>
-            <p class="ep-hint" role="status">{tr("Install the exact versions shown above to export this kit. Packages can stay disabled.")}</p>
+            <p class="ep-hint" role="status">{needsSignedCatalog(profile)
+              ? tr("A kit cannot preserve publisher signatures. Export the profile and share the original signed catalog separately.")
+              : tr("Install the exact versions shown above to export this kit. Packages can stay disabled.")}</p>
           </Show>
         </div>
         <div class="dlg-foot">

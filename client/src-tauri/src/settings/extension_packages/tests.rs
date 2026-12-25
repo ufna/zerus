@@ -1,3 +1,5 @@
+mod publisher;
+
 use super::*;
 use serde_json::{json, Value};
 use std::fs;
@@ -7,6 +9,10 @@ use zerus_client_core::fsx;
 const EXAMPLE: &str = include_str!("../../../../src/extensions/examples/fleet-review.json");
 const GROUPS: &str = include_str!("../../../../src/extensions/examples/activity-groups.json");
 const ID: &str = "studio.fleet-review";
+
+// Catalog tests share one worker slot. The three kit export tests can
+// occupy the other three concurrently and the production pool never queues.
+static CATALOG_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn sample() -> Value {
     serde_json::from_str(EXAMPLE).unwrap()
@@ -110,6 +116,7 @@ fn lifecycle_is_explicit_pinned_and_durable_with_only_one_rollback() {
 
 #[test]
 fn catalog_withdrawal_keeps_the_installed_copy_until_explicit_disable_and_rollback() {
+    let _slot = CATALOG_TEST.lock().unwrap();
     let temp = TempDir::new().unwrap();
     let store = Packages::new(temp.path(), false);
     let text = EXAMPLE.replace(ID, "orbit.fleet-review");
@@ -255,7 +262,12 @@ fn check_full_store(mut full: Value) {
         change(&store, package(EXAMPLE, 32, None)),
         Err(Error::Limit)
     );
-    assert_eq!(store.read().unwrap().packages.len(), MAX_PACKAGES);
+    let mut snapshot = store.read().unwrap();
+    assert_eq!(snapshot.packages.len(), MAX_PACKAGES);
+    for package in &mut snapshot.packages {
+        package.publisher_key = Some("a".repeat(64));
+    }
+    assert!(snapshot.encode().unwrap().len() <= LIMIT);
 }
 
 #[test]
