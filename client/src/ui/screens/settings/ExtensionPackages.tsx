@@ -1,5 +1,6 @@
 import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { copyVerbatim } from "../../../bridge";
+import background from "../../../extensions/examples/background.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import {
   MAX_PACKAGE_BYTES, metricLabel, packages, usePackages,
@@ -25,8 +26,14 @@ function Details(props: { item: PackagePreview }) {
   const manifest = () => props.item.manifest;
   return <div class="pkg-details">
     <strong>{manifest().id}</strong> <span class="chip">{manifest().version}</span>
-    <p>{tr("Overview totals for all computers")}</p>
-    <ul><For each={manifest().contributes}>{c => <li>{metricLabel(c.query)}</li>}</For></ul>
+    <Show when={manifest().contributes.some(c => c.slot === "overview.metric/1")}>
+      <p>{tr("Overview totals for all computers")}</p>
+      <ul><For each={manifest().contributes}>{c => c.slot === "overview.metric/1" && <li>{metricLabel(c.query)}</li>}</For></ul>
+    </Show>
+    <Show when={manifest().contributes.some(c => c.slot === "sessions.view/1")}>
+      <p>{tr("Session views in the current selection")}</p>
+      <ul><li>{tr("Background sessions on connected computers")}</li></ul>
+    </Show>
     <details><summary>{tr("Package fingerprint")}</summary><code>SHA-256 {props.item.digest}</code></details>
   </div>;
 }
@@ -122,6 +129,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
           <input ref={picker} type="file" accept=".json,application/json" hidden disabled={busy()}
             onChange={event => choose(event.currentTarget.files?.[0])} />
           <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
+          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
         </Actions>
         <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
           value={text()} onInput={event => edit(event.currentTarget.value)} />
@@ -130,7 +138,7 @@ function PackageDialog(props: { intent: Intent; close(): void }) {
           <p>{tr("Replacing installed version %1", v())}</p>}</Show>
         <Details item={r().item} />
         <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
-          tr("Starts disabled. Enabling only shows these totals in Overview. Packages cannot run code or read messages.")}</p>
+          tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}</p>
       </>}</Show>
       <Show when={error() || (stale() && !busy())}>
         <p class="notice danger" role="alert">{error() || message("stale")}</p>
@@ -172,7 +180,7 @@ export function LocalPackages() {
     } catch { setError(tr("Could not copy the package.")); }
   }
   return <Group anchor="extension-packages" title={trNoop("Local packages")}
-    hint={packages.supported() ? trNoop("Add counters to Overview using a JSON file. You can try the example before creating your own.")
+    hint={packages.supported() ? trNoop("Add Overview counters and session views using JSON. Try an example or import your own package.")
       : trNoop("Open the desktop app to manage local packages.")}>
     <Show when={packages.supported()}>
       <Actions>

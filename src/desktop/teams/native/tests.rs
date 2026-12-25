@@ -40,15 +40,35 @@ fn native_arguments_preserve_launch_identity_account_and_role_choices() {
     }
 }
 #[test]
+fn team_effort_without_a_model_uses_one_native_pair() {
+    let mut p = plan_fixture();
+    p.model.clear();
+    p.effort = r#"a"b"#.into();
+    let tree = Worktree {
+        path: p.placement.destination.clone(),
+        ownership_nonce: "nonce".into(),
+    };
+    for (agent, flag, value) in [
+        ("codex", "-c", r#"model_reasoning_effort="a\"b""#),
+        ("claude", "--effort", r#"a"b"#),
+    ] {
+        p.agent = agent.into();
+        let args = arguments::launch(&p, &tree).unwrap();
+        assert_eq!(&args[args.len() - 3..], ["--", flag, value]);
+    }
+}
+#[test]
 fn unsupported_native_choices_are_refused_instead_of_ignored() {
     let mut p = plan_fixture();
     let tree = Worktree {
         path: p.placement.destination.clone(),
         ownership_nonce: "nonce".into(),
     };
-    p.agent = "kimi".into();
     p.effort = "high".into();
-    assert!(arguments::launch(&p, &tree).is_err());
+    for agent in ["kimi", "agy", "unknown"] {
+        p.agent = agent.into();
+        assert!(arguments::launch(&p, &tree).is_err());
+    }
     p.agent = "dsh".into();
     p.effort.clear();
     p.model = "fixture-model".into();

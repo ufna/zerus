@@ -258,6 +258,7 @@ pub(crate) mod waits;
 pub(crate) mod inspect_summary;
 pub(crate) mod watch_source;
 mod activity_pages;
+pub(crate) use activity_pages::summary::activity_summary;
 mod search;
 pub(crate) mod search_index;
 pub(crate) mod session_graph;

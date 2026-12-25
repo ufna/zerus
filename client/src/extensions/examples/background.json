@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "studio.background",
+  "version": "0.1.0",
+  "requires": {
+    "extensions": 1,
+    "features": [
+      "overview.metric/1",
+      "sessions.view/1",
+      "overview.attention/1",
+      "sessions.background/1"
+    ]
+  },
+  "contributes": [
+    {
+      "id": "pending",
+      "slot": "overview.metric/1",
+      "query": "overview.attention/1",
+      "scope": "selection"
+    },
+    {
+      "id": "jobs",
+      "slot": "sessions.view/1",
+      "query": "sessions.background/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": [
+    "overview.attention.read/1",
+    "sessions.view.render/1"
+  ]
+}

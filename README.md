@@ -114,8 +114,9 @@ All eleven switches default to on. Processes and Teams still require their
 own opt-ins. Hiding a feature preserves active work and stored history.
 
 Try **Local packages → Import JSON… → Load example** to customize Overview
-with aggregate counters. Review the data requested, install, then enable the
-package. You can copy the JSON, edit it and share it with another device.
+with aggregate counters. **Background view example** adds a Sessions filter
+alongside an Overview counter. Review the requested features, install, then
+enable the package. You can copy the JSON, edit it and share it with another device.
 [Package format, built-in contracts and lifecycle](docs/extensions.md).
 
 ### Voice control across agents and devices

@@ -117,6 +117,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] analytics --json   private bounded computer analytics (JSON stdin)
        hgs [@host] analytics --json --token-report   read-only token bins (token-report-v1)
        hgs analytics --json --token-usage   local token usage (JSON stdin; usage-defaults-v1)
+       hgs analytics --json --activity-summary   local retained Activity counts (JSON stdin: schema 1, name, optional session_id and checkpoint)
        hgs [@host] mobile phones|invite|revoke-phone <id> [--workspace ID --server URL] --json   phones paired through this mobile connection
        Speech profile management v1
        hgs [@host] cursor <folder> --new [-n name] [-d] [--account native-cursor|native-grok] [-- --model ID]
@@ -1069,6 +1070,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     let forwarding = !target.is_empty() && !config.is_self(&target);
     let explicit_client = client.is_some();
     let client = client.unwrap_or_else(|| "local".to_owned());
+    if command == "analytics" && has(args, "--activity-summary") && (guarded || client != "local") {
+        return Err(Error::new(1, "Activity summaries are local only"));
+    }
     if retired_agy_route(command, args, forwarding) {
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
@@ -2601,6 +2605,11 @@ fn remote_via(
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
     // Every route to another computer passes here, before any ssh is built.
+    if routed_words(command, args)
+        .is_some_and(|(verb, words)| verb == "analytics" && has(words, "--activity-summary"))
+    {
+        return Err(Error::new(1, "Activity summaries are local only"));
+    }
     if routed_words(command, args)
         .is_some_and(|(verb, words)| verb == "team" && crate::teams::mutation(words))
     {

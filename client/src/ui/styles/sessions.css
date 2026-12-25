@@ -424,6 +424,7 @@
 }
 
 @layer components {
+  .filter-chips .session-view { flex: 0 1 auto; gap: 6px; padding-inline: 8px; }
   .filter-chips { display: flex; flex-wrap: wrap; gap: 5px; }
   .fchip-sel { display: inline-flex; align-items: center; gap: 4px; height: 22px; max-width: 170px; padding: 0 6px 0 8px; border-radius: var(--z-radius-md); font-size: var(--fs-xs); }
   .search-results { contain: none; display: flex; flex-direction: column; gap: 2px; margin-top: 0; }

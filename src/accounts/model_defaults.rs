@@ -1,5 +1,6 @@
 //! Per-account launch choices. Native configuration and running sessions stay owned by the agent.
 use super::*;
+use crate::providers::{defaults, launch, safe_scalar};
 use std::io::Read;
 use serde_json::value::RawValue;
 
@@ -56,29 +57,17 @@ const DSH_EFFORTS: [&str; 4] = ["off", "low", "high", "max"];
 fn valid_effort(provider: &str, effort: &str) -> bool {
     effort.is_empty()
         || match provider {
-            "codex" if effort == "persistent" => true,
-            "codex" | "claude" => [
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-            ]
-            .contains(&effort),
             "dsh" => DSH_EFFORTS.contains(&effort),
-            "agy" => ["low", "medium", "high", "xhigh", "max"].contains(&effort),
-            _ => false,
+            _ => launch::get(provider).is_some_and(|options| options.valid_account_effort(effort)),
         }
 }
 /// DeepSeek selects a native route as `provider/model`, with exactly one slash.
 fn valid_model(provider: &str, model: &str) -> bool {
-    safe(model)
+    safe_scalar(model)
         && (provider != "dsh"
             || model.split_once('/').is_some_and(|(route, id)| {
                 !route.is_empty() && !id.is_empty() && !id.contains('/')
             }))
-}
-fn safe(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 120
-        && !value.starts_with('-')
-        && !value.chars().any(char::is_control)
 }
 fn provider_for<'a>(catalog: &'a Catalog, id: &'a str) -> Option<&'a str> {
     if id == crate::cursor::GROK { return Some("cursor"); }
@@ -134,58 +123,21 @@ pub(super) fn describe(row: &mut Value, catalog: &Catalog) {
     project(row, catalog, &id, "model_defaults");
 }
 fn native(provider: &str, home: &Path) -> Defaults {
-    let mut text = String::new();
-    let name = if matches!(provider, "claude" | "agy") {
-        "settings.json"
-    } else {
-        "config.toml"
+    let Some(reader) = defaults::get(provider) else {
+        return Defaults::default();
     };
-    if fs::File::open(home.join(name))
+    let mut text = String::new();
+    if fs::File::open(home.join(reader.file))
         .and_then(|f| f.take(1024 * 1024 + 1).read_to_string(&mut text))
         .is_err()
         || text.len() > 1024 * 1024
     {
         return Defaults::default();
     }
-    if matches!(provider, "claude" | "agy") {
-        let data: Value = serde_json::from_str(&text).unwrap_or_default();
-        return Defaults {
-            model: data["model"]
-                .as_str()
-                .filter(|v| safe(v))
-                .unwrap_or_default()
-                .into(),
-            effort: data["effortLevel"]
-                .as_str()
-                .filter(|v| safe(v))
-                .unwrap_or_default()
-                .into(),
-        };
-    }
-    let Ok(data) = text.parse::<toml_edit::DocumentMut>() else {
-        return Defaults::default();
-    };
-    let profile = data.get("profile").and_then(|v| v.as_str());
-    let get = |key: &str| {
-        profile
-            .filter(|_| provider == "codex")
-            .and_then(|p| data.get("profiles")?.get(p)?.get(key)?.as_str())
-            .or_else(|| data.get(key).and_then(|v| v.as_str()))
-            .filter(|v| safe(v))
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let native = (reader.decode)(&text);
     Defaults {
-        model: get(if provider == "kimi" {
-            "default_model"
-        } else {
-            "model"
-        }),
-        effort: get(if provider == "kimi" {
-            "default_reasoning_effort"
-        } else {
-            "model_reasoning_effort"
-        }),
+        model: native.model,
+        effort: native.effort,
     }
 }
 pub(super) fn inspect(config: &Config, id: &str) -> Result<Value> {
@@ -291,7 +243,7 @@ pub(super) fn set(config: &Config, args: &[String], dry: bool) -> Result<Value> 
     list(config)
 }
 fn effort_supported(provider: &str) -> bool {
-    ["codex", "claude", "dsh", "agy"].contains(&provider)
+    provider == "dsh" || launch::get(provider).is_some()
 }
 /// The account's model catalog. DeepSeek's comes from the resident host's
 /// read-only catalog method; reading Accounts never starts a host.
@@ -386,22 +338,54 @@ fn apply_argv(provider: &str, defaults: &Defaults, argv: &mut Vec<String>) {
         v.split('=').next() == Some("--effort")
             || config_value(i, v).as_deref() == Some("model_reasoning_effort")
     });
-    let mut values = vec!["--model".into(), defaults.model.clone()];
-    if !defaults.effort.is_empty() && !explicit_effort {
-        if provider == "codex" {
-            values.extend([
-                "-c".into(),
-                format!("model_reasoning_effort=\"{}\"", defaults.effort),
-            ]);
-        } else if matches!(provider, "claude" | "agy") {
-            values.extend(["--effort".into(), defaults.effort.clone()]);
-        }
+    let mut values = Vec::from(launch::model(&defaults.model));
+    if let Some(options) =
+        launch::get(provider).filter(|_| !defaults.effort.is_empty() && !explicit_effort)
+    {
+        values.extend(options.effort(&defaults.effort));
     }
     argv.splice(at..at, values);
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_defaults_select_the_exact_file_and_profile_before_validation() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let settings = home.path().join("settings.json");
+        fs::write(&config, r#"
+model = "root"
+model_reasoning_effort = "high"
+default_model = "kimi-root"
+default_reasoning_effort = "low"
+profile = "chosen"
+[profiles.other]
+model = "other"
+[profiles.chosen]
+model = "chosen-model"
+model_reasoning_effort = true
+default_model = "ignored"
+"#).unwrap();
+        fs::write(&settings, r#"{"model":"json-model","effortLevel":"max","env":{"model":"ignored"}}"#).unwrap();
+        let read = |provider| {
+            let value = native(provider, home.path());
+            (value.model, value.effort)
+        };
+        assert_eq!(read("codex"), ("chosen-model".into(), "high".into()));
+        assert_eq!(read("kimi"), ("kimi-root".into(), "low".into()));
+        for provider in ["claude", "agy"] {
+            assert_eq!(read(provider), ("json-model".into(), "max".into()));
+        }
+        assert_eq!(read("unknown"), Default::default());
+        fs::write(config, "model='root'\nprofile='p'\n[profiles.p]\nmodel='--unsafe'\nmodel_reasoning_effort='high'").unwrap();
+        assert_eq!(read("codex"), (String::new(), "high".into()));
+        fs::write(&settings, format!(r#"{{"model":"oversize"}}{}"#, " ".repeat(1024 * 1024))).unwrap();
+        assert_eq!(read("claude"), Default::default());
+        fs::write(settings, "{").unwrap();
+        assert_eq!(read("claude"), Default::default());
+    }
+
     #[test]
     fn persistent_is_a_codex_only_default() {
         assert!(valid_effort("codex", "persistent"));
@@ -506,6 +490,17 @@ mod tests {
             apply_argv(provider, &defaults, &mut argv);
             assert_eq!(&argv[1..3], ["--model", "fixture-model"]);
             assert_eq!(&argv[argv.len() - 3..], ["--", "--model", "prompt-only"]);
+            let expected = if provider == "codex" {
+                ["-c", r#"model_reasoning_effort="high""#]
+            } else {
+                ["--effort", "high"]
+            };
+            assert_eq!(&argv[3..5], expected);
+            for flag in ["--effort=low", "-cmodel_reasoning_effort=low", "--config=model_reasoning_effort=low"] {
+                let mut argv = vec![provider.into(), flag.into()];
+                apply_argv(provider, &defaults, &mut argv);
+                assert_eq!(argv, [provider, flag, "--model", "fixture-model"]);
+            }
             for explicit in [
                 vec!["--model", "explicit"],
                 vec!["-m=explicit"],

@@ -14,8 +14,9 @@ RUST = "1.100.1"
 PACKAGES = (
     "client/core",
     "crates/content-search", "crates/desktop-catalog", "crates/desktop-ledger",
-    "crates/desktop-migration", "crates/desktop-read-policy", "crates/file-lock",
-    "crates/freedesktop-notify", "crates/mobile-task-edit", "crates/presence-sampler",
+    "crates/desktop-migration", "crates/desktop-read-policy", "crates/extension-contract",
+    "crates/file-lock", "crates/freedesktop-notify", "crates/mobile-task-edit",
+    "crates/presence-sampler",
     "crates/replica", "crates/replica-ffi", "crates/team-plan", "crates/watch-protocol",
     "services/mobile/connector", "services/mobile/crypto", "services/mobile/relay",
     "services/mobile/workspace-tests",

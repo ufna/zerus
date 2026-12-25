@@ -46,7 +46,7 @@ export function ExtensionsSection() {
   return (
     <>
       <SectionHead title={trNoop("Extensions")}
-        intro={tr("Choose built-in features or add local Overview packages on this device.")} />
+        intro={tr("Choose built-in features or add local packages on this device.")} />
       <Show when={extensionsReady() && !settingsAvailable()}>
         <p class="set-foot" role="alert">{tr("Could not load preferences. Extensions are inactive until Zerus can read them on startup.")}</p>
       </Show>

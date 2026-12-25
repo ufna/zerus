@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use zerus_content_search::{Message, Role};
 
 mod legacy;
+pub(super) mod summary;
 #[cfg(test)]
 mod tests;
 
@@ -262,10 +263,13 @@ enum Purpose<'a> {
         cancel: &'a AtomicBool,
     },
     Search(&'a Regex),
+    Summary {
+        through: Option<i64>,
+    },
 }
 
-/// A cursor stays inside this grant. Only the owner can resume its durable
-/// index cursor, and only after checking the exact v1 source stamp above.
+/// A cursor stays inside this grant. Only the owner can resume an index or
+/// summary checkpoint, after checking the stamp for that purpose and source.
 pub(super) struct Grant<'a> {
     reader: &'a mut Journal,
     record: &'a Value,
@@ -291,11 +295,20 @@ const SEEK: &str = "SELECT seq FROM events INDEXED BY events_session
 const PREVIOUS: &str = "SELECT seq FROM events INDEXED BY events_session
     WHERE name=?1 AND conversation IS ?2 AND seq<=?3 ORDER BY seq DESC LIMIT ?4";
 
+// A summary can only receive fixed event categories. In particular it never
+// constructs a search message, even while the database snapshot is open.
+enum Delivery {
+    Search(Fact),
+    Summary(summary::Category),
+    Malformed,
+    Oversize,
+}
+
 struct Page {
     start: Option<i64>,
     expected: Option<i64>,
     receipt: Receipt,
-    rows: Vec<(i64, Fact)>,
+    rows: Vec<(i64, Delivery)>,
 }
 
 impl Grant<'_> {
@@ -332,6 +345,40 @@ impl Grant<'_> {
         records: usize,
         bytes: usize,
         mut consume: impl FnMut(Fact) -> PageResult<Ack>,
+    ) -> PageResult<Receipt> {
+        self.dispatch_rows(records, bytes, |row| match row {
+            Delivery::Search(fact) => consume(fact),
+            Delivery::Summary(_) => Err(ReadError::Unavailable),
+            Delivery::Malformed => consume(Fact::Malformed),
+            Delivery::Oversize => consume(Fact::Oversize),
+        })
+    }
+
+    fn dispatch_summary(
+        &mut self,
+        records: usize,
+        bytes: usize,
+        mut consume: impl FnMut(summary::Observation) -> Ack,
+    ) -> PageResult<Receipt> {
+        use summary::Observation;
+        if !matches!(self.purpose, Purpose::Summary { .. }) {
+            return Err(ReadError::Unavailable);
+        }
+        self.dispatch_rows(records, bytes, |row| {
+            Ok(consume(match row {
+                Delivery::Summary(kind) => Observation::Event(kind),
+                Delivery::Malformed => Observation::Malformed,
+                Delivery::Oversize => Observation::Oversize,
+                Delivery::Search(_) => return Err(ReadError::Unavailable),
+            }))
+        })
+    }
+
+    fn dispatch_rows(
+        &mut self,
+        records: usize,
+        bytes: usize,
+        mut consume: impl FnMut(Delivery) -> PageResult<Ack>,
     ) -> PageResult<Receipt> {
         self.active()?;
         let limit = records.min(PAGE_ROWS);
@@ -383,12 +430,20 @@ impl Grant<'_> {
         let reverse = matches!(self.purpose, Purpose::Search(_));
         let mut start = self.position;
         let mut receipt = Receipt::default();
+        let through = match &mut self.purpose {
+            Purpose::Summary { through } => {
+                let upper = *through.get_or_insert(newest);
+                receipt.gap = upper > newest;
+                upper
+            }
+            _ => i64::MAX,
+        };
         if let Some(seq) = start {
             if reverse {
                 // Appends do not move the upper boundary of a backwards read.
                 receipt.gap = seq > newest || seq < oldest;
             } else {
-                receipt.gap = seq > 0 && (seq > newest || seq.saturating_add(1) < oldest);
+                receipt.gap |= seq > 0 && (seq > newest || seq.saturating_add(1) < oldest);
                 if seq > newest {
                     start = Some(0);
                 }
@@ -434,7 +489,11 @@ impl Grant<'_> {
             if let Some(seek) = &mut seek {
                 let mut rows = seek.query(params![name, id.as_str(), bound, limit + 1])?;
                 while let Some(row) = rows.next()? {
-                    add(row.get::<_, i64>(0)?);
+                    let seq = row.get::<_, i64>(0)?;
+                    if seq > through {
+                        break;
+                    }
+                    add(seq);
                 }
             } else if let Some(legacy) = &self.reader.unindexed {
                 receipt.gap |= legacy.incomplete;
@@ -474,9 +533,9 @@ impl Grant<'_> {
             while let Some(row) = rows.next()? {
                 self.active()?;
                 let seq = row.get(0)?;
-                let fact = match row.get::<_, Option<usize>>(1)? {
-                    None => Fact::Malformed,
-                    Some(n) if n > row_bytes => Fact::Oversize,
+                let delivery = match row.get::<_, Option<usize>>(1)? {
+                    None => Delivery::Malformed,
+                    Some(n) if n > row_bytes => Delivery::Oversize,
                     Some(n) if n > left => {
                         expected = Some(seq);
                         exhausted_bytes = true;
@@ -486,11 +545,15 @@ impl Grant<'_> {
                     Some(n) => {
                         left -= n;
                         self.bytes += n;
-                        let payload = row.get_ref(2)?.as_blob().map_err(unavailable)?;
-                        project(self.record, &self.purpose, seq, payload)
+                        let bytes = row.get_ref(2)?.as_blob().map_err(unavailable)?;
+                        if matches!(self.purpose, Purpose::Summary { .. }) {
+                            summary::classify(bytes)
+                        } else {
+                            Delivery::Search(project(self.record, &self.purpose, seq, bytes))
+                        }
                     }
                 };
-                facts.push((seq, fact));
+                facts.push((seq, delivery));
             }
             // Only a legacy census can outlive its key snapshot.
             if facts.len() < keys.len() && !exhausted_bytes {
@@ -542,6 +605,7 @@ fn project(record: &Value, purpose: &Purpose<'_>, seq: i64, bytes: &[u8]) -> Fac
     event["seq"] = json!(seq);
     event["source"] = json!("journal");
     match purpose {
+        Purpose::Summary { .. } => Fact::Malformed,
         Purpose::Index { key, .. } => match message(key, event, role) {
             Some(message) if message.validate_metadata().is_ok() => Fact::Public(message, None),
             Some(_) => Fact::Malformed,

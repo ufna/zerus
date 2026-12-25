@@ -474,7 +474,7 @@ jobs:
           cargo +1.100.1 fmt --check --manifest-path crates/mobile-task-edit/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/mobile-task-edit/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/mobile-task-edit/Cargo.toml --target-dir target
-      # hgs and client/core take these by path, which builds them but never runs their tests.
+      # The CLI and desktop client build these path dependencies without running their tests.
       # Every Quick Cargo check shares target: compatible dependencies are built once.
       - name: Desktop crates (format, lints, tests)
         run: |
@@ -493,6 +493,9 @@ jobs:
           cargo +1.100.1 fmt --check --manifest-path crates/desktop-read-policy/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/desktop-read-policy/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/desktop-read-policy/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/extension-contract/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/extension-contract/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/extension-contract/Cargo.toml --target-dir target
           cargo +1.100.1 fmt --check --manifest-path crates/presence-sampler/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/presence-sampler/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/presence-sampler/Cargo.toml --target-dir target
