@@ -79,7 +79,8 @@ export const SECTIONS: readonly Section[] = [
     topic(trNoop("Microphone on this device"), "microphone"),
   ] },
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
-    topics: extensionIds.map(id => topic(extensions[id].label, id)),
+    topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
+      ...extensionIds.map(id => topic(extensions[id].label, id))],
   },
   { group: workspace, id: "sessions", label: trNoop("Sessions"), icon: "rows-3", component: SessionsSection, topics: [
     topic(trNoop("Expand the collapsed session list on hover"), "session-list"),

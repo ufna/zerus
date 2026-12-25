@@ -238,6 +238,19 @@ class SearchIndex(unittest.TestCase):
                        (identity["name"], identity["conversation_id"], json.dumps(event)))
         self.warm_source(messages=2)
         index = self.state / "content-search-v1/index.sqlite3"
+        # This fixture drives its own --index-catchup slices. Hold this
+        # private root's launch lock so the query cannot start a second
+        # writer or consume the requeued row before we observe it. Detached
+        # launch and contention are covered separately in test_search_recovery.
+        launch = (index.parent / "launch.lock").open("xb")
+        self.addCleanup(launch.close)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(launch.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            os.fchmod(launch.fileno(), 0o600)
+            fcntl.flock(launch, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for legacy_write in ["DELETE FROM activity_heads", "UPDATE input_cursors SET cursor=json_set(cursor,'$.seq',2)"]:
             with closing(sqlite3.connect(index)) as db, db:
                 self.assertEqual(db.execute("SELECT done FROM catalog_queue").fetchall(), [(1,)])
@@ -246,6 +259,9 @@ class SearchIndex(unittest.TestCase):
             self.assertEqual(blocked["results"], [])
             self.assertTrue(blocked["truncated"])
             self.assertEqual(blocked["unavailable_sessions"], 1)
+            self.assertFalse((index.parent / "worker-attempt.json").exists())
+            with closing(sqlite3.connect(index)) as db:
+                self.assertEqual(db.execute("SELECT done FROM catalog_queue").fetchall(), [(0,)])
             for _ in range(12):
                 caught_up = self.invoke("--index-catchup")
                 if caught_up["status"]["catalog"]["pending_paths"] == 0:

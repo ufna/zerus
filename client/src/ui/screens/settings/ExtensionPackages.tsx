@@ -1,0 +1,209 @@
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { copyVerbatim } from "../../../bridge";
+import sample from "../../../extensions/examples/fleet-review.json";
+import {
+  MAX_PACKAGE_BYTES, metricLabel, packages, usePackages,
+  type InstalledPackage, type PackageChange, type PackagePreview,
+} from "../../../extensions/packages";
+import { tr, trNoop } from "../../../i18n";
+import { TextArea } from "../../lib/TextField";
+import { Actions, Group } from "./ui";
+
+function message(error: unknown) {
+  switch (error) {
+    case "invalid": return tr("Check the JSON, package ID and contribution IDs. Unknown or repeated fields are rejected.");
+    case "permissions": return tr("The requested permissions must match the metrics in order.");
+    case "incompatible": return tr("This version of Zerus does not support the requested package features.");
+    case "version": return tr("Use a three-part version number higher than the installed version.");
+    case "limit": return tr("Check the limits of 64 KiB, four metrics and 16 installed packages. If within limits, try again shortly.");
+    case "stale": return tr("The installed packages changed. Review the current versions and try again.");
+    default: return tr("Could not verify the package state. Check the installed packages before trying again.");
+  }
+}
+
+function Details(props: { item: PackagePreview }) {
+  const manifest = () => props.item.manifest;
+  return <div class="pkg-details">
+    <strong>{manifest().id}</strong> <span class="chip">{manifest().version}</span>
+    <p>{tr("Overview totals for all computers")}</p>
+    <ul><For each={manifest().contributes}>{c => <li>{metricLabel(c.query)}</li>}</For></ul>
+    <details><summary>{tr("Package fingerprint")}</summary><code>SHA-256 {props.item.digest}</code></details>
+  </div>;
+}
+
+type Intent = { origin: HTMLElement; revision: number } & (
+  | { action: "import" }
+  | { action: "remove" | "rollback"; item: InstalledPackage }
+);
+type Review = { item: PackagePreview; change: PackageChange; replaces?: string };
+
+function PackageDialog(props: { intent: Intent; close(): void }) {
+  const intent = props.intent;
+  const [text, setText] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [review, setReview] = createSignal<Review | undefined>(intent.action === "import" ? undefined : {
+    item: intent.action === "rollback" ? intent.item.previous! : intent.item,
+    replaces: intent.item.manifest.version,
+    change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
+  });
+  const title = intent.action === "import" ? tr("Import local package") :
+    intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
+  const stale = () => intent.revision !== packages.snapshot()?.revision;
+  let dialog!: HTMLDialogElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
+  onMount(() => dialog.showModal());
+  onCleanup(() => {
+    alive = false;
+    dialog.close();
+    if (intent.origin.isConnected) intent.origin.focus();
+  });
+
+  function edit(value: string) {
+    const oversize = value.length > MAX_PACKAGE_BYTES;
+    setText(oversize ? "" : value);
+    setError(oversize ? message("limit") : "");
+    setReview(undefined);
+  }
+  async function run(action: () => Promise<void>) {
+    if (busy() || stale()) return;
+    setError("");
+    setBusy(true);
+    try { await action(); }
+    catch (e) { if (alive) setError(message(e)); }
+    finally { if (alive) setBusy(false); }
+  }
+  function choose(file?: File) {
+    if (!file) return;
+    picker.value = "";
+    void run(async () => {
+      if (file.size > MAX_PACKAGE_BYTES) throw "limit";
+      const bytes = await file.arrayBuffer();
+      let value: string;
+      try { value = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch { throw "invalid"; }
+      if (alive) edit(value);
+    });
+  }
+  async function inspect() {
+    const input = text();
+    const item = await packages.preview(input);
+    if (!alive || stale()) return;
+    const id = item.manifest.id;
+    const current = packages.snapshot()?.packages.find(p => p.manifest.id === id);
+    const pin = { text: input, digest: item.digest, id, revision: intent.revision };
+    setReview({ item, replaces: current?.manifest.version, change: current
+      ? { ...pin, action: "update", current: current.digest }
+      : { ...pin, action: "install" } });
+    // Review replaces the invoking button. Keep keyboard focus in the
+    // dialog without placing it on the newly available install action.
+    titleNode.focus();
+  }
+  async function commit(change: PackageChange) {
+    await packages.change(change);
+    if (alive) props.close();
+  }
+  function actionLabel() {
+    switch (review()?.change.action) {
+      case "remove": return tr("Remove");
+      case "rollback": return tr("Roll back");
+      case "update": return tr("Update");
+      default: return tr("Install");
+    }
+  }
+
+  return <dialog ref={dialog} class="dlg pkg-dialog" aria-labelledby="pkg-title"
+    onCancel={event => { event.preventDefault(); if (!packages.saving()) props.close(); }}>
+    <div class="dlg-head"><h2 id="pkg-title" ref={titleNode} tabIndex={-1}>{title}</h2></div>
+    <div class="dlg-body">
+      <Show when={review()} fallback={<>
+        <p>{tr("Paste a JSON package or choose a UTF-8 file up to 64 KiB.")}</p>
+        <Actions>
+          <button class="btn small" disabled={busy()} onClick={() => picker.click()}>{tr("Choose file…")}</button>
+          <input ref={picker} type="file" accept=".json,application/json" hidden disabled={busy()}
+            onChange={event => choose(event.currentTarget.files?.[0])} />
+          <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
+        </Actions>
+        <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
+          value={text()} onInput={event => edit(event.currentTarget.value)} />
+      </>}>{r => <>
+        <Show when={r().change.action !== "remove" && r().replaces}>{v =>
+          <p>{tr("Replacing installed version %1", v())}</p>}</Show>
+        <Details item={r().item} />
+        <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
+          tr("Starts disabled. Enabling only shows these totals in Overview. Packages cannot run code or read messages.")}</p>
+      </>}</Show>
+      <Show when={error() || (stale() && !busy())}>
+        <p class="notice danger" role="alert">{error() || message("stale")}</p>
+      </Show>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" disabled={packages.saving()} onClick={props.close}>{tr("Cancel")}</button>
+      <span class="spacer" />
+      <Show when={intent.action === "import" && review()}>
+        <button class="btn" disabled={busy()} onClick={() => { edit(text()); dialog.querySelector("textarea")?.focus(); }}>{tr("Back")}</button>
+      </Show>
+      <Show when={review()} fallback={
+        <button class="btn primary" disabled={busy() || stale() || !text().trim()} onClick={() => void run(inspect)}>{tr("Review package")}</button>
+      }>{r => <button class={intent.action === "remove" ? "btn danger" : "btn primary"} disabled={busy() || stale()}
+        onClick={() => void run(() => commit(r().change))}>{actionLabel()}</button>}</Show>
+    </div>
+  </dialog>;
+}
+
+export function LocalPackages() {
+  usePackages();
+  const [intent, open] = createSignal<Intent>();
+  const [error, setError] = createSignal("");
+  const [copied, setCopied] = createSignal<string>();
+  const locked = () => packages.saving() || !packages.snapshot();
+  async function toggle(item: InstalledPackage) {
+    setError("");
+    try {
+      await packages.change({ id: item.manifest.id, current: item.digest,
+        action: item.enabled ? "disable" : "enable", revision: packages.snapshot()!.revision });
+    } catch (e) { setError(message(e)); }
+  }
+  async function copy(item: InstalledPackage) {
+    setError("");
+    setCopied(undefined);
+    try {
+      await copyVerbatim(JSON.stringify(item.manifest, null, 2));
+      setCopied(item.digest);
+    } catch { setError(tr("Could not copy the package.")); }
+  }
+  return <Group anchor="extension-packages" title={trNoop("Local packages")}
+    hint={packages.supported() ? trNoop("Add counters to Overview using a JSON file. You can try the example before creating your own.")
+      : trNoop("Open the desktop app to manage local packages.")}>
+    <Show when={packages.supported()}>
+      <Actions>
+        <button class="btn small" disabled={locked()} onClick={e => {
+          setError("");
+          open({ action: "import", origin: e.currentTarget, revision: packages.snapshot()!.revision });
+        }}>{tr("Import JSON…")}</button>
+        <Show when={packages.failed()}>
+          <button class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
+        </Show>
+      </Actions>
+      <Show when={packages.failed() || error()}>
+        <p class="set-foot" role="alert">{packages.failed() ? message("storage") : error()}</p>
+      </Show>
+      <For each={packages.snapshot()?.packages}>{item =>
+        <article class="pkg-installed">
+          <Details item={item} />
+          <Actions>
+            <span class="chip">{item.enabled ? tr("Enabled") : tr("Disabled")}</span>
+            <button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>{item.enabled ? tr("Disable") : tr("Enable")}</button>
+            <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>
+            <Show when={item.previous}>
+              <button class="btn small" disabled={locked()} onClick={e => open({ action: "rollback", item,
+                origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Roll back…")}</button>
+            </Show>
+            <button class="btn small" disabled={locked()} onClick={e => open({ action: "remove", item,
+              origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Remove…")}</button>
+          </Actions>
+        </article>
+      }</For>
+      <Show when={intent()} keyed>{i => <PackageDialog intent={i} close={() => open(undefined)} />}</Show>
+    </Show>
+  </Group>;
+}

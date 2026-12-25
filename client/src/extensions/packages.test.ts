@@ -1,0 +1,128 @@
+// @vitest-environment happy-dom
+import { createRoot } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import sample from "./examples/fleet-review.json";
+import { createPackages, MAX_PACKAGE_BYTES, type PackageManifest, type PackagePort, type PackageSnapshot } from "./packages";
+
+const preview = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
+const item = { ...preview, enabled: true, source: "local" as const, previous: null };
+const enabled = { revision: 1, packages: [item] };
+const empty = { revision: 2, packages: [] };
+const change = { revision: 1, action: "remove" as const, id: sample.id, current: preview.digest };
+const disposals: (() => void)[] = [];
+afterEach(() => disposals.splice(0).forEach(dispose => dispose()));
+
+function setup() {
+  let notify!: () => void;
+  const off = vi.fn();
+  const port = {
+    supported: vi.fn(() => true),
+    list: vi.fn<PackagePort["list"]>().mockResolvedValue(enabled),
+    listen: vi.fn<PackagePort["listen"]>(async fn => { notify = fn; return off; }),
+    change: vi.fn<PackagePort["change"]>().mockResolvedValue(empty),
+    preview: vi.fn<PackagePort["preview"]>().mockResolvedValue(preview),
+  };
+  const store = createPackages(port);
+  function mount() {
+    return createRoot(dispose => {
+      disposals.push(dispose);
+      store.use();
+      return dispose;
+    });
+  }
+  return { port, store, mount, notify: () => notify(), off };
+}
+
+it("shares the listener across readers, coalesces invalidations and discards an invalidated response", async () => {
+  const { port, store, mount, notify, off } = setup();
+  let resolve!: (p: PackageSnapshot) => void;
+  port.list.mockReturnValueOnce(new Promise(r => resolve = r)).mockResolvedValue(empty);
+  const a = mount(), b = mount();
+  await vi.waitFor(() => expect(port.list).toHaveBeenCalledOnce());
+  for (let i = 0; i < 80; i++) notify();
+  a();
+  expect(off).not.toHaveBeenCalled();
+  resolve(enabled);
+  await Promise.resolve();
+  expect(store.snapshot()).toBeUndefined();
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(empty));
+  expect(port.list).toHaveBeenCalledTimes(2);
+  expect(port.listen).toHaveBeenCalledOnce();
+  b();
+  expect(off).toHaveBeenCalledOnce();
+  expect(store.snapshot()).toBeUndefined();
+  notify();
+  expect(port.list).toHaveBeenCalledTimes(2);
+});
+
+it("releases a late subscription and never issues desktop reads in a browser", async () => {
+  const { port, mount, off } = setup();
+  mount()();
+  port.supported.mockReturnValue(false);
+  mount();
+  await vi.waitFor(() => expect(off).toHaveBeenCalledOnce());
+  expect(port.listen).toHaveBeenCalledOnce();
+  expect(port.list).not.toHaveBeenCalled();
+});
+
+it("never restores stale grants after a remount or an older read", async () => {
+  const { port, store, mount, notify } = setup();
+  let finish!: (p: PackageSnapshot) => void;
+  port.change.mockReturnValueOnce(new Promise(r => finish = r));
+  const leave = mount();
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(enabled));
+  const saving = store.change(change);
+  await expect(store.change(change)).rejects.toBe("stale");
+  leave();
+  const newer = { ...empty, revision: 5 };
+  port.list.mockResolvedValue(newer);
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(newer));
+  finish({ ...enabled, revision: 3 });
+  await saving;
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(newer));
+  port.list.mockResolvedValue(enabled);
+  await notify();
+  expect(store.snapshot()).toEqual(newer);
+  expect(port.change).toHaveBeenCalledOnce();
+});
+
+it("reconciles an unknown outcome without replaying the operation", async () => {
+  const { port, store, mount } = setup();
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(enabled));
+  port.list.mockResolvedValue(empty);
+  port.change.mockRejectedValue(new Error("reply lost"));
+  await expect(store.change(change)).rejects.toThrow("reply lost");
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(empty));
+  expect(store.saving()).toBe(false);
+  await expect(store.change(change)).rejects.toBe("stale");
+  expect(port.change).toHaveBeenCalledOnce();
+});
+
+it.each([{}, { ...enabled, revision: -1 }, { ...enabled, packages: Array(17).fill(item) },
+  { ...enabled, packages: [{ ...item, enabled: "false" }] }, { ...enabled, packages: [item, item] },
+  { ...enabled, packages: [{ ...item, manifest: { ...sample, contributes: [{}] } }] },
+])("deactivates packages on malformed replies", async bad => {
+  const { port, store, mount, notify, off } = setup();
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(enabled));
+  port.list.mockResolvedValue(bad as PackageSnapshot);
+  await notify();
+  expect(store.snapshot()).toBeUndefined();
+  expect(off).toHaveBeenCalledOnce();
+  expect(store.failed()).toBe(true);
+  port.list.mockResolvedValue(empty);
+  await store.refresh();
+  expect(store.snapshot()).toEqual(empty);
+});
+
+it("checks UTF-8 bytes before IPC and preserves duplicate keys for the native parser", async () => {
+  const { port, store } = setup();
+  await expect(store.preview("Я".repeat(MAX_PACKAGE_BYTES / 2 + 1))).rejects.toBe("limit");
+  expect(port.preview).not.toHaveBeenCalled();
+  const input = '{"schema":1,"schema":1}';
+  port.preview.mockRejectedValue("invalid");
+  await expect(store.preview(input)).rejects.toBe("invalid");
+  expect(port.preview).toHaveBeenCalledWith(input);
+});

@@ -13,10 +13,10 @@ use std::{
 };
 use zerus_content_search::{
     consumer::{Allowance, Delivery},
-    Index, Message, Role, Target, DEFAULT_FILE_BYTES,
+    Index, Message, Target, DEFAULT_FILE_BYTES,
 };
 #[cfg(test)]
-use zerus_content_search::{consumer::{part_window, PART_BYTES}, DOCUMENT_BYTES};
+use zerus_content_search::{consumer::{part_window, PART_BYTES}, Role, DOCUMENT_BYTES};
 mod activity;
 mod catalog;
 mod discovery;
@@ -410,7 +410,7 @@ impl Store {
             match self.journal(&record, &key, &mut cursor, budget, progress, cancel) {
                 Ok(complete) => complete,
                 Err(error) if cancel.load(Ordering::Relaxed) || Instant::now() >= budget.deadline
-                    || matches!(error, activity::ReadError::Paused) => {
+                    || matches!(error, activity_pages::ReadError::Paused | activity_pages::ReadError::Revoked) => {
                     // A contended or expired page stays queued at its input position.
                     progress.stopped = true;
                     false
@@ -525,42 +525,11 @@ impl Store {
         progress: &mut Progress,
         cancel: &AtomicBool,
     ) -> Result<Flow> {
-        let Some(message) = Self::message(key, event, role) else {
+        let Some(message) = activity_pages::message(key, event, role) else {
             progress.records += 1;
             return Ok(Flow::Next);
         };
         self.deliver(key, message, budget, progress, cancel)
-    }
-
-    fn message(key: &str, event: Value, role: &str) -> Option<Message> {
-        let text = string(&event, "detail");
-        if text.is_empty() {
-            return None;
-        }
-        let id = if string(&event, "message_id").is_empty() {
-            format!("indexed-{:x}", Sha256::digest(format!("{key}:{event}")))
-        } else {
-            string(&event, "message_id").to_owned()
-        };
-        // Only these typed public fields reach the persistent copy. IDs and
-        // fingerprints describe the original, never an individual window.
-        Some(Message {
-            id,
-            at: event["at"]
-                .as_f64()
-                .filter(|n| n.is_finite() && *n >= 0.0)
-                .unwrap_or(0.0),
-            role: match role {
-                "user" => Role::User,
-                "assistant" => Role::Assistant,
-                "tool" => Role::Tool,
-                _ => Role::Event,
-            },
-            kind: string(&event, "type").to_owned(),
-            source: string(&event, "source").to_owned(),
-            seq: event["seq"].as_u64().unwrap_or(0),
-            text: text.to_owned(),
-        })
     }
 
     fn deliver(
@@ -918,7 +887,7 @@ impl Store {
     }
 }
 
-fn record_target(record: &Value) -> Target {
+pub(super) fn record_target(record: &Value) -> Target {
     Target {
         name: string(record, "name").into(),
         run_id: string(record, "run_id").into(),

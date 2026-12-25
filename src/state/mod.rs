@@ -257,6 +257,7 @@ mod schedules;
 pub(crate) mod waits;
 pub(crate) mod inspect_summary;
 pub(crate) mod watch_source;
+mod activity_pages;
 mod search;
 pub(crate) mod search_index;
 pub(crate) mod session_graph;

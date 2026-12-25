@@ -15,6 +15,7 @@ import { setMachineFilter, setPage, setProjectFilter, setAccountFilter, setFolde
 import { CenteredPage } from "../components/CenteredPage";
 import { flag, setSetting } from "../../store/settings";
 import { OverviewSessions } from "./OverviewSessions";
+import { OverviewMetrics } from "./OverviewMetrics";
 import "../usage/usage.css";
 import "./overview.css";
 
@@ -62,6 +63,7 @@ export function OverviewScreen() {
           {limits()?.toolbar}
           <button onClick={() => sessions("active")}><Icon name="zap" size={14} />{tr("Active")} <b>{ov.stats().active}</b></button>
           <button onClick={() => sessions("all")}>{tr("All sessions")} <b>{ov.stats().all}</b><Icon name="chevron-right" size={14} /></button>
+          <OverviewMetrics stats={ov.stats} />
         </header>
         {machines()?.body}
         <OverviewSessions groups={groups()} now={now()} scroller={() => scroller} expanded={withSubSessions()}

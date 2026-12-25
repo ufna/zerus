@@ -227,7 +227,7 @@ impl Store {
         }
         let proof = match self.prove_activity(&activity, &verified, budget, &mut progress, cancel) {
             Ok(proof) => proof,
-            Err(error) if matches!(error, activity::ReadError::Paused)
+            Err(error) if matches!(error, activity_pages::ReadError::Paused | activity_pages::ReadError::Revoked)
                 || cancel.load(Ordering::Relaxed) || Instant::now() >= budget.deadline => {
                 activity::Proof {
                     paused: activity.first().map(|row| row.slot),

@@ -3,7 +3,8 @@
 //! never scans arbitrary projects, executes agent code, or indexes reasoning.
 use super::*;
 use regex::{Regex, RegexBuilder};
-use rusqlite::{params, Connection, OpenFlags};
+#[cfg(test)]
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -14,10 +15,10 @@ mod history;
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CONTENT_CHARS: usize = 32_000;
 const MAX_SESSIONS: usize = 500;
-const MAX_JOURNAL_ROWS: usize = 50_000;
+pub(super) const MAX_JOURNAL_ROWS: usize = 50_000;
 
 pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if let Some(result) = search_index::dispatch(args) {
@@ -91,6 +92,38 @@ fn number(value: &Value, key: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn message_id(record: &Value, event: &Value) -> String {
+    if string(event, "message_id").is_empty() {
+        format!(
+            "search-{:x}",
+            Sha256::digest(format!(
+                "{}:{}:{}:{}",
+                string(record, "run_id"),
+                string(record, "conversation_id"),
+                string(event, "source"),
+                event
+            ))
+        )
+    } else {
+        string(event, "message_id").to_owned()
+    }
+}
+
+// Legacy IDs include the clipped event. Compute the existing identity inside
+// the host before projecting away fields that are private to the hook.
+pub(super) fn journal_hit_id(record: &Value, event: &mut Value, pattern: &Regex) -> Option<String> {
+    let text = string(event, "detail");
+    let found = pattern.find(text)?;
+    if !string(event, "message_id").is_empty() {
+        return Some(message_id(record, event));
+    }
+    let clipped = excerpt(text, found.start(), found.end(), MAX_CONTENT_CHARS);
+    let original = std::mem::replace(&mut event["detail"], json!(clipped));
+    let id = message_id(record, event);
+    event["detail"] = original;
+    Some(id)
+}
+
 struct Search {
     pattern: Regex,
     results: Vec<Value>,
@@ -137,20 +170,7 @@ impl Search {
             return;
         }
         event["detail"] = json!(content);
-        let id = if string(&event, "message_id").is_empty() {
-            format!(
-                "search-{:x}",
-                Sha256::digest(format!(
-                    "{}:{}:{}:{}",
-                    string(record, "run_id"),
-                    string(record, "conversation_id"),
-                    string(&event, "source"),
-                    event
-                ))
-            )
-        } else {
-            string(&event, "message_id").to_owned()
-        };
+        let id = message_id(record, &event);
         if event["source"] == "journal" {
             // Legacy search also supplies the fallback of an indexed reply.
             // Compute the existing ID first, then expose only the public hit
@@ -259,58 +279,39 @@ impl Search {
         }
     }
 
-    fn journal(&mut self, record: &Value, db: &Connection) -> Result<()> {
+    fn journal(&mut self, record: &Value, journal: &mut activity_pages::Journal) -> activity_pages::PageResult<()> {
+        use activity_pages::{Ack, Fact, PAGE_BYTES};
         if self.rows_left == 0 {
             self.truncated = true;
             return Ok(());
         }
-        let name = if string(record, "journal_name").is_empty() {
-            string(record, "name")
-        } else {
-            string(record, "journal_name")
-        };
-        let mut statement = db.prepare(&format!("SELECT seq, payload FROM events WHERE {} ORDER BY seq DESC LIMIT ?4", journal::TIMELINE))
-            .map_err(|error| error.to_string())?;
-        let mut rows = statement
-            .query(params![
-                name,
-                record["conversation_id"].as_str(),
-                clear_context::earlier_conversations(record).to_string(),
-                self.rows_left + 1
-            ])
-            .map_err(|error| error.to_string())?;
-        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-            if self.rows_left == 0 {
-                self.truncated = true;
-                break;
+        let pattern = self.pattern.clone();
+        let mut grant = journal.search_grant(record, &pattern)?;
+        loop {
+            let page = grant.dispatch(self.rows_left, PAGE_BYTES, |fact| {
+                self.rows_left -= 1;
+                match fact {
+                    Fact::Public(message, run) => {
+                        let role = public_role(&message.role);
+                        let mut event = json!({"type":message.kind, "source":"journal",
+                            "message_id":message.id, "seq":message.seq,
+                            "at":message.at, "detail":message.text});
+                        if let Some(run) = run {
+                            event["run_id"] = json!(run);
+                        }
+                        self.accept(record, event, role);
+                    }
+                    Fact::Empty => (),
+                    Fact::Malformed | Fact::Oversize => self.truncated = true,
+                }
+                Ok(Ack::Advance)
+            })?;
+            self.truncated |= page.gap;
+            if !page.more || self.rows_left == 0 {
+                self.truncated |= page.more;
+                return Ok(());
             }
-            self.rows_left -= 1;
-            let seq: i64 = row.get(0).map_err(|error| error.to_string())?;
-            let payload: String = row.get(1).map_err(|error| error.to_string())?;
-            if payload.len() > MAX_LINE_BYTES {
-                self.truncated = true;
-                continue;
-            }
-            let Ok(mut event) = serde_json::from_str::<Value>(&payload) else {
-                self.truncated = true;
-                continue;
-            };
-            if !event.is_object() {
-                self.truncated = true;
-                continue;
-            }
-            // A conversation's journal can span several resumed processes. Its
-            // binding is the navigation target, while event.run_id stays intact.
-            journal::mark_system_prompt(record, &mut event, "");
-            let role = journal_role(&event);
-            if string(&event, "detail").is_empty() {
-                continue;
-            }
-            event["seq"] = json!(seq);
-            event["source"] = json!("journal");
-            self.accept(record, event, role);
         }
-        Ok(())
     }
 }
 
@@ -340,32 +341,7 @@ fn search_with_bytes(
         unavailable: BTreeSet::new(),
     };
     bindings.truncate(MAX_SESSIONS);
-    let journal_path = directory.join("events.sqlite3");
-    let db = if journal_path.exists() {
-        // The fallback must not reopen an Activity source through a link
-        // that the indexed owner refused. Resolve only the state directory.
-        crate::platform::canonical(directory).ok().and_then(|state| {
-            let mut db = Connection::open_with_flags(
-                state.join("events.sqlite3"),
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            ).ok()?;
-            // Share the original 300 ms wait across this whole fallback.
-            // SQLite resets its retry counter for each new statement.
-            let mut deadline = None;
-            db.busy_handler(Some(move |_| {
-                let now = std::time::Instant::now();
-                let until = *deadline.get_or_insert(now + Duration::from_millis(300));
-                if now >= until {
-                    return false;
-                }
-                std::thread::sleep((until - now).min(Duration::from_millis(5)));
-                true
-            })).ok()?;
-            Some(db)
-        })
-    } else {
-        None
-    };
+    let mut journal = activity_pages::Journal::legacy(directory, &bindings);
     // DeepSeek history stays in its native engine: one exact query per host.
     let native: Vec<&Value> = bindings.iter().filter(|record| record["backend"] == "dsh").collect();
     let native = if native.is_empty() { BTreeMap::new() } else { dsh::history_search(&native, query, limit.min(20)) };
@@ -400,12 +376,12 @@ fn search_with_bytes(
                 search.transcript(record, Path::new(transcript));
             }
         }
-        if let Some(db) = &db {
-            if search.journal(record, db).is_err() {
-                search.truncated = true;
-                search.unavailable(record);
-            }
-        } else if journal_path.exists() {
+        let available = match &mut journal {
+            Ok(Some(reader)) => search.journal(record, reader).is_ok(),
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        if !available {
             search.truncated = true;
             search.unavailable(record);
         }
@@ -452,17 +428,21 @@ fn search_with_bytes(
     )
 }
 
+fn public_role(role: &zerus_content_search::Role) -> &'static str {
+    match role {
+        zerus_content_search::Role::User => "user",
+        zerus_content_search::Role::Assistant => "assistant",
+        zerus_content_search::Role::Tool => "tool",
+        zerus_content_search::Role::Event => "event",
+    }
+}
+
 /// Reuse the legacy excerpt and archive navigation shape for typed index data.
 pub(super) fn indexed_hit(pattern: Regex, hit: zerus_content_search::Hit, record: &Value) -> Option<Value> {
     let partial = hit.part.as_ref().is_some_and(|part|
         part.offset > 0 || hit.message.text.len() < part.total);
     let message = hit.message;
-    let role = match message.role {
-        zerus_content_search::Role::User => "user",
-        zerus_content_search::Role::Assistant => "assistant",
-        zerus_content_search::Role::Tool => "tool",
-        zerus_content_search::Role::Event => "event",
-    };
+    let role = public_role(&message.role);
     let mut formatter = Search {
         pattern, results: Vec::new(), limit: 1, bytes_left: 0,
         rows_left: 0, truncated: false, unavailable: BTreeSet::new(),
@@ -993,6 +973,49 @@ mod tests {
         assert_eq!(reply["unavailable_sessions"], 32);
         assert_eq!(reply["truncated"], true);
         assert_eq!(reply["results"].as_array().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn fallback_preserves_clipped_synthetic_identity_and_shares_its_row_allowance() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Connection::open(temp.path().join("events.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+            CREATE INDEX events_session ON events(name,conversation,seq);").unwrap();
+        let first = record(&temp.path().join("unused.jsonl"));
+        let mut second = first.clone();
+        second["name"] = json!("codex/example/other");
+        let text = "яя".repeat(18_000) + "needle";
+        let event = json!({"type":"PostToolUse", "tool":"Read", "detail":text,
+            "at":3, "run_id":"prior-run", "opaque":"private"});
+        for (seq,name,payload) in [
+            (1, "codex/example/other", json!({"type":"Stop","detail":"needle oldest"})),
+            (2, "codex/docs", json!({"type":"Stop","detail":"unmatched"})),
+            (3, "codex/docs", event.clone()),
+        ] {
+            db.execute("INSERT INTO events VALUES(?,?,'conversation',?)",
+                rusqlite::params![seq,name,payload.to_string()]).unwrap();
+        }
+        let mut search = Search {pattern:Regex::new("needle").unwrap(), results:Vec::new(),
+            limit:10, bytes_left:0, rows_left:2, truncated:false, unavailable:BTreeSet::new()};
+        let mut reader = activity_pages::Journal::legacy(temp.path(), &[first.clone(),second.clone()]).unwrap().unwrap();
+        search.journal(&first,&mut reader).unwrap();
+        search.journal(&second,&mut reader).unwrap();
+        assert_eq!(search.rows_left,0);
+        assert!(search.truncated);
+        assert_eq!(search.results.len(),1);
+        let hit=&search.results[0];
+        let mut original=event;
+        let clipped=excerpt(&text,text.len()-6,text.len(),MAX_CONTENT_CHARS);
+        original["detail"]=json!(clipped);
+        original["source"]=json!("journal");
+        original["seq"]=json!(3);
+        let id=format!("search-{:x}",Sha256::digest(format!("run:conversation:journal:{original}")));
+        assert_eq!(hit["message_id"], id);
+        assert_eq!(hit["role"], "tool");
+        assert_eq!(hit["run_id"], "run");
+        assert_eq!(hit["content_truncated"], true);
+        assert_eq!(hit["event"],json!({"type":"PostToolUse","source":"journal","message_id":id,
+            "seq":3,"at":3.0,"detail":clipped,"run_id":"prior-run"}));
     }
 
     #[test]

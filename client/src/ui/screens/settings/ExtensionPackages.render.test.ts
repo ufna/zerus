@@ -1,0 +1,130 @@
+// @vitest-environment happy-dom
+import { createComponent } from "solid-js";
+import { render } from "solid-js/web";
+import { afterEach, expect, it, vi } from "vitest";
+import * as bridge from "../../../bridge";
+import sample from "../../../extensions/examples/fleet-review.json";
+import { activePackages, packages, type InstalledPackage, type PackageChange, type PackageManifest,
+  type PackageSnapshot } from "../../../extensions/packages";
+import { LocalPackages } from "./ExtensionPackages";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
+vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: ipc.listen }));
+const first = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
+const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
+const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
+let dispose: () => void;
+const host = document.createElement("div");
+function button(label: string) {
+  return [...host.querySelectorAll("button")].find(b => b.textContent === label)!;
+}
+function write(input: string) {
+  const field = host.querySelector("textarea")!;
+  field.value = input;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+async function mount(initial: InstalledPackage[] = []) {
+  vi.spyOn(bridge, "inTauri").mockReturnValue(true);
+  let snapshot: PackageSnapshot = { packages: initial, revision: 1 };
+  let refresh!: () => void;
+  const mutations: PackageChange[] = [];
+  ipc.listen.mockImplementation(async (name, callback) => {
+    expect(name).toBe("extension-packages-changed");
+    refresh = callback;
+    return () => {};
+  });
+  ipc.invoke.mockImplementation(async (name, payload) => {
+    if (name === "extension_packages_list") return snapshot;
+    if (name === "extension_package_preview") {
+      if (payload.text === "invalid") throw "permissions";
+      return payload.text.includes("0.2.0") ? next : first;
+    }
+    if (name !== "extension_package_change") throw new Error(name);
+    mutations.push(payload.change);
+    const change = payload.change as PackageChange;
+    const updated = { ...installed, ...next, previous: first };
+    const rows = change.action === "remove" ? [] : change.action === "update" ? [updated]
+      : [{ ...installed, enabled: change.action === "enable" }];
+    snapshot = { packages: rows, revision: snapshot.revision + 1 };
+    refresh();
+    return snapshot;
+  });
+  document.body.append(host);
+  dispose = render(() => createComponent(LocalPackages, {}), host);
+  await vi.waitFor(() => expect(button("Import JSON…").disabled).toBe(false));
+  return { mutations, externalChange: () => { snapshot = { ...snapshot, revision: 2 }; refresh(); } };
+}
+
+afterEach(() => {
+  dispose?.();
+  host.remove();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+it("reviews exactly what is submitted, enables separately, and requires explicit removal", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  button("Load example").click();
+  const input = host.querySelector("textarea")!.value;
+  expect(JSON.parse(input)).toEqual(sample);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  expect(document.activeElement).toBe(host.querySelector("#pkg-title"));
+  expect(host.querySelector("dialog")?.textContent).toContain("Needs attention");
+  expect(host.querySelector("dialog")?.textContent).toContain("Sessions without current data");
+  expect(mutations).toEqual([]);
+  button("Install").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(mutations).toEqual([{ action: "install", id: sample.id, text: input, digest: first.digest, revision: 1 }]);
+  expect(activePackages()).toEqual([]);
+  button("Enable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([sample]));
+  button("Disable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([]));
+  button("Remove…").click();
+  button("Cancel").click();
+  expect(mutations.map(m => m.action)).toEqual(["install", "enable", "disable"]);
+  button("Remove…").click();
+  button("Remove").click();
+  await vi.waitFor(() => expect(host.querySelector(".pkg-installed")).toBeNull());
+  expect(mutations.at(-1)).toEqual({ action: "remove", revision: 4, id: sample.id, current: first.digest });
+});
+
+it("shows replacement and rollback versions and pins both digests for an update", async () => {
+  const { mutations } = await mount([{ ...installed, enabled: true }]);
+  button("Import JSON…").click();
+  write("invalid");
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("[role=alert]")?.textContent).toContain("permissions"));
+  write(JSON.stringify(next.manifest));
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Update")).toBeTruthy());
+  expect(host.querySelector("dialog")?.textContent).toContain("Replacing installed version 0.1.0");
+  button("Back").click();
+  expect(button("Update")).toBeUndefined();
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Update")).toBeTruthy());
+  button("Update").click();
+  await vi.waitFor(() => expect(button("Roll back…")).toBeTruthy());
+  expect(activePackages()).toEqual([]);
+  expect(mutations[0]).toMatchObject({ action: "update", current: first.digest, digest: next.digest, revision: 1 });
+  button("Roll back…").click();
+  expect(host.querySelector("dialog")?.textContent).toContain("Replacing installed version 0.2.0");
+  expect(host.querySelector("dialog .chip")?.textContent).toBe("0.1.0");
+  button("Roll back").click();
+  await vi.waitFor(() => expect(button("Roll back…")).toBeUndefined());
+  expect(mutations[1]).toEqual({ action: "rollback", current: next.digest, revision: 2, id: sample.id });
+});
+
+it("cannot remove a changed installation with a stale dialog", async () => {
+  const { mutations, externalChange } = await mount([installed]);
+  button("Remove…").click();
+  externalChange();
+  await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(2));
+  expect(button("Remove").disabled).toBe(true);
+  button("Remove").click();
+  expect(mutations).toEqual([]);
+});

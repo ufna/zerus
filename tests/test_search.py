@@ -117,6 +117,39 @@ class ContentSearch(unittest.TestCase):
         self.assertEqual(result["results"][0]["content"], "Резервная копия успешно завершена")
         self.assertEqual(result["results"][0]["source"], "codex_transcript")
 
+    def test_journal_search_pages_backwards_without_leaking_hook_fields_or_changing_ids(self):
+        record, path = self.binding("codex/example/renamed", "unrelated")
+        record.update(journal_name="codex/example/original", cleared_conversations=["before"])
+        path.write_text(json.dumps(record))
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
+            db.executescript("""
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+            """)
+            for seq in range(1, 1201):
+                event = dict(type="AgentMessage", at=seq, detail="unrelated")
+                if seq in (688, 689):
+                    # The duplicate straddles the newest 512-key page.
+                    event.update(detail="needle repeated", message_id=f"copy-{seq}")
+                if seq == 1:
+                    event.update(detail="needle oldest", run_id="previous", private_data="hidden fixture field")
+                    synthetic = {**event, "seq": seq, "source": "journal"}
+                db.execute("INSERT INTO events VALUES(?,?,?,?)", (
+                    seq, record["journal_name"], "before" if seq % 2 else record["conversation_id"],
+                    json.dumps(event)))
+            db.execute("INSERT INTO events VALUES(1201,?,?,?)", (
+                record["journal_name"], "another", json.dumps(dict(type="Stop", detail="needle foreign"))))
+        reply = self.run_search("--query", "needle")
+        hits = reply["results"]
+        self.assertEqual([row["seq"] for row in hits], [689, 1])
+        self.assertEqual(hits[0]["message_id"], "copy-689")
+        encoded = json.dumps(synthetic, separators=(",", ":"), sort_keys=True)
+        stamp = f'{record["run_id"]}:{record["conversation_id"]}:journal:{encoded}'
+        self.assertEqual(hits[1]["message_id"], "search-" + hashlib.sha256(stamp.encode()).hexdigest())
+        self.assertEqual(hits[1]["run_id"], record["run_id"])
+        self.assertEqual(hits[1]["event"]["run_id"], "previous")
+        self.assertNotIn("hidden fixture field", json.dumps(reply))
+
     def test_archive_hits_carry_recorded_accounts_and_exact_folder_scopes_without_writes(self):
         repo = self.root / "repo"
         subprocess.run(["git", "init", "--quiet", str(repo)], check=True, env=self.env)

@@ -231,3 +231,14 @@
 /* Mobile connection: the pinned pair and revoke commands, copyable whole. */
 .mobile-commands { display: grid; gap: 4px; }
 .mobile-commands code { overflow-wrap: break-word; }
+
+@layer components {
+  .pkg-installed { border-top: 1px solid var(--z-color-divider); padding-top: 12px; }
+  .pkg-details { overflow-wrap: anywhere; line-height: 1.5; }
+  .pkg-details p { margin: 6px 0 0; color: var(--z-color-muted); }
+  .pkg-details ul { list-style: disc; margin: 2px 0 6px; padding-left: 1.5em; }
+  .pkg-details details { font-size: var(--fs-sm); color: var(--z-color-muted); }
+  .pkg-details summary { cursor: pointer; }
+  .pkg-dialog textarea.field { width: 100%; min-height: 112px; height: min(320px, 42vh); resize: vertical; }
+  .pkg-dialog .notice { margin-top: 12px; }
+}

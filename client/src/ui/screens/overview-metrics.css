@@ -1,0 +1,28 @@
+@layer components {
+  .ov-ext {
+    order: 3; flex: 0 0 100%; min-width: 0; display: flex; flex-wrap: wrap;
+    align-items: center; gap: 8px 18px; margin-top: 6px; overflow-wrap: anywhere;
+  }
+  .ov-ext-scope { display: grid; gap: 2px; color: var(--z-color-muted); font-size: var(--fs-sm); }
+  .ov-ext-scope h2 { font-size: var(--fs-md); font-weight: 600; color: var(--z-color-text); }
+  .ov-ext dl {
+    container: extension-metrics / inline-size; flex: 1 1 420px; min-width: 0;
+    display: flex; flex-wrap: wrap; gap: 8px; margin: 0;
+  }
+  .ov-ext dl > div {
+    flex: 1 1 174px; min-width: 0; max-width: 320px; display: grid;
+    grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center;
+    padding: 10px 12px; border: 1px solid var(--z-color-border); border-radius: 11px;
+  }
+  .ov-ext dt { font-size: var(--fs-sm); font-weight: 500; }
+  .ov-ext bdi { display: flex; gap: 5px; margin-top: 3px; color: var(--z-color-muted); font-size: var(--fs-xs); font-weight: 400; }
+  .ov-ext bdi [aria-hidden] { flex: none; }
+  .ov-ext dd { margin: 0; font-size: var(--fs-xl); font-weight: 600; }
+  @container extension-metrics (min-width: 340px) and (max-width: 719px) {
+    .ov-ext dl:has(> :nth-child(4)) > div { flex-basis: calc(50% - 4px); max-width: none; }
+  }
+  @container overview (max-width: 640px) {
+    .ov-ext-scope { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+    .ov-ext dl > div { max-width: none; }
+  }
+}

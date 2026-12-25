@@ -777,6 +777,7 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                     .map_err(|error| format!("Cannot prepare the Zerus data directory: {error}"))?;
                 let replay = std::env::var_os("ZERUS_CLIENT_REPLAY").is_some_and(|list| !list.is_empty());
                 app.manage(settings::open(app.handle(), &dir, replay));
+                app.manage(settings::extension_packages::Packages::new(&dir, replay));
                 if desktop_service::mode() {
                     let source=desktop_notification_controls::Source::default();
                     let handle=app.handle().clone();
@@ -1757,6 +1758,9 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         native_ui::runtime::native_ui_retire,
         native_ui::runtime::native_ui_visible,
         native_ui::runtime::native_ui_bounds,
+        settings::extension_packages::extension_packages_list,
+        settings::extension_packages::extension_package_preview,
+        settings::extension_packages::extension_package_change,
         settings::skins::user_skins_load,
         settings::skins::user_skin_import,
         settings::skins::user_skins_open,
