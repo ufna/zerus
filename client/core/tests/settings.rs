@@ -564,6 +564,42 @@ fn new_session_launcher_visibility_is_local_and_never_seeded_from_qt() {
 }
 
 #[test]
+fn extension_orders_are_bounded_device_preferences_independent_of_card_visibility() {
+    let scratch = Scratch::new("extension-orders");
+    let path = scratch.0.join("settings.json");
+    let settings = Settings::open(path.clone(), None);
+    for name in ["extensions/session.goal", "extensions/session.plan"] {
+        assert!(settings.flag(name));
+        assert!(!find(name).unwrap().seeded);
+    }
+    let order = r#"{"version":1,"order":["plan","main","goal","agents","loops"]}"#;
+    for name in ["client/launcherOrder", "client/planOrder"] {
+        let key = find(name).unwrap();
+        assert!(!key.seeded);
+        assert_eq!(settings.get(name), "");
+        assert!(settings.set(name, json!(["main"])).is_err());
+        let full = "é".repeat(256);
+        assert_eq!(settings.set(name, json!(full)), Ok(json!(full)));
+        let oversized = json!(format!("{full}x"));
+        assert_eq!(effective(key.kind, Some(&oversized)), "");
+        assert!(settings.set(name, oversized).is_err());
+        assert_eq!(settings.get(name), full);
+        settings.set(name, json!("")).unwrap();
+    }
+    settings.set("client/planOrder", json!(order)).unwrap();
+    settings
+        .set("extensions/session.goal", json!(false))
+        .unwrap();
+    assert!(settings.flush_within(FLUSH));
+    drop(settings);
+    let reopened = Settings::open(path, None);
+    assert_eq!(reopened.get("client/planOrder"), order);
+    assert_eq!(reopened.get("client/launcherOrder"), "");
+    assert!(!reopened.flag("extensions/session.goal"));
+    assert!(reopened.flag("extensions/session.plan"));
+}
+
+#[test]
 fn machine_appearance_editing_is_local_and_color_reset_preserves_style() {
     let scratch = Scratch::new("machine-appearance-edit");
     let path = scratch.0.join("settings.json");

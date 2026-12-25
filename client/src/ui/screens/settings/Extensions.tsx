@@ -11,7 +11,10 @@ import { Group, Row, SectionHead, Select, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
 import { metricLabel, packages, type InstalledPackage } from "../../../extensions/packages";
-import { launcherVisible, setLauncherVisible } from "../../../extensions/providerVisibility";
+import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
+import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
+import { Icon } from "../../lib/icons";
+import { ExtensionOrder } from "./ExtensionOrder";
 import { ProviderAdapters } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 
@@ -103,6 +106,7 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
   const [filter, setFilter] = createSignal<Filter>("all");
+  const [layout, setLayout] = createSignal<LayoutKind>();
   const [expanded, setExpanded] = createSignal<string>();
   const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
   const matches = (...fields: string[]) => {
@@ -114,7 +118,13 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     const item = extensions[id];
     return matches(id, item.slot, names(item.label), names(item.hint), names(groups[item.slot]), ...optionNames(id));
   }));
-  const adapters = createMemo(() => providerAdapters.filter(entry => matches(entry.id, entry.label,
+  const ordered = createMemo(() => {
+    const ids = launcherOrder();
+    if (!ids) return providerAdapters;
+    const rank = (id: LauncherId | undefined) => id ? ids.indexOf(id) : ids.length;
+    return [...providerAdapters].sort((a, b) => rank(a.launcher) - rank(b.launcher));
+  });
+  const adapters = createMemo(() => ordered().filter(entry => matches(entry.id, entry.label,
     names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
       [key, names(capabilities[key].label), names(capabilities[key].hint)]))));
   const matchPackage = (item: InstalledPackage) => {
@@ -147,6 +157,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   createEffect(on(() => props.reveal, destination => {
     if (!destination) return;
     reset();
+    setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
     setExpanded(providerAdapters.find(p => p.id === destination.anchor)?.id);
   }));
   let tools!: HTMLDivElement;
@@ -156,7 +167,17 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
 
   return (
     <>
-      <SectionHead title={trNoop("Extensions")} />
+      <div class="extension-heading">
+        <SectionHead title={trNoop("Extensions")} />
+        <button type="button" class="btn small" aria-expanded={!!layout()}
+          onClick={() => setLayout(layout() ? undefined : "launchers")}>
+          <Icon name={layout() ? "check" : "rows-3"} size={14} />
+          {layout() ? tr("Close order editor") : tr("Customize order")}
+        </button>
+      </div>
+      <Show when={layout()}>{kind =>
+        <ExtensionOrder kind={kind()} select={setLayout} />
+      }</Show>
       <div class="extension-tools" ref={tools}>
         <CatalogSearch label={tr("Search extensions and capabilities")} value={query()} onChange={setQuery}
           openFirst={focusFirst} />

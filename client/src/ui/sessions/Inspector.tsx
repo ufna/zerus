@@ -29,6 +29,7 @@ import { tr, trNoop } from "../../i18n";
 import { accountsPage } from "../../store/accounts";
 import { openFilterAccounts } from "../../store/accountFilters";
 import { sessionUsageView } from "./session-usage-ui";
+import { planOrder, type PlanPart } from "../../extensions/layouts";
 import { inspectorCards } from "./inspector-cards";
 import { InspectorCard as Card } from "./InspectorCard";
 import { composer } from "../../store/composer";
@@ -105,7 +106,7 @@ function Subagents(props: { session: Session | undefined; online: boolean }) {
   </Show>;
 }
 function PlanAgents() {
-  const s = selected, plan = createMemo(() => sessionPlan(raw())), goal = createMemo(() => sessionGoal(raw()));
+  const s = selected;
   const online = () => !!s() && !computerOffline(s()!.computer);
   const inspection = () => activity.target()?.id === s()?.key ? activity.currentSummary() : undefined;
   const jobs = (at: number) => claudeLoopRows(s(), inspection(), online() && !subagentOpen(), at);
@@ -114,17 +115,24 @@ function PlanAgents() {
     terminal.opened();
     setDetailTab("terminal");
   };
+  // Key by part so moving a card keeps its owner, timers and disclosure.
+  const parts: Record<PlanPart, () => JSX.Element> = {
+    loops: () => <Show when={s()?.agent === "claude" && online() && !subagentOpen()}>
+      <inspectorCards.loops jobs={jobs} available={!!s() && hasTerminal(s()!, detailsFromInspection(inspection()))} handoff={handoff} />
+    </Show>,
+    main: () => <Card id="plan-main" title={tr("Main agent")} aside={<span class="accent">{s() ? captionText(s()!.caption) : tr("Not reported")}</span>}>
+      <Row icon="activity" label={tr("status")}>{s() ? captionText(s()!.caption) : tr("Not reported")}</Row>
+      <Row icon="terminal" label={tr("action")} mono title={s()?.summary}>{s()?.summary || tr("Not reported")}</Row>
+    </Card>,
+    goal: () => <inspectorCards.goal read={() => sessionGoal(raw())} />,
+    plan: () => <inspectorCards.plan read={() => sessionPlan(raw())} />,
+    agents: () => <Card id="plan-agents" title={tr("Subagents")} aside={<span class="dim">{tr("%1 active / %2 total", s() ? workingChildren(s()!, online()) : 0, s()?.subagents?.length ?? 0)}</span>}>
+      <Subagents session={s()} online={online()} />
+    </Card>,
+  };
   return <div class="insp-body">
     <InspectorQueue />
-    <Show when={s()?.agent === "claude" && online() && !subagentOpen()}>
-      <inspectorCards.loops jobs={jobs} available={!!s() && hasTerminal(s()!, detailsFromInspection(inspection()))} handoff={handoff} />
-    </Show>
-    <Card id="plan-main" title={tr("Main agent")} aside={<span class="accent">{s() ? captionText(s()!.caption) : tr("Not reported")}</span>}><Row icon="activity" label={tr("status")}>{s() ? captionText(s()!.caption) : tr("Not reported")}</Row><Row icon="terminal" label={tr("action")} mono title={s()?.summary}>{s()?.summary || tr("Not reported")}</Row></Card>
-    <Show when={goal().objective}><Card id="plan-goal" title={tr("Goal")} aside={<span class="muted">{goal().status === "active" ? tr("Pursuing goal") : goal().status}</span>}><p class="icard-text">{goal().objective}</p><Show when={goal().completion}><div class="hint">{tr("Reported by the agent. Completion: %1", goal().completion!)}</div></Show></Card></Show>
-    <Show when={plan().length}><Card id="plan-tasks" title={tr("Tasks")} aside={<span class="dim">{tr("%1 of %2 completed (last recorded)", plan().filter((p) => p.status === "completed").length, plan().length)}</span>}><For each={plan()}>{(p) => <Row icon={p.status === "completed" ? "check" : "circle-dot"} label={p.status === "completed" ? tr("Done") : p.status === "in_progress" ? tr("In progress") : tr("To do")}>{p.title}</Row>}</For></Card></Show>
-    <Card id="plan-agents" title={tr("Subagents")} aside={<span class="dim">{tr("%1 active / %2 total", s() ? workingChildren(s()!, online()) : 0, s()?.subagents?.length ?? 0)}</span>}>
-      <Subagents session={s()} online={online()} />
-    </Card>
+    <For each={planOrder()}>{part => parts[part]()}</For>
   </div>;
 }
 // A deferred external result is operational state. It stays visible even

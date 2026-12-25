@@ -15,6 +15,7 @@ import { teams } from "../../store/teams";
 import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
 import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
 import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
+import { defaultPlan, launcherOrder, planOrder, saveLauncherOrder, savePlanOrder } from "../../extensions/layouts";
 import { launcherVisible, setLauncherVisible } from "../../extensions/providerVisibility";
 import * as preferences from "../../store/settings";
 
@@ -65,6 +66,8 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["budget token", "files", "token-usage"], ["хранение токен", "files", "token-usage"],
     ["Analytics", "files", "analytics"], ["Аналитика", "files", "analytics"],
     ["Надёжность", "extensions", "analytics.reliability"],
+    ["Порядок агентов в новой сессии", "extensions", "launcher-order"],
+    ["Card order in Plan & agents", "extensions", "plan-order"],
     ["Machine cards per page", "extensions", "machineCards"],
     ["Accounts per preview page", "extensions", "limitPreview"],
     ["Token usage shortcut in Accounts", "extensions", "tokenShortcut"],
@@ -344,6 +347,85 @@ it("discovers provider adapters and their capabilities with launcher visibility 
   expect(find("[data-found] .adapter-info").textContent).toContain("Cursor account group");
   expect((find(".extension-tools input") as HTMLInputElement).value).toBe("");
   expect(find(".extension-setting")).toBeTruthy();
+});
+
+const parts = () => [...document.querySelectorAll<HTMLElement>(".extension-order li")].map(e => e.dataset.part);
+const settledOrder = () => vi.waitFor(() => expect(find(".extension-order ol")?.getAttribute("aria-busy")).toBe("false"));
+
+it("moves hidden launchers without enabling them and resets separately from the card order", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  try {
+    await setLauncherVisible("claude", false);
+    find(".extension-heading button").click();
+    expect(parts()).toHaveLength(10);
+    expect(find(".extension-order-caption button").hasAttribute("disabled")).toBe(true);
+    const claude = find('[data-part="claude"]');
+    expect(claude.querySelector(".chip")?.textContent).toBe("Hidden");
+    find('[aria-label="Move Claude up"]').click();
+    await settledOrder();
+    expect(parts().slice(0, 2)).toEqual(["claude", "codex"]);
+    expect(launcherOrder()?.[0]).toBe("claude");
+    expect(find(".adapter-row").dataset.setting).toBe("provider.claude");
+    expect(document.activeElement).toBe(claude);
+    expect(launcherVisible("claude")).toBe(false);
+    find(".extension-order [aria-pressed=false]").click();
+    expect(parts()).toEqual(defaultPlan);
+    const goal = find('[data-part="goal"]');
+    goal.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }));
+    await settledOrder();
+    expect(parts()).toEqual(["loops", "goal", "main", "plan", "agents"]);
+    expect(document.activeElement).toBe(goal);
+    find(".extension-order-caption button").click();
+    await settledOrder();
+    expect(planOrder()).toEqual(defaultPlan);
+    expect(launcherOrder()?.[0]).toBe("claude");
+    find(".extension-order [aria-pressed=false]").click();
+    find(".extension-order-caption button").click();
+    await settledOrder();
+    expect(launcherOrder()).toBeUndefined();
+    expect(find(".adapter-row").dataset.setting).toBe("provider.codex");
+    expect(launcherVisible("claude")).toBe(false);
+    find(".extension-heading button").click();
+    expect(find(".extension-order")).toBeNull();
+  } finally {
+    await Promise.all([saveLauncherOrder(undefined), savePlanOrder(undefined), setLauncherVisible("claude", true)]);
+  }
+});
+
+it("opens the right editor from Settings search and exits for an individual contribution", async () => {
+  await settingsReady;
+  mount();
+  const jump = async (label: string, anchor: string) => {
+    type(find(".set-sidebar input"), label);
+    find(".set-result").click();
+    await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe(anchor));
+  };
+  await jump("Card order in Plan & agents", "plan-order");
+  expect(parts()).toEqual(defaultPlan);
+  await jump("Agent order in New session", "launcher-order");
+  expect(parts()).toHaveLength(10);
+  await jump("Session goal", "session.goal");
+  expect(find(".extension-order")).toBeNull();
+});
+
+it("refuses overlapping moves and reports an unsaved order", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  find(".extension-heading button").click();
+  let resolve!: (v: boolean) => void;
+  const save = vi.spyOn(preferences, "setSetting").mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  const row = find('[data-part="claude"]');
+  const move = () => row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }));
+  move();
+  move();
+  expect(save).toHaveBeenCalledOnce();
+  resolve(false);
+  await settledOrder();
+  expect(find(".extension-order [role=alert]").textContent).toContain("Could not save");
+  expect(parts()[0]).toBe("codex");
 });
 
 it("filters hidden agents and changes Grok visibility independently of Cursor", async () => {

@@ -1,9 +1,11 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Component } from "solid-js";
+import { planCards } from "../../extensions/layouts";
 import { extensionEnabled, type ExtensionFor } from "../../extensions/registry";
 import { tr } from "../../i18n";
 import { zonedTimeOf } from "../lib/dates";
 import { Icon } from "../lib/icons";
 import type { ClaudeLoop } from "./claude-loops";
+import type { sessionGoal, sessionPlan } from "./inspector-data";
 import { InspectorCard } from "./InspectorCard";
 import { SessionUsageBreakdown } from "./SessionUsageBreakdown";
 
@@ -14,9 +16,43 @@ function card<Props extends object>(id: ExtensionFor<"session.inspector">, Rende
 }
 
 export const inspectorCards = {
-  loops: card("session.claude-loops", ClaudeLoops),
+  loops: card(planCards.loops.owner, ClaudeLoops),
+  goal: card(planCards.goal.owner, Goal),
+  plan: card(planCards.plan.owner, Plan),
   usage: card("session.usage-breakdown", SessionUsageBreakdown),
 };
+
+function Goal(props: { read(): ReturnType<typeof sessionGoal> }) {
+  const goal = createMemo(props.read);
+  return <Show when={goal().objective}>
+    <InspectorCard id="plan-goal" title={tr("Goal")} aside={
+      <span class="muted">{goal().status === "active" ? tr("Pursuing goal") : goal().status}</span>
+    }>
+      <p class="icard-text">{goal().objective}</p>
+      <Show when={goal().completion}>{completion =>
+        <div class="hint">{tr("Reported by the agent. Completion: %1", completion())}</div>
+      }</Show>
+    </InspectorCard>
+  </Show>;
+}
+
+function Plan(props: { read(): ReturnType<typeof sessionPlan> }) {
+  const items = createMemo(props.read);
+  const completed = () => items().filter(item => item.status === "completed").length;
+  return <Show when={items().length}>
+    <InspectorCard id="plan-tasks" title={tr("Tasks")} aside={
+      <span class="dim">{tr("%1 of %2 completed (last recorded)", completed(), items().length)}</span>
+    }>
+      <For each={items()}>{item =>
+        <div class="irow">
+          <span class="irow-ico"><Icon name={item.status === "completed" ? "check" : "circle-dot"} size={16} /></span>
+          <span class="irow-val ell">{item.title}</span>
+          <span class="irow-label">{item.status === "completed" ? tr("Done") : item.status === "in_progress" ? tr("In progress") : tr("To do")}</span>
+        </div>
+      }</For>
+    </InspectorCard>
+  </Show>;
+}
 
 function ClaudeLoops(props: { jobs(at: number): ClaudeLoop[]; available: boolean; handoff(id: string): void }) {
   const [tick, advance] = createSignal(0);

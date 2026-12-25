@@ -83,6 +83,8 @@ export const SECTIONS: readonly Section[] = [
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
       topic(trNoop("Provider adapters"), "provider-adapters", trNoop("Plugins and integrations")),
+      topic(trNoop("Agent order in New session"), "launcher-order", trNoop("Customize order")),
+      topic(trNoop("Card order in Plan & agents"), "plan-order", trNoop("Customize order")),
       ...providerAdapters.map(p => ({ ...topic(p.label, p.id, [p.id, ...p.capabilities].join(" ")), secondary: true })),
       ...extensionIds.map(id => topic(extensions[id].label, id)),
       ...optionIds.map(id => topic(extensionOptions[id].label, id))],

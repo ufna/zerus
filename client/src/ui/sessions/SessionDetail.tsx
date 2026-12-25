@@ -42,6 +42,7 @@ import { selectedTask } from "../../store/taskNavigation";
 import { followProjectTasks } from "../../store/taskContext";
 import { inspectorOpen, inspectorTab, inspectorWidth, panelGeometry, setInspectorOpen, openInspector, inspectorHint } from "../../store/inspector";
 import { sessionGoal } from "./inspector-data";
+import { planCardVisible } from "../../extensions/layouts";
 import { PausedServiceDetail, servicePausedEmpty } from "../components/DesktopServiceStatus";
 
 import { expandedEntries } from "./session-extra-entries";
@@ -332,7 +333,13 @@ export function SessionDetail() {
     const observer = new ResizeObserver(() => setAvailable(el.clientWidth)); observer.observe(el);
     onCleanup(() => observer.disconnect());
   };
-  const goal = createMemo(() => sessionGoal(selected() ? followedFor(selected()!.key).value : undefined));
+  const goal = createMemo(() => {
+    if (!planCardVisible("goal") || detailTab() !== "activity" || subagentOpen()) return;
+    const row = shown();
+    if (!row) return;
+    const value = sessionGoal(followedFor(row.key).value);
+    return value.objective ? value : undefined;
+  });
   const signIn = createMemo(() => {
     const s = selected();
     return s?.agent === "deepseek" && s.state === "running" && !computerOffline(s.computer)
@@ -369,8 +376,10 @@ export function SessionDetail() {
               <div class="tab-body">
                 <Switch>
                   <Match when={detailTab() === "activity"}>
-                    <div class="activity-wrap" classList={{ "has-goal": !!goal().objective && !subagentOpen() }} style={columnStyle()}>
-                      <Show when={goal().objective && !subagentOpen()}><button class="goal-pill" onClick={() => openInspector("plan")}><Icon name="circle-dot" size={13} /><b>{goal().caption}</b><span class="ell">{goal().objective}</span><span class="grow" /><span>{tr("Details")}</span><Icon name="chevron-right" size={12} /></button></Show>
+                    <div class="activity-wrap" classList={{ "has-goal": !!goal() }} style={columnStyle()}>
+                      <Show when={goal()}>{current =>
+                        <button class="goal-pill" onClick={() => openInspector("plan")}><Icon name="circle-dot" size={13} /><b>{current().caption}</b><span class="ell">{current().objective}</span><span class="grow" /><span>{tr("Details")}</span><Icon name="chevron-right" size={12} /></button>
+                      }</Show>
                       <ActivityView source={activitySourceFor(selected()!.key)}>
                       {/* Child Activity stays read-only; its own composer opens only when the inspection supports send. */}
                       <Show when={!subagentOpen()}>
