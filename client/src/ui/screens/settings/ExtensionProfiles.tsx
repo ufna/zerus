@@ -29,13 +29,13 @@ const unavailable = () => tr("Could not read the saved profiles on this device."
 type Step = "list" | "import" | { remove: ExtensionProfile } | { export: ExtensionKit["profile"] }
   | { review: ProfileReview; imported: boolean; kit?: ExtensionKit };
 
-export function ExtensionProfiles(props: { close(): void }) {
+export function ExtensionProfiles(props: { close(): void; initial?: ExtensionKit | "import" }) {
   const libraries = createMemo(profileLibraries);
   const saved = () => libraries()?.entries;
   const [selected, setSelected] = createSignal<ProfilePackage[]>([]);
   const available = createMemo(() => packages.snapshot()?.packages.filter(item => item.enabled) ?? []);
   const selectionChanged = () => !currentReferencesAvailable(selected());
-  const [step, setStep] = createSignal<Step>("list");
+  const [step, setStep] = createSignal<Step>(props.initial === "import" ? "import" : "list");
   const [name, setName] = createSignal("");
   const [importName, setImportName] = createSignal("");
   const [json, setJson] = createSignal("");
@@ -79,6 +79,8 @@ export function ExtensionProfiles(props: { close(): void }) {
     if (document.activeElement instanceof HTMLElement) origin = document.activeElement;
     dialog.showModal();
     heading.focus();
+    if (props.initial === "import") show("import");
+    else if (props.initial) inspect(props.initial.profile, true, props.initial);
   });
   onCleanup(() => {
     alive = false;
@@ -95,8 +97,9 @@ export function ExtensionProfiles(props: { close(): void }) {
   }
   function back() {
     if (busy()) return;
-    if (step() === "list") return props.close();
+    if (step() === "list" || (step() === "import" && props.initial === "import")) return props.close();
     const r = review();
+    if (r && r.kit && r.kit === props.initial) return props.close();
     if (r && r.imported) return show("import");
     setJson("");
     show("list");

@@ -5,6 +5,7 @@ import { openPriority, setPage } from "../../../store/ui";
 import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
 import { providerAdapters } from "../../../extensions/providerAdapters";
+import { extensionCatalog } from "../../../extensions/extensionCatalog";
 import { ExtensionsSection } from "./Extensions";
 import { extensionOptions, optionIds } from "../../../extensions/options";
 import { extensionIds, extensions, extensionsReady } from "../../../extensions/registry";
@@ -83,6 +84,7 @@ export const SECTIONS: readonly Section[] = [
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
       topic(trNoop("Extension profiles"), "extension-profiles", trNoop("Import profile or kit")),
+      topic(trNoop("Extension catalog"), "extension-catalog", trNoop("Offline packages and kits")),
       topic(trNoop("Activity breakdown"), "extension-packages", trNoop("Activity example")),
       topic(trNoop("Activity groups"), "extension-packages", trNoop("Groups example")),
       topic(trNoop("Saved Activity snapshot"), "extension-packages"),
@@ -90,6 +92,7 @@ export const SECTIONS: readonly Section[] = [
       topic(trNoop("Agent order in New session"), "launcher-order", trNoop("Customize order")),
       topic(trNoop("Card order in Plan & agents"), "plan-order", trNoop("Customize order")),
       ...providerAdapters.map(p => ({ ...topic(p.label, p.id, [p.id, ...p.capabilities].join(" ")), secondary: true })),
+      ...extensionCatalog.map(entry => ({ ...topic(entry.title, "catalog-" + entry.id, entry.id), secondary: true })),
       ...extensionIds.map(id => topic(extensions[id].label, id)),
       ...optionIds.map(id => topic(extensionOptions[id].label, id))],
   },

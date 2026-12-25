@@ -7,7 +7,7 @@ import { tr } from "../../../i18n";
 import { Icon } from "../../lib/icons";
 import "../../styles/profile-packages.css";
 
-function statusLabel(comparison: PackageComparison) {
+export function statusLabel(comparison: PackageComparison) {
   switch (comparison.status) {
     case "unavailable": return tr("Package list unavailable");
     case "missing": return tr("Not installed");
@@ -20,7 +20,7 @@ function statusLabel(comparison: PackageComparison) {
   }
 }
 
-function permissionLabel(permission: string) {
+export function permissionLabel(permission: string) {
   switch (permission) {
     case "overview.attention.read/1": return tr("Count sessions needing attention");
     case "overview.active.read/1": return tr("Count active sessions");
