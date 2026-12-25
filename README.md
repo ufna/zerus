@@ -116,6 +116,9 @@ own opt-ins. Hiding a feature preserves active work and stored history.
 In **Overview**, select **Customize Overview** to move, resize or hide blocks.
 The layout stays on this device. Use **Reset layout** to restore the
 original arrangement while keeping your choices in Extensions.
+Choose machine and account page sizes, the Accounts report shortcut
+and local package notices in **Extensions**. Open **Package diagnostics**
+on desktop to see shared reads, subscriptions and failures in this window.
 
 Try **Local packages → Import JSON… → Load example** to customize Overview
 with aggregate counters. **Background view example** adds a Sessions filter

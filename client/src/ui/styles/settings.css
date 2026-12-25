@@ -233,6 +233,13 @@
 .mobile-commands code { overflow-wrap: break-word; }
 
 @layer components {
+  .pkg-diagnostics { font-size: var(--fs-sm); padding: 8px 0; }
+  .pkg-diagnostics summary { cursor: pointer; font-weight: 500; width: fit-content; }
+  .pkg-diagnostics p { color: var(--z-color-muted); margin: 8px 0; }
+  .pkg-diagnostics dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 8px; }
+  .pkg-diagnostics dl > div { background: var(--z-color-field); padding: 12px; border-radius: 8px; }
+  .pkg-diagnostics dt { color: var(--z-color-muted); overflow-wrap: anywhere; }
+  .pkg-diagnostics dd { margin: 4px 0 0; font-size: var(--fs-lg); font-weight: 600; }
   .pkg-installed { border-top: 1px solid var(--z-color-divider); padding-top: 12px; }
   .pkg-details { overflow-wrap: anywhere; line-height: 1.5; }
   .pkg-details p { margin: 6px 0 0; color: var(--z-color-muted); }

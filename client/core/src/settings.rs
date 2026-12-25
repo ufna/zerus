@@ -39,6 +39,8 @@ pub enum Kind {
     /// `toString()`: one of the choices, otherwise the first (Qt's
     /// `findData` falling back to index 0, or `== "ru" ? "ru" : "en"`).
     Choice(&'static [&'static str]),
+    /// One supported integer, otherwise the first (including gaps).
+    IntegerChoice(&'static [i64]),
     /// `toDouble()` (0 when it fails), then `qBound(min, value, max)`.
     Real { default: f64, min: f64, max: f64 },
     /// `toInt(&ok)`: the default when it fails, otherwise `qBound`.
@@ -321,6 +323,17 @@ pub const KEYS: &[Key] = &[
     client("client/overviewSubSessions", Kind::Flag(false)),
     client("client/teamsWidth", page_width(1440)),
     client("client/teamsFullWidth", Kind::Flag(false)),
+    // Options for built-in controls, independent of visibility or package data.
+    client(
+        "client/extensionMachineCards",
+        Kind::IntegerChoice(&[3, 1, 2]),
+    ),
+    client(
+        "client/extensionLimitPreview",
+        Kind::IntegerChoice(&[12, 4, 8]),
+    ),
+    client("client/extensionTokenShortcut", Kind::Flag(true)),
+    client("client/extensionPackageNotices", Kind::Flag(true)),
     // Per-device visibility of bundled client extensions. These preferences
     // never change collection on an owning computer or mutate a session.
     client("extensions/analytics.tokens", Kind::Flag(true)),
@@ -482,6 +495,7 @@ pub fn default_value(kind: Kind) -> Value {
         Kind::Flag(on) => Value::Bool(on),
         Kind::AutoFlag => Value::from("auto"),
         Kind::Choice(choices) => Value::from(choices[0]),
+        Kind::IntegerChoice(choices) => Value::from(choices[0]),
         Kind::Real { default, .. } => json!(default),
         Kind::Whole { default, .. } | Kind::Long { default, .. } => Value::from(default),
         Kind::Text(text) => Value::from(text),
@@ -504,6 +518,12 @@ pub fn effective(kind: Kind, value: Option<&Value>) -> Value {
             value
                 .as_str()
                 .filter(|text| choices.contains(text))
+                .unwrap_or(choices[0]),
+        ),
+        Kind::IntegerChoice(choices) => Value::from(
+            value
+                .as_i64()
+                .filter(|number| choices.contains(number))
                 .unwrap_or(choices[0]),
         ),
         Kind::Real { default, min, max } => {
@@ -552,7 +572,7 @@ pub fn from_qt(kind: Kind, value: &QtValue) -> Value {
             (number, true) => Value::from(i64::from(number as i32)),
             _ => Value::from(default),
         },
-        Kind::Long { .. } => Value::from(value.to_long().0),
+        Kind::IntegerChoice(_) | Kind::Long { .. } => Value::from(value.to_long().0),
         Kind::Chords => Value::Array(value.to_text_list().into_iter().map(Value::from).collect()),
         Kind::RowKeys => {
             crate::row_preferences::from_qt(value).unwrap_or_else(|| default_value(kind))
@@ -1082,11 +1102,10 @@ impl Settings {
                 Some(value.clone())
             }
             (Kind::Real { .. }, Value::Number(_)) => Some(effective(key.kind, Some(&value))),
-            (Kind::Whole { .. } | Kind::Long { .. }, Value::Number(number))
-                if number.is_i64() || number.is_u64() =>
-            {
-                Some(effective(key.kind, Some(&value)))
-            }
+            (
+                Kind::IntegerChoice(_) | Kind::Whole { .. } | Kind::Long { .. },
+                Value::Number(number),
+            ) if number.is_i64() || number.is_u64() => Some(effective(key.kind, Some(&value))),
             _ => return Err(format!("Wrong type for {name}")),
         };
         let (now, revision) = {

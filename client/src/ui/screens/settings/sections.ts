@@ -5,6 +5,7 @@ import { openPriority, setPage } from "../../../store/ui";
 import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
 import { ExtensionsSection } from "./Extensions";
+import { extensionOptions, optionIds } from "../../../extensions/options";
 import { extensionIds, extensions, extensionsReady } from "../../../extensions/registry";
 import { workspacePages } from "../../../extensions/workspace";
 import { SessionsSection } from "./Sessions";
@@ -80,7 +81,8 @@ export const SECTIONS: readonly Section[] = [
   ] },
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
-      ...extensionIds.map(id => topic(extensions[id].label, id))],
+      ...extensionIds.map(id => topic(extensions[id].label, id)),
+      ...optionIds.map(id => topic(extensionOptions[id].label, id))],
   },
   { group: workspace, id: "sessions", label: trNoop("Sessions"), icon: "rows-3", component: SessionsSection, topics: [
     topic(trNoop("Expand the collapsed session list on hover"), "session-list"),

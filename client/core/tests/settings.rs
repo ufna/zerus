@@ -501,6 +501,41 @@ fn without_a_seed_source_nothing_is_seeded() {
 }
 
 #[test]
+fn built_in_options_keep_exact_page_sizes_and_independent_local_switches() {
+    let scratch = Scratch::new("extension-options");
+    let path = scratch.0.join("settings.json");
+    let settings = Settings::open(path.clone(), None);
+    for (name, default, invalid, choice) in [
+        ("client/extensionMachineCards", 3, 0, 2),
+        ("client/extensionLimitPreview", 12, 6, 8),
+    ] {
+        let key = find(name).unwrap();
+        assert!(!key.seeded);
+        assert_eq!(settings.get(name), default);
+        assert_eq!(effective(key.kind, Some(&json!(1.5))), default);
+        assert_eq!(settings.set(name, json!(invalid)), Ok(json!(default)));
+        assert!(settings.set(name, json!("3")).is_err());
+        assert_eq!(settings.set(name, json!(choice)), Ok(json!(choice)));
+    }
+    for name in [
+        "client/extensionTokenShortcut",
+        "client/extensionPackageNotices",
+    ] {
+        assert!(!find(name).unwrap().seeded);
+        assert!(settings.flag(name));
+        assert_eq!(settings.set(name, json!(false)), Ok(json!(false)));
+    }
+    assert!(settings.flush_within(FLUSH));
+    drop(settings);
+    let reopened = Settings::open(path, None);
+    assert_eq!(reopened.get("client/extensionMachineCards"), 2);
+    assert_eq!(reopened.get("client/extensionLimitPreview"), 8);
+    assert!(!reopened.flag("client/extensionTokenShortcut"));
+    assert!(!reopened.flag("client/extensionPackageNotices"));
+    assert!(reopened.flag("extensions/analytics.tokens"));
+}
+
+#[test]
 fn machine_appearance_editing_is_local_and_color_reset_preserves_style() {
     let scratch = Scratch::new("machine-appearance-edit");
     let path = scratch.0.join("settings.json");

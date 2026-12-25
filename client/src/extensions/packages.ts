@@ -4,7 +4,7 @@ import { batch, createSignal, onCleanup, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr } from "../i18n";
 
-// Local schema 1 has a single display-only slot. The native validator owns
+// Local schema 1 offers only display slots. The native validator owns
 // parsing, compatibility and the exact mapping from features to permissions.
 export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overview.all/1" | "overview.offline/1";
 export type PackageContribution = { id: string; scope: "selection" } & (
@@ -89,12 +89,17 @@ function checkSnapshot(value: PackageSnapshot) {
   return value;
 }
 
-// Share one listener while Settings or Overview is mounted. Events are only
+// Share one listener across Settings, Sessions and Overview. Events are only
 // invalidations. Only a native command response can enable a package.
 export function createPackages(port: PackagePort) {
   const [snapshot, setSnapshot] = createSignal<PackageSnapshot>();
   const [failed, setFailed] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  // Window lifetime counters. Keep no event samples or package contents.
+  // Looking at the measurements must not mount a reader or start a timer.
+  const [diagnostics, setDiagnostics] = createSignal({
+    viewers: 0, subscribed: false, pending: 0, reads: 0, failures: 0, lastMs: undefined as number | undefined,
+  });
   let viewers = 0, generation = 0;
   let stop: (() => void) | undefined;
 
@@ -107,7 +112,11 @@ export function createPackages(port: PackagePort) {
     generation++;
     stop?.();
     stop = undefined;
-    batch(() => { setSnapshot(undefined); setFailed(false); });
+    batch(() => {
+      setDiagnostics(d => ({ ...d, subscribed: false }));
+      setSnapshot(undefined);
+      setFailed(false);
+    });
   }
   async function refresh() {
     release();
@@ -117,6 +126,7 @@ export function createPackages(port: PackagePort) {
     function fail() {
       if (mine !== generation) return;
       release();
+      setDiagnostics(d => ({ ...d, failures: d.failures + 1 }));
       setFailed(true);
     }
     async function read() {
@@ -126,9 +136,17 @@ export function createPackages(port: PackagePort) {
       try {
         do {
           dirty = false;
-          const next = await port.list();
-          if (mine !== generation) return;
-          if (!dirty) accept(next);
+          const started = performance.now();
+          setDiagnostics(d => ({ ...d, pending: d.pending + 1, reads: d.reads + 1 }));
+          try {
+            const next = await port.list();
+            if (mine !== generation) return;
+            if (!dirty) accept(next);
+          } finally {
+            // A late read still settles its cost, never its package grants.
+            const lastMs = Math.max(0, Math.round(performance.now() - started));
+            setDiagnostics(d => ({ ...d, pending: d.pending - 1, lastMs }));
+          }
         } while (dirty);
       } catch { fail(); }
       finally { reading = false; }
@@ -137,13 +155,20 @@ export function createPackages(port: PackagePort) {
       const dispose = await port.listen(read);
       if (mine !== generation) { dispose(); return; }
       stop = dispose;
+      setDiagnostics(d => ({ ...d, subscribed: true }));
       await read();
     } catch { fail(); }
   }
   function use() {
     onMount(() => {
-      if (++viewers === 1) void refresh();
-      onCleanup(() => { if (--viewers === 0) release(); });
+      viewers++;
+      setDiagnostics(d => ({ ...d, viewers }));
+      if (viewers === 1) void refresh();
+      onCleanup(() => {
+        viewers--;
+        setDiagnostics(d => ({ ...d, viewers }));
+        if (viewers === 0) release();
+      });
     });
   }
   async function preview(text: string) {
@@ -158,6 +183,7 @@ export function createPackages(port: PackagePort) {
       const next = await port.change(input);
       if (mine === generation) accept(next);
       else if (viewers) void refresh();
+      return next.revision;
     } catch (error) {
       // A transport failure may obscure a committed mutation. Re-read state
       // without ever replaying the submitted change.
@@ -165,7 +191,7 @@ export function createPackages(port: PackagePort) {
       throw error;
     } finally { setSaving(false); }
   }
-  return { use, snapshot, saving, failed, refresh, change, preview, supported: port.supported };
+  return { use, snapshot, saving, failed, diagnostics, refresh, change, preview, supported: port.supported };
 }
 export const packages = createPackages(native);
 export const usePackages = packages.use;

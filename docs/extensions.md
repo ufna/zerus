@@ -34,6 +34,23 @@ These settings do not install or remove providers, restart sessions or
 change the policy on a connected computer. Use the existing storage
 settings to change collection. A disabled feature retains its saved data.
 
+### Device options
+
+Use the options under **Settings → Extensions** to choose 1, 2 or 3 machine
+cards per page and 4, 8 or 12 accounts per preview page. The defaults are
+3 and 12. The full account directory keeps its own page size. On a resize,
+the new page includes the previous first card. Turning off an extension
+preserves its options. The **Token usage shortcut in Accounts** option hides
+only the shortcut. Turning off the entire Token usage report also removes
+the shortcut.
+
+The [option registry](../client/src/extensions/options.ts) binds each
+control to an owner, a device key and a small set of possible values.
+A manifest cannot select a settings key or carry these preferences to
+another computer. The [account action](../client/src/extensions/accountActions.ts)
+receives a profile navigation target. A change of profile, a revoked option
+or an unmounted button invalidates the previous callback.
+
 ## Customize Overview
 
 Use **Customize Overview** in the header to change the order, width and
@@ -78,6 +95,25 @@ requested totals. Only the immediately preceding version is retained.
 **Roll back** shows the target version before confirmation and consumes
 that saved copy. Install, update and rollback always start disabled.
 **Remove** asks for confirmation and discards both versions.
+
+### Notices and diagnostics
+
+**Local package notices** controls in-window notices for confirmed changes
+you make in this window. A later notice replaces an earlier one. After
+activation, the notice can open Sessions or Overview for the supplied
+views. It rechecks the current revision, enabled digest and visibility
+before navigating. A package cannot supply an action or send notifications.
+Turning off notices leaves validation errors and review prompts visible.
+
+Open **Package diagnostics** under **Local packages** in the desktop app.
+The window shows the shared listener, its consumers, pending reads, list
+read count, last read duration and read or subscription failures. Settings
+itself is a consumer. The last consumer leaving releases the subscription.
+The counters cover the current window's lifetime, including reads still
+finishing after the screen closes. They measure package list reads, excluding
+session data, previews, writes and remote activity. Only aggregate values
+are kept in memory. Expanding the panel sends no commands and starts no
+polling. The panel flags hidden metrics and shared Background filters.
 
 ### Package format
 
