@@ -37,8 +37,11 @@ export function observedFollower(team: string, port: ObservedFollow = nativeFoll
       if (!next.enabled && lease === null) continue;
       try {
         const received = await port(team, next.phase, next.enabled, next.enabled ? null : lease);
-        lease = received;
-        if (!closed && next.version === version) { setEpoch(received); setError(""); }
+        // A stale release can return the *current* reader's epoch. It is
+        // never a lease grant to this panel, even when it matches our last
+        // request version. A later unmount must not release that reader.
+        lease = next.enabled ? received : null;
+        if (!closed && next.version === version) { setEpoch(lease); setError(""); }
       } catch (cause) { if (!closed && next.version === version) setError(String(cause)); }
     }} finally { running = false; }
   }

@@ -108,10 +108,10 @@ with a local model, or the [OpenCode native adapter](docs/opencode.md).
 
 ### Built-in extensions
 
-In **Settings → Extensions**, choose which Overview cards, media previews,
-model server controls and token reports to show on this device. All six
-features are on by default. Hiding them preserves sessions, services,
-collection and stored history.
+Use **Settings → Extensions** to customize Overview, Activity, the composer,
+Processes, Tasks, Teams, model server controls and token reports on this device.
+All eleven switches default to on. Processes and Teams still require their
+own opt-ins. Hiding a feature preserves active work and stored history.
 [Built-in extension contracts and lifecycle](docs/extensions.md).
 
 ### Voice control across agents and devices

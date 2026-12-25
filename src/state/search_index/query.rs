@@ -115,6 +115,8 @@ impl Store {
                 .map_err(|e| e.to_string())?,
         });
         let mut results = Vec::new();
+        let mut activity = Vec::new();
+        let mut scan = *budget;
         let mut scopes = search::ArchiveScopes::new();
         let mut progress = Progress::default();
         let mut reader = metadata::Reader::foreground(state);
@@ -125,8 +127,9 @@ impl Store {
         while results.len() < limit
             && candidates <= CANDIDATE_BUDGET - zerus_content_search::CANDIDATES
             && next.is_some()
-            && progress.available(budget, cancel)
+            && progress.available(&scan, cancel)
         {
+            let budget = &scan;
             let before = next.clone();
             let page = self
                 .index
@@ -162,6 +165,7 @@ impl Store {
                             self.verify_source(record, &key, &mut progress, budget, cancel)
                         }
                         metadata::Record::Deferred => Ok(SourceProof::Deferred),
+                        metadata::Record::OverBudget if !activity.is_empty() => Ok(SourceProof::Deferred),
                         metadata::Record::OverBudget => Ok(SourceProof::Unavailable),
                     });
                 let target = match proof {
@@ -182,6 +186,10 @@ impl Store {
                         rejected += 1;
                         None
                     }
+                    Err(_) if cancel.load(Ordering::Relaxed) || Instant::now() >= budget.deadline => {
+                        next = before;
+                        break;
+                    }
                     Err(_) => {
                         self.retire(&key)?;
                         rejected += 1;
@@ -193,6 +201,7 @@ impl Store {
             let Some(record) = verified.get(&key).and_then(Clone::clone) else {
                 continue;
             };
+            let proof = activity::Candidate::new(results.len(), key, &before, &hit);
             let Some(mut hit) = search::indexed_hit(pattern.clone(), hit, &record) else {
                 continue;
             };
@@ -203,7 +212,61 @@ impl Store {
                 break;
             }
             bytes += size;
+            if let Some(proof) = proof {
+                if activity.is_empty() {
+                    // Reserve the first proof before admitting any more bindings.
+                    // Its raw payload can be much larger than the search excerpt.
+                    scan.files = scan.files.saturating_sub(1);
+                    scan.bytes = scan.bytes.saturating_sub(RECORD_BYTES);
+                    let left = scan.deadline.saturating_duration_since(Instant::now());
+                    scan.deadline -= (left / 5).min(Duration::from_millis(50));
+                }
+                activity.push(proof);
+            }
             results.push(hit);
+        }
+        let proof = match self.prove_activity(&activity, &verified, budget, &mut progress, cancel) {
+            Ok(proof) => proof,
+            Err(error) if matches!(error, activity::ReadError::Paused)
+                || cancel.load(Ordering::Relaxed) || Instant::now() >= budget.deadline => {
+                activity::Proof {
+                    paused: activity.first().map(|row| row.slot),
+                    ..Default::default()
+                }
+            }
+            Err(_) => activity::Proof::default(),
+        };
+        progress.stopped |= proof.paused.is_some();
+        if !proof.replay.is_empty() {
+            // Old completed archives keep their original binding stamps.
+            // Reopen only the affected queue rows, in one bounded update.
+            let db = self.index.connection();
+            let catalog: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='catalog_source')",
+                [], |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if catalog {
+                db.execute(
+                    "UPDATE catalog_queue SET done=0,fallback=1 WHERE id IN
+                    (SELECT id FROM catalog_queue INDEXED BY catalog_source
+                     WHERE source IN (SELECT value FROM json_each(?1)) LIMIT 100)",
+                    [json!(proof.replay).to_string()],
+                ).map_err(|e| e.to_string())?;
+            }
+        }
+        let mut gaps = std::collections::BTreeSet::new();
+        for candidate in activity.into_iter().rev() {
+            if proof.paused.is_some_and(|slot| candidate.slot >= slot) {
+                results.truncate(candidate.slot);
+                next = candidate.before;
+            } else if !proof.accepted.contains(&candidate.slot) {
+                results.remove(candidate.slot);
+                gaps.insert(candidate.key);
+            }
+        }
+        if !gaps.is_empty() {
+            rejected += gaps.len();
+            progress.errors.push("Activity rows could not be verified in the retained journal".into());
         }
         let status = self.status()?;
         let ready = status["coverage"]["state"] == "ready"

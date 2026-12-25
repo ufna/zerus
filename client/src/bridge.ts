@@ -1284,8 +1284,8 @@ export async function deskTakePending(page: number): Promise<DeskPending> {
 }
 
 /** The session the Processes tab follows, or none (Settings > Processes off, or no selection). */
-export function processesFollow(target: ProcessTarget | null) {
-  if (inTauri()) void invoke("processes_follow", { target }).catch(() => {});
+export function processesFollow(target: ProcessTarget | null, suspended = false) {
+  if (inTauri()) void invoke("processes_follow", { target, suspended }).catch(() => {});
 }
 
 /** The tab shows: output reads and the busy indicator run only then. */

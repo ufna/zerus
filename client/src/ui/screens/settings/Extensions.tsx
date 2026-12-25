@@ -6,6 +6,20 @@ import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Group, SectionHead, ToggleRow } from "./ui";
 
+// Group metadata only. Registering another contribution in a slot puts it
+// beside related controls without loading the contribution for discovery.
+const workspace = trNoop("Workspace"), sessions = trNoop("Sessions");
+const activity = trNoop("Activity"), tasks = trNoop("Tasks and Teams");
+const groups = {
+  "overview.block": workspace, "workspace.page": workspace, "analytics.tab": workspace,
+  "session.tab": sessions, "composer.launcher": sessions,
+  "activity.reply": activity, "activity.history": activity, "activity.tasks": activity,
+  "tasks.attachment": tasks, "teams.phase": tasks,
+} satisfies Record<(typeof extensions)[ExtensionId]["slot"], string>;
+const sections = [...new Set(Object.values(groups))].map(title => ({
+  title, ids: extensionIds.filter(id => groups[extensions[id].slot] === title),
+}));
+
 function ExtensionSetting(props: { id: ExtensionId }) {
   const [saving, setSaving] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
@@ -19,11 +33,11 @@ function ExtensionSetting(props: { id: ExtensionId }) {
     }
   }
   return (
-    <Group anchor={props.id}>
+    <div class="extension-setting" data-setting={props.id}>
       <ToggleRow label={extensions[props.id].label} hint={extensions[props.id].hint}
         checked={extensionEnabled(props.id)} disabled={!settingsAvailable() || saving()} onChange={change} />
       <Show when={failed()}><p class="set-foot" role="alert">{tr("Could not save this extension setting. Try again.")}</p></Show>
-    </Group>
+    </div>
   );
 }
 
@@ -35,7 +49,9 @@ export function ExtensionsSection() {
       <Show when={extensionsReady() && !settingsAvailable()}>
         <p class="set-foot" role="alert">{tr("Could not load preferences. Extensions are inactive until Zerus can read them on startup.")}</p>
       </Show>
-      <For each={extensionIds}>{id => <ExtensionSetting id={id} />}</For>
+      <For each={sections}>{section => <Group title={section.title}>
+        <For each={section.ids}>{id => <ExtensionSetting id={id} />}</For>
+      </Group>}</For>
     </>
   );
 }

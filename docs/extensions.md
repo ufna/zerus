@@ -6,7 +6,7 @@ permissions and operations. No package loader or external code runs here.
 
 ## What a person can change
 
-Open **Settings → Extensions**. All six switches default to on. The desktop
+Open **Settings → Extensions**. All eleven switches default to on. The desktop
 waits for its initial settings read before activating the features. If the
 read fails, the switches stay unavailable. Sessions and the other reports still work.
 Changing a switch affects this client immediately.
@@ -19,6 +19,11 @@ Changing a switch affects this client immediately.
 | Model servers | Hides the page, its rail entry and settings. Releases status polling after the last viewer leaves. | Services, saved configurations and pending commands |
 | Machines in Overview | Removes the cards, details and fast metrics subscription | Ordinary session updates, the Machines page and reconnect for unavailable computers |
 | Account limits in Overview | Removes the limits panel, dialog and shortcut. Releases the Overview account reader. | Accounts, session rows and other independent account readers |
+| Processes tab | Hides the tab, links and running commands menu. Releases the process reader. | The separate Processes preference, background commands and accepted Stop requests |
+| Voice and video recording buttons | Hides idle recording shortcuts and stops probing video support | Active recording controls, review, recovery, confirmation and delivery |
+| Task links in Activity | Removes the current assignments strip and links on dispatch messages | Message text, task board, assignment and attempt state |
+| Image previews in Task View | Removes thumbnails and queued preview requests | Attachment names, explicit Open actions and draft attachments |
+| Observed timing in Teams | Closes the phase observations and estimates panel and releases its page | Teams preview policy, phase draft, approval and rework controls |
 
 These settings do not install or remove providers, restart sessions or
 change the policy on a connected computer. Use the existing storage
@@ -32,6 +37,25 @@ search index enumerate that metadata without loading the report. The native
 settings key table and the checked browser defaults specify each switch as
 `extensions/<id>`. The existing settings store owns persistence, revision
 ordering, notifications and rollback on a rejected write.
+
+### Adding a built-in
+
+1. Pick a slot that already supplies the required data. For a new slot,
+   describe its input, allowed result and cleanup in the host module.
+   Keep identity checks, native commands and their receipts with the host.
+2. Register one stable ID, slot, label and hint. Add matching device
+   defaults in the [native table](../client/core/src/settings.rs) and
+   [browser table](../client/src/store/settings-defaults.json). A new slot
+   also needs a [settings group](../client/src/ui/screens/settings/Extensions.tsx).
+3. Use `ExtensionFor<...>` to bind the implementation to its slot. Resolve
+   preferences before creating a worker, acquiring a subscription or
+   requesting a file. Dispose only the resources the contribution acquired.
+4. Test disabled startup, replacement during an outstanding read, reactivation
+   and failure. For operations that outlive a view, exercise the decision or
+   receipt through the real host component while the extension is disabled.
+
+These are compile-time boundaries between trusted modules. A package from
+another publisher would need its own permission and isolation model.
 
 ### Analytics tab
 
@@ -67,6 +91,42 @@ applicable. The limits block shares the native accounts projection with
 Accounts. Screen changes coalesce to the latest destination. The host
 acquires that destination before releasing the previous reader, even
 when an intermediate page was superseded.
+
+### Session tools and recording
+
+The [Processes tab](../client/src/ui/sessions/process-panel.ts) is available
+only with the separate Processes opt-in. The visible session header owns
+inventory demand for the count. The open panel owns output demand. Losing
+both suspends inventory, archive and output reads. The native hub keeps the
+selected identity to settle previously accepted stops. The ordinary rules
+for switching session or opting out of the service still apply. The session
+status and its background work indicators have independent sources.
+
+The [recording launcher](../client/src/extensions/recording.ts) owns the
+video capability probe and idle mode selection. The composer keeps its
+voice driver and the same controls through a live recording. It owns
+Stop, Cancel, preview, permission recovery, explicit retry, confirmation and
+delivery. Changing the switch issues no recording command.
+
+### Tasks and Teams
+
+The [task contributions](../client/src/extensions/tasks.tsx) receive the
+projected assignments, the start of an eligible message or a thumbnail URL.
+The host checks project and session identity, resolves the reference on
+click and drops stale navigation after replacement or deactivation. Task
+attempts, the shared project feed and recovery controls remain independent.
+Mounted image cards share one automatic read at a time. Removing the last
+viewer drops queued work and releases preview pins. An admitted read keeps
+its slot until it settles. Opening the attachment explicitly retains a
+separate interest in the copy.
+
+The [phase panel slot](../client/src/extensions/teamPhases.tsx) gives its
+lazy contributions the team and phase identity and bounded page projections.
+Opening Observed timing requests a reader on the existing Teams worker.
+Closing releases only that lease. A release response cannot grant a new
+lease. Reactivation starts collapsed and a previous page cannot satisfy a
+new request. Phase actions and the editor remain mounted separately.
+The per-computer Teams preview stays off by default.
 
 ### Activity reply processor
 
@@ -111,6 +171,32 @@ keeps source identity checks, file and byte limits, transactions and input
 cursors. A paused delivery retains the input position. The next slice can
 resume compatible v1 part receipts. A complete delivery acknowledges that
 message only. Coverage remains a separate source-level decision.
+
+The [Activity journal reader](../src/state/search_index/activity.rs)
+uses ordered sequence seeks for the current conversation and up to 32
+confirmed predecessors retained by Clear. It merges bounded keys before
+loading bodies. A read transaction ends before the index consumer runs.
+The interactive owner budget covers up to 128 records, 4 MiB and 250 ms
+across a slice. Oversized or malformed journal records and gaps at the
+saved position make coverage incomplete.
+
+An auxiliary checkpoint binds the journal file, source, conversation set
+and acknowledged sequence without changing the v1 cursor format. Missing
+or incompatible checkpoints require bounded replay. Before publishing
+journal hits, the worker verifies the selected rows against the retained
+source in a batch. A saved search hit alone cannot establish that the
+original message still exists. Other history sources retain their own
+verification rules.
+
+An older worker can finish indexing an archive without writing this
+checkpoint. A search that finds such a hit schedules catch-up for the
+affected source and reports partial coverage until it can verify the hit.
+Temporary SQLite contention leaves the input queued. The
+[isolated CLI tests](../tests/test_search_index.py) cover a locked writer,
+WAL snapshots, mixed-version catch-up and 50,000 interleaved rows across
+10,000 synthetic session names. This exercises the local journal path.
+Network fan-out and a sustained multi-computer workload still need separate
+qualification.
 
 The existing worker runs on demand, independently of mounted rows. It
 creates no permanent live subscription. Untrusted processors, a general
@@ -158,7 +244,6 @@ internal contracts.
 | --- | --- | --- |
 | Additional providers | Move the remaining provider families behind independent capabilities | Mixed-version and live upgrade tests for each dialect |
 | General Activity processing | Owner-issued paged history and background outcomes beyond the current search worker | Explicit gap and retention behavior across restarts, load tests on a real fleet |
-| Session tools, Tasks and Teams | Split optional panels from long-lived execution and mandatory decisions | Closing a panel cannot cancel a job, lose a recording, change service policy or strand a decision |
 | External catalog | Publish stable data contributions with separate trust and update controls | Review, compatibility, revocation and rollback tests before enabling downloads |
 
 For each migration compare the default configuration, disabled startup,

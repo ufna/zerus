@@ -804,3 +804,5 @@ fn copied_loose_modes_links_and_other_configuration_are_refused() {
 }
 
 mod chunks;
+
+mod activity;

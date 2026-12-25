@@ -3,7 +3,7 @@ import { type MenuEntry, hasCompactRows, expandCompactRows, setSelectedKey, setS
 import { parentLinkEligible, setParentDialog } from "../../store/parentLinks";
 import { runningCommandsEntry } from "../../store/processes";
 import { computerFresh } from "../../store/catalog";
-import { flag } from "../../store/settings";
+import { processPanel } from "./process-panel";
 import { tr } from "../../i18n";
 import { parentKeyOf } from "./model";
 import { catalog } from "../../store/catalog";
@@ -25,7 +25,7 @@ export function parentEntries(s: Session): MenuEntry[] {
 }
 
 export function expandedEntries(s: Session): MenuEntry[] {
-  const commands = runningCommandsEntry(s, () => computerFresh(s.computer), () => flag("processes/enabled"), () => { setSelectedKey(s.key); setSubagentOpen(undefined); setDetailTab("processes"); });
+  const commands = processPanel.available() && runningCommandsEntry(s, () => computerFresh(s.computer), processPanel.enabled, () => { setSelectedKey(s.key); setSubagentOpen(undefined); setDetailTab("processes"); });
   return [
     { label: tr("Expand all collapsed"), icon: "expand-row", disabled: !hasCompactRows(), action: expandCompactRows },
     ...(commands ? [commands] : []),

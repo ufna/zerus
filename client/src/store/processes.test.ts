@@ -299,7 +299,7 @@ describe("the followed session (SessionsWindow.cpp:3783-3784)", () => {
     const [row, setRow] = createStore(session());
     const [selected, setSelected] = createSignal<Session | undefined>(row);
     const dispose = createRoot((d) => {
-      trackFollow({ enabled, selected, facts: () => facts, follow: (t) => followed.push(t) });
+      trackFollow({ enabled, reading: () => true, selected, facts: () => facts, follow: (t) => followed.push(t) });
       return d;
     });
     expect(followed).toEqual([null]);
@@ -337,6 +337,34 @@ describe("the followed session (SessionsWindow.cpp:3783-3784)", () => {
       expect(shown.at(-1)).toBe(true);
     }
     dispose();
+  });
+
+  it("keeps a hidden stop's target current without following unrelated selections or repeated snapshots", () => {
+    const [reading, setReading] = createSignal(false);
+    const [row, setRow] = createSignal(session());
+    const [online, setOnline] = createSignal(true);
+    const calls: [string | undefined, boolean | undefined, boolean][] = [];
+    const stop = createRoot(dispose => {
+      trackFollow({
+        enabled: () => true, reading, selected: row,
+        facts: () => ({ ...facts, online: online() }),
+        follow: (t, suspended) => calls.push([t?.key, t?.live, suspended]),
+      });
+      return dispose;
+    });
+    expect(calls).toEqual([]);
+    setReading(true);
+    setReading(false);
+    setRow(session());
+    setOnline(false);
+    setRow(session({ catalogKey: "run:b", runId: "run-b" }));
+    setOnline(true);
+    expect(calls).toEqual([
+      ["run:a", true, false], ["run:a", true, true], ["run:a", false, true], [undefined, undefined, true],
+    ]);
+    setReading(true);
+    expect(calls.at(-1)).toEqual(["run:b", true, false]);
+    stop();
   });
 });
 

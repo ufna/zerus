@@ -19,6 +19,8 @@
   .set-result { color: var(--z-color-text); padding-block: 8px; }
   .set-result small { display: block; margin-top: 2px; color: var(--z-color-muted); font-size: var(--fs-xs); }
   .set-content [data-found] { border-color: var(--z-color-accent); }
+  .extension-setting + .extension-setting { border-top: 1px solid var(--z-color-divider); }
+  .extension-setting[data-found] { outline: 1px solid var(--z-color-accent); outline-offset: 4px; border-radius: var(--z-radius-md); }
   /* Let the optional status shrink without wrapping the title as the policy loads. */
   [data-setting="token-usage"] .set-group-head h3 { flex: none; }
   .set-content .desktop-service-status { display: flex; flex-wrap: wrap; max-width: 100%; height: auto; padding-block: 8px; }

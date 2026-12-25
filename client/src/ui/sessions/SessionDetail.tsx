@@ -9,8 +9,7 @@ import { nativeBinding, nativeEntry, nativeRoute } from "./native-entry";
 import { nativeUi } from "../../store/native-ui";
 import { pageHidden } from "../../store/visibility";
 import { drops } from "../../store/drops";
-import { processes, processesTab } from "../../store/processes";
-import { flag } from "../../store/settings";
+import { processPanel } from "./process-panel";
 import type { TerminalStatus } from "../../types";
 import { Icon } from "../lib/icons";
 import { ActivityView, columnStyle } from "./Activity";
@@ -52,7 +51,6 @@ import { lazyView } from "../lazy-view";
 import { LazyBoundary } from "../lazy-boundary";
 import { ComposerDialogsSlot, QuestionSlot } from "./lazy-slots";
 // Opened on demand, outside the entry chunk and preloaded on idle (zerus-ycycu).
-const ProcessesTab = lazyView(() => import("./Processes"), (m) => m.ProcessesTab);
 const TerminalTab = lazyView(() => import("./Terminal"), (m) => m.TerminalTab);
 
 const Inspector = lazy(() => import("./Inspector").then((m) => ({ default: m.Inspector })));
@@ -283,14 +281,13 @@ const teamTab = () => {
 };
 
 const tabs = () => {
-  const count = processes.view()?.count ?? 0;
   const s = selected();
   const retired = isRetiredAgy(s, s ? followedFor(s.key).value : undefined);
   const all = [
     { id: "activity" as const, label: tr("Activity"), show: true },
     { id: "terminal" as const, label: tr("Terminal"), show: !retired && (s?.discovered ? s.terminalSupported : !!terminalTexts()?.supported) && !subagentOpen() },
     { id: "native" as const, label: tr("Native UI"), show: !s?.discovered && s?.agent === "deepseek" && !subagentOpen() },
-    processesTab(flag("processes/enabled"), count),
+    processPanel.tab(),
     { id: "taskview" as const, label: tr("Task View"), show: detailTab() === "taskview" && !!selectedTask() },
     teamTab(),
   ];
@@ -312,6 +309,7 @@ export function SessionDetail() {
     const row = selected();
     return row && (activityReadOnly(row.key) || catalog.rows[row.key]) ? row : undefined;
   });
+  processPanel.mountHeader(() => !!shown());
   let frame: HTMLDivElement | undefined;
   const removal = watchDetailRemoval({
     listed: (key) => !!catalog.rows[key],
@@ -389,7 +387,7 @@ export function SessionDetail() {
                   <Match when={detailTab() === "taskview"}><Suspense><TaskView /></Suspense></Match>
                   <Match when={detailTab() === "terminal"}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><TerminalTab /></LazyBoundary></Match>
                   <Match when={detailTab() === "native"}><NativeUiTab /></Match>
-                  <Match when={detailTab() === "processes"}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><ProcessesTab /></LazyBoundary></Match>
+                  <Match when={detailTab() === "processes" && processPanel.enabled()}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><processPanel.component /></LazyBoundary></Match>
                   <Match when={detailTab() === "team"}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><TeamTab /></LazyBoundary></Match>
                 </Switch>
               </div>

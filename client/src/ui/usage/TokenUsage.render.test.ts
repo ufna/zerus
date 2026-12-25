@@ -3,13 +3,14 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { ViewMemory } from "../view-memory";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import * as bridge from "../../bridge";
 import { setExtensionEnabled } from "../../extensions/registry";
 import { emptyAccounts } from "../../types";
 import { project, type Query, type Result } from "./report";
 import { analyticsProfile, menu, setMenu, page, setPage, showProfileUsage, type UsageProfile } from "../../store/ui";
 import AnalyticsScreen from "./AnalyticsScreen";
+import { tokenUsage } from "./tokens";
 import { range, revisit } from "./time";
 
 const loads = vi.fn();
@@ -77,6 +78,11 @@ vi.mock("./data", () => ({
     stop: () => {},
   }),
 }));
+
+// These tests assert chart behavior. Let the lazy module finish its cold
+// transform before the first DOM assertion starts its polling deadline.
+beforeAll(async () => { await tokenUsage.tab.component.preload(); });
+
 it("groups the chart by computer, drills into one and restores the grouping on Back", async () => {
   withMachines = true;
   const root = document.createElement("div");

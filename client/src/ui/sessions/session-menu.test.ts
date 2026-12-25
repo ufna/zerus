@@ -64,6 +64,7 @@ import { composerClearControl, composerOpen, copyText, inspectSession, runAction
 import { detailTab, menu, visibleMenu, multi, peek, selectedKey, setDetailTab, setMenu, setMulti, setPeek, setSelectedKey, setStripMode, setSubagentOpen, subagentOpen, type MenuEntry } from "../../store/ui";
 import { clearMulti } from "./organize";
 import { setSetting } from "../../store/settings";
+import { setExtensionEnabled } from "../../extensions/registry";
 import { emptyBatch, type ComposerView, type ViewRow } from "../../types";
 
 const labels = (entries: MenuEntry[]) => entries.map((e) => ("separator" in e ? "---" : "heading" in e ? `# ${e.heading}` : e.label));
@@ -349,6 +350,23 @@ describe("session context targeting", () => {
       expect(selectedKey()).toBe(target.key); expect(subagentOpen()).toBeUndefined();
       expect(detailTab()).toBe("processes");
     } finally { await setSetting("processes/enabled", false); }
+  });
+
+  it("withdraws running-command links and rejects a stale click if the panel is disabled", async () => {
+    const [open, other] = contextRows();
+    const target = { ...other, phase: "idle", activity: "idle", backgroundJobs: 1 } as const;
+    setSelectedKey(open.key);
+    await setSetting("processes/enabled", true);
+    try {
+      const entry = menuItem("Show running commands", expandedEntries(target));
+      await setExtensionEnabled("session.processes", false);
+      expect(labels(expandedEntries(target))).not.toContain("Show running commands");
+      entry.action?.();
+      expect(selectedKey()).toBe(open.key);
+    } finally {
+      await setExtensionEnabled("session.processes", true);
+      await setSetting("processes/enabled", false);
+    }
   });
 
   it("keeps macOS Control-click as additive selection without a context menu", () => {

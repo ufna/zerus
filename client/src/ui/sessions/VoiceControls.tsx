@@ -1,8 +1,8 @@
 import { Dropdown } from "../lib/Dropdown";
-import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { Icon } from "../lib/icons";
 import * as bridge from "../../bridge";
-import { flag, setSetting } from "../../store/settings";
+import { recordingLauncher } from "../../extensions/recording";
 import { toast } from "../../store/notices";
 import type { SessionVoice } from "../../store/voice";
 import { recordingBlob } from "./voice-playback";
@@ -19,13 +19,13 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
   const notice = () => !!shown()?.notice_visible && !shown()?.recording;
   const stopPreview = () => !!shown()?.stop_preview && shown()?.voice_icon !== "stop";
   const captureControls = () => stopPreview() || !!shown()?.cancel_visible;
-  const video = () => flag("speech/video_mode");
-  const [changingMode, setChangingMode] = createSignal(false);
-  const [support, setSupport] = createSignal<{ available: boolean; reason: string | null }>();
+  const { enabled, video, support, changing: changingMode, switchMode } = recordingLauncher(bridge.voiceVideo);
+  // Never unmount Stop, Send, Cancel or recovery as a result of a preference
+  // change. The composer owns the driver, preview and pending decisions.
+  const retained = () => recording() || notice() || captureControls() || shown()?.state === "starting" || shown()?.state === "saving";
   const [controlsOpen, setControlsOpen] = createSignal(false);
   const [keyboard, setKeyboard] = createSignal(false);
   let mode!: HTMLButtonElement;
-  onMount(() => { void bridge.voiceVideo().then(setSupport).catch(() => {}); });
   createEffect(() => { if (!captureControls()) setControlsOpen(false); });
   const title = () => recording() ? shown()?.voice_detail
     : props.voice.error() || (video() && support()?.available === false ? support()?.reason : undefined)
@@ -36,22 +36,20 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
   const modeLabel = () => captureControls() ? tr("Recording controls")
     : video() ? tr("Switch to voice recording") : tr("Switch to video recording");
   const closeControls = (focus = false) => { setControlsOpen(false); if (focus) mode.focus(); };
-  return <>
+  return <Show when={enabled() || retained()}>
     <button type="button" class="tchip rec-slot" classList={{ rec: recording(), warn: notice() }}
       title={notice() ? shown()?.notice_detail : title()} aria-label={notice() ? shown()?.notice_label : label()}
       aria-haspopup={notice() ? "dialog" : undefined}
       disabled={!notice() && (changingMode() || !shown()?.voice_enabled || (!recording() && video() && support()?.available === false))}
-      onClick={() => { if (notice()) props.voice.openNotice(); else void props.voice.input({ kind: "press" }); }}>
+      onClick={() => { if (notice()) props.voice.openNotice(); else if (recording() || enabled()) void props.voice.input({ kind: "press" }); }}>
       <Icon name={notice() ? "circle-alert" : recording() ? icon(shown()?.voice_icon ?? "stop") : video() ? "video" : "mic"} size={13} />
       <span class="rec-label ell">{notice() ? shown()?.notice_label : label()}</span>
     </button>
-    <button ref={mode} type="button" class="tchip icon" disabled={!captureControls() && (changingMode() || !shown()?.mode_enabled || recording())}
+    <button ref={mode} type="button" class="tchip icon" disabled={!captureControls() && (!enabled() || changingMode() || !shown()?.mode_enabled || recording())}
       aria-label={modeLabel()} title={modeLabel()} aria-haspopup={captureControls() ? "dialog" : undefined} aria-expanded={captureControls() ? controlsOpen() : undefined}
       onClick={(event) => {
         if (captureControls()) { setKeyboard(event.detail === 0); setControlsOpen(!controlsOpen()); return; }
-        setChangingMode(true);
-        void Promise.resolve(setSetting("speech/video_mode", !video())).then(() => props.voice.input({ kind: "update", input_visible: true }))
-          .finally(() => setChangingMode(false));
+        void switchMode(() => props.voice.input({ kind: "update", input_visible: true }));
       }}><Icon name={captureControls() ? "chevron-down" : video() ? "mic" : "video"} size={13} /></button>
     <ChipPopover open={controlsOpen()} anchor={mode} label={tr("Recording controls")} keyboard={keyboard()} width={268} onClose={closeControls}>
       <div class="cache-actions">
@@ -64,7 +62,7 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
         </Show>
       </div>
     </ChipPopover>
-  </>;
+  </Show>;
 }
 
 /** Qt's preview controls, in the placement approved by webui-ac for .9.38. */

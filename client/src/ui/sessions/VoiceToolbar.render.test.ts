@@ -10,6 +10,9 @@ vi.mock("../../bridge", async (importOriginal) => ({
 
 import { VoicePreview, VoiceToolbar } from "./VoiceControls";
 import { createVoice, type SessionVoice, type VoiceOut, type VoiceShown } from "../../store/voice";
+import { setExtensionEnabled } from "../../extensions/registry";
+import { settingsReady } from "../../store/settings";
+import { voiceVideo } from "../../bridge";
 
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); });
@@ -53,6 +56,36 @@ it("is not repeated where the record button itself stops to preview, and goes wh
 const idle = (notice: Partial<VoiceShown>): Partial<VoiceShown> => ({
   ...recording("stop"), state: "idle", recording: false, stop_preview: false, cancel_visible: false,
   notice_visible: true, notice_label: "Voice notice", notice_detail: "The voice recording is invalid.", ...notice,
+});
+
+it("disables idle recording and its probe without stranding a live capture or notice", async () => {
+  await settingsReady;
+  await setExtensionEnabled("composer.recording", false);
+  vi.mocked(voiceVideo).mockClear();
+  try {
+    const { button, control, setShown, openNotice, input } = mount(idle({ notice_visible: false }));
+    expect(button("Voice")).toBeUndefined();
+    expect(voiceVideo).not.toHaveBeenCalled();
+    await setExtensionEnabled("composer.recording", true);
+    expect(voiceVideo).toHaveBeenCalledOnce();
+    expect(button("Voice")).toBeDefined();
+    setShown(recording("send") as VoiceShown);
+    control("Recording controls")!.click();
+    const stop = button("Stop and preview")!;
+    await setExtensionEnabled("composer.recording", false);
+    expect(button("Stop and preview")).toBe(stop);
+    expect(input).not.toHaveBeenCalled();
+    stop.click();
+    expect(input).toHaveBeenCalledExactlyOnceWith({ kind: "stop", forget_send: false });
+    setShown(idle({}) as VoiceShown);
+    button("Voice notice")!.click();
+    expect(openNotice).toHaveBeenCalledOnce();
+    setShown(idle({ notice_visible: false }) as VoiceShown);
+    expect(button("Voice")).toBeUndefined();
+    await setExtensionEnabled("composer.recording", true);
+    expect(voiceVideo).toHaveBeenCalledTimes(2);
+    expect(button("Voice")).toBeDefined();
+  } finally { await setExtensionEnabled("composer.recording", true); }
 });
 
 it("the notice chip is a button that opens the notice (Qt SpeechComposer::showResult)", () => {
