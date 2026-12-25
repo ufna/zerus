@@ -9,10 +9,11 @@ use uuid::Uuid;
 
 const FOLDER: &str = "activity-summary-v1";
 const FILE: &str = "current.json";
+const PACKAGE_FILE: &str = "package.json";
+const PACKAGE_LEASE: &str = "package.lock";
 const CAPACITY: u64 = 4096;
 const MAX_PAGES: u32 = 64;
 const BUDGET: Duration = Duration::from_secs(5);
-const YIELD: Duration = Duration::from_millis(20);
 const BAD: &str = "Invalid Activity summary job request";
 const STORE: &str = "Cannot verify the private Activity summary job";
 const BUSY: &str = "Activity summary job is busy";
@@ -26,6 +27,8 @@ struct Input {
     session_id: Option<String>,
     job_id: Option<Uuid>,
     max_pages: Option<u32>,
+    #[serde(default, rename = "package_json", deserialize_with = "parse_package")]
+    package: Option<Projection>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -61,6 +64,8 @@ struct Job {
     schema: u32,
     job_id: Uuid,
     selection: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    package_digest: Option<String>,
     phase: Phase,
     pages: u64,
     totals: Counts,
@@ -68,8 +73,8 @@ struct Job {
 }
 
 impl Job {
-    fn output(&self) -> Value {
-        let mut reply = self.totals.output();
+    fn output(&self, package: Option<&Projection>) -> Value {
+        let mut reply = self.totals.output(self.package_digest.as_deref(), package);
         reply["job_id"] = json!(self.job_id);
         reply["pages"] = json!(self.pages);
         let phase = json!(self.phase);
@@ -83,9 +88,16 @@ impl Job {
         let sum = c
             .by_kind
             .values()
-            .chain([&c.malformed, &c.oversized])
+            .chain([&c.malformed, &c.oversized, &c.excluded])
             .try_fold(0_u64, |total, n| total.checked_add(*n));
-        self.schema == 1
+        let valid_schema = match (self.schema, &self.package_digest) {
+            (1, None) => c.excluded == 0,
+            (2, Some(digest)) => {
+                digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            }
+            _ => false,
+        };
+        valid_schema
             && self.selection.len() == 64
             && self.selection.bytes().all(|b| b.is_ascii_hexdigit())
             && sum == Some(c.rows)
@@ -111,12 +123,7 @@ impl Job {
         // Journal positions are positive i64s and a verified prefix has at
         // most one event per position. u64 leaves room for another full page.
         self.pages += 1;
-        self.totals.rows += page.rows;
-        self.totals.malformed += page.malformed;
-        self.totals.oversized += page.oversized;
-        for (kind, n) in page.by_kind {
-            *self.totals.by_kind.entry(kind).or_default() += n;
-        }
+        self.totals.merge(page);
         self.phase = if next.is_none() {
             Phase::Complete
         } else if last {
@@ -145,10 +152,12 @@ impl Job {
     }
 }
 
-struct Store(Directory);
+// The two reports share the worker lease, never their checkpoint or totals.
+// Older clients still read only the original schema-1 file.
+struct Store(Directory, u32);
 
 impl Store {
-    fn open(create: bool) -> Result<Self> {
+    fn open(create: bool, schema: u32) -> Result<Self> {
         let state = Directory::open(&crate::platform::canonical(root()).map_err(|_| STORE)?)
             .map_err(|_| STORE)?;
         #[cfg(unix)]
@@ -164,7 +173,15 @@ impl Store {
         if !directory.private().map_err(|_| STORE)? {
             return Err(STORE.into());
         }
-        Ok(Self(directory))
+        Ok(Self(directory, schema))
+    }
+
+    fn file(&self) -> &str {
+        if self.1 == 2 {
+            PACKAGE_FILE
+        } else {
+            FILE
+        }
     }
 
     fn lock(&self, name: &str) -> Result<Option<File>> {
@@ -190,7 +207,11 @@ impl Store {
     }
 
     fn load(&self) -> Result<Option<Job>> {
-        let Some(file) = self.0.read_private_optional(FILE).map_err(|_| STORE)? else {
+        let Some(file) = self
+            .0
+            .read_private_optional(self.file())
+            .map_err(|_| STORE)?
+        else {
             return Ok(None);
         };
         let mut bytes = Vec::new();
@@ -201,7 +222,7 @@ impl Store {
             return Err(STORE.into());
         }
         let job: Job = serde_json::from_slice(&bytes).map_err(|_| STORE)?;
-        if !job.valid() {
+        if job.schema != self.1 || !job.valid() {
             return Err(STORE.into());
         }
         Ok(Some(job))
@@ -209,10 +230,16 @@ impl Store {
 
     fn save(&self, job: &Job) -> Result<()> {
         let bytes = serde_json::to_vec(job).map_err(|_| STORE)?;
-        if bytes.len() as u64 > CAPACITY || !job.valid() || !self.0.private().map_err(|_| STORE)? {
+        if bytes.len() as u64 > CAPACITY
+            || job.schema != self.1
+            || !job.valid()
+            || !self.0.private().map_err(|_| STORE)?
+        {
             return Err(STORE.into());
         }
-        self.0.replace_file(FILE, &bytes).map_err(|_| STORE.into())
+        self.0
+            .replace_file(self.file(), &bytes)
+            .map_err(|_| STORE.into())
     }
 
     // Only the lease holder may advance the checkpoint. A pause can arrive
@@ -235,8 +262,8 @@ impl Store {
     }
 }
 
-fn idle() -> Value {
-    json!({"schema":1,"scope":"retained_activity","status":"idle"})
+fn idle(schema: u32) -> Value {
+    json!({"schema":schema,"scope":"retained_activity","status":"idle"})
 }
 
 pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
@@ -255,32 +282,59 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
         "resume" => input.name.is_some() && input.job_id.is_some(),
         _ => false,
     };
-    if !valid || input.schema != 1 || !(1..=MAX_PAGES).contains(&limit) {
+    if !valid
+        || !(1..=2).contains(&input.schema)
+        || !(1..=MAX_PAGES).contains(&limit)
+        || (input.package.is_some() && (input.schema == 1 || verb == "pause"))
+    {
         return Err(BAD.into());
     }
     let request = Request {
-        schema: 1,
+        schema: input.schema,
         name: input.name.unwrap_or_default(),
         session_id: input.session_id,
+        run_id: None,
+        conversation_id: None,
+        max_pages: None,
         checkpoint: None,
+        package: input.package,
     };
     if !control_only {
         validate(&request)?;
     }
     if verb == "inspect" && !exists(&root().join(FOLDER))? {
-        return Ok(idle());
+        return Ok(idle(input.schema));
     }
-    let store = Store::open(verb == "start")?;
+    let store = Store::open(verb == "start", input.schema)?;
     let control = store.control()?;
     let owner = store.lock("worker.lock")?;
     let mut current = store.load()?;
+    let package = request.package.as_ref();
+    let digest = package.map(Projection::digest);
     if let Some(job) = current.as_mut() {
-        if owner.is_some() && matches!(job.phase, Phase::Running | Phase::Pausing) {
-            job.phase = Phase::Paused(Reason::Interrupted);
+        if verb != "start" && digest.is_some() && job.package_digest.as_deref() != digest {
+            return Err(STALE.into());
+        }
+        if matches!(job.phase, Phase::Running | Phase::Pausing) {
+            // Both workers hold worker.lock. Only the package worker also
+            // holds package.lock. An unrelated lease cannot revive a job
+            // left running on disk when its worker exited.
+            let running = if owner.is_some() {
+                false
+            } else {
+                let package_running = exists(&root().join(FOLDER).join(PACKAGE_LEASE))?
+                    && store.lock(PACKAGE_LEASE)?.is_none();
+                package_running == (input.schema == 2)
+            };
+            if !running {
+                job.phase = Phase::Paused(Reason::Interrupted);
+            }
         }
     }
     if verb == "inspect" {
-        return Ok(current.as_ref().map_or_else(idle, Job::output));
+        return Ok(current
+            .as_ref()
+            .map_or_else(|| idle(input.schema), |job| job.output(package)));
     }
     if input.job_id.is_some() && input.job_id != current.as_ref().map(|j| j.job_id) {
         return Err(STALE.into());
@@ -291,9 +345,14 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
             job.phase = Phase::Pausing;
             store.save(&job)?;
         }
-        return Ok(job.output());
+        return Ok(job.output(None));
     }
 
+    let _package_worker = if input.schema == 2 {
+        Some(store.lock(PACKAGE_LEASE)?.ok_or(BUSY)?)
+    } else {
+        None
+    };
     let _worker = owner.ok_or(BUSY)?;
     let selection = format!(
         "{:x}",
@@ -315,9 +374,10 @@ pub(crate) fn activity_summary_job(verb: &str, bytes: &[u8]) -> Result<Value> {
             store.save(&old)?;
         }
         Job {
-            schema: 1,
+            schema: input.schema,
             job_id: Uuid::new_v4(),
             selection,
+            package_digest: digest.map(str::to_owned),
             phase: Phase::Running,
             pages: 0,
             totals: Counts::default(),
@@ -363,5 +423,5 @@ fn run(store: &Store, mut request: Request, mut job: Job, limit: u32) -> Result<
             break;
         }
     }
-    Ok(job.output())
+    Ok(job.output(request.package.as_ref()))
 }

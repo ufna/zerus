@@ -312,7 +312,7 @@ it("reviews only loaded Activity counts and keeps the device comparison manageab
   expect(details.querySelector("li")?.textContent).toBe("Activity breakdown");
   expect(details.textContent).toContain("The package receives no session text.");
   expect(details.textContent).toContain("256 recent entries already loaded in Activity, excluding inherited entries.");
-  expect(details.textContent).toContain("It does not read more history.");
+  expect(details.textContent).toContain("Only you can start a separate count of retained history on this computer.");
   expect(details.textContent).toContain("You can save an anonymous snapshot for comparison. The package cannot read it.");
   expect(details.querySelector("details code")?.textContent).toBe("activity.breakdown.render/1");
   expect(mutations).toEqual([]);

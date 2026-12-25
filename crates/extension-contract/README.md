@@ -103,7 +103,7 @@ first in the feature list. All slots share the same four-contribution limit.
 
 The [Activity example](../../client/src/extensions/examples/activity.json)
 shows counts from up to 256 currently loaded Activity entries. Zerus excludes
-inherited entries and does not read the journal for this card. You can save
+inherited entries. Updating the loaded window needs no journal read. You can save
 one anonymous snapshot of the counts in Zerus for comparison. Zerus keeps
 this snapshot outside the package. A manifest cannot request entry content,
 change the limit or access the snapshot.
@@ -135,6 +135,12 @@ To try a change, switch `display` to `counts` and add a group with ID
 the new fingerprint. This card shares the fixed breakdown's pass over the
 most recent 256 loaded Activity entries, excluding inherited rows. Rules
 cannot read content, open the journal or change the comparison snapshot.
+
+Both Activity queries also support a separate **Retained Activity** report
+started by the person on the owning computer. The host applies the same
+rules to bounded pages and counts ungrouped events separately. No new
+manifest fields or permissions are needed. To test a manifest without
+installing it, use the [local CLI](../../docs/analytics.md#count-retained-events-with-a-package).
 
 ## Compare fingerprints
 

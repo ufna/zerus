@@ -1248,6 +1248,7 @@ dependencies = [
  "zerus-desktop-catalog",
  "zerus-desktop-ledger",
  "zerus-desktop-migration",
+ "zerus-extension-contract",
  "zerus-file-lock",
  "zerus-freedesktop-notify",
  "zerus-mobile-task-edit",
@@ -3804,6 +3805,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "zerus-extension-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

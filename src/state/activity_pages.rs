@@ -265,6 +265,7 @@ enum Purpose<'a> {
     Search(&'a Regex),
     Summary {
         through: Option<i64>,
+        package: bool,
     },
 }
 
@@ -300,6 +301,7 @@ const PREVIOUS: &str = "SELECT seq FROM events INDEXED BY events_session
 enum Delivery {
     Search(Fact),
     Summary(summary::Category),
+    Excluded,
     Malformed,
     Oversize,
 }
@@ -348,7 +350,7 @@ impl Grant<'_> {
     ) -> PageResult<Receipt> {
         self.dispatch_rows(records, bytes, |row| match row {
             Delivery::Search(fact) => consume(fact),
-            Delivery::Summary(_) => Err(ReadError::Unavailable),
+            Delivery::Summary(_) | Delivery::Excluded => Err(ReadError::Unavailable),
             Delivery::Malformed => consume(Fact::Malformed),
             Delivery::Oversize => consume(Fact::Oversize),
         })
@@ -367,6 +369,7 @@ impl Grant<'_> {
         self.dispatch_rows(records, bytes, |row| {
             Ok(consume(match row {
                 Delivery::Summary(kind) => Observation::Event(kind),
+                Delivery::Excluded => Observation::Excluded,
                 Delivery::Malformed => Observation::Malformed,
                 Delivery::Oversize => Observation::Oversize,
                 Delivery::Search(_) => return Err(ReadError::Unavailable),
@@ -431,7 +434,7 @@ impl Grant<'_> {
         let mut start = self.position;
         let mut receipt = Receipt::default();
         let through = match &mut self.purpose {
-            Purpose::Summary { through } => {
+            Purpose::Summary { through, .. } => {
                 let upper = *through.get_or_insert(newest);
                 receipt.gap = upper > newest;
                 upper
@@ -546,7 +549,9 @@ impl Grant<'_> {
                         left -= n;
                         self.bytes += n;
                         let bytes = row.get_ref(2)?.as_blob().map_err(unavailable)?;
-                        if matches!(self.purpose, Purpose::Summary { .. }) {
+                        if matches!(self.purpose, Purpose::Summary { package: true, .. }) {
+                            summary::classify_package(bytes)
+                        } else if matches!(self.purpose, Purpose::Summary { .. }) {
                             summary::classify(bytes)
                         } else {
                             Delivery::Search(project(self.record, &self.purpose, seq, bytes))

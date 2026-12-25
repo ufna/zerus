@@ -8,7 +8,7 @@ fn selected() -> Value {
 }
 
 fn page(request: &Value) -> Result<Value> {
-    activity_summary(request.to_string().as_bytes())
+    activity_summary(request.to_string().as_bytes()).map_err(|e| e.message)
 }
 
 fn fixture(run: impl FnOnce(Connection, Value)) {
@@ -298,4 +298,55 @@ fn fleet_pressure() {
     assert_eq!(slices.len(), 200);
     eprintln!("100 isolated roots, 4 workers, 50,000 synthetic timelines, 1,000,000 interleaved rows, 20,000 selected events, 200 pages. Wall including setup {:?}. Page p50 {:?}, p95 {:?}, max {:?}",
         wall.elapsed(), slices[99], slices[189], slices[199]);
+}
+
+#[test]
+fn retained_package_uses_the_desktop_reply_rules_without_changing_schema_one() {
+    for fields in [
+        r#""detail":" ""#,
+        r#""detail":"a\"b","agent_id":"main","origin":"keep_warm""#,
+        r#""detail":"","attachments":[{}],"agent_id":"""#,
+        r#""detail":"reply","source":"hgs_voice","voice":null"#,
+    ] {
+        let bytes = format!(r#"{{"type":"St\u006fp",{fields}}}"#);
+        assert!(matches!(
+            classify_package(bytes.as_bytes()),
+            Delivery::Summary(Category::AgentMessage)
+        ));
+        assert!(matches!(
+            classify(bytes.as_bytes()),
+            Delivery::Summary(Category::Stop)
+        ));
+    }
+    for fields in [
+        r#""detail":"","attachments":[ ]"#,
+        r#""detail":"child","agent_id":"worker""#,
+        r#""detail":"notice","origin":"task_notification""#,
+        r#""detail":"notice","origin":"subagent_report""#,
+        r#""detail":"notice","origin":"peer_message""#,
+        r#""detail":"voice","source":"hgs_voice","voice":{}"#,
+    ] {
+        let bytes = format!(r#"{{"type":"Stop",{fields}}}"#);
+        assert!(matches!(
+            classify_package(bytes.as_bytes()),
+            Delivery::Summary(Category::Stop)
+        ));
+    }
+    for bytes in [
+        r#"{"type":"Inherited"}"#,
+        r#"{"type":"Stop","inherited_from":null}"#,
+    ] {
+        assert!(matches!(
+            classify_package(bytes.as_bytes()),
+            Delivery::Excluded
+        ));
+    }
+    assert!(matches!(
+        classify_package(br#"{"type":"unknown"}"#),
+        Delivery::Summary(Category::Other)
+    ));
+    assert!(matches!(
+        classify(br#"{"type":"PermissionResult"}"#),
+        Delivery::Summary(Category::Other)
+    ));
 }

@@ -138,6 +138,11 @@ function PlanAgents() {
     const target = activity.target();
     if (target?.runId === data.row.runId && target?.conversationId === data.row.conversationId) return target;
   });
+  const retainedSelection = createMemo(() => {
+    const row = s();
+    if (!activityScope() || row?.computer !== "" || !row.name || !row.sessionId || !row.runId || !row.conversationId) return;
+    return { name: row.name, session_id: row.sessionId, run_id: row.runId, conversation_id: row.conversationId };
+  });
   const histogram = createMemo(() => {
     const scope = activityScope();
     if (!scope) return;
@@ -206,8 +211,8 @@ function PlanAgents() {
     </Card>,
     "package-progress": () => <PackageProgress sources={sources()["package-progress"]} read={progress} />,
     "package-subagents": () => <PackageSubagents sources={sources()["package-subagents"]} read={subagents} />,
-    "package-activity": () => <PackageActivity sources={sources()["package-activity"]} read={() => activityBreakdown(histogram())} />,
-    "package-groups": () => <PackageGroups sources={sources()["package-groups"]} read={histogram} />,
+    "package-activity": () => <PackageActivity selection={retainedSelection()} sources={sources()["package-activity"]} read={() => activityBreakdown(histogram())} />,
+    "package-groups": () => <PackageGroups selection={retainedSelection()} sources={sources()["package-groups"]} read={histogram} />,
   };
   return <div class="insp-body">
     <InspectorQueue />
