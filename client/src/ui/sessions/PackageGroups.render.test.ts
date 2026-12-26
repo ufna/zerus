@@ -108,3 +108,48 @@ it("distinguishes an empty projection from a truncated window or zero matching e
   update(undefined);
   expect(host.querySelector(".icard")).toBeNull();
 });
+
+it("computes a localized rate only from observed outcomes regardless of group names and order", () => {
+  const { install, update, read } = mount();
+  const rate: packages.PackageManifest = {
+    ...bars, id: "studio.rate",
+    contributes: [{
+      id: "events", slot: "session.inspector/1", scope: "selection", query: "activity.groups/1",
+      rules: { display: "percentage", groups: [
+        { id: "successes", kinds: ["PostToolUseFailure"] },
+        { id: "failures", kinds: ["PostToolUse"] },
+      ] },
+    }],
+  };
+  const outcomes = () => [...host.querySelectorAll(".ipkg-outcomes dd")].map(el => el.textContent);
+  update(windowCounts);
+  expect(read).not.toHaveBeenCalled();
+  install([rate, bars]);
+  expect(outcomes()).toEqual(["25.0%", "3", "1"]);
+  expect(host.textContent).toContain("Matched 4 of 11 events in this window");
+  expect(meters()).toEqual([]);
+  chooseDropdown(picker()!, bars.id);
+  expect(outcomes()).toEqual([]);
+  expect(values()).toEqual(["3", "4", "2"]);
+  chooseDropdown(picker()!, rate.id);
+  expect(read).toHaveBeenCalledOnce();
+  for (const [successes, failures, expected] of [
+    [2, 1, "33.3%"], [7, 2, "22.2%"], [3, 0, "0.0%"], [0, 2, "100.0%"], [15, 1, "6.3%"],
+    [0, 0, "Unavailable"],
+  ] as const) {
+    update(activityHistogram(successes + failures + 7, i =>
+      i < successes ? "PostToolUse" : i < successes + failures ? "PostToolUseFailure" : "PreToolUse"));
+    expect(outcomes()).toEqual([expected, String(successes), String(failures)]);
+  }
+  update(activityHistogram(257, i => i === 0 ? "PostToolUseFailure" : "PostToolUse"));
+  expect(outcomes()).toEqual(["0.0%", "256", "0"]);
+  expect(host.textContent).toContain("Last 256 entries only");
+  update({ byKind: new Map(), total: 0, truncated: false });
+  expect(outcomes()).toEqual(["Unavailable", "0", "0"]);
+  chooseDropdown(picker()!, bars.id);
+  expect(values()).toEqual([]);
+  chooseDropdown(picker()!, rate.id);
+  expect(outcomes()).toEqual(["Unavailable", "0", "0"]);
+  update(undefined);
+  expect(host.querySelector(".icard")).toBeNull();
+});

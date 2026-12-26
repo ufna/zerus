@@ -2,8 +2,8 @@
 
 [Kiln 1.0.0](kiln/releases/1.0.0/kiln.json) is a standalone, unsigned
 catalog. Download the raw JSON file from a reviewed commit. In **Settings →
-Extensions → Catalog → Import…**, choose **Open catalog file…**. Clear
-the search first. Check the source, permissions and fingerprints before
+Extensions → Catalog → Import…**, choose **Open catalog file…**. Search
+filters the offers in the file. Check the source, permissions and fingerprints before
 confirming any install. New packages start disabled.
 
 | Package | What you get | Minimum interface |

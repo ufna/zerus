@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import outcomes from "../../../crates/extension-contract/examples/tool-outcomes.json";
 import sample from "./examples/inspector.json";
 import activity from "./examples/activity.json";
 import grouped from "./examples/activity-groups.json";
@@ -48,6 +49,12 @@ it("uses the highest contributed query minimum and explicit floor independently 
   expect(requiredMinor(sample as PackageManifest, inspector)).toBe(0);
   expect(requiredMinor(activity as PackageManifest, inspector)).toBe(1);
   expect(requiredMinor(grouped as PackageManifest, inspector)).toBe(2);
+  const rate = outcomes as PackageManifest;
+  expect(requiredMinor(rate, inspector)).toBe(3);
+  expect(requiredMinor(rate, overview)).toBe(0);
+  expect(requiredMinor({ ...rate, requires: {
+    ...rate.requires, minimum: [{ slot: inspector.slot, minor: 5 }],
+  } }, inspector)).toBe(5);
   const mixed: PackageManifest = {
     ...(grouped as PackageManifest),
     contributes: [

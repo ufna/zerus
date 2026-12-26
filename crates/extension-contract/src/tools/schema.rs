@@ -36,9 +36,9 @@ pub fn manifest() -> Value {
             options.push(object(props, &required));
         }
     }
-    let rules = object(
+    let mut rules = object(
         json!({
-            "display":{"enum":["bars","counts"]},
+            "display":{"enum":["bars","counts","percentage"]},
             "groups":{"type":"array","minItems":1,"maxItems":4,"items":object(json!({
                 "id":id,
                 "kinds":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":8,
@@ -47,6 +47,15 @@ pub fn manifest() -> Value {
         }),
         &["display", "groups"],
     );
+    rules["if"] = json!({"properties":{"display":{"const":"percentage"}}});
+    rules["then"] = json!({"properties":{"groups":{
+        "description":"Inspector 1.3. Show failed tool outcomes as a share of all tool outcomes.",
+        "minItems":2, "maxItems":2,
+        "allOf":[
+            {"contains":{"properties":{"kinds":{"const":["PostToolUse"]}}}},
+            {"contains":{"properties":{"kinds":{"const":["PostToolUseFailure"]}}}}
+        ]
+    }}});
     let requires = object(
         json!({
             "extensions":{"const":1},

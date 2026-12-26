@@ -4,8 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use zerus_extension_contract::{
-    requirements, slot_contracts, Contribution, Error, Manifest, Preview, SlotRequirement,
-    ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
+    requirements, slot_contracts, ActivityRules, Contribution, Error, Manifest, Preview,
+    SlotRequirement, ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
 };
 
 const USAGE: &str = "init ID overview|background|inspector\n\
@@ -162,7 +162,15 @@ fn diagnose(text: &str, error: Error) -> Value {
         let mut probe = item.clone();
         probe.id = "example".into();
         if requirements(&[probe]).is_err() {
-            let mut issue = field("rules", "Only activity.groups/1 takes rules. Choose bars or counts and 1 to 4 distinct groups with 1 to 8 kinds each. Use each kind only once.");
+            if item.query == "activity.groups/1"
+                && item
+                    .rules
+                    .as_ref()
+                    .is_some_and(|r| r.display == "percentage")
+            {
+                return field("rules.groups", "For percentage on inspector 1.3, use two distinct groups. Put PostToolUse alone in one and PostToolUseFailure alone in the other.");
+            }
+            let mut issue = field("rules", "Only activity.groups/1 takes rules. For bars or counts, use 1 to 4 distinct groups with 1 to 8 kinds each. Use each kind only once. For percentage, group PostToolUse and PostToolUseFailure separately.");
             issue["allowedKinds"] = json!(ACTIVITY_KINDS);
             return issue;
         }
@@ -262,6 +270,33 @@ const EVENTS: &[&str] = &[
     "Interrupt",
 ];
 
+fn grouped_example(rules: &ActivityRules, events: &[&str]) -> Value {
+    let mut matched = 0;
+    let mut failed = 0;
+    let mut groups = Vec::new();
+    for group in &rules.groups {
+        let count = events
+            .iter()
+            .filter(|event| group.kinds.iter().any(|kind| kind == **event))
+            .count();
+        matched += count;
+        if group.kinds == ["PostToolUseFailure"] {
+            failed = count;
+        }
+        groups.push(json!({"id":group.id,"kinds":group.kinds,"count":count}));
+    }
+    let mut sample =
+        json!({"display":rules.display, "groups":groups, "ungrouped":events.len() - matched});
+    if rules.display == "percentage" {
+        // The validator guarantees exactly two single-kind outcome groups.
+        // Round the bounded fixture to tenths, with ties rounded up.
+        let percent =
+            (matched != 0).then(|| ((failed * 1000 + matched / 2) / matched) as f64 / 10.0);
+        sample["failurePercent"] = json!(percent);
+    }
+    sample
+}
+
 fn example(item: &Contribution) -> Result<Value> {
     let (label, sample) = match item.query.as_str() {
         "overview.attention/1" => ("Needs attention", json!(2)),
@@ -288,20 +323,7 @@ fn example(item: &Contribution) -> Result<Value> {
             )
         }
         "activity.groups/1" if let Some(rules) = &item.rules => {
-            let mut ungrouped = EVENTS.len();
-            let mut groups = Vec::new();
-            for group in &rules.groups {
-                let count = EVENTS
-                    .iter()
-                    .filter(|event| group.kinds.iter().any(|kind| kind == **event))
-                    .count();
-                ungrouped -= count;
-                groups.push(json!({"id":group.id,"kinds":group.kinds,"count":count}));
-            }
-            (
-                "Activity groups",
-                json!({"display":rules.display, "groups":groups, "ungrouped":ungrouped}),
-            )
+            ("Activity groups", grouped_example(rules, EVENTS))
         }
         _ => {
             return Err(issue(
@@ -456,6 +478,37 @@ pub fn run(args: &[OsString]) -> ExitCode {
             } else {
                 ExitCode::FAILURE
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_percentage_counts_only_outcomes_and_handles_no_data() {
+        let manifest = parse(include_str!("../../examples/tool-outcomes.json"))
+            .unwrap()
+            .manifest;
+        let rules = manifest.contributions()[0].rules.as_ref().unwrap();
+        for (ok, failed, other, expected) in [
+            (2, 1, 7, json!(33.3)),
+            (7, 2, 17, json!(22.2)),
+            (15, 1, 0, json!(6.3)),
+            (3, 0, 1, json!(0.0)),
+            (0, 2, 0, json!(100.0)),
+            (0, 0, 7, Value::Null),
+            (0, 0, 0, Value::Null),
+        ] {
+            let mut events = vec!["PostToolUse"; ok];
+            events.extend(std::iter::repeat_n("PostToolUseFailure", failed));
+            events.extend(std::iter::repeat_n("PreToolUse", other));
+            let sample = grouped_example(rules, &events);
+            assert_eq!(sample.get("failurePercent"), Some(&expected));
+            assert_eq!(sample["groups"][0]["count"], ok);
+            assert_eq!(sample["groups"][1]["count"], failed);
+            assert_eq!(sample["ungrouped"], other);
         }
     }
 }

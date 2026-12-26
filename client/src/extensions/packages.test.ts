@@ -393,6 +393,15 @@ it("checks bounded disjoint Activity rules before rendering a preview or a saved
     { id: "x", kinds: activityKinds.slice(0, 8) }, { id: "y", kinds: activityKinds.slice(8) },
   ] };
   await expect(inspect(max)).resolves.toBeDefined();
+  const ok = { id: "done", kinds: ["PostToolUse"] };
+  const error = { id: "failed", kinds: ["PostToolUseFailure"] };
+  const display = "percentage";
+  await expect(inspect({ display, groups: [error, ok] })).resolves.toBeDefined();
+  for (const groups of [[ok], [error], [ok, error, group],
+    [ok, { ...error, kinds: ["StopFailure"] }],
+    [ok, { ...error, kinds: ["PostToolUseFailure", "StopFailure"] }],
+    [{ ...ok, kinds: ["PostToolUse", "PostToolUseFailure"] }],
+  ]) await expect(inspect({ display, groups })).rejects.toBe("storage");
   for (const invalid of [null, undefined, {}, { ...rules, display: "code" }, { ...rules, fallback: true },
     ...[[], [null], [{ ...group, id: "x".repeat(41) }], [{ ...group, id: "bad id" }],
       [{ ...group, where: "text" }], [{ ...group, kinds: [] }], [{ ...group, kinds: ["detail"] }],

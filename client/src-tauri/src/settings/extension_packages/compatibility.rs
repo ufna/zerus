@@ -17,7 +17,20 @@ fn mismatch(manifest: &Manifest) -> Result<Option<SlotRequirement>> {
 }
 
 pub(super) fn inspect(text: &str) -> Result<Preview> {
-    let candidate = Preview::for_catalog(text)?;
+    let candidate = Preview::for_catalog(text).map_err(|error| {
+        // Expose only host-defined permission constants. Never echo values
+        // from the rejected manifest, JSON paths or parser messages.
+        if error == zerus_extension_contract::Error::Permissions {
+            if let Some(permissions) = serde_json::from_str::<Manifest>(text).ok().and_then(|m| {
+                zerus_extension_contract::requirements(m.contributions())
+                    .ok()
+                    .map(|r| r.permissions)
+            }) {
+                return Error::Expected { permissions };
+            }
+        }
+        Error::from(error)
+    })?;
     if let Some(reason) = mismatch(&candidate.manifest)? {
         return Err(Error::Unsupported(reason));
     }

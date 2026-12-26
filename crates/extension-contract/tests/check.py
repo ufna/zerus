@@ -14,6 +14,7 @@ SAMPLES = CRATE.parents[1] / "client/src/extensions/examples"
 FLEET = SAMPLES / "fleet-review.json"
 REMOTE_INPUTS = ("https://private.invalid/qa.json", "//private/qa.json", r"\\private\share\qa.json")
 FINGERPRINTS = {
+    CRATE / "examples/tool-outcomes.json": "19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d",
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
     SAMPLES / "background.json": "aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe",
     SAMPLES / "inspector.json": "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47",
@@ -99,7 +100,7 @@ class CheckPackage(unittest.TestCase):
         contracts = self.report(check("--contracts", data=b"ignored"))
         self.assertEqual(len(contracts), 3)
         self.assertEqual({entry["slot"]: entry["minor"] for entry in contracts}, {
-            "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 2,
+            "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 3,
         })
         readme = (CRATE / "README.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `([^`]+/1)` \| `([^`]+/1)` \| `([^`]+/1)` \|$", readme, re.M)
@@ -116,14 +117,14 @@ class CheckPackage(unittest.TestCase):
         for name, required in [("inspector", 0), ("activity", 1), ("activity-groups", 2)]:
             path = SAMPLES / (name + ".json")
             self.assertEqual(self.report(check("--compatibility", path)), [
-                {"slot": "session.inspector/1", "required": required, "supported": 2},
+                {"slot": "session.inspector/1", "required": required, "supported": 3},
             ])
         path = SAMPLES / "inspector.json"
         manifest = json.loads(path.read_bytes())
         manifest["requires"]["minimum"] = [{"slot": "session.inspector/1", "minor": 2}]
         data = json.dumps(manifest).encode()
         self.assertEqual(self.report(check("--compatibility", "-", data=data)), [
-            {"slot": "session.inspector/1", "required": 2, "supported": 2},
+            {"slot": "session.inspector/1", "required": 2, "supported": 3},
         ])
         strict = self.report(check("-", data=data))
         self.assertNotEqual(strict["digest"], FINGERPRINTS[path])
@@ -145,7 +146,7 @@ class CheckPackage(unittest.TestCase):
         ]
         data = json.dumps(manifest).encode()
         self.assertEqual(self.report(check("--compatibility", "-", data=data), 3), [
-            {"slot": slots[0], "required": 2, "supported": 2},
+            {"slot": slots[0], "required": 2, "supported": 3},
             {"slot": slots[1], "required": 0, "supported": 0},
             {"slot": slots[2], "required": 65535, "supported": 0},
         ])
@@ -338,7 +339,7 @@ class AuthorPackage(unittest.TestCase):
             old = Path(directory) / "old.json"
             old.write_text(json.dumps(new), encoding="utf-8")
             new["version"] = "1.1.0"
-            new["requires"]["minimum"] = [{"slot": "session.inspector/1", "minor": 3}]
+            new["requires"]["minimum"] = [{"slot": "session.inspector/1", "minor": 4}]
             data = json.dumps(new).encode()
             preview = self.report(author("preview", "-", data=data), 3)
             self.assertFalse(preview["compatible"])
@@ -347,7 +348,7 @@ class AuthorPackage(unittest.TestCase):
             self.assertFalse(diff["new"]["compatible"])
             self.assertTrue(diff["old"]["compatible"])
             self.assertEqual(diff["requirementsChanged"], [
-                {"slot": "session.inspector/1", "old": 2, "new": 3},
+                {"slot": "session.inspector/1", "old": 2, "new": 4},
             ])
             self.assertFalse(diff["contributionsChanged"])
             self.assertEqual(diff["permissionsAdded"], [])
@@ -375,6 +376,32 @@ class AuthorPackage(unittest.TestCase):
             counts = [report["contributions"][0]["example"]["groups"][1]["count"]
                       for report in (old, new)]
             self.assertEqual(counts, [1, 2])
+
+    def test_outcome_percentage_raises_only_the_inspector_requirement(self):
+        source = CRATE / "examples/tool-outcomes.json"
+        manifest = json.loads(source.read_bytes())
+        old = source.read_bytes().replace(b"percentage", b"counts").replace(b"1.0.0", b"0.9.0")
+        diff = self.report(author("diff", "-", source, data=old))
+        self.assertEqual(diff["requirementsChanged"], [
+            {"slot": "session.inspector/1", "old": 2, "new": 3},
+        ])
+        self.assertTrue(diff["new"]["compatible"])
+        self.assertEqual(diff["permissionsAdded"], [])
+        self.assertEqual(diff["permissionsRemoved"], [])
+        counts = self.report(author("preview", "-", data=old))["contributions"][0]["example"]
+        self.assertNotIn("failurePercent", counts)
+        rules = manifest["contributes"][0]["rules"]
+        rules["groups"].reverse()
+        rules["groups"][0]["id"] = "custom"
+        preview = self.report(author("preview", "-", data=json.dumps(manifest).encode()))
+        example = preview["contributions"][0]["example"]
+        self.assertEqual(example["failurePercent"], 33.3)
+        self.assertEqual(example["ungrouped"], 7)
+        self.assertEqual([g["count"] for g in example["groups"]], [1, 2])
+        rules["groups"][1]["kinds"].append("PreToolUse")
+        issue = self.rejected(author("preview", "-", data=json.dumps(manifest).encode()),
+                              "invalid", "$.contributes[0].rules.groups")
+        self.assertIn("PostToolUseFailure", issue["hint"])
 
     def test_missing_and_mistyped_fields_keep_safe_paths(self):
         base = self.init("inspector")

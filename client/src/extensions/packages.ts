@@ -32,6 +32,7 @@ export interface InstalledPackage extends PackagePreview {
   previous: PackagePreview | null;
   publisherKey?: string;
   publisherSequence?: number;
+  advisories?: { digest: string; sequence: number }[];
   incompatible?: SlotMismatch & { wasEnabled: boolean };
   rollbackIncompatible?: SlotMismatch;
 }
@@ -44,6 +45,7 @@ export type CatalogProof = RepositoryProof | {
 };
 export type PackageChange = { id: string; revision: number } & (
   | { action: "install"; text: string; digest: string; proof?: CatalogProof }
+  | { action: "remember"; current: string; digest: string; proof: CatalogProof }
   | { action: "update"; text: string; digest: string; current: string; proof?: CatalogProof; acceptNextKey?: string }
   | { action: "enable" | "disable" | "rollback" | "remove"; current: string; proof?: never }
 );
@@ -179,7 +181,14 @@ function checkSnapshot(value: PackageSnapshot) {
     const previous = item.previous;
     if (previous !== null && (checkPreview(previous).manifest.id !== id ||
         "proof" in previous || "publisherKey" in previous || "publisherSequence" in previous ||
-        "incompatible" in previous || "rollbackIncompatible" in previous)) throw "storage";
+        "incompatible" in previous || "rollbackIncompatible" in previous || "advisories" in previous)) throw "storage";
+    if ("advisories" in item) {
+      const notices = item.advisories;
+      if (!item.publisherKey || !Array.isArray(notices) || notices.length < 1 || notices.length > 2 ||
+          notices.some(n => !n || Object.keys(n).length !== 2 || !validPublisherSequence(n.sequence) ||
+            typeof n.digest !== "string" || (n.digest !== item.digest && n.digest !== previous?.digest)) ||
+          new Set(notices.map(n => n.digest)).size !== notices.length) throw "storage";
+    }
     if ("rollbackIncompatible" in item && (!previous || !validInstalledMismatch(item.rollbackIncompatible, previous.manifest)))
       throw "storage";
     seen.add(id);

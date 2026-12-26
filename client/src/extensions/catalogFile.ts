@@ -29,6 +29,7 @@ export type CatalogFile = {
   packages: readonly CatalogFileEntry[];
   unavailable?: readonly UnavailablePackage[];
   withdrawn: readonly Withdrawal[];
+  withdrawalProof?: CatalogProof;
 } & ({ repository?: never; repositoryProof?: never; repositoryRevision?: never } |
      { repository: true; repositoryProof: RepositoryProof; repositoryRevision: string });
 
@@ -133,7 +134,8 @@ function project(raw: Preview, proof?: CatalogProof): CatalogFile {
   const result = { namespace, packages: listings, ...(skipped.length && { unavailable: skipped }), withdrawn };
   if (!proof) return result;
   const binding = { publisherKey: proof.publicKey, ...(edition && { edition }) };
-  return { ...result, ...binding, withdrawn: withdrawn.map(ref => ({ ...ref, ...binding })) };
+  return { ...result, ...binding, withdrawn: withdrawn.map(ref => ({ ...ref, ...binding })),
+    ...(edition && !edition.nextKey && withdrawn.length && { withdrawalProof: proof }) };
 }
 
 export async function readCatalogFile(text: string, publicKey?: string): Promise<CatalogFile> {
@@ -252,17 +254,23 @@ export async function readRepositoryCatalog(current: () => boolean = () => true)
   const proof = Object.freeze({ text, publicKey, repository: true as const, repositorySource: source, repositorySaved: saved });
   return {
     ...file, repository: true, repositoryProof: proof, repositoryRevision: raw.revision,
+    ...(file.withdrawalProof && { withdrawalProof: proof }),
     packages: file.packages.map(listing => ({ ...listing, proof })),
   };
 }
 
 export function catalogBlockReason(
   entry: CatalogFileEntry | CatalogPackage, installed?: InstalledPackage,
-): "key" | "sequence" | "handover" | undefined {
+): "key" | "unsigned-local" | "unsigned-offer" | "sequence" | "handover" | undefined {
   const file = "kind" in entry ? undefined : entry;
   const edition = file?.edition;
-  if (!installed) return edition?.nextKey ? "handover" : undefined;
-  if (installed.publisherKey !== file?.proof?.publicKey) return "key";
+  if (!installed?.publisherKey && edition?.nextKey) return "handover";
+  if (!installed) return;
+  const key = file?.proof?.publicKey;
+  if (installed.publisherKey !== key) {
+    if (!installed.publisherKey) return "unsigned-local";
+    return key ? "key" : "unsigned-offer";
+  }
   const floor = installed.publisherSequence;
   if (floor === undefined) return;
   if (!edition || edition.sequence < floor) return "sequence";

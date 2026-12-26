@@ -54,6 +54,25 @@ class SourceQualificationTests(unittest.TestCase):
         with patch.object(source.subprocess, 'check_output', return_value=self.srcinfo):
             source.reuse(self.final, self.early, self.candidate, '0.99.0', self.commit)
 
+    def test_source_archive_includes_the_linked_extension_proposal_template(self):
+        template = 'docs/PULL_REQUEST_TEMPLATE/extension.md'
+        guide = 'docs/extension-author.md'
+        workflow = '.github/workflows/example.yml'
+        for name in ('.gitattributes', guide, template, 'CONTRIBUTING.md'):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / name).read_bytes())
+        (self.root / workflow).parent.mkdir(parents=True)
+        (self.root / workflow).write_text('test fixture')
+        subprocess.run(['git', 'add', '.'], cwd=self.root, check=True)
+        tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
+        data = subprocess.check_output(['git', 'archive', tree], cwd=self.root)
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            self.assertNotIn(workflow, archive.getnames())
+            self.assertIn(template, archive.getnames())
+            self.assertIn('(PULL_REQUEST_TEMPLATE/extension.md)', archive.extractfile(guide).read().decode())
+            self.assertIn(f'({template})', archive.extractfile('CONTRIBUTING.md').read().decode())
+
     def test_git_archive_is_byte_identical_in_two_independent_checkouts(self):
         a = (self.early / 'zerus-0.99.0-source.tar.gz').read_bytes()
         b = (self.candidate / 'zerus-0.99.0-source.tar.gz').read_bytes()

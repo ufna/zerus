@@ -36,7 +36,7 @@ export function activityHistogram(length: number, typeAt: (index: number) => str
 
 // Count event records, including tool starts and finishes separately.
 export function activityBreakdown(histogram: ActivityHistogram | undefined): ActivityBreakdown | undefined {
-  if (!histogram) return;
+  if (!histogram?.total) return;
   const { byKind, total, truncated } = histogram;
   const prompts = byKind.get("UserPromptSubmit") ?? 0;
   const replies = byKind.get("AgentMessage") ?? 0;

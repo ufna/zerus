@@ -65,6 +65,26 @@ it("edits a copy, moves kinds, changes the display and preserves other contribut
   expect(JSON.stringify(manifest)).toBe(original);
 });
 
+it("offers the fixed rate without losing a custom draft when switching back", () => {
+  const { button, id, rename, manifest, original, apply } = editor();
+  rename("edited");
+  button("Tool failure rate").click();
+  expect(host.querySelector(".rule-kinds")).toBeNull();
+  expect(host.textContent).toContain("replaces the current groups");
+  button("Bars").click();
+  expect(id().value).toBe("edited");
+  button("Tool failure rate").click();
+  button("Use JSON").click();
+  const next = JSON.parse(apply.mock.calls[0][0]);
+  expect(next.contributes[0].rules).toEqual({ display: "percentage", groups: [
+    { id: "successes", kinds: ["PostToolUse"] },
+    { id: "failures", kinds: ["PostToolUseFailure"] },
+  ] });
+  expect(next.permissions).toEqual(manifest.permissions);
+  expect(next.contributes.slice(1)).toEqual(inspector.contributes);
+  expect(JSON.stringify(manifest)).toBe(original);
+});
+
 it("limits kinds, confirms removals and never mutates a cancelled draft", () => {
   const { button, kind, manifest, original, apply, cancel } = editor();
   for (const k of ["TurnStarted", "Stop", "PermissionRequest", "Interrupt", "PermissionResult", "ToolProgress"])

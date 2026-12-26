@@ -137,12 +137,28 @@ function PackageCard(props: {
   const label = () => {
     if (conflict() === "handover") return tr("Update only");
     if (conflict() === "sequence") return tr("Newer edition required");
+    if (conflict() === "unsigned-local") return tr("Unsigned local copy");
+    if (conflict() === "unsigned-offer") return tr("Signed catalog required");
     if (conflict() === "key") return tr("Different publisher key");
     const state = comparison();
     if (state.status === "missing") return tr("Available");
     if (state.status === "ready") return tr("Enabled");
     if (state.status === "disabled") return tr("Installed, disabled");
     return statusLabel(state);
+  };
+  const warning = () => {
+    switch (conflict()) {
+      case "handover":
+        return tr("A key change requires a package signed with the original key. Ask the publisher for a regular edition for a first install.");
+      case "sequence":
+        return tr("Use a signed edition higher than %1.", comparison().installed!.publisherSequence!);
+      case "unsigned-local":
+        return tr("Verify the catalog and confirm the key with the publisher through a separate channel. In Manage, copy the JSON and note your settings before removing the local package and its rollback copy. Review and install the signed package separately.");
+      case "unsigned-offer":
+        return tr("This package requires a signed catalog with its saved publisher key.");
+      case "key":
+        return tr("This offer cannot replace the installed package. Check the original source in Local packages.");
+    }
   };
 
   const glyph = icon(bundled ? entry.manifest : entry.item.manifest);
@@ -157,13 +173,7 @@ function PackageCard(props: {
     </header>
     <Show when={!bundled}><span class="chip tabular">{entry.reference.version}</span></Show>
     <p>{bundled ? tr(entry.description) : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
-    <Show when={conflict()}>
-      <p class="ec-warning">{conflict() === "handover"
-        ? tr("A key change requires an installed package. Ask the publisher for a regular edition for a first install.")
-        : conflict() === "sequence"
-          ? tr("Use a signed edition higher than %1.", comparison().installed!.publisherSequence!)
-          : tr("This offer cannot replace the installed package. Check the original source in Local packages.")}</p>
-    </Show>
+    <Show when={conflict()}><p class="ec-warning">{warning()}</p></Show>
     <Show when={packages.supported()}>
       <footer>
         <CatalogPackageAction entry={entry} claimReview={props.claimReview} repositoryFailed={props.repositoryFailed} />
@@ -177,7 +187,7 @@ function PackageCard(props: {
 }
 
 export function ExtensionCatalog(props: {
-  entries: readonly CatalogEntry[]; showImport: boolean; showDeveloper: boolean; manage(id: string): void; claimReview: ClaimReview;
+  entries: readonly CatalogEntry[]; showDeveloper: boolean; manage(id: string): void; claimReview: ClaimReview;
   source: ReturnType<typeof useCatalogFile>; listings: readonly CatalogFileEntry[]; unavailable: readonly UnavailablePackage[];
 }) {
   const [importing, setImporting] = createSignal(false);
@@ -201,7 +211,7 @@ export function ExtensionCatalog(props: {
     </Show>
     <Show when={source.file()} keyed fallback={
       <Show when={source.repository()} fallback={
-        <Show when={props.showImport && packages.supported()}>
+        <Show when={packages.supported()}>
           <details class="ec-import">
             <summary><Icon name="plus" size={16} />{tr("Import…")}<Icon name="chevron-down" size={14} /></summary>
             <div class="ec-import-body">
@@ -265,7 +275,11 @@ export function ExtensionCatalog(props: {
           </div>
         }</Show>
         <Show when={file.withdrawn.length}>
-          <WithdrawalList entries={file.withdrawn} manage={props.manage} />
+          <WithdrawalList entries={file.withdrawn} proof={file.withdrawalProof} manage={props.manage}
+            repositoryFailed={() => {
+              if (source.file() === file) void source.showRepository(
+                tr("The repository changed or could not be verified. Open it again before installing."));
+            }} />
         </Show>
         <For each={props.unavailable}>{row =>
           <article class="ec-card" tabindex="-1" aria-label={row.id} data-incompatible-package={row.id}>

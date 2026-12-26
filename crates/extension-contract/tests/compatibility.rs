@@ -26,9 +26,9 @@ fn rows(text: &str) -> Vec<(&'static str, u16, u16)> {
 
 #[test]
 fn legacy_bytes_and_implicit_floors_are_stable() {
-    assert_eq!(rows(PLAN), [(INSPECTOR, 0, 2)]);
-    assert_eq!(rows(COUNTS), [(INSPECTOR, 1, 2)]);
-    assert_eq!(rows(GROUPS), [(INSPECTOR, 2, 2)]);
+    assert_eq!(rows(PLAN), [(INSPECTOR, 0, 3)]);
+    assert_eq!(rows(COUNTS), [(INSPECTOR, 1, 3)]);
+    assert_eq!(rows(GROUPS), [(INSPECTOR, 2, 3)]);
     assert_eq!(rows(BACKGROUND), [(METRIC, 0, 0), (VIEW, 0, 0)]);
     for text in [PLAN, COUNTS, GROUPS, BACKGROUND] {
         // These schema-order fixtures have no whitespace inside strings.
@@ -82,13 +82,13 @@ fn minimum(text: &str, value: Value) -> String {
 fn explicit_floors_can_raise_but_never_lower_query_requirements() {
     let one = json!([{"slot":INSPECTOR, "minor":1}]);
     let text = minimum(PLAN, one.clone());
-    assert_eq!(rows(&text), [(INSPECTOR, 1, 2)]);
+    assert_eq!(rows(&text), [(INSPECTOR, 1, 3)]);
     let package = Preview::parse(&text).unwrap();
     let bytes = String::from_utf8(package.manifest.canonical_json().unwrap()).unwrap();
     assert!(bytes.contains(r#""minimum":[{"slot":"session.inspector/1","minor":1}]"#));
     assert_eq!(Preview::for_catalog(&bytes).unwrap().digest, package.digest);
     let weaker = minimum(GROUPS, one);
-    assert_eq!(rows(&weaker), [(INSPECTOR, 2, 2)]);
+    assert_eq!(rows(&weaker), [(INSPECTOR, 2, 3)]);
     assert_ne!(
         Preview::parse(&weaker).unwrap().digest,
         Preview::parse(GROUPS).unwrap().digest
@@ -120,7 +120,7 @@ fn minimum_is_an_ordered_subset_of_first_slot_occurrences() {
     let text = mixed();
     assert_eq!(
         rows(&text),
-        [(INSPECTOR, 2, 2), (VIEW, 0, 0), (METRIC, 0, 0)]
+        [(INSPECTOR, 2, 3), (VIEW, 0, 0), (METRIC, 0, 0)]
     );
     let inspector = json!({"slot":INSPECTOR,"minor":2});
     let metric = json!({"slot":METRIC,"minor":65535});
@@ -128,7 +128,7 @@ fn minimum_is_an_ordered_subset_of_first_slot_occurrences() {
     let future = minimum(&text, json!([inspector, metric]));
     assert_eq!(
         rows(&future),
-        [(INSPECTOR, 2, 2), (VIEW, 0, 0), (METRIC, u16::MAX, 0)]
+        [(INSPECTOR, 2, 3), (VIEW, 0, 0), (METRIC, u16::MAX, 0)]
     );
     assert_eq!(Preview::parse(&future).unwrap_err(), Error::Incompatible);
     assert_eq!(
@@ -186,7 +186,7 @@ fn original_json_must_have_one_unambiguous_minimum() {
 fn future() -> String {
     minimum(
         &PLAN.replace("studio.inspector", "orbit.plan"),
-        json!([{"slot":INSPECTOR,"minor":3}]),
+        json!([{"slot":INSPECTOR,"minor":4}]),
     )
 }
 
@@ -276,7 +276,7 @@ fn signed_editions_bind_the_floor_even_if_the_manifest_digest_is_replaced() {
         assert_eq!(parsed.packages[0].verify(), Err(Error::Incompatible));
 
         // A lossy JSON decoder would silently recover the valid signature.
-        let duplicate = text.replace(r#""minor":3"#, r#""minor":2,"minor":3"#);
+        let duplicate = text.replace(r#""minor":4"#, r#""minor":2,"minor":4"#);
         assert!(verify_signed_catalog(&duplicate, &public).is_err());
         let mut tampered: Value = serde_json::from_str(&text).unwrap();
         let listing = &mut tampered["catalog"]["packages"][0];
@@ -288,4 +288,58 @@ fn signed_editions_bind_the_floor_even_if_the_manifest_digest_is_replaced() {
         Catalog::parse(&tampered["catalog"].to_string()).unwrap();
         assert!(verify_signed_catalog(&tampered.to_string(), &public).is_err());
     }
+}
+
+#[test]
+fn percentage_raises_the_inspector_floor_without_granting_new_permissions() {
+    let source = include_str!("../examples/tool-outcomes.json");
+    let sample = Preview::parse(source).unwrap();
+    assert_eq!(
+        sample.digest,
+        "19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d"
+    );
+    assert_eq!(rows(source), [(INSPECTOR, 3, 3)]);
+    let counts = source.replace("percentage", "counts");
+    assert_eq!(rows(&counts), [(INSPECTOR, 2, 3)]);
+    assert_ne!(Preview::parse(&counts).unwrap().digest, sample.digest);
+    let explicit = minimum(source, json!([{"slot":INSPECTOR,"minor":2}]));
+    assert_eq!(rows(&explicit), [(INSPECTOR, 3, 3)]);
+    let future = minimum(source, json!([{"slot":INSPECTOR,"minor":4}]));
+    assert_eq!(rows(&future), [(INSPECTOR, 4, 3)]);
+    assert_eq!(Preview::parse(&future).unwrap_err(), Error::Incompatible);
+    let mut mixed: Value = serde_json::from_str(&mixed()).unwrap();
+    mixed["contributes"][3] = json!(sample.manifest.contributions()[0]);
+    assert_eq!(rows(&mixed.to_string())[0], (INSPECTOR, 3, 3));
+    mixed["contributes"].as_array_mut().unwrap().swap(0, 3);
+    mixed["requires"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .swap(3, 6);
+    mixed["permissions"].as_array_mut().unwrap().swap(0, 3);
+    assert_eq!(rows(&mixed.to_string())[0], (INSPECTOR, 3, 3));
+}
+
+#[test]
+fn percentage_requires_the_exact_outcome_pair() {
+    let source = include_str!("../examples/tool-outcomes.json");
+    let mut sample: Value = serde_json::from_str(source).unwrap();
+    let ok = json!({"id":"a","kinds":["PostToolUse"]});
+    let failure = json!({"id":"b","kinds":["PostToolUseFailure"]});
+    let other = json!({"id":"other","kinds":["PreToolUse"]});
+    for groups in [
+        json!([ok]),
+        json!([failure]),
+        json!([ok, other]),
+        json!([failure, other]),
+        json!([ok, failure, other]),
+        json!([ok,{"id":"b","kinds":["PostToolUseFailure","PreToolUse"]}]),
+        json!([{"id":"both","kinds":["PostToolUse","PostToolUseFailure"]}]),
+        json!([ok,{"id":"b","kinds":["PostToolUse"]}]),
+        json!([ok,{"id":"a","kinds":["PostToolUseFailure"]}]),
+    ] {
+        sample["contributes"][0]["rules"]["groups"] = groups;
+        reject(&sample.to_string());
+    }
+    sample["contributes"][0]["rules"]["groups"] = json!([failure, ok]);
+    Preview::parse(&sample.to_string()).unwrap();
 }
