@@ -1,0 +1,110 @@
+@layer components {
+  .package-compatibility {
+    container: compatibility / inline-size;
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .pc-developers {
+    margin-top: 16px;
+    border-top: 1px solid var(--z-color-border);
+    padding-block: 4px;
+  }
+  .package-compatibility summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 32px;
+    cursor: pointer;
+    list-style: none;
+    border-radius: var(--z-radius-md);
+    color: var(--z-color-text-2);
+  }
+  .package-compatibility summary::-webkit-details-marker { display: none; }
+  .package-compatibility summary:hover { color: var(--z-color-text); }
+  .package-compatibility svg { flex: none; }
+  .package-compatibility[open] > summary svg, .pc-identifiers[open] > summary svg { transform: rotate(90deg); }
+  .pc-developers > summary { min-height: 40px; font-size: var(--fs-md); font-weight: 600; }
+  .pc-developers > summary span { margin-inline-start: auto; font-size: var(--fs-sm); font-weight: 400; color: var(--z-color-muted); }
+  .package-compatibility > [role=alert] { color: var(--z-color-danger); }
+  .pc-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .pc-slot {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+    padding: 12px;
+    border: 1px solid var(--z-color-card-border);
+    border-radius: var(--z-radius-lg);
+  }
+  .pc-heading { display: flex; align-items: center; gap: 7px; color: var(--z-color-text); }
+  .pc-heading svg { color: var(--z-color-accent); }
+  .pc-about p { color: var(--z-color-muted); margin: 6px 0 0; }
+  .pc-version {
+    display: inline-block;
+    margin-inline-start: auto;
+    padding: 2px 7px;
+    border-radius: var(--z-radius-md);
+    color: var(--z-color-accent);
+    background: var(--z-color-accent-bg);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pc-features {
+    list-style: none;
+    padding: 7px 0 0;
+    margin: 0;
+    border-top: 1px solid var(--z-color-divider);
+  }
+  .pc-features li, .pc-identifiers dl > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    padding-block: 3px;
+    color: var(--z-color-text-2);
+  }
+  .pc-features li span:last-child {
+    white-space: nowrap;
+    color: var(--z-color-muted);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--fs-xs);
+  }
+  .pc-identifiers { margin-top: 6px; }
+  .pc-identifiers dl { margin: 0; padding-block: 6px; border-top: 1px solid var(--z-color-divider); }
+  .pc-identifiers dl > div:first-child { font-weight: 600; }
+  .pc-identifiers dd { margin: 0; }
+  .pc-identifiers code { color: var(--z-color-text); font-size: var(--fs-xs); user-select: all; white-space: normal; }
+  .pc-verdict {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-block: 6px 10px;
+    color: var(--z-color-text);
+  }
+  .pc-verdict svg { margin-top: 1px; color: var(--z-color-accent); }
+  .pc-verdict[data-supported=false] svg { color: var(--z-color-warn); }
+  .pc-versions { width: 100%; table-layout: fixed; border-collapse: collapse; color: var(--z-color-text-2); }
+  .pc-versions th { padding: 4px; font-size: var(--fs-sm); font-weight: 500; text-align: center; }
+  .pc-versions th:first-child { width: 40%; text-align: start; padding-inline-start: 0; }
+  .pc-versions td { padding-block: 6px; text-align: center; }
+  .pc-versions tbody tr { border-top: 1px solid var(--z-color-divider); }
+  .pc-versions td:first-of-type .pc-version { background: var(--z-color-hover); color: var(--z-color-text); }
+  .pc-versions tr[data-supported=false] td:first-of-type .pc-version {
+    color: var(--z-color-warn);
+    background: var(--z-color-warn-bg);
+  }
+  @container compatibility (width < 660px) {
+    .pc-slots { grid-template-columns: 1fr; }
+    .pc-slot { grid-row: auto; grid-template-rows: auto; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .pc-features { padding: 0 0 0 16px; border: 0; border-inline-start: 1px solid var(--z-color-divider); }
+  }
+  @container compatibility (width < 460px) {
+    .pc-slot { grid-template-columns: 1fr; gap: 8px; }
+    .pc-features { padding: 6px 0 0; border: 0; border-top: 1px solid var(--z-color-divider); }
+    .pc-identifiers dl > div { display: grid; gap: 1px; }
+    .pc-developers > summary span { display: none; }
+    .pc-versions th { font-size: var(--fs-xs); }
+    .pc-version { padding-inline: 5px; }
+  }
+}

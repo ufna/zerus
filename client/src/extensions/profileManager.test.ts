@@ -3,9 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyExtensionSettings, restoreSettings, setSetting, settings, settingsReady, STORAGE_KEY, text } from "../store/settings";
 import inspector from "./examples/inspector.json";
 import { defaultLaunchers, launcherOrder, planOrder } from "./layouts";
+import { setExtensionOption } from "./options";
 import { packages, type InstalledPackage, type PackageManifest } from "./packages";
 import { packageReference } from "./profilePackages";
-import { captureProfile, encodeProfiles, MAX_PROFILES, type ExtensionProfile } from "./profiles";
+import { captureProfile, encodeProfiles, MAX_PROFILES, profileValues, type ExtensionProfile } from "./profiles";
+import * as registry from "./registry";
 import { exportProfileFile, profileLibraries, removeProfile, reviewProfile, saveProfile, savedProfiles } from "./profileManager";
 
 const library = "client/extensionProfiles";
@@ -29,6 +31,30 @@ afterEach(async () => {
   }
   const reset = reviewProfile(original);
   if (reset?.changes.length) expect(await reset.apply()).toBe(true);
+});
+
+it.each([1, 2])("preserves unavailable built-in preferences while applying a schema %i profile", async schema => {
+  const unavailable = "analytics.tokens";
+  vi.spyOn(registry, "featureSupported").mockImplementation(id => id !== unavailable);
+  const incoming = schema === 1 ? captureProfile("Imported")! : withPackage();
+  const originalFlag = settings["extensions/analytics.tokens"];
+  const originalOption = settings["client/extensionTokenShortcut"];
+  expect(incoming.extensions[unavailable]).toBe(originalFlag);
+  expect(incoming.options.tokenShortcut).toBe(originalOption);
+  incoming.extensions[unavailable] = !originalFlag;
+  incoming.options.tokenShortcut = !originalOption;
+  expect(await setExtensionOption("tokenShortcut", !originalOption)).toBe(false);
+  expect(profileValues(incoming)).not.toHaveProperty(["extensions/analytics.tokens"]);
+  expect(profileValues(incoming)).not.toHaveProperty("client/extensionTokenShortcut");
+  expect(reviewProfile(incoming)?.changes).toHaveLength(0);
+
+  incoming.extensions["session.goal"] = !settings[goal];
+  const review = reviewProfile(incoming)!;
+  expect(review.changes).toHaveLength(1);
+  expect(await review.apply()).toBe(true);
+  expect(settings[goal]).toBe(incoming.extensions["session.goal"]);
+  expect(settings["extensions/analytics.tokens"]).toBe(originalFlag);
+  expect(settings["client/extensionTokenShortcut"]).toBe(originalOption);
 });
 
 it("previews only changed settings and applies a detached snapshot without touching identities or Activity", async () => {

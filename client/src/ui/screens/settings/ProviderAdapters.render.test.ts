@@ -2,12 +2,12 @@
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
-import { providerAdapters } from "../../../extensions/providerAdapters";
+import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
 import * as accounts from "../../../store/accounts";
 import { agentPreviews } from "../../../store/agyPreview";
 import * as preferences from "../../../store/settings";
 import { page, setPage } from "../../../store/ui";
-import { ProviderAdapters, providerRequirements } from "./ProviderAdapters";
+import { ProviderAdapters, providerRequirements, providerSummary } from "./ProviderAdapters";
 import { openSettings } from "./sections";
 
 vi.mock("./sections", () => ({ openSettings: vi.fn() }));
@@ -34,6 +34,38 @@ function mount() {
 
 const row = (agent: string) => document.querySelector<HTMLElement>(`[data-setting="provider.${agent}"]`)!;
 const open = (agent: string) => row(agent).querySelector<HTMLButtonElement>(".adapter-toggle")!.click();
+
+it("keeps a labelled disclosure and a separate New session control on every provider card", async () => {
+  await preferences.settingsReady;
+  const change = mount();
+  for (const entry of providerAdapters) {
+    const card = row(entry.agent);
+    const disclosure = card.querySelector<HTMLButtonElement>(".extension-disclosure")!;
+    const visibility = card.querySelector<HTMLButtonElement>("[role=switch]")!;
+    const panel = document.getElementById(disclosure.getAttribute("aria-controls")!)!;
+    const label = document.getElementById(disclosure.getAttribute("aria-labelledby")!)!;
+    const hint = document.getElementById(disclosure.getAttribute("aria-describedby")!)!;
+    expect(label.textContent).toBe(entry.label);
+    expect(hint.textContent).toBe(providerSummary(entry));
+    expect(visibility.getAttribute("aria-label")).toBe(`Show ${entry.label} in New session`);
+    expect(disclosure.contains(visibility)).toBe(false);
+    expect(disclosure.textContent).not.toContain(entry.id);
+    expect(disclosure.querySelector(".chip")).toBeNull();
+    expect(panel.hidden).toBe(true);
+    disclosure.click();
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.hidden).toBe(false);
+    expect(panel.textContent).toContain(entry.id);
+    for (const key of entry.capabilities) expect(panel.textContent).toContain(capabilities[key].label);
+    disclosure.click();
+    expect(panel.hidden).toBe(true);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  }
+  expect(change).not.toHaveBeenCalled();
+  row("grok").querySelector<HTMLButtonElement>("[role=switch]")!.click();
+  expect(change).toHaveBeenCalledExactlyOnceWith("grok", false);
+  expect(document.querySelector(".adapter-info")).toBeNull();
+});
 
 it("shows only the registered account and preview requirements without checking account or agent state", async () => {
   await preferences.settingsReady;
@@ -78,5 +110,9 @@ it("keeps unavailable preferences distinct from a visible launcher", async () =>
   const status = row("codex").querySelector<HTMLElement>(".extension-status")!;
   expect(status.textContent).toBe("Unknown");
   expect(status.dataset.tone).toBe("neutral");
-  expect(row("codex").querySelector<HTMLButtonElement>("[role=switch]")!.disabled).toBe(true);
+  const visibility = row("codex").querySelector<HTMLButtonElement>("[role=switch]")!;
+  expect(visibility.disabled).toBe(true);
+  expect(visibility.getAttribute("aria-checked")).toBe("false");
+  open("codex");
+  expect(row("codex").querySelector(".adapter-info")).not.toBeNull();
 });

@@ -49,6 +49,14 @@ export function catalogPackageFor(item: PackagePreview): CatalogPackage | undefi
   return examples.find(entry => matchesPackage(entry.reference, item));
 }
 
+// A profile can claim any ID and fingerprint. Only a native-verified kit
+// or installed item matching the full claim can supply a bundled name.
+export function catalogPackageTitle(item?: PackagePreview, claim?: ProfilePackage): string | undefined {
+  if (!item || (claim && !matchesPackage(claim, item))) return;
+  const entry = catalogPackageFor(item);
+  return entry && tr(entry.title);
+}
+
 const labels = (entry: CatalogEntry) =>
   [entry.id, entry.title, tr(entry.title), entry.description, tr(entry.description)];
 

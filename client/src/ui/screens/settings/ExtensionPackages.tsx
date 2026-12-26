@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { catalogBlockReason, type CatalogEdition, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import { catalogPackageFor, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
@@ -22,9 +22,11 @@ import {
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
+import { Icon } from "../../lib/icons";
 import { TextArea } from "../../lib/TextField";
 import { SavedActivitySnapshot } from "../../sessions/PackageActivity";
 import { Actions, Group } from "./ui";
+import "../../styles/package-dialog.css";
 
 function message(error: unknown) {
   if (isSlotMismatch(error)) return mismatchLabel(error);
@@ -66,15 +68,12 @@ function contributionSummary(manifest: PackageManifest) {
   }).join(", ");
 }
 
-function Details(props: { item: PackagePreview; inCard?: boolean }) {
+function Capabilities(props: { item: PackagePreview }) {
   const manifest = () => props.item.manifest;
   const breakdown = () => manifest().contributes.some(c =>
     c.slot === "session.inspector/1" && c.query === packageCards["package-activity"].query);
   const rules = () => groupRules(manifest());
-  return <div class="pkg-details">
-    <Show when={props.inCard} fallback={<><strong>{manifest().id}</strong> <span class="chip">{manifest().version}</span></>}>
-      <strong>{tr("Capabilities")}</strong>
-    </Show>
+  return <>
     <Show when={manifest().contributes.some(c => c.slot === "overview.metric/1")}>
       <p>{tr("Overview totals for all computers")}</p>
       <ul><For each={manifest().contributes}>{c => c.slot === "overview.metric/1" && <li>{metricLabel(c.query)}</li>}</For></ul>
@@ -102,21 +101,77 @@ function Details(props: { item: PackagePreview; inCard?: boolean }) {
         </dl>
       </>}</Show>
     </Show>
-    <Show when={props.inCard}>
-      <div class="pkg-dependencies">
-        <strong>{tr("Dependencies")}</strong>
-        <p>{tr("Extensions API %1", manifest().requires.extensions)}</p>
-        <For each={manifest().requires.features}>{feature => <div><code dir="ltr">{feature}</code></div>}</For>
+  </>;
+}
+
+function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPackage }) {
+  const manifest = () => props.item.manifest;
+  const entry = createMemo(() => catalogPackageFor(props.item));
+  const removed = () => props.replacing?.manifest.permissions.filter(p => !manifest().permissions.includes(p));
+  return <>
+    <header class="pkg-identity">
+      <div>
+        <h3><bdi><Show when={entry()} fallback={manifest().id}>{item => tr(item().title)}</Show></bdi></h3>
+        <span class="chip tabular" dir="ltr">{manifest().version}</span>
+        <Show when={entry()}><bdi dir="ltr">{manifest().id}</bdi></Show>
       </div>
+      <p><Show when={entry()} fallback={contributionSummary(manifest())}>{item => tr(item().description)}</Show></p>
+      <Show when={props.replacing}>{prior =>
+        <p class="pkg-replaces">{tr("Replacing installed version %1", prior().manifest.version)}</p>
+      }</Show>
+    </header>
+    <section class="pkg-grants">
+      <h4>{tr("What this package can show")}</h4>
+      <For each={manifest().permissions}>{permission =>
+        <div>
+          <Icon name="check" />
+          <span>{permissionLabel(permission)}</span>
+          <Show when={props.replacing && !props.replacing.manifest.permissions.includes(permission)}>
+            <span class="pkg-added">{tr("Added permissions")}</span>
+          </Show>
+        </div>
+      }</For>
+      <Show when={removed()?.length}>
+        <h4>{tr("Removed permissions")}</h4>
+        <For each={removed()}>{permission =>
+          <div class="pkg-removed"><Icon name="x" />{permissionLabel(permission)}</div>
+        }</For>
+      </Show>
+    </section>
+  </>;
+}
+
+function Details(props: { item: PackagePreview; inCard?: boolean; replacing?: InstalledPackage }) {
+  const manifest = () => props.item.manifest;
+  return <div class="pkg-details">
+    <Show when={props.inCard} fallback={<>
+      <ReviewSummary item={props.item} replacing={props.replacing} />
+      <details class="pkg-explanation">
+        <summary><Icon name="chevron-right" />{tr("How it works")}</summary>
+        <Capabilities item={props.item} />
+      </details>
+    </>}>
+      <strong>{tr("Capabilities")}</strong>
+      <Capabilities item={props.item} />
     </Show>
-    <PackageCompatibility manifest={manifest()} />
-    <details><summary>{tr("Permissions")}</summary>
+    <details class="pkg-permissions"><summary><Icon name="chevron-right" />{tr("Permissions")}</summary>
       <For each={manifest().permissions}>{name => <div>
-        <Show when={props.inCard}><span>{permissionLabel(name)} </span></Show>
+        <span>{permissionLabel(name)} </span>
         <code dir="ltr">{name}</code>
       </div>}</For>
     </details>
-    <details><summary>{tr("Package fingerprint")}</summary><code>SHA-256 {props.item.digest}</code></details>
+    <Show when={props.inCard}>
+      <details class="pkg-dependencies">
+        <summary><Icon name="chevron-right" />{tr("Dependencies")}</summary>
+        <p>{tr("Extensions API %1", manifest().requires.extensions)}</p>
+        <For each={manifest().requires.features}>{feature => <div><code dir="ltr">{feature}</code></div>}</For>
+      </details>
+    </Show>
+    <PackageCompatibility manifest={manifest()} />
+    <details class="pkg-fingerprint">
+      <summary><Icon name="chevron-right" />{tr("Package fingerprint")}</summary>
+      <code dir="ltr">SHA-256 {props.item.digest}</code>
+    </details>
   </div>;
 }
 
@@ -126,14 +181,14 @@ type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePack
   | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
 );
 type Review = {
-  item: PackagePreview; change: PackageChange; replaces?: string;
+  item: PackagePreview; change: PackageChange; replacing?: InstalledPackage;
   publisherKey?: string; publisherSequence?: number; edition?: CatalogEdition;
 };
 
 function importReview(text: string, item: PackagePreview, revision: number, current?: InstalledPackage, listing?: CatalogFileEntry): Review {
   const { proof, edition } = listing ?? {};
   const pin = { text, digest: item.digest, id: item.manifest.id, revision, ...(proof && { proof }) };
-  return { item, replaces: current?.manifest.version, publisherKey: proof?.publicKey, edition,
+  return { item, replacing: current, publisherKey: proof?.publicKey, edition,
     publisherSequence: current?.publisherSequence, change: current
     ? { ...pin, action: "update", current: current.digest, ...(edition?.nextKey && { acceptNextKey: edition.nextKey }) }
     : { ...pin, action: "install" } };
@@ -146,7 +201,7 @@ function initialReview(intent: Intent): Review | undefined {
     item: intent.action === "rollback" ? intent.item.previous! : intent.item,
     publisherKey: intent.item.publisherKey,
     publisherSequence: intent.item.publisherSequence,
-    replaces: intent.action === "enable" ? undefined : intent.item.manifest.version,
+    replacing: intent.action === "rollback" ? intent.item : undefined,
     change: { action: intent.action, current: intent.item.digest, revision: intent.revision, id: intent.item.manifest.id },
   };
 }
@@ -156,18 +211,18 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
   const installed = intent.action === "import" ? intent.editItem : undefined;
   const [editing, setEditing] = createSignal(installed && updateDraft(installed.manifest));
   const [text, setText] = createSignal("");
+  const [fileName, setFileName] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [review, setReview] = createSignal(initialReview(intent));
   const title = () => editing() ? tr("Edit groups") :
-    intent.action === "fixed" && !intent.requirement ? tr("Review package") :
-    intent.action === "import" || intent.action === "fixed" ? tr("Import local package") :
+    intent.action === "import" || intent.action === "fixed" ? review() ? tr("Review package") : tr("Import local package") :
     intent.action === "enable" ? tr("Enable package") : intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
   const stale = () => intent.revision !== packages.snapshot()?.revision || intent.sourceCurrent?.() === false;
   let dialog!: HTMLDialogElement, body!: HTMLDivElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
   onMount(() => {
     dialog.showModal();
-    if (editing() || intent.action === "fixed") focusTitle();
+    if (editing() || review()) focusTitle();
   });
   onCleanup(() => {
     alive = false;
@@ -188,6 +243,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
   }
   function edit(value: string) {
     const oversize = value.length > MAX_PACKAGE_BYTES;
+    setFileName("");
     setText(oversize ? "" : value);
     setError(oversize ? message("limit") : "");
     setReview(undefined);
@@ -195,6 +251,10 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
   function showJson(value: string) {
     edit(value);
     setEditing(undefined);
+    const source = dialog.querySelector<HTMLDetailsElement>(".pkg-source");
+    if (source) source.open = true;
+    const examples = dialog.querySelector<HTMLDetailsElement>(".pkg-examples");
+    if (examples) examples.open = false;
     dialog.querySelector("textarea")?.focus();
   }
   async function run(action: () => Promise<void>) {
@@ -214,12 +274,18 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
     if (!file) return;
     picker.value = "";
     void run(async () => {
+      edit("");
       if (file.size > MAX_PACKAGE_BYTES) throw "limit";
       const bytes = await file.arrayBuffer();
       let value: string;
       try { value = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
       catch { throw "invalid"; }
-      if (alive) edit(value);
+      if (!alive) return;
+      edit(value);
+      setFileName(file.name);
+      const source = dialog.querySelector<HTMLDetailsElement>(".pkg-source");
+      if (source) source.open = false;
+      focusTitle();
     });
   }
   async function inspect() {
@@ -260,39 +326,52 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
 
   return <dialog ref={dialog} class="dlg pkg-dialog" aria-labelledby="pkg-title"
     onCancel={event => { event.preventDefault(); event.stopPropagation(); cancel(); }}>
-    <div class="dlg-head"><h2 id="pkg-title" ref={titleNode} tabIndex={-1}>{title()}</h2></div>
+    <div class="dlg-head">
+      <Icon name={intent.action === "remove" ? "trash" : intent.action === "rollback" ? "rotate-ccw" : "box"} size={18} />
+      <h2 id="pkg-title" ref={titleNode} tabIndex={-1}>{title()}</h2>
+    </div>
     <div class="dlg-body" ref={body}>
       <Show when={intent.requirement}>{ref =>
         <p class="pkg-required">{tr("Required by the profile")} <bdi>{ref().id}</bdi> <span class="chip">{ref().version}</span></p>
       }</Show>
       <Switch fallback={<>
-        <Show when={installed} fallback={<>
-          <p>{tr("Paste a JSON package or choose a UTF-8 file up to 64 KiB.")}</p>
-          <Actions>
-            <button class="btn small" disabled={busy()} onClick={() => picker.click()}>{tr("Choose file…")}</button>
+        <Show when={installed} fallback={
+          <div class="pkg-pick">
+            <Icon name="file-text" size={20} />
+            <p><Show when={fileName()} fallback={tr("Paste a JSON package or choose a UTF-8 file up to 64 KiB.")}>
+              <bdi>{fileName()}</bdi>
+            </Show></p>
+            <button type="button" class="btn" disabled={busy()} onClick={() => picker.click()}>{tr("Choose file…")}</button>
             <input ref={picker} type="file" accept=".json,application/json" hidden disabled={busy()}
               onChange={event => choose(event.currentTarget.files?.[0])} />
-            <Show when={!intent.requirement}>
-              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
-              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
-              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
-              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
-              <button class="btn small" disabled={busy()} onClick={() => edit(JSON.stringify(groups, null, 2))}>{tr("Groups example")}</button>
-            </Show>
-          </Actions>
-        </>}>{item => <p>{tr("Replacing installed version %1", item().manifest.version)}</p>}</Show>
-        <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
-          value={text()} onInput={event => edit(event.currentTarget.value)} />
+          </div>
+        }>{item => <p>{tr("Replacing installed version %1", item().manifest.version)}</p>}</Show>
+        <details class="pkg-source" open={!!installed}>
+          <summary><Icon name="chevron-right" />{tr("Paste or edit JSON")}</summary>
+          <TextArea class="field mono" aria-label={tr("Package JSON")} spellcheck={false} disabled={busy()}
+            value={text()} onInput={event => edit(event.currentTarget.value)} />
+        </details>
+        <Show when={!installed && !intent.requirement}>
+          <details class="pkg-examples">
+            <summary><Icon name="chevron-right" />{tr("Package examples")}</summary>
+            <Actions>
+              <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(sample, null, 2))}>{tr("Load example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(background, null, 2))}>{tr("Background view example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
+              <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(groups, null, 2))}>{tr("Groups example")}</button>
+            </Actions>
+          </details>
+        </Show>
       </>}>
         <Match when={editing()} keyed>{manifest =>
           <ActivityRuleEditor manifest={manifest} apply={showJson} cancel={cancel} />}
         </Match>
         <Match when={review()}>{r => <>
-          <Show when={r().change.action !== "remove" && r().replaces}>{v =>
-            <p>{tr("Replacing installed version %1", v())}</p>}</Show>
-          <Details item={r().item} />
+          <WithdrawalNote item={r().item} publisherKey={r().publisherKey} publisherSequence={r().publisherSequence} />
+          <Details item={r().item} replacing={r().replacing} />
           <Show when={r().item.manifest.requires.minimum && ["install", "update"].includes(r().change.action)}>
-            <p class="notice">{tr("Earlier clients cannot open the package list while a package or its rollback copy declares a minimum API version.")}</p>
+            <p class="notice pkg-version-warning">{tr("Earlier clients cannot open the package list while a package or its rollback copy declares a minimum API version.")}</p>
           </Show>
           <Show when={r().publisherKey}>{key => <div class="ec-publisher">
             <Show when={r().change.proof} keyed>{proof => proof.repository && <>
@@ -316,8 +395,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
               <p>{tr("Removing this package also forgets its publisher key.")}</p>
             </Show>
           </div>}</Show>
-          <WithdrawalNote item={r().item} publisherKey={r().publisherKey} publisherSequence={r().publisherSequence} />
-          <p class="notice">{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
+          <p class="notice pkg-outcome" classList={{ danger: intent.action === "remove" }}>{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
             intent.action === "enable" ? (intent.requirement
               ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
               : tr("This enables the installed package on this device.")) :
@@ -460,7 +538,16 @@ export function CatalogPackageAction(props: {
     <Show when={error()?.entry === props.entry && error()?.text}>{message =>
       <p class="set-foot" role="alert">{message()}</p>}</Show>
     <Show when={intent()} keyed>{request =>
-      <Portal><PackageDialog intent={request} close={() => open(undefined)} /></Portal>
+      <Portal><PackageDialog intent={request} close={() => {
+        const card = request.origin.closest<HTMLElement>(".ec-card");
+        open(undefined);
+        // Wait for the initiating button to be enabled again. It can also
+        // disappear if the review changed the installation state.
+        queueMicrotask(() => {
+          if (!alive || intent() || !card?.isConnected) return;
+          (request.origin.isConnected && !request.origin.hasAttribute("disabled") ? request.origin : card).focus();
+        });
+      }} /></Portal>
     }</Show>
   </>;
 }

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -59,6 +60,12 @@ class CheckCatalog(unittest.TestCase):
         self.assertEqual(reply.returncode, 2 if code == "usage" else 1)
         self.assertEqual(reply.stdout, b"")
         self.assertEqual(reply.stderr, compact(dict(error=code)) + b"\n")
+
+    def test_independent_release_artifacts(self):
+        subprocess.run(
+            [sys.executable, "-B", CRATE.parents[1] / "catalog/test_release.py"],
+            check=True, timeout=300,
+        )
 
     def test_author_trial_reproduces_the_reviewed_offline_listing(self):
         directory = CRATE / "examples" / "batch-watch"

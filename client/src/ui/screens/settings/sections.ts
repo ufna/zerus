@@ -8,7 +8,8 @@ import { providerAdapters } from "../../../extensions/providerAdapters";
 import { extensionCatalog } from "../../../extensions/extensionCatalog";
 import { ExtensionsSection } from "./Extensions";
 import { extensionOptions, optionIds } from "../../../extensions/options";
-import { extensionIds, extensions, extensionsReady } from "../../../extensions/registry";
+import { extensionIds, extensions, extensionsReady, featureContract } from "../../../extensions/registry";
+import { packages } from "../../../extensions/packages";
 import { workspacePages } from "../../../extensions/workspace";
 import { SessionsSection } from "./Sessions";
 import { ClaudeGatewaySection } from "./ClaudeGateway";
@@ -85,15 +86,18 @@ export const SECTIONS: readonly Section[] = [
     topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
       topic(trNoop("Extension profiles"), "extension-profiles", trNoop("Import profile or kit")),
       topic(trNoop("Extension catalog"), "extension-catalog", trNoop("Offline packages and kits")),
+      { ...topic(trNoop("For developers"), "catalog-versions", trNoop("API versions")), visible: () => packages.supported() },
+      { ...topic(trNoop("Features and versions"), "catalog-versions"), visible: () => packages.supported() },
       topic(trNoop("Activity breakdown"), "extension-packages", trNoop("Activity example")),
       topic(trNoop("Activity groups"), "extension-packages", trNoop("Groups example")),
       topic(trNoop("Saved Activity snapshot"), "extension-packages"),
+      topic(trNoop("Providers"), "provider-adapters"),
       topic(trNoop("Provider adapters"), "provider-adapters", trNoop("Plugins and integrations")),
       topic(trNoop("Agent order in New session"), "launcher-order", trNoop("Customize order")),
       topic(trNoop("Card order in Plan & agents"), "plan-order", trNoop("Customize order")),
       ...providerAdapters.map(p => ({ ...topic(p.label, p.id, [p.id, ...p.capabilities].join(" ")), secondary: true })),
       ...extensionCatalog.map(entry => ({ ...topic(entry.title, "catalog-" + entry.id, entry.id), secondary: true })),
-      ...extensionIds.map(id => topic(extensions[id].label, id, id)),
+      ...extensionIds.map(id => topic(extensions[id].label, id, id + " " + featureContract(id).slot)),
       ...optionIds.map(id => topic(extensionOptions[id].label, id))],
   },
   { group: workspace, id: "sessions", label: trNoop("Sessions"), icon: "rows-3", component: SessionsSection, topics: [

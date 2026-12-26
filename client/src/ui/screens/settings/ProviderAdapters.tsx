@@ -9,6 +9,7 @@ import { settingsAvailable } from "../../../store/settings";
 import { setPage } from "../../../store/ui";
 import { AgentTile } from "../../components/AgentTile";
 import { Icon } from "../../lib/icons";
+import { BuiltinVersions } from "./PackageCompatibility";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings } from "./sections";
 import { Group, Switch } from "./ui";
@@ -28,6 +29,18 @@ export function providerRequirements(entry: ProviderAdapter): string[] {
   return [accountGroup(entry), previewRequirement(entry)].filter((value): value is string => !!value);
 }
 
+// Describe what the person can do, leaving the full protocol and capability
+// inventory in the disclosure. This is safe to index without opening a card.
+export function providerSummary(entry: ProviderAdapter): string {
+  if (Object.hasOwn(agentPreviews, entry.agent)) return tr("Enable the preview on the computer running the agent.");
+  if (entry.agent === "claude") return tr("Use Claude Code directly or through a gateway.");
+  if (entry.agent === "grok") return tr("Find Grok Build under Cursor accounts.");
+  if (entry.agent === "cursor") return tr("Start sessions with the Cursor agent.");
+  if (entry.capabilities.includes("catalog")) return tr("Choose a model and reasoning level for new sessions.");
+  if (entry.capabilities.includes("binding")) return tr("Matches saved sessions to the right agent.");
+  return tr("Show in New session");
+}
+
 export function ProviderAdapters(props: {
   entries: ProviderAdapter[];
   selected?: string;
@@ -35,25 +48,23 @@ export function ProviderAdapters(props: {
   onChange(id: LauncherId, on: boolean): void;
   select(id?: string): void;
 }) {
-  return <Group anchor="provider-adapters" title={trNoop("Provider adapters")}
-    aside={<span class="dim">{tr("Show in New session")}</span>}
+  return <Group anchor="provider-adapters" title={trNoop("Providers")} class="adapter-list"
+    aside={<span class="adapter-scope">{tr("Show in New session")}</span>}
     hint={trNoop("Choose which agents appear in New session on this device. Existing sessions and account priorities stay unchanged.")}>
     <For each={props.entries}>{entry => {
       const visible = () => settingsAvailable() && entry.launcher ? launcherVisible(entry.launcher) : undefined;
       const preview = () => previewRequirement(entry);
       return <ExtensionCard kind="provider" id={entry.id} title={entry.label}
-        icon={<Show when={entry.kind} fallback={<span class="adapter-protocol"><Icon name="plug" size={17} /></span>}>
-          {kind => <AgentTile agent={kind()} size={30} />}
+        icon={<Show when={entry.kind} fallback={<Icon name="plug" size={18} />}>
+          {kind => <AgentTile agent={kind()} size={34} />}
         </Show>}
         status={visible() === undefined ? tr("Unknown") : visible() ? tr("Visible") : tr("Hidden")}
         tone={visible() === undefined ? "neutral" : visible() ? "active" : "muted"}
-        summary={<span class="adapter-tags">
-          <For each={entry.capabilities}>{key => <span class="chip">{tr(capabilities[key].label)}</span>}</For>
-        </span>}
+        summary={providerSummary(entry)}
         control={<Show when={entry.launcher}>{id =>
-          <span title={tr("Show %1 in New session", entry.label)}>
-            <Switch checked={launcherVisible(id())} label={tr("Show %1 in New session", entry.label)}
-              disabled={props.disabled} onChange={on => props.onChange(id(), on)} />
+          <span class="adapter-visibility" title={tr("Show %1 in New session", entry.label)}>
+            <Switch checked={visible() === true} label={tr("Show %1 in New session", entry.label)}
+              disabled={props.disabled || visible() === undefined} onChange={on => props.onChange(id(), on)} />
           </span>
         }</Show>}
         expanded={props.selected === entry.id} onExpand={value => props.select(value ? entry.id : undefined)}>
@@ -80,6 +91,7 @@ export function ProviderAdapters(props: {
             </Show>
           </div>
         </div>
+        <BuiltinVersions contracts={entry.contracts} />
       </ExtensionCard>;
     }}</For>
   </Group>;

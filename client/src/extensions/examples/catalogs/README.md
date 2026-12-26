@@ -1,13 +1,17 @@
 # Maintain the curated release catalog
 
 The desktop downloads one first-party GitHub snapshot only when someone
-explicitly selects it in **Settings → Extensions → Catalog**. The native
+explicitly selects it in **Settings → Extensions → Catalog → Import… →
+Examples and developer tools**. The native
 `extension_release_catalog_preview` command fixes the repository to
 `ufna/zerus` and pins the path, commit and file fingerprint. It refuses
 redirects, encoded bodies, files over 256 KiB and digest mismatches
 before parsing. Browsing the catalog and opening the bundled
 example require no download. Installation, updates and enabling remain
 separate decisions.
+
+For a new data file usable without updating the desktop, see the
+[independent catalog release guide](../../../../../catalog/README.md).
 
 ## Reproduce the pinned bytes
 

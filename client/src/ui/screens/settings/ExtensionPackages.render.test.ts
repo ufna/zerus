@@ -35,6 +35,7 @@ function button(label: string) {
   return [...host.querySelectorAll("button")].find(b => b.textContent === label)!;
 }
 function write(input: string) {
+  host.querySelector<HTMLDetailsElement>(".pkg-source")!.open = true;
   const field = host.querySelector("textarea")!;
   field.value = input;
   field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -128,9 +129,13 @@ it("keeps installed controls visible and exposes exact dependencies, permissions
   expect(body.textContent).toContain("Capabilities");
   expect(body.textContent).toContain("Dependencies");
   expect(body.textContent).toContain("Extensions API 1");
+  const dependencies = body.querySelector<HTMLDetailsElement>("details.pkg-dependencies")!;
+  expect(dependencies.open).toBe(false);
+  expect(dependencies.querySelector("summary")?.textContent).toBe("Dependencies");
+  dependencies.open = true;
   expect([...body.querySelectorAll(".pkg-dependencies code")].map(el => el.textContent)).toEqual(sample.requires.features);
   expect(body.textContent).toContain("Count sessions needing attention");
-  expect([...body.querySelectorAll("details code")].map(el => el.textContent)).toEqual([
+  expect([...body.querySelectorAll(".pkg-permissions code, .pkg-fingerprint code")].map(el => el.textContent)).toEqual([
     ...sample.permissions, "SHA-256 " + exact.digest,
   ]);
   toggle.click();
@@ -187,15 +192,46 @@ it("reads slot versions only on opening package compatibility and shows the high
       { query: "activity.groups/1", since: 3, permission: "activity.groups.render/1" },
     ] },
   ]);
-  await vi.waitFor(() => expect(details.textContent).toContain("Requires 1.2 or later. Available here 1.3."));
+  expect(details.querySelector("[role=status]")?.textContent).toBe("Checking…");
+  await vi.waitFor(() => expect(details.textContent).toContain("This version of Zerus supports the features in this package."));
+  expect([...details.querySelectorAll("thead th")].map(node => node.textContent)).toEqual([
+    "Capabilities", "Required version", "Available version",
+  ]);
+  expect([...details.querySelectorAll("tbody td")].map(node => node.textContent)).toEqual(["1.2", "1.3"]);
   expect(details.textContent).toContain("Session side panel");
   expect(details.textContent).not.toContain("Overview metrics");
-  expect(details.textContent).not.toContain("activity.groups/1");
+  expect(details.textContent).not.toContain("/1");
   details.open = false;
   details.dispatchEvent(new Event("toggle"));
   details.open = true;
   details.dispatchEvent(new Event("toggle"));
   expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  expect(mutations).toEqual([]);
+});
+
+it("keeps an incomplete version comparison inconclusive and explains a higher requirement on retry", async () => {
+  const slot = "session.inspector/1";
+  const manifest = { ...counts.manifest, requires: { ...counts.manifest.requires, minimum: [{ slot, minor: 3 }] } };
+  const { mutations } = await mount([{ ...installed, ...counts, manifest,
+    incompatible: { slot, required: 3, supported: 2, wasEnabled: true } }]);
+  const card = host.querySelector<HTMLElement>(".pkg-installed")!;
+  card.querySelector<HTMLButtonElement>(".extension-disclosure")!.click();
+  const details = card.querySelector<HTMLDetailsElement>(".package-compatibility")!;
+  const incomplete = { slot, minor: 2, queries: [
+    { query: "activity.groups/1", since: 2, permission: "activity.groups.render/1" },
+  ] };
+  ipc.invoke.mockResolvedValueOnce([incomplete]);
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await vi.waitFor(() => expect(details.querySelector("[role=alert]")).not.toBeNull());
+  expect(details.querySelector("table")).toBeNull();
+  ipc.invoke.mockResolvedValueOnce([{ ...incomplete, queries: [
+    ...incomplete.queries, { query: "activity.breakdown/1", since: 1, permission: "activity.breakdown.render/1" },
+  ] }]);
+  details.querySelector<HTMLButtonElement>("button")!.click();
+  await vi.waitFor(() => expect(details.textContent).toContain("Update Zerus to use this package."));
+  expect([...details.querySelectorAll("tbody td")].map(node => node.textContent)).toEqual(["1.3", "1.2"]);
+  expect(details.textContent).not.toContain("/1");
   expect(mutations).toEqual([]);
 });
 
@@ -266,12 +302,24 @@ it("keeps a compatible rollback available while the current package requires a n
 it("reviews exactly what is submitted, enables separately, and requires explicit removal", async () => {
   const { mutations } = await mount();
   button("Import JSON…").click();
+  const examples = host.querySelector<HTMLDetailsElement>("details.pkg-examples")!;
+  const editor = host.querySelector<HTMLDetailsElement>("details.pkg-source")!;
+  expect(examples.open).toBe(false);
+  expect(editor.open).toBe(false);
+  examples.open = true;
   button("Load example").click();
+  expect(examples.open).toBe(false);
+  expect(editor.open).toBe(true);
+  expect(document.activeElement).toBe(editor.querySelector("textarea"));
   const input = host.querySelector("textarea")!.value;
   expect(JSON.parse(input)).toEqual(sample);
   button("Review package").click();
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
   expect(document.activeElement).toBe(host.querySelector("#pkg-title"));
+  expect(host.querySelector(".pkg-identity h3")?.textContent).toBe(sample.id);
+  expect(host.querySelector(".pkg-grants")?.textContent).toContain("Count sessions needing attention");
+  expect(host.querySelector(".pkg-grants")?.textContent).not.toContain("overview.attention.read/1");
+  expect(host.querySelector(".pkg-details details[open]")).toBeNull();
   expect(host.querySelector("dialog")?.textContent).toContain("Needs attention");
   expect(button("Edit groups…")).toBeUndefined();
   expect(host.querySelector("dialog")?.textContent).toContain("Sessions without current data");
@@ -292,6 +340,57 @@ it("reviews exactly what is submitted, enables separately, and requires explicit
   button("Remove").click();
   await vi.waitFor(() => expect(host.querySelector(".pkg-installed")).toBeNull());
   expect(mutations.at(-1)).toEqual({ action: "remove", revision: 4, id: sample.id, current: first.digest });
+});
+
+it("keeps a chosen file private until review, clears a failed selection and only names exact bundled contents", async () => {
+  const entry = extensionCatalog.find((item): item is CatalogPackage => item.kind === "package" && item.id === sample.id)!;
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  const picker = host.querySelector<HTMLInputElement>("dialog [type=file]")!;
+  const choose = (file: File) => {
+    Object.defineProperty(picker, "files", { configurable: true, value: [file] });
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const text = JSON.stringify(sample);
+  choose(new File([text], "test.json"));
+  await vi.waitFor(() => expect(host.querySelector(".pkg-pick bdi")?.textContent).toBe("test.json"));
+  expect(host.querySelector("dialog details[open]")).toBeNull();
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+  choose(new File([new Uint8Array([0xff])], "corrupt.json"));
+  await vi.waitFor(() => expect(host.querySelector("dialog [role=alert]")).toBeTruthy());
+  expect(host.querySelector(".pkg-pick bdi")).toBeNull();
+  expect(button("Review package").disabled).toBe(true);
+  choose(new File([text], "test.json"));
+  await vi.waitFor(() => expect(button("Review package").disabled).toBe(false));
+  ipc.invoke.mockResolvedValueOnce({ ...first, digest: entry.reference.digest });
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector(".pkg-identity h3")?.textContent).toBe(entry.title));
+  expect(host.querySelector(".pkg-identity")?.textContent).toContain(sample.id);
+  expect(host.querySelector(".pkg-identity")?.textContent).toContain(entry.description);
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_package_preview", { text });
+  button("Back").click();
+  expect(host.querySelector<HTMLDetailsElement>(".pkg-source")!.open).toBe(true);
+  expect(host.querySelector("textarea")?.value).toBe(text);
+  expect(mutations).toEqual([]);
+});
+
+it("compares changed permissions in both directions for update and rollback without writing", async () => {
+  const newer = { ...next, manifest: { ...mixed, id: sample.id, version: "0.2.0" } as PackageManifest };
+  const { mutations } = await mount([{ ...installed, ...newer, previous: first }]);
+  button("Roll back…").click();
+  expect(host.querySelector(".pkg-added")?.parentElement?.textContent).toContain("Count sessions without current data");
+  expect(host.querySelector(".pkg-removed")?.textContent).toContain("Show background sessions");
+  button("Cancel").click();
+  button("Import JSON…").click();
+  const later = { ...first, manifest: { ...sample, version: "0.3.0" } as PackageManifest };
+  write(JSON.stringify(later.manifest));
+  ipc.invoke.mockResolvedValueOnce(later);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Update")).toBeTruthy());
+  expect(host.querySelector(".pkg-added")?.parentElement?.textContent).toContain("Count sessions without current data");
+  expect(host.querySelector(".pkg-removed")?.textContent).toContain("Show background sessions");
+  expect(host.querySelectorAll(".pkg-added")).toHaveLength(1);
+  expect(mutations).toEqual([]);
 });
 
 it("shows replacement and rollback versions and pins both digests for an update", async () => {
@@ -380,7 +479,7 @@ it("reviews exactly the selected-session counts, installs disabled and shows the
     expect(details.textContent).toContain("Zerus shows counts for the selected session in the side panel.");
     expect(details.textContent).toContain("The package receives no session text.");
     expect([...details.querySelectorAll("li")].map(el => el.textContent)).toEqual(["Plan progress", "Subagent activity"]);
-    expect([...details.querySelectorAll("details code")].map(el => el.textContent))
+    expect([...details.querySelectorAll(".pkg-permissions code, .pkg-fingerprint code")].map(el => el.textContent))
       .toEqual(["session.progress.render/1", "session.subagents.render/1", "SHA-256 " + cards.digest]);
     expect(details.textContent).not.toContain("Background sessions");
     expect(details.textContent).not.toContain("Overview totals");
@@ -422,7 +521,7 @@ it("reviews only loaded Activity counts and keeps the device comparison manageab
   expect(details.textContent).toContain("256 recent entries already loaded in Activity, excluding inherited entries.");
   expect(details.textContent).toContain("Only you can start a separate count of retained history on this computer.");
   expect(details.textContent).toContain("You can save an anonymous snapshot for comparison. The package cannot read it.");
-  expect(details.querySelector("details code")?.textContent).toBe("activity.breakdown.render/1");
+  expect(details.querySelector(".pkg-permissions code")?.textContent).toBe("activity.breakdown.render/1");
   expect(mutations).toEqual([]);
   button("Install").click();
   await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
@@ -476,7 +575,7 @@ it("reviews each group and event kind before installation and leaves custom coun
   const check = (selector: string) => {
     const details = host.querySelector(selector)!;
     expect(details.querySelector("li")?.textContent).toBe("Activity groups");
-    expect(details.querySelector("details code")?.textContent).toBe("activity.groups.render/1");
+    expect(details.querySelector(".pkg-permissions code")?.textContent).toBe("activity.groups.render/1");
     expect(details.textContent).toContain("256 recent entries already loaded in Activity, excluding inherited entries.");
     expect(details.textContent).toContain("A Stop event with an assistant message counts as AgentMessage.");
     expect(details.textContent).toContain("Snapshots exclude custom groups.");

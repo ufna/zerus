@@ -121,6 +121,8 @@ it("offers enabled packages by opt-in and blocks stale selections until reviewed
   publish({ revision: 2, packages: [installed] });
   expect(host.querySelector(".ep-include input")).toBeNull();
   publish({ revision: 3, packages: [enabled] });
+  expect(host.querySelector(".ep-include label")?.textContent).toContain("Activity groups");
+  expect(host.querySelector(".ep-include label")?.textContent).toContain(pin.id);
   const choice = () => host.querySelector<HTMLInputElement>(".ep-include input")!;
   type(host.querySelector<HTMLInputElement>(".ep-save input")!, "Test");
   expect(choice().checked).toBe(false);
@@ -139,6 +141,7 @@ it("offers enabled packages by opt-in and blocks stale selections until reviewed
 
 it("can keep a profile while every dependency is missing", async () => {
   review();
+  expect(row().querySelector(".pp-head strong")?.textContent).toBe(pin.id);
   button("Save profile").click();
   await vi.waitFor(() => expect(savedProfiles()).toEqual([studio]));
   button("Review…").click();
@@ -170,6 +173,12 @@ it("checks a whole kit before offering any installs and never persists package f
   vi.mocked(packages.preview).mockResolvedValueOnce(preview).mockResolvedValueOnce(inspector);
   button("Review changes").click();
   await vi.waitFor(() => expect(host.querySelector("h2")?.textContent).toBe("Review extension kit"));
+  expect(row().querySelector(".pp-head strong")?.textContent).toBe("Activity groups");
+  expect(row().querySelector(".pp-id")?.textContent).toBe(pin.id);
+  const changes = host.querySelector<HTMLDetailsElement>(".ep-changes")!;
+  expect(changes.open).toBe(true);
+  changes.open = false;
+  expect(row().closest(".ep-changes")).toBeNull();
   expect(host.querySelectorAll(".pp-row")).toHaveLength(2);
   expect(host.textContent).not.toContain("Check package file…");
   expect(packages.change).not.toHaveBeenCalled();
@@ -203,8 +212,10 @@ it("checks the live selection for export, including disabled exact copies, and h
   expect(host.textContent).toContain("0 of 2 matched");
   publish({ revision: 2, packages: [inspector, installed] });
   expect(host.textContent).toContain("2 of 2 matched");
+  expect(row().querySelector(".pp-head strong")?.textContent).toBe("Activity groups");
   expect(save().disabled).toBe(false);
   publish({ revision: 3, packages: [inspector, { ...installed, digest: "0".repeat(64) }] });
+  expect(row().querySelector(".pp-head strong")?.textContent).toBe(pin.id);
   expect(save().disabled).toBe(true);
   expect(output).not.toHaveBeenCalled();
   publish({ revision: 4, packages: [inspector, installed] });

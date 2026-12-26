@@ -424,6 +424,7 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
   }
 
   return <div class="ec-picker">
+    <strong>{tr("Catalog from file")}</strong>
     <div class="ec-contents">
       <input ref={input} hidden type="file" accept=".json,application/json" disabled={blocked()}
         onChange={event => {
@@ -442,27 +443,30 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
         onClick={() => { setFailed(false); setKey(signed() ? undefined : ""); }}>
         {tr("Signed catalog")}
       </button>
+      <Show when={busy()}><span role="status">{tr("Checking…")}</span></Show>
+    </div>
+    <details class="ec-extras">
+      <summary>{tr("Examples and developer tools")}</summary>
       <Show when={platform === "linux" || platform === "macos"}>
         <button type="button" class="btn small" disabled={busy()} onClick={props.testRepository}>
           {tr("Test repository…")}
         </button>
       </Show>
-      <Show when={busy()}><span role="status">{tr("Checking…")}</span></Show>
-    </div>
-    <Show when={examples()}>
-      <section class="ec-publisher ec-example" aria-label={tr("Zerus example catalog")}>
-        <strong>{tr("Zerus example catalog")}</strong>
-        <p>{tr("Both options open the same Batch Watch catalog. Open the bundled copy offline or choose Open from GitHub to contact GitHub once.")}</p>
-        <div class="ec-contents">
-          <button type="button" class="btn small" disabled={busy()} onClick={() => void review(exampleCatalog, true)}>
-            {tr("Open example catalog")}
-          </button>
-          <button type="button" class="btn small" disabled={busy()} onClick={() => void openRelease()}>
-            {tr("Open from GitHub")}
-          </button>
-        </div>
-      </section>
-    </Show>
+      <Show when={examples()}>
+        <section class="ec-publisher ec-example" aria-label={tr("Zerus example catalog")}>
+          <strong>{tr("Zerus example catalog")}</strong>
+          <p>{tr("Both options open the same Batch Watch catalog. Open the bundled copy offline or choose Open from GitHub to contact GitHub once.")}</p>
+          <div class="ec-contents">
+            <button type="button" class="btn small" disabled={busy()} onClick={() => void review(exampleCatalog, true)}>
+              {tr("Open example catalog")}
+            </button>
+            <button type="button" class="btn small" disabled={busy()} onClick={() => void openRelease()}>
+              {tr("Open from GitHub")}
+            </button>
+          </div>
+        </section>
+      </Show>
+    </details>
     <Show when={signed()}>
       <div class="ec-publisher">
         <strong>{tr("Publisher public key")}</strong>

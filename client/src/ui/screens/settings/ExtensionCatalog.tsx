@@ -37,7 +37,7 @@ function icon(manifest: CatalogPackage["manifest"]) {
 
 function Permissions(props: { references: readonly ProfilePackage[] }) {
   return <details class="ec-details">
-    <summary>{tr("Permissions and fingerprints")}</summary>
+    <summary>{tr("Details")}</summary>
     <For each={props.references}>{ref =>
       <div>
         <strong><bdi dir="ltr">{ref.id}</bdi> <span class="tabular">{ref.version}</span></strong>
@@ -50,6 +50,24 @@ function Permissions(props: { references: readonly ProfilePackage[] }) {
   </details>;
 }
 
+// A small illustration of the plan and Activity panels in the Studio kit.
+function StudioArt() {
+  return <svg class="ec-studio-art" viewBox="0 0 202 126" fill="none" aria-hidden="true">
+    <g transform="rotate(-10 78 58)">
+      <rect x="14" y="12" width="115" height="84" rx="12" class="ec-art-panel" />
+      <path d="M29 30h41" stroke="currentColor" stroke-width="5" stroke-linecap="round" />
+      <path d="M31 78V60m15 18V47m15 31V56m15 22V41m15 37V53" stroke="currentColor"
+        stroke-width="8" stroke-linecap="round" opacity=".8" />
+    </g>
+    <g transform="rotate(6 131 78)" stroke-linecap="round">
+      <rect x="78" y="37" width="111" height="79" rx="12" class="ec-art-panel" />
+      <path d="M111 56h55m-55 20h42m-42 20h49" stroke="currentColor" opacity=".4" stroke-width="5" />
+      <path d="m92 55 4 4 7-8m-11 24 4 4 7-8" stroke="currentColor" stroke-width="3" />
+      <circle cx="97" cy="96" r="5" stroke="currentColor" stroke-width="2" opacity=".45" />
+    </g>
+  </svg>;
+}
+
 function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
   const entry = props.entry;
   const [kit, setKit] = createSignal<ExtensionKit>();
@@ -57,6 +75,7 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
   const [error, setError] = createSignal("");
   const ready = createMemo(() => entry.references.filter(ref => comparePackage(ref, packages.snapshot()).status === "ready").length);
   const locked = () => checking() || !!kit() || packages.saving() || !packages.snapshot() || !settingsAvailable();
+  let trigger!: HTMLButtonElement;
   let alive = true;
   onCleanup(() => { alive = false; });
 
@@ -78,6 +97,7 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
   }
 
   return <>
+    <StudioArt />
     <header>
       <span class="ec-mark"><Icon name="layers" size={20} /></span>
       <h4>{tr(entry.title)}</h4>
@@ -88,20 +108,20 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
       </Show>
     </header>
     <p>{tr(entry.description)}</p>
-    <div class="ec-contents">
-      <For each={entry.references}>{ref => <span class="chip"><bdi dir="ltr">{ref.id}</bdi> {ref.version}</span>}</For>
-    </div>
-    <Permissions references={entry.references} />
     <Show when={packages.supported()}>
       <footer>
-        <button type="button" class="btn small primary" disabled={locked()} onClick={() => void review()}>
+        <button ref={trigger} type="button" class="btn small primary" disabled={locked()} onClick={() => void review()}>
           {checking() ? tr("Checking…") : tr("Review kit…")}
         </button>
         <Show when={error()}><p role="alert">{error()}</p></Show>
       </footer>
     </Show>
+    <Permissions references={entry.references} />
     <Show when={kit()} keyed>{verified =>
-      <ExtensionProfiles initial={verified} close={() => setKit(undefined)} />
+      <ExtensionProfiles initial={verified} close={() => {
+        setKit(undefined);
+        queueMicrotask(() => { if (alive && trigger?.isConnected && !locked()) trigger.focus(); });
+      }} />
     }</Show>
   </>;
 }
@@ -125,21 +145,18 @@ function PackageCard(props: {
     return statusLabel(state);
   };
 
+  const glyph = icon(bundled ? entry.manifest : entry.item.manifest);
   return <>
     <header>
-      <span class="ec-mark"><Icon name={icon(bundled ? entry.manifest : entry.item.manifest)} size={19} /></span>
+      <span class="ec-mark" data-icon={glyph}><Icon name={glyph} size={20} /></span>
       <h4>{bundled ? tr(entry.title) : <bdi dir="ltr">{id}</bdi>}</h4>
-      <Show when={packages.snapshot()}>
+      <Show when={packages.snapshot() && (comparison().status !== "missing" || conflict())}>
         <span class="ec-state" data-status={conflict() ? "different" : comparison().status}
           classList={{ "ec-on": !conflict() && comparison().status === "ready" }} role="status">{label()}</span>
       </Show>
     </header>
-    <div class="ec-contents">
-      {bundled && <bdi dir="ltr">{id}</bdi>}
-      <span class="chip tabular">{entry.reference.version}</span>
-    </div>
+    <Show when={!bundled}><span class="chip tabular">{entry.reference.version}</span></Show>
     <p>{bundled ? tr(entry.description) : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
-    <Permissions references={[entry.reference]} />
     <Show when={conflict()}>
       <p class="ec-warning">{conflict() === "handover"
         ? tr("A key change requires an installed package. Ask the publisher for a regular edition for a first install.")
@@ -155,19 +172,27 @@ function PackageCard(props: {
         </Show>
       </footer>
     </Show>
+    <Permissions references={[entry.reference]} />
   </>;
 }
 
 export function ExtensionCatalog(props: {
-  entries: readonly CatalogEntry[]; showImport: boolean; manage(id: string): void; claimReview: ClaimReview;
+  entries: readonly CatalogEntry[]; showImport: boolean; showDeveloper: boolean; manage(id: string): void; claimReview: ClaimReview;
   source: ReturnType<typeof useCatalogFile>; listings: readonly CatalogFileEntry[]; unavailable: readonly UnavailablePackage[];
 }) {
   const [importing, setImporting] = createSignal(false);
   const source = props.source;
+  let catalog!: HTMLElement;
+  function showFile(file?: CatalogFile) {
+    source.open(file);
+    queueMicrotask(() => {
+      if (!catalog.isConnected || source.file() !== file) return;
+      const target = catalog.querySelector<HTMLElement>(file ? ".ec-file" : ".ec-import > summary");
+      (target ?? catalog.parentElement?.querySelector<HTMLElement>("[data-filter=catalog]"))?.focus();
+    });
+  }
   onCleanup(source.cancelRepository);
-  return <section class="extension-catalog" aria-label={tr("Extension catalog")}>
-    <h3>{tr("Extension catalog")}</h3>
-    <Show when={packages.supported()}><PackageCompatibility /></Show>
+  return <section class="extension-catalog" ref={catalog} aria-label={tr("Extension catalog")}>
     <Show when={!packages.supported()}><p>{tr("Open the desktop app to manage local packages.")}</p></Show>
     <Show when={packages.supported() && packages.failed()}>
       <div class="ec-contents" role="alert">{tr("Package list unavailable")}
@@ -177,13 +202,26 @@ export function ExtensionCatalog(props: {
     <Show when={source.file()} keyed fallback={
       <Show when={source.repository()} fallback={
         <Show when={props.showImport && packages.supported()}>
-          <CatalogFilePicker open={source.open} claimReview={props.claimReview} testRepository={() => source.showRepository()} />
+          <details class="ec-import">
+            <summary><Icon name="plus" size={16} />{tr("Import…")}<Icon name="chevron-down" size={14} /></summary>
+            <div class="ec-import-body">
+              <strong>{tr("Package, profile or kit")}</strong>
+              <p>{tr("Open a package, profile or kit from another computer. Review its contents before making changes.")}</p>
+              <footer>
+                <PackageImport label={tr("Import package…")} before={props.claimReview} installed={props.manage} />
+                <button type="button" class="btn small" disabled={!settingsAvailable()}
+                  onClick={() => { props.claimReview(); setImporting(true); }}>{tr("Import profile or kit…")}</button>
+              </footer>
+              <Show when={importing()}><ExtensionProfiles initial="import" close={() => setImporting(false)} /></Show>
+              <CatalogFilePicker open={showFile} claimReview={props.claimReview} testRepository={() => source.showRepository()} />
+            </div>
+          </details>
         </Show>
       }>
         <RepositoryPanel source={source} />
       </Show>
     }>{file =>
-      <section class="ec-file" aria-label={catalogTitle(file)}>
+      <section class="ec-file" tabindex="-1" aria-label={catalogTitle(file)}>
         <header class="ec-contents">
           <Icon name="file-text" size={17} />
           <h4>{catalogTitle(file)} <bdi dir="ltr">{file.namespace}</bdi></h4>
@@ -193,7 +231,7 @@ export function ExtensionCatalog(props: {
               {tr("Refresh repository")}
             </button>
           </Show>
-          <button type="button" class="btn small" onClick={() => { props.claimReview(); source.open(); }}>
+          <button type="button" class="btn small" onClick={() => { props.claimReview(); showFile(); }}>
             {tr("Close catalog")}
           </button>
         </header>
@@ -230,7 +268,7 @@ export function ExtensionCatalog(props: {
           <WithdrawalList entries={file.withdrawn} manage={props.manage} />
         </Show>
         <For each={props.unavailable}>{row =>
-          <article class="ec-card" data-incompatible-package={row.id}>
+          <article class="ec-card" tabindex="-1" aria-label={row.id} data-incompatible-package={row.id}>
             <header><h4><bdi dir="ltr">{row.id}</bdi> <span class="chip tabular">{row.version}</span></h4>
               <span class="ec-state">{tr("Newer API required")}</span></header>
             <p>{mismatchLabel(row)}</p>
@@ -240,7 +278,7 @@ export function ExtensionCatalog(props: {
         <Show when={props.listings.length}>
           <div class="ec-grid">
             <For each={props.listings}>{entry =>
-              <article class="ec-card" data-file-package={entry.reference.id}>
+              <article class="ec-card" tabindex="-1" aria-label={entry.reference.id} data-file-package={entry.reference.id}>
                 <PackageCard entry={entry} manage={props.manage} claimReview={props.claimReview} repositoryFailed={source.showRepository} />
               </article>
             }</For>
@@ -249,27 +287,19 @@ export function ExtensionCatalog(props: {
       </section>
     }</Show>
     <Show when={props.entries.length}>
-      <p>{tr("Included with Zerus and available offline. Review permissions before installing. New packages start disabled.")}</p>
+      <div class="ec-intro">
+        <h3>{tr("Available offline")}</h3>
+        <p>{tr("Review permissions before installing. New packages start disabled.")}</p>
+      </div>
     </Show>
     <div class="ec-grid">
       <For each={props.entries}>{entry =>
-        <article class="ec-card" data-kind={entry.kind} data-setting={"catalog-" + entry.id}>
+        <article class="ec-card" tabindex="-1" aria-label={tr(entry.title)} data-kind={entry.kind} data-setting={"catalog-" + entry.id}>
           {entry.kind === "kit" ? <KitCard entry={entry} claimReview={props.claimReview} />
             : <PackageCard entry={entry} manage={props.manage} claimReview={props.claimReview} />}
         </article>
       }</For>
-      <Show when={props.showImport && packages.supported()}>
-        <div class="ec-card ec-import">
-          <header><span class="ec-mark"><Icon name="file-text" size={19} /></span><h4>{tr("Your own JSON file")}</h4></header>
-          <p>{tr("Open a package, profile or kit from another computer. Review its contents before making changes.")}</p>
-          <footer>
-            <PackageImport label={tr("Import package…")} before={props.claimReview} installed={props.manage} />
-            <button type="button" class="btn small" disabled={!settingsAvailable()}
-              onClick={() => { props.claimReview(); setImporting(true); }}>{tr("Import profile or kit…")}</button>
-          </footer>
-          <Show when={importing()}><ExtensionProfiles initial="import" close={() => setImporting(false)} /></Show>
-        </div>
-      </Show>
     </div>
+    <Show when={props.showDeveloper && packages.supported()}><PackageCompatibility /></Show>
   </section>;
 }

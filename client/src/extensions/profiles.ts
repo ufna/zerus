@@ -1,10 +1,10 @@
-import { settingsAvailable, text, type Settings } from "../store/settings";
+import { flag, settingsAvailable, text, type Settings } from "../store/settings";
 import { defaultLaunchers, defaultPlan, launcherOrder, planOrder, type PlanPart } from "./layouts";
-import { extensionOption, extensionOptions, optionIds, validExtensionOption, type OptionId } from "./options";
+import { extensionOption, extensionOptions, optionIds, optionSupported, validExtensionOption, type OptionId } from "./options";
 import { readLayout, type OverviewPart } from "./overviewLayout";
 import { normalizePackages, type ProfilePackage } from "./profilePackages";
 import { launcherVisible, type LauncherId } from "./providerVisibility";
-import { extensionEnabled, extensionIds, type ExtensionId } from "./registry";
+import { extensionIds, featureSupported, type ExtensionId } from "./registry";
 
 export const MAX_PROFILE_BYTES = 8192;
 export const MAX_PACKAGE_PROFILE_BYTES = 16384;
@@ -119,7 +119,8 @@ export function captureProfile(name: string, packages: readonly ProfilePackage[]
   if (!settingsAvailable() || !Array.isArray(packages)) return;
   return normalize({
     ...(packages.length ? { schema: 2, packages } : { schema: 1 }), name,
-    extensions: collect(extensionIds, extensionEnabled),
+    // Export saved choices, including features that cannot run in this build.
+    extensions: collect(extensionIds, id => flag("extensions/" + id)),
     launchers: collect(defaultLaunchers, launcherVisible),
     options: collect(optionIds, extensionOption),
     launcherOrder: launcherOrder() ?? null, planOrder: planOrder(),
@@ -136,9 +137,13 @@ export function parseProfile(value: string): ExtensionProfile | undefined {
 // never package state, grants, device IDs or account configuration.
 export function profileValues(profile: ExtensionProfile): Settings {
   const values: Settings = {};
-  for (const id of extensionIds) values["extensions/" + id] = profile.extensions[id];
+  for (const id of extensionIds) {
+    if (featureSupported(id)) values["extensions/" + id] = profile.extensions[id];
+  }
   for (const id of defaultLaunchers) values["client/launcher/" + id] = profile.launchers[id];
-  for (const id of optionIds) values[extensionOptions[id].key] = profile.options[id];
+  for (const id of optionIds) {
+    if (optionSupported(id)) values[extensionOptions[id].key] = profile.options[id];
+  }
   values["client/launcherOrder"] = profile.launcherOrder === null ? "" : JSON.stringify({ version: 1, order: profile.launcherOrder });
   values["client/planOrder"] = JSON.stringify({ version: 1, order: profile.planOrder });
   values["client/overviewLayout"] = JSON.stringify({ version: 1, ...profile.overview });

@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "id": "kiln.batch-watch",
+  "version": "1.1.0",
+  "requires": {
+    "extensions": 1,
+    "features": [
+      "session.inspector/1",
+      "activity.groups/1",
+      "session.progress/1"
+    ]
+  },
+  "contributes": [
+    {
+      "id": "outcomes",
+      "slot": "session.inspector/1",
+      "query": "activity.groups/1",
+      "scope": "selection",
+      "rules": {
+        "display": "counts",
+        "groups": [
+          {
+            "id": "finished",
+            "kinds": [
+              "PostToolUse"
+            ]
+          },
+          {
+            "id": "failed",
+            "kinds": [
+              "PostToolUseFailure"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "plan",
+      "slot": "session.inspector/1",
+      "query": "session.progress/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": [
+    "activity.groups.render/1",
+    "session.progress.render/1"
+  ]
+}

@@ -19,6 +19,21 @@ fn adapter(agent: &str) -> Option<&'static Adapter> {
     BUILTINS.iter().find(|entry| entry.provider.matches(agent))
 }
 
+// Only the checked-in inventory needs explicit version numbers. The local
+// CLI still binds the actual Rust function types at compile time.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub(crate) struct ApiVersion {
+    pub major: u16,
+    pub minor: u16,
+}
+
+#[cfg(test)]
+impl ApiVersion {
+    pub(crate) const V1_0: Self = Self { major: 1, minor: 0 };
+    pub(crate) const V1_1: Self = Self { major: 1, minor: 1 };
+}
+
 #[cfg(test)]
 pub(crate) fn registered() -> impl Iterator<Item = (Provider, &'static str)> {
     BUILTINS.iter().flat_map(|entry| {

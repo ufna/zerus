@@ -1,72 +1,160 @@
-[
-  {
-    "id": "provider.agy",
-    "capabilities": [
-      "defaults",
-      "launch",
-      "history"
-    ]
+{
+  "available": {
+    "acp": {
+      "major": 1,
+      "minor": 1
+    },
+    "binding": {
+      "major": 1,
+      "minor": 0
+    },
+    "catalog": {
+      "major": 1,
+      "minor": 1
+    },
+    "defaults": {
+      "major": 1,
+      "minor": 0
+    },
+    "history": {
+      "major": 1,
+      "minor": 0
+    },
+    "launch": {
+      "major": 1,
+      "minor": 0
+    }
   },
-  {
-    "id": "provider.claude",
-    "capabilities": [
-      "catalog",
-      "defaults",
-      "launch",
-      "history"
-    ]
-  },
-  {
-    "id": "provider.codex",
-    "capabilities": [
-      "catalog",
-      "defaults",
-      "launch",
-      "history"
-    ]
-  },
-  {
-    "id": "provider.cursor",
-    "capabilities": [
-      "acp"
-    ]
-  },
-  {
-    "id": "provider.dsh",
-    "capabilities": [
-      "binding"
-    ]
-  },
-  {
-    "id": "provider.grok",
-    "capabilities": [
-      "acp"
-    ]
-  },
-  {
-    "id": "provider.hermes",
-    "capabilities": [
-      "history"
-    ]
-  },
-  {
-    "id": "provider.kimi",
-    "capabilities": [
-      "catalog",
-      "defaults",
-      "history"
-    ]
-  },
-  {
-    "id": "provider.opencode",
-    "capabilities": [
-      "binding"
-    ]
-  },
-  {
-    "id": "provider.qwen",
-    "capabilities": [
-      "history"
-    ]
-  }
-]
+  "adapters": [
+    {
+      "id": "provider.agy",
+      "requires": {
+        "defaults": {
+          "major": 1,
+          "minor": 0
+        },
+        "history": {
+          "major": 1,
+          "minor": 0
+        },
+        "launch": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.claude",
+      "requires": {
+        "catalog": {
+          "major": 1,
+          "minor": 1
+        },
+        "defaults": {
+          "major": 1,
+          "minor": 0
+        },
+        "history": {
+          "major": 1,
+          "minor": 0
+        },
+        "launch": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.codex",
+      "requires": {
+        "catalog": {
+          "major": 1,
+          "minor": 0
+        },
+        "defaults": {
+          "major": 1,
+          "minor": 0
+        },
+        "history": {
+          "major": 1,
+          "minor": 0
+        },
+        "launch": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.cursor",
+      "requires": {
+        "acp": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.dsh",
+      "requires": {
+        "binding": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.grok",
+      "requires": {
+        "acp": {
+          "major": 1,
+          "minor": 1
+        }
+      }
+    },
+    {
+      "id": "provider.hermes",
+      "requires": {
+        "history": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.kimi",
+      "requires": {
+        "catalog": {
+          "major": 1,
+          "minor": 0
+        },
+        "defaults": {
+          "major": 1,
+          "minor": 0
+        },
+        "history": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.opencode",
+      "requires": {
+        "binding": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    },
+    {
+      "id": "provider.qwen",
+      "requires": {
+        "history": {
+          "major": 1,
+          "minor": 0
+        }
+      }
+    }
+  ]
+}

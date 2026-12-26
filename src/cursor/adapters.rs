@@ -55,8 +55,17 @@ const BUILTINS: &[Adapter] = &[
 ];
 
 #[cfg(test)]
-pub(crate) fn registered() -> impl Iterator<Item = Provider> {
-    BUILTINS.iter().map(|adapter| adapter.provider)
+pub(crate) fn registered() -> impl Iterator<Item = (Provider, crate::providers::ApiVersion)> {
+    use crate::providers::ApiVersion;
+    BUILTINS.iter().map(|adapter| {
+        // ACP 1.1 adds optional account usage arguments to the verified dialect.
+        let required = if adapter.usage.is_some() {
+            ApiVersion::V1_1
+        } else {
+            ApiVersion::V1_0
+        };
+        (adapter.provider, required)
+    })
 }
 
 fn profile(account: &str) -> Option<&'static Adapter> {

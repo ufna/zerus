@@ -2,11 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { tr } from "../i18n";
 import { applyExtensionSettings, settings, settingsAvailable, text, type Settings } from "../store/settings";
 import { defaultLaunchers, planCards } from "./layouts";
-import { extensionOptions, optionIds } from "./options";
+import { extensionOptions, optionIds, optionSupported } from "./options";
 import { providerAdapters } from "./providerAdapters";
 import { packages } from "./packages";
 import { comparePackage, type ProfilePackage } from "./profilePackages";
-import { extensionIds, extensions } from "./registry";
+import { extensionIds, extensions, featureSupported } from "./registry";
 import {
   MAX_PROFILES, captureProfile, encodeProfiles, parseProfile, profileValues, readProfiles, type ExtensionProfile,
 } from "./profiles";
@@ -100,12 +100,15 @@ function differences(before: ExtensionProfile, after: ExtensionProfile): Change[
   const visible = (v: boolean) => v ? tr("Visible") : tr("Hidden");
   const agent = (id: string) => providerAdapters.find(p => p.launcher === id)!.label;
   for (const id of extensionIds) {
+    if (!featureSupported(id)) continue;
     const label = tr(extensions[id].label);
     add(extensions[id].slot === "analytics.tab" ? tr("%1 in Analytics", label) : label,
       enabled(before.extensions[id]), enabled(after.extensions[id]));
   }
   for (const id of defaultLaunchers) add(agent(id), visible(before.launchers[id]), visible(after.launchers[id]));
-  for (const id of optionIds) add(tr(extensionOptions[id].label), enabled(before.options[id]), enabled(after.options[id]));
+  for (const id of optionIds) {
+    if (optionSupported(id)) add(tr(extensionOptions[id].label), enabled(before.options[id]), enabled(after.options[id]));
+  }
   const launch = (p: ExtensionProfile) => p.launcherOrder?.map(agent).join(", ") ?? tr("Computer account order");
   const plan = (p: ExtensionProfile) => p.planOrder.map(id => planCards[id].label()).join(", ");
   add(tr("Agent order in New session"), launch(before), launch(after));

@@ -20,16 +20,19 @@
     font-weight: 500;
   }
   .pp-list {
-    border: 1px solid var(--z-color-border);
-    border-radius: var(--z-radius-lg);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
   }
   .pp-row {
+    border: 1px solid var(--z-color-border);
+    border-radius: var(--z-radius-lg);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
-    padding: 10px 12px;
+    padding: 12px;
   }
-  .pp-row + .pp-row { border-top: 1px solid var(--z-color-divider); }
+  .pp-row .pp-id { margin-top: -3px; color: var(--z-color-muted); font-size: var(--fs-xs); user-select: text; }
   .pp-row > .btn { justify-self: start; max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal; }
   .pp-head strong { font-size: var(--fs-md); font-weight: 600; }
   .pp-version, .pp-state {
@@ -56,8 +59,9 @@
   .pp-claims dt { font-weight: 550; flex: 0 1 11em; }
   .pp-claims dd { flex: 1 1 16em; }
   .pp-row .pp-rollback { color: var(--z-color-accent); gap: 5px; }
-  .pp-details { color: var(--z-color-muted); }
-  .pp-details summary { width: fit-content; cursor: pointer; }
+  .profile-packages .pp-row .ec-warning { color: var(--z-color-warn); }
+  .pp-details { color: var(--z-color-text-2); border-top: 1px solid var(--z-color-divider); }
+  .pp-details summary { width: fit-content; cursor: pointer; padding: 8px 0; }
   .pp-details summary:hover { color: var(--z-color-text); }
   .pp-details dl {
     display: grid;

@@ -1,5 +1,7 @@
 @layer components {
   .extension-card {
+    --extension-ink: var(--z-color-info);
+    --extension-shade: var(--z-color-info-bg);
     container-type: inline-size;
     margin-block: 4px;
     min-width: 0;
@@ -8,66 +10,150 @@
     font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
+  .extension-card[data-kind=provider], .extension-card[data-setting^="workspace."], .extension-card[data-setting^="session."] {
+    --extension-ink: var(--z-color-accent);
+    --extension-shade: var(--z-color-accent-bg);
+  }
+  .extension-card[data-kind=package], .extension-card[data-setting^="analytics."] {
+    --extension-ink: var(--z-color-violet);
+    --extension-shade: var(--z-color-violet-bg);
+  }
+  .extension-card[data-setting^="tasks."], .extension-card[data-setting^="teams."] {
+    --extension-ink: var(--z-color-warn);
+    --extension-shade: var(--z-color-warn-bg);
+  }
   .extension-card:last-child { margin-bottom: 10px; }
-  .extension-card:is([data-found], :focus-visible) { outline: 1px solid var(--z-color-accent); }
-  .extension-card:has(.extension-disclosure[aria-expanded=true]) { border-color: var(--z-color-accent-muted); }
-  .extension-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  .extension-card:is([data-found], :focus-visible) { outline: 2px solid var(--z-color-focus); }
+  .extension-card[data-expanded=true] {
+    border-color: color-mix(in srgb, var(--extension-ink) 44%, var(--z-color-border));
+  }
+  .extension-card-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(36%);
+    gap: 8px;
+    align-items: center;
+  }
   .extension-disclosure {
     display: grid;
-    grid-template-columns: 30px minmax(0,1fr) 15px;
-    gap: 11px;
-    padding: 11px;
+    grid-template-columns: 34px minmax(0, 1fr) 32px;
+    gap: 12px;
+    padding: 11px 6px 11px 12px;
     min-width: 0;
     align-items: center;
     border-radius: var(--z-radius-lg);
     text-align: start;
   }
-  .extension-disclosure:hover { background: var(--z-color-hover); }
-  .extension-disclosure > svg { color: var(--z-color-muted); }
-  .extension-disclosure[aria-expanded=true] > svg { transform: rotate(180deg); }
-  .extension-icon {
+  .extension-disclosure:is(:hover, :focus-visible) { background: var(--z-color-card-hover); }
+  .extension-arrow, .extension-icon {
     display: grid;
     place-items: center;
-    height: 30px;
-    color: var(--z-color-accent);
-    background: var(--z-color-segment-on);
     border-radius: var(--z-radius-md);
   }
-  .adapter-row .extension-icon { background: transparent; }
-  .extension-caption { display: grid; gap: 4px; min-width: 0; }
-  .extension-title, .extension-identity, .extension-control, .adapter-tags {
+  .extension-arrow { width: 32px; height: 32px; color: var(--z-color-muted); }
+  .extension-icon, .extension-disclosure:is(:hover, :focus-visible, [aria-expanded=true]) .extension-arrow {
+    color: var(--extension-ink);
+    background: var(--extension-shade);
+  }
+  .extension-icon { width: 34px; height: 34px; }
+  .extension-disclosure[aria-expanded=true] .extension-arrow svg { transform: rotate(180deg); }
+  .extension-caption { display: grid; gap: 3px; min-width: 0; }
+  .extension-title, .extension-identity, .extension-control {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
+    min-width: 0;
     gap: 4px 10px;
   }
-  .extension-title strong { font-weight: 600; font-size: var(--fs-md); }
-  .extension-location, .extension-identity { font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .extension-title strong { min-width: 0; font-weight: 600; font-size: var(--fs-md); }
+  .extension-card .chip { max-width: 100%; height: auto; min-height: 20px; white-space: normal; line-height: 1.35; }
   .extension-summary, .extension-panel { color: var(--z-color-text-2); line-height: 1.45; }
-  .extension-control { justify-content: flex-end; padding-inline-end: 14px; }
-  .extension-status { font-weight: 500; color: var(--z-color-muted); font-size: var(--fs-xs); }
+  .extension-control { justify-content: flex-end; padding-inline-end: 12px; }
+  .adapter-list .set-group-head { flex-wrap: wrap; }
+  .adapter-scope { font-size: var(--fs-sm); color: var(--z-color-text-2); }
+  .adapter-visibility { display: flex; }
+  .extension-status { font-weight: 500; color: var(--z-color-text-3); }
   .extension-status[data-tone=active] { color: var(--z-color-accent); }
+
+  /* Keep the track compact and the whole button easy to hit. */
+  .extension-card .set-switch.switch {
+    width: 40px;
+    height: 34px;
+    background: transparent;
+    border-radius: var(--z-radius-md);
+  }
+  .extension-card .switch::before {
+    content: "";
+    position: absolute;
+    inset: 7px 2px;
+    border-radius: 10px;
+    background: var(--z-color-muted);
+  }
+  .extension-card .switch::after {
+    width: 14px;
+    height: 14px;
+    top: 10px;
+    left: 5px;
+    background: var(--z-color-card);
+  }
+  .extension-card .switch.on::before { background: var(--z-color-accent); }
+  .extension-card .switch.on::after { translate: 16px 0; background: var(--z-color-accent-text); }
+  .extension-card .switch:enabled:hover { background: var(--z-color-hover); }
+  .extension-card .switch:disabled { opacity: .5; cursor: default; }
+  .extension-card .set-actions .btn.small, .extension-card .btn.small, .extension-card .set-select {
+    min-height: 32px;
+    max-width: 100%;
+    font-size: var(--fs-sm);
+  }
+  .extension-card .btn.small { height: auto; padding: 5px 11px; white-space: normal; }
+
   .extension-panel[hidden] { display: none; }
   .extension-panel, .extension-card > .extension-option, .extension-card > .set-actions {
-    margin-inline: 52px 14px;
+    margin-inline: 58px 12px;
     border-top: 1px solid var(--z-color-divider);
   }
-  .extension-panel { padding-block: 10px 12px; }
-  .extension-identity { margin-bottom: 7px; }
-  .extension-identity code { color: var(--z-color-text); user-select: text; }
-  .adapter-protocol { display: grid; place-items: center; width: 30px; height: 30px;
-    border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); }
-  .adapter-tags { gap: 4px; }
-  .adapter-tags .chip { max-width: 100%; height: auto; min-height: 19px; line-height: 1.3; white-space: normal; }
-  .adapter-info dl { display: grid; grid-template-columns: minmax(0, 28%) 1fr; gap: 6px 14px; margin-block: 10px 0; }
+  .extension-panel { padding-block: 12px; }
+  .extension-identity { margin-bottom: 9px; color: var(--z-color-muted); }
+  .extension-identity code { color: var(--z-color-text-2); user-select: text; }
+  .extension-location { color: var(--extension-ink); }
+  .adapter-info dl { display: grid; grid-template-columns: minmax(0, 28%) 1fr; gap: 8px 14px; margin: 0; }
   .adapter-info dt { color: var(--z-color-text); font-weight: 500; }
   .adapter-info dd { margin: 0; }
-  .extension-panel .set-actions { padding-bottom: 0; }
-  .extension-panel .pkg-dependencies { margin-block: 10px; }
-  .extension-panel .pkg-dependencies code { font-size: var(--fs-xs); user-select: text; }
-  @container (width < 490px) {
-    .extension-card-head { grid-template-columns: minmax(0,1fr); gap: 0; }
-    .extension-control { justify-content: space-between; padding: 0 12px 10px; }
+  .extension-panel .set-actions { padding: 12px 0 0; }
+  .extension-card .pkg-details summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 32px;
+    padding-block: 6px;
+    list-style: none;
+    color: var(--z-color-text-2);
+    border-radius: var(--z-radius-md);
+  }
+  .extension-card .pkg-details summary::-webkit-details-marker { display: none; }
+  .extension-card .pkg-details summary:hover { background: var(--z-color-hover); color: var(--z-color-text); }
+  .extension-card .pkg-details summary svg { flex: none; }
+  .extension-card .pkg-details details[open] > summary svg { transform: rotate(90deg); }
+  .extension-panel .pkg-permissions > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 8px;
+    padding-block: 3px;
+  }
+  .extension-panel .pkg-details code {
+    font-size: var(--fs-xs);
+    color: var(--z-color-text-2);
+    user-select: text;
+    white-space: normal;
+  }
+
+  @container (width < 440px) {
+    .extension-card-head { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .extension-disclosure { gap: 6px 9px; padding: 10px 12px; }
+    .extension-caption { display: contents; }
+    .extension-summary { grid-area: 2 / 1 / 3 / -1; }
+    .extension-control { justify-content: space-between; padding: 0 12px 8px; }
     .extension-panel, .extension-card > .extension-option, .extension-card > .set-actions { margin-inline: 12px; }
     .adapter-info dl { grid-template-columns: 1fr; gap: 3px; }
     .adapter-info dd { margin-bottom: 5px; }
