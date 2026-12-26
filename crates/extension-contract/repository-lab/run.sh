@@ -2,8 +2,8 @@
 # Developer rehearsal. Use the existing Cargo target and a disposable Python environment.
 set -euo pipefail
 umask 077
-if [[ $# -gt 1 || ($# -eq 1 && $1 != compare && $1 != serve && $1 != serve-saved) ]]; then
-    echo "usage: run.sh [compare|serve|serve-saved]" >&2
+if [[ $# -gt 1 || ($# -eq 1 && $1 != compare && $1 != serve && $1 != serve-saved && $1 != serve-recovery) ]]; then
+    echo "usage: run.sh [compare|serve|serve-saved|serve-recovery]" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,9 +33,11 @@ export TMPDIR="$work"
 uv venv --quiet --no-python-downloads --python "${PYTHON:-python3}" "$work/venv"
 uv pip sync --quiet --require-hashes --only-binary=:all: --python "$work/venv/bin/python" requirements.txt
 python="$work/venv/bin/python"
-if [[ ${1:-} == serve || ${1:-} == serve-saved ]]; then
+if [[ ${1:-} == serve || ${1:-} == serve-saved || ${1:-} == serve-recovery ]]; then
     if [[ $1 == serve-saved ]]; then
         set -- --saved
+    elif [[ $1 == serve-recovery ]]; then
+        set -- --recovery
     else
         set --
     fi

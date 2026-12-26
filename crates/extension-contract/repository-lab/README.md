@@ -145,6 +145,22 @@ action for that exact fingerprint. Run `serve-saved` again, compare
 the new fingerprint and explicitly choose whether to remember it.
 Existing installations retain their own publisher pins.
 
+## Rehearse loss of the original keys
+
+Remember the first server and stop it. Run the following command and
+copy the full `source` from its terminal for this controlled exercise.
+
+```sh
+bash crates/extension-contract/repository-lab/run.sh serve-recovery
+```
+
+The replacement has separate keys and editions 42 and 43. It uses
+`~/.zerus-extension-recovery/` and the same expiry and restart rules
+as the original fixture. It never replaces the original bundle.
+[Review the replacement in Zerus](../../../docs/extensions.md#replace-lost-test-keys).
+Compare mode exercises wrong fingerprints, an equal edition, a changed
+offer, a restart and an obsolete Forget request after revocation.
+
 ## What the rehearsal checks
 
 | Scenario | Expected behavior |

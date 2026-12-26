@@ -84,9 +84,11 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(state.exists())
         self.assertFalse(self.path.exists())
 
-    def start_fixture(self, *, saved=False, edition=40, revoked=False):
+    def start_fixture(self, *, saved=False, recovery=False, edition=40, revoked=False):
         args = [sys.executable, "-B", "-W", "error", Path(__file__).with_name("serve.py")]
-        if saved:
+        if recovery:
+            args.append("--recovery")
+        elif saved:
             args.append("--saved")
         self.child = self.enterContext(subprocess.Popen(
             args,
@@ -146,6 +148,22 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(review(), 41)
         self.command("quit", 41)
         self.assertFalse(self.saved.exists())
+
+    def test_recovery_fixture_has_independent_durable_keys_and_history(self):
+        self.start_fixture(saved=True)
+        old = self.source
+        self.command("quit", 40)
+        self.start_fixture(recovery=True, edition=42)
+        new = self.source
+        self.assertNotEqual(old, new)
+        self.command("update", 43)
+        self.command("quit", 43)
+        self.start_fixture(saved=True)
+        self.assertEqual(self.source, old)
+        self.command("quit", 40)
+        self.start_fixture(recovery=True, edition=43)
+        self.assertEqual(self.source, new)
+        self.command("quit", 43)
 
     def test_persistent_mirror_replay_never_rewinds_the_cursor(self):
         cache = self.home / "client"

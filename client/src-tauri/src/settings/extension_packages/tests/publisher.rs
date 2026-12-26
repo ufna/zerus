@@ -327,6 +327,16 @@ fn editions_require_a_current_window_on_preview_and_at_commit() {
     )
     .unwrap();
     assert_eq!(fresh["packages"][0]["publisherSequence"], 9);
+    // A publisher may sign a later catalog containing an older package.
+    let pinned = fresh["packages"][0]["digest"].as_str();
+    assert_eq!(
+        change(
+            &store,
+            edition_request(&text, 2, pinned, (1, None), 10, start)
+        ),
+        Err(Error::Version)
+    );
+    assert_eq!(json!(store.read().unwrap()), fresh);
 }
 
 #[test]

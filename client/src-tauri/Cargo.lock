@@ -6284,6 +6284,7 @@ name = "zerus-extension-repository"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "getrandom 0.4.3",
  "hex",
  "httparse",
  "libc",

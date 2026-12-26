@@ -42,6 +42,32 @@ fn change(store: &Packages, request: Value) -> Result<Value> {
 }
 
 #[test]
+fn readers_of_one_profile_can_overlap_a_package_change() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    change(&store, package(EXAMPLE, 0, None)).unwrap();
+    let digest = Preview::parse(EXAMPLE).unwrap().digest;
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            let client = store.clone();
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..16 {
+                    let view = client.read().unwrap();
+                    assert!(matches!(view.revision, 1 | 2));
+                    assert_eq!(view.packages[0].enabled, view.revision == 2);
+                }
+            });
+        }
+        start.wait();
+        change(&store, control("enable", 1, &digest)).unwrap();
+    });
+    assert_eq!(store.read().unwrap().revision, 2);
+}
+
+#[test]
 fn lifecycle_is_explicit_pinned_and_durable_with_only_one_rollback() {
     let temp = TempDir::new().unwrap();
     let store = Packages::new(temp.path(), false);
@@ -302,6 +328,199 @@ fn tampering_or_corruption_never_publishes_or_overwrites_a_partial_store() {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
     }
+}
+
+#[test]
+fn fresh_reads_and_rejected_changes_leave_no_evidence_but_an_orphan_lock_blocks_reset() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    assert_eq!(store.read().unwrap().revision, 0);
+    assert_eq!(change(&store, package(EXAMPLE, 1, None)), Err(Error::Stale));
+    assert_eq!(
+        change(&store, control("remove", 0, "missing")),
+        Err(Error::Stale)
+    );
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+
+    let lock = temp.path().join("extension-packages-v1.lock");
+    fsx::write_private_durable(&lock, &[]).unwrap();
+    assert_eq!(store.read().unwrap_err(), Error::Storage);
+    assert_eq!(
+        change(&store, package(EXAMPLE, 0, None)),
+        Err(Error::Storage)
+    );
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    assert_eq!(fs::metadata(lock).unwrap().len(), 0);
+}
+
+#[test]
+fn a_partial_restore_cannot_replace_the_latest_numbered_store_or_restart_it() {
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    let path = temp.path().join("extension-packages-v1.json");
+    let lock = path.with_extension("lock");
+    let checkpoint = path.with_extension("checkpoint");
+    let read = |file: &std::path::Path| fs::read(file).unwrap();
+    let replace =
+        |file: &std::path::Path, bytes: &[u8]| fsx::write_private_durable(file, bytes).unwrap();
+    let refuse = || {
+        let reopened = Packages::new(temp.path(), false);
+        assert_eq!(reopened.read().unwrap_err(), Error::Storage);
+        assert_eq!(
+            change(&reopened, package(EXAMPLE, 0, None)),
+            Err(Error::Storage)
+        );
+    };
+    let installed = change(&store, package(EXAMPLE, 0, None)).unwrap();
+    let old = read(&path);
+    let old_checkpoint = read(&checkpoint);
+    let old_lock = read(&lock);
+    let digest = installed["packages"][0]["digest"].as_str().unwrap();
+    let removed = change(&store, control("remove", 1, digest)).unwrap();
+    let current = read(&path);
+    let sealed = read(&checkpoint);
+    let anchor = read(&lock);
+    for file in [&path, &checkpoint, &lock] {
+        let bytes = read(file);
+        fs::remove_file(file).unwrap();
+        refuse();
+        assert!(!file.exists());
+        replace(file, &bytes);
+        assert_eq!(json!(store.read().unwrap()), removed);
+    }
+
+    replace(&path, &old);
+    refuse();
+    replace(&checkpoint, &old_checkpoint);
+    refuse(); // Even both old files disagree with the latest lock.
+    replace(&path, &current);
+    refuse();
+    replace(&checkpoint, &sealed);
+    for bytes in [&old_lock[..], &[], &[0; 33]] {
+        replace(&lock, bytes);
+        refuse();
+    }
+    replace(&lock, &anchor);
+    for bytes in [&b"{"[..], &[], &[0; 513]] {
+        replace(&checkpoint, bytes);
+        refuse();
+        assert_eq!(read(&checkpoint), bytes);
+    }
+    replace(&checkpoint, &sealed);
+    assert_eq!(json!(store.read().unwrap()), removed);
+    change(&store, package(EXAMPLE, 2, None)).unwrap();
+}
+
+#[test]
+fn legacy_authority_is_checkpointed_and_rollback_cannot_restore_a_retired_key() {
+    use ed25519_dalek::SigningKey;
+    use std::fmt::Write as _;
+    let key = |seed| {
+        let mut hex = String::new();
+        for byte in SigningKey::from_bytes(&[seed; 32])
+            .verifying_key()
+            .as_bytes()
+        {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        hex
+    };
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("extension-packages-v1.json");
+    let lock = path.with_extension("lock");
+    let store = Packages::new(temp.path(), false);
+    assert_eq!(store.read().unwrap().revision, 0);
+    let id = "orbit.fleet-review";
+    let text = EXAMPLE.replace(ID, id);
+    let old = Preview::parse(&text).unwrap();
+    let mut latest = Installed::from(Preview::parse(&text.replace("0.1.0", "0.2.0")).unwrap());
+    latest.previous = Some(old.clone());
+    latest.publisher_key = Some(key(2));
+    latest.publisher_sequence = Some(41);
+    let rollback = json!({"action":"rollback","id":id,"revision":2,"current":latest.digest});
+    let legacy = Snapshot {
+        revision: 2,
+        packages: vec![latest],
+    }
+    .encode()
+    .unwrap();
+    fsx::write_private_durable(&path, &legacy).unwrap();
+    fsx::write_private_durable(&lock, &[]).unwrap();
+    assert_eq!(store.read().unwrap().revision, 2);
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    assert_eq!(fs::metadata(&lock).unwrap().len(), 32);
+    assert!(path.with_extension("checkpoint").is_file());
+
+    let mut forged = rollback.clone();
+    forged["acceptNextKey"] = json!(key(1));
+    assert_eq!(change(&store, forged), Err(Error::Publisher));
+    let restored = change(&store, rollback).unwrap();
+    assert_eq!(restored["packages"][0]["digest"], old.digest);
+    assert_eq!(restored["packages"][0]["publisherKey"], key(2));
+    assert_eq!(restored["packages"][0]["publisherSequence"], 41);
+    let good = fs::read(&path).unwrap();
+    let mut retired = store.read().unwrap();
+    retired.packages[0].publisher_key = Some(key(1));
+    retired.packages[0].publisher_sequence = Some(40);
+    for revision in [1, 3, 4] {
+        retired.revision = revision;
+        let bytes = retired.encode().unwrap();
+        fsx::write_private_durable(&path, &bytes).unwrap();
+        let reopened = Packages::new(temp.path(), false);
+        assert_eq!(reopened.read().unwrap_err(), Error::Storage);
+        let remove = json!({"action":"remove","id":id,"revision":revision,"current":old.digest});
+        assert_eq!(change(&reopened, remove), Err(Error::Storage));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fsx::write_private_durable(&path, &good).unwrap();
+    assert_eq!(json!(store.read().unwrap()), restored);
+}
+
+#[test]
+fn identical_live_and_replay_documents_have_independent_checkpoints() {
+    let temp = TempDir::new().unwrap();
+    let live = Packages::new(temp.path(), false);
+    let replay = Packages::new(temp.path(), true);
+    let installed = change(&live, package(EXAMPLE, 0, None)).unwrap();
+    assert_eq!(
+        change(&replay, package(EXAMPLE, 0, None)).unwrap(),
+        installed
+    );
+    let live_file = temp.path().join("extension-packages-v1.checkpoint");
+    let replay_file = temp.path().join("extension-packages-replay-v1.checkpoint");
+    let bytes = fs::read(live_file).unwrap();
+    assert_ne!(bytes, fs::read(&replay_file).unwrap());
+    fsx::write_private_durable(&replay_file, &bytes).unwrap();
+    assert_eq!(replay.read().unwrap_err(), Error::Storage);
+    assert_eq!(json!(live.read().unwrap()), installed);
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_requires_a_private_regular_single_link_file() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    change(&store, package(EXAMPLE, 0, None)).unwrap();
+    let path = temp.path().join("extension-packages-v1.checkpoint");
+    let other = temp.path().join("other");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::rename(&path, &other).unwrap();
+    symlink(&other, &path).unwrap();
+    assert_eq!(store.read().unwrap_err(), Error::Storage);
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&other, &path).unwrap();
+    assert_eq!(store.read().unwrap_err(), Error::Storage);
+    fs::remove_file(&other).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(store.read().unwrap_err(), Error::Storage);
+    fs::remove_file(&path).unwrap();
+    let fifo = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    assert_eq!(store.read().unwrap_err(), Error::Storage);
 }
 
 #[test]

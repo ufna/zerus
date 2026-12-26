@@ -175,10 +175,10 @@ export function ExtensionCatalog(props: {
         <RepositoryPanel source={source} />
       </Show>
     }>{file =>
-      <section class="ec-file" aria-label={file.repository ? tr("Local test repository") : tr("Catalog from file")}>
+      <section class="ec-file" aria-label={file.repository ? tr("Local test repository") : file.example ? tr("Example catalog") : tr("Catalog from file")}>
         <header class="ec-contents">
           <Icon name="file-text" size={17} />
-          <h4>{file.repository ? tr("Local test repository") : tr("Catalog from file")} <bdi dir="ltr">{file.namespace}</bdi></h4>
+          <h4>{file.repository ? tr("Local test repository") : file.example ? tr("Example catalog") : tr("Catalog from file")} <bdi dir="ltr">{file.namespace}</bdi></h4>
           <span>{tr("Packages in file (%1)", file.packages.length)}</span>
           <Show when={file.repository}>
             <button type="button" class="btn small" onClick={() => void source.checkRepository()}>
@@ -189,6 +189,9 @@ export function ExtensionCatalog(props: {
             {tr("Close catalog")}
           </button>
         </header>
+        <Show when={file.example}>
+          <p>{tr("Batch Watch counts successful and failed tool calls separately and shows plan progress. This unsigned example comes with Zerus. Installing it adds a real package on this computer.")}</p>
+        </Show>
         <Show when={file.publisherKey} fallback={
           <p>{tr("Publisher unverified. Check the source, permissions and SHA-256 before installing or updating. Packages start disabled.")}</p>
         }>{key =>

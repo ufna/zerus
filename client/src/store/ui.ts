@@ -1,4 +1,4 @@
-import { stableBlocks, countRow } from "./countBlocks";
+import { stableBlocks, countBlocks, countRow } from "./countBlocks";
 import { batch, mapArray, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { catalog, computerConnected, computerFresh, orderedRows, sectionDensity } from "./catalog";
@@ -239,13 +239,13 @@ export const selected = createMemo<Session | undefined>(() => {
  * only the person can answer, is both (filterAttention). The list and the tab
  * counts read it through listedByFilter.
  */
-export function matchesFilter(s: Session, f: StateFilter): boolean {
+export function matchesFilter(s: Session, f: StateFilter, connected?: boolean): boolean {
   switch (f) {
     case "all": return true;
     // Keep last-known membership during a connected refresh. Action
     // eligibility still reads catalog freshness where the action runs.
-    case "attention": return filterAttention(s, computerConnected(s.computer));
-    case "active": return filterActive(s, computerConnected(s.computer));
+    case "attention": return filterAttention(s, connected ?? computerConnected(s.computer));
+    case "active": return filterActive(s, connected ?? computerConnected(s.computer));
     case "background": return s.status === "background" && s.state !== "archived" && computerFresh(s.computer);
     case "paused": return s.status === "paused";
     case "archived": return s.state === "archived";
@@ -265,8 +265,8 @@ export const [readSelectionKey, setReadSelectionKey] = createSignal<string | und
 export const [activeSend, setActiveSend] = createSignal<{ row: Session; run?: string; conversation?: string; session?: string }>();
 
 /** The state filter with the open row kept after its read (SessionsWindowRows.cpp:272-275). */
-export function listedByFilter(s: Session, f: StateFilter): boolean {
-  if (matchesFilter(s, f)) return true;
+export function listedByFilter(s: Session, f: StateFilter, connected?: boolean): boolean {
+  if (matchesFilter(s, f, connected)) return true;
   // The draft change wakes its own block. Only that block needs to subscribe
   // to release, otherwise every send invalidates the entire catalog.
   const sent = f === "active" && untrack(activeSend);
@@ -275,7 +275,10 @@ export function listedByFilter(s: Session, f: StateFilter): boolean {
 }
 
 export const orderedRowBlocks = createMemo<Session[][]>(old => stableBlocks(orderedRows(), old), []);
-const countParts = createMemo(mapArray(orderedRowBlocks, rows => createMemo(() => {
+// One live update per computer often touches many different 64-row
+// pages. Recount only eight adjacent rows per update while retaining
+// the same stable pages for the rest of the catalog.
+function countSessions(rows: readonly Session[]) {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
   for (const row of rows) {
     const s = countRow(row);
@@ -288,7 +291,8 @@ const countParts = createMemo(mapArray(orderedRowBlocks, rows => createMemo(() =
     if (s.status === "paused") paused++;
   }
   return { all, active, attention, working, paused };
-})));
+}
+const countParts = createMemo(mapArray(orderedRowBlocks, rows => countBlocks(rows, countSessions, 8)));
 export const counts = createMemo(() => {
   const total = { all: 0, active: 0, attention: 0, working: 0, paused: 0 };
   for (const part of countParts()) {

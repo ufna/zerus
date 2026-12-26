@@ -7,13 +7,15 @@ import sample from "../../src/extensions/examples/background.json";
 import { packages } from "../../src/extensions/packages";
 import { afterNextPaint, summarize, timerResolution } from "../../src/perf/scenarios";
 import { applyBatch, catalog } from "../../src/store/catalog";
+import { draftKey } from "../../src/store/draftKeys";
 import { applyGrouping } from "../../src/store/organization";
 import { settingsReady } from "../../src/store/settings";
-import { machineMeta, rowOut } from "../../src/store/testing";
+import { composerView, machineMeta, rowOut } from "../../src/store/testing";
 import { selectedKey, setPage, setSelectedKey, stateFilter } from "../../src/store/ui";
-import { emptyAccounts, emptyBatch, type Batch } from "../../src/types";
+import { emptyAccounts, emptyBatch, type Batch, type SessionRef } from "../../src/types";
 import { SessionList } from "../../src/ui/sessions/SessionList";
 import { filterCounts, shownSummary } from "../../src/ui/sessions/model";
+import type { connect, Link } from "./network";
 import "../../src/ui/styles/base.css";
 import "../../src/ui/styles/app.css";
 import "../../src/ui/styles/sessions.css";
@@ -22,6 +24,7 @@ import "../../src/ui/styles/client.css";
 const hosts = Array.from({ length: 100 }, (_, i) => i ? "example-" + i : "");
 const projects = 500;
 const total = hosts.length * projects;
+type Network = ReturnType<typeof connect>;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function check(ok: unknown, detail: string): asserts ok {
   if (!ok) throw new Error(detail);
@@ -34,7 +37,7 @@ function apply(part: Partial<Batch>) {
 
 // Exactly one session in each project per computer. Generate the same 50
 // Background sessions per computer, distributed over different projects.
-async function seed() {
+async function seed(network?: Network) {
   const header = (id: string) => ({
     id, name: id, color: null, accessible: true, collapsed: false, is_default: id === "ungrouped", palette: 0,
   });
@@ -47,7 +50,8 @@ async function seed() {
     computers: hosts.map(computer => ({ computer, status: "live", attempt: 0 })),
     machines: hosts.map((computer, i) => ({ computer, machine: machineMeta(computer || "example-0", {}, { machine_id: "fixture-" + i }) })),
   });
-  for (const [h, computer] of hosts.entries()) {
+  if (network) await network.seed();
+  else for (const [h, computer] of hosts.entries()) {
     const upserts = Array.from({ length: projects }, (_, p) => {
       const i = h * projects + p;
       const background = (h + p) % 10 === 0;
@@ -65,7 +69,7 @@ async function seed() {
 // Use the real package reader and listeners, intercept only the IPC boundary.
 // Keep per-command counters, never store the request arguments or row data.
 const topic = "extension-packages-changed";
-function fixtureIPC() {
+function fixtureIPC(network?: Network) {
   let enabled = false, revision = 0;
   const unexpected = new Set<string>();
   const commands: Record<string, number> = {};
@@ -86,6 +90,18 @@ function fixtureIPC() {
         return { revision, packages: [{ manifest: sample, digest: "a".repeat(64), source: "local", enabled, previous: null }] };
       case "account_filters_view": return emptyAccounts();
       case "session_list_preview": return [];
+      case "composer_open": {
+        check(network, "Composer open outside the network workload");
+        const { session } = data as { session: SessionRef | null };
+        return session ? { ...composerView(draftKey(session)), handle: commands[command] } : null;
+      }
+      case "composer_edit":
+        check(network, "Composer edit outside the network workload");
+        return;
+      case "voice_video":
+      case "voice_support":
+        check(network, "Voice probe outside the network workload");
+        return { available: false, reason: "Synthetic composer" };
       case "cancel_content_search":
       case "reset_archive_pages":
       case "catalog_demand":
@@ -140,7 +156,8 @@ async function keys(tree: HTMLElement, count: number, pooled?: ReturnType<typeof
   return describe(timings);
 }
 
-async function trial(ipc: ReturnType<typeof fixtureIPC>, enabled: boolean, pooled: ReturnType<typeof samples>[], checkView: boolean) {
+async function trial(ipc: ReturnType<typeof fixtureIPC>, enabled: boolean, pooled: ReturnType<typeof samples>[],
+  checkView: boolean, network?: Network, pair = 1) {
   setSelectedKey(undefined);
   ipc.begin(enabled);
   const initial = ipc.snapshot();
@@ -161,6 +178,10 @@ async function trial(ipc: ReturnType<typeof fixtureIPC>, enabled: boolean, poole
     setupCommands = ipc.delta(initial);
     const warm = ipc.snapshot();
     for (const [index, phase] of phases.entries()) {
+      if (network) {
+        measured.push(await network.phase(phase, enabled, tree, view, pair));
+        continue;
+      }
       const start = performance.now();
       if (phase !== "live") {
         apply({ computers: hosts.slice(-20).map(computer => ({ computer,
@@ -176,11 +197,11 @@ async function trial(ipc: ReturnType<typeof fixtureIPC>, enabled: boolean, poole
     await sleep(200); // Let the viewport's ordinary debounced hints settle.
     const before = ipc.snapshot();
     const started = performance.now();
-    await sleep(1000);
+    const io = network ? await network.idle() : await sleep(1000);
     const windowMs = performance.now() - started;
     const calls = ipc.delta(before);
     check(!Object.keys(calls).length && ipc.subscriptions() === 1, "IPC while idle " + JSON.stringify(calls));
-    idle = { windowMs, calls, packageSubscriptions: ipc.subscriptions() };
+    idle = { windowMs, calls, packageSubscriptions: ipc.subscriptions(), io };
     inputAndConnectionCommands = ipc.delta(warm);
     // Exercise the extra filter only after the final trial. Its model rebuild
     // must not change the workload for any subsequent comparison.
@@ -202,21 +223,22 @@ async function trial(ipc: ReturnType<typeof fixtureIPC>, enabled: boolean, poole
   return { enabled, phases: measured, idle, viewportHeight, setupCommands, inputAndConnectionCommands, checkView, allCommands: commands };
 }
 
-async function run({ runs = 3 } = {}) {
+async function run({ runs = 3, fleet }: { runs?: number; fleet?: Link } = {}) {
   check(!inTauri() && Number.isInteger(runs) && runs >= 1 && runs <= 5, "Use a fresh browser page and 1–5 pairs");
   await settingsReady;
   setPage("sessions");
-  const ipc = fixtureIPC();
-  await seed();
+  const network = fleet ? (await import("./network")).connect(fleet, hosts, apply) : undefined;
+  const ipc = fixtureIPC(network);
+  await seed(network);
   const trials = [];
   const byMode = [false, true].map(enabled => ({ enabled, timings: phases.map(samples) }));
   for (let i = 0; i < runs; i++) {
     // Alternate the order and always end on the enabled case.
     for (const mode of (runs - i) % 2 ? byMode : [...byMode].reverse()) {
-      trials.push({ pair: i + 1, ...await trial(ipc, mode.enabled, mode.timings, i + 1 === runs && mode.enabled) });
+      trials.push({ pair: i + 1, ...await trial(ipc, mode.enabled, mode.timings, i + 1 === runs && mode.enabled, network, i + 1) });
     }
   }
-  const pooled = byMode.map(({ enabled, timings }) => ({
+  const pooled = network ? network.summary() : byMode.map(({ enabled, timings }) => ({
     enabled, phases: timings.map((t, i) => ({ phase: phases[i], inputMs: describe(t) })),
   }));
   return { harness: "SessionList synthetic Background package comparison", platform: { representative: false },

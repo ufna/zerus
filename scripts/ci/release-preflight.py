@@ -15,7 +15,7 @@ PACKAGES = (
     "client/core",
     "crates/content-search", "crates/desktop-catalog", "crates/desktop-ledger",
     "crates/desktop-migration", "crates/desktop-read-policy", "crates/extension-contract",
-    "crates/extension-repository", "crates/file-lock", "crates/freedesktop-notify",
+    "crates/extension-repository", "crates/extension-wasm-lab", "crates/file-lock", "crates/freedesktop-notify",
     "crates/mobile-task-edit", "crates/presence-sampler",
     "crates/replica", "crates/replica-ffi", "crates/team-plan", "crates/watch-protocol",
     "services/mobile/connector", "services/mobile/crypto", "services/mobile/relay",

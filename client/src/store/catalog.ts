@@ -492,20 +492,25 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
         for (const listener of densityListeners) listener(id);
       }
     }
-    forgetCurrent(id, previous);
-    if (next.conversationId) {
-      const group = conversations.get(next.conversationId) ?? new Set<string>();
-      group.add(id);
-      conversations.set(next.conversationId, group);
+    // Compare before reconcile mutates the previous row. Status updates
+    // leave both indexes intact, including their existing member sets.
+    if (!previous || previous.name !== next.name || previous.computer !== next.computer ||
+        previous.conversationId !== next.conversationId || namesOf(previous) !== namesOf(next)) {
+      forgetCurrent(id, previous);
+      if (next.conversationId) {
+        const group = conversations.get(next.conversationId) ?? new Set<string>();
+        group.add(id);
+        conversations.set(next.conversationId, group);
+      }
+      const names = namesOf(next), identity = nameKey(next), entries = names.get(identity) ?? new Set<string>();
+      entries.add(id);
+      names.set(identity, entries);
     }
-    if (catalog.rows[id]) setCatalog("rows", id, reconcile(next));
+    if (previous) setCatalog("rows", id, reconcile(next));
     else {
       setCatalog("rows", id, next);
       fresh.push(id);
     }
-    const names = namesOf(next), identity = nameKey(next), entries = names.get(identity) ?? new Set<string>();
-    entries.add(id);
-    names.set(identity, entries);
   };
 
   const inheritReplaced = (next: Session) => {

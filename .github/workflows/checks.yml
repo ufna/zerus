@@ -376,6 +376,12 @@ jobs:
         working-directory: client
       - run: npm run check
         working-directory: client
+      - name: Extension benchmark controls (offline)
+        working-directory: client
+        run: |
+          ./node_modules/.bin/tsc --noEmit -p bench/extensions/tsconfig.json
+          node --test bench/extensions/schedule.test.mjs
+          python3 -B bench/extensions/test_link.py
       - run: npm test
         working-directory: client
       - run: npm run build
@@ -496,9 +502,14 @@ jobs:
           cargo +1.100.1 fmt --check --manifest-path crates/extension-contract/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/extension-contract/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/extension-contract/Cargo.toml --target-dir target
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B crates/extension-contract/tests/check.py
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B crates/extension-contract/tests/catalog.py
           cargo +1.100.1 fmt --check --manifest-path crates/extension-repository/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/extension-wasm-lab/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/extension-wasm-lab/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/extension-wasm-lab/Cargo.toml --target-dir target
           cargo +1.100.1 fmt --check --manifest-path crates/presence-sampler/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/presence-sampler/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/presence-sampler/Cargo.toml --target-dir target

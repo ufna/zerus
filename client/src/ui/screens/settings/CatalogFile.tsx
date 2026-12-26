@@ -1,8 +1,9 @@
+import exampleCatalog from "../../../extensions/examples/catalogs/kiln.json?raw";
 import { For, Show, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
 import {
-  MAX_CATALOG_BYTES, forgetRepository, readCatalogFile, readRepositoryCatalog, rememberRepository,
-  repositoryStatus, withdrawalMatches, withdrawalState,
-  type CatalogEdition, type CatalogFile, type SavedRepository, type Withdrawal,
+  MAX_CATALOG_BYTES, forgetRepository, previewRecovery, readCatalogFile, readRepositoryCatalog, recoverRepository,
+  rememberRepository, repositoryStatus, validReplacement, withdrawalMatches, withdrawalState,
+  type CatalogEdition, type CatalogFile, type RepositoryRecovery, type SavedRepository, type Withdrawal,
 } from "../../../extensions/catalogFile";
 import { packages, validPublisherKey, type PackagePreview } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
@@ -23,9 +24,11 @@ export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean
 }
 
 type RepositoryState = {
-  pending?: "status" | "preview" | "write";
+  pending?: "status" | "preview" | "recovery" | "write";
   saved?: SavedRepository | null;
   error?: string;
+  changed?: boolean;
+  recovery?: { preview?: RepositoryRecovery; error?: string };
 };
 
 export function useCatalogFile(claimReview: () => () => boolean) {
@@ -64,12 +67,12 @@ export function useCatalogFile(claimReview: () => () => boolean) {
     const shown = file();
     if (!shown?.repository || !shown.edition) return repository()?.saved;
     return shown.repositoryProof.repositorySaved
-      ? { source: shown.repositoryProof.repositorySource, lastAccepted: shown.edition.sequence }
+      ? { source: shown.repositoryProof.repositorySource, lastAccepted: shown.edition.sequence, revision: shown.repositoryRevision }
       : null;
   }
   async function checkRepository() {
     const saved = reviewedSource();
-    if (repository()?.pending || saved === undefined) return;
+    if (repository()?.pending || repository()?.recovery || saved === undefined) return;
     const ticket = claimReview();
     const request = { pending: "preview", saved } as const;
     const current = () => repository() === request && ticket();
@@ -83,7 +86,18 @@ export function useCatalogFile(claimReview: () => () => boolean) {
           !verified.edition || verified.edition.sequence < saved.lastAccepted))) throw "changed";
       if (current()) open(verified);
     } catch (reason) {
-      if (current()) panel({ saved, error: repositoryError(reason) });
+      if (!current()) return;
+      // A refused download may have committed verified metadata, including
+      // revocation of this same edition. Read the local checkpoint once
+      // before offering a new Forget. Never retry the network operation.
+      if (saved && ["metadata", "publisher", "delegation", "download", "limits", "expired"].includes(String(reason))) {
+        try {
+          const latest = await repositoryStatus();
+          if (current()) panel({ saved: latest, error: repositoryError(reason) });
+        } catch (statusError) {
+          if (current()) panel({ error: repositoryError(statusError) });
+        }
+      } else panel({ saved, error: repositoryError(reason), changed: reason === "changed" && !!saved });
     } finally {
       if (repository() === request) panel({ saved });
     }
@@ -106,8 +120,43 @@ export function useCatalogFile(claimReview: () => () => boolean) {
       return write(() => rememberRepository(reviewed));
   }
   function forget(reviewed: SavedRepository) {
-    if (reviewed === repository()?.saved && !repository()?.pending)
+    if (reviewed === repository()?.saved && !repository()?.pending && !repository()?.recovery)
       return write(async () => { await forgetRepository(reviewed); return null; });
+  }
+  function beginRecovery(saved: SavedRepository) {
+    const state = repository();
+    if (state?.saved !== saved || !state.changed || state.pending || state.recovery) return;
+    claimReview();
+    panel({ ...state, recovery: {} });
+  }
+  function cancelRecovery() {
+    const state = repository();
+    if (state?.recovery) panel({ ...state, recovery: undefined, pending: undefined });
+  }
+  async function checkReplacement(replacement: string) {
+    const state = repository();
+    if (!state?.saved || !state.recovery || state.pending || state.recovery.preview ||
+        !validReplacement(state.saved, replacement)) return;
+    const ticket = claimReview();
+    const request = { ...state, pending: "recovery", recovery: {} } as const;
+    panel(request);
+    try {
+      const preview = await previewRecovery(state.saved, replacement);
+      if (repository() === request && ticket()) panel({ ...state, recovery: { preview } });
+    } catch (reason) {
+      if (repository() === request && ticket()) panel({ ...state, recovery: {
+        error: reason === "changed" ? tr("Check the new fingerprint and use a later edition than the saved one.")
+          : repositoryError(reason),
+      } });
+    } finally {
+      if (repository() === request) panel({ ...state, recovery: {} });
+    }
+  }
+  function recover(reviewed: RepositoryRecovery) {
+    const state = repository();
+    if (!state?.saved || state.recovery?.preview !== reviewed || state.pending) return;
+    const saved = state.saved;
+    return write(() => recoverRepository(saved, reviewed));
   }
   // One deadline per open file, including while its advisories are visible
   // outside the catalog tab. Recheck after sleep or a wall-clock change.
@@ -136,7 +185,10 @@ export function useCatalogFile(claimReview: () => () => boolean) {
     });
     check();
   });
-  return { file, expired, open, repository, showRepository, checkRepository, cancelRepository, remember, forget };
+  return {
+    file, expired, open, repository, showRepository, checkRepository, cancelRepository, remember, forget,
+    beginRecovery, cancelRecovery, checkReplacement, recover,
+  };
 }
 
 function repositoryError(reason: unknown) {
@@ -194,6 +246,55 @@ export function RepositorySource(props: {
   }</Show>;
 }
 
+function RecoveryForm(props: { source: ReturnType<typeof useCatalogFile>; saved: SavedRepository }) {
+  const [replacement, setReplacement] = createSignal("");
+  const state = props.source.repository;
+  const busy = () => !!state()?.pending;
+  const valid = () => validReplacement(props.saved, replacement());
+  return <div class="ec-recovery">
+    <p class="ec-warning">{tr("Recover only if the original signing keys are lost.")}</p>
+    <Show when={state()?.recovery?.preview} keyed fallback={
+      <>
+        <strong>{tr("New source fingerprint")}</strong>
+        <p>{tr("Enter the full fingerprint from an independent, trusted source. Use 64 lowercase hexadecimal characters.")}</p>
+        <TextInput class="field mono" type="text" aria-label={tr("New source fingerprint")} dir="ltr"
+          autocomplete="off" spellcheck={false} disabled={busy()} value={replacement()}
+          aria-invalid={!!replacement() && !valid()}
+          onInput={event => {
+            const field = event.currentTarget;
+            if (field.value.length > 128) field.value = "";
+            setReplacement(field.value);
+          }} />
+        <Show when={state()?.recovery?.error}>{error => <p role="alert">{error()}</p>}</Show>
+        <div class="ec-contents">
+          <button type="button" class="btn small primary" disabled={busy() || !valid()}
+            onClick={() => void props.source.checkReplacement(replacement())}>
+            {busy() ? tr("Checking repository…") : tr("Check replacement")}
+          </button>
+          <button type="button" class="btn small" onClick={props.source.cancelRecovery}>{tr("Cancel")}</button>
+        </div>
+      </>
+    }>{review =>
+      <>
+        <div class="ec-key">
+          <span>{tr("New source fingerprint")}</span>
+          <code dir="ltr">{review.source}</code>
+        </div>
+        <strong>{tr("Edition %1", review.lastAccepted)}</strong>
+        <PublisherKey value={review.publicKey} next />
+        <div class="ec-key"><span>SHA-256</span><code dir="ltr">{review.digest}</code></div>
+        <p class="ec-warning">{tr("Recovery changes repository trust only. Installed packages stay bound to the previous publisher. A different publisher cannot update them.")}</p>
+        <div class="ec-contents">
+          <button type="button" class="btn small danger" onClick={() => void props.source.recover(review)}>
+            {tr("Replace saved source")}
+          </button>
+          <button type="button" class="btn small" onClick={props.source.cancelRecovery}>{tr("Cancel")}</button>
+        </div>
+      </>
+    }</Show>
+  </div>;
+}
+
 export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFile> }) {
   const state = props.source.repository;
   const [forget, setForget] = createSignal<SavedRepository>();
@@ -204,8 +305,19 @@ export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFil
         <SourceFingerprint value={saved.source} saved />
         <strong>{tr("Last accepted edition %1", saved.lastAccepted)}</strong>
         <Show when={forget() === saved} fallback={
-          <button type="button" class="btn small" disabled={!!state()?.pending}
-            onClick={() => setForget(saved)}>{tr("Forget source…")}</button>
+          <Show when={state()?.recovery} fallback={
+            <div class="ec-contents">
+              <button type="button" class="btn small" disabled={!!state()?.pending}
+                onClick={() => setForget(saved)}>{tr("Forget source…")}</button>
+              <Show when={state()?.changed}>
+                <button type="button" class="btn small" onClick={() => props.source.beginRecovery(saved)}>
+                  {tr("Recover source…")}
+                </button>
+              </Show>
+            </div>
+          }>
+            <RecoveryForm source={props.source} saved={saved} />
+          </Show>
         }>
           <p class="ec-warning">{tr("Forgetting clears this source and its local verification history. Installed packages stay on this computer.")}</p>
           <div class="ec-contents">
@@ -225,9 +337,13 @@ export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFil
       <code dir="ltr">bash crates/extension-contract/repository-lab/run.sh serve</code>
       <p>{tr("Reuse the same source for 12 hours across restarts. Private keys are not saved.")}</p>
       <code dir="ltr">bash crates/extension-contract/repository-lab/run.sh serve-saved</code>
+      <Show when={state()?.saved}>
+        <p>{tr("Simulate a replacement source at edition 42")}</p>
+        <code dir="ltr">bash crates/extension-contract/repository-lab/run.sh serve-recovery</code>
+      </Show>
     </details>
-    <Show when={state()?.error}>{error => <p role="alert">{error()}</p>}</Show>
-    <Show when={!forget()}>
+    <Show when={!state()?.recovery && state()?.error}>{error => <p role="alert">{error()}</p>}</Show>
+    <Show when={!forget() && !state()?.recovery}>
       <p>{tr("Zerus contacts only the local test server. Opening the catalog does not install packages.")}</p>
       <div class="ec-contents">
         <button class="btn small primary" type="button" disabled={!!state()?.pending || state()?.saved === undefined}
@@ -275,8 +391,8 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
   let alive = true;
   onCleanup(() => { alive = false; });
 
-  async function review(source: Blob | string) {
-    if (blocked() || !alive) return;
+  async function review(source: Blob | string, example = false) {
+    if (blocked() || !alive || (example && (signed() || draft() !== undefined))) return;
     const publicKey = key();
     const current = props.claimReview();
     setBusy(true);
@@ -287,7 +403,7 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
         : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await source.arrayBuffer());
       if (!alive || !current()) return;
       const file = await readCatalogFile(text, publicKey);
-      if (alive && current() && key() === publicKey) props.open(file);
+      if (alive && current() && key() === publicKey) props.open(example ? { ...file, example: true } : file);
     } catch (reason) {
       if (alive && current()) setFailed(reason === "expired" ? "expired" : true);
     } finally { if (alive) setBusy(false); }
@@ -315,6 +431,11 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
       <Show when={platform === "linux" || platform === "macos"}>
         <button type="button" class="btn small" disabled={busy()} onClick={props.testRepository}>
           {tr("Test repository…")}
+        </button>
+      </Show>
+      <Show when={!signed() && draft() === undefined}>
+        <button type="button" class="btn small" disabled={busy()} onClick={() => void review(exampleCatalog, true)}>
+          {tr("Open example catalog")}
         </button>
       </Show>
       <Show when={busy()}><span role="status">{tr("Checking…")}</span></Show>

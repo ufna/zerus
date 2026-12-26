@@ -4,16 +4,34 @@ use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::path::PathBuf;
 use zerus_extension_contract::MAX_CATALOG_BYTES;
-use zerus_extension_repository::{Client, Result};
+use zerus_extension_repository::{Client, Result, Saved};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Preview,
     Status,
-    Remember { source: String, text: String },
-    Recheck { source: String, saved: bool },
-    Forget { source: String, edition: u32 },
+    Remember {
+        source: String,
+        text: String,
+    },
+    Recheck {
+        source: String,
+        saved: bool,
+    },
+    Forget {
+        current: Saved,
+    },
+    Candidate {
+        current: Saved,
+        replacement: String,
+    },
+    Recover {
+        current: Saved,
+        replacement: String,
+        edition: u32,
+        digest: String,
+    },
 }
 
 fn perform(request: Request) -> Result<Value> {
@@ -28,8 +46,30 @@ fn perform(request: Request) -> Result<Value> {
         Request::Recheck { source, saved } => {
             json!(Client::refresh_reviewed(&home, &store, &source, saved)?)
         }
-        Request::Forget { source, edition } => {
-            Client::forget(&store, &source, edition)?;
+        Request::Candidate {
+            current,
+            replacement,
+        } => json!(Client::recovery_preview(
+            &home,
+            &store,
+            &current,
+            &replacement
+        )?),
+        Request::Recover {
+            current,
+            replacement,
+            edition,
+            digest,
+        } => json!(Client::recover(
+            &home,
+            &store,
+            &current,
+            &replacement,
+            edition,
+            &digest
+        )?),
+        Request::Forget { current } => {
+            Client::forget(&store, &current)?;
             Value::Null
         }
     })

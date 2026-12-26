@@ -30,18 +30,19 @@ class Release:
 
 
 class Live:
-    def __init__(self):
+    def __init__(self, base: int = 40):
+        self.base = base
         self.repo = Repository()
         self.bootstrap = self.repo.bootstrap
         self.author = Publisher()
         self.key = self.author.key
-        self.payload = self.author.issue(tool_path(), 40)
-        self.current = Release(self.repo.publish(self.payload), 40, False)
+        self.payload = self.author.issue(tool_path(), base)
+        self.current = Release(self.repo.publish(self.payload), base, False)
 
     def advance(self, command: str) -> bool:
         edition, revoked = self.current.edition, self.current.revoked
         if command == "update":
-            if edition == 40:
+            if edition == self.base:
                 self.repo.rotate_root()
             edition += 1
             self.payload = self.author.issue(tool_path(), edition)
@@ -58,9 +59,9 @@ def _encode(body: dict) -> bytes:
     return b'{"checksum":"' + sha256(data).hexdigest().encode() + b'","bundle":' + data + b'}'
 
 
-def _generate() -> bytes:
+def _generate(base: int = 40) -> bytes:
     # Export signed wire bytes only. No signer survives this call.
-    live = Live()
+    live = Live(base)
     editions = [live.payload.hex()]
     roles = []
     for version, action in enumerate(("", *_ACTIONS), 1):
@@ -81,7 +82,7 @@ def _generate() -> bytes:
     })
 
 
-def _decode(raw: bytes) -> tuple[str, bytes, int, list[Release]]:
+def _decode(raw: bytes, base: int = 40) -> tuple[str, bytes, int, list[Release]]:
     try:
         body = json.loads(raw)["bundle"]
         if (
@@ -98,7 +99,7 @@ def _decode(raw: bytes) -> tuple[str, bytes, int, list[Release]]:
         expires = json.loads(first)["issuedAt"] + LIFETIME
         if expires <= time.time():
             raise Expired
-        for sequence, payload in [(40, first), (41, second)]:
+        for sequence, payload in [(base, first), (base + 1, second)]:
             summary = verify_edition(tool_path(), payload, "orbit", key)
             if summary["sequence"] != sequence:
                 raise ValueError("Unexpected edition")
@@ -119,7 +120,7 @@ def _decode(raw: bytes) -> tuple[str, bytes, int, list[Release]]:
                 files["/metadata/2.root.json"] = rotated
             for name in ("snapshot", "targets", "orbit"):
                 files[f"/metadata/{version}.{name}.json"] = bytes.fromhex(roles[name])
-            releases.append(Release(files, 40 if version == 1 else 41, version == 3))
+            releases.append(Release(files, base if version == 1 else base + 1, version == 3))
         return key, initial, expires, releases
     except (TypeError, KeyError, RecursionError) as exc:
         raise ValueError("Malformed bundle") from exc
@@ -152,11 +153,11 @@ def _read(directory: int) -> tuple[int, bytes]:
 class Saved:
     """One immutable bundle. Its file name records the durable publication."""
 
-    def __init__(self, directory: int, created: bool):
+    def __init__(self, directory: int, created: bool, base: int = 40):
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.directory = directory
         if created:
-            raw = _generate()
+            raw = _generate(base)
             if len(raw) > MAX_BUNDLE:
                 raise ValueError("Fixture too large")
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -168,7 +169,7 @@ class Saved:
             finally:
                 os.close(fd)
         self.index, self.raw = _read(directory)
-        self.key, self.bootstrap, self.expires, self.releases = _decode(self.raw)
+        self.key, self.bootstrap, self.expires, self.releases = _decode(self.raw, base)
 
     @property
     def current(self) -> Release:

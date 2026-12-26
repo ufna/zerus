@@ -1,6 +1,6 @@
 //! The local descriptor supplies the live port. A saved binding identifies
 //! only the bootstrap and publisher key, independent of the test process.
-use crate::{storage, Client, Error, Result, Review, Saved, State, MAX_CONNECTION};
+use crate::{storage, Client, Error, Replacement, Result, Review, Saved, State, MAX_CONNECTION};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::Path;
@@ -10,6 +10,7 @@ impl State {
     fn saved(&self) -> Result<Saved> {
         Ok(Saved {
             source: hex::encode(self.source),
+            revision: self.revision()?,
             last_accepted: self.checkpoint().ok_or(Error::Storage)?.sequence,
         })
     }
@@ -60,7 +61,7 @@ impl Client {
         let (client, writer, saved) = Self::begin(home, store, expected)?;
         let review = if let Some(mut state) = saved {
             let text = client.verify(&mut state, store)?;
-            client.review(text, true, writer)
+            client.review(text, true, state.revision()?, writer)
         } else {
             storage::private_directory(&client.cache).map_err(|_| Error::Unavailable)?;
             let mut review = client.refresh()?;
@@ -110,19 +111,92 @@ impl Client {
             return Err(Error::Changed);
         }
         client.check_live(home)?;
-        state.save(store)?;
+        state.enroll(store)?;
         state.saved()
     }
 
-    /// Forget the exact binding the person reviewed, without opening a mirror.
-    pub fn forget(store: &Path, source: &str, last_accepted: u32) -> Result<()> {
-        let Some((_writer, Some(state))) = storage::binding(store, false)? else {
+    fn reviewed(store: &Path, expected: &Saved) -> Result<File> {
+        let Some((writer, Some(state))) = storage::binding(store, false)? else {
             return Err(Error::Changed);
         };
-        let saved = state.saved()?;
-        if saved.source != source || saved.last_accepted != last_accepted {
+        if state.saved()? != *expected {
             return Err(Error::Changed);
         }
+        Ok(writer)
+    }
+
+    /// Forget the exact binding the person reviewed, without opening a mirror.
+    pub fn forget(store: &Path, expected: &Saved) -> Result<()> {
+        let _writer = Self::reviewed(store, expected)?;
         storage::clear(store)
+    }
+
+    /// An independent, manually supplied fingerprint is mandatory. The
+    /// previous source cannot authorize its own emergency replacement.
+    /// The new history stays separate until the person confirms the swap.
+    fn candidate(
+        home: &Path,
+        expected: &Saved,
+        replacement: &str,
+        reviewed: Option<(u32, &str)>,
+    ) -> Result<(File, State, Replacement)> {
+        let client = Self::local(home)?;
+        if replacement == expected.source || hex::encode(client.source) != replacement {
+            return Err(Error::Changed);
+        }
+        let (writer, mut state) = State::writer(&client.cache, client.source)?;
+        if let Some((edition, digest)) = reviewed {
+            let previous = state.checkpoint().ok_or(Error::Changed)?;
+            if previous.sequence != edition || hex::encode(previous.sha256) != digest {
+                return Err(Error::Changed);
+            }
+        }
+        client.verify(&mut state, &client.cache)?;
+        client.check_live(home)?;
+        let checkpoint = state.checkpoint().ok_or(Error::Changed)?;
+        if checkpoint.sequence <= expected.last_accepted {
+            return Err(Error::Changed);
+        }
+        Ok((
+            writer,
+            state,
+            Replacement {
+                source: replacement.to_owned(),
+                last_accepted: checkpoint.sequence,
+                digest: hex::encode(checkpoint.sha256),
+                public_key: client.publisher_key,
+            },
+        ))
+    }
+
+    pub fn recovery_preview(
+        home: &Path,
+        store: &Path,
+        expected: &Saved,
+        replacement: &str,
+    ) -> Result<Replacement> {
+        let _writer = Self::reviewed(store, expected)?;
+        let (_, _, offer) = Self::candidate(home, expected, replacement, None)?;
+        Ok(offer)
+    }
+
+    /// Revalidate the replacement on the worker, holding both writers.
+    /// Installed packages retain their own publisher and edition pins.
+    pub fn recover(
+        home: &Path,
+        store: &Path,
+        expected: &Saved,
+        replacement: &str,
+        edition: u32,
+        digest: &str,
+    ) -> Result<Saved> {
+        let _writer = Self::reviewed(store, expected)?;
+        let (_fixture, mut state, offer) =
+            Self::candidate(home, expected, replacement, Some((edition, digest)))?;
+        if offer.last_accepted != edition || offer.digest != digest {
+            return Err(Error::Changed);
+        }
+        state.enroll(store)?;
+        state.saved()
     }
 }

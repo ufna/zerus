@@ -3,7 +3,9 @@
 use super::{Change, Error, Packages, MAX_CATALOG_BYTES, WORK};
 use std::path::{Path, PathBuf};
 use tauri::State;
-use zerus_extension_repository::{Client, Error as RepositoryError, Result, Review, Saved};
+use zerus_extension_repository::{
+    Client, Error as RepositoryError, Replacement, Result, Review, Saved,
+};
 
 fn home() -> Result<PathBuf> {
     std::env::home_dir().ok_or(RepositoryError::Unavailable)
@@ -55,17 +57,62 @@ pub async fn extension_repository_remember(
     .await
 }
 
+fn reviewed(source: String, last_accepted: u32, revision: String) -> Result<Saved> {
+    if !source_id(&source) || !source_id(&revision) || last_accepted == 0 {
+        return Err(RepositoryError::Limits);
+    }
+    Ok(Saved {
+        source,
+        last_accepted,
+        revision,
+    })
+}
+
 #[tauri::command]
 pub async fn extension_repository_forget(
     packages: State<'_, Packages>,
     source: String,
     last_accepted: u32,
+    revision: String,
 ) -> Result<()> {
-    if !source_id(&source) || last_accepted == 0 {
+    let current = reviewed(source, last_accepted, revision)?;
+    background(&packages, move |store| Client::forget(store, &current)).await
+}
+
+#[tauri::command]
+pub async fn extension_repository_recovery_preview(
+    packages: State<'_, Packages>,
+    source: String,
+    last_accepted: u32,
+    revision: String,
+    replacement: String,
+) -> Result<Replacement> {
+    let current = reviewed(source, last_accepted, revision)?;
+    if !source_id(&replacement) {
         return Err(RepositoryError::Limits);
     }
     background(&packages, move |store| {
-        Client::forget(store, &source, last_accepted)
+        Client::recovery_preview(&home()?, store, &current, &replacement)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extension_repository_recover(
+    packages: State<'_, Packages>,
+    source: String,
+    last_accepted: u32,
+    revision: String,
+    replacement: String,
+    edition: u32,
+    digest: String,
+) -> Result<Saved> {
+    let current = reviewed(source, last_accepted, revision)?;
+    if !source_id(&replacement) || !source_id(&digest) || edition == 0 {
+        return Err(RepositoryError::Limits);
+    }
+    background(&packages, move |store| {
+        Client::recover(&home()?, store, &current, &replacement, edition, &digest)
     })
     .await
 }

@@ -200,7 +200,8 @@ function measureSessions(rows: readonly Session[]) {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0, background = 0;
   for (const row of rows) {
     const s = countRow(row), up = online(s);
-    addHeader(header, s, up, computerConnected(s.computer));
+    const connected = up || computerConnected(s.computer);
+    addHeader(header, s, up, connected);
     if (s.parent) parents++;
     // countRow tracks top-level changes. Also track the array length
     // when reconcile updates an existing roster in place.
@@ -208,8 +209,8 @@ function measureSessions(rows: readonly Session[]) {
     if (countedAttention(s, up)) shownAttention++;
     if (!inScope(s, "")) continue;
     all++;
-    if (listedByFilter(s, "active")) active++;
-    if (listedByFilter(s, "attention")) attention++;
+    if (listedByFilter(s, "active", connected)) active++;
+    if (listedByFilter(s, "attention", connected)) attention++;
     if (isWorking(s, up)) working++;
     if (listedByFilter(s, "paused")) paused++;
     if (s.status === "background" && listedByFilter(s, "background")) background++;
@@ -223,7 +224,7 @@ function measureSessions(rows: readonly Session[]) {
 function projectView(id: string) {
   const inputs = createMemo(() => projectRows().get(id)?.blocks ?? []);
   const blocks = createMemo(mapArray(inputs, ({ rows }) => ({
-    totals: countBlocks(rows, measureSessions), choices: choiceBlocks(id, rows),
+    totals: countBlocks(rows, measureSessions, 8), choices: choiceBlocks(id, rows),
   })));
   const totals = createMemo(() => {
     const parts = blocks();
@@ -580,13 +581,36 @@ function choiceBlocks(id: string, rows: readonly Session[]) {
   const parts = [];
   for (let start = 0; start < rows.length; start += 64) {
     const part = rows.slice(start, start + 64);
-    parts.push(createMemo(() => {
-      const filter = stateFilter();
-      return scopeCounts(part.map(countRow), () => id, otherScopes(), s => listedByFilter(s, filter));
+    // On All with no other scopes, only the computer and account binding
+    // can affect these three maps. Membership and project are fixed for the
+    // lifetime of this block. Copy scalars because Solid reconciles in place.
+    let inputs: (string | undefined)[] | undefined;
+    parts.push(createMemo((previous: ReturnType<typeof scopeCounts> | undefined) => {
+      const filter = stateFilter(), scope = otherScopes();
+      const counted = part.map(countRow);
+      if (filter === "all" && !scope.machines.length && !scope.accounts.length && !scope.folder) {
+        let same = !!inputs;
+        inputs ??= new Array(counted.length * 5);
+        let i = 0;
+        for (const row of counted) {
+          if (inputs[i] !== row.computer || inputs[i + 1] !== row.cmd || inputs[i + 2] !== row.accountProvider ||
+              inputs[i + 3] !== row.accountId || inputs[i + 4] !== row.accountHome) {
+            inputs[i] = row.computer;
+            inputs[i + 1] = row.cmd;
+            inputs[i + 2] = row.accountProvider;
+            inputs[i + 3] = row.accountId;
+            inputs[i + 4] = row.accountHome;
+            same = false;
+          }
+          i += 5;
+        }
+        if (same && previous) return previous;
+      } else inputs = undefined;
+      return scopeCounts(counted, () => id, scope, s => listedByFilter(s, filter));
     }, undefined, {
       // A heartbeat rarely changes a choice. Leave the other blocks and
       // the chooser totals alone when this block still counts the same.
-      equals: (a, b) => sameEntries(a.machine, b.machine) && sameEntries(a.project, b.project) && sameEntries(a.account, b.account),
+      equals: (a, b) => a === b || (sameEntries(a.machine, b.machine) && sameEntries(a.project, b.project) && sameEntries(a.account, b.account)),
     }));
   }
   return parts;

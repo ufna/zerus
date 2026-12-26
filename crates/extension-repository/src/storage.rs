@@ -1,5 +1,6 @@
 //! Each fixture or saved source uses one non-blocking writer and one
 //! atomic checkpoint for repository metadata and publisher history.
+mod ledger;
 use super::{Error, Result};
 use crate::metadata::History;
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,8 @@ pub(super) fn read(path: &Path, max: usize) -> Result<Vec<u8>> {
 #[serde(deny_unknown_fields)]
 pub(super) struct State {
     pub source: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enrollment: Option<[u8; 16]>,
     pub history: History,
     #[serde(deserialize_with = "Option::deserialize")]
     last: Option<(u32, [u8; 32])>,
@@ -141,6 +144,7 @@ impl State {
         let state = if new && missing {
             let state = Self {
                 source,
+                enrollment: None,
                 history: History::default(),
                 last: None,
             };
@@ -159,7 +163,22 @@ impl State {
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        Disk::save(dir, Some(self))
+        if self.enrollment.is_some() {
+            ledger::publish(dir, Some(self))
+        } else {
+            Disk::save(dir, Some(self))
+        }
+    }
+
+    pub fn enroll(&mut self, dir: &Path) -> Result<()> {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|_| Error::Storage)?;
+        self.enrollment = Some(nonce);
+        self.save(dir)
+    }
+
+    pub fn revision(&self) -> Result<String> {
+        Disk::checksum(Some(self))
     }
 
     pub fn checkpoint(&self) -> Option<CatalogCheckpoint> {
@@ -175,8 +194,12 @@ impl Disk {
     fn read(dir: &Path) -> Result<Option<State>> {
         private_directory(dir)?;
         let data = read(&dir.join("state.json"), MAX_STATE)?;
-        let disk: Disk = serde_json::from_slice(&data).map_err(|_| Error::Storage)?;
-        if disk.schema != 1
+        Self::decode(&data)
+    }
+
+    fn decode(data: &[u8]) -> Result<Option<State>> {
+        let disk: Disk = serde_json::from_slice(data).map_err(|_| Error::Storage)?;
+        if !matches!(disk.schema, 1 | 2)
             || disk
                 .state
                 .as_ref()
@@ -206,59 +229,16 @@ impl Disk {
         if bytes.len() > MAX_STATE {
             return Err(Error::Storage);
         }
-        let mut pending = tempfile::NamedTempFile::new_in(dir).map_err(|_| Error::Storage)?;
-        pending.write_all(&bytes).map_err(|_| Error::Storage)?;
-        pending.as_file().sync_all().map_err(|_| Error::Storage)?;
-        pending
-            .persist(dir.join("state.json"))
-            .map_err(|_| Error::Storage)?;
-        File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|_| Error::Storage)
+        ledger::replace(dir, "state.json", &bytes)
     }
 }
 
 pub(super) fn clear(dir: &Path) -> Result<()> {
-    Disk::save(dir, None)
+    ledger::publish(dir, None)
 }
 
-/// Keep the lock in the application-owned parent. Either missing half of
-/// an initialized store is a recovery error, never a new unpinned source.
 pub(super) fn binding(dir: &Path, initialize: bool) -> Result<Option<(File, Option<State>)>> {
-    let parent = dir.parent().ok_or(Error::Storage)?;
-    let name = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or(Error::Storage)?;
-    let witness = parent.join(format!(".{name}.writer.lock"));
-    validate_parent(parent)?;
-    if let Some(writer) = existing_writer(&witness)? {
-        let state = Disk::read(dir)?;
-        if state.as_ref().is_some_and(|s| s.last.is_none()) {
-            return Err(Error::Storage);
-        }
-        return Ok(Some((writer, state)));
-    }
-    if !matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        return Err(Error::Storage);
-    }
-    if !initialize {
-        return Ok(None);
-    }
-    let writer = create_writer(&witness)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir)
-            .map_err(|_| Error::Storage)?;
-    }
-    clear(dir)?;
-    File::open(parent)
-        .and_then(|f| f.sync_all())
-        .map_err(|_| Error::Storage)?;
-    Ok(Some((writer, None)))
+    ledger::open(dir, initialize)
 }
 
 #[cfg(unix)]

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
+import exampleText from "../../../extensions/examples/catalogs/kiln.json?raw";
 import * as bridge from "../../../bridge";
 import { extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { packages, type InstalledPackage, type PackageChange, type PackageSnapshot } from "../../../extensions/packages";
@@ -242,6 +243,28 @@ it("routes personal files through the existing importers and prevents a late kit
   await vi.waitFor(() => expect(search().value).toBe("studio.fleet-review"));
   expect(host.querySelector(".pkg-installed")?.textContent).toContain("Disabled");
   expect(writes.map(w => w.action)).toEqual(["install"]);
+});
+
+it("checks the bundled author trial on demand and never labels an imported copy as bundled", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  expect(ipc.invoke.mock.calls.some(([name]) => name === "extension_catalog_preview")).toBe(false);
+  ipc.invoke.mockResolvedValueOnce(JSON.parse(exampleText));
+  click(host, "Open example catalog");
+  await vi.waitFor(() => expect(host.querySelector('[data-file-package="kiln.batch-watch"]')).toBeTruthy());
+  expect(ipc.invoke).toHaveBeenCalledWith("extension_catalog_preview", { text: exampleText });
+  const panel = host.querySelector(".ec-file")!;
+  expect(panel.getAttribute("aria-label")).toBe("Example catalog");
+  expect(panel.textContent).toContain("Publisher unverified");
+  expect(panel.textContent).toContain("Batch Watch");
+  expect(panel.textContent).toContain("1.0.0");
+  expect(panel.textContent).toContain("1.1.0");
+  click(host, "Close catalog");
+  ipc.invoke.mockResolvedValueOnce(JSON.parse(exampleText));
+  paste(exampleText);
+  await vi.waitFor(() => expect(host.querySelector(".ec-file")?.getAttribute("aria-label")).toBe("Catalog from file"));
+  expect(host.querySelector(".ec-file")!.textContent).not.toContain("Batch Watch");
+  expect(writes).toEqual([]);
 });
 
 it("reviews a pasted catalog once, searches locally and confirms an exact disabled install before enabling", async () => {
@@ -641,15 +664,16 @@ it("shows both keys and binds explicit handover approval to the new key and orig
 });
 
 const fingerprint = "ef56".repeat(16);
+const revision = "cd67".repeat(16);
 async function enterRepository() {
   filter("catalog").click();
   click(host, "Test repository…");
   await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(false));
 }
-function repositoryResponse(sequence: number, file: object = catalog, saved = false) {
+function repositoryResponse(sequence: number, file: object = catalog, saved = false, currentRevision = revision) {
   const { text, response } = numbered(sequence, file);
   const proof = { text, publicKey: publisherKey };
-  ipc.invoke.mockResolvedValueOnce({ ...proof, source: fingerprint, saved }).mockResolvedValueOnce(response);
+  ipc.invoke.mockResolvedValueOnce({ ...proof, source: fingerprint, revision: currentRevision, saved }).mockResolvedValueOnce(response);
   return proof;
 }
 
@@ -664,7 +688,7 @@ it.each(["macos", "windows"])("offers the developer repository only on supported
 it("shows a saved source offline and forgets only the confirmed source and edition, keeping installed packages", async () => {
   const copy = installed("orbit.sample");
   const writes = await mount([copy]);
-  const saved = { source: fingerprint, lastAccepted: 8 };
+  const saved = { source: fingerprint, lastAccepted: 8, revision };
   ipc.invoke.mockResolvedValueOnce(saved);
   await enterRepository();
   const panel = host.querySelector(".ec-repository")!;
@@ -673,6 +697,7 @@ it("shows a saved source offline and forgets only the confirmed source and editi
   expect([...panel.querySelectorAll("details code")].map(node => node.textContent)).toEqual([
     "bash crates/extension-contract/repository-lab/run.sh serve",
     "bash crates/extension-contract/repository-lab/run.sh serve-saved",
+    "bash crates/extension-contract/repository-lab/run.sh serve-recovery",
   ]);
   click(panel, "Forget source…");
   expect(panel.textContent).toContain("local verification history. Installed packages stay on this computer.");
@@ -712,7 +737,7 @@ it("asks to compare the server fingerprint before saving and requires a new revi
   click(source, "Cancel");
   expect(ipc.invoke).toHaveBeenCalledTimes(4);
   click(source, "Remember source…");
-  const saved = { source: fingerprint, lastAccepted: 8 };
+  const saved = { source: fingerprint, lastAccepted: 8, revision };
   let finish!: (value: typeof saved) => void;
   ipc.invoke.mockReturnValueOnce(new Promise<typeof saved>(resolve => { finish = resolve; }));
   const confirm = source.querySelector<HTMLButtonElement>(".primary")!;
@@ -745,7 +770,7 @@ it("ignores late local status after cancel and requires a fresh status after an 
   click(host, "Test repository…");
   expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(true);
   click(host, "Cancel");
-  const saved = { source: fingerprint, lastAccepted: 8 };
+  const saved = { source: fingerprint, lastAccepted: 8, revision };
   ipc.invoke.mockResolvedValueOnce(saved);
   await enterRepository();
   deliver(null);
@@ -772,7 +797,7 @@ it.each([
   { sequence: 9, saved: true, source: "efab".repeat(16) },
 ])("refuses a preview that conflicts with the saved source or edition (%#)", async ({ sequence, saved, source }) => {
   const writes = await mount();
-  ipc.invoke.mockResolvedValueOnce({ source, lastAccepted: 8 });
+  ipc.invoke.mockResolvedValueOnce({ source, lastAccepted: 8, revision });
   await enterRepository();
   repositoryResponse(sequence, catalog, saved);
   click(host, "Open repository");
@@ -780,6 +805,167 @@ it.each([
   expect(listing()).toBeNull();
   expect(host.querySelector(".ec-repository .ec-key code")?.textContent).toBe(source);
   expect(writes).toEqual([]);
+});
+
+const remembered = { source: fingerprint, lastAccepted: 41, revision };
+const replacement = "ac".repeat(32);
+const digest = "bc".repeat(32);
+const replacementPreview = { source: replacement, lastAccepted: 42, publicKey: nextKey, digest };
+const replacementInput = () => host.querySelector<HTMLInputElement>('.ec-recovery input[aria-label="New source fingerprint"]')!;
+async function beginRecovery() {
+  ipc.invoke.mockResolvedValueOnce(remembered);
+  await enterRepository();
+  expect(host.querySelector(".ec-repository")?.textContent).not.toContain("Recover source…");
+  ipc.invoke.mockRejectedValueOnce("changed");
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository")?.textContent).toContain("Recover source…"));
+  click(host, "Recover source…");
+}
+
+it("offers recovery only for a changed remembered source, never for a missing server or an unbound preview", async () => {
+  await mount();
+  await enterRepository();
+  ipc.invoke.mockRejectedValueOnce("changed");
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")).toBeTruthy());
+  expect(host.querySelector(".ec-repository")?.textContent).not.toContain("Recover source…");
+  click(host, "Cancel");
+  ipc.invoke.mockResolvedValueOnce(remembered);
+  await enterRepository();
+  ipc.invoke.mockRejectedValueOnce("unavailable");
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")).toBeTruthy());
+  expect(host.querySelector(".ec-repository")?.textContent).not.toContain("Recover source…");
+  expect(host.querySelector(".ec-repository")?.textContent).toContain("Forget source…");
+});
+
+it("requires a manual fingerprint and distinct confirmations while preserving installed publisher bindings", async () => {
+  const copy = { ...installed("orbit.sample"), publisherKey, publisherSequence: 41 };
+  const writes = await mount([copy]);
+  await beginRecovery();
+  const input = replacementInput();
+  expect(input.value).toBe("");
+  expect(host.querySelector(".ec-recovery")?.textContent).toContain("original signing keys are lost");
+  const check = host.querySelector<HTMLButtonElement>(".ec-recovery .primary")!;
+  for (const bad of [fingerprint, "", replacement.toUpperCase(), replacement.slice(1), replacement + "0"]) {
+    field(input, bad);
+    expect(check.disabled).toBe(true);
+  }
+  field(input, replacement);
+  expect(check.disabled).toBe(false);
+  expect(ipc.invoke.mock.calls).toEqual([
+    ["extension_packages_list"], ["extension_repository_status"], ["extension_repository_preview"],
+  ]);
+  let present!: (result: typeof replacementPreview) => void;
+  ipc.invoke.mockReturnValueOnce(new Promise<typeof replacementPreview>(resolve => { present = resolve; }));
+  check.click();
+  check.click();
+  expect(input.disabled).toBe(true);
+  expect(host.querySelector(".ec-recovery")?.textContent).not.toContain("Replace saved source");
+  present(replacementPreview);
+  await vi.waitFor(() => expect(host.querySelector(".ec-recovery")?.textContent).toContain("Replace saved source"));
+  const panel = host.querySelector(".ec-repository")!;
+  expect([...panel.querySelectorAll(".ec-source code")].map(node => node.textContent)).toEqual([
+    fingerprint, replacement, nextKey, digest,
+  ]);
+  expect(panel.textContent).toContain("Last accepted edition 41");
+  expect(panel.textContent).toContain("Edition 42");
+  expect(panel.textContent).toContain("A different publisher cannot update them.");
+  expect(ipc.invoke.mock.calls.slice(3)).toStrictEqual([
+    ["extension_repository_recovery_preview", { ...remembered, replacement }],
+  ]);
+  const accepted = { source: replacement, lastAccepted: 42, revision: "ae".repeat(32) };
+  let finish!: (result: typeof accepted) => void;
+  ipc.invoke.mockReturnValueOnce(new Promise<typeof accepted>(resolve => { finish = resolve; }));
+  const confirm = panel.querySelector<HTMLButtonElement>(".ec-recovery .danger")!;
+  confirm.click();
+  confirm.click();
+  expect(panel.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
+  expect(panel.querySelector(".ec-recovery")).toBeNull();
+  finish(accepted);
+  await vi.waitFor(() => expect(panel.querySelector(".ec-key code")?.textContent).toBe(replacement));
+  expect(panel.textContent).toContain("Last accepted edition 42");
+  expect(panel.textContent).not.toContain("Recover source…");
+  expect(ipc.invoke.mock.calls.slice(4)).toStrictEqual([
+    ["extension_repository_recover", { ...remembered, replacement, edition: 42, digest }],
+  ]);
+  expect(packages.snapshot()?.packages).toStrictEqual([copy]);
+  expect(writes).toEqual([]);
+});
+
+it("drops a late replacement on cancel or navigation and never carries an old confirmation into the next check", async () => {
+  await mount();
+  await beginRecovery();
+  for (const leave of [false, true]) {
+    let present!: (result: typeof replacementPreview) => void;
+    ipc.invoke.mockReturnValueOnce(new Promise<typeof replacementPreview>(resolve => { present = resolve; }));
+    field(replacementInput(), replacement);
+    click(host, "Check replacement");
+    if (leave) {
+      filter("providers").click();
+      filter("catalog").click();
+      await beginRecovery();
+    } else {
+      click(host, "Cancel");
+      click(host, "Recover source…");
+    }
+    present(replacementPreview);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(replacementInput().value).toBe("");
+    expect(host.querySelector(".ec-recovery")?.textContent).not.toContain("Replace saved source");
+  }
+  field(replacementInput(), replacement);
+  ipc.invoke.mockResolvedValueOnce(replacementPreview);
+  click(host, "Check replacement");
+  await vi.waitFor(() => expect(host.querySelector(".ec-recovery .danger")).toBeTruthy());
+  click(host, "Cancel");
+  click(host, "Recover source…");
+  expect(replacementInput().value).toBe("");
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_repository_recover")).toHaveLength(0);
+});
+
+it("refuses a replayed edition and blocks reuse of a rejected recovery confirmation", async () => {
+  await mount();
+  await beginRecovery();
+  field(replacementInput(), replacement);
+  ipc.invoke.mockResolvedValueOnce({ ...replacementPreview, lastAccepted: 41 });
+  click(host, "Check replacement");
+  await vi.waitFor(() => expect(host.querySelector(".ec-recovery [role=alert]")?.textContent).toContain("later edition"));
+  expect(host.querySelector(".ec-recovery .danger")).toBeNull();
+  ipc.invoke.mockResolvedValueOnce(replacementPreview);
+  click(host, "Check replacement");
+  await vi.waitFor(() => expect(host.querySelector(".ec-recovery .danger")).toBeTruthy());
+  ipc.invoke.mockRejectedValueOnce("changed");
+  click(host, "Replace saved source");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")?.textContent).toContain("source changed"));
+  expect(host.querySelector(".ec-repository .ec-source")).toBeNull();
+  expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(true);
+  expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "extension_packages_list", "extension_repository_status", "extension_repository_preview",
+    "extension_repository_recovery_preview", "extension_repository_recovery_preview", "extension_repository_recover",
+  ]);
+});
+
+it("reads the new local revision before offering Forget after revocation at the same edition", async () => {
+  await mount();
+  ipc.invoke.mockResolvedValueOnce(remembered);
+  await enterRepository();
+  const reviewedRevision = "ad".repeat(32);
+  repositoryResponse(41, catalog, true, reviewedRevision);
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  const revoked = { ...remembered, revision: "bd".repeat(32) };
+  ipc.invoke.mockRejectedValueOnce("delegation").mockResolvedValueOnce(revoked);
+  click(host, "Refresh repository");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")).toBeTruthy());
+  expect(ipc.invoke.mock.calls.at(-1)).toStrictEqual(["extension_repository_status"]);
+  click(host, "Forget source…");
+  ipc.invoke.mockRejectedValueOnce("changed");
+  click(host, "Forget source");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")?.textContent).toContain("source changed"));
+  expect(ipc.invoke.mock.calls.at(-1)).toStrictEqual([
+    "extension_repository_forget", revoked,
+  ]);
 });
 
 it("opens the test repository only on request, preserves signed proof and confirms install and enable separately", async () => {
@@ -890,11 +1076,11 @@ it("drops a cancelled repository response before signature review and ignores a 
   click(host, "Open repository");
   click(host.querySelector(".ec-repository")!, "Cancel");
   await enterRepository();
-  deliver({ text, publicKey: publisherKey, source: fingerprint, saved: false });
+  deliver({ text, publicKey: publisherKey, source: fingerprint, revision, saved: false });
   await new Promise(done => setTimeout(done, 0));
   expect(ipc.invoke).toHaveBeenCalledTimes(4);
   let finish!: (value: object) => void;
-  ipc.invoke.mockResolvedValueOnce({ text, publicKey: publisherKey, source: fingerprint, saved: false }).mockReturnValueOnce(new Promise(done => { finish = done; }));
+  ipc.invoke.mockResolvedValueOnce({ text, publicKey: publisherKey, source: fingerprint, revision, saved: false }).mockReturnValueOnce(new Promise(done => { finish = done; }));
   click(host, "Open repository");
   await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledTimes(6));
   filter("providers").click();

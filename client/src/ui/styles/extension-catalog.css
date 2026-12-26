@@ -51,10 +51,13 @@
     user-select: all;
   }
   .ec-repository details code { display: block; overflow-wrap: anywhere; }
-  .ec-source {
+  .ec-source, .ec-recovery {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
+  }
+  .ec-recovery input { min-width: 0; width: 100%; }
+  .ec-source {
     border-block-end: 1px solid var(--z-color-border);
     padding-bottom: 10px;
   }

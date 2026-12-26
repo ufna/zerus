@@ -4,8 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
 import {
-  catalogBlockReason, forgetRepository, MAX_CATALOG_BYTES, readCatalogFile, readRepositoryCatalog,
-  rememberRepository, repositoryStatus, withdrawalMatches, withdrawalState,
+  catalogBlockReason, forgetRepository, MAX_CATALOG_BYTES, previewRecovery, readCatalogFile, readRepositoryCatalog,
+  recoverRepository, rememberRepository, repositoryStatus, withdrawalMatches, withdrawalState,
 } from "./catalogFile";
 import { extensionCatalog } from "./extensionCatalog";
 import type { PackageManifest, PackagePreview, PackageSnapshot } from "./packages";
@@ -29,6 +29,7 @@ const publicKey = "ab12".repeat(16);
 const signed = JSON.stringify({ schema: 1, kind: "zerus-signed-catalog", catalog, signature: "c".repeat(128) }, null, 2);
 const nextKey = "cd34".repeat(16);
 const source = "ef56".repeat(16);
+const revision = "cd67".repeat(16);
 const edition = { sequence: 10, issuedAt: 1_800_000_000, expiresAt: 1_800_086_400 };
 const numbered = JSON.stringify({
   schema: 2, kind: "zerus-signed-catalog", catalog, ...edition, signature: "c".repeat(128),
@@ -348,7 +349,7 @@ it("requires the same publisher binding on withdrawals for both installed and ro
 
 it("binds only the native repository result, after independently verifying the exact signed input", async () => {
   const invoke = setup();
-  const raw = { text: numbered, publicKey, source, saved: false };
+  const raw = { text: numbered, publicKey, source, revision, saved: false };
   vi.spyOn(Date, "now").mockReturnValue(edition.issuedAt * 1000);
   invoke.mockResolvedValueOnce(raw).mockResolvedValue({ ...catalog, edition });
   const result = await readRepositoryCatalog();
@@ -370,15 +371,16 @@ it("binds only the native repository result, after independently verifying the e
 
 it("reads only the saved source and exact floor locally, rejecting malformed or ambiguous state", async () => {
   const invoke = setup();
-  const saved = { source, lastAccepted: edition.sequence };
+  const saved = { source, lastAccepted: edition.sequence, revision };
   invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(saved);
   expect(await repositoryStatus()).toBeNull();
   const result = await repositoryStatus();
   expect(result).toStrictEqual(saved);
   expect(Object.isFrozen(result)).toBe(true);
   for (const bad of [undefined, [], {}, { source }, { ...saved, source: source.toUpperCase() },
+    { source, lastAccepted: edition.sequence }, { ...saved, revision: revision.toUpperCase() }, { ...saved, revision: null },
     { ...saved, source: source.slice(1) }, { ...saved, text: numbered },
-    ...[0, -1, 0.1, "10", 2 ** 32].map(lastAccepted => ({ source, lastAccepted })),
+    ...[0, -1, 0.1, "10", 2 ** 32].map(lastAccepted => ({ source, lastAccepted, revision })),
   ]) {
     invoke.mockResolvedValueOnce(bad);
     await expect(repositoryStatus()).rejects.toBe("storage");
@@ -400,8 +402,8 @@ it("reads only the saved source and exact floor locally, rejecting malformed or 
 it("remembers only a reviewed test source and carries the saved binding into later package proofs", async () => {
   vi.spyOn(Date, "now").mockReturnValue(edition.issuedAt * 1000);
   const invoke = setup();
-  const raw = { source, text: numbered, publicKey, saved: false };
-  const saved = { source, lastAccepted: edition.sequence };
+  const raw = { source, text: numbered, publicKey, revision, saved: false };
+  const saved = { source, lastAccepted: edition.sequence, revision };
   invoke.mockResolvedValueOnce(raw).mockResolvedValueOnce({ ...catalog, edition }).mockResolvedValueOnce(saved);
   const file = await readRepositoryCatalog();
   expect(await rememberRepository(file)).toStrictEqual(saved);
@@ -412,6 +414,7 @@ it("remembers only a reviewed test source and carries the saved binding into lat
   }
   invoke.mockResolvedValueOnce({ ...raw, saved: true }).mockResolvedValue({ ...catalog, edition });
   const bound = await readRepositoryCatalog();
+  expect(bound.repositoryRevision).toBe(revision);
   expect(bound.repositoryProof).toStrictEqual({
     text: numbered, publicKey, repository: true, repositorySource: source, repositorySaved: true,
   });
@@ -423,11 +426,63 @@ it("remembers only a reviewed test source and carries the saved binding into lat
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it("binds both recovery checks to the saved revision and the write to the reviewed catalog digest", async () => {
+  const invoke = setup();
+  const saved = { source, lastAccepted: 41, revision };
+  const replacement = "ac".repeat(32);
+  const digest = "bc".repeat(32);
+  const verified = { source: replacement, lastAccepted: 42, digest, publicKey: nextKey };
+  const accepted = { source: replacement, lastAccepted: 42, revision: "ae".repeat(32) };
+  invoke.mockResolvedValueOnce(verified).mockResolvedValueOnce(accepted);
+  const review = await previewRecovery(saved, replacement);
+  expect(review).toStrictEqual(verified);
+  expect(Object.isFrozen(review)).toBe(true);
+  expect(await recoverRepository(saved, review)).toStrictEqual(accepted);
+  expect(invoke.mock.calls.map(call => call.slice(0, 2))).toStrictEqual([
+    ["extension_repository_recovery_preview", { ...saved, replacement }],
+    ["extension_repository_recover", { ...saved, replacement, edition: 42, digest }],
+  ]);
+  for (const bad of [{ ...accepted, lastAccepted: 43 }, { ...accepted, source }]) {
+    invoke.mockResolvedValueOnce(bad);
+    await expect(recoverRepository(saved, review)).rejects.toBe("changed");
+  }
+  invoke.mockResolvedValueOnce({ ...accepted, revision: "" });
+  await expect(recoverRepository(saved, review)).rejects.toBe("storage");
+});
+
+it("never guesses the replacement and rejects malformed, mismatched and replayed recovery offers", async () => {
+  const invoke = setup();
+  const saved = { source, lastAccepted: 41, revision };
+  const replacement = "ac".repeat(32);
+  const verified = { source: replacement, lastAccepted: 42, digest: "bc".repeat(32), publicKey: nextKey };
+  for (const bad of ["", source, replacement.slice(1), replacement.toUpperCase(), replacement + " ", replacement + "0"]) {
+    await expect(previewRecovery(saved, bad)).rejects.toBe("changed");
+  }
+  await expect(previewRecovery({ ...saved, revision: "" }, replacement)).rejects.toBe("storage");
+  await expect(recoverRepository(saved, { ...verified, lastAccepted: 41 })).rejects.toBe("changed");
+  await expect(recoverRepository(saved, { ...verified, digest: "invalid" })).rejects.toBe("publisher");
+  expect(invoke).not.toHaveBeenCalled();
+  for (const bad of [null, {}, { ...verified, revision }, { ...verified, publicKey: "bad" },
+    { ...verified, digest: verified.digest.toUpperCase() }, { ...verified, lastAccepted: 42.5 },
+    { ...verified, lastAccepted: 2 ** 32 }, { ...verified, lastAccepted: 0 },
+  ]) {
+    invoke.mockResolvedValueOnce(bad);
+    await expect(previewRecovery(saved, replacement)).rejects.toBe("publisher");
+  }
+  for (const bad of [{ source }, { source: nextKey }, { lastAccepted: 40 }, { lastAccepted: 41 }]) {
+    invoke.mockResolvedValueOnce({ ...verified, ...bad });
+    await expect(previewRecovery(saved, replacement)).rejects.toBe("changed");
+  }
+  expect(invoke.mock.calls.every(([cmd]) => cmd === "extension_repository_recovery_preview")).toBe(true);
+});
+
 it("refuses malformed repository IPC and superseded results before any second command", async () => {
   const invoke = setup();
-  const raw = { text: numbered, publicKey, source, saved: false };
+  const raw = { text: numbered, publicKey, source, revision, saved: false };
   for (const invalid of [
     null, {}, [], { text: numbered }, { text: numbered, publicKey }, { ...raw, saved: "false" },
+    { text: numbered, publicKey, source, saved: false }, { ...raw, revision: revision.toUpperCase() },
+    { ...raw, revision: 1 }, { ...raw, revision: revision.slice(1) },
     { ...raw, source: source.toUpperCase() }, { ...raw, source: source.slice(1) }, { ...raw, saved: null },
     { ...raw, publicKey: "" }, { ...raw, publicKey: publicKey.toUpperCase() },
     { ...raw, text: 10 }, { ...raw, text: "é".repeat(MAX_CATALOG_BYTES) }, { ...raw, text: "" },
@@ -453,13 +508,13 @@ it("requires a current orbit edition with no handover and never retries a refuse
     { ...catalog, edition: { ...edition, nextKey } },
     { ...catalog, edition, namespace: "nova", packages: [preview("nova.tool", "1.0.0")], withdrawn: [] },
   ]) {
-    invoke.mockClear().mockResolvedValueOnce({ text: numbered, publicKey, source, saved: false }).mockResolvedValueOnce(response);
+    invoke.mockClear().mockResolvedValueOnce({ text: numbered, publicKey, source, revision, saved: false }).mockResolvedValueOnce(response);
     await expect(readRepositoryCatalog()).rejects.toBe("publisher");
     expect(invoke).toHaveBeenCalledTimes(2);
   }
   for (const instant of [edition.issuedAt * 1000 - 1, edition.expiresAt * 1000]) {
     now.mockReturnValue(instant);
-    invoke.mockResolvedValueOnce({ text: numbered, publicKey, source, saved: false }).mockResolvedValueOnce({ ...catalog, edition });
+    invoke.mockResolvedValueOnce({ text: numbered, publicKey, source, revision, saved: false }).mockResolvedValueOnce({ ...catalog, edition });
     await expect(readRepositoryCatalog()).rejects.toBe("expired");
   }
   for (const error of ["unavailable", "metadata", "publisher", "limits", "delegation", "download", "storage", "busy", "changed"]) {
