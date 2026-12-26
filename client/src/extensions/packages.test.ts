@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import activity from "./examples/activity.json";
 import grouped from "./examples/activity-groups.json";
 import { activityKinds } from "./activityRules";
@@ -21,7 +21,7 @@ const change = { revision: 1, action: "remove" as const, id: sample.id, current:
 const disposals: (() => void)[] = [];
 afterEach(() => disposals.splice(0).forEach(dispose => dispose()));
 
-function setup() {
+function setup(view?: Window) {
   let notify!: () => void;
   const off = vi.fn();
   const port = {
@@ -31,7 +31,7 @@ function setup() {
     change: vi.fn<PackagePort["change"]>().mockResolvedValue(empty),
     preview: vi.fn<PackagePort["preview"]>().mockResolvedValue(preview),
   };
-  const store = createPackages(port);
+  const store = createPackages(port, view);
   function mount() {
     return createRoot(dispose => {
       disposals.push(dispose);
@@ -152,6 +152,117 @@ it("releases a late subscription and never issues desktop reads in a browser", a
   await vi.waitFor(() => expect(off).toHaveBeenCalledOnce());
   expect(port.listen).toHaveBeenCalledOnce();
   expect(port.list).not.toHaveBeenCalled();
+});
+
+describe("out-of-process package changes", () => {
+  const focus = () => window.dispatchEvent(new CustomEvent("focus", { detail: empty }));
+  const visibility = () => document.dispatchEvent(new Event("visibilitychange"));
+  const settle = () => vi.advanceTimersByTimeAsync(250);
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("coalesces focus and visibility for all viewers, even with a slow read", async () => {
+    const { port, store, mount, notify, off } = setup(window);
+    const first = mount(), last = mount();
+    await settle();
+    expect(store.snapshot()).toEqual(enabled);
+    let finish!: (value: PackageSnapshot) => void;
+    port.list.mockReturnValueOnce(new Promise(r => finish = r));
+    for (let i = 0; i < 80; i++) { focus(); visibility(); }
+    first();
+    await settle();
+    expect(port.list).toHaveBeenCalledTimes(2);
+    expect(port.listen).toHaveBeenCalledOnce();
+    expect(store.snapshot()).toEqual(enabled);
+    expect(store.diagnostics().pending).toBe(1);
+    port.list.mockResolvedValue({ ...empty, revision: 3 });
+    focus();
+    await settle();
+    notify();
+    expect(port.list).toHaveBeenCalledTimes(2);
+    finish(empty);
+    await settle();
+    expect(store.snapshot()?.revision).toBe(3);
+    expect(port.list).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(port.list).toHaveBeenCalledTimes(3);
+    focus();
+    last();
+    await settle();
+    focus();
+    visibility();
+    await settle();
+    expect(port.list).toHaveBeenCalledTimes(3);
+    expect(port.change).not.toHaveBeenCalled();
+    expect(off).toHaveBeenCalledOnce();
+  });
+
+  it("skips a hidden page, refreshes on visibility alone and rejects an older reply", async () => {
+    const { port, store, mount } = setup(window);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    mount();
+    await settle();
+    focus();
+    hidden.mockReturnValue(true);
+    visibility();
+    await settle();
+    focus();
+    await settle();
+    expect(port.list).toHaveBeenCalledOnce();
+    port.list.mockResolvedValueOnce(empty);
+    hidden.mockReturnValue(false);
+    visibility();
+    await settle();
+    expect(store.snapshot()).toEqual(empty);
+    focus();
+    await settle();
+    expect(port.list).toHaveBeenCalledTimes(3);
+    expect(store.snapshot()).toEqual(empty);
+    await expect(store.change(change)).rejects.toBe("stale");
+    expect(port.change).not.toHaveBeenCalled();
+  });
+
+  it("recovers a failed subscription on return and a failed read while still focused", async () => {
+    const { port, store, mount, notify } = setup(window);
+    port.listen.mockRejectedValueOnce("unavailable");
+    mount();
+    await settle();
+    expect(store.failed()).toBe(true);
+    expect(port.list).not.toHaveBeenCalled();
+    focus();
+    await settle();
+    expect(store.failed()).toBe(false);
+    expect(store.snapshot()).toEqual(enabled);
+    port.list.mockRejectedValueOnce("storage");
+    focus();
+    await settle();
+    expect(store.failed()).toBe(true);
+    expect(store.snapshot()).toBeUndefined();
+    expect(port.listen).toHaveBeenCalledTimes(2);
+    port.list.mockResolvedValue(empty);
+    await notify();
+    await settle();
+    expect(port.listen).toHaveBeenCalledTimes(2);
+    expect(store.failed()).toBe(false);
+    expect(store.snapshot()).toEqual(empty);
+    expect(store.diagnostics().failures).toBe(2);
+  });
+
+  it("does not react to window events for a browser or a port without a window", async () => {
+    const browser = setup(window), isolated = setup();
+    browser.port.supported.mockReturnValue(false);
+    browser.mount();
+    isolated.mount();
+    await settle();
+    focus();
+    visibility();
+    await settle();
+    expect(browser.port.list).not.toHaveBeenCalled();
+    expect(isolated.port.list).toHaveBeenCalledOnce();
+  });
 });
 
 it("never restores stale grants after a remount or an older read", async () => {

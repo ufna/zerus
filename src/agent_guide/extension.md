@@ -46,5 +46,5 @@ Check each exit code. On 1 (invalid input or I/O) or 2 (usage), read JSON stderr
 Use path and hint when present, fix the input and rerun. On 3 the API is too old.
 Inspect output for diagnostics and stop. Never lower minimums to bypass a rejection.
 
-Give the person the manifest, catalog, review and proposal for approval. Keep keys,
-signing, publishing, installation and enabling with the person.
+For delegated signing, publication, installation and activation, run
+hgs guide extension-delivery. Keep private keys outside the conversation.

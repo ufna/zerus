@@ -118,6 +118,35 @@ pub fn run_limited(
     limited(hgs, inv, parent_env, stdout_cap, Pipes::default())
 }
 
+/// One bounded exchange with an explicitly chosen external program. Only
+/// the listed environment is visible. Truncated or incomplete replies are
+/// failures, even if a prefix could parse as a valid receipt.
+pub fn run_isolated_limited(
+    program: &Path,
+    inv: &Invocation,
+    environment: &[(&str, &str)],
+    stdout_cap: usize,
+) -> Result<Exit, TooLarge> {
+    limited(
+        program,
+        inv,
+        environment,
+        stdout_cap,
+        Pipes {
+            clear_environment: true,
+            require_complete: true,
+            stderr_cap: Some(STDERR_CAP),
+            spawn: Some(Box::new(|command, input| {
+                if let Some(parent) = Path::new(command.get_program()).parent() {
+                    command.current_dir(parent.to_owned());
+                }
+                spawn_helper(command, input)
+            })),
+            ..Pipes::default()
+        },
+    )
+}
+
 /// Console-free Windows helper with bounded termination cleanup. A pending
 /// original child remains retained and prevents another helper in this process;
 /// an error never proves physical exit or authorizes replay. Only the supplied

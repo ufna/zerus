@@ -24,7 +24,7 @@ pub(super) fn proof_for(catalog: Catalog, seed: u8) -> Value {
     json!({"publicKey":public, "text":text})
 }
 
-fn signed(text: &str, revision: u64, current: Option<&str>, seed: u8) -> Value {
+pub(super) fn signed(text: &str, revision: u64, current: Option<&str>, seed: u8) -> Value {
     let mut req = package(text, revision, current);
     let entry = Preview::parse(text).unwrap();
     let catalog = Catalog::build("orbit".into(), vec![entry], vec![]).unwrap();
@@ -219,7 +219,7 @@ fn unsigned_kit_cannot_silently_discard_the_pin() {
     );
 }
 
-fn edition_request(
+pub(super) fn edition_request(
     text: &str,
     revision: u64,
     current: Option<&str>,
@@ -234,7 +234,7 @@ fn edition_request(
     request
 }
 
-fn sign_request(
+pub(super) fn sign_request(
     request: &mut Value,
     catalog: Catalog,
     signers: (u8, Option<u8>),
@@ -268,7 +268,7 @@ fn sign_request(
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

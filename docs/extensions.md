@@ -3,6 +3,9 @@
 [Create your first package](extension-author.md) with the installed
 `hgs extension` commands. Generate an example, preview it on synthetic
 sessions, compare permissions and test an upgrade before sharing it.
+You can [delegate a release](extension-author.md#delegate-a-release)
+to an agent. The CLI uses a separate signer, a chosen distribution
+destination and the same native package store as Settings.
 
 Zerus ships trusted built-ins with separate capabilities for desktop
 presentation, Activity processing and provider integration. The host owns

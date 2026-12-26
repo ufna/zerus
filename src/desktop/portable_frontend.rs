@@ -386,6 +386,14 @@ impl PortableScope {
         let images = images_beside(&cli.path)?;
         Self::with_images(images, cli)
     }
+    /// Keep a verified portable app pinned for the entire helper call.
+    pub(crate) fn extension_helper() -> Option<PinnedImage> {
+        let until = Instant::now() + STATUS_TIME;
+        let scope = Self::materialize()?;
+        let binding = scope.refresh()?;
+        scope.closed(&binding.frontend.path, until)
+    }
+
     fn with_images(images: PathBuf, cli: BoundObject) -> Option<Self> {
         let scope = Self {
             images,

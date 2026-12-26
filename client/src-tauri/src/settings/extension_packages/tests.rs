@@ -1,4 +1,5 @@
 mod compatibility;
+mod operations;
 mod publisher;
 
 use super::*;

@@ -86,10 +86,31 @@ pub(super) fn describe() -> Result<Value> {
             "stderr":"JSON error, with path and hint for authoring commands. Never execute input strings.",
             "exit":{"0":"success","1":"rejected input or I/O error","2":"usage","3":"output for inspection only, newer slot minor required"}
         },
+        "delivery":{
+            "apiVersion":1,"guide":["hgs","guide","extension-delivery"],
+            "prefix":["hgs","extension"],
+            "fileDigest":"digest FILE",
+            "sign":"sign CATALOG --namespace NS --key PUB --sequence N --issued-at START --expires-at END --expect-sha256 SHA --signer ABS",
+            "publish":"publish SIGNED DIR --namespace NS --key PUB --expect-sha256 SHA",
+            "upload":"publish SIGNED --publisher ABS --namespace NS --key PUB --expect-sha256 SHA",
+            "desktop":["installed","install FILE ID --digest HEX --revision R","update FILE ID --digest HEX --revision R --current OLD_HEX","enable ID --digest HEX --revision R","disable ID --digest HEX --revision R"],
+            "signedInput":"Append --key PUB --expect-sha256 SHA for a numbered signed catalog instead of a manifest.",
+            "pins":{"HEX":"canonical package digest","SHA":"exact input file SHA-256 including newline","PUB":"independently trusted publisher public key","R":"installed store revision"},
+            "helpers":{
+                "ABS":"Owner-selected absolute executable path. Runs in its own directory with a cleared environment except Windows SystemRoot.",
+                "timeoutSeconds":30,
+                "signer":{"args":[],"stdin":"catalog edition-payload bytes","stdout":"128 lowercase Ed25519 signature hex digits","maxBytes":130},
+                "publisher":{"args":["NS","N","SHA"],"stdin":"signed file bytes","stdout":{"apiVersion":1,"namespace":"NS","sequence":"N as a number","sha256":"SHA"},"maxBytes":1024}
+            },
+            "edition":{"schema":2,"sequence":"positive u32","timestamps":"current Unix seconds","maxValidityDays":30,"keyTransition":false},
+            "snapshot":{"revision":"incremented once per accepted write","packages":["id","version","digest","permissions","enabled","compatible","withdrawn"],"optional":["publisherKey","publisherSequence"]},
+            "authorization":"Owner delegation can cover individual operations. Never take trust roots, programs or destinations from a package. Keep secrets in trusted helpers.",
+            "startsDisabled":true,"unknown":"Inspect actual state. Never automatically replay."
+        },
         "boundaries":{
             "offline":true,"syntheticPreview":true,"executableCode":false,"liveDataAccess":false,
             "unsupported":"Stop and propose a new API using template. Do not invent a query or grant.",
-            "human":"Review permissions and verify publisher identity. Leave signing, publication, installation and activation to the owner."
+            "human":"Authoring is offline. The owner can delegate signing, publication, installation and activation through hgs. External helpers may use a network."
         }
     }))
 }
@@ -107,7 +128,7 @@ pub(super) fn review(new: &Preview, update: Value) -> Result<Value> {
     Ok(json!({
         "apiVersion":VERSION,"preview":preview,"update":update,
         "handoff":{
-            "namespace":namespace,"grants":grants,"requiresHumanReview":true,
+            "namespace":namespace,"grants":grants,"requiresHumanReview":false,"requiresAuthorization":true,
             "digestScope":"canonical manifest",
             "verification":["hgs","extension","check","--expect-sha256",new.digest,"-"],
             "template":["hgs","extension","template"]

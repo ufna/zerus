@@ -11,6 +11,12 @@ pub(super) struct Notice {
 }
 
 impl Installed {
+    pub(super) fn withdrawn(&self) -> bool {
+        self.advisories
+            .iter()
+            .any(|notice| notice.digest == self.digest)
+    }
+
     fn copy_manifest(&self, digest: &str) -> Option<&super::Manifest> {
         if self.digest == digest {
             return Some(&self.manifest);

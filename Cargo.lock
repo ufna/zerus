@@ -1221,6 +1221,7 @@ dependencies = [
  "cc",
  "chrono",
  "chrono-tz",
+ "ed25519-dalek",
  "fs2",
  "hex",
  "hkdf 0.12.4",
