@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
-import { catalogBlockReason, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
+import { catalogBlockReason, type CatalogFile, type CatalogFileEntry, type UnavailablePackage } from "../../../extensions/catalogFile";
 import type { CatalogEntry, CatalogKit, CatalogPackage } from "../../../extensions/extensionCatalog";
 import { readExtensionKit, type ExtensionKit } from "../../../extensions/extensionKits";
 import { packages } from "../../../extensions/packages";
@@ -12,6 +12,7 @@ import {
   WithdrawalList, type useCatalogFile,
 } from "./CatalogFile";
 import { CatalogPackageAction, PackageImport } from "./ExtensionPackages";
+import { PackageCompatibility, mismatchLabel } from "./PackageCompatibility";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { permissionLabel, statusLabel } from "./ProfilePackages";
 import "../../styles/extension-catalog.css";
@@ -159,13 +160,14 @@ function PackageCard(props: {
 
 export function ExtensionCatalog(props: {
   entries: readonly CatalogEntry[]; showImport: boolean; manage(id: string): void; claimReview: ClaimReview;
-  source: ReturnType<typeof useCatalogFile>; listings: readonly CatalogFileEntry[];
+  source: ReturnType<typeof useCatalogFile>; listings: readonly CatalogFileEntry[]; unavailable: readonly UnavailablePackage[];
 }) {
   const [importing, setImporting] = createSignal(false);
   const source = props.source;
   onCleanup(source.cancelRepository);
   return <section class="extension-catalog" aria-label={tr("Extension catalog")}>
     <h3>{tr("Extension catalog")}</h3>
+    <Show when={packages.supported()}><PackageCompatibility /></Show>
     <Show when={!packages.supported()}><p>{tr("Open the desktop app to manage local packages.")}</p></Show>
     <Show when={packages.supported() && packages.failed()}>
       <div class="ec-contents" role="alert">{tr("Package list unavailable")}
@@ -185,7 +187,7 @@ export function ExtensionCatalog(props: {
         <header class="ec-contents">
           <Icon name="file-text" size={17} />
           <h4>{catalogTitle(file)} <bdi dir="ltr">{file.namespace}</bdi></h4>
-          <span>{tr("Packages in file (%1)", file.packages.length)}</span>
+          <span>{tr("Packages in file (%1)", file.packages.length + (file.unavailable?.length ?? 0))}</span>
           <Show when={file.repository}>
             <button type="button" class="btn small" onClick={() => void source.checkRepository()}>
               {tr("Refresh repository")}
@@ -227,6 +229,14 @@ export function ExtensionCatalog(props: {
         <Show when={file.withdrawn.length}>
           <WithdrawalList entries={file.withdrawn} manage={props.manage} />
         </Show>
+        <For each={props.unavailable}>{row =>
+          <article class="ec-card" data-incompatible-package={row.id}>
+            <header><h4><bdi dir="ltr">{row.id}</bdi> <span class="chip tabular">{row.version}</span></h4>
+              <span class="ec-state">{tr("Newer API required")}</span></header>
+            <p>{mismatchLabel(row)}</p>
+            <div class="ec-key"><code dir="ltr">{row.slot}</code><code dir="ltr">SHA-256 {row.digest}</code></div>
+          </article>
+        }</For>
         <Show when={props.listings.length}>
           <div class="ec-grid">
             <For each={props.listings}>{entry =>

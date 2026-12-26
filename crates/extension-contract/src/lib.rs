@@ -10,10 +10,12 @@ use std::collections::BTreeSet;
 
 mod activity;
 mod catalog;
+mod contracts;
 mod edition;
 mod signed;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
 pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
+pub use contracts::{compatibility, slot_contracts, QueryContract, SlotContract, SlotRequirement};
 pub use edition::{
     verify_catalog_target, verify_signed_catalog, CatalogCheckpoint, CatalogEdition,
     MAX_EDITION_SPAN, MAX_EDITION_TIME,
@@ -63,6 +65,12 @@ pub struct Manifest {
 struct Requires {
     extensions: u32,
     features: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "contracts::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    minimum: Option<Vec<contracts::Minimum>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -109,18 +117,7 @@ pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
         if !label(&item.id) || !ids.insert(&item.id) || queries.contains(&query) {
             return Err(Error::Invalid);
         }
-        let permission = match (slot, query) {
-            (OVERVIEW, "overview.attention/1") => "overview.attention.read/1",
-            (OVERVIEW, "overview.active/1") => "overview.active.read/1",
-            (OVERVIEW, "overview.all/1") => "overview.all.read/1",
-            (OVERVIEW, "overview.offline/1") => "overview.offline.read/1",
-            (VIEW, "sessions.background/1") => "sessions.view.render/1",
-            (INSPECTOR, "session.progress/1") => "session.progress.render/1",
-            (INSPECTOR, "session.subagents/1") => "session.subagents.render/1",
-            (INSPECTOR, "activity.breakdown/1") => "activity.breakdown.render/1",
-            (INSPECTOR, GROUPS) => "activity.groups.render/1",
-            _ => return Err(Error::Incompatible),
-        };
+        let permission = contracts::lookup(slot, query)?.1.permission;
         match (query, &item.rules) {
             (GROUPS, Some(rules)) => rules.validate()?,
             (GROUPS, None) | (_, Some(_)) => return Err(Error::Invalid),
@@ -185,6 +182,18 @@ impl Manifest {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self
+            .slot_requirements()?
+            .iter()
+            .all(SlotRequirement::compatible)
+        {
+            Ok(())
+        } else {
+            Err(Error::Incompatible)
+        }
+    }
+
+    fn validate_declarations(&self) -> Result<()> {
         if self.schema != 1 || self.requires.extensions != 1 {
             return Err(Error::Incompatible);
         }
@@ -209,13 +218,22 @@ impl Manifest {
         serde_json::to_vec(self).map_err(|_| Error::Invalid)
     }
 
+    /// Verify the schema, all grants and version constraints, but permit a
+    /// higher minor for inert storage and catalog signing. Never authorizes use.
+    pub fn declared_digest(&self) -> Result<String> {
+        self.slot_requirements()?;
+        Ok(digest(
+            &serde_json::to_vec(self).map_err(|_| Error::Invalid)?,
+        ))
+    }
+
     pub fn digest(&self) -> Result<String> {
         Ok(digest(&self.canonical_json()?))
     }
 }
 
 impl Preview {
-    pub fn parse(text: &str) -> Result<Self> {
+    fn decode(text: &str) -> Result<Manifest> {
         if text.len() > MAX_BYTES {
             return Err(Error::Limit);
         }
@@ -223,12 +241,25 @@ impl Preview {
         // Value would silently collapse duplicate keys. The shape comparison
         // also excludes serde's positional-array representation of structs.
         let manifest: Manifest = serde_json::from_str(text).map_err(|_| Error::Invalid)?;
-        let digest = manifest.digest()?;
         if serde_json::from_str::<serde_json::Value>(text).map_err(|_| Error::Invalid)?
             != serde_json::to_value(&manifest).map_err(|_| Error::Invalid)?
         {
             return Err(Error::Invalid);
         }
+        Ok(manifest)
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let manifest = Self::decode(text)?;
+        let digest = manifest.digest()?;
+        Ok(Self { manifest, digest })
+    }
+
+    /// Catalogs can carry an authenticated, non-runnable offer. Always
+    /// validate the individual package against this host before admission.
+    pub fn for_catalog(text: &str) -> Result<Self> {
+        let manifest = Self::decode(text)?;
+        let digest = manifest.declared_digest()?;
         Ok(Self { manifest, digest })
     }
 

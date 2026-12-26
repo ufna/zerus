@@ -5,9 +5,13 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
-use zerus_extension_contract::{requirements, Error, Preview, MAX_BYTES};
+use zerus_extension_contract::{
+    compatibility, requirements, slot_contracts, Error, Preview, MAX_BYTES,
+};
 
-const USAGE: &str = "check [--expect-sha256 HEX] <MANIFEST.json|->";
+const USAGE: &str = "check [--expect-sha256 HEX] <MANIFEST.json|->\n\
+                     check --contracts\n\
+                     check --compatibility <MANIFEST.json|->";
 
 // Keep input bytes, path names and OS diagnostics out of error reports.
 #[derive(Serialize)]
@@ -26,7 +30,7 @@ impl From<Error> for Failure {
     }
 }
 
-fn read(input: impl Read) -> Result<Preview, Failure> {
+fn read(input: impl Read) -> Result<String, Failure> {
     let mut bytes = Vec::new();
     input
         .take((MAX_BYTES + 1) as u64)
@@ -35,11 +39,10 @@ fn read(input: impl Read) -> Result<Preview, Failure> {
     if bytes.len() > MAX_BYTES {
         return Err(Error::Limit.into());
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
-    Ok(Preview::parse(text)?)
+    String::from_utf8(bytes).map_err(|_| Error::Invalid.into())
 }
 
-fn load(path: &OsStr) -> Result<Preview, Failure> {
+fn load(path: &OsStr) -> Result<String, Failure> {
     if path == "-" {
         return read(io::stdin().lock());
     }
@@ -65,7 +68,7 @@ fn check(args: &[OsString]) -> Result<Value, Failure> {
         }
         _ => return Err(Failure::Usage),
     };
-    let preview = load(path)?;
+    let preview = Preview::parse(&load(path)?)?;
     if expected.is_some_and(|hex| !hex.eq_ignore_ascii_case(&preview.digest)) {
         return Err(Failure::DigestMismatch);
     }
@@ -80,15 +83,33 @@ fn check(args: &[OsString]) -> Result<Value, Failure> {
     }))
 }
 
+fn print_report(report: impl std::fmt::Display) -> Result<(), Failure> {
+    writeln!(io::stdout().lock(), "{report}").map_err(|_| Failure::Io)
+}
+
+fn run(args: &[OsString]) -> Result<ExitCode, Failure> {
+    match args {
+        [flag] if flag == "--help" => print_report(USAGE)?,
+        [flag] if flag == "--contracts" => {
+            print_report(serde_json::to_value(slot_contracts()).map_err(|_| Failure::Io)?)?;
+        }
+        [flag, path] if flag == "--compatibility" => {
+            let slots = compatibility(&load(path)?)?;
+            print_report(serde_json::to_value(&slots).map_err(|_| Failure::Io)?)?;
+            // A complete diagnostic is still a failed compatibility check.
+            if slots.iter().any(|slot| !slot.compatible()) {
+                return Ok(ExitCode::from(3));
+            }
+        }
+        _ => print_report(check(args)?)?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(4).collect();
-    let result = if matches!(args.as_slice(), [flag] if flag == "--help") {
-        Ok(USAGE.to_owned())
-    } else {
-        check(&args).map(|report| report.to_string())
-    };
-    match result.and_then(|line| writeln!(io::stdout().lock(), "{line}").map_err(|_| Failure::Io)) {
-        Ok(()) => ExitCode::SUCCESS,
+    match run(&args) {
+        Ok(code) => code,
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "{}", json!({ "error": error }));
             if matches!(error, Failure::Usage) {

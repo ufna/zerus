@@ -5,9 +5,10 @@ import activity from "./examples/activity.json";
 import grouped from "./examples/activity-groups.json";
 import { activityKinds } from "./activityRules";
 import sample from "./examples/fleet-review.json";
+import background from "./examples/background.json";
 import inspector from "./examples/inspector.json";
 import {
-  createPackages, MAX_PACKAGE_BYTES, validPublisherKey,
+  createPackages, isSlotMismatch, MAX_PACKAGE_BYTES, validPublisherKey,
   type CatalogProof, type PackageManifest, type PackagePort, type PackageSnapshot,
 } from "./packages";
 import { packageReference } from "./profilePackages";
@@ -40,6 +41,83 @@ function setup() {
   }
   return { port, store, mount, notify: () => notify(), off };
 }
+
+it("preserves absent requirements and validates ordered per-slot minimums without deciding compatibility", async () => {
+  const { port, store } = setup();
+  const original = JSON.stringify(sample);
+  expect(JSON.stringify((await store.preview(original)).manifest)).toBe(original);
+  const first = { slot: "overview.metric/1", minor: 1 }, second = { slot: "sessions.view/1", minor: 65535 };
+  const source = {
+    ...background, contributes: [...background.contributes, sample.contributes[1]],
+    requires: { ...background.requires, features: [...background.requires.features, "overview.offline/1"] },
+    permissions: [...background.permissions, "overview.offline.read/1"],
+  };
+  const withMinimum = (minimum: unknown) => ({
+    ...preview, manifest: { ...source, requires: { ...source.requires, minimum } } as PackageManifest,
+  });
+  for (const minimum of [[first], [second], [first, second]]) {
+    const result = withMinimum(minimum);
+    port.preview.mockResolvedValueOnce(result);
+    expect(await store.preview(JSON.stringify(result.manifest))).toStrictEqual(result);
+  }
+  for (const bad of [null, undefined, {}, [], [null], [first, first], [second, first], [first, second, first],
+    [{ ...first, slot: "session.inspector/1" }], [{ ...first, slot: "overview.attention/1" }],
+    [{ ...first, slot: "overview.metric/2" }], [{ ...first, extra: true }], [{ slot: first.slot }],
+    ...[0, -1, 0.1, 65536, true, "1"].map(minor => [{ ...first, minor }]),
+  ]) {
+    const result = withMinimum(bad);
+    port.preview.mockResolvedValueOnce(result);
+    await expect(store.preview(JSON.stringify(result.manifest))).rejects.toBe("storage");
+  }
+  expect(port.list).not.toHaveBeenCalled();
+  expect(port.change).not.toHaveBeenCalled();
+});
+
+it("recognizes only bounded native slot mismatches in preview errors", async () => {
+  const { port, store } = setup();
+  const reason = { slot: "session.inspector/1", required: 3, supported: 2 };
+  port.preview.mockRejectedValueOnce(reason);
+  await expect(store.preview("{}")).rejects.toBe(reason);
+  expect(isSlotMismatch(reason)).toBe(true);
+  for (const bad of [null, "incompatible", [], {}, { ...reason, extra: true }, { ...reason, slot: "unknown/1" },
+    { ...reason, required: 0 }, { ...reason, required: 2 }, { ...reason, supported: -1 }, { ...reason, required: 65536 },
+  ]) expect(isSlotMismatch(bad)).toBe(false);
+  expect(port.list).not.toHaveBeenCalled();
+});
+
+it("keeps downgrade notices inert and validates each against its own current or rollback manifest", async () => {
+  const { port, store, mount } = setup();
+  const mismatch = { slot: "overview.metric/1", required: 1, supported: 0 };
+  const incompatible = { ...mismatch, wasEnabled: true };
+  const rollbackIncompatible = { slot: "session.inspector/1", required: 3, supported: 2 };
+  const previous = { ...preview, digest: "b".repeat(64), manifest: {
+    ...(inspector as PackageManifest), id: sample.id, version: "0.0.1",
+  } };
+  const disabled = { ...item, enabled: false, previous, incompatible, rollbackIncompatible };
+  port.list.mockResolvedValue({ revision: 1, packages: [disabled] });
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()?.packages).toStrictEqual([disabled]));
+  const compatible = { ...item, previous, rollbackIncompatible };
+  port.list.mockResolvedValue({ revision: 2, packages: [compatible] });
+  await store.refresh();
+  expect(store.snapshot()?.packages).toStrictEqual([compatible]);
+  for (const patch of [
+    { enabled: true }, { incompatible: undefined }, { incompatible: null }, { incompatible: mismatch },
+    { incompatible: { ...incompatible, wasEnabled: 1 } }, { incompatible: { ...incompatible, extra: true } },
+    { incompatible: { ...rollbackIncompatible, wasEnabled: false } }, { previous: null },
+    { rollbackIncompatible: null }, { rollbackIncompatible: mismatch }, { rollbackIncompatible: incompatible },
+    { rollbackIncompatible: { ...rollbackIncompatible, wasEnabled: false } },
+    { previous: { ...previous, incompatible } }, { previous: { ...previous, rollbackIncompatible } },
+    ...[0, 1.5, 65536, "3"].map(required => ({ incompatible: { ...incompatible, required } })),
+    ...[-1, 1, 2, null].map(supported => ({ incompatible: { ...incompatible, supported } })),
+  ]) {
+    port.list.mockResolvedValue({ revision: 3, packages: [{ ...disabled, ...patch }] } as PackageSnapshot);
+    await store.refresh();
+    expect(store.failed()).toBe(true);
+    expect(store.snapshot()).toBeUndefined();
+  }
+  expect(port.change).not.toHaveBeenCalled();
+});
 
 it("shares the listener across readers, coalesces invalidations and discards an invalidated response", async () => {
   const { port, store, mount, notify, off } = setup();

@@ -120,6 +120,49 @@ Before switching to an older build, remove packages that require unsupported
 queries in either their current or their rollback version.
 The desktop also validates disabled packages.
 
+### Inspect slot compatibility
+
+The `/1` in a slot ID is its major version. Each slot has its own minor
+version. Package versions order updates independently. Schema 1 has no
+application version constraint. To inspect the contracts compiled into
+this checker and compare a package against them, run
+
+```sh
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --contracts
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --compatibility - < client/src/extensions/examples/activity.json
+```
+
+`--contracts` prints a JSON array with each `slot`, its supported `minor`
+and its `queries`. Each query lists the first minor that supports it
+(`since`) and its exact `permission`. Overview metrics and the Background
+view currently support 1.0. The inspector supports 1.2. Progress and
+subagents require 1.0, Activity breakdown 1.1 and Activity groups 1.2.
+
+`--compatibility` accepts a file path or `-`. It reports each contributed
+slot once, in first-use order. The Activity example prints
+`[{"slot":"session.inspector/1","required":1,"supported":2}]` and exits
+with status 0. If a valid declaration requires a newer minor, it prints
+the entire array to stdout and exits **3** with empty stderr. Ordinary
+`check` and installation reject that package as `incompatible`. Unknown
+majors, invalid queries and incorrect permissions still fail inspection.
+
+**Omit `requires.minimum` unless needed.** The checker already takes the
+highest `since` among the queries on each slot. To require a higher
+minor explicitly, add `"minimum":[{"slot":"session.inspector/1","minor":2}]`
+inside `requires` in the Activity example. That raises its requirement to
+1.2. A lower declaration cannot weaken the query requirement. Use a
+nonempty array of contributed slots, each at most once in first-use
+order. You may skip slots. Each `minor` must be an integer from 1 to 65535.
+
+Omitting the field preserves existing fingerprints. An explicit minimum
+changes the fingerprint and grants no additional access. Desktops built
+before this field was introduced **cannot load the installed package list**
+if even one current or rollback manifest includes it, including disabled
+packages. Remove affected packages before returning to such a build.
+
 ### Group Activity by event kind
 
 The [grouped Activity example](../../client/src/extensions/examples/activity-groups.json)
@@ -252,6 +295,10 @@ disable or update an installed package.
   A withdrawal-only catalog is valid. Offer at most one version of each
   package. Each ID and version pair and each digest must be unique across
   both arrays.
+* Catalog commands accept valid declarations with higher minor versions
+  for listing, signing and withdrawal. Use the individual package checker
+  to confirm compatibility on the intended host. Unknown interfaces,
+  invalid grants and bad fingerprints invalidate the whole catalog.
 * Use regular local files for `build`. Each input is limited to 65,536
   bytes. The entire catalog is limited to 262,144 bytes, including
   whitespace and any signature envelope. Only `check` accepts `-` for
@@ -405,21 +452,22 @@ first remove the installed package and review a fresh install.
 
 ## Handle a failed check
 
-The checker writes a single error code to standard error, for example
+On input or validation errors the checker writes a single code to standard error, for example
 `{"error":"permissions"}`. It omits paths, file contents and parser details.
 
 | Exit | Code | Check |
 | --- | --- | --- |
-| 2 | `usage` | Supply one path or `-`. An optional `--expect-sha256` takes exactly 64 hexadecimal digits before the path. |
+| 2 | `usage` | Use `--contracts` alone. Other modes take one path or `-`. Use `--compatibility` and `--expect-sha256 HEX` separately. The digest takes exactly 64 hexadecimal digits. |
 | 1 | `io` | Confirm the file is readable and the output stream is open. |
 | 1 | `limit` | Check the byte, contribution, group and event kind limits. |
-| 1 | `invalid` | Check UTF-8, JSON shape, field names, IDs, event kinds, grouping rules and duplicate keys or queries. |
+| 1 | `invalid` | Check UTF-8, JSON shape, field names, IDs, event kinds, grouping rules, minimum declarations and duplicate keys or queries. |
 | 1 | `version` | Check all three numeric version components. |
 | 1 | `incompatible` | Check the schema, extension API version, slots, queries, scope and feature order. |
 | 1 | `permissions` | Match the required permissions exactly, in order. |
 | 1 | `digest_mismatch` | Confirm which version and content you intend to use before changing a pinned fingerprint. |
 
-The catalog tool uses the same exit codes. Run `--example catalog -- --help`
+The catalog tool uses the same error codes. Exit 3 is specific to the
+[`--compatibility` report](#inspect-slot-compatibility). Run `--example catalog -- --help`
 with the Cargo options above for its argument syntax. For `invalid`, also
 check the namespace, unique entries and manifest digests. For signed files,
 confirm the public key independently and check the exact signed payload.

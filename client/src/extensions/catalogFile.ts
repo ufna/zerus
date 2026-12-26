@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { CatalogPackage } from "./extensionCatalog";
 import {
-  checkPreview, validPackageId, validPackageLabel, validPublisherKey, validPublisherSequence,
-  type CatalogProof, type InstalledPackage, type PackagePreview, type PackageSnapshot, type RepositoryProof,
+  checkPreview, isSlotMismatch, projectionPermission, validPackageId, validPackageLabel, validPublisherKey,
+  validPublisherSequence, type CatalogProof, type InstalledPackage, type PackagePreview, type PackageSnapshot,
+  type RepositoryProof, type SlotMismatch,
 } from "./packages";
 import { matchesPackage, packageReference, validVersion, type ProfilePackage } from "./profilePackages";
 
@@ -10,6 +11,7 @@ export const MAX_CATALOG_BYTES = 256 << 10;
 type Pin = { id: string; version: string; digest: string };
 export type CatalogEdition = { sequence: number; issuedAt: number; expiresAt: number; nextKey?: string };
 export type Withdrawal = Pin & { publisherKey?: string; edition?: CatalogEdition };
+export type UnavailablePackage = Pin & SlotMismatch;
 export type CatalogFileEntry = {
   text: string;
   item: PackagePreview;
@@ -25,6 +27,7 @@ export type CatalogFile = {
   publisherKey?: string;
   edition?: CatalogEdition;
   packages: readonly CatalogFileEntry[];
+  unavailable?: readonly UnavailablePackage[];
   withdrawn: readonly Withdrawal[];
 } & ({ repository?: never; repositoryProof?: never; repositoryRevision?: never } |
      { repository: true; repositoryProof: RepositoryProof; repositoryRevision: string });
@@ -35,6 +38,7 @@ type Preview = {
   namespace: string;
   edition?: CatalogEdition;
   packages: PackagePreview[];
+  unavailable?: UnavailablePackage[];
   withdrawn: Pin[];
 };
 
@@ -62,8 +66,7 @@ function checkedEdition(value: CatalogEdition | undefined, publisherKey: string)
 function entry(item: PackagePreview): CatalogFileEntry {
   if (!exact(item, "manifest", "digest")) invalid();
   const { manifest } = checkPreview(item);
-  if (!exact(manifest, "schema", "id", "version", "requires", "contributes", "permissions") ||
-      !exact(manifest.requires, "extensions", "features")) invalid();
+  if (!exact(manifest, "schema", "id", "version", "requires", "contributes", "permissions")) invalid();
   const ids = new Set<string>(), slots = new Set<string>(), queries = new Set<string>();
   const permissions: string[] = [];
   for (const c of manifest.contributes) {
@@ -72,8 +75,7 @@ function entry(item: PackagePreview): CatalogFileEntry {
     ids.add(c.id);
     slots.add(c.slot);
     queries.add(c.query);
-    const capability = c.slot === "sessions.view/1" ? c.slot : c.query;
-    permissions.push(capability.replace("/1", c.slot === "overview.metric/1" ? ".read/1" : ".render/1"));
+    permissions.push(projectionPermission(c.slot, c.query) ?? invalid());
   }
   const features = [...slots, ...queries];
   if (features.length !== manifest.requires.features.length || features.some((v, i) => v !== manifest.requires.features[i]) ||
@@ -83,13 +85,17 @@ function entry(item: PackagePreview): CatalogFileEntry {
 
 function project(raw: Preview, proof?: CatalogProof): CatalogFile {
   const numbered = !!proof && !!raw && Object.hasOwn(raw, "edition");
-  if (!exact(raw, "schema", "kind", "namespace", "packages", "withdrawn", ...(numbered ? ["edition"] : [])) ||
+  const unavailable = raw && Object.hasOwn(raw, "unavailable");
+  if (!exact(raw, "schema", "kind", "namespace", "packages", "withdrawn",
+        ...(numbered ? ["edition"] : []), ...(unavailable ? ["unavailable"] : [])) ||
       raw.schema !== 1 || raw.kind !== "zerus-extension-catalog") invalid();
   const edition = numbered ? checkedEdition(raw.edition, proof.publicKey) : undefined;
   const { namespace, packages, withdrawn } = raw;
+  const skipped = unavailable ? raw.unavailable : [];
   if (!validPackageLabel(namespace) || namespace === "studio" || namespace === "zerus" ||
-      !Array.isArray(packages) || packages.length > 16 || !Array.isArray(withdrawn) || withdrawn.length > 32 ||
-      !(packages.length || withdrawn.length)) invalid();
+      !Array.isArray(packages) || !Array.isArray(skipped) || (unavailable && !skipped.length) ||
+      packages.length + skipped.length > 16 || !Array.isArray(withdrawn) || withdrawn.length > 32 ||
+      !(packages.length || skipped.length || withdrawn.length)) invalid();
 
   const active = new Set<string>(), versions = new Set<string>(), digests = new Set<string>();
   function register({ id, version, digest }: Pin) {
@@ -111,13 +117,23 @@ function project(raw: Preview, proof?: CatalogProof): CatalogFile {
     register(listing.reference);
     listings.push(listing);
   }
+  // Unsupported listings occupy normal catalog capacity but have no
+  // manifest, install proof or action. Withdrawals keep their own rules.
+  for (const ref of skipped) {
+    if (!exact(ref, "id", "version", "digest", "slot", "required", "supported")) invalid();
+    const { id, version, digest, ...reason } = ref;
+    if (!isSlotMismatch(reason) || active.has(id)) invalid();
+    active.add(id);
+    register({ id, version, digest });
+  }
   for (const ref of withdrawn) {
     if (!exact(ref, "id", "version", "digest")) invalid();
     register(ref);
   }
-  if (!proof) return { namespace, packages: listings, withdrawn };
+  const result = { namespace, packages: listings, ...(skipped.length && { unavailable: skipped }), withdrawn };
+  if (!proof) return result;
   const binding = { publisherKey: proof.publicKey, ...(edition && { edition }) };
-  return { namespace, ...binding, packages: listings, withdrawn: withdrawn.map(ref => ({ ...ref, ...binding })) };
+  return { ...result, ...binding, withdrawn: withdrawn.map(ref => ({ ...ref, ...binding })) };
 }
 
 export async function readCatalogFile(text: string, publicKey?: string): Promise<CatalogFile> {

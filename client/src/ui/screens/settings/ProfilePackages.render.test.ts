@@ -50,6 +50,24 @@ const count = () => host.querySelector("[role=status]")?.textContent;
 const localClaims = () => host.querySelector(".pp-claims > div:nth-child(2)")?.textContent;
 const details = () => host.querySelector<HTMLDetailsElement>(".pp-details")!;
 
+it("keeps a saved activation visible across exact and different-version profile reviews", () => {
+  const { update, expectReadOnly } = mount();
+  const paused = { ...installed, enabled: false,
+    incompatible: { slot: "overview.metric/1", required: 2, supported: 0, wasEnabled: true } };
+  update([paused]);
+  expect(state()).toBe("Newer API required");
+  expect(host.textContent).toContain("Paused here.");
+  expect(details().textContent).not.toContain("Disabled");
+  update([{ ...paused, manifest: { ...paused.manifest, version: "0.2.0" } }]);
+  expect(state()).toBe("Newer version installed (0.2.0)");
+  expect(host.textContent).toContain("Paused here.");
+  expect(details().textContent).not.toContain("Disabled");
+  update([{ ...paused, incompatible: { ...paused.incompatible, wasEnabled: false } }]);
+  expect(host.textContent).not.toContain("Paused here.");
+  expect(details().textContent).toContain("Disabled");
+  expectReadOnly();
+});
+
 it("tracks the shared package list, distinguishes unavailable from missing and counts enabled exact matches only", () => {
   const { update, expectReadOnly } = mount();
   expect(host.textContent).toContain("Until matched locally, these requirements are unverified.");

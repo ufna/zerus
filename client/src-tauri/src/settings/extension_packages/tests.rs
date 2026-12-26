@@ -1,3 +1,4 @@
+mod compatibility;
 mod publisher;
 
 use super::*;
@@ -154,7 +155,7 @@ fn catalog_withdrawal_keeps_the_installed_copy_until_explicit_disable_and_rollba
         tauri::async_runtime::block_on(extension_catalog_preview(String::from_utf8(bytes).unwrap()))
             .unwrap()
     };
-    let apply = |catalog: &Catalog, revision, current: Option<&str>| {
+    let apply = |catalog: &CatalogView, revision, current: Option<&str>| {
         let item = &catalog.packages[0];
         let mut input = package(
             &serde_json::to_string(&item.manifest).unwrap(),

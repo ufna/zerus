@@ -1,0 +1,147 @@
+//! Slot majors identify distinct interfaces. Within a major, additions raise
+//! only that slot's minor. A package version orders updates, never host APIs.
+use super::{Error, Manifest, Preview, Result, GROUPS, INSPECTOR, OVERVIEW, VIEW};
+use serde::{Deserialize, Deserializer, Serialize};
+
+#[derive(Debug, Serialize)]
+pub struct SlotContract {
+    pub slot: &'static str,
+    pub minor: u16,
+    pub queries: &'static [QueryContract],
+}
+
+#[derive(Debug, Serialize)]
+pub struct QueryContract {
+    pub query: &'static str,
+    pub since: u16,
+    pub permission: &'static str,
+}
+
+const fn query(query: &'static str, since: u16, permission: &'static str) -> QueryContract {
+    QueryContract {
+        query,
+        since,
+        permission,
+    }
+}
+
+/// The same entries drive validation, the offline checker and Settings.
+pub fn slot_contracts() -> &'static [SlotContract] {
+    const SLOTS: &[SlotContract] = &[
+        SlotContract {
+            slot: OVERVIEW,
+            minor: 0,
+            queries: &[
+                query("overview.attention/1", 0, "overview.attention.read/1"),
+                query("overview.active/1", 0, "overview.active.read/1"),
+                query("overview.all/1", 0, "overview.all.read/1"),
+                query("overview.offline/1", 0, "overview.offline.read/1"),
+            ],
+        },
+        SlotContract {
+            slot: VIEW,
+            minor: 0,
+            queries: &[query("sessions.background/1", 0, "sessions.view.render/1")],
+        },
+        SlotContract {
+            slot: INSPECTOR,
+            minor: 2,
+            queries: &[
+                query("session.progress/1", 0, "session.progress.render/1"),
+                query("session.subagents/1", 0, "session.subagents.render/1"),
+                query("activity.breakdown/1", 1, "activity.breakdown.render/1"),
+                query(GROUPS, 2, "activity.groups.render/1"),
+            ],
+        },
+    ];
+    SLOTS
+}
+
+pub(super) fn lookup(
+    slot: &str,
+    query: &str,
+) -> Result<(&'static SlotContract, &'static QueryContract)> {
+    let contract = slot_contracts()
+        .iter()
+        .find(|row| row.slot == slot)
+        .ok_or(Error::Incompatible)?;
+    let entry = contract
+        .queries
+        .iter()
+        .find(|row| row.query == query)
+        .ok_or(Error::Incompatible)?;
+    Ok((contract, entry))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Minimum {
+    slot: String,
+    minor: u16,
+}
+
+// An absent field preserves every original package fingerprint. Explicit
+// null or [] must not canonicalize to the absent spelling.
+pub(super) fn present<'de, D: Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<Vec<Minimum>>, D::Error> {
+    Vec::deserialize(input).map(Some)
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
+pub struct SlotRequirement {
+    pub slot: &'static str,
+    pub required: u16,
+    pub supported: u16,
+}
+
+impl SlotRequirement {
+    pub fn compatible(&self) -> bool {
+        self.required <= self.supported
+    }
+}
+
+impl Manifest {
+    /// Check the full declaration, even when some minimum is too high.
+    /// This result is diagnostic only. Admission still requires validate().
+    pub fn slot_requirements(&self) -> Result<Vec<SlotRequirement>> {
+        self.validate_declarations()?;
+        let mut rows = Vec::<SlotRequirement>::new();
+        for item in &self.contributes {
+            let (contract, query) = lookup(&item.slot, &item.query)?;
+            if let Some(row) = rows.iter_mut().find(|row| row.slot == contract.slot) {
+                row.required = row.required.max(query.since);
+            } else {
+                rows.push(SlotRequirement {
+                    slot: contract.slot,
+                    required: query.since,
+                    supported: contract.minor,
+                });
+            }
+        }
+        if let Some(minimum) = &self.requires.minimum {
+            if minimum.is_empty() || minimum.len() > rows.len() {
+                return Err(Error::Invalid);
+            }
+            // Advance in contribution order so duplicate, surplus and
+            // reordered declarations cannot acquire independent meanings.
+            let mut slots = rows.iter_mut();
+            for entry in minimum {
+                let row = slots
+                    .find(|row| row.slot == entry.slot)
+                    .ok_or(Error::Invalid)?;
+                if entry.minor == 0 {
+                    return Err(Error::Invalid);
+                }
+                row.required = row.required.max(entry.minor);
+            }
+        }
+        Ok(rows)
+    }
+}
+
+/// A valid but unsupported minor remains inspectable without producing an
+/// installable Preview. Unknown semantics and invalid grants still fail.
+pub fn compatibility(text: &str) -> Result<Vec<SlotRequirement>> {
+    Preview::decode(text)?.slot_requirements()
+}

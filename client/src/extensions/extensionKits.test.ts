@@ -85,6 +85,15 @@ it("rejects malformed or ambiguous envelopes, duplicate decoded keys and excessi
   expect(validate).not.toHaveBeenCalled();
 });
 
+it("keeps a native minimum version error scoped to the expected kit pin", async () => {
+  const mismatch = { slot: "session.inspector/1", required: 3, supported: 2 };
+  const validate = vi.spyOn(packages, "preview").mockRejectedValueOnce(mismatch)
+    .mockRejectedValueOnce({ ...mismatch, unknown: true });
+  await expect(readExtensionKit(wrap())).rejects.toMatchObject({ id: studio.packages[0].id, mismatch });
+  await expect(readExtensionKit(wrap())).rejects.toMatchObject({ id: studio.packages[0].id, mismatch: undefined });
+  expect(validate).toHaveBeenCalledTimes(2);
+});
+
 it("rejects duplicate or reordered payloads and attributes mismatches only to the expected validated pin", async () => {
   const validate = vi.spyOn(packages, "preview").mockImplementation(async raw => preview(raw));
   const [first, second] = studio.packages;
@@ -193,4 +202,23 @@ it("downloads only matching current manifests in profile order and revokes the b
   vi.runOnlyPendingTimers();
   expect(revoke).toHaveBeenCalledWith("blob:kit");
   expect(JSON.parse(await file.text())).toEqual(sample);
+});
+
+it("refuses a kit export for a paused pin without opening the picker or exporting host-specific status", async () => {
+  await save();
+  const invoke = vi.fn();
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const reason = { slot: "session.inspector/1", required: 2, supported: 1 };
+  const state = vi.spyOn(packages, "snapshot");
+  for (const wasEnabled of [true, false]) {
+    const incompatible = { ...installed[0], enabled: false, incompatible: { ...reason, wasEnabled } };
+    state.mockReturnValue({ revision: 1, packages: [incompatible, installed[1]] });
+    expect(canExportKit(profile)).toBe(false);
+    await expect(exportKitFile(profile)).rejects.toThrow();
+  }
+  state.mockReturnValue({ revision: 2, packages: [
+    { ...installed[0], previous: { ...installed[0], digest: "1".repeat(64) }, rollbackIncompatible: reason }, installed[1],
+  ] });
+  expect(canExportKit(profile)).toBe(true);
+  expect(invoke).not.toHaveBeenCalled();
 });

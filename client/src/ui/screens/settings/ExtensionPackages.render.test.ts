@@ -67,6 +67,13 @@ async function mount(initial: InstalledPackage[] = [], manager = false) {
     if (name !== "extension_package_change") throw new Error(name);
     mutations.push(payload.change);
     const change = payload.change as PackageChange;
+    const paused = snapshot.packages.find(item => item.manifest.id === change.id && item.incompatible);
+    if (change.action === "disable" && paused?.incompatible) {
+      snapshot = { packages: [{ ...paused, incompatible: { ...paused.incompatible, wasEnabled: false } }],
+        revision: snapshot.revision + 1 };
+      refresh();
+      return snapshot;
+    }
     const example = examples.find(item => item.manifest.id === change.id);
     const current = { ...installed, ...(example === grouped && edited ? edited : example) };
     const updated = example === grouped ? { ...current, previous: grouped } : { ...installed, ...next, previous: first };
@@ -153,6 +160,107 @@ it("uses the actual ID and contribution summary for modified and personal packag
     { ...entry.manifest, permissions: [...entry.manifest.permissions].reverse() },
   ]) expect(catalogPackageFor({ ...exact, manifest })).toBeUndefined();
   expect(ipc.invoke).toHaveBeenCalledOnce();
+});
+
+it("reads slot versions only on opening package compatibility and shows the higher explicit minimum", async () => {
+  const slot = "session.inspector/1";
+  const manifest = { ...counts.manifest, requires: { ...counts.manifest.requires, minimum: [{ slot, minor: 2 }] } };
+  const { mutations } = await mount([{ ...installed, ...counts, manifest }]);
+  const card = host.querySelector<HTMLElement>(".pkg-installed")!;
+  card.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+  const details = card.querySelector<HTMLDetailsElement>(".package-compatibility")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("Package compatibility");
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+  let finish!: (value: object[]) => void;
+  ipc.invoke.mockReturnValueOnce(new Promise<object[]>(resolve => { finish = resolve; }));
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  details.dispatchEvent(new Event("toggle"));
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"], ["extension_package_contracts"]]);
+  finish([
+    { slot: "overview.metric/1", minor: 0, queries: [
+      { query: "overview.all/1", since: 0, permission: "overview.all.read/1" },
+    ] },
+    { slot, minor: 3, queries: [
+      { query: "activity.breakdown/1", since: 1, permission: "activity.breakdown.render/1" },
+      { query: "activity.groups/1", since: 3, permission: "activity.groups.render/1" },
+    ] },
+  ]);
+  await vi.waitFor(() => expect(details.textContent).toContain("Requires 1.2 or later. Available here 1.3."));
+  expect(details.textContent).toContain("Session side panel");
+  expect(details.textContent).not.toContain("Overview metrics");
+  expect(details.textContent).not.toContain("activity.groups/1");
+  details.open = false;
+  details.dispatchEvent(new Event("toggle"));
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  expect(mutations).toEqual([]);
+});
+
+it("reports an exact slot version refusal at import without disclosing native text or offering an install", async () => {
+  const { mutations } = await mount();
+  const mismatch = { slot: "session.inspector/1", required: 3, supported: 2 };
+  const text = JSON.stringify({ ...groups, requires: { ...groups.requires, minimum: [{ slot: mismatch.slot, minor: 3 }] } });
+  button("Import JSON…").click();
+  write(text);
+  ipc.invoke.mockRejectedValueOnce(mismatch);
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("dialog [role=alert]")?.textContent)
+    .toContain("Session side panel requires API 1.3. This computer supports 1.2."));
+  expect(host.querySelector("textarea")?.value).toBe(text);
+  expect(button("Install")).toBeUndefined();
+  ipc.invoke.mockRejectedValueOnce({ ...mismatch, error: "private details" });
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("dialog [role=alert]")?.textContent).toContain("Could not verify"));
+  expect(host.textContent).not.toContain("private details");
+  expect(ipc.invoke.mock.calls).toEqual([
+    ["extension_packages_list"], ["extension_package_preview", { text }], ["extension_package_preview", { text }],
+  ]);
+  expect(mutations).toEqual([]);
+});
+
+it("offers an explicit permanent disable for a paused copy and blocks an unsupported rollback", async () => {
+  const reason = { slot: "session.inspector/1", required: 3, supported: 2 };
+  const floor = (manifest: PackageManifest, minor: number) => ({
+    ...manifest, requires: { ...manifest.requires, minimum: [{ slot: reason.slot, minor }] },
+  });
+  const paused = {
+    ...installed, ...grouped, manifest: floor(grouped.manifest, 3), incompatible: { ...reason, wasEnabled: true },
+    previous: { ...counts, manifest: { ...floor(counts.manifest, 4), id: grouped.manifest.id, version: "0.0.1" } },
+    rollbackIncompatible: { ...reason, required: 4 },
+  };
+  const { mutations } = await mount([paused]);
+  const card = () => host.querySelector<HTMLElement>(".pkg-installed")!;
+  expect(activePackages()).toEqual([]);
+  expect(card().textContent).toContain("Newer API required");
+  expect(card().textContent).toContain("Paused here.");
+  expect(card().textContent).toContain("Session side panel requires API 1.3. This computer supports 1.2.");
+  card().querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+  expect(card().textContent).toContain("Rollback unavailable.");
+  expect(card().textContent).toContain("Session side panel requires API 1.4. This computer supports 1.2.");
+  for (const label of ["Enable", "Roll back…", "Edit groups…"]) expect(button(label)).toBeUndefined();
+  expect(mutations).toEqual([]);
+  button("Disable").click();
+  await vi.waitFor(() => expect(card().textContent).not.toContain("Paused here."));
+  expect(card().textContent).toContain("Newer API required");
+  for (const label of ["Disable", "Enable", "Roll back…", "Edit groups…"]) expect(button(label)).toBeUndefined();
+  expect(button("Remove…")).toBeTruthy();
+  expect(activePackages()).toEqual([]);
+  expect(mutations).toStrictEqual([{ action: "disable", id: grouped.manifest.id, current: grouped.digest, revision: 1 }]);
+});
+
+it("keeps a compatible rollback available while the current package requires a newer API", async () => {
+  const manifest = { ...next.manifest, requires: { ...next.manifest.requires, minimum: [{ slot: "overview.metric/1", minor: 1 }] } };
+  const { mutations } = await mount([{ ...installed, ...next, manifest, previous: first,
+    incompatible: { slot: "overview.metric/1", required: 1, supported: 0, wasEnabled: false } }]);
+  expect(button("Enable")).toBeUndefined();
+  expect(button("Disable")).toBeUndefined();
+  button("Roll back…").click();
+  expect(host.querySelector("dialog")?.textContent).toContain("Replacing installed version 0.2.0");
+  button("Cancel").click();
+  expect(mutations).toEqual([]);
 });
 
 it("reviews exactly what is submitted, enables separately, and requires explicit removal", async () => {

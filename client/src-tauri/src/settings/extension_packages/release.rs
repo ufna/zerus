@@ -1,7 +1,7 @@
 //! One explicitly requested, immutable copy of the bundled catalog.
 //! The application release pins both location and bytes. A match grants
 //! neither a publisher identity nor permission to install or enable.
-use super::{storage::checksum, Catalog, Error, Result, MAX_CATALOG_BYTES};
+use super::{storage::checksum, Catalog, CatalogView, Error, Result, MAX_CATALOG_BYTES};
 use serde::Serialize;
 use std::io::Read;
 use std::time::Duration;
@@ -19,7 +19,7 @@ static FETCH: Semaphore = Semaphore::const_new(1);
 pub struct ReleasePreview {
     commit: &'static str,
     digest: &'static str,
-    catalog: Catalog,
+    catalog: CatalogView,
 }
 
 fn url() -> String {
@@ -62,7 +62,7 @@ fn validate(status: u16, encoded: bool, body: impl Read) -> Result<ReleasePrevie
     Ok(ReleasePreview {
         commit: COMMIT,
         digest: DIGEST,
-        catalog: Catalog::parse(text)?,
+        catalog: Catalog::parse(text)?.try_into()?,
     })
 }
 

@@ -109,6 +109,7 @@ impl Request {
                 item.enabled
                     && item.manifest.id() == self.id
                     && item.digest == self.digest
+                    && item.manifest.validate().is_ok()
                     && item
                         .manifest
                         .contributions()
@@ -436,6 +437,38 @@ mod tests {
         control(&store, &request, Action::Enable);
         request["revision"] = json!(2);
         (dir, store, request)
+    }
+
+    #[test]
+    fn a_saved_grant_above_the_local_minor_cannot_start_an_activity_read() {
+        use crate::settings::extension_packages::{Installed, Snapshot};
+        use zerus_client_core::fsx;
+
+        let dir = TempDir::new().unwrap();
+        let mut manifest: Value = serde_json::from_str(GROUPED).unwrap();
+        manifest["requires"]["minimum"] = json!([{"slot":"session.inspector/1","minor":3}]);
+        let mut package = Installed::from(Preview::for_catalog(&manifest.to_string()).unwrap());
+        package.enabled = true;
+        let request = json!({
+            "name":"codex/example/local", "session_id":"62824b55-1032-4840-9c4a-751fff520bac",
+            "run_id":"run", "conversation_id":"active", "revision":1,
+            "id":package.manifest.id(), "digest":package.digest
+        });
+        let saved = Snapshot {
+            revision: 1,
+            packages: vec![package],
+        }
+        .encode()
+        .unwrap();
+        let path = dir.path().join("extension-packages-v1.json");
+        fsx::write_private_durable(&path, &saved).unwrap();
+        fsx::write_private_durable(&path.with_extension("lock"), &[]).unwrap();
+        let store = Packages::new(dir.path(), false);
+        assert!(store.read().unwrap().packages[0].enabled);
+        assert_eq!(
+            page(&store, request, |_, _| panic!("no CLI call")),
+            Err(STALE)
+        );
     }
 
     fn response(request: &Value) -> Value {

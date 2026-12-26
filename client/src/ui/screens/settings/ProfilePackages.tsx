@@ -4,12 +4,14 @@ import {
   comparePackage, packageReference, type PackageComparison, type ProfilePackage,
 } from "../../../extensions/profilePackages";
 import { tr } from "../../../i18n";
+import { mismatchLabel } from "./PackageCompatibility";
 import { Icon } from "../../lib/icons";
 import "../../styles/profile-packages.css";
 
 export function statusLabel(comparison: PackageComparison) {
   switch (comparison.status) {
     case "unavailable": return tr("Package list unavailable");
+    case "incompatible": return tr("Newer API required");
     case "missing": return tr("Not installed");
     case "disabled": return tr("Exact match, disabled");
     case "ready": return tr("Exact match, enabled");
@@ -119,6 +121,11 @@ export function ProfilePackages(props: {
                 </div>
               </Show>
             </dl>
+            <Show when={comparison().installed?.incompatible}>{reason =>
+              <p class="ec-warning">{mismatchLabel(reason())}{" "}
+                {reason().wasEnabled && tr("Paused here. It will run on a compatible client unless you disable it.")}
+              </p>
+            }</Show>
             <Show when={comparison().rollback}>
               <p class="pp-rollback"><Icon name="rotate-ccw" size={13} />{tr("An exact match is available for rollback.")}</p>
             </Show>
@@ -128,7 +135,7 @@ export function ProfilePackages(props: {
                 <Evidence source={tr("Profile")} item={reference} />
                 <Show when={local()}>{item =>
                   <Evidence source={tr("Local package")} item={item()} expected={reference.permissions}
-                    enabled={comparison().installed?.enabled} />
+                    enabled={comparison().installed?.incompatible?.wasEnabled ? undefined : comparison().installed?.enabled} />
                 }</Show>
               </dl>
             </details>
