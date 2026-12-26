@@ -100,3 +100,11 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual([row["lastAccepted"] for row in report if row["result"] == "verified"],
                          [40, 40, 41, 42, 42, 42])
         self.assertEqual(sum(row["result"] != "verified" for row in report), 17)
+
+    def test_comparison_rejects_drift_before_the_first_outage(self):
+        # A different request count alone must pass. A changed floor on
+        # the very next (unchanged) refresh must stop the comparison.
+        same = {"result": "verified", "lastAccepted": 40, "targetRequested": True, "requests": 12}
+        with patch("rehearsal.native_review", side_effect=[same, {**same, "lastAccepted": 0}]):
+            with self.assertRaisesRegex(AssertionError, "unchanged: lastAccepted differed"):
+                rehearse(compare=True)

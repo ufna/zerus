@@ -1,6 +1,8 @@
 """Run an isolated end-to-end catalog rehearsal and print its measured outcomes."""
 
 import json
+import subprocess
+import sys
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,7 +18,27 @@ def target_path(files: dict[str, bytes]) -> str:
     return path
 
 
-def exercise(home: Path, mirror: Mirror) -> list[dict]:
+def native_review(home: Path, mirror: Mirror, bootstrap: bytes, publisher_key: str) -> dict:
+    # A new process on every step forces the native client to reopen its own
+    # private cache. Its only inputs are the original anchors and loopback port.
+    command = tool_path().with_name("repository-review")
+    mirror.requests.clear()
+    result = subprocess.run(
+        [command, home],
+        input=json.dumps(mirror.connection(bootstrap, publisher_key)).encode(),
+        capture_output=True, timeout=20, check=True,
+    )
+    row = json.loads(result.stdout)
+    if not isinstance(row, dict) or set(row) != {"result", "lastAccepted"}:
+        raise AssertionError("Unexpected native review format")
+    return {
+        **row,
+        "targetRequested": any(path.startswith("/targets/") for path in mirror.requests),
+        "requests": len(mirror.requests),
+    }
+
+
+def exercise(home: Path, mirror: Mirror, native: Path | None = None) -> list[dict]:
     repo = Repository()
     author = Publisher()
     other = Publisher()
@@ -28,7 +50,7 @@ def exercise(home: Path, mirror: Mirror) -> list[dict]:
     outcomes = []
 
     def step(case: str, files: dict[str, bytes], *, accept: bytes | None = None,
-             refuse: str | None = None, cut: str | None = None) -> None:
+             refuse: str | None = None, cut: str | None = None) -> list[str]:
         before = history.read_bytes() if history.exists() else None
         mirror.files = files
         mirror.cut = cut
@@ -53,13 +75,24 @@ def exercise(home: Path, mirror: Mirror) -> list[dict]:
         downloaded = any(path.startswith("/targets/") for path in mirror.requests)
         if downloaded != (refuse in (None, "download", "publisher")):
             raise AssertionError(f"{case}: unexpected target access")
-        outcomes.append({
+        row = {
             "case": case,
             "result": refuse or "verified",
             "lastAccepted": json.loads(history.read_bytes())["sequence"],
             "requests": len(mirror.requests),
             "targetRequested": downloaded,
-        })
+        }
+        requests = mirror.requests.copy()
+        if native is not None:
+            peer = native_review(native, mirror, repo.bootstrap, author.key)
+            for field in ("result", "lastAccepted", "targetRequested"):
+                if peer[field] != row[field]:
+                    raise AssertionError(
+                        f"{case}: {field} differed (Python {row[field]}, Rust {peer[field]})"
+                    )
+            row["native"] = peer
+        outcomes.append(row)
+        return requests
 
     original = repo.publish(first)
     step("initial", original, accept=first)
@@ -88,12 +121,12 @@ def exercise(home: Path, mirror: Mirror) -> list[dict]:
     rotated = repo.publish(third)
     root2, root3 = "/metadata/2.root.json", "/metadata/3.root.json"
     step("missing-intermediate", {p: d for p, d in rotated.items() if p != root2}, refuse="metadata")
-    step("two-root-changes", rotated, accept=third)
-    if mirror.requests[:2] != [root2, root3]:
+    rotation = step("two-root-changes", rotated, accept=third)
+    if rotation[:2] != [root2, root3]:
         raise AssertionError("Expected both intermediate trust transitions in order")
     cached = {p: d for p, d in rotated.items() if p not in (root2, root3)}
-    step("restart", cached, accept=third)
-    if root2 in mirror.requests or root3 in mirror.requests:
+    restart = step("restart", cached, accept=third)
+    if root2 in restart or root3 in restart:
         raise AssertionError("Expected cached root history on restart")
     repo.rotate_root(endorsed=False)
     step("unendorsed-root", repo.publish(author.issue(tool, 43)), refuse="metadata")
@@ -101,10 +134,18 @@ def exercise(home: Path, mirror: Mirror) -> list[dict]:
     return outcomes
 
 
-def rehearse() -> list[dict]:
+def rehearse(*, compare: bool = False) -> list[dict]:
     with TemporaryDirectory(prefix="zerus-repository-") as directory, Mirror({}) as mirror:
-        return exercise(Path(directory), mirror)
+        home = Path(directory) / "python"
+        home.mkdir(mode=0o700)
+        native = None
+        if compare:
+            native = Path(directory) / "rust"
+            native.mkdir(mode=0o700)
+        return exercise(home, mirror, native)
 
 
 if __name__ == "__main__":
-    print(json.dumps(rehearse(), indent=2))
+    if sys.argv[1:] not in ([], ["compare"]):
+        raise SystemExit("usage: rehearsal.py [compare]")
+    print(json.dumps(rehearse(compare=bool(sys.argv[1:])), indent=2))

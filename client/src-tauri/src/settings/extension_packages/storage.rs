@@ -201,6 +201,7 @@ impl Packages {
 
     pub(super) fn change(&self, change: Change) -> Result<Snapshot> {
         let publisher = change.verified_publisher()?;
+        let _review = change.recheck_repository(super::refresh_repository)?;
         let _guard = self.writer()?;
         let mut snapshot = self.read()?;
         snapshot.apply(change, publisher)?;

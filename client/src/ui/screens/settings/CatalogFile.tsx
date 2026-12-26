@@ -1,9 +1,11 @@
 import { For, Show, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
 import {
-  MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState, type CatalogEdition, type CatalogFile, type Withdrawal,
+  MAX_CATALOG_BYTES, readCatalogFile, readRepositoryCatalog, withdrawalMatches, withdrawalState,
+  type CatalogEdition, type CatalogFile, type Withdrawal,
 } from "../../../extensions/catalogFile";
 import { packages, validPublisherKey, type PackagePreview } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
+import { platform } from "../../../store/shortcuts";
 import { Icon } from "../../lib/icons";
 import { TextArea, TextInput } from "../../lib/TextField";
 
@@ -21,9 +23,40 @@ export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean
 
 // One deadline per open file, including while its advisories are visible
 // outside the catalog tab. Recheck after sleep or a wall-clock change.
-export function useCatalogFile() {
+export function useCatalogFile(claimReview: () => () => boolean) {
   const [file, setFile] = createSignal<CatalogFile>();
   const [expired, setExpired] = createSignal(false);
+  const [repository, setRepository] = createSignal<{ checking?: boolean; error?: string }>();
+  onCleanup(() => setRepository(undefined));
+  function open(next?: CatalogFile) {
+    setExpired(false);
+    setFile(next);
+    setRepository(undefined);
+  }
+  function showRepository(error?: string) {
+    claimReview();
+    setRepository({ error });
+    setExpired(false);
+    setFile(undefined);
+  }
+  async function checkRepository() {
+    if (repository()?.checking) return;
+    const ticket = claimReview();
+    const request = { checking: true };
+    const current = () => repository() === request && ticket();
+    // Drop offers and withdrawal notices before a refresh. A cancelled
+    // check must not replace a later file, even after reopening the panel.
+    setRepository(request);
+    setFile(undefined);
+    try {
+      const verified = await readRepositoryCatalog(current);
+      if (current()) open(verified);
+    } catch (reason) {
+      if (current()) setRepository({ error: repositoryError(reason) });
+    } finally {
+      if (repository() === request) setRepository({});
+    }
+  }
   createEffect(() => {
     const edition = file()?.edition;
     if (!edition) return;
@@ -49,7 +82,46 @@ export function useCatalogFile() {
     });
     check();
   });
-  return { file, expired, open(next?: CatalogFile) { setExpired(false); setFile(next); } };
+  return { file, expired, open, repository, showRepository, checkRepository, cancelRepository: () => setRepository(undefined) };
+}
+
+function repositoryError(reason: unknown) {
+  switch (reason) {
+    case "metadata": return tr("Could not verify the repository metadata. Check the computer clock and the test server.");
+    case "publisher": return tr("Could not verify the publisher or the signed catalog.");
+    case "limits": return tr("The repository exceeded a download limit.");
+    case "delegation": return tr("The repository no longer authorizes this catalog.");
+    case "download": return tr("The catalog download failed verification.");
+    case "storage": return tr("Could not read or save the local repository state.");
+    case "busy": return tr("Another repository check is in progress. Try again shortly.");
+    case "expired": return tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.");
+    default: return tr("The local test server is unavailable. Check that it is running.");
+  }
+}
+
+export function RepositoryNotice() {
+  return <>
+    <p>{tr("Zerus will check the repository again before saving this package. If the catalog changes, review it again.")}</p>
+    <p>{tr("Each server run uses a new test key. Installed packages stay on this computer when the server stops.")}</p>
+  </>;
+}
+
+export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFile> }) {
+  const state = props.source.repository;
+  return <section class="ec-repository ec-publisher" aria-label={tr("Local test repository")}>
+    <h4>{tr("Local test repository")}</h4>
+    <p>{tr("Developer preview. Start the test server on this computer from the Zerus source folder.")}</p>
+    <code dir="ltr">bash crates/extension-contract/repository-lab/run.sh serve</code>
+    <p>{tr("Zerus contacts only the local test server. Opening the catalog does not install packages.")}</p>
+    <Show when={state()?.error}>{error => <p role="alert">{error()}</p>}</Show>
+    <div class="ec-contents">
+      <button class="btn small primary" type="button" disabled={state()?.checking}
+        onClick={() => void props.source.checkRepository()}>
+        {state()?.checking ? tr("Checking repository…") : tr("Open repository")}
+      </button>
+      <button class="btn small" type="button" onClick={props.source.cancelRepository}>{tr("Cancel")}</button>
+    </div>
+  </section>;
 }
 
 export function PublisherKey(props: { value: string; next?: boolean }) {
@@ -74,7 +146,7 @@ export function EditionDetails(props: { edition: CatalogEdition }) {
   </>;
 }
 
-export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimReview(): () => boolean }) {
+export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimReview(): () => boolean; testRepository(): void }) {
   const [draft, setDraft] = createSignal<string>();
   const [key, setKey] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
@@ -123,6 +195,11 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
         onClick={() => { setFailed(false); setKey(signed() ? undefined : ""); }}>
         {tr("Signed catalog")}
       </button>
+      <Show when={platform === "linux" || platform === "macos"}>
+        <button type="button" class="btn small" disabled={busy()} onClick={props.testRepository}>
+          {tr("Test repository…")}
+        </button>
+      </Show>
       <Show when={busy()}><span role="status">{tr("Checking…")}</span></Show>
     </div>
     <Show when={signed()}>

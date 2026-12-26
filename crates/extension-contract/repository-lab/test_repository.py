@@ -17,8 +17,11 @@ class ProducerTests(unittest.TestCase):
         current = Metadata.from_bytes(files["/metadata/2.targets.json"]).signed
         orbit = previous.delegations.roles["orbit"]
         nova = current.delegations.roles["nova"]
-        self.assertEqual(orbit.paths, ["orbit/*"])
-        self.assertEqual(nova.paths, ["nova/*"])
+        self.assertEqual(orbit.paths, ["orbit/catalog.json"])
+        self.assertEqual(nova.paths, ["nova/catalog.json"])
+        for path, data in files.items():
+            if path.startswith("/metadata/"):
+                self.assertEqual(Metadata.from_bytes(data).signed.spec_version, "1.0.0")
         self.assertTrue(set(orbit.keyids).isdisjoint(nova.keyids))
         self.assertFalse(current.targets)
         self.assertEqual(list(current.delegations.roles), ["nova"])

@@ -36,6 +36,30 @@ fn action(verb: &str, revision: u64, current: &str) -> Value {
 }
 
 #[test]
+fn repository_confirmation_requires_a_fresh_review_but_file_import_stays_offline() {
+    let mut request = signed(&EXAMPLE.replace(ID, PACKAGE), 0, None, 1);
+    let file: Change = serde_json::from_value(request.clone()).unwrap();
+    assert!(file
+        .recheck_repository(|| panic!("unexpected fetch"))
+        .unwrap()
+        .is_none());
+
+    request["proof"]["repository"] = json!(true);
+    let change: Change = serde_json::from_value(request).unwrap();
+    assert!(change.verified_publisher().unwrap().is_some());
+    for failure in [
+        RepositoryError::Unavailable,
+        RepositoryError::Delegation,
+        RepositoryError::Busy,
+    ] {
+        assert!(matches!(
+            change.recheck_repository(|| Err(failure)),
+            Err(Error::Repository)
+        ));
+    }
+}
+
+#[test]
 fn pin_survives_reopen_update_and_rollback_until_explicit_removal() {
     let _slot = CATALOG_TEST.lock().unwrap();
     let temp = TempDir::new().unwrap();

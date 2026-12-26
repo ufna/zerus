@@ -6,7 +6,7 @@ import { comparePackage, matchesPackage, type ProfilePackage } from "../../../ex
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
-import { EditionDetails, PublisherKey, WithdrawalNote } from "./CatalogFile";
+import { EditionDetails, PublisherKey, RepositoryNotice, WithdrawalNote } from "./CatalogFile";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
@@ -30,6 +30,7 @@ function message(error: unknown) {
     case "invalid": return tr("Check the JSON, package ID and contribution IDs. Unknown or repeated fields are rejected.");
     case "permissions": return tr("The requested permissions must match the contributions in order.");
     case "publisher": return tr("This package requires a signed catalog with its saved publisher key.");
+    case "repository": return tr("The repository changed or could not be verified. Open it again before installing.");
     case "expired": return tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.");
     case "sequence": return tr("This package requires a newer signed edition.");
     case "incompatible": return tr("This version of Zerus does not support the requested package features.");
@@ -118,7 +119,7 @@ function Details(props: { item: PackagePreview; inCard?: boolean }) {
 
 type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePackage; sourceCurrent?(): boolean } & (
   | { action: "import"; editItem?: InstalledPackage }
-  | { action: "fixed"; review: Review }
+  | { action: "fixed"; review: Review; repositoryFailed?(error: string): void }
   | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
 );
 type Review = {
@@ -198,7 +199,12 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
     setError("");
     setBusy(true);
     try { await action(); }
-    catch (e) { if (alive) setError(message(e)); }
+    catch (e) {
+      if (!alive) return;
+      if (e === "repository" && intent.action === "fixed" && intent.review.change.proof?.repository &&
+          intent.repositoryFailed && intent.sourceCurrent?.()) intent.repositoryFailed(message(e));
+      else setError(message(e));
+    }
     finally { if (alive) setBusy(false); }
   }
   function choose(file?: File) {
@@ -283,6 +289,10 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
             <p>{tr("Replacing installed version %1", v())}</p>}</Show>
           <Details item={r().item} />
           <Show when={r().publisherKey}>{key => <div class="ec-publisher">
+            <Show when={r().change.proof?.repository}>
+              <strong>{tr("Local test repository")}</strong>
+              <RepositoryNotice />
+            </Show>
             <PublisherKey value={key()} />
             <Show when={r().edition}>{edition => <EditionDetails edition={edition()} />}</Show>
             <Show when={r().publisherSequence && r().change.action === "rollback"}>
@@ -381,7 +391,9 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
 // Catalog browsing only observes the existing snapshot. A review gesture
 // verifies one manifest and pins its bytes to a separate confirmation.
 type Listing = CatalogPackage | CatalogFileEntry;
-export function CatalogPackageAction(props: { entry: Listing; claimReview?(): () => boolean }) {
+export function CatalogPackageAction(props: {
+  entry: Listing; claimReview?(): () => boolean; repositoryFailed?(error: string): void;
+}) {
   const [intent, open] = createSignal<Intent>();
   const [checking, setChecking] = createSignal(false);
   const [error, setError] = createSignal<{ entry: Listing; text: string }>();
@@ -425,7 +437,8 @@ export function CatalogPackageAction(props: { entry: Listing; claimReview?(): ()
       }
       if (!matchesPackage(entry.reference, item) || !text.trim()) throw "invalid";
       const listing = "kind" in entry ? undefined : entry;
-      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed, listing) });
+      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed, listing),
+        repositoryFailed: props.repositoryFailed });
     } catch {
       if (alive && sourceCurrent()) setError({ entry, text: tr("Could not verify the catalog package. Try again.") });
     } finally { if (alive) setChecking(false); }

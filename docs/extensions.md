@@ -172,6 +172,41 @@ downgrading** to a client without publisher or edition support, remove
 packages using unsupported fields with a compatible client. Older clients
 reject the entire list if they encounter an unknown field.
 
+#### Try the local test repository
+
+Linux and macOS developers can start a disposable mirror in a separate
+terminal from the Zerus checkout with Rust, Python 3.11 or later and `uv`.
+
+```sh
+bash crates/extension-contract/repository-lab/run.sh serve
+```
+
+1. Wait for `ready`. In **Settings → Extensions → Catalog**, choose
+   **Test repository… → Open repository**. Look for `orbit.active` version
+   `0.1.40`. Opening the catalog makes no package changes.
+2. Review the requested Overview counter permission before installing.
+   The native client fetches the catalog again before committing a confirmed
+   repository installation or update. The bytes and key must still match.
+   Installation and updates start disabled.
+3. Enter `update` in the terminal and choose **Refresh repository**.
+   Review the new version. To simulate a withdrawal during review, enter
+   `revoke` before confirming. The change fails and the installed copy
+   stays in place. Enter `restore`, reopen the source and review it again.
+4. Type `quit` to stop the mirror. Each run uses a new publisher key.
+   Test installations persist on this computer. Remove the test package
+   explicitly after checking it, or use a disposable profile for the trial.
+   A subsequent server cannot update the previous publisher's package.
+
+The desktop makes no periodic requests. A check uses a native worker and
+only contacts `127.0.0.1` on the port in the private test descriptor. The
+renderer cannot choose a URL. An unsuccessful refresh clears offers.
+Revocation affects new checks against this source. It does not disable
+installed copies or change the independent signed-file import workflow.
+
+The [rehearsal guide](../crates/extension-contract/repository-lab/README.md)
+covers the local trust boundary and running the Python and Rust clients
+against the same failures.
+
 #### Requirements for a future repository
 
 A valid offline file may be older than the newest published edition.
@@ -179,13 +214,10 @@ Initial installation, explicit removal, clock changes and unseen editions
 limit what local history can establish. The offline checks do not provide
 repository-wide freshness or emergency revocation.
 
-The [loopback rehearsal](../crates/extension-contract/repository-lab/README.md)
-exercises a disposable mirror with the Python reference client for
-[The Update Framework](https://theupdateframework.github.io/specification/latest/)
-and the shared Rust publisher check. It uses synthetic data and separate
-keys. Settings still opens local files only. A desktop implementation
-needs a reviewed native update client and the following separation of
-responsibilities.
+The native test client exercises a limited profile of
+[The Update Framework](https://theupdateframework.github.io/specification/latest/).
+A public source requires independent trust enrollment and recovery with
+the following separation of responsibilities.
 
 1. The repository client starts with an independently reviewed trust root.
    Persist version history per source, process intermediate root changes
@@ -203,8 +235,8 @@ responsibilities.
 
 The rehearsal covers a stale or missing index, interrupted transfers,
 changed target bytes, revoked delegation, mismatched namespaces and root
-rotation across updater restarts. Repeat these checks in the native host
-with durable state and test power loss, real transport failures, clock
+rotation across updater restarts. Repeat these checks with long-lived
+source state and test power loss, real transport failures, clock
 changes, conflicting publisher claims and emergency trust recovery.
 A failed refresh must leave the installed copy usable without relaxing
 the key check. Complete the fleet latency trial and independent author
@@ -692,7 +724,7 @@ Local packages are declarative. They receive no message text, raw
 Activity events, provider access, filesystem paths, network or commands.
 The SHA-256 digest identifies the canonical manifest, serialized as compact
 JSON in the native field order shown in the example. It does not authenticate
-the publisher. There is no remote index, download or automatic update.
+the publisher. There is no public source or automatic update.
 
 The [desktop store](../client/src-tauri/src/settings/extension_packages/storage.rs)
 holds up to 16 packages in `extension-packages-v1.json` in the client data
