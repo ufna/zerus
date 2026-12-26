@@ -106,6 +106,57 @@ it("forwards the original file once, keeps native digests and returns manifest-o
   expect(invoke).toHaveBeenCalledTimes(2);
 });
 
+it("keeps explicit slot floor bytes and digests only on available package manifests", async () => {
+  const invoke = setup();
+  const minimum = [{ slot: "session.inspector/1", minor: 2 }];
+  const available = preview("orbit.events", "2.0.0", {
+    ...item.manifest, requires: { ...item.manifest.requires, minimum },
+  });
+  const unavailable = [{ ...pin(mixed), slot: "sessions.view/1", required: 1, supported: 0 }];
+  invoke.mockResolvedValueOnce({ ...catalog, packages: [available], unavailable, edition });
+  const file = await readCatalogFile(numbered, publicKey);
+  expect(file.packages).toHaveLength(1);
+  expect(file.packages[0].proof).toStrictEqual({ text: numbered, publicKey });
+  expect(file.packages[0].text).toBe(JSON.stringify(available.manifest));
+  expect(createHash("sha256").update(file.packages[0].text).digest("hex")).toBe(available.digest);
+  expect(file.unavailable).toStrictEqual(unavailable);
+  expect(file.unavailable?.[0]).not.toHaveProperty("proof");
+  expect(file.unavailable?.[0]).not.toHaveProperty("manifest");
+  invoke.mockResolvedValueOnce({ ...catalog, packages: [], withdrawn: [], unavailable });
+  expect(await readCatalogFile("{}")).toStrictEqual({ namespace: "orbit", packages: [], withdrawn: [], unavailable });
+  invoke.mockResolvedValueOnce({ ...catalog, packages: [{ ...available, manifest: {
+    ...available.manifest, requires: { ...available.manifest.requires, minimum: [] },
+  } }] });
+  await expect(readCatalogFile("{}")).rejects.toThrow("Invalid extension catalog");
+});
+
+it("shares active listing limits and uniqueness checks across available and unavailable packages", async () => {
+  const invoke = setup();
+  const skipped = { ...pin(mixed), slot: "sessions.view/1", required: 65535, supported: 0 };
+  const entries = Array.from({ length: 16 }, (_, i) => ({
+    ...skipped, ...pin(preview("orbit.inert-" + i, "2.0.0")),
+  }));
+  const only = { ...catalog, packages: [], withdrawn: [], unavailable: entries };
+  invoke.mockResolvedValueOnce(only);
+  expect((await readCatalogFile("{}")).unavailable).toEqual(entries);
+  const normal = { ...catalog, packages: [item], unavailable: [skipped] };
+  for (const data of [
+    { ...normal, unavailable: entries }, { ...normal, unavailable: [skipped, skipped] },
+    { ...normal, unavailable: [{ ...skipped, id: item.manifest.id }] },
+    { ...normal, unavailable: [{ ...skipped, digest: item.digest }] },
+    { ...normal, withdrawn: [pin(mixed)] }, { ...normal, withdrawn: [{ ...pin(previous), digest: mixed.digest }] },
+    ...[null, undefined, [], {}, [null], [{ ...skipped, text: "script" }], [{ ...skipped, proof: {} }],
+      [{ ...skipped, id: "foreign.package" }], [{ ...skipped, version: "2.0" }], [{ ...skipped, digest: "a" }],
+      ...["sessions.view/2", "host.unknown/1", "sessions.background/1", undefined].map(slot => [{ ...skipped, slot }]),
+      ...[0, -1, 0.1, "1", 65536].map(required => [{ ...skipped, required }]),
+      ...[-1, 1, 2, null, 0.1].map(supported => [{ ...skipped, required: 1, supported }]),
+    ].map(unavailable => ({ ...normal, unavailable })),
+  ]) {
+    invoke.mockResolvedValueOnce(data);
+    await expect(readCatalogFile("{}")).rejects.toThrow("Invalid extension catalog");
+  }
+});
+
 it("uses the supplied key only for native verification, sharing the exact input for rechecks without changing pins", async () => {
   const invoke = setup();
   const verified = await readCatalogFile(signed, publicKey);

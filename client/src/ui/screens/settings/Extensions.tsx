@@ -156,6 +156,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (Object.hasOwn(extensions, id) || providerAdapters.some(entry => entry.id === id)
       || extensionCatalog.some(entry => entry.kind === "package" && entry.id === id)
       || file()?.packages.some(entry => entry.reference.id === id)
+      || file()?.unavailable?.some(entry => entry.id === id)
       || packages.snapshot()?.packages.some(item => item.manifest.id === id)) return id;
   });
   const matches = (...fields: string[]) => {
@@ -215,6 +216,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   // Discovery is separate from the inventory. No native previews on search.
   const listings = createMemo(() => file()?.packages.filter(entry =>
     exactId() ? entry.reference.id === exactId() : matchPackage(entry.item)) ?? []);
+  const unavailable = createMemo(() => file()?.unavailable?.filter(entry =>
+    exactId() ? entry.id === exactId() : matches(entry.id, entry.version, entry.slot)) ?? []);
   const catalog = createMemo(() => {
     const id = exactId();
     if (id) return extensionCatalog.filter(entry => entry.kind === "kit"
@@ -229,7 +232,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     providers: adapters().length,
     features: features().length,
     packages: local().length,
-    catalog: catalog().length + listings().length,
+    catalog: catalog().length + listings().length + unavailable().length,
     all: adapters().length + features().length + local().length,
     disabled: hidden().length + features().filter(disabled).length + local().filter(p => !p.enabled).length,
   }));
@@ -317,7 +320,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       </Show>
       <Show when={filter() === "catalog" && (file() || repository() || catalog().length)}>
         <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length}
-          source={source} listings={listings()} />
+          source={source} listings={listings()} unavailable={unavailable()} />
       </Show>
       <Show when={visibleAdapters().length}>
         <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}

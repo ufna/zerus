@@ -12,8 +12,9 @@ import {
 } from "../../../extensions/profiles";
 import { tr } from "../../../i18n";
 import { packages } from "../../../extensions/packages";
-import { packageReference, type ProfilePackage } from "../../../extensions/profilePackages";
+import { comparePackage, packageReference, type ProfilePackage } from "../../../extensions/profilePackages";
 import { ProfilePackageAction } from "./ExtensionPackages";
+import { mismatchLabel } from "./PackageCompatibility";
 import { ProfilePackages } from "./ProfilePackages";
 import { Icon } from "../../lib/icons";
 import { TextArea, TextInput } from "../../lib/TextField";
@@ -169,9 +170,13 @@ export function ExtensionProfiles(props: { close(): void; initial?: ExtensionKit
         const kit = await readExtensionKit(input);
         if (alive && input === json()) inspect(kit.profile, true, kit);
       } catch (error) {
-        if (alive) setError(error instanceof KitPackageError
-          ? tr("Could not verify %1 against the profile. Check the version, permissions and fingerprint.", error.id)
-          : tr("Invalid kit. Include one profile and all its package files in the listed order."));
+        if (!alive) return;
+        if (!(error instanceof KitPackageError)) {
+          setError(tr("Invalid kit. Include one profile and all its package files in the listed order."));
+          return;
+        }
+        setError(error.mismatch ? tr("Cannot import %1. %2", error.id, mismatchLabel(error.mismatch))
+          : tr("Could not verify %1 against the profile. Check the version, permissions and fingerprint.", error.id));
       }
     });
   }
@@ -358,7 +363,9 @@ export function ExtensionProfiles(props: { close(): void; initial?: ExtensionKit
           <Show when={!canExportKit(profile) && !packages.saving()}>
             <p class="ep-hint" role="status">{needsSignedCatalog(profile)
               ? tr("A kit cannot preserve publisher signatures. Export the profile and share the original signed catalog separately.")
-              : tr("Install the exact versions shown above to export this kit. Packages can stay disabled.")}</p>
+              : profile.packages.some(pin => comparePackage(pin, packages.snapshot()).status === "incompatible")
+                ? tr("Export this kit from a client that supports the required APIs.")
+                : tr("Install the exact versions shown above to export this kit. Packages can stay disabled.")}</p>
           </Show>
         </div>
         <div class="dlg-foot">

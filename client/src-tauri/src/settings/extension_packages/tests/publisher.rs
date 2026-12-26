@@ -14,7 +14,7 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 
-fn proof_for(catalog: Catalog, seed: u8) -> Value {
+pub(super) fn proof_for(catalog: Catalog, seed: u8) -> Value {
     // Deterministic fixtures confined to the unit test executable.
     let key = SigningKey::from_bytes(&[seed; 32]);
     let public = hex(key.verifying_key().as_bytes());

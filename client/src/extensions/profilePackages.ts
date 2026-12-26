@@ -17,7 +17,7 @@ export interface ProfilePackage {
 }
 
 export interface PackageComparison {
-  status: "unavailable" | "missing" | "disabled" | "ready" | "older" | "newer" | "different" | "permissions";
+  status: "incompatible" | "unavailable" | "missing" | "disabled" | "ready" | "older" | "newer" | "different" | "permissions";
   installed?: InstalledPackage;
   rollback: boolean;
 }
@@ -69,8 +69,11 @@ export function comparePackage(want: ProfilePackage, snapshot: PackageSnapshot |
   const installed = snapshot.packages.find(item => item.manifest.id === want.id);
   if (!installed) return { status: "missing", rollback: false };
   const { manifest, previous } = installed;
-  const rollback = !!previous && matchesPackage(want, previous);
-  if (matchesPackage(want, installed)) return { status: installed.enabled ? "ready" : "disabled", installed, rollback };
+  const rollback = !!previous && !installed.rollbackIncompatible && matchesPackage(want, previous);
+  if (matchesPackage(want, installed)) {
+    const status = installed.incompatible ? "incompatible" : installed.enabled ? "ready" : "disabled";
+    return { status, installed, rollback };
+  }
   const local = manifest.version.split(".").map(Number), target = want.version.split(".").map(Number);
   const diff = local[0] - target[0] || local[1] - target[1] || local[2] - target[2];
   const status = diff < 0 ? "older" : diff > 0 ? "newer" : samePermissions(want, installed) ? "different" : "permissions";

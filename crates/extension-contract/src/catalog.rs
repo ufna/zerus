@@ -113,6 +113,8 @@ fn header(namespace: &str, packages: usize, withdrawn: usize) -> Result<()> {
 }
 
 impl Catalog {
+    /// Verify the entire catalog independently of the local minor versions.
+    /// Call Preview::verify before using any listing on this host.
     pub fn parse(text: &str) -> Result<Self> {
         if text.len() > MAX_CATALOG_BYTES {
             return Err(Error::Limit);
@@ -128,7 +130,7 @@ impl Catalog {
         let mut packages = Vec::with_capacity(data.packages.len());
         for raw in data.packages {
             let entry: Listing<'_> = object(raw.get())?;
-            let preview = Preview::parse(entry.manifest.get())?;
+            let preview = Preview::for_catalog(entry.manifest.get())?;
             if preview.digest != entry.digest {
                 return Err(Error::Invalid);
             }
@@ -149,7 +151,9 @@ impl Catalog {
     ) -> Result<Self> {
         header(&namespace, packages.len(), withdrawn.len())?;
         for preview in packages.iter().chain(&withdrawn) {
-            preview.verify()?;
+            if preview.digest != preview.manifest.declared_digest()? {
+                return Err(Error::Invalid);
+            }
         }
         Self::checked(
             namespace,
@@ -214,7 +218,9 @@ impl Catalog {
         header(&self.namespace, self.packages.len(), self.withdrawn.len())?;
         self.identities()?;
         for preview in &self.packages {
-            preview.verify()?;
+            if preview.digest != preview.manifest.declared_digest()? {
+                return Err(Error::Invalid);
+            }
         }
         let bytes = serde_json::to_vec(self).map_err(|_| Error::Invalid)?;
         if bytes.len() > MAX_CATALOG_BYTES {

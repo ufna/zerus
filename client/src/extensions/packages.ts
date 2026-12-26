@@ -20,17 +20,20 @@ export interface PackageManifest {
   schema: 1;
   id: string;
   version: string;
-  requires: { extensions: 1; features: string[] };
+  requires: { extensions: 1; features: string[]; minimum?: { slot: string; minor: number }[] };
   contributes: PackageContribution[];
   permissions: string[];
 }
 export interface PackagePreview { manifest: PackageManifest; digest: string }
+export type SlotMismatch = { slot: string; required: number; supported: number };
 export interface InstalledPackage extends PackagePreview {
   source: "local";
   enabled: boolean;
   previous: PackagePreview | null;
   publisherKey?: string;
   publisherSequence?: number;
+  incompatible?: SlotMismatch & { wasEnabled: boolean };
+  rollbackIncompatible?: SlotMismatch;
 }
 export interface PackageSnapshot { revision: number; packages: InstalledPackage[] }
 export type RepositoryProof = {
@@ -86,6 +89,53 @@ const capabilityList = (value: unknown, limit: number) => Array.isArray(value) &
   value.length > 0 && value.length <= limit &&
   value.every(name => typeof name === "string" && /^[a-z][a-z.-]{0,62}\/1$/.test(name));
 
+export const validMinor = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff;
+export const validPackageSlot = (value: unknown): value is PackageContribution["slot"] =>
+  value === "overview.metric/1" || value === "session.inspector/1" || value === "sessions.view/1";
+export function isSlotMismatch(value: unknown): value is SlotMismatch {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3 ||
+      !["slot", "required", "supported"].every(key => Object.hasOwn(value, key))) return false;
+  const { slot, required, supported } = value as SlotMismatch;
+  return validPackageSlot(slot) && validMinor(required) && validMinor(supported) && required > supported;
+}
+
+function validInstalledMismatch(value: SlotMismatch | undefined, manifest: PackageManifest) {
+  return isSlotMismatch(value) && manifest.requires.features.includes(value.slot) &&
+    manifest.contributes.some(c => c.slot === value.slot);
+}
+
+// Only projections understood by this renderer may enter a review. Rust
+// owns the supported minor and the version that introduced each query.
+export function projectionPermission(slot: string, query: string): string | undefined {
+  if (typeof query !== "string") return;
+  if (slot === "overview.metric/1" && metricLabel(query as MetricQuery)) return query.replace("/1", ".read/1");
+  if (slot === "session.inspector/1" && inspectorLabel(query as InspectorQuery)) return query.replace("/1", ".render/1");
+  if (slot === "sessions.view/1" && query === "sessions.background/1") return "sessions.view.render/1";
+}
+
+function validRequirements({ requires, contributes }: PackageManifest) {
+  if (!requires || requires.extensions !== 1 || !capabilityList(requires.features, 8) ||
+      !Object.hasOwn(requires, "extensions") || !Object.hasOwn(requires, "features")) return false;
+  if (!Object.hasOwn(requires, "minimum")) return Object.keys(requires).length === 2;
+  const { minimum } = requires;
+  if (Object.keys(requires).length !== 3 || !Array.isArray(minimum) || !minimum.length ||
+      minimum.length > contributes.length) return false;
+  // An ordered subset of distinct slots, even if a slot contributes
+  // several queries. Never materialize defaults in the signed manifest.
+  const slots = [...new Set(contributes.map(c => c?.slot))];
+  let previous = -1;
+  for (const bound of minimum) {
+    if (!bound || typeof bound !== "object" || Array.isArray(bound) || Object.keys(bound).length !== 2 ||
+        !Object.hasOwn(bound, "slot") || !Object.hasOwn(bound, "minor") || !validPackageSlot(bound.slot) ||
+        !validMinor(bound.minor) || bound.minor === 0) return false;
+    const index = slots.indexOf(bound.slot);
+    if (index <= previous || !requires.features.includes(bound.slot)) return false;
+    previous = index;
+  }
+  return true;
+}
+
 function validProjection(c: PackageContribution, manifest: PackageManifest) {
   if (c?.scope !== "selection") return false;
   if (c.query === "activity.groups/1") {
@@ -94,9 +144,7 @@ function validProjection(c: PackageContribution, manifest: PackageManifest) {
       manifest.requires.features.includes(c.slot) && manifest.requires.features.includes(c.query);
   }
   if ("rules" in c) return false;
-  return (c.slot === "overview.metric/1" && metricLabel(c.query)) ||
-    (c.slot === "session.inspector/1" && inspectorLabel(c.query)) ||
-    (c.slot === "sessions.view/1" && c.query === "sessions.background/1");
+  return projectionPermission(c.slot, c.query) !== undefined;
 }
 
 export function checkPreview(value: PackagePreview) {
@@ -104,9 +152,9 @@ export function checkPreview(value: PackagePreview) {
   if (!validPackageId(m?.id) || m.schema !== 1 || typeof m.version !== "string" ||
       !/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(m.version) ||
       typeof value.digest !== "string" || !/^[a-f0-9]{64}$/.test(value.digest) ||
-      m.requires?.extensions !== 1 || !capabilityList(m.requires.features, 8) || !capabilityList(m.permissions, 4) ||
+      !capabilityList(m.permissions, 4) ||
       !Array.isArray(m.contributes) || !m.contributes.length || m.contributes.length > 4 ||
-      !m.contributes.every(c => validProjection(c, m)))
+      !validRequirements(m) || !m.contributes.every(c => validProjection(c, m)))
     throw "storage";
   return value;
 }
@@ -121,11 +169,19 @@ function checkSnapshot(value: PackageSnapshot) {
         ("publisherKey" in item && !validPublisherKey(item.publisherKey)) ||
         ("publisherSequence" in item && (!item.publisherKey || !validPublisherSequence(item.publisherSequence))))
       throw "storage";
+    if ("incompatible" in item) {
+      if (item.enabled || !item.incompatible || !Object.hasOwn(item.incompatible, "wasEnabled")) throw "storage";
+      const { wasEnabled, ...reason } = item.incompatible;
+      if (typeof wasEnabled !== "boolean" || !validInstalledMismatch(reason, item.manifest)) throw "storage";
+    }
     // The local binding covers the rollback copy too. Neither snapshot
     // carries the signed file used to authorize an install or update.
     const previous = item.previous;
     if (previous !== null && (checkPreview(previous).manifest.id !== id ||
-        "proof" in previous || "publisherKey" in previous || "publisherSequence" in previous)) throw "storage";
+        "proof" in previous || "publisherKey" in previous || "publisherSequence" in previous ||
+        "incompatible" in previous || "rollbackIncompatible" in previous)) throw "storage";
+    if ("rollbackIncompatible" in item && (!previous || !validInstalledMismatch(item.rollbackIncompatible, previous.manifest)))
+      throw "storage";
     seen.add(id);
   }
   return value;

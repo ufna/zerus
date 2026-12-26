@@ -7,6 +7,7 @@ import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
 import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote } from "./CatalogFile";
+import { PackageCompatibility, mismatchLabel } from "./PackageCompatibility";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
@@ -17,7 +18,7 @@ import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { packageCards } from "../../../extensions/inspectorSlots";
 import {
-  MAX_PACKAGE_BYTES, inspectorLabel, metricLabel, packages, usePackages,
+  MAX_PACKAGE_BYTES, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
@@ -26,6 +27,7 @@ import { SavedActivitySnapshot } from "../../sessions/PackageActivity";
 import { Actions, Group } from "./ui";
 
 function message(error: unknown) {
+  if (isSlotMismatch(error)) return mismatchLabel(error);
   switch (error) {
     case "invalid": return tr("Check the JSON, package ID and contribution IDs. Unknown or repeated fields are rejected.");
     case "permissions": return tr("The requested permissions must match the contributions in order.");
@@ -33,7 +35,7 @@ function message(error: unknown) {
     case "repository": return tr("The repository changed or could not be verified. Open it again before installing.");
     case "expired": return tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.");
     case "sequence": return tr("This package requires a newer signed edition.");
-    case "incompatible": return tr("This version of Zerus does not support the requested package features.");
+    case "incompatible": return tr("The package requests an unsupported API or feature.");
     case "version": return tr("Use a three-part version number higher than the installed version.");
     case "limit": return tr("Check the limits of 64 KiB, four contributions and 16 installed packages. If within limits, try again shortly.");
     case "stale": return tr("The installed packages changed. Review the current versions and try again.");
@@ -107,6 +109,7 @@ function Details(props: { item: PackagePreview; inCard?: boolean }) {
         <For each={manifest().requires.features}>{feature => <div><code dir="ltr">{feature}</code></div>}</For>
       </div>
     </Show>
+    <PackageCompatibility manifest={manifest()} />
     <details><summary>{tr("Permissions")}</summary>
       <For each={manifest().permissions}>{name => <div>
         <Show when={props.inCard}><span>{permissionLabel(name)} </span></Show>
@@ -288,6 +291,9 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           <Show when={r().change.action !== "remove" && r().replaces}>{v =>
             <p>{tr("Replacing installed version %1", v())}</p>}</Show>
           <Details item={r().item} />
+          <Show when={r().item.manifest.requires.minimum && ["install", "update"].includes(r().change.action)}>
+            <p class="notice">{tr("Earlier clients cannot open the package list while a package or its rollback copy declares a minimum API version.")}</p>
+          </Show>
           <Show when={r().publisherKey}>{key => <div class="ec-publisher">
             <Show when={r().change.proof} keyed>{proof => proof.repository && <>
               <strong>{tr("Local test repository")}</strong>
@@ -486,7 +492,8 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
   async function toggle(item: InstalledPackage) {
     setError("");
     try {
-      const action = item.enabled ? "disable" : "enable";
+      if (item.incompatible && !item.incompatible.wasEnabled) return;
+      const action = item.enabled || item.incompatible ? "disable" : "enable";
       const revision = await packages.change({ id: item.manifest.id, current: item.digest,
         action, revision: packages.snapshot()!.revision });
       packageNotice(action, item.manifest.id, revision);
@@ -522,15 +529,18 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             {entry ? tr(entry.description) : contributionSummary(item.manifest)}
             <Show when={item.publisherKey}> <span class="chip">{tr("Signed package")}</span></Show>
             <WithdrawalNote item={item} publisherKey={item.publisherKey} />
+            <Show when={item.incompatible}>{reason => <span class="ec-warning"> {mismatchLabel(reason())}
+              {reason().wasEnabled && " " + tr("Paused here. It will run on a compatible client unless you disable it.")}
+            </span>}</Show>
             {item.previous && <WithdrawalNote item={item.previous} rollback publisherKey={item.publisherKey} publisherSequence={item.publisherSequence} />}
           </>}
-          status={item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
-          control={<button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>
-            {item.enabled ? tr("Disable") : tr("Enable")}
-          </button>}
+          status={item.incompatible ? tr("Newer API required") : item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
+          control={<Show when={!item.incompatible || item.incompatible.wasEnabled}><button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>
+            {item.enabled || item.incompatible ? tr("Disable") : tr("Enable")}
+          </button></Show>}
           footer={<Actions>
             <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>
-            <Show when={!item.publisherKey && groupRules(item.manifest)}>
+            <Show when={!item.publisherKey && !item.incompatible && groupRules(item.manifest)}>
               <button class="btn small" disabled={locked()} onClick={e => {
                 const snapshot = packages.snapshot();
                 if (!snapshot?.packages.includes(item)) return;
@@ -538,7 +548,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
                 open({ action: "import", editItem: item, origin: e.currentTarget, revision: snapshot.revision });
               }}>{tr("Edit groups…")}</button>
             </Show>
-            <Show when={item.previous}>
+            <Show when={item.previous && !item.rollbackIncompatible}>
               <button class="btn small" disabled={locked()} onClick={e => open({ action: "rollback", item,
                 origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Roll back…")}</button>
             </Show>
@@ -546,6 +556,9 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
               origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Remove…")}</button>
           </Actions>}>
           <Details item={item} inCard />
+          <Show when={item.rollbackIncompatible}>{reason =>
+            <p class="ec-warning">{tr("Rollback unavailable.")} {mismatchLabel(reason())}</p>
+          }</Show>
           <Show when={item.publisherKey}>{key =>
             <div class="ec-publisher">
               <PublisherKey value={key()} />

@@ -153,6 +153,88 @@ it("keeps discovery out of installed counts and browses without any extra reads"
   expect(ipc.unsubscribe).toHaveBeenCalledOnce();
 });
 
+it("inspects supported extension APIs locally on demand and retries a failed read only by choice", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  const details = host.querySelector<HTMLDetailsElement>(".extension-catalog > .package-compatibility")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("Supported extension APIs");
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+  ipc.invoke.mockRejectedValueOnce("private details");
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await vi.waitFor(() => expect(details.querySelector("[role=alert]")?.textContent).toContain("Could not read the supported APIs."));
+  expect(details.textContent).not.toContain("private details");
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"], ["extension_package_contracts"]]);
+  ipc.invoke.mockResolvedValueOnce([
+    { slot: "sessions.view/1", minor: 0,
+      queries: [{ query: "sessions.background/1", since: 0, permission: "sessions.view.render/1" }] },
+    { slot: "session.inspector/1", minor: 2, queries: [
+      { query: "activity.groups/1", since: 2, permission: "activity.groups.render/1" },
+      { query: "activity.breakdown/1", since: 1, permission: "activity.breakdown.render/1" },
+    ] },
+  ]);
+  click(details, "Retry");
+  await vi.waitFor(() => expect(details.textContent).toContain("Available here 1.2"));
+  expect(details.textContent).toContain("Available here 1.0");
+  expect(details.querySelector("[role=alert]")).toBeNull();
+  expect([...details.querySelectorAll("li")].map(el => el.textContent)).toEqual([
+    "sessions.background/1 since 1.0", "activity.groups/1 since 1.2", "activity.breakdown/1 since 1.1",
+  ]);
+  expect(ipc.invoke.mock.calls).toEqual([
+    ["extension_packages_list"], ["extension_package_contracts"], ["extension_package_contracts"],
+  ]);
+  expect(writes).toEqual([]);
+});
+
+it("keeps an unavailable catalog sibling searchable but inert and reviews only the compatible package", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  const manifest = { ...external.manifest, id: "orbit.sam", requires: { ...external.manifest.requires,
+    minimum: [{ slot: "session.inspector/1", minor: 3 }] } };
+  const digest = createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
+  const text = JSON.stringify({ ...catalog, packages: [{ manifest, digest }, external] });
+  const skipped = { id: manifest.id, version: manifest.version, digest, slot: "session.inspector/1", required: 3, supported: 2 };
+  ipc.invoke.mockResolvedValueOnce({ ...catalog, unavailable: [skipped] });
+  paste(text);
+  const unavailable = () => host.querySelector<HTMLElement>('[data-incompatible-package="orbit.sam"]')!;
+  await vi.waitFor(() => expect(unavailable()).toBeTruthy());
+  expect(count("catalog")).toBe(8);
+  expect(host.querySelector(".ec-file")?.textContent).toContain("Packages in file (2)");
+  expect(unavailable().textContent).toContain("Newer API required");
+  expect(unavailable().textContent).toContain("Session side panel requires API 1.3. This computer supports 1.2.");
+  expect(unavailable().textContent).toContain("SHA-256 " + digest);
+  expect(unavailable().querySelector("button, a, input")).toBeNull();
+  expect(listing()).toBeTruthy();
+  type("orbit.sam");
+  expect(count("catalog")).toBe(1);
+  expect(unavailable()).toBeTruthy();
+  expect(listing()).toBeNull();
+  type("orbit.sample");
+  expect(unavailable()).toBeNull();
+  expect(listing()).toBeTruthy();
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"], ["extension_catalog_preview", { text }]]);
+  click(listing(), "Review installation…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(external.digest));
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_package_preview", { text: JSON.stringify(external.manifest) });
+  expect(writes).toEqual([]);
+  click(dialog(), "Cancel");
+});
+
+it("never offers enabling an exact installed copy paused by the host API", async () => {
+  const paused = { ...installed("studio.groups"),
+    incompatible: { slot: "session.inspector/1", required: 2, supported: 1, wasEnabled: true } };
+  const writes = await mount([paused]);
+  filter("catalog").click();
+  const installedCard = card("studio.groups");
+  expect(installedCard.querySelector("[data-status=incompatible]")?.textContent).toContain("Newer API required");
+  expect([...installedCard.querySelectorAll("button")].map(node => node.textContent)).toEqual(["Manage"]);
+  click(installedCard, "Manage");
+  expect(host.querySelector(".pkg-installed")?.textContent).toContain("Paused here.");
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+  expect(writes).toEqual([]);
+});
+
 it("keeps a full package ID together while still finding its kit and supporting capability searches", async () => {
   const id = "studio.inspector";
   await mount([installed("studio.groups"), installed("studio.activity"), installed(id)]);

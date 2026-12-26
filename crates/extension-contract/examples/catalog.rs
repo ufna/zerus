@@ -70,7 +70,7 @@ fn file(path: &OsStr, limit: usize) -> Result<String> {
 fn manifests(paths: Vec<&OsStr>) -> Result<Vec<Preview>> {
     paths
         .into_iter()
-        .map(|path| Ok(Preview::parse(&file(path, MAX_BYTES)?)?))
+        .map(|path| Ok(Preview::for_catalog(&file(path, MAX_BYTES)?)?))
         .collect()
 }
 

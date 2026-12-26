@@ -85,6 +85,45 @@ to the selected session. The listing is unsigned and shipped with the app.
 Opening it performs no download and makes no changes. Installation is real
 and needs the usual review. Close the catalog to return to the file picker.
 
+### Check compatibility by extension type
+
+Open **Settings → Extensions → Catalog → Supported extension APIs** to see
+what this computer implements. Expand **Package compatibility** during
+review or in a local package to compare the minimum and available versions.
+This reads a fixed local table on demand. It never contacts an agent, an
+account or a catalog server.
+
+A package works across Zerus releases that provide all the interfaces it
+uses. Three separate decisions apply.
+
+| Question | Input | Rule |
+| --- | --- | --- |
+| Can the host read it? | Manifest schema and base extension protocol | Both are 1 for the current format |
+| Can it run? | Each slot major, required minor, exact queries and permissions | Match the major and satisfy every minimum in the package |
+| Can it replace the installed copy? | Package ID, package version, fingerprint and publisher history | Apply the usual update and review checks independently |
+
+| Package interface | Available | How the minimum is inferred |
+| --- | --- | --- |
+| Overview metrics, `overview.metric/1` | 1.0 | All four counters use 1.0 |
+| Session views, `sessions.view/1` | 1.0 | The Background filter uses 1.0 |
+| Session side panel, `session.inspector/1` | 1.2 | Progress and subagents use 1.0, Activity breakdown 1.1 and grouped Activity 1.2 |
+
+For example, a package with plan progress and grouped Activity requires
+inspector 1.2. A host with inspector 1.3 can display both. If a
+progress-only package explicitly requests inspector 1.3, the current
+1.2 host understands its declarations and lists it as unavailable.
+Other offers stay usable. An inspector 2 host must also implement the
+1.x interface to support a 1.x package. Changes to the inspector leave
+the other types alone.
+
+The [native table](../crates/extension-contract/src/contracts.rs) is shared
+by package admission, desktop inspection and the offline checker. Additive
+changes preserve the meanings, data limits and permissions of existing
+queries. A breaking change gets a new major ID and a separate implementation.
+A higher minor cannot authorize an unknown query or expand an old grant.
+These public slots are for data packages. Native provider adapters and
+built-in features still ship as compiled registrations with the host.
+
 ### Check the pinned GitHub copy
 
 Choose **Open from GitHub** to fetch the same example over HTTPS from
@@ -96,6 +135,8 @@ The OS may finish a DNS lookup after the request times out. Zerus does
 not retry automatically. Browsing, startup and editing a search do not
 trigger this operation.
 
+The pin checks the reviewed example's bytes independently of each
+package's API requirements. Multiple releases can use the same snapshot.
 The desktop release fixes the repository, immutable Git commit, path
 and SHA-256 of the entire file. A redirect, incomplete response, changed
 bytes or invalid catalog leaves no offers from that request. Open the
@@ -118,6 +159,13 @@ capabilities and event groups alongside the bundled listings. The file
 stays available while you switch filters in Extensions. **Close catalog**
 discards the preview and leaves installed packages alone. To compare a
 later edition, close the first file and open the next one.
+
+An otherwise valid offer that requires a higher minor appears with its
+ID, fingerprint and the first unmet requirement. It has no install action.
+Signatures still cover every listing in its original position, including
+unavailable packages. Withdrawals remain visible. A malformed record,
+unknown major or query, incorrect permission or changed digest still
+rejects the whole file.
 
 The namespace groups packages. Anyone can use the same name. A SHA-256
 fingerprint identifies the exact manifest but cannot establish who wrote
@@ -767,8 +815,8 @@ only. A matching digest does not authenticate a publisher.
 ### Package format
 
 The [shared Rust validator](../crates/extension-contract/src/lib.rs)
-accepts one JSON object of at most 64 KiB, with exactly the fields in the
-example. Both `schema` and `requires.extensions` are 1. Package IDs have
+accepts one JSON object of at most 64 KiB, with the fields in the
+example and an optional `requires.minimum` array. Both `schema` and `requires.extensions` are 1. Package IDs have
 at least two dot-separated labels and at most 96 ASCII bytes. Each label
 has 1–40 lowercase ASCII letters, digits or hyphens, starts with a letter
 and ends in a letter or digit. Contribution IDs are unique single labels.
@@ -794,6 +842,16 @@ paths, task titles, subagent names or computer identities.
 | `session.subagents/1` | `session.subagents.render/1` | Subagent activity in the side panel |
 | `activity.breakdown/1` | `activity.breakdown.render/1` | Activity breakdown in the side panel |
 | `activity.groups/1` | `activity.groups.render/1` | Author-defined groups of Activity event kinds |
+
+Prefer inferred requirements. When relying on an additional guarantee of
+a particular slot, an author can raise its floor with
+`"minimum":[{"slot":"session.inspector/1","minor":2}]` inside `requires`.
+Only used slots may appear, once each in first-use order, with integer
+minors from 1 through 65535. Omit unused entries and omit an empty array.
+The highest of the declared and inferred minima wins independently for
+each slot. Omitting the field preserves the original digest. Adding it
+changes the digest and requires a new package version for an update.
+See the [checker commands](../crates/extension-contract/README.md#inspect-slot-compatibility).
 
 Only `activity.groups/1` takes a required `rules` object. Set `display`
 to `bars` or `counts`. Provide 1–4 ordered `groups`, each with a unique
@@ -837,7 +895,15 @@ bounded device preference of at most 256 bytes. Saving, replacing and
 deleting are explicit host controls. A manifest grants no access to the
 snapshot or its storage.
 
-**Before downgrading** to a client without these slots, remove any package
+A client that understands these fields but lacks a required minor pauses
+that package locally. It keeps the saved activation choice, publisher key,
+edition and rollback copy intact. **Disable** clears the saved choice.
+A compatible update or rollback still starts disabled. A rollback to a
+copy with an unmet minimum is blocked. Profiles keep pinning exact bytes.
+A kit must pass all checks before review.
+
+**Before downgrading** to a client without these slots or support for
+`requires.minimum`, remove any package
 that uses them, including in its rollback version. Older hosts validate
 the entire local package list, including disabled packages and previous
 versions. If an older host cannot open that list, use a compatible version

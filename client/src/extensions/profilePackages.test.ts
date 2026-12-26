@@ -62,6 +62,22 @@ it("distinguishes no snapshot, missing, disabled and enabled copies without muta
   expect(comparePackage(ref, snapshot())).toEqual({ status: "ready", installed: local, rollback: false });
 });
 
+it("keeps an exact paused pin incompatible and withholds rollback hints for unsupported copies", () => {
+  const reason = { slot: "session.inspector/1", required: 2, supported: 1 };
+  const current = previews[4], pin = packageReference(current);
+  for (const wasEnabled of [true, false]) {
+    const paused = snapshot({ ...current, enabled: false, incompatible: { ...reason, wasEnabled } });
+    const copy = paused.packages[0];
+    expect(matchesPackage(pin, copy)).toBe(true);
+    expect(packageReference(copy)).toStrictEqual(pin);
+    expect(comparePackage(pin, paused)).toStrictEqual({ status: "incompatible", installed: copy, rollback: false });
+  }
+  const latest = { manifest: { ...current.manifest, version: "2.0.0" }, digest: "e".repeat(64), previous: current };
+  expect(comparePackage(pin, snapshot(latest))).toMatchObject({ status: "newer", rollback: true });
+  expect(comparePackage(pin, snapshot({ ...latest, rollbackIncompatible: reason })))
+    .toMatchObject({ status: "newer", rollback: false });
+});
+
 it("compares installed versions numerically even if disabled or the digest changed", () => {
   for (const [version, status] of [
     ["1.4294967295.9", "older"], ["2.9.20", "older"], ["2.10.2", "older"],

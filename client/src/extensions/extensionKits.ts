@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { MAX_PACKAGE_BYTES, packages, type PackageManifest, type PackagePreview } from "./packages";
+import { MAX_PACKAGE_BYTES, isSlotMismatch, packages, type SlotMismatch, type PackageManifest, type PackagePreview } from "./packages";
 import { savedProfiles } from "./profileManager";
 import { matchesPackage, MAX_PROFILE_PACKAGES } from "./profilePackages";
 import { MAX_PACKAGE_PROFILE_BYTES, parseProfile, type ExtensionProfile } from "./profiles";
@@ -11,7 +11,7 @@ type KitItem = { text: string; item: PackagePreview };
 export type ExtensionKit = { profile: KitProfile; items: ReadonlyMap<string, KitItem> };
 
 export class KitPackageError extends Error {
-  constructor(readonly id: string) {
+  constructor(readonly id: string, readonly mismatch?: SlotMismatch) {
     super("Package does not match the extension kit");
   }
 }
@@ -85,7 +85,9 @@ export async function readExtensionKit(text: string): Promise<ExtensionKit> {
       const item = await packages.preview(raw);
       if (!matchesPackage(pin, item)) throw invalid();
       items.set(pin.id, { text: raw, item });
-    } catch { throw new KitPackageError(pin.id); }
+    } catch (reason) {
+      throw new KitPackageError(pin.id, isSlotMismatch(reason) ? reason : undefined);
+    }
   }
   return { profile, items };
 }
@@ -98,7 +100,7 @@ function selection(profile: ExtensionProfile) {
   const manifests: PackageManifest[] = [];
   for (const pin of profile.packages) {
     const installed = snapshot.packages.find(item => matchesPackage(pin, item));
-    if (!installed || installed.publisherKey) return;
+    if (!installed || installed.incompatible || installed.publisherKey) return;
     manifests.push(installed.manifest);
   }
   return { revision: snapshot.revision, manifests };

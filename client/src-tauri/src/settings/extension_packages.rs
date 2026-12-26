@@ -1,5 +1,6 @@
 //! Reviewed, data-only local packages. The only installation input is the JSON
 //! text reviewed by the person. Applying it never invokes a provider or task.
+mod compatibility;
 mod kit;
 mod release;
 mod repository;
@@ -8,6 +9,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use compatibility::*;
 pub use release::*;
 pub use repository::*;
 pub use retained::*;
@@ -38,6 +40,8 @@ pub enum Error {
     Version,
     Limit,
     Storage,
+    #[serde(untagged)]
+    Unsupported(zerus_extension_contract::SlotRequirement),
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -110,7 +114,7 @@ struct CatalogProof {
 #[derive(Debug, Serialize)]
 pub struct SignedPreview {
     #[serde(flatten)]
-    catalog: Catalog,
+    catalog: CatalogView,
     #[serde(skip_serializing_if = "Option::is_none")]
     edition: Option<CatalogEdition>,
 }
@@ -253,9 +257,13 @@ impl Snapshot {
                             digest: old.digest,
                         });
                     }
-                    (Action::Enable, _) => package.enabled = true,
+                    (Action::Enable, _) => {
+                        package.manifest.validate()?;
+                        package.enabled = true;
+                    }
                     (Action::Disable, _) => package.enabled = false,
                     (Action::Rollback, _) => {
+                        package.previous.as_ref().ok_or(Error::Stale)?.verify()?;
                         let mut restored =
                             Installed::from(package.previous.take().ok_or(Error::Stale)?);
                         restored.publisher_key = package.publisher_key.take();
@@ -288,9 +296,9 @@ async fn background<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn extension_packages_list(packages: State<'_, Packages>) -> Result<Snapshot> {
+pub async fn extension_packages_list(packages: State<'_, Packages>) -> Result<PackageView> {
     let packages = packages.inner().clone();
-    background(move || packages.read()).await
+    background(move || packages.read()?.project()).await
 }
 
 #[tauri::command]
@@ -298,15 +306,15 @@ pub async fn extension_package_preview(text: String) -> Result<Preview> {
     if text.len() > LIMIT {
         return Err(Error::Limit);
     }
-    background(move || Preview::parse(&text).map_err(Error::from)).await
+    background(move || compatibility::inspect(&text)).await
 }
 
 #[tauri::command]
-pub async fn extension_catalog_preview(text: String) -> Result<Catalog> {
+pub async fn extension_catalog_preview(text: String) -> Result<CatalogView> {
     if text.len() > MAX_CATALOG_BYTES {
         return Err(Error::Limit);
     }
-    background(move || Catalog::parse(&text).map_err(Error::from)).await
+    background(move || Catalog::parse(&text)?.try_into()).await
 }
 
 #[tauri::command]
@@ -327,7 +335,10 @@ fn verify_catalog(text: &str, public_key: &str) -> Result<SignedPreview> {
     let (catalog, edition) =
         verify_signed_catalog(text, public_key).map_err(|_| Error::Publisher)?;
     check_time(edition.as_ref())?;
-    Ok(SignedPreview { catalog, edition })
+    Ok(SignedPreview {
+        catalog: catalog.try_into()?,
+        edition,
+    })
 }
 
 #[tauri::command]
@@ -335,7 +346,7 @@ pub async fn extension_package_change(
     app: AppHandle,
     packages: State<'_, Packages>,
     change: Change,
-) -> Result<Snapshot> {
+) -> Result<PackageView> {
     if change.text.as_ref().is_some_and(|s| s.len() > LIMIT)
         || change
             .accept_next_key
@@ -356,7 +367,7 @@ pub async fn extension_package_change(
         return Err(Error::Limit);
     }
     let packages = packages.inner().clone();
-    let snapshot = background(move || packages.change(change)).await?;
+    let snapshot = background(move || packages.change(change)?.project()).await?;
     // An event only invalidates a reader. Package data always comes from a
     // successful native command, including after a missed or repeated event.
     let _ = app.emit_to(crate::MAIN_WINDOW, "extension-packages-changed", ());

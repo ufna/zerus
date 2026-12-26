@@ -142,11 +142,15 @@ impl Snapshot {
                     return Err(Error::Storage);
                 }
             }
-            if !ids.insert(package.manifest.id()) || package.digest != package.manifest.digest()? {
+            if !ids.insert(package.manifest.id())
+                || package.digest != package.manifest.declared_digest()?
+            {
                 return Err(Error::Storage);
             }
             if let Some(old) = &package.previous {
-                old.verify()?;
+                if old.digest != old.manifest.declared_digest()? {
+                    return Err(Error::Invalid);
+                }
                 if old.manifest.id() != package.manifest.id()
                     || old.manifest.version()? >= package.manifest.version()?
                 {
