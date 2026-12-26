@@ -14,6 +14,22 @@ OFFERS = ["batch-watch-1.1.0.json", "fleet-pulse-1.0.0.json", "shift-handoff-1.0
 RETIRED = ["batch-watch-1.0.0.json"]
 
 
+def verify_submissions(root):
+    """Include new publishers in CI without executing publisher-supplied scripts."""
+    for folder in root.iterdir():
+        if folder.is_symlink():
+            raise ValueError(f"linked catalog entry: {folder}")
+        if not folder.is_dir() or folder.name == "__pycache__":
+            continue
+        history, versions = release.verify(folder)
+        if not versions:
+            raise ValueError(f"missing release: {folder}")
+        expected = {f"{package.partition('.')[2]}-{number}.json"
+                    for package, number in history["digests"]}
+        if {path.name for path in (folder / "manifests").iterdir()} != expected:
+            raise ValueError(f"unreviewed manifest in {folder}")
+
+
 class CatalogReleases(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -23,6 +39,22 @@ class CatalogReleases(unittest.TestCase):
         self.history = self.folder / "releases"
         self.source = release.ROOT / "kiln"
         shutil.copytree(self.source / "manifests", self.manifests)
+
+    def test_all_submitted_namespaces_are_reproducible(self):
+        verify_submissions(release.ROOT)
+
+    def test_new_namespace_cannot_bypass_release_review(self):
+        other = self.folder.parent / "ember"
+        self.folder.rename(other)
+        with self.assertRaisesRegex(ValueError, "missing release"):
+            verify_submissions(other.parent)
+        for path in (other / "manifests").iterdir():
+            path.write_bytes(path.read_bytes().replace(b"kiln.", b"ember."))
+        release.create(other, "1.0.0", OFFERS, RETIRED)
+        verify_submissions(other.parent)
+        (other / "manifests" / "extra.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "unreviewed manifest"):
+            verify_submissions(other.parent)
 
     def test_release_is_reproducible_without_an_app_build(self):
         _, versions = release.verify(self.source)

@@ -8,7 +8,7 @@ import { providerPresentation, providerPresentations } from "./providerPresentat
 export const capabilities = {
   catalog: {
     label: trNoop("Model catalog"),
-    hint: trNoop("Lists models and reasoning levels for the selected account."),
+    hint: trNoop("Lists models and reasoning levels for the account or computer."),
   },
   defaults: {
     label: trNoop("Account defaults"),

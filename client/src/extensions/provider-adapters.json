@@ -10,7 +10,7 @@
     },
     "catalog": {
       "major": 1,
-      "minor": 1
+      "minor": 3
     },
     "defaults": {
       "major": 1,
@@ -29,6 +29,10 @@
     {
       "id": "provider.agy",
       "requires": {
+        "catalog": {
+          "major": 1,
+          "minor": 2
+        },
         "defaults": {
           "major": 1,
           "minor": 0
@@ -144,6 +148,10 @@
         "binding": {
           "major": 1,
           "minor": 0
+        },
+        "catalog": {
+          "major": 1,
+          "minor": 3
         }
       }
     },

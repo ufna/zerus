@@ -1,0 +1,46 @@
+//! Local authoring and review. Keep file I/O in the shared command modules
+//! so the desktop contract library stays independent of the filesystem.
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+#[path = "../crates/extension-contract/src/tools/author.rs"]
+mod author;
+#[path = "../crates/extension-contract/src/tools/catalog.rs"]
+mod catalog;
+#[path = "../crates/extension-contract/src/tools/check.rs"]
+mod check;
+#[path = "../crates/extension-contract/src/tools/input.rs"]
+mod input;
+#[path = "../crates/extension-contract/src/tools/schema.rs"]
+mod schema;
+
+const HELP: &str = "hgs extension init ID overview|background|inspector   write a starter manifest
+hgs extension schema                                 write the editor JSON Schema
+hgs extension preview FILE                           preview on synthetic sessions
+hgs extension diff OLD NEW                           review an update and its grants
+hgs extension check [--expect-sha256 HEX] FILE        validate and fingerprint
+hgs extension check --compatibility FILE             compare required and available APIs
+hgs extension check --contracts                      list slot APIs and queries
+hgs extension catalog --help                         build and verify local catalogs
+
+Use a package ID like ember.shift-watch. Redirect stdout to save JSON.
+Use - for one manifest input from stdin. Authoring runs locally without reading the session profile or installing packages.
+Exit codes: 0 success, 1 rejected or I/O error, 2 usage, 3 newer slot API required.";
+
+pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+    // Read one extra argument so excess inputs are rejected, never truncated.
+    let args: Vec<_> = args.take(catalog::MAX_ARGS + 2).collect();
+    let output = match args.as_slice() {
+        [] => HELP.to_owned(),
+        [flag] if flag == "-h" || flag == "--help" || flag == "help" => HELP.to_owned(),
+        [cmd] if cmd == "schema" => schema::manifest().to_string(),
+        [cmd, rest @ ..] if cmd == "catalog" => return catalog::dispatch(rest),
+        [cmd, rest @ ..] if cmd == "check" => return check::dispatch(rest),
+        _ => return author::run(&args),
+    };
+    if writeln!(io::stdout().lock(), "{output}").is_err() {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}

@@ -27,7 +27,16 @@ desktop consumes the ordinary v1 data file. Users of compatible clients
 can open new files immediately, even when the pinned GitHub example in
 their build is older. No release here changes that pin or enables polling.
 
-Use the locked Rust dependencies and Python 3 from the repository root.
+To reproduce or create releases without a Rust toolchain, pass the absolute
+path to your installed CLI. Run the following in a trusted checkout. Use
+the same option with `--new` when creating a release. For standalone files
+see the [author guide](../docs/extension-author.md).
+
+```sh
+python3 -B catalog/release.py kiln --hgs "$(command -v hgs)"
+```
+
+For source builds use the locked Rust dependencies and Python 3 from the repository root.
 Running the first command once populates the Cargo cache. The release
 tool itself runs offline.
 
@@ -62,8 +71,8 @@ python3 -B catalog/release.py kiln --new 1.0.0 \
    directory and confirm the writer exited before removing any residue.
 3. Review the new release directory, including permission changes, against
    the latest main branch. Reverify after integrating changes from another
-   writer. The ordinary catalog test suite checks the committed Kiln history.
-   For another namespace, add its verification to the suite.
+   writer. The catalog test suite discovers all namespace directories and verifies
+   each release. Every manifest must belong to a reviewed offer or withdrawal.
 4. Distribute the raw catalog at the reviewed commit and share its digest
    separately. No app build, signing key or change to the desktop source is
    needed. A coherent rewrite of the entire history is outside this local

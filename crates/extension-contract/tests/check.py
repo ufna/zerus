@@ -1,15 +1,18 @@
-"""Opt-in black-box tests for the offline author example. Uses only synthetic input."""
+"""Black-box tests for the offline check and author examples using synthetic input."""
 
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 
 CRATE = Path(__file__).resolve().parents[1]
 SAMPLES = CRATE.parents[1] / "client/src/extensions/examples"
 FLEET = SAMPLES / "fleet-review.json"
+REMOTE_INPUTS = ("https://private.invalid/qa.json", "//private/qa.json", r"\\private\share\qa.json")
 FINGERPRINTS = {
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
     SAMPLES / "background.json": "aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe",
@@ -19,14 +22,37 @@ FINGERPRINTS = {
 }
 
 
-def check(*args, data=b""):
+@lru_cache(maxsize=1)
+def binaries():
+    # Resolve both executables through Cargo once, including custom target directories.
+    result = subprocess.run(
+        ["cargo", "build", "--quiet", "--offline", "--locked", "--message-format=json-render-diagnostics",
+         "--example", "check", "--example", "author"],
+        cwd=CRATE, stdout=subprocess.PIPE, check=True, timeout=300,
+    )
+    return {
+        row["target"]["name"]: row["executable"]
+        for row in map(json.loads, result.stdout.splitlines())
+        if row.get("executable")
+    }
+
+
+def example(name, *args, data=b""):
     return subprocess.run(
-        ["cargo", "run", "--quiet", "--offline", "--locked", "--example", "check", "--", *args],
+        [binaries()[name], *args],
         cwd=CRATE,
         input=data,
         capture_output=True,
         timeout=120,
     )
+
+
+def check(*args, data=b""):
+    return example("check", *args, data=data)
+
+
+def author(*args, data=b""):
+    return example("author", *args, data=data)
 
 
 class CheckPackage(unittest.TestCase):
@@ -160,6 +186,8 @@ class CheckPackage(unittest.TestCase):
         self.rejected(check("--compatibility", "--expect-sha256", "0" * 64, FLEET), "usage")
         self.rejected(check("first", "private-argument"), "usage")
         self.rejected(check("--expect-sha256", "private-value", FLEET), "usage")
+        for path in REMOTE_INPUTS:
+            self.rejected(check(path), "usage")
         self.rejected(check(CRATE / "private-missing-file.json"), "io")
         self.rejected(check(CRATE), "io")
         self.rejected(check("--expect-sha256", "0" * 64, FLEET), "digest_mismatch")
@@ -207,6 +235,219 @@ class CheckPackage(unittest.TestCase):
         self.rejected(check("-", data=json.dumps(manifest).encode()), "invalid")
         rules["groups"][-1]["kinds"] = ["private-kind"]
         self.rejected(check("-", data=json.dumps(manifest).encode()), "invalid")
+
+
+class AuthorPackage(unittest.TestCase):
+    def report(self, result, status=0):
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        return json.loads(result.stdout)
+
+    def rejected(self, result, code, path="$"):
+        self.assertEqual(result.returncode, 2 if code == "usage" else 1, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn(b"private", result.stderr)
+        issue = json.loads(result.stderr)
+        self.assertEqual((issue["error"], issue["path"]), (code, path), issue)
+        self.assertTrue(issue["hint"])
+        return issue
+
+    def init(self, template):
+        return self.report(author("init", "example.qa", template))
+
+    def test_templates_match_validator_and_render_synthetic_examples(self):
+        slots = {"overview": "overview.metric/1", "background": "sessions.view/1",
+                 "inspector": "session.inspector/1"}
+        for template, slot in slots.items():
+            with self.subTest(template=template):
+                manifest = self.init(template)
+                self.assertEqual((manifest["id"], manifest["version"]), ("example.qa", "1.0.0"))
+                data = json.dumps(manifest, sort_keys=True).encode()
+                checked = self.report(check("-", data=data))
+                preview = self.report(author("preview", "-", data=data))
+                self.assertEqual({key: preview[key] for key in checked}, checked)
+                self.assertEqual(preview["requirements"],
+                                 self.report(check("--compatibility", "-", data=data)))
+                self.assertTrue(preview["synthetic"])
+                self.assertTrue(preview["compatible"])
+                self.assertEqual(preview["limits"]["manifestBytes"], 65536)
+                self.assertEqual(preview["limits"]["contributions"], 4)
+                self.assertEqual([row["slot"] for row in preview["requirements"]], [slot])
+                self.assertEqual([c["query"] for c in preview["contributions"]],
+                                 [c["query"] for c in manifest["contributes"]])
+                for item in preview["contributions"]:
+                    self.assertTrue(item["label"])
+                    self.assertTrue(item["example"])
+
+    def test_every_registered_query_has_an_example(self):
+        for slot in self.report(check("--contracts")):
+            for entry in slot["queries"]:
+                query = entry["query"]
+                with self.subTest(query=query):
+                    item = {"id": "sample", "slot": slot["slot"], "query": query, "scope": "selection"}
+                    if query == "activity.groups/1":
+                        item["rules"] = {"display": "counts", "groups": [
+                            {"id": "tools", "kinds": ["PostToolUse", "PostToolUseFailure"]},
+                            {"id": "messages", "kinds": ["UserPromptSubmit", "AgentMessage"]},
+                        ]}
+                    manifest = {
+                        "schema": 1, "id": "example.qa", "version": "1.0.0",
+                        "requires": {"extensions": 1, "features": [slot["slot"], query]},
+                        "contributes": [item], "permissions": [entry["permission"]],
+                    }
+                    data = json.dumps(manifest).encode()
+                    result = self.report(author("preview", "-", data=data))["contributions"][0]
+                    self.assertEqual(result["query"], query)
+                    self.assertTrue(result["label"])
+                    self.assertTrue(result["example"])
+                    if "rules" in item:
+                        sample = result["example"]
+                        self.assertEqual(sample["display"], "counts")
+                        self.assertEqual([g["count"] for g in sample["groups"]], [3, 2])
+                        self.assertEqual(sample["ungrouped"], 5)
+
+    def test_diff_orders_numeric_versions_and_compares_permissions_and_slots(self):
+        old = {**self.init("overview"), "version": "1.9.0"}
+        new = {**self.init("inspector"), "version": "1.10.0"}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "old.json"
+            path.write_text(json.dumps(old), encoding="utf-8")
+            data = json.dumps(new).encode()
+            report = self.report(author("diff", path, "-", data=data))
+            self.assertEqual(report["id"], old["id"])
+            self.assertEqual(report["old"]["digest"], self.report(check(path))["digest"])
+            self.assertEqual(report["new"]["digest"], self.report(check("-", data=data))["digest"])
+            self.assertEqual(report["permissionsRemoved"], old["permissions"])
+            self.assertEqual(report["permissionsAdded"], new["permissions"])
+            self.assertTrue(report["contributionsChanged"])
+            self.assertEqual(report["requirementsChanged"], [
+                {"slot": "overview.metric/1", "old": 0, "new": None},
+                {"slot": "session.inspector/1", "old": None, "new": 2},
+            ])
+            for result in [author("diff", path, path), author("diff", "-", path, data=data)]:
+                issue = self.rejected(result, "version", "$.version")
+                self.assertEqual(issue["input"], "new")
+            other = json.dumps({**new, "id": "example.private"}).encode()
+            self.rejected(author("diff", path, "-", data=other), "invalid", "$.id")
+            issue = self.rejected(author("diff", "-", path, data=b"private"), "invalid")
+            self.assertEqual(issue["input"], "old")
+
+    def test_newer_minor_is_inspectable_but_fails_compatibility(self):
+        new = self.init("inspector")
+        with TemporaryDirectory() as directory:
+            old = Path(directory) / "old.json"
+            old.write_text(json.dumps(new), encoding="utf-8")
+            new["version"] = "1.1.0"
+            new["requires"]["minimum"] = [{"slot": "session.inspector/1", "minor": 3}]
+            data = json.dumps(new).encode()
+            preview = self.report(author("preview", "-", data=data), 3)
+            self.assertFalse(preview["compatible"])
+            diff = self.report(author("diff", old, "-", data=data), 3)
+            self.assertEqual(diff["new"]["digest"], preview["digest"])
+            self.assertFalse(diff["new"]["compatible"])
+            self.assertTrue(diff["old"]["compatible"])
+            self.assertEqual(diff["requirementsChanged"], [
+                {"slot": "session.inspector/1", "old": 2, "new": 3},
+            ])
+            self.assertFalse(diff["contributionsChanged"])
+            self.assertEqual(diff["permissionsAdded"], [])
+            self.assertEqual(diff["permissionsRemoved"], [])
+            new["permissions"] = []
+            issue = self.rejected(author("diff", old, "-", data=json.dumps(new).encode()),
+                                  "permissions", "$.permissions")
+            self.assertEqual(issue["input"], "new")
+
+    def test_rule_changes_are_visible_even_with_unchanged_grants(self):
+        manifest = self.init("inspector")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "old.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            manifest["version"] = "1.1.0"
+            manifest["contributes"][0]["rules"]["groups"][1]["kinds"].append("Interrupt")
+            data = json.dumps(manifest).encode()
+            diff = self.report(author("diff", path, "-", data=data))
+            self.assertTrue(diff["contributionsChanged"])
+            self.assertNotEqual(diff["old"]["digest"], diff["new"]["digest"])
+            for name in ("permissionsAdded", "permissionsRemoved", "requirementsChanged"):
+                self.assertEqual(diff[name], [])
+            old = self.report(author("preview", path))
+            new = self.report(author("preview", "-", data=data))
+            counts = [report["contributions"][0]["example"]["groups"][1]["count"]
+                      for report in (old, new)]
+            self.assertEqual(counts, [1, 2])
+
+    def test_missing_and_mistyped_fields_keep_safe_paths(self):
+        base = self.init("inspector")
+        missing = dict(base)
+        del missing["permissions"]
+        for manifest, path in [
+            (missing, "$.permissions"),
+            ({**base, "permissions": ["a", None]}, "$.permissions[1]"),
+            ({**base, "requires": {**base["requires"], "features": [False]}}, "$.requires.features[0]"),
+            ({**base, "id": None}, "$.id"),
+            ({**base, "requires": {**base["requires"], "minimum": None}}, "$.requires.minimum"),
+            ({**base, "contributes": [{**base["contributes"][0], "query": ["private"]}]},
+             "$.contributes[0].query"),
+            ({**base, "contributes": [{**base["contributes"][0], "rules": None}]},
+             "$.contributes[0].rules"),
+        ]:
+            with self.subTest(path=path):
+                self.rejected(author("preview", "-", data=json.dumps(manifest).encode()),
+                              "invalid", path)
+
+    def test_safe_paths_and_suggestions_for_invalid_declarations(self):
+        base = self.init("inspector")
+        for field, error, path in [
+            ("id", "invalid", "$.id"), ("version", "version", "$.version"),
+            ("slot", "incompatible", "$.contributes[0].slot"),
+            ("query", "incompatible", "$.contributes[0].query"),
+            ("scope", "incompatible", "$.contributes[0].scope"),
+            ("rules", "invalid", "$.contributes[0].rules"),
+            ("permissions", "permissions", "$.permissions"),
+            ("features", "incompatible", "$.requires.features"),
+            ("minimum", "invalid", "$.requires.minimum"),
+        ]:
+            with self.subTest(field=field):
+                manifest = json.loads(json.dumps(base))
+                item = manifest["contributes"][0]
+                if field == "rules":
+                    item[field]["groups"][0]["kinds"] = ["private"]
+                elif field in item and field != "id":
+                    item[field] = "private"
+                elif field in ("features", "minimum"):
+                    manifest["requires"][field] = ["private"] if field == "features" else []
+                else:
+                    manifest[field] = ["private"] if field == "permissions" else "private"
+                issue = self.rejected(author("preview", "-", data=json.dumps(manifest).encode()),
+                                      error, path)
+                if field in ("permissions", "features"):
+                    expected = base if field == "permissions" else base["requires"]
+                    self.assertEqual(issue["expected"], expected[field])
+
+    def test_original_input_limit_syntax_and_reserved_namespaces(self):
+        data = json.dumps(self.init("background")).encode()
+        self.report(author("preview", "-", data=data.ljust(65536)))
+        self.rejected(author("preview", "-", data=data.ljust(65536) + b"\xff"), "limit")
+        self.rejected(author("preview", "-", data=b"private\xff"), "invalid")
+        for raw in [b'{"schema":1,' + data[1:], b'{"private":1,' + data[1:], b'{"private":']:
+            issue = self.rejected(author("preview", "-", data=raw), "invalid")
+            self.assertIn("line", issue)
+            self.assertIn("column", issue)
+        for name in ("studio.qa", "zerus.qa", "review.qa", "private", "private.QA"):
+            self.rejected(author("init", name, "overview"), "invalid", "$.id")
+            self.rejected(author("preview", "-", data=data.replace(b"example.qa", name.encode())),
+                          "invalid", "$.id")
+
+    def test_usage_and_io(self):
+        self.assertIn(b"init ID", author("--help").stdout)
+        for args in [(), ("diff", "-", "-"), ("init", "example.qa", "private"),
+                     ("preview", "private", "extra"), ("preview", "--private"),
+                     ("init", "example.qa", "overview", "extra")]:
+            self.rejected(author(*args), "usage")
+        for path in REMOTE_INPUTS:
+            self.rejected(author("preview", path), "usage")
+        for path in [CRATE, CRATE / "private"]:
+            self.rejected(author("preview", path), "io")
 
 
 if __name__ == "__main__":

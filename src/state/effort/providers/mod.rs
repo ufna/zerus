@@ -1,12 +1,14 @@
 //! Built-in provider extensions for local, read-only model discovery.
-//! The caller resolves the profile. A catalog reader receives only its
-//! directory, with no session, transport, or model change operation.
-use super::ModelOption;
+//! The host supplies a profile directory or a machine cache projection.
+//! A reader never receives a session, transport, or model change operation.
+use super::{MachineCache, ModelOption};
 #[cfg(test)]
 use crate::providers::ApiVersion;
 use crate::providers::Provider;
+use serde_json::Value;
 use std::path::Path;
 
+mod agy;
 mod claude;
 mod codex;
 mod kimi;
@@ -27,47 +29,87 @@ impl From<Vec<ModelOption>> for Snapshot {
     }
 }
 
-pub(super) struct ModelCatalog {
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Profile {
+        native_directory: &'static str,
+        read: fn(&Path) -> Snapshot,
+        // The active model may be absent from the provider's picker list.
+        efforts: fn(&Path, &str) -> Vec<String>,
+    },
+    Machine {
+        cache: MachineCache,
+        decode: fn(&Value) -> Snapshot,
+        model_id: for<'a> fn(&'a [ModelOption], &str) -> Option<&'a str>,
+    },
+}
+
+struct ModelCatalog {
     provider: Provider,
-    // Catalog 1.1 adds an explicit availability result to the picker data.
     #[cfg(test)]
     required: ApiVersion,
-    pub native_directory: &'static str,
-    pub read: fn(&Path) -> Snapshot,
-    // The active model may be absent from the provider's picker list.
-    pub efforts: fn(&Path, &str) -> Vec<String>,
+    source: Source,
 }
 
 const BUILTINS: &[ModelCatalog] = &[
     ModelCatalog {
+        provider: Provider::AGY,
+        // Catalog 1.2 accepts a machine cache and resolves native model aliases.
+        #[cfg(test)]
+        required: ApiVersion::V1_2,
+        source: Source::Machine {
+            cache: MachineCache::Antigravity,
+            decode: agy::decode,
+            model_id: agy::model_id,
+        },
+    },
+    ModelCatalog {
         provider: Provider::CLAUDE,
         #[cfg(test)]
         required: ApiVersion::V1_1,
-        native_directory: ".claude",
-        read: claude::catalog,
-        efforts: claude::efforts,
+        source: Source::Profile {
+            native_directory: ".claude",
+            read: claude::catalog,
+            efforts: claude::efforts,
+        },
     },
     ModelCatalog {
         provider: Provider::CODEX,
         #[cfg(test)]
         required: ApiVersion::V1_0,
-        native_directory: ".codex",
-        read: codex::catalog,
-        efforts: codex::efforts,
+        source: Source::Profile {
+            native_directory: ".codex",
+            read: codex::catalog,
+            efforts: codex::efforts,
+        },
     },
     ModelCatalog {
         provider: Provider::KIMI,
         #[cfg(test)]
         required: ApiVersion::V1_0,
-        native_directory: ".kimi-code",
-        read: kimi::catalog,
-        efforts: kimi::efforts,
+        source: Source::Profile {
+            native_directory: ".kimi-code",
+            read: kimi::catalog,
+            efforts: kimi::efforts,
+        },
     },
 ];
 
 /// Resolve only exact native provider IDs. Session records keep their existing IDs.
-pub(super) fn get(agent: &str) -> Option<&'static ModelCatalog> {
+fn get(agent: &str) -> Option<&'static ModelCatalog> {
     BUILTINS.iter().find(|entry| entry.provider.matches(agent))
+}
+
+pub(super) fn source(agent: &str) -> Option<Source> {
+    get(agent).map(|entry| entry.source)
+}
+
+// Resolve only in the snapshot already selected for this account or session.
+pub(super) fn model_id<'a>(agent: &str, models: &'a [ModelOption], raw: &str) -> Option<&'a str> {
+    match source(agent)? {
+        Source::Machine { model_id, .. } => model_id(models, raw),
+        Source::Profile { .. } => None,
+    }
 }
 
 #[cfg(test)]
@@ -79,8 +121,8 @@ pub(in crate::state) fn registered() -> impl Iterator<Item = (Provider, ApiVersi
 
 #[cfg(test)]
 mod tests {
-    use super::super::{account_models, catalog, model_profile, options};
-    use super::{get, ApiVersion, BUILTINS};
+    use super::super::{account_models, catalog, options, profile_directory};
+    use super::{get, source, ApiVersion, Source, BUILTINS};
     use serde_json::json;
     use std::{collections::BTreeSet, fs};
 
@@ -98,22 +140,29 @@ mod tests {
             ("codex", ".codex"),
             ("kimi", ".kimi-code"),
         ] {
-            let (catalog, native) = model_profile(&json!({"agent":agent})).unwrap();
-            assert_eq!(catalog.provider.id(), format!("provider.{agent}"));
-            assert!(native.ends_with(dir));
+            let Some(Source::Profile {
+                native_directory, ..
+            }) = source(agent)
+            else {
+                panic!("expected profile catalog for {agent}");
+            };
+            assert!(profile_directory(&json!({"agent":agent}), native_directory).ends_with(dir));
         }
         for other in [
             "",
             "Claude",
             "claude-beta",
             "provider.claude",
-            "agy",
+            "provider.agy",
+            "agy/native",
+            "AGY",
+            "opencode",
             "cursor",
             "grok",
             "qwen",
             "hermes",
         ] {
-            assert!(model_profile(&json!({"agent":other})).is_none());
+            assert!(source(other).is_none());
         }
     }
 

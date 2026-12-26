@@ -545,6 +545,62 @@ it("shares one scan of the granted Activity window across counts and groups, inc
   expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
 });
 
+it("keeps local history available after Clear and with only inherited events, without reading a report", async () => {
+  const { row, key, install, publish } = await packageSession();
+  await setSetting("workspace/inspectorTab", "details", { persist: false });
+  const native = vi.spyOn(bridge, "inTauri").mockReturnValue(true);
+  const manifests = [activityExample, groupsExample] as packages.PackageManifest[];
+  const snapshot = vi.spyOn(packages.packages, "snapshot").mockReturnValue({
+    revision: 1, packages: manifests.map((manifest, i) => ({
+      source: "local", enabled: true, manifest, digest: String(i).repeat(64), previous: null,
+    })),
+  });
+  onTestFinished(() => { native.mockRestore(); snapshot.mockRestore(); });
+  const invoke = vi.fn();
+  transport.composer = invoke;
+  await setSetting("workspace/inspectorTab", "plan", { persist: false });
+  const follows = vi.mocked(bridge.activityPort.follow).mock.calls.length;
+  const summaryReads = vi.mocked(bridge.inspectSession).mock.calls.length;
+  const replace = (events: unknown[]) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "replace", payload: { events },
+  }]);
+  const controls = () => [...host.querySelectorAll<HTMLDetailsElement>(".ipkg-retained, .ipkg-job")];
+  install(manifests);
+  publish();
+  replace([]);
+  expect(controls()).toHaveLength(4);
+  controls().forEach(details => { details.open = true; });
+  expect(host.querySelector(".ipkg-activity-counts, .ipkg-group-value")).toBeNull();
+  expect(host.querySelector("#icard-plan-package-activity")?.textContent).not.toContain("Save snapshot");
+  const first = controls();
+  replace([{ seq: 1, type: "Inherited" }, { seq: 2, type: "AgentMessage", inherited_from: "parent" }]);
+  expect(controls().every((el, i) => el === first[i] && el.open)).toBe(true);
+  expect(host.querySelector("#icard-plan-package-groups")?.textContent).toContain("No events to count");
+  replace([{ seq: 3, type: "UserPromptSubmit" }]);
+  expect(host.querySelector(".ipkg-activity-counts dd")?.textContent).toBe("1");
+  expect(controls()[0]).toBe(first[0]);
+  replace([]);
+  expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
+  expect(bridge.inspectSession).toHaveBeenCalledTimes(summaryReads);
+  setSubagentOpen("a");
+  expect(controls()).toHaveLength(0);
+  setSubagentOpen(undefined);
+  expect(controls()).toHaveLength(4);
+  publish({ conversation_id: "stale" });
+  expect(controls()).toHaveLength(0);
+  publish();
+  expect(controls()).toHaveLength(4);
+  expect(invoke.mock.calls.filter(([cmd]) => cmd.startsWith("extension_activity_"))).toEqual([]);
+  invoke.mockResolvedValueOnce({ schema: 2, scope: "retained_activity", status: "idle", token: "idle" });
+  host.querySelector<HTMLButtonElement>("#icard-plan-package-activity .ipkg-job button")!.click();
+  expect(invoke).toHaveBeenCalledWith("extension_activity_job", { request: {
+    name: row.name, run_id: row.run_id, session_id: row.session_id, conversation_id: row.conversation_id,
+    id: activityExample.id, digest: "0".repeat(64), revision: 1, action: "inspect",
+  } });
+  install([]);
+  expect(controls()).toHaveLength(0);
+});
+
 it.each(["activity", "groups"] as const)("revokes %s on stale snapshots, child selection, disconnects and session changes", async part => {
   const { row, key, install, publish } = await packageSession();
   const card = () => host.querySelector(`#icard-plan-package-${part}`);

@@ -45,6 +45,7 @@ impl From<std::io::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [-n tag] [-d] [--rc] [--dry-run] [-- args...]
+       hgs extension --help             create, preview and check local extension packages
        hgs mobile-peers --json        guarded direct-peer discovery (mobile-peer ABI 1)
        Mobile peer catalog ABI: mobile-peer-catalog-v1
        hgs approval-log begin|finish|list|detail  local automatic-approval journal (JSON stdin)
@@ -1071,6 +1072,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     let forwarding = !target.is_empty() && !config.is_self(&target);
     let explicit_client = client.is_some();
     let client = client.unwrap_or_else(|| "local".to_owned());
+    if command == "extension" {
+        return Err(Error::new(2, "Use hgs extension locally without @host or global options"));
+    }
     if command == "analytics" && has(args, "--activity-summary") && (guarded || client != "local") {
         return Err(Error::new(1, "Activity summaries are local only"));
     }

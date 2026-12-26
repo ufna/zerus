@@ -120,11 +120,12 @@ Choose machine and account page sizes, the Accounts report shortcut
 and local package notices in **Extensions**. Open **Package diagnostics**
 on desktop to see shared reads, subscriptions and failures in this window.
 
-Try **Local packages → Import JSON… → Load example** to customize Overview
+Try **Catalog → Import… → Import package… → Package examples → Load example** to customize Overview
 with aggregate counters. **Background view example** adds a Sessions filter
 alongside an Overview counter. Review the requested features, install, then
 enable the package. You can copy the JSON, edit it and share it with another device.
-[Package format, built-in contracts and lifecycle](docs/extensions.md).
+[Make your first extension](docs/extension-author.md) with `hgs extension`,
+or explore the [package format, built-in contracts and lifecycle](docs/extensions.md).
 
 ### Voice control across agents and devices
 

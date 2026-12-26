@@ -6,6 +6,8 @@ mod codex;
 pub(crate) mod defaults;
 mod kimi;
 pub(crate) mod launch;
+mod opencode;
+pub(crate) mod service_catalog;
 
 struct Adapter {
     provider: Provider,
@@ -32,6 +34,8 @@ pub(crate) struct ApiVersion {
 impl ApiVersion {
     pub(crate) const V1_0: Self = Self { major: 1, minor: 0 };
     pub(crate) const V1_1: Self = Self { major: 1, minor: 1 };
+    pub(crate) const V1_2: Self = Self { major: 1, minor: 2 };
+    pub(crate) const V1_3: Self = Self { major: 1, minor: 3 };
 }
 
 #[cfg(test)]

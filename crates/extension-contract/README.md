@@ -4,6 +4,10 @@ A schema 1 package is a single UTF-8 JSON file. It selects views already
 implemented in Zerus. The desktop computes the values and draws the controls.
 Packages receive no session rows, messages or credentials and cannot run code.
 
+With an installed CLI, start with the [author guide](../../docs/extension-author.md).
+Use `hgs extension check` or `hgs extension catalog` in place of
+`cargo run … --example check --` or `cargo run … --example catalog --` below.
+
 The `check` example uses the desktop's manifest validator. It reads a regular
 file or standard input, checks the declared capabilities and prints a report.
 It does not install anything. Run these commands from the repository root
@@ -55,8 +59,8 @@ is shown here with line breaks for readability.
 }
 ```
 
-To try it in the desktop app, open **Settings → Extensions → Local packages →
-Import JSON…**. Select the original manifest and choose **Review package**.
+To try it in the desktop app, open **Settings → Extensions → Catalog →
+Import… → Import package…**. Select the original manifest and choose **Review package**.
 Compare the ID, version, contributions and fingerprint. Choose **Install**,
 then **Enable**. In Overview, make sure **Extension metrics** is visible under
 **Customize Overview**.
@@ -438,7 +442,7 @@ installation history. An older edition can still verify during its window.
 Confirm the current release and key status with the publisher. Zerus
 performs no online freshness or revocation checks.
 
-In **Settings → Extensions → Catalog**, select **Signed catalog** and enter
+In **Settings → Extensions → Catalog → Import…**, select **Signed catalog** and enter
 the separately obtained public key before selecting
 the signed file. Review the package and permissions. Opening the file
 does not grant trust or install anything. On a fresh signed install,

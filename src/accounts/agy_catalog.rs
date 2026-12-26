@@ -1,6 +1,7 @@
 //! Google Antigravity (`agy`) executable discovery, quota inspection (`agy usage --json`),
 //! and model catalog (`agy models`).
 use super::*;
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 const CACHE_MAX_BYTES: u64 = 1024 * 1024;
@@ -398,6 +399,21 @@ fn models_cache_path(config: &Config) -> PathBuf {
     config.dir.join("account-status").join("agy-models.json")
 }
 
+// Do not accept a complete JSON prefix of an oversized file. The same
+// bound applies to the picker and to the explicit refresh's cached fallback.
+fn read_models_cache(path: &Path) -> Option<Value> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(CACHE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > CACHE_MAX_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Return true if the cached `agy models` catalog exists and has at least one model.
 pub(crate) fn has_models_cache(config: &Config) -> bool {
     cached_models_json(config).is_some()
@@ -405,17 +421,17 @@ pub(crate) fn has_models_cache(config: &Config) -> bool {
 
 /// Read the cached `agy models` catalog from disk without spawning `agy`.
 pub(crate) fn cached_models_json(config: &Config) -> Option<Value> {
-    let cached = inspection::read_json(&models_cache_path(config));
+    let mut cached = read_models_cache(&models_cache_path(config))?;
     cached["catalog"]["models"]
         .as_array()
-        .filter(|arr| !arr.is_empty())
-        .map(|_| cached["catalog"].clone())
+        .filter(|arr| !arr.is_empty())?;
+    Some(cached["catalog"].take())
 }
 
 /// Read the cached `agy models` catalog, refreshing via `<agy> models` if missing or stale (>10m).
 pub(crate) fn models(config: &Config) -> Value {
     let cache_path = models_cache_path(config);
-    let cached = inspection::read_json(&cache_path);
+    let cached = read_models_cache(&cache_path).unwrap_or(Value::Null);
     let now = inspection::now();
     if cached["cached_at"]
         .as_u64()
@@ -494,6 +510,25 @@ pub(crate) fn resolve_cli_model(model: &str, effort: &str, catalog: Option<&Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_valid_prefix_cannot_hide_oversized_machine_catalogs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agy-models.json");
+        let mut bytes = br#"{"catalog":{"models":[{"id":"fixture"}]}}"#.to_vec();
+        bytes.resize(CACHE_MAX_BYTES as usize, b' ');
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            read_models_cache(&path).unwrap()["catalog"]["models"][0]["id"],
+            "fixture"
+        );
+        for suffix in *b" !" {
+            bytes.push(suffix);
+            fs::write(&path, &bytes).unwrap();
+            assert!(read_models_cache(&path).is_none());
+            bytes.pop();
+        }
+    }
 
     #[test]
     fn parses_usage_json_in_priority_order_and_clears_epoch_sentinel() {

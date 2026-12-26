@@ -75,13 +75,25 @@ struct Settings {
     offset: u64,
 }
 
-fn model_profile(record: &Value) -> Option<(&'static providers::ModelCatalog, PathBuf)> {
-    let provider = providers::get(string(record, "agent"))?;
-    let directory = match string(record, "agent_home") {
-        "" => home().join(provider.native_directory),
+fn profile_directory(record: &Value, native_directory: &str) -> PathBuf {
+    match string(record, "agent_home") {
+        "" => home().join(native_directory),
         path => PathBuf::from(path),
-    };
-    Some((provider, directory))
+    }
+}
+
+// Machine sources are selected by the host. A lookup never starts a provider
+// or consults the session's agent_home, even if its cache is unavailable.
+#[derive(Clone, Copy)]
+enum MachineCache {
+    Antigravity,
+}
+
+fn machine_catalog(cache: MachineCache) -> Option<Value> {
+    let config = crate::config::Config::load().ok()?;
+    match cache {
+        MachineCache::Antigravity => crate::accounts::agy_catalog::cached_models_json(&config),
+    }
 }
 
 fn event_settings(agent: &str, event: &Value) -> Option<(String, String)> {
@@ -447,9 +459,13 @@ fn kimi_effort(screen: &str, names: &[&str], custom: bool) -> Option<String> {
 /// Whether tui.toml replaces Kimi's status line with a command's output.
 /// An unreadable configuration counts as custom.
 fn kimi_custom_status(record: &Value) -> bool {
-    let Some((_, directory)) = model_profile(record) else {
+    let Some(providers::Source::Profile {
+        native_directory, ..
+    }) = providers::source(string(record, "agent"))
+    else {
         return true;
     };
+    let directory = profile_directory(record, native_directory);
     let Ok(file) = File::open(directory.join("tui.toml")) else {
         return false;
     };
@@ -536,17 +552,21 @@ pub(crate) fn codex_cache_info(home: &Path) -> CodexCacheInfo {
 }
 
 fn options(record: &Value, model: &str) -> Vec<String> {
-    let agent = string(record, "agent");
-    if agent == "agy" {
-        let models = agy_catalog();
-        return agy_catalog_model_id(&models, model)
-            .and_then(|id| models.iter().find(|option| option.id == id))
-            .map(|option| option.efforts.clone())
-            .unwrap_or_default();
+    match providers::source(string(record, "agent")) {
+        Some(providers::Source::Profile {
+            native_directory,
+            efforts,
+            ..
+        }) => efforts(&profile_directory(record, native_directory), model),
+        Some(providers::Source::Machine { model_id, .. }) => {
+            let models = provider_catalog(record).models;
+            model_id(&models, model)
+                .and_then(|id| models.iter().find(|option| option.id == id))
+                .map(|option| option.efforts.clone())
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
     }
-    model_profile(record)
-        .map(|(provider, directory)| (provider.efforts)(&directory, model))
-        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug)]
@@ -566,85 +586,6 @@ impl ModelOption {
     fn claude_selected(&self, rows: &picker_list::List) -> Result<bool> {
         Ok(rows.selected_matches_alias(&self.label, self.claude_alias.as_deref())?)
     }
-}
-
-fn agy_catalog_from_path(path: &Path) -> Vec<ModelOption> {
-    let data = fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .unwrap_or(Value::Null);
-    let Some(models) = data["catalog"]["models"].as_array() else {
-        return Vec::new();
-    };
-    models
-        .iter()
-        .take(64)
-        .filter_map(|entry| {
-            let id = string(entry, "id");
-            if !safe_model(id) {
-                return None;
-            }
-            let label = string(entry, "label");
-            let efforts: Vec<String> = entry["effort_options"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .filter(|v| valid(v))
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let default_effort = string(entry, "default_effort").to_owned();
-            Some(ModelOption {
-                claude_alias: None,
-                id: id.to_owned(),
-                label: if label.is_empty() { id.to_owned() } else { label.to_owned() },
-                efforts,
-                default_effort,
-            })
-        })
-        .collect()
-}
-
-fn agy_catalog() -> Vec<ModelOption> {
-    let Ok(config) = crate::config::Config::load() else {
-        return Vec::new();
-    };
-    agy_catalog_from_path(&config.dir.join("account-status").join("agy-models.json"))
-}
-
-fn agy_catalog_model_id<'a>(models: &'a [ModelOption], raw: &str) -> Option<&'a str> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if let Some(found) = models.iter().find(|m| m.id == raw) {
-        return Some(found.id.as_str());
-    }
-    for suffix in ["-low", "-medium", "-high", "-xhigh", "-max"] {
-        if let Some(base) = raw.strip_suffix(suffix) {
-            if let Some(found) = models.iter().find(|m| m.id == base) {
-                return Some(found.id.as_str());
-            }
-        }
-    }
-    let stripped_label = raw
-        .rsplit_once(" (")
-        .and_then(|(head, tail)| {
-            let inside = tail.strip_suffix(')')?;
-            ["low", "medium", "high", "xhigh", "max"]
-                .iter()
-                .any(|effort| inside.eq_ignore_ascii_case(effort))
-                .then_some(head.trim())
-        });
-    models
-        .iter()
-        .find(|m| {
-            m.label.eq_ignore_ascii_case(raw)
-                || stripped_label.is_some_and(|head| m.label.eq_ignore_ascii_case(head))
-        })
-        .map(|m| m.id.as_str())
 }
 
 fn catalog(record: &Value) -> Vec<ModelOption> {
@@ -667,14 +608,18 @@ fn catalog(record: &Value) -> Vec<ModelOption> {
 }
 
 fn provider_catalog(record: &Value) -> providers::Snapshot {
-    let agent = string(record, "agent");
-    // Antigravity's catalog belongs to the computer, not an account directory.
-    if agent == "agy" {
-        return agy_catalog().into();
+    match providers::source(string(record, "agent")) {
+        Some(providers::Source::Profile {
+            native_directory,
+            read,
+            ..
+        }) => read(&profile_directory(record, native_directory)),
+        Some(providers::Source::Machine { cache, decode, .. }) => machine_catalog(cache)
+            .as_ref()
+            .map(decode)
+            .unwrap_or_default(),
+        None => providers::Snapshot::default(),
     }
-    model_profile(record)
-        .map(|(provider, directory)| (provider.read)(&directory))
-        .unwrap_or_default()
 }
 
 /// Read-only admission probe; it grants no Settings or input capability.
@@ -848,15 +793,11 @@ pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
     }
     let value = settings(record, live_pane);
     let models = catalog(record);
-    let agy_settings_model = if string(record, "agent") == "agy" {
-        agy_catalog_model_id(&models, &value.model).map(str::to_owned)
-    } else {
-        None
-    };
-    let mut choices = if let Some(ref model_id) = agy_settings_model {
+    let settings_model = providers::model_id(string(record, "agent"), &models, &value.model);
+    let mut choices = if let Some(model_id) = settings_model {
         models
             .iter()
-            .find(|option| &option.id == model_id)
+            .find(|option| option.id == model_id)
             .map(|option| option.efforts.clone())
             .unwrap_or_default()
     } else {
@@ -893,7 +834,7 @@ pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
         "pending_settings_id":string(pending,"request_id"),
         "effort_change_supported":reason.is_empty(),"effort_change_reason":reason,
         "effort_scope":"session"});
-    if let Some(model_id) = agy_settings_model {
+    if let Some(model_id) = settings_model {
         out["settings_model"] = json!(model_id);
     }
     out
@@ -2172,11 +2113,7 @@ fn requested_model(record: &Value, request: &SettingsRequest) -> Result<(ModelOp
             pending
         }
     });
-    let id = if string(record, "agent") == "agy" {
-        agy_catalog_model_id(&models, raw_id).unwrap_or(raw_id)
-    } else {
-        raw_id
-    };
+    let id = providers::model_id(string(record, "agent"), &models, raw_id).unwrap_or(raw_id);
     let model = models
         .iter()
         .find(|m| m.id == id)
@@ -2405,7 +2342,7 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
     {
         return Err("pending settings changed; refresh before applying".into());
     }
-    if string(&record, "agent") == "agy" && agy_catalog().is_empty() {
+    if string(&record, "agent") == "agy" && provider_catalog(&record).models.is_empty() {
         if let Ok(config) = crate::config::Config::load() {
             let _ = crate::accounts::agy_catalog::models(&config);
         }
@@ -4065,12 +4002,24 @@ auth={command="/bin/false"}
         let cache_file = status_dir.join("agy-models.json");
         fs::write(&cache_file, models_json.to_string()).unwrap();
 
-        let models = agy_catalog_from_path(&cache_file);
-        assert_eq!(agy_catalog_model_id(&models, "gemini-4-neon"), Some("gemini-4-neon"));
-        assert_eq!(agy_catalog_model_id(&models, "gemini-4-neon-high"), Some("gemini-4-neon"));
-        assert_eq!(agy_catalog_model_id(&models, "Gemini 4 Neon (High)"), Some("gemini-4-neon"));
+        let Some(providers::Source::Machine {
+            decode, model_id, ..
+        }) = providers::source("agy")
+        else {
+            panic!("expected Antigravity machine catalog");
+        };
+        let models = decode(&models_json["catalog"]).models;
+        assert_eq!(model_id(&models, "gemini-4-neon"), Some("gemini-4-neon"));
         assert_eq!(
-            agy_catalog_model_id(&models, "Orchestrator (Neon)"),
+            model_id(&models, "gemini-4-neon-high"),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            model_id(&models, "Gemini 4 Neon (High)"),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            model_id(&models, "Orchestrator (Neon)"),
             Some("gemini-pro-orchestrator-neon")
         );
 
@@ -4116,8 +4065,17 @@ auth={command="/bin/false"}
     #[test]
     #[ignore]
     fn agy_summary_and_resume_argv_probe() {
+        let profile = tempfile::tempdir().unwrap();
+        let status = profile.path().join("account-status");
+        fs::create_dir(&status).unwrap();
+        fs::write(
+            status.join("agy-models.json"),
+            r#"{"catalog":{"models":[{"id":"wrong-profile"}]}}"#,
+        )
+        .unwrap();
         let record = json!({
             "agent": "agy",
+            "agent_home": profile.path(),
             "run_id": "run-agy",
             "conversation_id": "cid-agy",
             "model": "Gemini 4 Neon (High)",
@@ -4134,6 +4092,22 @@ auth={command="/bin/false"}
         assert_eq!(info["settings_model"], "gemini-4-neon");
         assert_eq!(info["effort_options"], json!(["low", "medium", "high", "xhigh"]));
         assert_eq!(info["model_options"].as_array().unwrap().len(), 2);
+        let account = account_models("agy", profile.path());
+        assert_eq!(account["models"][0]["id"], "gemini-4-neon");
+        assert_eq!(
+            account["models"][0]["effort_options"],
+            info["effort_options"]
+        );
+        assert_eq!(account["models"][0]["default_effort"], "high");
+        assert!(account.get("catalog_unavailable").is_none());
+        assert_eq!(
+            options(&record, "gemini-4-neon-xhigh"),
+            ["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(account_models("codex", profile.path())["models"], json!([]));
+        let mut pinned = record.clone();
+        pinned["model_server"] = json!({"api_model":"managed"});
+        assert_eq!(catalog(&pinned)[0].id, "managed");
 
         let args: Vec<String> = ["agy", "--resume", "cid-agy", "--model", "gemini-4-neon-high", "--effort", "high"]
             .into_iter()
