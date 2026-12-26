@@ -951,6 +951,11 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         return state::dispatch(&args[1..]).map_err(|e| Error::new(1, e));
     }
+    // Local guide pages are embedded in the binary. Let an author read them
+    // without a profile. Routed and guarded requests still go through config.
+    if args.first().is_some_and(|a| a == "guide") {
+        return crate::agent_guide::dispatch(&args[1..]);
+    }
     crate::desktop::launch_configuration(&args)?;
     let config = Config::load().map_err(|mut error| {
         if crate::desktop::registered_command(&args) {

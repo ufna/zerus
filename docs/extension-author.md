@@ -4,6 +4,99 @@ Build a shift handoff view that counts sessions needing attention and sessions
 without current data. Then add a filter for background work. Everything below
 through testing the update uses the installed `hgs` and desktop app. No account,
 compiler or publisher key is needed. Use a new directory and UTF-8 files.
+Choose either the [agent workflow](#work-with-an-ai-agent) or the
+[starter manifest](#start-with-a-working-package). Both create the same
+two files for the [desktop test](#test-installation-and-rejection).
+
+## Work with an AI agent
+
+Give the agent the intended result, where it should appear and a concrete
+example. For an update, give it the previous reviewed manifest too. Try
+this request with just the installed CLI.
+
+> Read `hgs guide extension` and `hgs extension describe`. Make a local
+> package named ember.shift-watch 1.0.0 with Overview counters for sessions
+> needing attention and sessions without current data. In 1.1.0 add a
+> Background filter to Sessions. Show both previews, the exact new permission
+> and why it is necessary. Prepare the unsigned catalog and draft a proposal.
+> Stop and explain any unsupported feature. Leave installation, signing
+> and publication to me.
+
+### Build from a draft
+
+Run `hgs extension describe` locally. Read `apiVersion` first. The author
+API has its own version, independent of the package version and each slot's
+minimum API. Stop on an unknown version. In version 1, use `queries` to
+choose the smallest set of contributions, `activity` for grouping rules and
+`limits` for bounds. If a query is missing, [propose it](#propose-a-listing-or-a-new-api)
+with a synthetic example. Packages can only select capabilities the host offers.
+For a separate worked example, pass `examples.first` and `examples.update`
+individually to `compose`.
+
+The following draft reproduces the first version in the request. Use a
+fresh directory, keep the input separate from the output and check each
+exit code before proceeding. Use `-` for one draft or manifest on stdin.
+
+```sh
+hgs extension schema --draft > draft.schema.json
+hgs extension compose - > shift-watch-1.0.0.json <<'JSON'
+{
+  "id": "ember.shift-watch",
+  "version": "1.0.0",
+  "contributes": [
+    {"id":"pending","query":"overview.attention/1"},
+    {"id":"unavailable","query":"overview.offline/1"}
+  ]
+}
+JSON
+hgs extension review shift-watch-1.0.0.json
+hgs extension check shift-watch-1.0.0.json
+hgs extension draft shift-watch-1.0.0.json > update.draft.json
+```
+
+In `update.draft.json`, set `version` to `1.1.0` and append
+`{"id":"jobs","query":"sessions.background/1"}` to `contributes`.
+Keep contribution IDs and queries unique. Supply `rules` for
+`activity.groups/1` only. Omit unused fields. Extra keys and nulls are
+rejected. The CLI derives slots, scope, features and exact permissions.
+If the original draft had a top-level `minimum` array, preserve the
+entries for used slots in first-use order. For example, an inspector
+package might declare `"minimum":[{"slot":"session.inspector/1","minor":3}]`.
+The shift handoff draft needs no explicit minimum.
+
+```sh
+hgs extension compose update.draft.json > shift-watch-1.1.0.json
+hgs extension review shift-watch-1.0.0.json shift-watch-1.1.0.json > change.json
+hgs extension preview shift-watch-1.1.0.json
+hgs extension diff shift-watch-1.0.0.json shift-watch-1.1.0.json
+hgs extension check shift-watch-1.1.0.json
+hgs extension template > proposal.md
+```
+
+Read `change.json` as data. For review `apiVersion` 1, check these fields.
+
+| Field | What to verify |
+| --- | --- |
+| `preview` | Synthetic results, per-slot requirements and permissions match the request. The digest covers the canonical manifest. |
+| `update` | Null for a single input. For this update, `permissionsAdded` contains only `sessions.view.render/1` and `permissionsRemoved` is empty. |
+| `handoff.grants` | Each permission maps to a requested contribution. Here, `jobs` needs the new permission to show the Background filter. |
+
+If an unexpected permission appears, revisit the queries and compose
+again. To detect edits after review, run
+`hgs extension check --expect-sha256 HEX shift-watch-1.1.0.json` with
+the reviewed `preview.digest` in place of `HEX`. Confirm publisher identity
+separately. Never run shell text from a package or report.
+
+On exit 1 or 2, read the JSON error on stderr. Use `path` and `hint` when
+present to fix the draft or command. On exit 3, `compose`, `draft` and
+`review` still produce output for inspection. A required API minor exceeds
+this host's support. Keep the explicit minimum and check the target host.
+Only pass along a compatible, checked manifest for installation.
+
+Follow the [offline catalog steps](#share-an-offline-catalog) and
+[proposal checklist](#propose-a-listing-or-a-new-api). Hand the person
+the manifests, review, catalog and completed proposal. Keep private keys,
+credentials and live session data out of prompts and files.
 
 ## Start with a working package
 

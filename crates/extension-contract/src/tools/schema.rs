@@ -10,7 +10,7 @@ fn object(properties: Value, required: &[&str]) -> Value {
     })
 }
 
-pub fn manifest() -> Value {
+pub fn manifest(draft: bool) -> Value {
     let label = "[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?";
     let id = json!({"type":"string","pattern":format!("^{label}$")});
     let slot_names: Vec<_> = slot_contracts().iter().map(|s| s.slot).collect();
@@ -25,10 +25,14 @@ pub fn manifest() -> Value {
                 permissions.push(query.permission);
             }
             let mut props = json!({
-                "id":id, "scope":{"const":"selection"},
-                "slot":{"const":slot.slot}, "query":{"const":query.query}
+                "id":id, "query":{"const":query.query}
             });
-            let mut required = vec!["id", "scope", "slot", "query"];
+            let mut required = vec!["id", "query"];
+            if !draft {
+                props["scope"] = json!({"const":"selection"});
+                props["slot"] = json!({"const":slot.slot});
+                required = vec!["id", "scope", "slot", "query"];
+            }
             if query.query == "activity.groups/1" {
                 props["rules"] = json!({"$ref":"#/definitions/rules"});
                 required.push("rules");
@@ -90,8 +94,23 @@ pub fn manifest() -> Value {
             "permissions",
         ],
     );
+    if draft {
+        schema = object(
+            json!({
+                "id":schema["properties"]["id"],
+                "version":schema["properties"]["version"],
+                "contributes":schema["properties"]["contributes"],
+                "minimum":schema["properties"]["requires"]["properties"]["minimum"],
+            }),
+            &["id", "version", "contributes"],
+        );
+    }
     schema["$schema"] = json!("http://json-schema.org/draft-07/schema#");
-    schema["title"] = json!("Zerus extension manifest v1");
+    schema["title"] = if draft {
+        json!("Zerus extension author draft v1")
+    } else {
+        json!("Zerus extension manifest v1")
+    };
     schema["definitions"] = json!({"rules":rules});
     schema
 }

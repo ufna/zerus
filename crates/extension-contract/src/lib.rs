@@ -15,7 +15,10 @@ mod edition;
 mod signed;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
 pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
-pub use contracts::{compatibility, slot_contracts, QueryContract, SlotContract, SlotRequirement};
+pub use contracts::{
+    compatibility, slot_contracts, QueryContract, SlotContract, SlotRequirement,
+    TOOL_PERCENTAGE_SINCE,
+};
 pub use edition::{
     verify_catalog_target, verify_signed_catalog, CatalogCheckpoint, CatalogEdition,
     MAX_EDITION_SPAN, MAX_EDITION_TIME,
