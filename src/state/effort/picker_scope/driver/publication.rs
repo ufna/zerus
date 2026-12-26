@@ -336,7 +336,8 @@ impl Staged {
                     || value["pending_settings"]["conversation_id"]!=record["conversation_id"]
                     || value["pending_settings"]["receipt_name"]!=record["name"]
                     || value["pending_settings"]["receipt_run_id"]!=record["run_id"]
-                    || value["resume_settings"]!=json!({"model":value["pending_settings"]["model"],"effort":value["pending_settings"]["effort"]}) {
+                    || string(&value["pending_settings"],"speed")!=request.speed
+                    || value["resume_settings"]!=resume_choice(&value["pending_settings"]) {
                     return Err("Schedule stage does not name its original request".into());
                 }
             } else if self.parent.path==scope.receipts.path

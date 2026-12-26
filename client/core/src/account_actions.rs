@@ -36,6 +36,8 @@ pub struct Values {
     pub mode: String,
     pub model: String,
     pub effort: String,
+    pub speed: String,
+    pub native_arguments: Vec<String>,
     /// For a shared permission change: the scope the member must still have
     /// (`account`), checked by its hgs under the catalog lock (zerus-f0uz8).
     pub expect_scope: String,
@@ -260,6 +262,23 @@ impl Binding {
                 "--effort".into(),
                 values.effort.clone(),
             ]);
+            if !crate::agent_options::valid_switches(&self.provider, &values.native_arguments)
+                || (!values.speed.is_empty()
+                    && (self.provider != "codex"
+                        || !crate::agent_options::speed(&values.speed)
+                        || values.model.is_empty()))
+            {
+                return Err("Unsupported agent launch options.".into());
+            }
+            if !values.speed.is_empty() {
+                call.args.extend(["--speed".into(), values.speed.clone()]);
+            }
+            if !values.native_arguments.is_empty() {
+                call.args.extend([
+                    "--native-arguments".into(),
+                    serde_json::json!(values.native_arguments).to_string(),
+                ]);
+            }
         }
         Ok(call)
     }
@@ -283,7 +302,27 @@ impl Binding {
     pub fn execute_values(&self, hgs: &Path, kind: Kind, values: &Values) -> Result<Value, String> {
         let edit = self.edit_values(kind, values)?;
         self.fresh(hgs)?;
-        run_catalog(hgs, &edit)
+        let has_options = kind == Kind::Model
+            && (!values.speed.is_empty() || !values.native_arguments.is_empty());
+        // Older peers can ignore unknown account flags. Check each target's
+        // own catalog before sending any part of the edit, then check its echo.
+        if has_options {
+            self.read_model_settings(hgs)?.validate(values)?;
+        }
+        let catalog = run_catalog(hgs, &edit)?;
+        if has_options {
+            let saved = &profile(&catalog, &self.id)?["model_defaults"];
+            if text(saved, "speed") != values.speed
+                || models::switches(&saved["native_arguments"], &self.provider)
+                    != values.native_arguments
+            {
+                return Err(
+                    "This computer did not confirm the launch options. Update hgs and refresh."
+                        .into(),
+                );
+            }
+        }
+        Ok(catalog)
     }
 }
 

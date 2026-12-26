@@ -228,6 +228,7 @@ export function bridgeOf(world: World): NewSessionBridge {
       return { status: "applied", model: value, favorite };
     },
     openCodeStart: async (computer) => { record("openCodeStart", computer); world.flags.delete("opencode-stopped"); return world.rowCatalog(computer); },
+    launchModelSettings: async () => ({models:[], defaults:{model:"",effort:""}, provider_defaults:{model:"",effort:""}, effort_supported:true}),
     launchAccounts: async (computer, refresh, agent = null) => {
       record("launchAccounts", computer, refresh, agent);
       // The core answers without rows while the reply is not filed; a held answer was built at the call.

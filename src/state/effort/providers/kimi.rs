@@ -89,6 +89,7 @@ pub(super) fn catalog(home: &Path) -> Snapshot {
             .map(str::to_owned)
             .unwrap_or_else(|| efforts.get(efforts.len() / 2).cloned().unwrap_or_default());
         result.push(ModelOption {
+            speeds: Vec::new(),
             claude_alias: None,
             id: id.into(),
             label: label.into(),

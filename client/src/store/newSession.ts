@@ -6,7 +6,7 @@ import { createEffect, createMemo, createRoot, createSignal, on, untrack } from 
 import { trText } from "../text";
 import * as bridge from "../bridge";
 import type {
-  Account, ComputerId, CreationAdmission, Details, FolderOut, HeaderOut, LaunchAccounts, LaunchChoices, LaunchForm, LaunchPlan, LaunchProject, LaunchShown, MachineMeta,
+  Account, AgentOptions, ComputerId, CreationAdmission, Details, FolderOut, HeaderOut, LaunchAccounts, LaunchChoices, LaunchForm, LaunchPlan, LaunchProject, LaunchShown, MachineMeta,
   NewSessionContext, NewSessionFormInput, NewSessionFormView, PathStyle, RepositoryFields,
 } from "../types";
 import type { Session } from "../ui/sessions/types";
@@ -63,7 +63,7 @@ export interface NewSessionOptions {
 export type NewSessionBridge = Pick<typeof bridge,
   | "newSessionContext" | "newSessionForm" | "newSessionStart" | "newSessionPlan" | "launchWarning" | "repositoryFields" | "worktreeSnapshot"
   | "worktreeCatalog" | "pickLocalFolder" | "localFolderExists" | "openCodeModels" | "openCodeFavorite" | "openCodeStart" | "launchAccounts"
-  | "launchAccountRows" | "launchAccountsClose" | "onLaunchAccountsChanged" | "creationSubmit" | "taskExecutorSubmit" | "projectFolders">;
+  | "launchAccountRows" | "launchAccountsClose" | "onLaunchAccountsChanged" | "creationSubmit" | "taskExecutorSubmit" | "projectFolders" | "launchModelSettings">;
 
 export interface NewSessionDeps {
   bridge: NewSessionBridge;
@@ -147,6 +147,9 @@ export interface NewSessionState extends OpenCodeView {
   /** The selected row's agent, else the intended one; its account, "" for none. */
   agent: string;
   accountId: string;
+  launchCatalog?: bridge.AccountModelCatalog;
+  launchOptions: AgentOptions;
+  optionsError: string;
   name: string;
   branch: string;
   openTerminal: boolean;
@@ -184,6 +187,7 @@ export interface NewSessionActions {
   setOpenTerminal(on: boolean): void;
   chooseModel(value: string): void;
   chooseEffort(value: string): void;
+  setLaunchOptions(value: AgentOptions): void;
   openModelPicker(): void;
   closeModelPicker(): void;
   /** Use native default model (338). */
@@ -209,7 +213,7 @@ export interface NewSessionActions {
 const ACTION_KEYS: Record<keyof NewSessionActions, true> = {
   chooseProject: true, chooseComputer: true, chooseFolder: true, selectPath: true, setSource: true, setUrl: true,
   setDestination: true, setRepositoryParent: true, browseRepositoryLocal: true, setNewProjectName: true, setAuto: true, chooseAccount: true, resetAccount: true, selectAccount: true,
-  refreshAccounts: true, showHiddenAgents: true, setName: true, setOpenTerminal: true, chooseModel: true, chooseEffort: true, openModelPicker: true,
+  refreshAccounts: true, showHiddenAgents: true, setName: true, setOpenTerminal: true, chooseModel: true, chooseEffort: true, setLaunchOptions: true, openModelPicker: true,
   closeModelPicker: true, useNativeModel: true, pickerClick: true, pickerSelect: true, pickerToggleAll: true, pickerSearch: true,
   startOpenCode: true, browseLocal: true, applyBrowsedFolder: true, chooseExistingWorktree: true, worktreeCreated: true, manageFolders: true,
   openMachines: true,
@@ -929,6 +933,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   function refreshAccounts() {
     // Refresh asks again for folders whose last answer was not a ready catalog.
     oc.dropUnready();
+    loadedOptions = "";
     loadAccounts(true);
   }
 
@@ -952,7 +957,36 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     showError: (text) => setError(text),
     clearError: (text) => { if (error === text) error = ""; },
   });
-  const updateModels = () => oc.updateModels();
+  const emptyOptions = (): AgentOptions => ({model:"", effort:"", speed:""});
+  let launchOptions = emptyOptions(), launchCatalog: bridge.AccountModelCatalog | undefined;
+  let loadedOptions = "", optionsKey = "", optionsError = "", optionsRead = 0;
+  const selection = () => JSON.stringify([host(), agent(), account()]);
+  function updateModels() {
+    oc.updateModels();
+    const key = selection();
+    if (key !== optionsKey) {
+      optionsKey = key;
+      launchOptions = emptyOptions();
+      launchCatalog = undefined;
+      optionsError = loadedOptions = "";
+      optionsRead++;
+    }
+    if (accountRequest || !accountLoaded || accountIndex < 0 || hiddenSelection || key === loadedOptions
+        || !["codex", "claude", "kimi"].includes(agent()) || !b.launchModelSettings) return;
+    loadedOptions = key;
+    const read = ++optionsRead;
+    b.launchModelSettings(host(), account() || "native-" + agent()).then(data => {
+      if (closed || read !== optionsRead || key !== selection()) return;
+      launchCatalog = data;
+      optionsError = "";
+      emit();
+    }, failure => {
+      if (closed || read !== optionsRead || key !== selection()) return;
+      launchCatalog = undefined;
+      optionsError = tr("Could not load launch options. %1", errorText(failure));
+      emit();
+    });
+  }
 
   // Start (743-786).
 
@@ -965,6 +999,8 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       project_name: projectRow()?.name ?? "", implicit_inbox: implicitInbox(), swarm, path: path(), auto_preferred: autoPreferred,
       automatic_available: false, branch, catalog: worktreeCatalog, automatic_path: "", listed_folder: listedKey() !== "", project_worktree: false,
       model, effort: model ? oc.effort() : "", open_terminal: openTerminal,
+      ...(optionsKey === selection() && (launchOptions.model || launchOptions.native_arguments)
+        ? { agent_options: launchOptions } : {}),
       repository: repositorySource ? {
         url: fields?.url ?? url, parent: fields?.parent ?? "", name: fields?.name ?? "", destination: fields?.destination ?? "",
         created_path: "", new_project: isNewProject(), project_name: newProjectName.trim(),
@@ -1041,6 +1077,12 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       const [folder, auto] = restoredFolder(plan);
       selectPath(folder, auto);
     }
+    if (plan.agent_options && string(plan.host) === host() && string(plan.cmd) === agent()
+        && string(plan.account) === account()) {
+      const o = object(plan.agent_options);
+      launchOptions = {model:string(o.model), effort:string(o.effort), speed:string(o.speed),
+        native_arguments:Array.isArray(o.native_arguments) ? o.native_arguments.map(string) : undefined};
+    }
     if (string(plan.model)) oc.restore(string(plan.model), string(plan.effort));
     updateForm();
   }
@@ -1067,7 +1109,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       accountStatus: accountStatus || (hiddenSelection ? tr("The preferred agent is hidden. Choose an account or show hidden agents.")
         : priorityChoice() != null && accountIndex < 0
         ? tr("No account in this order is available. Choose an account or refresh.") : ""), refreshEnabled: machines.length > 0 && !accountRequest,
-      agent: agent(), accountId: account(),
+      agent: agent(), accountId: account(), launchCatalog, launchOptions, optionsError,
       ...oc.view(),
       name, branch, openTerminal, form: formView?.shown,
       error: notice && !(error && errorAt >= formAt) ? trText(notice) : error,
@@ -1128,6 +1170,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     },
     setName(text) { name = text; updateForm(); },
     setOpenTerminal(on) { openTerminal = on; updateForm(); },
+    setLaunchOptions(value) { launchOptions = value; emit(); },
     ...oc.actions,
     async browseLocal() {
       if (host() !== "") return;

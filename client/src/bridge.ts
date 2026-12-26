@@ -844,11 +844,12 @@ export async function accountsView(force = false): Promise<AccountsView> {
 }
 export type AccountEditKind = "rename" | "default" | "remove" | "permissions" | "model" | "scope" | "mark" | "cache_expiry";
 export interface AccountModelCatalog {
-  models: {id:string;label:string;effort_options:string[]}[];
-  defaults: {model:string;effort:string}; provider_defaults: {model:string;effort:string}; effort_supported:boolean;
+  models: {id:string;label:string;effort_options:string[];speed_options?:string[]}[];
+  native_argument_options?: string[];
+  defaults: {model:string;effort:string;speed?:string;native_arguments?:string[]}; provider_defaults: {model:string;effort:string}; effort_supported:boolean;
   catalog_unavailable?: boolean;
 }
-export interface AccountEditValues {label?:string;mode?:string;model?:string;effort?:string;color?:string;emoji?:string}
+export interface AccountEditValues {label?:string;mode?:string;model?:string;effort?:string;speed?:string;native_arguments?:string[];color?:string;emoji?:string}
 export interface AccountEditView { handle: string; kind: AccountEditKind; label: string; machine: string; provider: string; permission_mode?:string; compact_on_expiry?:boolean; permission_detail?:string; models?:AccountModelCatalog|null;
   /** Every computer the edit saves on, the selected one first; whether their values differ now; per-computer permissions (zerus-f0uz8). */
   machines?: string[]; differs?: boolean; per_computer?: boolean }
@@ -1127,6 +1128,8 @@ export const openCodeStart = (computer: ComputerId) => desktopNewSession<Record<
  * One computer's account rows, on the dialog's open, a computer change (`refresh` false) and Refresh: reads its catalog
  * (sharing a running read), then asks for limits. `agent` is the dialog's requested agent.
  */
+export const launchModelSettings = (computer: ComputerId, account: string) =>
+  desktopNewSession<AccountModelCatalog>("launch_model_settings", { computer, account });
 export const launchAccounts = (computer: ComputerId, refresh: boolean, agent: string | null = null) =>
   desktopNewSession<LaunchAccounts>("launch_accounts", { computer, refresh, agent });
 /** The rows again, reading nothing; the grouping stays the last catalog's. */

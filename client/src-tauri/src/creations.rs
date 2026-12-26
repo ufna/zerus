@@ -566,6 +566,7 @@ impl CreationHost {
         self.submit_plan(plan, Some(id))
     }
     fn submit_plan(&self, plan: Value, id: Option<String>) -> Result<Admission, String> {
+        zerus_client_core::creation::agent_options(&plan).ok_or("Unsupported agent launch options.")?;
         let (send, answer) = mpsc::sync_channel(1);
         self.0
             .input
@@ -734,7 +735,7 @@ enum Step {
 
 /// The reviewed plan's fixed choices: none of these changes while a creation
 /// runs, so any difference means another plan.
-const CHAIN_PLAN: [&str; 15] = [
+const CHAIN_PLAN: [&str; 16] = [
     "host",
     "machine",
     "cmd",
@@ -742,6 +743,7 @@ const CHAIN_PLAN: [&str; 15] = [
     "account",
     "model",
     "effort",
+    "agent_options",
     "source",
     "url",
     "repository_name",
@@ -1765,6 +1767,7 @@ fn launch_invocation(operation: &Value) -> zerus_client_core::Invocation {
         launch_id: text(operation, "launch_id").into(),
         model: text(operation, "model").into(),
         effort: text(operation, "effort").into(),
+        agent_options: zerus_client_core::creation::agent_options(operation).unwrap_or_default(),
     };
     let mut invocation =
         launch::launch_invocation(&computer, &launch, text(operation, "expected_machine"));
@@ -1778,7 +1781,7 @@ fn launch_invocation(operation: &Value) -> zerus_client_core::Invocation {
             }
             value = matches!(
                 argument.as_str(),
-                "-n" | "--launch-id" | "--account" | "--model" | "--effort" | "--expect-machine"
+                "-n" | "--launch-id" | "--account" | "--model" | "--effort" | "--agent-options" | "--expect-machine"
             );
             argument != "-d"
         });

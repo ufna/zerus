@@ -90,7 +90,7 @@ fn settings_and_effort_receipt_namespaces_remain_distinct() {
     run("receipt-directory");
 }
 #[test]
-fn settings_keys_allow_list_is_unchanged_and_never_contains_escape() {
+fn settings_keys_are_fixed_literals_and_never_contain_escape() {
     let source = include_str!("../read.rs");
     let list = source
         .split("Call::Keys => {")
@@ -106,7 +106,9 @@ fn settings_keys_allow_list_is_unchanged_and_never_contains_escape() {
                 || native
                     && matches!(args,[verb,t,selected,literal,text]
                 if verb=="send-keys" && t=="-t" && pane(selected) && literal=="-l"
-                && matches!(text.as_str(),"/effort"|"/model"))
+                && (matches!(text.as_str(),"/effort"|"/model")
+                    || (binding["agent"] == "codex" && matches!(text.as_str(),
+                        "/model --speed=standard"|"/model --speed=fast"|"/model --speed=ultrafast"))))
         }"#.trim());
 }
 #[test]
@@ -367,6 +369,7 @@ fn fixture() {
             "guard-pending" => apply_pending(string(&record, "name"), record.clone()).unwrap_err(),
             "guard-apply" => {
                 let model = ModelOption {
+                    speeds: Vec::new(),
                     claude_alias: None,
                     id: "fixture-model".into(),
                     label: "Fixture".into(),

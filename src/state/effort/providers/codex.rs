@@ -22,6 +22,20 @@ fn codex_levels(entry: &Value) -> Vec<String> {
     levels
 }
 
+// New catalogs advertise service tier IDs. Some older catalogs supply
+// only additional_speed_tiers. Never project arbitrary provider strings.
+fn speed_options(entry: &Value) -> Vec<String> {
+    let offered = |name| {
+        entry["additional_speed_tiers"].as_array().into_iter().flatten().take(16).any(|s| s == name)
+            || entry["service_tiers"].as_array().into_iter().flatten().take(16).any(|s| s["id"] == name)
+    };
+    let mut speeds = Vec::new();
+    if offered("fast") || offered("priority") { speeds.push("fast".into()); }
+    if offered("ultrafast") { speeds.push("ultrafast".into()); }
+    if !speeds.is_empty() { speeds.insert(0, "standard".into()); }
+    speeds
+}
+
 pub(super) fn efforts(home: &Path, model: &str) -> Vec<String> {
     let Some(cache) = codex_models(home) else {
         return vec![];
@@ -68,6 +82,7 @@ pub(super) fn catalog(home: &Path) -> Snapshot {
                 efforts.retain(|e| e != "ultra");
             }
             result.push(ModelOption {
+                speeds: speed_options(entry),
                 claude_alias: None,
                 id: id.into(),
                 label: label.into(),

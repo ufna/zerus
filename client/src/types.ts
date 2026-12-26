@@ -509,7 +509,7 @@ export interface Target { computer: ComputerId; name: string; run_id: string; co
 
 export type Action =
   | { kind: "fork"; tag: string; archive_id: string | null }
-  | { kind: "settings"; model: string; effort: string; expected_pending_id?: string; without_terminal: boolean }
+  | { kind: "settings"; speed?: string; model: string; effort: string; expected_pending_id?: string; without_terminal: boolean }
   | { kind: "interrupt"; turn_started: number }
   | { kind: "compact_context" }
   | { kind: "mark_read"; reply_id: string | null; attention_signature: string | null }
@@ -829,7 +829,11 @@ export interface LaunchRepositoryChoice {
   url: string; parent: string; name: string; destination: string; created_path: string; new_project: boolean; project_name: string;
 }
 /** The form's choices for background creation (core `launch::Choices`). */
+export interface AgentOptions {
+  model: string; effort: string; speed: string; native_arguments?: string[] | null;
+}
 export interface LaunchChoices {
+  agent_options?: AgentOptions;
   host: string; machine: string; agent: string; account: string; name: string; project: string; project_name: string;
   implicit_inbox: boolean; swarm: string; path: string; auto_preferred: boolean; automatic_available: boolean;
   branch: string; catalog: unknown; automatic_path: string; listed_folder: boolean; project_worktree: boolean;
@@ -837,6 +841,7 @@ export interface LaunchChoices {
 }
 /** Background creation's plan (core `launch::Plan`, Qt's `creationRequested` object). */
 export interface LaunchPlan {
+  agent_options?: AgentOptions;
   host: string; machine: string; cmd: string; account: string; tag: string; group: string; group_name: string;
   implicit_inbox: boolean; swarm: string; target: string; source: string; auto: boolean; branch: string; catalog: unknown;
   add_folder: boolean; model: string; effort: string; terminal: boolean; repository: boolean;

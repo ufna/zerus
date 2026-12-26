@@ -29,6 +29,7 @@ pub(super) fn decode(data: &Value) -> Snapshot {
                 .unwrap_or_default();
             let default_effort = string(entry, "default_effort").to_owned();
             Some(ModelOption {
+                speeds: Vec::new(),
                 claude_alias: None,
                 id: id.to_owned(),
                 label: if label.is_empty() {

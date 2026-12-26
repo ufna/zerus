@@ -87,6 +87,7 @@ fn compose(catalogs: &[(Named, ModelCatalog)]) -> (ModelCatalog, Vec<OnSome>) {
         .map(|model| Model {
             id: model.id.clone(),
             label: model.label.clone(),
+            speed_options: Vec::new(),
             effort_options: model
                 .effort_options
                 .iter()
@@ -113,6 +114,7 @@ fn compose(catalogs: &[(Named, ModelCatalog)]) -> (ModelCatalog, Vec<OnSome>) {
         models,
         defaults: Defaults::default(),
         provider_defaults: Defaults::default(),
+        native_argument_options: Vec::new(),
         effort_supported: catalogs.iter().all(|(_, catalog)| catalog.effort_supported),
         catalog_unavailable: catalogs.iter().any(|(_, catalog)| catalog.catalog_unavailable),
     };
@@ -676,6 +678,7 @@ mod tests {
             models: Vec::new(),
             defaults: Defaults::default(),
             provider_defaults: Defaults::default(),
+            native_argument_options: Vec::new(),
             effort_supported: true,
             catalog_unavailable,
         };

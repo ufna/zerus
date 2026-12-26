@@ -380,7 +380,8 @@ impl Frame {
                 let r: crate::state::effort::SettingsRequest =
                     serde_json::from_slice(&self.raw).map_err(|e| e.to_string())?;
                 if r.expected_run_id.is_empty()
-                    || (r.model.is_none() && r.effort.is_none())
+                    || (r.model.is_none() && r.effort.is_none() && r.speed.is_empty())
+                    || (!r.speed.is_empty() && !zerus_client_core::agent_options::speed(&r.speed))
                     || r.model.as_deref().is_some_and(|v| !safe_model(v))
                     || r.effort
                         .as_deref()

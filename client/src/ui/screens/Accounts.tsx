@@ -434,7 +434,7 @@ function Detail(props: { a: Account }) {
               <Show when={props.a.model_differs}>
                 <span class="acct-differs">{tr("Differs between computers")}</span>
               </Show>
-              <button class="btn small" disabled={!m().online || managementBusy()} onClick={event=>void openCatalog("model",props.a.key,m().key,event.currentTarget)}>{tr("Model and effort…")}</button>
+              <button class="btn small" disabled={!m().online || managementBusy()} onClick={event=>void openCatalog("model",props.a.key,m().key,event.currentTarget)}>{m().provider==="codex" ? tr("Model, effort and speed…") : tr("Model and effort…")}</button>
             </span>
           </div>
         </Show>

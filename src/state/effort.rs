@@ -69,6 +69,7 @@ fn request_level(value: &str) -> bool {
 
 #[derive(Clone, Default, Debug)]
 struct Settings {
+    speed: String,
     model: String,
     effort: String,
     path: String,
@@ -330,6 +331,7 @@ fn history(record: &Value) -> Settings {
                 };
                 if let Some((model, effort)) = found_settings {
                     found = Some(Settings {
+                        speed: String::new(),
                         model,
                         effort,
                         path: path.to_string_lossy().into_owned(),
@@ -352,6 +354,7 @@ fn history(record: &Value) -> Settings {
     });
     scanned
         .map(|value| Settings {
+            speed: String::new(),
             model: string(&value, "model").into(),
             effort: string(&value, "effort").into(),
             path: string(&value, "path").into(),
@@ -387,6 +390,18 @@ fn agy_footer(screen: &str) -> Option<String> {
     None
 }
 
+// Codex 0.180 renders a space before a GPT family name even for
+// catalogs that retain the hyphen. Only this separator may differ.
+fn codex_display_alias(label: &str) -> Option<String> {
+    let (version, family) = label.rsplit_once('-')?;
+    let number = version.strip_prefix("GPT-").or_else(|| version.strip_prefix("gpt-"))?;
+    if number.is_empty() || !number.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        || !matches!(family.to_ascii_lowercase().as_str(), "astra" | "sol" | "terra" | "luna") {
+        return None;
+    }
+    Some(format!("{version} {family}"))
+}
+
 fn footer(agent: &str, model: &str, screen: &str) -> Option<String> {
     if agent == "claude" {
         return claude_footer(screen);
@@ -398,7 +413,10 @@ fn footer(agent: &str, model: &str, screen: &str) -> Option<String> {
         let line = line.trim().to_ascii_lowercase();
         if agent == "codex" {
             let prefix = format!("{} ", model.to_ascii_lowercase());
-            let Some(tail) = line.strip_prefix(&prefix) else {
+            let Some(tail) = line.strip_prefix(&prefix).or_else(|| {
+                let alias = codex_display_alias(model)?;
+                line.strip_prefix(&format!("{} ", alias.to_ascii_lowercase()))
+            }) else {
                 continue;
             };
             let value = tail.split_whitespace().next()?;
@@ -571,6 +589,7 @@ fn options(record: &Value, model: &str) -> Vec<String> {
 
 #[derive(Clone, Debug)]
 struct ModelOption {
+    speeds: Vec<String>,
     id: String,
     label: String,
     claude_alias: Option<String>,
@@ -579,6 +598,12 @@ struct ModelOption {
 }
 
 impl ModelOption {
+    fn choice(&self) -> Value {
+        let mut row = json!({"id":self.id,"label":self.label,"effort_options":self.efforts});
+        if !self.speeds.is_empty() { row["speed_options"] = json!(self.speeds); }
+        row
+    }
+
     fn claude_name(&self, name: &str) -> bool {
         self.label == name || self.claude_alias.as_deref() == Some(name)
     }
@@ -595,6 +620,7 @@ fn catalog(record: &Value) -> Vec<ModelOption> {
         return binding["api_model"].as_str().or_else(|| binding["model"].as_str())
             .filter(|model| safe_model(model))
             .map(|model| ModelOption {
+                speeds: Vec::new(),
                 claude_alias: None,
                 id: model.to_owned(),
                 label: model.to_owned(),
@@ -632,8 +658,11 @@ fn account_models_observed(provider: &str, home: &Path, after: impl FnOnce()) ->
     let record = json!({"agent":provider,"agent_home":home});
     let providers::Snapshot { models, unavailable } = provider_catalog(&record);
     after();
-    let mut result = json!({"models":models.iter().take(64).map(|m| json!({"id":m.id,"label":m.label,
-        "effort_options":m.efforts,"default_effort":m.default_effort})).collect::<Vec<_>>(),
+    let mut result = json!({"models":models.iter().take(64).map(|m| {
+            let mut row = m.choice();
+            row["default_effort"] = json!(m.default_effort);
+            row
+        }).collect::<Vec<_>>(),
         "truncated":models.len()>64});
     if let Some(unavailable) = unavailable {
         result["catalog_unavailable"] = json!(unavailable);
@@ -730,6 +759,10 @@ fn settings(record: &Value, live_pane: bool) -> Settings {
     if value.effort.is_empty() || confirmed {
         value.effort = string(record, "effort").into();
     }
+    if string(record, "agent") == "codex" && !record["pending_settings"].is_object()
+        && string(&record["resume_settings"], "model") == value.model {
+        value.speed = string(&record["resume_settings"], "speed").into();
+    }
     if live_pane && process_alive(record) {
         if let Ok(screen) = capture(record) {
             {
@@ -739,10 +772,14 @@ fn settings(record: &Value, live_pane: bool) -> Settings {
                 let observed: Vec<_> = catalog(record)
                     .into_iter()
                     .filter_map(|model| {
-                        target_footer(record, &model, &screen).map(|effort| (model.id, effort))
+                        target_footer(record, &model, &screen).map(|effort| {
+                            let speed = codex_footer_speed(&model, &effort, &screen).unwrap_or_default();
+                            (model.id, effort, speed)
+                        })
                     })
                     .collect();
-                if let [(model, effort)] = observed.as_slice() {
+                if let [(model, effort, speed)] = observed.as_slice() {
+                    value.speed = speed.to_string();
                     value.model = model.clone();
                     value.effort = effort.clone();
                 }
@@ -827,13 +864,15 @@ pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
     let pending = &record["pending_settings"];
     let notice = if string(record, "agent") == "claude" { CLAUDE_NOTICE } else { "" };
     let mut out = json!({"model":value.model,"effort":value.effort,"effort_options":choices,
-        "model_options":models.iter().map(|m| json!({"id":m.id,"label":m.label,"effort_options":m.efforts})).collect::<Vec<_>>(),
+        "model_options":models.iter().map(ModelOption::choice).collect::<Vec<_>>(),
         "settings_change_supported":settings_reason.is_empty(),"settings_change_reason":settings_reason,
         "settings_change_notice":notice,"settings_scope":"session","settings_apply_when":when,
         "pending_model":string(pending,"model"),"pending_effort":string(pending,"effort"),
         "pending_settings_id":string(pending,"request_id"),
         "effort_change_supported":reason.is_empty(),"effort_change_reason":reason,
         "effort_scope":"session"});
+    if !value.speed.is_empty() { out["speed"] = json!(value.speed); }
+    if !string(pending, "speed").is_empty() { out["pending_speed"] = pending["speed"].clone(); }
     if let Some(model_id) = settings_model {
         out["settings_model"] = json!(model_id);
     }
@@ -1343,6 +1382,75 @@ fn target_footer(record: &Value, model: &ModelOption, screen: &str) -> Option<St
     }
 }
 
+fn include_speed(value: &mut Value, speed: &str) {
+    if !speed.is_empty() { value["speed"] = json!(speed); }
+}
+
+fn resume_choice(value: &Value) -> Value {
+    let mut resume = json!({"model":value["model"],"effort":value["effort"]});
+    include_speed(&mut resume, string(value, "speed"));
+    resume
+}
+
+// Native Codex appends a speed to the model/effort slot only for a
+// non-standard tier. Ignore unrelated status slots and transcript prose.
+fn codex_footer_speed(model: &ModelOption, effort: &str, screen: &str) -> Option<&'static str> {
+    if model.speeds.is_empty() { return None; }
+    for line in screen.lines().rev().take(3) {
+        let line = line.trim().to_ascii_lowercase();
+        let slot = line.split('·').next()?.trim();
+        let alias = codex_display_alias(&model.label);
+        for id in [model.id.as_str(), model.label.as_str()].into_iter().chain(alias.as_deref()) {
+            let prefix = format!("{id} {effort}").trim().to_ascii_lowercase();
+            if slot == prefix { return Some("standard"); }
+            if let Some(tail) = slot.strip_prefix(&prefix) {
+                match tail {
+                    " fast" => return Some("fast"),
+                    " ultrafast" => return Some("ultrafast"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+// /fast is a persistent toggle. These three literal session-only commands
+// are the entire extra key vocabulary granted to the picker custodian.
+fn apply_speed(name: &str, request: &Request, model: &ModelOption, speed: &str) -> Result<()> {
+    let command = match speed {
+        "" => return Ok(()),
+        "fast" => "/model --speed=fast",
+        "standard" => "/model --speed=standard",
+        "ultrafast" => "/model --speed=ultrafast",
+        _ => return Err("unsupported speed".into()),
+    };
+    let record = checked(name, request, true)?;
+    let screen = capture(&record)?;
+    if string(&record, "agent") != "codex" || !model.speeds.iter().any(|s| s == speed)
+        || target_footer(&record, model, &screen).as_deref() != Some(&request.effort) {
+        return Err("refresh the model before changing speed".into());
+    }
+    if codex_footer_speed(model, &request.effort, &screen) == Some(speed) { return Ok(()); }
+    sent_keys();
+    backend::current().send(string(&record, "pane"), &[backend::Key::Literal(command)])?;
+    wait_until(|| {
+        let record = checked(name, request, false)?;
+        Ok(command_ready(&record, command)?.then_some(()))
+    })?;
+    let record = checked(name, request, false)?;
+    if !command_ready(&record, command)? { return Err("terminal changed before setting speed".into()); }
+    send_key(&record, "Enter")?;
+    wait_until(|| {
+        let record = checked(name, request, false)?;
+        let screen = capture(&record)?;
+        Ok((codex_footer_speed(model, &request.effort, &screen) == Some(speed)
+            && !command_ready(&record, command)?).then_some(()))
+    })?;
+    reacted();
+    Ok(())
+}
+
 fn codex_model(name: &str, request: &Request, model: &ModelOption) -> Result<()> {
     open_model(name, request)?;
     let screen = wait_until(|| {
@@ -1391,12 +1499,13 @@ fn codex_model(name: &str, request: &Request, model: &ModelOption) -> Result<()>
         }
         send_key(&checked(name, request, false)?, "Enter")?;
         let title = format!("Select Reasoning Level for {}", model.label);
-        wait_until(|| {
+        let alias = codex_display_alias(&model.label)
+            .map(|s| format!("Select Reasoning Level for {s}"));
+        let title = wait_until(|| {
             let r = checked(name, request, false)?;
-            Ok(capture(&r)?
-                .lines()
-                .any(|l| l.trim() == title)
-                .then_some(()))
+            Ok(capture(&r)?.lines().map(str::trim)
+                .find(|line| *line == title || alias.as_deref() == Some(*line))
+                .map(str::to_owned))
         })?;
         let (panel, label) = if ["max", "ultra"].contains(&request.effort.as_str()) {
             codex_select_row(name, request, &title, "More reasoning…")?;
@@ -2087,6 +2196,8 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsRequest {
+    #[serde(default)]
+    speed: String,
     request_id: String,
     expected_run_id: String,
     expected_conversation_id: String,
@@ -2119,6 +2230,9 @@ fn requested_model(record: &Value, request: &SettingsRequest) -> Result<(ModelOp
         .find(|m| m.id == id)
         .ok_or("model is not in this account's provider catalog")?
         .clone();
+    if !request.speed.is_empty() && !model.speeds.contains(&request.speed) {
+        return Err("speed is unavailable for the selected model".into());
+    }
     let effort = request.effort.clone().unwrap_or_else(|| {
         let pending = string(&record["pending_settings"], "effort");
         if string(&record["pending_settings"], "model") == id
@@ -2217,6 +2331,7 @@ fn apply_settings(
             _ => Err("unsupported effort adapter".into()),
         }
     };
+    let result = result.and_then(|_| apply_speed(name, request, model, string(receipt, "speed")));
     if let Err(error) = result {
         if take_kimi_effort_handoff()
             && string(&record["pending_settings"], "request_id") == request.request_id
@@ -2233,7 +2348,7 @@ fn apply_settings(
     record["effort"] = json!(request.effort);
     record["effort_source_path"] = json!(latest.path);
     record["effort_source_offset"] = json!(latest.offset);
-    record["resume_settings"] = json!({"model":model.id,"effort":request.effort});
+    record["resume_settings"] = resume_choice(receipt);
     record.as_object_mut().unwrap().remove("pending_settings");
     write(&mut record)?;
     receipt["status"] = json!("applied");
@@ -2262,7 +2377,8 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
         .map_err(|_| "request_id must be a UUID")?
         .to_string();
     if request.expected_run_id.is_empty()
-        || (request.model.is_none() && request.effort.is_none())
+        || (request.model.is_none() && request.effort.is_none() && request.speed.is_empty())
+        || (!request.speed.is_empty() && !zerus_client_core::agent_options::speed(&request.speed))
         || request.model.as_deref().is_some_and(|v| !safe_model(v))
         || request
             .effort
@@ -2270,7 +2386,7 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
             .is_some_and(|v| !v.is_empty() && !request_level(v))
     {
         return Err(
-            "confirmed session identity and a supported model or effort are required".into(),
+            "confirmed session identity and a supported model, effort or speed are required".into(),
         );
     }
     let name = &args[0];
@@ -2350,7 +2466,8 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
     let (model, effort) = requested_model(&record, &request)?;
     if request.expected_pending_id.is_some()
         && (string(&record["pending_settings"], "model") != model.id
-            || string(&record["pending_settings"], "effort") != effort)
+            || string(&record["pending_settings"], "effort") != effort
+            || string(&record["pending_settings"], "speed") != request.speed)
     {
         return Err("pending settings target changed; refresh before applying".into());
     }
@@ -2361,6 +2478,7 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
         );
     }
     let mut receipt = json!({"request_id":id,"name":name,"digest":digest,"status":"scheduled","run_id":request.expected_run_id,"conversation_id":request.expected_conversation_id,"model":model.id,"effort":effort,"scope":"session","at":now()});
+    include_speed(&mut receipt, &request.speed);
     let immediate = applies_now(&record, running);
     if request.expected_pending_id.is_some() {
         let pending_id = string(&record["pending_settings"], "request_id").to_owned();
@@ -2394,8 +2512,9 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
         // UI applies this explicit request once Ready; send also applies it
         // before the next idle message. A busy message keeps the currently
         // active settings.
-        let pending = json!({"request_id":id,"model":model.id,"effort":effort,"run_id":request.expected_run_id,"conversation_id":request.expected_conversation_id,"receipt_name":name,"receipt_run_id":request.expected_run_id});
-        let resume = json!({"model":model.id,"effort":effort});
+        let mut pending = json!({"request_id":id,"model":model.id,"effort":effort,"run_id":request.expected_run_id,"conversation_id":request.expected_conversation_id,"receipt_name":name,"receipt_run_id":request.expected_run_id});
+        include_speed(&mut pending, &request.speed);
+        let resume = resume_choice(&pending);
         let is_agy = string(&record, "agent") == "agy";
         schedule_settings(&mut record, pending, resume, || {
             receipt["pending_settings_id"] = json!(id);
@@ -2480,6 +2599,7 @@ fn apply_pending_settings(name: &str, record: Value, new_send: bool) -> Result<V
         expected_conversation_id: string(&record, "conversation_id").into(),
         model: Some(string(pending, "model").into()),
         effort: Some(string(pending, "effort").into()),
+        speed: string(pending, "speed").into(),
         expected_pending_id: None,
     };
     let id = uuid::Uuid::parse_str(&request.request_id)
@@ -2498,7 +2618,8 @@ fn apply_pending_settings(name: &str, record: Value, new_send: bool) -> Result<V
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let bytes = contents.as_slice();
     let mut receipt: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if string(&receipt, "name") != string(pending, "receipt_name")
+    if receipt["speed"] != pending["speed"]
+        || string(&receipt, "name") != string(pending, "receipt_name")
         || string(&receipt, "run_id") != string(pending, "receipt_run_id")
         || string(&receipt, "conversation_id") != request.expected_conversation_id
     {
@@ -2584,7 +2705,11 @@ fn effective_resume_settings(record: &Value) -> Value {
         && (native.path != string(record, "effort_source_path")
             || native.offset > record["effort_source_offset"].as_u64().unwrap_or(0))
     {
-        json!({"model":native.model,"effort":native.effort})
+        let mut effective = json!({"model":native.model,"effort":native.effort});
+        if record["resume_settings"]["model"] == native.model {
+            include_speed(&mut effective, string(&record["resume_settings"], "speed"));
+        }
+        effective
     } else {
         record["resume_settings"].clone()
     }
@@ -2596,6 +2721,8 @@ pub(super) fn resume_argv(record: &Value, mut args: Vec<String>) -> Vec<String> 
     if let Some(model) = settings["model"].as_str().filter(|m| safe_model(m)) {
         let agent = string(record, "agent");
         let options = crate::providers::launch::get(agent);
+        let speed = string(settings, "speed");
+        let set_speed = agent == "codex" && zerus_client_core::agent_options::speed(speed);
         // Keep unrelated arguments when replacing scalar settings on resume.
         let mut clean = Vec::new();
         let mut i = 0;
@@ -2604,6 +2731,8 @@ pub(super) fn resume_argv(record: &Value, mut args: Vec<String>) -> Vec<String> 
                 .map_or((args[i].as_str(), None), |(key, value)| (key, Some(value)));
             let value = attached.or_else(|| args.get(i + 1).map(String::as_str));
             if matches!(key, "--model" | "-m")
+                || (set_speed && matches!(key, "-c" | "--config")
+                    && value.is_some_and(|v| v.split_once('=').is_some_and(|(k,_)| k.trim() == "service_tier")))
                 || options.is_some_and(|options| options.owns_override(key, value))
             {
                 i += if attached.is_some() { 1 } else { 2 };
@@ -2624,6 +2753,9 @@ pub(super) fn resume_argv(record: &Value, mut args: Vec<String>) -> Vec<String> 
                 catalog.as_ref(),
             )
         });
+        if set_speed {
+            args.extend(["-c".into(), format!("service_tier=\"{speed}\"")]);
+        }
         args.extend(crate::providers::launch::model(resolved.as_deref().unwrap_or(model)));
         if let (Some(options), Some(effort)) = (options, effort) {
             args.extend(options.effort(effort));
@@ -2924,6 +3056,7 @@ mod tests {
         assert!(row_is("GPT-6-Sol (current)  Workhorse", "GPT-6-Sol"));
         assert!(!row_is("GPT-6-Sol Mini  Lightweight", "GPT-6-Sol"));
         let model = ModelOption {
+            speeds: Vec::new(),
             claude_alias: None,
             id: "k3".into(),
             label: "K3".into(),
@@ -2968,6 +3101,7 @@ mod tests {
         assert!(args.contains(&"old-override".into()));
         assert!(!args.contains(&"native-model".into()));
         let model = ModelOption {
+            speeds: Vec::new(),
             claude_alias: None,
             id: "k3".into(),
             label: "K3".into(),
@@ -3030,6 +3164,31 @@ auth={command="/bin/false"}
         assert!(crate::accounts::codex_catalog_path(home).is_none());
         fs::write(&config, "model_provider='openai'").unwrap();
         assert_eq!(catalog(&record)[0].id, "other");
+    }
+
+    #[test]
+    fn speed_is_model_scoped_and_replaces_the_prior_resume_tier() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("models_cache.json"), json!({"models":[
+            {"slug":"fixture","display_name":"Fixture Model","additional_speed_tiers":["fast"],
+             "service_tiers":[{"id":"priority"}],"supported_reasoning_levels":[{"effort":"high"}]},
+            {"slug":"slow","service_tiers":[{"id":"unknown"}]}
+        ]}).to_string()).unwrap();
+        let record = json!({"agent":"codex","agent_home":home.path(),
+            "resume_settings":{"model":"fixture","effort":"high","speed":"standard"}});
+        let models = catalog(&record);
+        assert_eq!(models[0].speeds, ["standard","fast"]);
+        assert!(models[1].speeds.is_empty());
+        assert_eq!(footer("codex", "GPT-6.3-Astra", "GPT-6.3 Astra high fast · ~").as_deref(), Some("high"));
+        assert!(footer("codex", "GPT-6.3-Astra", "GPT-6.3 Astra Mini high fast · ~").is_none());
+        assert_eq!(codex_footer_speed(&models[0], "high", "Fixture Model high fast · ~"), Some("fast"));
+        assert_eq!(codex_footer_speed(&models[0], "high", "Fixture Model high · fast"), Some("standard"));
+        assert_eq!(codex_footer_speed(&models[0], "high", "Fixture Model low fast · ~"), None);
+        let args = ["codex","resume","example","-c","service_tier=\"fast\"","--search"].map(String::from);
+        let resumed = resume_argv(&record, args.to_vec());
+        assert!(resumed.contains(&"--search".to_owned()));
+        assert!(resumed.contains(&"service_tier=\"standard\"".to_owned()));
+        assert_eq!(resumed.iter().filter(|v| v.starts_with("service_tier=")).count(), 1);
     }
 
     #[test]
@@ -3197,6 +3356,7 @@ auth={command="/bin/false"}
         assert!(kimi_effort(&composer("K3  ~/work  main"), &["K3"], true).is_none());
         assert_eq!(kimi_effort(&composer("K3 thinking: max  ~/work"), &["K3"], true).as_deref(), Some("max"));
         let model = |id: &str, label: &str, efforts: &[&str]| ModelOption {
+            speeds: Vec::new(),
             claude_alias: None,
             id: id.into(),
             label: label.into(),

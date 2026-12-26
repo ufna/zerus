@@ -25,6 +25,30 @@ const done = (status = "applied", id = "pending-1"): Outcome => ({ outcome: "don
   receipt: { status, request_id: "request-1", pending_settings_id: id, model: "model-b", effort: "medium" } });
 
 describe("session model settings presentation", () => {
+  it("offers only advertised speeds and carries a speed-only schedule into Ready", async () => {
+    const {store, port, rows} = setup();
+    const model_options = [{id:"model-a", effort_options:["high"], speed_options:["standard","fast","unknown"]},
+      {id:"model-b", effort_options:["high"]}];
+    const current = context({model_options, speed:"standard", settings_apply_when:"ready"});
+    store.setContext(current); store.open();
+    expect(store.speeds()).toEqual(["standard","fast"]);
+    expect(store.canApply()).toBe(false);
+    store.chooseSpeed("ultrafast"); expect(store.canApply()).toBe(false);
+    store.chooseSpeed("fast"); expect(store.canApply()).toBe(true);
+    store.chooseModel("model-b"); expect(store.speed()).toBe("");
+    store.chooseModel("model-a"); store.chooseSpeed("fast");
+    const scheduled = {status:"scheduled", model:"model-a", effort:"high", speed:"fast", pending_settings_id:"p"};
+    port.apply.mockResolvedValue({outcome:"done", cleanup:null, receipt:scheduled});
+    await store.apply();
+    expect(port.apply).toHaveBeenLastCalledWith(expect.anything(), "model-a", "high", undefined, false, "fast");
+    const ready = context({model_options, speed:"standard", settings_apply_when:"now",
+      pending_model:"model-a", pending_effort:"high", pending_speed:"fast", pending_settings_id:"p"});
+    store.setContext(ready);
+    expect(store.view()?.hint).toContain("Fast");
+    store.observe(rows(ready)); await tick();
+    expect(port.apply).toHaveBeenLastCalledWith(expect.anything(), "model-a", "high", "p", false, "fast");
+  });
+
   it("keeps the current model/effort label and shows the pending change and Qt hint", () => {
     const v = settingsView(context({ pending_model: "model-b", pending_effort: "medium", settings_apply_when: "ready" }));
     expect(v.shownModel).toBe("model-a");

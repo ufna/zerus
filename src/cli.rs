@@ -212,7 +212,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] account rename ID --label NAME | inspect ID [--refresh]
        hgs [@host] account default [ID]   show or select the default account for new sessions
        hgs [@host] account model-settings ID   inspect this account's native model catalog and launch defaults
-       hgs [@host] account model-defaults ID --model MODEL [--effort LEVEL] [--revision REV]   defaults for new sessions
+       hgs [@host] account model-defaults ID --model MODEL [--effort LEVEL] [--speed TIER] [--native-arguments JSON] [--revision REV]   defaults for new sessions
        hgs [@host] account automatic-budget ID [--max-used PERCENT|--off]   quota reserve for background work
        hgs [@host] account permissions ID --mode bypass|provider|default [--revision REV]   default: bypass for Claude, Codex and Kimi
        hgs [@host] account compact-on-expiry ID --enabled true|false [--revision REV]   compact Kimi before an expired-cache send (default on)
@@ -334,6 +334,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
   --model-server NAME   this session runs on a model server's API (Claude Code or Codex; needs --model MODEL; a new session)
   --model PROVIDER/MODEL   OpenCode native model for a new session
   --effort VARIANT   OpenCode effort; needs --model, one of that model's effort_options (omit for the model's default)
+  --agent-options JSON   per-launch Codex model, effort, speed or supported native_arguments switches
   --new    always create a separate session; generate a name unless -n is given
   -d       start detached (do not attach)      --fresh  explicitly replace a saved conversation
   --rc     claude --remote-control (phone)     --bare   ignore a project run_<cmd>.sh/.ps1 launcher
@@ -2319,6 +2320,7 @@ const LAUNCH_VALUE_OPTIONS: &[&str] = &[
     "--model",
     "--model-server",
     "--effort",
+    "--agent-options",
     "--account",
     "--parent-link",
     "--launch-id",
@@ -4203,6 +4205,7 @@ fn absolute_directory(path: &str) -> std::io::Result<PathBuf> {
 
 #[derive(Default)]
 struct LaunchOptions {
+    agent_options: Option<String>,
     account: Option<String>,
     model: Option<String>,
     /// `--model-server NAME`: this new session runs on a model server's API.
@@ -4245,6 +4248,7 @@ impl LaunchOptions {
                     i += 1;
                 }
                 "--model" => { options.model=Some(require(args,i+1,"--model needs provider/model")?.into()); i+=1; }
+                "--agent-options" => { options.agent_options=Some(require(args,i+1,"--agent-options needs JSON")?.into()); i+=1; }
                 "--effort" => { options.effort=Some(require(args,i+1,"--effort needs a model variant")?.into()); i+=1; }
                 "--account" => {
                     options.account =
@@ -4883,7 +4887,12 @@ pub(crate) fn launch(
         && options.resume_id.is_none()
         && (new_address || options.fresh || !binding_exists(config, &session)?)
         && ["codex", "claude", "kimi", "qwen", "agy", "cursor"].contains(&command_name.as_str()) {
-        crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
+        let launch = options.agent_options.as_deref()
+            .map(|s| serde_json::from_str(s).map_err(|_| Error::new(1, "Invalid agent launch options.")))
+            .transpose()?;
+        crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base, launch.as_ref())?;
+    } else if options.agent_options.is_some() {
+        return Err(Error::new(1, "Agent options require a new terminal session."));
     }
     if options.remote_control {
         if command_name == "claude" {

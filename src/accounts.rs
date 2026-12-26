@@ -1510,8 +1510,8 @@ pub fn run_environment(account: &str, provider: &str, home: &str) -> Vec<String>
 }
 
 /// Apply saved model defaults only when creating a new conversation.
-pub fn apply_model_defaults(config: &Config, account: &str, provider: &str, argv: &mut Vec<String>) -> Result<()> {
-    model_defaults::apply(config, account, provider, argv)
+pub fn apply_model_defaults(config: &Config, account: &str, provider: &str, argv: &mut Vec<String>, options: Option<&zerus_client_core::agent_options::AgentOptions>) -> Result<()> {
+    model_defaults::apply(config, account, provider, argv, options)
 }
 /// The DeepSeek account's saved launch selection as (provider/model, effort).
 pub fn launch_selection(config: &Config, provider: &str) -> Result<Option<(String, String)>> {

@@ -346,10 +346,19 @@ pub fn effect_checkpoint(operation: &Value) -> Result<String, serde_json::Error>
 }
 
 /// Whether a journal entry is a well-formed operation with this ID.
+pub fn agent_options(value: &Value) -> Option<crate::agent_options::AgentOptions> {
+    let Some(raw) = value.get("agent_options") else {
+        return Some(Default::default());
+    };
+    let options: crate::agent_options::AgentOptions = serde_json::from_value(raw.clone()).ok()?;
+    options.valid(text(value, "cmd")).then_some(options)
+}
+
 pub fn valid_operation(id: &str, value: &Value) -> bool {
     if !uuid(id)
         || value.get("id").and_then(Value::as_str) != Some(id)
         || value.get("creation_schema").and_then(Value::as_f64) != Some(1.0)
+        || agent_options(value).is_none()
         || !STATES.contains(&text(value, "state"))
         || text(value, "cmd").is_empty()
         || text(value, "tag").is_empty()

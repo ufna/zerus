@@ -10,6 +10,7 @@
 pub mod account_actions;
 pub mod account_priority;
 pub mod actions;
+pub mod agent_options;
 pub mod analytics;
 pub mod approvals;
 pub mod attachments;

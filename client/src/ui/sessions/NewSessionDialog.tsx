@@ -1,3 +1,4 @@
+import { LaunchOptions } from "./AgentOptions";
 import { Dropdown } from "../lib/Dropdown";
 import { TextInput } from "../lib/TextField";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
@@ -425,6 +426,10 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
           </div>
         </div>
 
+        <Show when={s().launchCatalog}>{data =>
+          <LaunchOptions agent={s().agent} catalog={data()} value={s().launchOptions} disabled={!fields()} onChange={act.setLaunchOptions}/>
+        }</Show>
+        <Show when={s().optionsError}><div class="form-row"><span/><span class="hint" role="status">{s().optionsError}</span></div></Show>
         <Show when={s().modelVisible}>
           <div class="form-row">
             <label for="ns-model">{tr("Model")}</label>
