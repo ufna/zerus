@@ -28,6 +28,7 @@ vi.mock("../../store/newSession", async () => {
       chooseProject: vi.fn((project: number) => update({ project })),
       showHiddenAgents: vi.fn(() => update({ hiddenAgents: false })),
       chooseAccount: vi.fn((account: number) => update({ account })),
+      setLaunchOptions: (launchOptions: NewSessionState["launchOptions"]) => update({ launchOptions }),
       setName: (name: string) => update({ name }), setUrl: (url: string) => update({ url }),
       setDestination: (destination: string) => update({ destination }),
       setNewProjectName: (newProjectName: string) => update({ newProjectName }),
@@ -54,6 +55,7 @@ function state(): NewSessionState {
     repository: false, url: "https://example.invalid/team/project.git", destination: "/fixture/clone", repositoryParent: "/fixture", focusUrl: 0,
     folders: [{ key: "fixture", path: "/fixture/project", name: "Project", tooltip: "/fixture/project" }], folder: 0, folderPath: "/fixture/project", autoPreferred: true,
     worktrees: { catalog: {}, chooseVisible: false, createVisible: false }, accounts: [], account: -1, accountStatus: "", refreshEnabled: true,
+    launchOptions: {model:"", effort:"", speed:""}, optionsError:"",
     agent: "codex", accountId: "", name: "fixture-session", branch: "fixture", openTerminal: false,
     form: { fields_enabled: true, cancel_enabled: true, start_enabled: false, start_text: { source: "Start session" }, automatic: true,
       auto_enabled: true, none_enabled: true, worktree_options_enabled: false, browse_enabled: true, open_terminal_enabled: true,
@@ -86,6 +88,25 @@ describe("New session account picker", () => {
     ...account, key: "sh\n", id: "", provider: "sh", shell: true, name: "Run shell",
     summary: "Interactive terminal session", tooltip: "", accessible: "Run shell",
   };
+
+  it("shows inherited speed and allows an explicit switch and flag removal", async () => {
+    fixture.write({...fixture.read()!, launchCatalog:{
+      models:[{id:"fixture",label:"Fixture",effort_options:["high"],speed_options:["standard","fast"]}],
+      defaults:{model:"fixture",effort:"high",speed:"fast",native_arguments:["--search"]},
+      provider_defaults:{model:"",effort:""},effort_supported:true,native_argument_options:["--search"]
+    }});
+    await settle();
+    const speed = document.querySelector<HTMLElement>("#ns-speed")!;
+    expect(speed.textContent).toContain("Fast");
+    speed.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}));
+    await settle();
+    expect(fixture.read()?.launchOptions).toMatchObject({model:"fixture",effort:"high",speed:"standard"});
+    const flag = document.querySelector<HTMLInputElement>(".agent-options input")!;
+    expect(flag.checked).toBe(true);
+    flag.click();
+    await settle();
+    expect(fixture.read()?.launchOptions.native_arguments).toEqual([]);
+  });
 
   it("reveals hidden agents only on request", async () => {
     fixture.write({ ...fixture.read()!, hiddenAgents: true });

@@ -286,6 +286,7 @@ impl Publication {
             || value["status"] != "in_progress"
             || value["model"] != pending["model"]
             || value["effort"] != pending["effort"]
+            || value["speed"] != pending["speed"]
             || value["name"] != pending["receipt_name"]
             || value["run_id"] != pending["receipt_run_id"]
             || !input::native_send::cid_matches(&value["conversation_id"], &h.conversation)
@@ -764,6 +765,7 @@ fn begin_pending(owner: &Arc<owner::Owner>) -> Result<PendingStep> {
             || value["request_id"] != h.pending_id
             || value["model"] != pending["model"]
             || value["effort"] != pending["effort"]
+            || value["speed"] != pending["speed"]
             || value["name"] != pending["receipt_name"]
             || value["run_id"] != pending["receipt_run_id"]
             || !input::native_send::cid_matches(&value["conversation_id"], &h.conversation)
@@ -812,6 +814,7 @@ impl PendingStep {
             expected_conversation_id: h.conversation.clone(),
             model: Some(string(&self.pending, "model").into()),
             effort: Some(string(&self.pending, "effort").into()),
+            speed: string(&self.pending, "speed").into(),
             expected_pending_id: Some(h.pending_id.clone()),
         })
     }
@@ -889,6 +892,7 @@ pub(super) fn finish_pending(
             || record.get("settings_unconfirmed_at") != child.prior.as_ref()
             || record["model"] != value["model"]
             || record["effort"] != value["effort"]
+            || record["resume_settings"]["speed"] != value["speed"]
         {
             return Err("Pending Settings is not committed".into());
         }

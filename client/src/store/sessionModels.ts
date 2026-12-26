@@ -8,13 +8,13 @@ import { terminalPromptError } from "../ui/sessions/send-error";
 import { tr } from "../i18n";
 
 export interface ModelsPort {
-  apply(target: Target, model: string, effort: string, pending: string | undefined, openCode: boolean): Promise<Outcome>;
+  apply(target: Target, model: string, effort: string, pending: string | undefined, openCode: boolean, speed?: string): Promise<Outcome>;
   refresh(target: Target): Promise<{ run_id: unknown; conversation_id: unknown; pending_settings_id?: unknown; model?: unknown; effort?: unknown } | null>;
   catalog(computer: string, folder: string, name: string): Promise<Record<string, unknown>>;
   favorite(computer: string, model: string, favorite: boolean, name: string): Promise<unknown>;
   notice(text: string): void;
 }
-interface Pending { key: string; target: Target; model: string; effort: string; id: string; openCode: boolean; attempted: boolean; scheduled: boolean; rearmed: boolean; blocked: boolean; applied: boolean }
+interface Pending { key: string; target: Target; model: string; effort: string; speed: string; id: string; openCode: boolean; attempted: boolean; scheduled: boolean; rearmed: boolean; blocked: boolean; applied: boolean }
 export interface PendingRow { key: string; row?: Session; online: boolean; busy: boolean }
 const targetOf = (i: ModelContext): Target => ({ computer: i.row.computer, name: i.row.name,
   run_id: text(i.details?.run_id) || i.row.runId || "", conversation_id: text(i.details?.conversation_id) || i.row.conversationId || "" });
@@ -26,6 +26,7 @@ export function createSessionModels(port: ModelsPort) {
   const [input, setInput] = createSignal<ModelContext>();
   const [opened, setOpened] = createSignal(false);
   const [model, setModel] = createSignal("");
+  const [speed, setSpeed] = createSignal("");
   const [effort, setEffort] = createSignal("");
   const [extra, setExtra] = createSignal<ModelChoice[]>([]);
   const [changing, setChanging] = createSignal<string>();
@@ -48,9 +49,11 @@ export function createSessionModels(port: ModelsPort) {
     return all;
   };
   const efforts = () => { const v = view(); return v ? effortChoices(options(), model(), effort(), v.openCode, v.intendedModel, v.intendedEffort).choices : []; };
+  const speeds = () => options().find(m => m.id === model())?.speed_options ?? [];
   const chooseModel = (id: string) => {
     const v = view(); if (!v) return;
     setModel(id);
+    setSpeed(id === v.intendedModel && speeds().includes(v.intendedSpeed) ? v.intendedSpeed : "");
     setEffort(effortChoices(options(), id, effort(), v.openCode, v.intendedModel, v.intendedEffort).value);
     picker.setCurrent(id); bump();
   };
@@ -58,7 +61,8 @@ export function createSessionModels(port: ModelsPort) {
     const v = view(), i = input();
     return !!v?.enabled && !!i && !changing() && opened() && popupScope === scope(targetOf(i))
       && options().some((m) => m.id === model()) && efforts().some((e) => e.value === effort() && !e.disabled)
-      && (model() !== v.intendedModel || effort() !== v.intendedEffort || (v.pending && v.applyWhen === "now"));
+      && (!speed() || speeds().includes(speed()))
+      && (model() !== v.intendedModel || effort() !== v.intendedEffort || (!!speed() && speed() !== v.intendedSpeed) || (v.pending && v.applyWhen === "now"));
   };
 
   async function readCatalog() {
@@ -117,18 +121,19 @@ export function createSessionModels(port: ModelsPort) {
       && text(next.details?.pending_settings_id) !== previous.id) {
       pending.delete(next.row.key); publishKeys();
     } else if (next && previous?.applied && scope(previous.target) === nextScope && !text(next.details?.pending_settings_id)
-      && text(next.details?.model) === previous.model && text(next.details?.effort) === previous.effort) {
+      && text(next.details?.model) === previous.model && text(next.details?.effort) === previous.effort
+      && (!previous.speed || text(next.details?.speed) === previous.speed)) {
       pending.delete(next.row.key); publishKeys();
     }
     if (next && overlay?.scope === nextScope) {
       const r = overlay.receipt, d = next.details;
       const id = text(r.pending_settings_id) || text(r.request_id);
       const confirmed = r.status === "scheduled" ? text(d?.pending_settings_id) === id
-        : text(d?.model) === text(r.model) && text(d?.effort) === text(r.effort) && !text(d?.pending_settings_id);
+        : text(d?.model) === text(r.model) && text(d?.effort) === text(r.effort) && (!r.speed || text(d?.speed) === text(r.speed)) && !text(d?.pending_settings_id);
       if (confirmed || (text(d?.pending_settings_id) && text(d?.pending_settings_id) !== id)) overlay = undefined;
       else next = { ...next, details: { ...d, ...(r.status === "scheduled"
-        ? { pending_model: r.model, pending_effort: r.effort, pending_settings_id: id }
-        : { model: r.model, settings_model: r.model, effort: r.effort, pending_model: "", pending_effort: "", pending_settings_id: "" }) } };
+        ? { pending_model: r.model, pending_effort: r.effort, pending_speed: r.speed, pending_settings_id: id }
+        : { model: r.model, settings_model: r.model, effort: r.effort, speed:r.speed, pending_speed:"", pending_model: "", pending_effort: "", pending_settings_id: "" }) } };
     }
     setInput(next);
     if (!next) return;
@@ -136,7 +141,7 @@ export function createSessionModels(port: ModelsPort) {
     const old = pending.get(next.row.key);
     if (id && (model || effort) && !(old?.blocked && scope(old.target) === nextScope) && (!old || old.id !== id || scope(old.target) !== nextScope)) {
       if (pending.size < 64 || old) {
-        pending.set(next.row.key, { key: next.row.key, target: targetOf(next), model: model || view()!.model, effort, id,
+        pending.set(next.row.key, { key: next.row.key, target: targetOf(next), model: model || view()!.model, effort, speed:text(next.details?.pending_speed), id,
           openCode: next.row.cmd === "opencode", attempted: false, scheduled: false, rearmed: false, blocked: false, applied: false }); publishKeys();
       }
     }
@@ -157,7 +162,7 @@ export function createSessionModels(port: ModelsPort) {
     change.attempted = true; change.rearmed = false;
     setChanging(change.key);
     try {
-      const out = await port.apply(change.target, change.model, change.effort, automatic ? change.id : undefined, change.openCode);
+      const out = await port.apply(change.target, change.model, change.effort, automatic ? change.id : undefined, change.openCode, ...(change.speed ? [change.speed] : []));
       if (out.outcome !== "done") {
         const detail = out.detail.replace(/^hgs: /, "");
         if (out.outcome === "failed" && automatic && detail.startsWith("Original picker host is busy")) {
@@ -188,7 +193,7 @@ export function createSessionModels(port: ModelsPort) {
       // A first confirmed schedule grants one Ready attempt. A scheduled
       // automatic attempt needs a distinct NotReady -> Ready transition.
       if (change.scheduled && !automatic) change.attempted = false;
-      change.model = text(r.model); change.effort = text(r.effort);
+      change.model = text(r.model); change.effort = text(r.effort); change.speed = text(r.speed);
       if (context === scope(change.target)) {
         overlay = { scope: context, receipt: r };
         const i = input(); if (i) setContext(i);
@@ -220,12 +225,13 @@ export function createSessionModels(port: ModelsPort) {
   }
 
   return {
-    setContext, observe, queuedKeys: keys, view, opened, model, effort, options, efforts, canApply, catalogError,
+    setContext, observe, queuedKeys: keys, view, opened, model, effort, speed, speeds, chooseSpeed:setSpeed, options, efforts, canApply, catalogError,
     changing: () => !!changing(),
     open() {
       const v = view(); if (!v) return;
       popupScope = context;
       setModel(v.intendedModel);
+      setSpeed(speeds().includes(v.intendedSpeed) ? v.intendedSpeed : "");
       setEffort(effortChoices(options(), v.intendedModel, v.intendedEffort, v.openCode, v.intendedModel, v.intendedEffort).value);
       picker.setCurrent(v.intendedModel); bump(); setOpened(true);
       if (v.openCode) void readCatalog();
@@ -237,7 +243,7 @@ export function createSessionModels(port: ModelsPort) {
       search: (query: string) => { picker.setQuery(query); bump(); }, useNative() {}, close() { setOpened(false); } },
     async apply() {
       const i = input(); if (!i || !canApply()) return;
-      const p: Pending = { key: i.row.key, target: targetOf(i), model: model(), effort: effort(), id: text(i.details?.pending_settings_id),
+      const p: Pending = { key: i.row.key, target: targetOf(i), model: model(), effort: effort(), speed:speed(), id: text(i.details?.pending_settings_id),
         openCode: i.row.cmd === "opencode", attempted: true, scheduled: false, rearmed: false, blocked: false, applied: false };
       if (pending.size >= 64 && !pending.has(p.key)) { port.notice(tr("Check pending model changes before applying another change.")); return; }
       pending.set(p.key, p);
@@ -251,7 +257,7 @@ export function createSessionModels(port: ModelsPort) {
 }
 
 export const sessionModels = createSessionModels({
-  apply: (target, model, effort, expected_pending_id, without_terminal) => bridge.runAction(target, { kind: "settings", model, effort, expected_pending_id, without_terminal }),
+  apply: (target, model, effort, expected_pending_id, without_terminal, speed) => bridge.runAction(target, { kind: "settings", model, effort, speed, expected_pending_id, without_terminal }),
   refresh: (target) => bridge.inspectSession(target, null),
   catalog: (...args) => bridge.openCodeModels(...args), favorite: (...args) => bridge.openCodeFavorite(...args),
   notice: (message) => modelNotice?.(message),

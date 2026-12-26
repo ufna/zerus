@@ -73,6 +73,7 @@ impl Schedule {
 }
 
 struct Confirmation {
+    speed: String,
     request: Request,
     model: ModelOption,
     transcript: Option<(PathBuf, u64)>,
@@ -86,6 +87,10 @@ impl Confirmation {
         )?;
         if applied {
             let screen = capture(&record)?;
+            if !self.speed.is_empty() && codex_footer_speed(&self.model, &self.request.effort, &screen)
+                != Some(self.speed.as_str()) {
+                return Err("The requested native speed is no longer confirmed".into());
+            }
             if let Some((path, offset)) = &self.transcript {
                 let effort = claude_receipt_since(
                     path,
@@ -231,7 +236,8 @@ fn scheduled(
     let changed = if replace {
         record["pending_settings"] = json!({"request_id":frame.request_id,"model":receipt["model"],"effort":receipt["effort"],
             "run_id":record["run_id"],"conversation_id":record["conversation_id"],"receipt_name":record["name"],"receipt_run_id":record["run_id"]});
-        record["resume_settings"] = json!({"model":receipt["model"],"effort":receipt["effort"]});
+        include_speed(&mut record["pending_settings"], string(&receipt, "speed"));
+        record["resume_settings"] = resume_choice(&receipt);
         record["updated"] = json!(now());
         receipt["pending_settings_id"] = json!(frame.request_id);
         Some(stage_record(owner, &record)?)
@@ -276,14 +282,16 @@ pub(super) fn execute(owner: &Arc<owner::Owner>) -> Result<Vec<u8>> {
     }
     if request.expected_pending_id.is_some()
         && (string(&record["pending_settings"], "model") != model.id
-            || string(&record["pending_settings"], "effort") != effort)
+            || string(&record["pending_settings"], "effort") != effort
+            || string(&record["pending_settings"], "speed") != request.speed)
     {
         return Err("pending settings target changed; refresh before applying".into());
     }
     let class = liveness(&record)?;
-    let receipt = json!({"request_id":frame.request_id,"name":name,"digest":format!("{:x}",Sha256::digest(&frame.raw)),
+    let mut receipt = json!({"request_id":frame.request_id,"name":name,"digest":format!("{:x}",Sha256::digest(&frame.raw)),
         "status":"in_progress","run_id":request.expected_run_id,"conversation_id":request.expected_conversation_id,
         "model":model.id,"effort":effort,"scope":"session","at":now()});
+    include_speed(&mut receipt, &request.speed);
     let mut pending = if let Some(id) = &request.expected_pending_id {
         let original =
             owner.with_scope(|scope| Original::open(&scope.receipts, format!("{id}.json")))?;
@@ -291,6 +299,7 @@ pub(super) fn execute(owner: &Arc<owner::Owner>) -> Result<Vec<u8>> {
         if value["request_id"] != *id
             || value["model"] != model.id
             || value["effort"] != effort
+            || value["speed"] != receipt["speed"]
             || value["status"] != "scheduled"
             || string(&value, "name") != string(&record["pending_settings"], "receipt_name")
             || string(&value, "run_id") != string(&record["pending_settings"], "receipt_run_id")
@@ -335,6 +344,7 @@ pub(super) fn execute(owner: &Arc<owner::Owner>) -> Result<Vec<u8>> {
         None
     };
     let confirmation = Confirmation {
+        speed: request.speed.clone(),
         request: native,
         model,
         transcript,
@@ -411,8 +421,7 @@ pub(super) fn execute(owner: &Arc<owner::Owner>) -> Result<Vec<u8>> {
     record["effort"] = json!(confirmation.request.effort);
     record["effort_source_path"] = json!(latest.path);
     record["effort_source_offset"] = json!(latest.offset);
-    record["resume_settings"] =
-        json!({"model":confirmation.model.id,"effort":confirmation.request.effort});
+    record["resume_settings"] = resume_choice(&receipt);
     record["updated"] = json!(now());
     {
         let reservation = owner
@@ -461,7 +470,6 @@ pub(super) fn execute(owner: &Arc<owner::Owner>) -> Result<Vec<u8>> {
             true,
         )?;
     }
-    let mut receipt = receipt;
     receipt["status"] = json!("applied");
     native_receipt(
         owner,
@@ -503,7 +511,7 @@ pub(super) fn apply_pending_step(owner: &Arc<owner::Owner>, step: send::PendingS
     let transcript=if string(&record,"agent")=="claude" {
         let path=claude_transcript(&record)?;let offset=fs::metadata(&path).map_or(0,|m|m.len());Some((path,offset))
     } else {None};
-    let confirmation=Confirmation {request:native,model,transcript};
+    let confirmation=Confirmation {request:native,model,transcript,speed:request.speed.clone()};
     start_attempt();
     let name=string(&owner.control.frame().binding,"name");
     if let Err(error) = apply_native(name, &record, &confirmation) {
@@ -522,7 +530,7 @@ pub(super) fn apply_pending_step(owner: &Arc<owner::Owner>, step: send::PendingS
     let latest=history(&record);
     record["model"]=json!(confirmation.model.id);record["effort"]=json!(confirmation.request.effort);
     record["effort_source_path"]=json!(latest.path);record["effort_source_offset"]=json!(latest.offset);
-    record["resume_settings"]=json!({"model":confirmation.model.id,"effort":confirmation.request.effort});
+    record["resume_settings"]=resume_choice(&value);
     record["updated"]=json!(now());
     send::settings_key_ready(owner)?;
     record.as_object_mut().ok_or("Invalid pending Settings record")?.remove("pending_settings");
@@ -541,6 +549,11 @@ pub(super) fn apply_pending_step(owner: &Arc<owner::Owner>, step: send::PendingS
 }
 
 fn apply_native(name: &str, record: &Value, confirmation: &Confirmation) -> Result<()> {
+    apply_model(name, record, confirmation)?;
+    apply_speed(name, &confirmation.request, &confirmation.model, &confirmation.speed)
+}
+
+fn apply_model(name: &str, record: &Value, confirmation: &Confirmation) -> Result<()> {
     let current = settings(record, true);
     match string(record, "agent") {
         "claude" => claude_model(name, &confirmation.request, &confirmation.model),

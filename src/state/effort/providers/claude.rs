@@ -76,6 +76,7 @@ fn claude_models(value: &Value) -> Vec<ModelOption> {
             .or(recommended.filter(|value| efforts.contains(value)))
             .unwrap_or_default();
         models.push(ModelOption {
+            speeds: Vec::new(),
             claude_alias: None,
             id: id.into(),
             label: label.into(),

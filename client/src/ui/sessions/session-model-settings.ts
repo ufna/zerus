@@ -2,7 +2,7 @@ import type { Session } from "./types";
 import { effortValid } from "./opencode-models";
 import { tr } from "../../i18n";
 
-export interface ModelChoice { id: string; label: string; effort_options: string[]; effort_labels: string[] }
+export interface ModelChoice { id: string; label: string; effort_options: string[]; effort_labels: string[]; speed_options?: string[] }
 export interface ModelContext {
   row: Session;
   details?: Record<string, unknown>;
@@ -26,7 +26,9 @@ export function modelChoices(value: unknown): ModelChoice[] {
     const variants: unknown[] = Array.isArray(entry.effort_options) ? entry.effort_options.slice(0, 64) : [];
     const labels = Array.isArray(entry.effort_labels) ? entry.effort_labels : [];
     const efforts = variants.flatMap((v, i) => short(v, 40) ? [{ value: text(v), label: short(labels[i], 80) || text(v) }] : []);
-    return [{ id, label: short(entry.label, 160) || id, effort_options: efforts.map((e) => e.value), effort_labels: efforts.map((e) => e.label) }];
+    const speed_options = ["standard", "fast", "ultrafast"].filter(speed =>
+      Array.isArray(entry.speed_options) && entry.speed_options.slice(0, 3).includes(speed));
+    return [{ id, label: short(entry.label, 160) || id, ...(speed_options.length ? {speed_options} : {}), effort_options: efforts.map((e) => e.value), effort_labels: efforts.map((e) => e.label) }];
   });
 }
 
@@ -61,6 +63,8 @@ export function settingsView(input: ModelContext, changing = false) {
   const { row, details: d, online, busy } = input;
   const model = typeof d?.settings_model === "string" ? d.settings_model : text(d?.model) || row.model;
   const effort = typeof d?.effort === "string" ? d.effort : row.effort ?? "";
+  const speed = text(d?.speed), pendingSpeed = text(d?.pending_speed);
+  const speedSuffix = (value:string) => value === "fast" ? "  Fast" : value === "ultrafast" ? "  Ultrafast" : "";
   const pendingModel = text(d?.pending_model), pendingEffort = text(d?.pending_effort);
   const pending = !!pendingModel || !!pendingEffort;
   const applyWhen = text(d?.settings_apply_when);
@@ -70,12 +74,12 @@ export function settingsView(input: ModelContext, changing = false) {
     : input.answering ? tr("Wait for the answer to be delivered.")
     : input.inspectError || !d ? tr("Refresh the session before changing model settings.")
     : d.settings_change_supported !== true ? text(d.settings_change_reason) || tr("Model settings are not available for this session.") : "";
-  const shownModel = model || tr("Model"), suffix = (effort ? `  ${effort}` : "") + (pending ? "  ◷" : "");
+  const shownModel = model || tr("Model"), suffix = (effort ? `  ${effort}` : "") + speedSuffix(speed) + (pending ? "  ◷" : "");
   let hint = reason || (applyWhen === "resume" ? tr("Saved for the next resume. The session stays stopped.")
     : applyWhen === "ready" ? tr("Applies when the agent is ready. Messages sent while it is working use the current model.") : tr("Applies to this session only."));
   const changeNotice = text(d?.settings_change_notice) || (row.cmd === "claude" ? tr("Claude re-reads the conversation with the new model on its next turn.") : "");
-  const currentLabel = tr("Current: %1%2", shownModel, effort ? `  ${effort}` : "");
-  const pendingLabel = pending ? tr("Pending: %1%2", pendingModel || shownModel, pendingEffort ? `  ${pendingEffort}` : "") : "";
+  const currentLabel = tr("Current: %1%2", shownModel, effort ? `  ${effort}` : "") + speedSuffix(speed);
+  const pendingLabel = pending ? tr("Pending: %1%2", pendingModel || shownModel, pendingEffort ? `  ${pendingEffort}` : "") + (pendingSpeed === "standard" ? "  " + tr("Standard") : speedSuffix(pendingSpeed)) : "";
   if (pending) hint = `${pendingLabel}\n${currentLabel}\n${hint}`;
   const defaults = accountDefaultsNotice(d?.account_defaults);
   let tooltip = currentLabel;
@@ -85,6 +89,7 @@ export function settingsView(input: ModelContext, changing = false) {
   return { model, effort, shownModel, suffix, tooltip, defaults,
     accessible: tr("Model and reasoning effort: %1%2", shownModel, suffix) + (defaults ? `\n${defaults.title}` : ""),
     pending, pendingModel, pendingEffort, applyWhen, reason, hint, changeNotice, enabled: !reason,
+    speed, pendingSpeed, intendedSpeed: pending ? pendingSpeed : speed,
     intendedModel: pendingModel || model, intendedEffort: pending ? pendingEffort : effort,
     applyLabel: applyWhen === "resume" ? tr("Save for resume") : applyWhen === "ready" ? tr("Save change") : tr("Apply"),
     openCode: row.cmd === "opencode", terminal: row.cmd === "claude" && online && row.state === "running" && !text(d?.expected_id),

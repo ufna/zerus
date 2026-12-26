@@ -16,6 +16,22 @@ vi.mock("./ui", () => ({ selected: () => undefined, machineFilter: () => [], set
 vi.mock("../bridge", () => ({}));
 vi.mock("./creations", () => ({ creationAdmitted: () => {} }));
 
+describe("agent launch options", () => {
+  it("binds overrides to the chosen computer and account", async () => {
+    const t = setup();
+    await t.open({agent:"codex", path:"/workspace/example"}); await t.choose("work");
+    const options = {model:"fixture",effort:"high",speed:"fast",native_arguments:["--search"]};
+    t.act.setLaunchOptions(options);
+    expect(t.state().launchOptions).toEqual(options);
+    await t.choose("other");
+    expect(t.state().launchOptions).toEqual({model:"",effort:"",speed:""});
+    await t.choose("work");
+    t.act.setLaunchOptions(options);
+    await t.start();
+    expect(t.choices()).toMatchObject({account:"work", agent_options:options});
+  });
+});
+
 describe("launcher order", () => {
   const reversed = [...layouts.defaultLaunchers].reverse();
   const ids = (t: ReturnType<typeof setup>) => t.state().accounts.map(row => row.shell ? "sh" : row.id);

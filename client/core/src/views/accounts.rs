@@ -187,6 +187,10 @@ pub struct Profile {
     /// it follows the provider (zerus-f0uz8).
     pub model: String,
     pub effort: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub speed: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_arguments: Vec<String>,
     /// `account` (shared by the account's computers), `computer`, or empty
     /// when this computer's hgs does not keep a scope.
     pub permission_scope: String,
@@ -770,6 +774,12 @@ fn zerus_default(raw: &Value) -> bool {
 fn model_text(raw: &Value) -> Text {
     let defaults = raw.get("model_defaults").unwrap_or(&Value::Null);
     let (model, effort) = (text(defaults, "model"), text(defaults, "effort"));
+    let speed = crate::account_actions::models::speed(&defaults["speed"]);
+    let effort = [effort, speed]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
     match (model.is_empty(), effort.is_empty()) {
         (true, _) => crate::text!("New sessions: Provider settings"),
         // Qt's "New sessions: %1%2", the effort in parentheses as its suffix.
@@ -917,6 +927,11 @@ fn profile(entry: &FleetEntry, raw: &Value, state: &AccountsState) -> Profile {
         compact_on_expiry: raw["compact_on_expiry"].as_bool().unwrap_or(true),
         model_text: model_text(raw),
         model: text(raw.get("model_defaults").unwrap_or(&Value::Null), "model"),
+        speed: crate::account_actions::models::speed(&raw["model_defaults"]["speed"]),
+        native_arguments: crate::account_actions::models::switches(
+            &raw["model_defaults"]["native_arguments"],
+            &text(raw, "provider"),
+        ),
         effort: text(raw.get("model_defaults").unwrap_or(&Value::Null), "effort"),
         permission_scope: match text(raw, "permission_scope").as_str() {
             scope @ ("account" | "computer") => scope.to_owned(),
@@ -1216,10 +1231,10 @@ pub fn group(profiles: &[Profile]) -> Vec<Account> {
 /// Whether the account keeps permissions per computer, and whether its
 /// members' model defaults or Zerus permission modes differ (zerus-f0uz8).
 fn shared_settings(members: &[Profile]) -> (bool, bool, bool) {
-    let models: BTreeSet<(&str, &str)> = members
+    let models: BTreeSet<_> = members
         .iter()
         .filter(|m| m.model_supported)
-        .map(|m| (m.model.as_str(), m.effort.as_str()))
+        .map(|m| (&m.model, &m.effort, &m.speed, &m.native_arguments))
         .collect();
     let modes: BTreeSet<&str> = members
         .iter()

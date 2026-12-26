@@ -87,6 +87,10 @@ pub struct EditRequest {
     #[serde(default)]
     effort: String,
     #[serde(default)]
+    speed: String,
+    #[serde(default)]
+    native_arguments: Vec<String>,
+    #[serde(default)]
     color: String,
     #[serde(default)]
     emoji: String,
@@ -386,6 +390,8 @@ impl Screens {
             mode: request.mode,
             model: request.model,
             effort: request.effort,
+            speed: request.speed,
+            native_arguments: request.native_arguments,
             color: request.color,
             emoji: request.emoji,
             ..Default::default()
@@ -990,6 +996,7 @@ mod tests {
                     defaults: Default::default(),
                     provider_defaults: Default::default(),
                     effort_supported: true,
+                    native_argument_options: Vec::new(),
                     catalog_unavailable: false,
                 }),
             },

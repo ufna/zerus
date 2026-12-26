@@ -3985,12 +3985,21 @@ checking Terminal before retrying.
 
 ### Models, effort, context, goals and subagents
 
-The Activity model selector changes supported per-session model/effort settings,
+The Activity model selector changes supported per-session model, effort and speed settings,
 leaving account defaults intact. Codex/Kimi options come from the selected
 account's native catalog. Before the first message, verified empty native input
 can allow selection without creating a conversation. Startup prompts, drafts,
 unconfirmed resume and an already submitted first message block that operation.
 Unverified states fall back to Terminal with an explanation.
+
+For Codex, **Speed** offers **Standard**, **Fast** and, where advertised,
+**Ultrafast**. The account's model catalog determines the options. Faster
+tiers consume more of the usage allowance. To change only the selected session,
+Zerus uses an explicit `/model --speed=standard`, `/model --speed=fast` or
+`/model --speed=ultrafast` and verifies the native status line. It never uses
+the persistent `/fast` toggle. A busy session keeps the speed with its pending
+model and effort. A stopped session keeps the choice for resume. The control
+is hidden when the model advertises no faster tier.
 
 An unverified prompt can be empty. For example, Codex can draw horizontal
 rules above and below its dim input placeholder. The Mac CLI bundled with
@@ -8267,7 +8276,7 @@ known session inventory; live-work filters still require current work evidence.
 
 ### Accounts
 
-In **Accounts → Model and effort…**, save the model and reasoning effort for new
+In **Accounts → Model and effort…** (**Model, effort and speed…** for Codex), save launch defaults for new
 conversations with the selected account. One account has one model and effort
 (owner, 2026-11-07, zerus-f0uz8): saving applies on every computer that has the
 account, the selected one first, and lists where it saved and where it failed,
@@ -8280,6 +8289,19 @@ once and refresh Accounts if its catalog is empty. **Provider settings** removes
 the Zerus override; the dialog also shows readable native account defaults.
 Kimi supports a launch model choice; its effort remains controlled by Kimi's
 native settings. OpenCode continues to manage its defaults natively.
+
+In **New session**, select a Codex account and a model to see the available
+speeds. The initial selection follows the account. Choose a speed to pin the
+model and speed for this conversation. **Provider default** leaves the tier to
+Codex. **Standard** explicitly requests ordinary speed.
+
+**Advanced → Native arguments** offers the switches supported by Zerus for the
+selected agent. Codex offers `--search`, `--no-alt-screen`, `--no-daemon` and
+`--strict-config`. Claude Code offers `--verbose` and `--no-chrome`. Kimi
+offers `--plan`. The account dialog saves these choices for new conversations.
+The same section in New session lets you add or remove a switch for one launch.
+The desktop passes validated argument lists without evaluating shell text.
+Use the CLI's existing `--` separator for other native arguments.
 
 The native DeepSeek account (`native-dsh`, zerus-v7tqa) saves a native route
 `provider/model` with exactly one slash, such as
@@ -8303,6 +8325,14 @@ The CLI is `hgs [@host] account model-settings ID` to inspect the catalog and
 to save a choice. Omit effort to inherit the selected model's provider default;
 pass `--model ''` to return to provider settings. Revisions prevent overwriting
 another account edit made while the dialog was open.
+
+For example, `hgs account model-defaults ID --model MODEL --speed fast --native-arguments '["--search"]' --revision REV`
+saves a complete choice. Omitting speed inherits the provider tier. Omitting
+native arguments clears the saved switches. For an individual conversation,
+`hgs codex FOLDER --new --account ID --agent-options '{"model":"MODEL","speed":"fast","native_arguments":[]}'`
+requests Fast and clears account switches for that launch. Omit `native_arguments`
+to keep the account switches. Zerus translates the tier to `-c service_tier="fast"`
+for Codex. The interactive CLI does not have a standalone `--fast` launch flag.
 
 Model-default entries are read independently. An unknown provider, unfamiliar
 field shape or model/effort value this build cannot validate is preserved

@@ -76,7 +76,9 @@ fn form(owner: &owner::Owner, call: Call, args: &[String]) -> Result<&'static st
                 || native
                     && matches!(args,[verb,t,selected,literal,text]
                 if verb=="send-keys" && t=="-t" && pane(selected) && literal=="-l"
-                && matches!(text.as_str(),"/effort"|"/model"))
+                && (matches!(text.as_str(),"/effort"|"/model")
+                    || (binding["agent"] == "codex" && matches!(text.as_str(),
+                        "/model --speed=standard"|"/model --speed=fast"|"/model --speed=ultrafast"))))
         }
         Call::Unsupported => false,
     };

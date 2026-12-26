@@ -54,7 +54,9 @@ export function createAccountManagement(port: Port) {
       if ((view.kind === "rename" && values.label?.trim() === view.label)
         || (view.kind === "permissions" && !view.differs && values.mode === view.permission_mode)
         || (view.kind === "cache_expiry" && !view.differs && values.mode === (view.compact_on_expiry !== false ? "on" : "off"))
-        || (view.kind === "model" && !view.differs && values.model === view.models?.defaults.model && values.effort === view.models?.defaults.effort)
+        || (view.kind === "model" && !view.differs && values.model === view.models?.defaults.model && values.effort === view.models?.defaults.effort
+          && (values.speed ?? "") === (view.models?.defaults.speed ?? "")
+          && JSON.stringify(values.native_arguments ?? []) === JSON.stringify(view.models?.defaults.native_arguments ?? []))
         || (view.kind === "scope" && values.mode === (view.per_computer ? "computer" : "account"))) { close(); return; }
       await apply(view, values);
     },

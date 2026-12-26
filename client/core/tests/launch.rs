@@ -18,7 +18,27 @@ fn launch_of(agent: &str) -> Launch {
         launch_id: "L-1".into(),
         model: String::new(),
         effort: String::new(),
+        agent_options: Default::default(),
     }
+}
+
+#[test]
+fn explicit_agent_options_use_one_value_on_the_pinned_machine() {
+    let mut launch = launch_of("codex");
+    launch.agent_options.model = "example".into();
+    launch.agent_options.speed = "fast".into();
+    launch.agent_options.native_arguments = Some(Vec::new());
+    let call = launch_invocation(&ComputerId::from("studio"), &launch, "machine");
+    let i = call
+        .args
+        .iter()
+        .position(|v| v == "--agent-options")
+        .unwrap();
+    let raw: Value = serde_json::from_str(&call.args[i + 1]).unwrap();
+    assert_eq!(raw["model"], "example");
+    assert_eq!(raw["speed"], "fast");
+    assert_eq!(raw["native_arguments"], json!([]));
+    assert!(call.args.iter().any(|v| v == "--expect-machine"));
 }
 
 #[test]

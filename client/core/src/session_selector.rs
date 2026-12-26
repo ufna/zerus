@@ -293,6 +293,7 @@ mod tests {
             Action::CompactContext,
             Action::Interrupt { turn_started: 1.0 },
             Action::Settings {
+                speed: String::new(),
                 model: "model-a".into(),
                 effort: String::new(),
                 expected_pending_id: None,

@@ -1,3 +1,4 @@
+import { SpeedField, NativeArguments } from "../sessions/AgentOptions";
 import { Dropdown } from "../lib/Dropdown";
 import {Show,createSignal,onMount,onCleanup} from "solid-js";
 import {Icon} from "../lib/icons";
@@ -14,16 +15,19 @@ export default function AccountDefaultsDialog(props:{prompt:AccountPrompt;close(
   const [where,setWhere]=createSignal(view.per_computer ? "computer" : "account");
   const many=(view.machines?.length??1)>1;
   const [mode,setMode]=createSignal(view.permission_mode??"provider"),[model,setModel]=createSignal(catalog?.defaults.model??""),[effort,setEffort]=createSignal(catalog && accountModelView(catalog,catalog.defaults.model).efforts.includes(catalog.defaults.effort) ? catalog.defaults.effort : "");
+  const [speed,setSpeed]=createSignal(catalog?.defaults.speed??"");
+  const [nativeArgs,setNativeArgs]=createSignal(catalog?.defaults.native_arguments??[]);
+  const speeds=()=>catalog?.models.find(row=>row.id===model())?.speed_options??[];
   let dialog!:HTMLDialogElement;
   onMount(()=>{dialog.showModal();queueMicrotask(()=>dialog.querySelector<HTMLElement>('[role="combobox"]')?.focus());});
   onCleanup(()=>{dialog.close();if(view.origin.isConnected)view.origin.focus();});
   const state=()=>catalog ? accountModelView(catalog,model(),view.provider) : undefined;
-  const choose=(value:string)=>{setModel(value);setEffort(catalog && value===catalog.defaults.model && accountModelView(catalog,value).efforts.includes(catalog.defaults.effort) ? catalog.defaults.effort : "");};
+  const choose=(value:string)=>{setModel(value);setSpeed(value===catalog?.defaults.model ? catalog.defaults.speed??"" : "");setEffort(catalog && value===catalog.defaults.model && accountModelView(catalog,value).efforts.includes(catalog.defaults.effort) ? catalog.defaults.effort : "");};
   const inherited = () => catalog ? [catalog.provider_defaults.model || tr("Provider model"), catalog.provider_defaults.effort].filter(Boolean).join(", ") : "";
-  const submit=(event:Event)=>{event.preventDefault();if(cache)props.confirm({mode:cacheMode()},view.handle);else if(scope)props.confirm({mode:where()},view.handle);else if(permissions)props.confirm({mode:mode()},view.handle);else if(state()?.canSave)props.confirm({model:model(),effort:state()?.effortEnabled?effort():""},view.handle);};
+  const submit=(event:Event)=>{event.preventDefault();if(cache)props.confirm({mode:cacheMode()},view.handle);else if(scope)props.confirm({mode:where()},view.handle);else if(permissions)props.confirm({mode:mode()},view.handle);else if(state()?.canSave)props.confirm({model:model(),effort:state()?.effortEnabled?effort():"",speed:speed(),native_arguments:nativeArgs()},view.handle);};
   return <dialog ref={dialog} class="dlg" style={{width:"480px"}} aria-labelledby={titleId} onCancel={event=>{event.preventDefault();props.close(view.handle);}} onClose={()=>props.close(view.handle)}>
     <form onSubmit={submit}>
-      <div class="dlg-head"><Icon name={permissions||scope?"shield-check":"sparkles"} size={18} class="accent"/><h2 id={titleId}>{cache?tr("Compact after cache expiry"):scope?tr("Permissions across computers"):permissions?tr("Account permissions"):tr("Default model and effort")}</h2><span class="grow"/><button type="button" class="icon-btn" aria-label={tr("Close")} onClick={()=>props.close(view.handle)}><Icon name="x" size={16}/></button></div>
+      <div class="dlg-head"><Icon name={permissions||scope?"shield-check":"sparkles"} size={18} class="accent"/><h2 id={titleId}>{cache?tr("Compact after cache expiry"):scope?tr("Permissions across computers"):permissions?tr("Account permissions"):view.provider==="codex"?tr("Default model, effort and speed"):tr("Default model and effort")}</h2><span class="grow"/><button type="button" class="icon-btn" aria-label={tr("Close")} onClick={()=>props.close(view.handle)}><Icon name="x" size={16}/></button></div>
       <div class="dlg-body"><p>{savesOn(view)}</p>
         <Show when={cache}>
           <Dropdown class="field" aria-label={tr("Compact after cache expiry")} value={cacheMode()} onChange={setCacheMode} options={[{value:"on",label:tr("On")},{value:"off",label:tr("Off")}]} />
@@ -40,6 +44,14 @@ export default function AccountDefaultsDialog(props:{prompt:AccountPrompt;close(
         <Show when={permissions} fallback={<Show when={catalog}>{data=><>
           <div class="form-row"><label for="md-model">{tr("Model")}</label><Dropdown id="md-model" class="field" value={model()} onChange={choose} options={[{value:"",label:tr("Provider settings")},...accountModelChoices(data()).map(option=>({value:option.id,label:option.label}))]} /></div>
           <div class="form-row"><label for="md-effort">{tr("Effort")}</label><Dropdown id="md-effort" class="field" value={effort()} disabled={!state()?.effortEnabled} onChange={setEffort} options={[{value:"",label:tr("Provider default")},...(state()?.efforts??[]).map(value=>({value,label:value}))]} /></div>
+          <SpeedField id="md-speed" options={speeds()} value={speed()} fallback={tr("Provider default")} onChange={setSpeed}/>
+          <Show when={view.provider==="codex" && !!data().models.length && !model() && data().models.some(row=>row.speed_options?.length)}>
+            <p class="hint">{tr("Choose a model to see available speeds.")}</p>
+          </Show>
+          <Show when={speed() && !speeds().includes(speed())}>
+            <p class="hint">{tr("Saved speed unavailable. Choose a model again to reset it.")}</p>
+          </Show>
+          <NativeArguments options={data().native_argument_options} selected={nativeArgs()} onChange={setNativeArgs}/>
           <Show when={data().provider_defaults.model||data().provider_defaults.effort}><p class="muted">{tr("Provider defaults")}: {inherited()}</p></Show>
           <p class="hint">{state()?.hint}</p><p class="hint">{many ? tr("New conversations with this account on these computers. Existing conversations keep their model and effort. Explicit launch choices take precedence.") : tr("New conversations with this account on this machine. Existing conversations keep their model and effort. Explicit launch choices take precedence.")}</p>
         </>}</Show>}>
@@ -49,7 +61,7 @@ export default function AccountDefaultsDialog(props:{prompt:AccountPrompt;close(
         </Show>
         </Show>
       </div>
-      <div class="dlg-foot"><span class="spacer"/><button type="button" class="btn" onClick={()=>props.close(view.handle)}>{tr("Cancel")}</button><button type="submit" class="btn primary" disabled={!cache&&!permissions&&!scope&&!state()?.canSave}>{many && view.differs && (permissions || view.kind==="model") ? tr("Use everywhere") : tr("Save")}</button></div>
+      <div class="dlg-foot"><span class="spacer"/><button type="button" class="btn" onClick={()=>props.close(view.handle)}>{tr("Cancel")}</button><button type="submit" class="btn primary" disabled={!cache&&!permissions&&!scope&&(!state()?.canSave || (!!speed() && !speeds().includes(speed())))}>{many && view.differs && (permissions || view.kind==="model") ? tr("Use everywhere") : tr("Save")}</button></div>
     </form>
   </dialog>;
 }

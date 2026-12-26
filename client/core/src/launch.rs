@@ -125,6 +125,11 @@ pub struct Launch {
     pub launch_id: String,
     pub model: String,
     pub effort: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_options::AgentOptions::empty"
+    )]
+    pub agent_options: crate::agent_options::AgentOptions,
 }
 
 /// `hgs [@host] [--expect-machine M] AGENT TARGET --new -n NAME --launch-id
@@ -164,6 +169,12 @@ pub fn launch_invocation(
         if !launch.effort.is_empty() {
             args.extend(["--effort".into(), launch.effort.clone()]);
         }
+    }
+    if !launch.agent_options.empty() {
+        args.extend([
+            "--agent-options".into(),
+            serde_json::json!(&launch.agent_options).to_string(),
+        ]);
     }
     guard(&mut args, expected_machine);
     Invocation {
@@ -1292,6 +1303,11 @@ pub struct Choices {
     pub project_worktree: bool,
     pub model: String,
     pub effort: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_options::AgentOptions::empty"
+    )]
+    pub agent_options: crate::agent_options::AgentOptions,
     pub open_terminal: bool,
     pub repository: Option<RepositoryChoice>,
     /// The failed creation this one replaces.
@@ -1318,6 +1334,11 @@ pub struct Plan {
     pub add_folder: bool,
     pub model: String,
     pub effort: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_options::AgentOptions::empty"
+    )]
+    pub agent_options: crate::agent_options::AgentOptions,
     pub terminal: bool,
     pub repository: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1374,6 +1395,7 @@ pub fn plan(choices: &Choices) -> Plan {
             choices.effort.clone()
         },
         model,
+        agent_options: choices.agent_options.clone(),
         terminal: opens_terminal(&choices.agent, choices.open_terminal),
         repository: repository.is_some(),
         destination: (repository.is_none() && auto).then(|| choices.automatic_path.clone()),

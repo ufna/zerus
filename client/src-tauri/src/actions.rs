@@ -3486,6 +3486,7 @@ mod tests {
         let actions = Actions::new(std::env::temp_dir().join("zerus-model-settings-marks.json"));
         let target = review();
         let settings = Action::Settings {
+            speed: String::new(),
             model: "model-a".into(),
             effort: "high".into(),
             expected_pending_id: None,
@@ -3775,6 +3776,7 @@ mod tests {
                 dismiss_prompt: true,
             },
             Action::Settings {
+                speed: String::new(),
                 model: "model-a".into(),
                 effort: "high".into(),
                 expected_pending_id: None,

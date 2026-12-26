@@ -20,7 +20,7 @@ pub(super) struct Plan {
 /// restored profile may still hold older overrides (zerus-7hkgh).
 #[derive(Clone, Default)]
 struct Carried {
-    model: Option<(String, String)>,
+    model: Option<Values>,
     permission: Option<String>,
     /// The account, to check when the profile is added that it still
     /// shares its permissions (zerus-f0uz8).
@@ -29,14 +29,10 @@ struct Carried {
 impl Carried {
     fn edits(&self) -> Vec<(Kind, Values)> {
         let mut edits = Vec::new();
-        if let Some((model, effort)) = &self.model {
+        if let Some(model) = &self.model {
             edits.push((
                 Kind::Model,
-                Values {
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    ..Default::default()
-                },
+                model.clone(),
             ));
         }
         if let Some(mode) = &self.permission {
@@ -302,7 +298,11 @@ impl Screens {
         let carried = Carried {
             model: member
                 .model_supported
-                .then(|| (member.model.clone(), member.effort.clone())),
+                .then(|| Values {
+                    model: member.model.clone(), effort: member.effort.clone(),
+                    speed: member.speed.clone(), native_arguments: member.native_arguments.clone(),
+                    ..Default::default()
+                }),
             // The Zerus default is carried as such, a choice as that choice.
             permission: (!selected.permissions_per_computer && member.provider != "opencode").then(
                 || {
@@ -930,7 +930,7 @@ mod tests {
             .english()
             .contains("permission mode (the account keeps permissions per computer)"));
         let carried = Carried {
-            model: Some(("model-a".into(), "high".into())),
+            model: Some(Values { model: "model-a".into(), effort: "high".into(), ..Default::default() }),
             permission: Some("bypass".into()),
             account: account.clone(),
         };
@@ -945,7 +945,7 @@ mod tests {
         // A restored profile keeps older overrides: provider settings are
         // carried as explicit values and reset them (zerus-7hkgh).
         let reset = Carried {
-            model: Some((String::new(), String::new())),
+            model: Some(Values { model: String::new(), effort: String::new(), ..Default::default() }),
             permission: Some("provider".into()),
             account: account.clone(),
         };
@@ -969,7 +969,7 @@ mod tests {
         assert_eq!((same, note, calls()), (after.clone(), None, before));
         // A model this computer's catalog lacks is named; the profile stays.
         let refused = Carried {
-            model: Some(("model-b".into(), String::new())),
+            model: Some(Values { model: "model-b".into(), effort: String::new(), ..Default::default() }),
             ..Default::default()
         };
         let (_, note) = screens.carry_settings(&refused, &host, after, "work");
@@ -1038,7 +1038,7 @@ mod tests {
         let account = screens.accounts(false).accounts[0].key.clone();
         assert!(!screens.accounts(false).accounts[0].permissions_per_computer);
         let carried = Carried {
-            model: Some(("model-a".into(), "high".into())),
+            model: Some(Values { model: "model-a".into(), effort: "high".into(), ..Default::default() }),
             permission: Some("bypass".into()),
             account,
         };

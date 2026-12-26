@@ -1698,6 +1698,38 @@ pub async fn launch_accounts(
     .map_err(|error| error.to_string())?
 }
 
+/// Only the selected profile of the open New session dialog. Release the
+/// catalog lock before the bounded model-settings read on the owning machine.
+#[cfg(feature = "live")]
+#[tauri::command(async)]
+pub fn launch_model_settings(
+    state: State<'_, Screens>,
+    source: State<'_, crate::commands::AppState>,
+    computer: String,
+    account: String,
+) -> Result<zerus_client_core::account_actions::models::Catalog, String> {
+    use zerus_client_core::account_actions::{Binding, CHANGED};
+    let computer = ComputerId(computer);
+    let machine = source.pump().machine(&computer).and_then(|m| m.machine_id).ok_or(CHANGED)?;
+    let binding = {
+        let hub = state.lock();
+        let watch = hub.launch.as_ref().filter(|w| w.computer == computer && w.replied).ok_or(CHANGED)?;
+        let (_, members) = launch_members(&hub, watch).ok_or(CHANGED)?;
+        if !state.0.allowed || !members.iter().any(|m| m.id == account
+            && matches!(m.provider.as_str(), "codex" | "claude" | "kimi")) {
+            return Err(CHANGED.into());
+        }
+        let raw = hub.accounts.catalogs.get(&computer).and_then(|s| s.data.as_ref()).ok_or(CHANGED)?;
+        Binding::capture(computer, machine, raw, &account)?
+    };
+    binding.read_model_settings(&state.0.hgs)
+}
+#[cfg(not(feature = "live"))]
+#[tauri::command]
+pub fn launch_model_settings() -> Result<(), String> {
+    Err(REPLAY_NEEDS_HGS.into())
+}
+
 /// The dialog closed: `launch-accounts-changed` stops.
 #[tauri::command(async)]
 pub fn launch_accounts_close(state: State<'_, Screens>) {

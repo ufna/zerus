@@ -99,6 +99,7 @@ pub(super) fn models(home: &Path) -> Option<Vec<ModelOption>> {
             Vec::new()
         };
         models.push(ModelOption {
+            speeds: Vec::new(),
             id: id.into(),
             label,
             claude_alias: alias,

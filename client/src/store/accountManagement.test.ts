@@ -35,6 +35,16 @@ describe("captured account catalog actions",()=>{
     await t.state.open("model","group","peer",origin);await t.state.confirm({model:"old",effort:"high"});expect(t.apply).not.toHaveBeenCalled();
     await t.state.open("model","group","peer",origin);await t.state.confirm({model:"new",effort:"low"});await t.state.confirm({model:"new",effort:"low"});expect(t.apply).toHaveBeenCalledExactlyOnceWith("model",{model:"new",effort:"low"});
   });
+  it("saves speed and switch changes with unchanged model and effort", async () => {
+    const t=setup(), defaults={model:"current", effort:"high",speed:"fast",native_arguments:["--search"]};
+    t.open.mockImplementation(async (_a,_p,kind)=>({handle:"model",kind,label:"Example",machine:"studio",provider:"codex",
+      models:{models:[],defaults,provider_defaults:{model:"",effort:""},effort_supported:true}}));
+    for (const patch of [{},{speed:"standard"},{native_arguments:[]}]) {
+      await t.state.open("model","group","peer",origin);
+      await t.state.confirm({...defaults,...patch});
+    }
+    expect(t.apply.mock.calls).toEqual([["model",{...defaults,speed:"standard"}],["model",{...defaults,native_arguments:[]}]]);
+  });
   it("saves an unchanged value when the account's computers differ, and skips an unchanged scope (zerus-f0uz8)",async()=>{
     const t=setup();
     t.open.mockImplementation(async (_a,_p,kind)=>({handle:kind,kind,label:"Example",machine:"studio",provider:"codex",permission_mode:"bypass",differs:true,per_computer:false,machines:["studio","laptop"],

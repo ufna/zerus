@@ -9,12 +9,18 @@ pub const INVALID: &str = "Invalid account model settings response";
 pub struct Defaults {
     pub model: String,
     pub effort: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub speed: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_arguments: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Model {
     pub id: String,
     pub label: String,
     pub effort_options: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub speed_options: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Catalog {
@@ -22,6 +28,8 @@ pub struct Catalog {
     pub defaults: Defaults,
     pub provider_defaults: Defaults,
     pub effort_supported: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_argument_options: Vec<String>,
     #[serde(default)]
     pub catalog_unavailable: bool,
 }
@@ -32,10 +40,30 @@ fn short(value: &Value, limit: usize) -> String {
         .unwrap_or("")
         .into()
 }
-fn defaults(value: &Value) -> Defaults {
+pub fn switches(value: &Value, provider: &str) -> Vec<String> {
+    crate::agent_options::switches(provider)
+        .iter()
+        .filter(|flag| {
+            value
+                .as_array()
+                .is_some_and(|v| v.iter().take(16).any(|s| s == **flag))
+        })
+        .map(|s| s.to_string())
+        .collect()
+}
+pub fn speed(value: &Value) -> String {
+    value
+        .as_str()
+        .filter(|s| crate::agent_options::speed(s))
+        .unwrap_or_default()
+        .into()
+}
+fn defaults(value: &Value, provider: &str) -> Defaults {
     Defaults {
         model: short(&value["model"], 256),
         effort: short(&value["effort"], 40),
+        speed: speed(&value["speed"]),
+        native_arguments: switches(&value["native_arguments"], provider),
     }
 }
 impl Catalog {
@@ -71,17 +99,40 @@ impl Catalog {
                 id: id.clone(),
                 label: if label.is_empty() { id } else { label },
                 effort_options: efforts,
+                speed_options: if binding.provider == "codex" {
+                    row["speed_options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(3)
+                        .map(speed)
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             });
         }
         Ok(Self {
             models,
-            defaults: defaults(&value["defaults"]),
-            provider_defaults: defaults(&value["provider_defaults"]),
+            defaults: defaults(&value["defaults"], &binding.provider),
+            provider_defaults: defaults(&value["provider_defaults"], &binding.provider),
+            native_argument_options: switches(&value["native_argument_options"], &binding.provider),
             effort_supported: value["effort_supported"] == true,
             catalog_unavailable: value["catalog_unavailable"] == true,
         })
     }
     pub fn validate(&self, values: &Values) -> Result<(), String> {
+        if values
+            .native_arguments
+            .iter()
+            .any(|arg| !self.native_argument_options.contains(arg))
+        {
+            return Err("Unsupported native argument for this account.".into());
+        }
+        if values.model.is_empty() && !values.speed.is_empty() {
+            return Err("Choose a model before setting speed.".into());
+        }
         if values.model.is_empty() {
             return if values.effort.is_empty() {
                 Ok(())
@@ -94,6 +145,9 @@ impl Catalog {
         } else {
             "This model is absent from the current account catalog. Choose another model or Provider settings."
         })?;
+        if !values.speed.is_empty() && !chosen.speed_options.contains(&values.speed) {
+            return Err("Speed is unavailable for the selected model.".into());
+        }
         if !values.effort.is_empty()
             && (!self.effort_supported || !chosen.effort_options.contains(&values.effort))
         {
@@ -206,6 +260,45 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, "The Claude model list is unavailable. Open Terminal, run /model in Claude, then refresh.");
     }
+    #[test]
+    fn speed_and_switches_need_evidence_from_the_target_account() {
+        let binding = Binding {
+            computer: crate::ComputerId::local(),
+            machine_id: String::new(),
+            provider: "codex".into(),
+            id: "work".into(),
+            revision: "r1".into(),
+            home: String::new(),
+            auth_revision: String::new(),
+        };
+        let mut reply = json!({"account_id":"work","provider":"codex","revision":"r1",
+            "models":[{"id":"example","speed_options":["standard","fast","unknown"]}],
+            "native_argument_options":["--search","--resume"]});
+        let view = Catalog::parse(&binding, &reply).unwrap();
+        assert_eq!(view.models[0].speed_options, ["standard", "fast"]);
+        assert_eq!(view.native_argument_options, ["--search"]);
+        let choice = Values {
+            model: "example".into(),
+            speed: "fast".into(),
+            native_arguments: vec!["--search".into()],
+            ..Default::default()
+        };
+        assert!(view.validate(&choice).is_ok());
+        reply["models"][0]["speed_options"] = Value::Null;
+        assert!(Catalog::parse(&binding, &reply)
+            .unwrap()
+            .validate(&choice)
+            .is_err());
+        reply["native_argument_options"] = Value::Null;
+        assert!(Catalog::parse(&binding, &reply)
+            .unwrap()
+            .validate(&Values {
+                speed: String::new(),
+                ..choice
+            })
+            .is_err());
+    }
+
     #[test]
     fn choices_and_effort_lists_are_bounded() {
         let (binding, mut reply) = sample();

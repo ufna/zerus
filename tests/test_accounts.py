@@ -134,6 +134,46 @@ class Accounts(unittest.TestCase):
         self.assertEqual([o['value'] for o in options],['fixture/local','opencode/big-pickle'])
         self.assertEqual([o.get('default') for o in options],[True,None])
         self.assert_opencode_only_asked_its_version()
+    def test_speed_switches_and_single_launch_overrides(self):
+        self.add('code', 'codex')
+        home = self.config / 'accounts/code'
+        catalog = dict(models=[
+            dict(slug='fixture-smart', additional_speed_tiers=['ultrafast', 'other'],
+                 service_tiers=[dict(id='priority')], supported_reasoning_levels=[dict(effort='high')]),
+            dict(slug='basic', supported_reasoning_levels=[dict(effort='low')])])
+        (home / 'models_cache.json').write_text(json.dumps(catalog))
+        settings = json.loads(self.run_hgs('account', 'model-settings', 'code').stdout)
+        self.assertEqual(settings['models'][0]['speed_options'], ['standard', 'fast', 'ultrafast'])
+        self.assertNotIn('speed_options', settings['models'][1])
+        self.assertIn('--search', settings['native_argument_options'])
+        save = ('account', 'model-defaults', 'code', '--model')
+        self.run_hgs(*save, 'basic', '--speed', 'fast', ok=False)
+        self.run_hgs(*save, 'fixture-smart', '--speed', 'other', ok=False)
+        self.run_hgs(*save, 'fixture-smart', '--native-arguments', '["--resume"]', ok=False)
+        self.run_hgs(*save, 'fixture-smart', '--effort', 'high', '--speed', 'fast',
+                     '--native-arguments', '["--search"]')
+        launch = ('codex', str(self.root), '--account', 'code', '--new', '-d', '--dry-run')
+        def check(*options):
+            return self.run_hgs(*launch, *options).stdout.decode()
+        inherited = check()
+        self.assertIn('--search', inherited)
+        self.assertIn('service_tier="fast"', inherited)
+        override = dict(model='fixture-smart', speed='standard', native_arguments=[])
+        individual = check('--agent-options', json.dumps(override))
+        self.assertIn('service_tier="standard"', individual)
+        self.assertNotIn('--search', individual)
+        self.assertNotIn('service_tier="fast"', individual)
+        self.assertIn('service_tier="fast"', check())
+        native = check('--', '-c', 'service_tier="ultrafast"')
+        self.assertIn('service_tier="ultrafast"', native)
+        self.assertNotIn('service_tier="fast"', native)
+        for changes in (dict(model='basic'), dict(native_arguments=['--plan']),
+                        dict(native_arguments=['--search', '--search']), dict(speed='forged')):
+            self.run_hgs(*launch, '--agent-options', json.dumps({**override, **changes}), ok=False)
+        self.run_hgs(*save, '', '--native-arguments', '["--no-daemon"]')
+        self.assertIn('--no-daemon', check())
+        self.assertNotIn('service_tier', check())
+
     def test_model_defaults_are_account_scoped_catalog_validated_and_revision_checked(self):
         self.add('code','codex');self.add('second','codex');self.add('moon','kimi')
         home=self.config/'accounts/code'

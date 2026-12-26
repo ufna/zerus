@@ -73,6 +73,8 @@ pub enum Action {
     },
     /// Qt's guarded `hgs settings NAME --json`, including pending applies.
     Settings {
+        #[serde(default)]
+        speed: String,
         model: String,
         effort: String,
         #[serde(default)]
@@ -466,6 +468,7 @@ pub fn invocation(
     };
     let (mut args, stdin, local, peer, request) = match action {
         Action::Settings {
+            speed,
             model,
             effort,
             expected_pending_id,
@@ -473,6 +476,7 @@ pub fn invocation(
         } => {
             if model.is_empty()
                 || model.len() > 256
+                || (!speed.is_empty() && !crate::agent_options::speed(speed))
                 || effort.len() > 80
                 || model.chars().chain(effort.chars()).any(char::is_control)
                 || target.run_id.is_empty()
@@ -483,6 +487,9 @@ pub fn invocation(
                 "expected_conversation_id":target.conversation_id,"model":model});
             if !effort.is_empty() {
                 input["effort"] = json!(effort);
+            }
+            if !speed.is_empty() {
+                input["speed"] = json!(speed);
             }
             if let Some(id) = expected_pending_id {
                 input["expected_pending_id"] = json!(id);
@@ -1486,11 +1493,20 @@ pub fn classify(target: &Target, action: &Action, invocation: &Invocation, exit:
     }
     match action {
         Action::Settings {
+            speed,
             model,
             effort,
             without_terminal,
             ..
-        } => classify_settings(target, invocation, model, effort, *without_terminal, exit),
+        } => classify_settings(
+            target,
+            invocation,
+            model,
+            effort,
+            speed,
+            *without_terminal,
+            exit,
+        ),
         Action::CompactContext if target.name.starts_with("opencode/") => {
             let outcome = classify_typed(
                 target,
@@ -1616,6 +1632,7 @@ fn classify_settings(
     invocation: &Invocation,
     model: &str,
     effort: &str,
+    speed: &str,
     without_terminal: bool,
     exit: Exit,
 ) -> Outcome {
@@ -1640,6 +1657,7 @@ fn classify_settings(
                 && text("run_id") == Some(target.run_id.as_str())
                 && text("conversation_id") == Some(target.conversation_id.as_str())
                 && text("model") == Some(model)
+                && (speed.is_empty() || text("speed") == Some(speed))
                 && (effort.is_empty() || text("effort") == Some(effort))
             {
                 return done(receipt, None);
@@ -3220,6 +3238,7 @@ mod tests {
     #[test]
     fn settings_pin_native_identity_pending_change_and_timeout() {
         let action = Action::Settings {
+            speed: String::new(),
             model: "model-a".into(),
             effort: "high".into(),
             expected_pending_id: Some("pending-1".into()),
@@ -3244,6 +3263,7 @@ mod tests {
     fn settings_receipts_must_echo_every_requested_field() {
         let t = target("");
         let action = Action::Settings {
+            speed: String::new(),
             model: "model-a".into(),
             effort: "high".into(),
             expected_pending_id: None,
@@ -3285,6 +3305,7 @@ mod tests {
             );
         }
         let native = Action::Settings {
+            speed: String::new(),
             model: "provider/model".into(),
             effort: String::new(),
             expected_pending_id: None,

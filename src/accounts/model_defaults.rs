@@ -2,6 +2,7 @@
 use super::*;
 use crate::providers::{defaults, launch, safe_scalar};
 use std::io::Read;
+use zerus_client_core::agent_options::{self, AgentOptions};
 use serde_json::value::RawValue;
 
 /// Read entries leniently and keep each untouched JSON value verbatim. A
@@ -47,6 +48,10 @@ pub(super) struct Defaults {
     model: String,
     #[serde(default)]
     effort: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    speed: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    native_arguments: Vec<String>,
 }
 fn supported(provider: &str) -> bool {
     ["codex", "claude", "kimi", "dsh", "agy", "cursor"].contains(&provider)
@@ -79,7 +84,11 @@ fn provider_for<'a>(catalog: &'a Catalog, id: &'a str) -> Option<&'a str> {
 }
 fn validate(provider: &str, value: &Defaults) -> Result<()> {
     if !supported(provider)
-        || !valid_model(provider, &value.model)
+        || (!valid_model(provider, &value.model)
+            && !(value.model.is_empty() && value.effort.is_empty() && value.speed.is_empty()
+                && !value.native_arguments.is_empty()))
+        || (!value.speed.is_empty() && (provider != "codex" || !agent_options::speed(&value.speed)))
+        || !agent_options::valid_switches(provider, &value.native_arguments)
         || !valid_effort(provider, &value.effort)
     {
         return Err(Error::new(1, "Invalid account model defaults."));
@@ -138,6 +147,7 @@ fn native(provider: &str, home: &Path) -> Defaults {
     Defaults {
         model: native.model,
         effort: native.effort,
+        ..Default::default()
     }
 }
 pub(super) fn inspect(config: &Config, id: &str) -> Result<Value> {
@@ -170,6 +180,8 @@ pub(super) fn inspect(config: &Config, id: &str) -> Result<Value> {
     result["revision"] = json!(revision(&bytes));
     project(&mut result, &catalog, id, "defaults");
     result["provider_defaults"] = provider_defaults;
+    let switches = agent_options::switches(&profile.provider);
+    if !switches.is_empty() { result["native_argument_options"] = json!(switches); }
     result["effort_supported"] = json!(effort_supported(&profile.provider));
     Ok(result)
 }
@@ -193,13 +205,25 @@ pub(super) fn set(config: &Config, args: &[String], dry: bool) -> Result<Value> 
             "Choose an available account with model defaults.",
         ));
     }
+    let speed = arg(args, "--speed").unwrap_or("");
+    let native_arguments: Vec<String> = serde_json::from_str(arg(args, "--native-arguments").unwrap_or("[]"))
+        .map_err(|_| Error::new(1, "Expected a JSON array of native switches."))?;
+    let defaults = Defaults { model: model.into(), effort: effort.into(), speed: speed.into(), native_arguments };
     if model.is_empty() {
+        if !speed.is_empty() {
+            return Err(Error::new(1, "Choose a model before setting speed."));
+        }
         if !effort.is_empty() {
             return Err(Error::new(1, "Choose a model before setting effort."));
         }
-        catalog.model_defaults.editable()?.remove(id);
+        if defaults.native_arguments.is_empty() {
+            catalog.model_defaults.editable()?.remove(id);
+        } else {
+            validate(&profile.provider, &defaults)?;
+            let raw = serde_json::value::to_raw_value(&defaults).map_err(|e| Error::new(1, e.to_string()))?;
+            catalog.model_defaults.editable()?.insert(id.into(), raw);
+        }
     } else {
-        let defaults = Defaults { model: model.into(), effort: effort.into() };
         validate(&profile.provider, &defaults)?;
         // Reject an uneditable catalog before starting an on-demand native refresh.
         let entries = catalog.model_defaults.editable()?;
@@ -223,6 +247,7 @@ pub(super) fn set(config: &Config, args: &[String], dry: bool) -> Result<Value> 
             } else {
                 "The model is unavailable in this account's native catalog. Open the agent once and refresh."
             }))?;
+        check_speed(selected, speed)?;
         if !effort.is_empty()
             && (!effort_supported(&profile.provider)
                 || !selected["effort_options"]
@@ -241,6 +266,14 @@ pub(super) fn set(config: &Config, args: &[String], dry: bool) -> Result<Value> 
         save(config, &catalog)?;
     }
     list(config)
+}
+fn check_speed(selected: &Value, speed: &str) -> Result<()> {
+    if !speed.is_empty() && !selected["speed_options"].as_array()
+        .is_some_and(|options| options.iter().any(|s| s == speed))
+    {
+        return Err(Error::new(1, "Speed is unavailable for the selected model."));
+    }
+    Ok(())
 }
 fn effort_supported(provider: &str) -> bool {
     provider == "dsh" || launch::get(provider).is_some()
@@ -275,6 +308,7 @@ pub(super) fn apply(
     account: &str,
     provider: &str,
     argv: &mut Vec<String>,
+    launch: Option<&AgentOptions>,
 ) -> Result<()> {
     let id = if account.is_empty() {
         format!("native-{provider}")
@@ -282,12 +316,36 @@ pub(super) fn apply(
         account.into()
     };
     let catalog = decode(&read(config)?)?;
-    let choice = saved(&catalog, &id);
-    if choice.status != "saved" {
+    let mut choice = saved(&catalog, &id);
+    if let Some(options) = launch {
+        if !options.valid(provider) {
+            return Err(Error::new(1, "Unsupported agent launch options."));
+        }
+        if let Some(args) = &options.native_arguments {
+            choice.defaults.native_arguments.clone_from(args);
+        }
+        if !options.model.is_empty() {
+            choice.defaults.model.clone_from(&options.model);
+            choice.defaults.effort.clone_from(&options.effort);
+            choice.defaults.speed.clone_from(&options.speed);
+        }
+    }
+    if choice.status != "saved" && launch.is_none() {
         return Ok(());
     }
     if provider_for(&catalog, &id) != Some(provider) {
         return Err(Error::new(1, "The account belongs to another provider."));
+    }
+    if launch.is_some_and(|v| !v.model.is_empty()) || !choice.defaults.speed.is_empty() {
+        let (_, home, _) = lookup(config, &id)?;
+        let models = models(provider, &home);
+        let selected = selected_model(&models, &choice.defaults.model)
+            .ok_or_else(|| Error::new(1, "Refresh the account and choose an available model."))?;
+        check_speed(selected, &choice.defaults.speed)?;
+        if !choice.defaults.effort.is_empty() && !selected["effort_options"].as_array()
+            .is_some_and(|levels| levels.iter().any(|v| v == &choice.defaults.effort)) {
+            return Err(Error::new(1, "Effort is unavailable for the selected model."));
+        }
     }
     if provider == "agy" {
         let agy_models = super::agy_catalog::models(config);
@@ -299,6 +357,7 @@ pub(super) fn apply(
         let resolved_defaults = Defaults {
             model: resolved,
             effort: choice.defaults.effort,
+            ..Default::default()
         };
         apply_argv(provider, &resolved_defaults, argv);
         return Ok(());
@@ -331,9 +390,13 @@ fn apply_argv(provider: &str, defaults: &Defaults, argv: &mut Vec<String>) {
         .iter()
         .enumerate()
         .any(|(i, v)| config_value(i, v).as_deref() == Some("model"));
-    if explicit_model {
+    let switches: Vec<_> = defaults.native_arguments.iter().filter(|v| !args.contains(v)).cloned().collect();
+    if explicit_model || defaults.model.is_empty() {
+        argv.splice(at..at, switches);
         return;
     }
+    let explicit_speed = args.iter().enumerate()
+        .any(|(i, v)| config_value(i, v).as_deref() == Some("service_tier"));
     let explicit_effort = args.iter().enumerate().any(|(i, v)| {
         v.split('=').next() == Some("--effort")
             || config_value(i, v).as_deref() == Some("model_reasoning_effort")
@@ -344,6 +407,10 @@ fn apply_argv(provider: &str, defaults: &Defaults, argv: &mut Vec<String>) {
     {
         values.extend(options.effort(&defaults.effort));
     }
+    if !defaults.speed.is_empty() && !explicit_speed {
+        values.extend(["-c".into(), format!("service_tier=\"{}\"", defaults.speed)]);
+    }
+    values.extend(switches);
     argv.splice(at..at, values);
 }
 #[cfg(test)]
@@ -395,7 +462,7 @@ default_model = "ignored"
     #[test]
     fn deepseek_defaults_are_one_native_route_and_a_native_effort() {
         let accepted = |id: &str, model: &str, effort: &str| {
-            let defaults = Defaults { model: model.into(), effort: effort.into() };
+            let defaults = Defaults { model: model.into(), effort: effort.into(), ..Default::default() };
             let bytes = serde_json::to_vec(&json!({"model_defaults":{(id):&defaults}})).unwrap();
             let catalog = decode(&bytes).unwrap();
             let allowed = validate(provider_for(&catalog, id).unwrap_or(""), &defaults).is_ok();
@@ -469,7 +536,7 @@ default_model = "ignored"
         }
         for (provider, model, effort) in [("codex", "-unsafe", ""), ("codex", "fixture", "future"),
             ("kimi", "fixture", "high"), ("unknown", "fixture", ""), ("claude", "", "")] {
-            assert!(validate(provider, &Defaults { model: model.into(), effort: effort.into() }).is_err());
+            assert!(validate(provider, &Defaults { model: model.into(), effort: effort.into(), ..Default::default() }).is_err());
         }
         assert!(decode(br#"{"model_defaults":{"native-codex":broken}}"#).is_err());
     }
@@ -479,6 +546,7 @@ default_model = "ignored"
         let defaults = Defaults {
             model: "fixture-model".into(),
             effort: "high".into(),
+            ..Default::default()
         };
         for provider in ["codex", "claude"] {
             let mut argv = vec![

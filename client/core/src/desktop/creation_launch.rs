@@ -61,6 +61,11 @@ pub struct Plan {
     /// The session name the reducer passes with `-n` (its `tag`).
     pub name: String,
     pub account: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_options::AgentOptions::empty"
+    )]
+    pub agent_options: crate::agent_options::AgentOptions,
 }
 fn account(value: &str) -> bool {
     value.len() <= ACCOUNT_BYTES
@@ -88,6 +93,7 @@ impl Plan {
             agent: text("cmd")?,
             target: text("target")?,
             name: text("tag")?,
+            agent_options: creation::agent_options(value)?,
             account: value["account"].as_str().unwrap_or("").to_owned(),
         };
         plan.valid().then_some(plan)
@@ -99,6 +105,7 @@ impl Plan {
             && super::local_creation_path(&self.target)
             && self.name.len() <= NAME_BYTES
             && tag_problem(&self.name).is_none()
+            && self.agent_options.valid(&self.agent)
             && account(&self.account)
     }
     pub fn fingerprint(&self) -> Option<String> {
@@ -118,6 +125,7 @@ impl Plan {
                 launch_id: self.launch_id.clone(),
                 model: String::new(),
                 effort: String::new(),
+                agent_options: self.agent_options.clone(),
             },
             &self.expected_machine,
         )
@@ -805,6 +813,30 @@ mod tests {
         let mut remote = operation.clone();
         remote["host"] = json!("peer");
         assert!(Plan::from_operation(ID, &remote).is_none());
+    }
+
+    #[test]
+    fn launch_options_bind_the_checkpoint_and_reject_unreviewed_arguments() {
+        let mut intent = checkpoint();
+        let original = intent.clone().verify().unwrap();
+        let mut raw: Value = serde_json::from_str(&intent.original).unwrap();
+        raw["agent_options"] =
+            json!({"model":"fixture","speed":"fast","native_arguments":["--search"]});
+        intent.original = raw.to_string();
+        let selected = intent.clone().verify().unwrap();
+        assert_ne!(original.plan.fingerprint(), selected.plan.fingerprint());
+        assert_ne!(
+            original.plan.launch_fingerprint(),
+            selected.plan.launch_fingerprint()
+        );
+        assert!(selected
+            .plan
+            .arguments()
+            .iter()
+            .any(|v| v == "--agent-options"));
+        raw["agent_options"]["native_arguments"] = json!(["--resume"]);
+        intent.original = raw.to_string();
+        assert!(intent.verify().is_err());
     }
 
     #[test]

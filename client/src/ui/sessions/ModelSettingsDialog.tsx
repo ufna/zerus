@@ -1,3 +1,4 @@
+import { SpeedField } from "./AgentOptions";
 import { Dropdown } from "../lib/Dropdown";
 import { Show, onCleanup, onMount } from "solid-js";
 import { sessionModels as models } from "../../store/sessionModels";
@@ -36,7 +37,7 @@ export default function SettingsDialog(props: { anchor: () => HTMLButtonElement 
   return (
     <dialog ref={dialog} class="dlg cmp-settings-dialog" aria-labelledby="cmp-settings-title" onPointerDown={outside}
       onCancel={(e) => { e.preventDefault(); models.close(); }}>
-      <div class="dlg-head"><Icon name="sparkles" size={18} class="accent" /><h2 id="cmp-settings-title">{tr("Model and effort")}</h2><span class="grow" />
+      <div class="dlg-head"><Icon name="sparkles" size={18} class="accent" /><h2 id="cmp-settings-title">{models.speeds().length ? tr("Model, effort and speed") : tr("Model and effort")}</h2><span class="grow" />
         <button type="button" class="icon-btn" aria-label={tr("Close")} title={tr("Close")} onClick={() => models.close()}><Icon name="x" size={16} /></button>
       </div>
       <div class="dlg-body">
@@ -53,6 +54,9 @@ export default function SettingsDialog(props: { anchor: () => HTMLButtonElement 
             <Dropdown id="session-effort-choice" class="field" aria-label={tr("Reasoning effort")} value={models.effort()} disabled={!effortEnabled()}
               onChange={(value) => models.chooseEffort(value)} options={[...((models.efforts()) ?? []).map((e) => ({ value: e.value, label: e.label, disabled: e.disabled }))]} />
           </div>
+          <SpeedField id="session-speed" options={models.speeds()} value={models.speed()}
+            fallback={models.model() !== v().intendedModel || !v().intendedSpeed ? tr("Keep current speed") : undefined}
+            disabled={!v().enabled} onChange={models.chooseSpeed}/>
         </Show>
         <p class="cmp-settings-hint hint" role="status">{v().hint}<Show when={models.catalogError()}>{`\n${models.catalogError()}`}</Show></p>
         <Show when={v().changeNotice}><div class="notice warn cmp-settings-notice"><Icon name="info" size={14} /><div>{v().changeNotice}</div></div></Show>

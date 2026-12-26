@@ -69,7 +69,7 @@ class NativeCodexInput(unittest.TestCase):
     native_features = 'mentions_v2=false\n'
 
     def setUp(self):
-        if self._testMethodName == 'test_persistent_effort_on_custom_catalog':
+        if self._testMethodName in ('test_persistent_effort_on_custom_catalog', 'test_session_speed_on_custom_catalog'):
             self.native_model = 'gpt-6.3-astra'
         self.server = recording_server(self)
         self.provider_url = f'http://127.0.0.1:{self.server.server_port}/v1'
@@ -84,6 +84,46 @@ class NativeCodexInput(unittest.TestCase):
 
     def screen(self):
         return self.tmux('capture-pane', '-p', '-t', self.pane)
+
+    def test_session_speed_on_custom_catalog(self):
+        config = self.native_home / 'config.toml'
+        before = config.read_bytes()
+        self.record.update(model=self.native_model, phase='working', activity='busy', active_tools={'fixture': {}})
+        self.write_record()
+        if os.environ.get('ZERUS_PICKER_EFFORT_SEED_IMAGE'):
+            import native_effort_id as identity
+            self.record, self.record_path, _ = identity.moved_record(
+                self, self.name, self.record, existing_machine=True)
+
+        def settings(request):
+            return subprocess.run([str(test_input.HGS), 'settings', self.name, '--json'],
+                                  input=json.dumps(request), env=self.env, text=True,
+                                  capture_output=True, timeout=30)
+
+        for speed in ('fast', 'ultrafast', 'standard'):
+            request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                           expected_conversation_id=self.conversation_id, effort='high',
+                           model=self.native_model, speed=speed)
+            if speed == 'fast':
+                scheduled = settings(request)
+                self.assertEqual(scheduled.returncode, 0, scheduled.stderr)
+                self.assertEqual(json.loads(scheduled.stdout)['status'], 'scheduled')
+                self.record = json.loads(self.record_path.read_text())
+                self.assertEqual(self.record['pending_settings']['speed'], speed)
+                self.assertNotIn('high fast for this session only', self.screen())
+                self.record.update(phase='idle', activity='idle', active_tools={})
+                self.write_record()
+                request.update(expected_pending_id=request['request_id'], request_id=str(uuid.uuid4()))
+                stale = settings(dict(request, request_id=str(uuid.uuid4()), speed='standard'))
+                self.assertNotEqual(stale.returncode, 0)
+                self.assertIn('pending settings target changed', stale.stderr)
+            result = settings(request)
+            self.assertEqual(result.returncode, 0, result.stderr + self.screen())
+            self.assertEqual(json.loads(result.stdout)['status'], 'applied')
+            self.assertEqual(json.loads(result.stdout)['speed'], speed)
+            self.assertEqual(json.loads(self.record_path.read_text())['resume_settings']['speed'], speed)
+            self.assertIn('high ' + speed + ' for this session only', self.screen())
+            self.assertEqual(config.read_bytes(), before)
 
     def test_persistent_effort_on_custom_catalog(self):
         config = self.native_home / 'config.toml'
@@ -101,12 +141,12 @@ class NativeCodexInput(unittest.TestCase):
                                     input=json.dumps(request), env=self.env, text=True,
                                     capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr + self.screen())
-            self.assertIn('GPT-6.3-Astra ' + effort, self.screen())
+            self.assertRegex(self.screen(), r'GPT-6\.3[- ]Astra ' + effort)
             self.assertEqual(json.loads(self.record_path.read_text())['effort'], effort)
         self.assertEqual(config.read_bytes(), before)
 
     def prepare_native_hooks(self):
-        if self._testMethodName == 'test_persistent_effort_on_custom_catalog':
+        if self._testMethodName in ('test_persistent_effort_on_custom_catalog', 'test_session_speed_on_custom_catalog'):
             bundled = json.loads(subprocess.check_output(
                 [os.environ['HGS_CODEX_TEST_BIN'], 'debug', 'models', '--bundled'],
                 env=dict(self.env, CODEX_HOME=str(self.native_home)), cwd=self.root, timeout=20))
@@ -114,6 +154,10 @@ class NativeCodexInput(unittest.TestCase):
             levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
             model.update(slug=self.native_model, display_name='GPT-6.3-Astra', visibility='list',
                          supported_reasoning_levels=[dict(effort=e, description=e) for e in levels])
+            if self._testMethodName == 'test_session_speed_on_custom_catalog':
+                model.update(additional_speed_tiers=['fast', 'ultrafast'], service_tiers=[
+                    dict(id='priority', name='Fast', description='Fast'),
+                    dict(id='ultrafast', name='Ultrafast', description='Ultrafast')])
             catalog = self.native_home / 'models.json'
             catalog.write_text(json.dumps({'models': [model]}))
             config = self.native_home / 'config.toml'

@@ -38,6 +38,7 @@ pub(super) fn launch(plan: &Plan, tree: &Worktree) -> Result<Vec<String>> {
             launch_id: plan.launch_id.clone(),
             model: plan.model.clone(),
             effort: plan.effort.clone(),
+            agent_options: Default::default(),
         },
         &plan.machine,
     )

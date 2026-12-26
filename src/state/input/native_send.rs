@@ -456,6 +456,7 @@ fn candidate(record: &Value, guard: &Guard<'_>, pending_receipt: &Value) -> bool
         && pending_receipt["status"] == "scheduled"
         && pending_receipt["model"] == pending["model"]
         && pending_receipt["effort"] == pending["effort"]
+        && pending_receipt["speed"] == pending["speed"]
         && pending_receipt["name"] == pending["receipt_name"]
         && pending_receipt["run_id"] == pending["receipt_run_id"]
         && cid_matches(
