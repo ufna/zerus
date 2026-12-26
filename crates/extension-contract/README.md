@@ -253,7 +253,7 @@ the file and prints only `namespace`, `packages` and `withdrawn`. Its two
 lists give the ID, version and lowercase SHA-256 digest of each entry.
 Share the catalog file itself. The summary omits the manifests.
 
-In Zerus, open **Settings → Extensions → Catalog → Open catalog file…**.
+In Zerus, open **Settings → Extensions → Catalog → Import… → Open catalog file…**.
 Choose the file and review the package, its permissions and its fingerprint.
 Opening the catalog leaves installed packages unchanged. Installation,
 updates and enabling each require a separate choice.

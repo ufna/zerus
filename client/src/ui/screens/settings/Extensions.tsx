@@ -3,7 +3,7 @@ import {
   extensionOption, extensionOptions, optionIds, setExtensionOption, type OptionId,
 } from "../../../extensions/options";
 import {
-  extensionEnabled, extensionIds, extensions, extensionsReady, setExtensionEnabled, type ExtensionId,
+  extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
 } from "../../../extensions/registry";
 import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
@@ -18,10 +18,11 @@ import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
 import { Icon } from "../../lib/icons";
 import { ExtensionOrder } from "./ExtensionOrder";
 import { ExtensionProfiles } from "./ExtensionProfiles";
-import { ProviderAdapters, providerRequirements } from "./ProviderAdapters";
+import { ProviderAdapters, providerRequirements, providerSummary } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
 import { ExtensionCatalog } from "./ExtensionCatalog";
 import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
+import { BuiltinVersions, PackageCompatibility } from "./PackageCompatibility";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
 
@@ -101,14 +102,15 @@ function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id
   const status = saveStatus();
   const feature = extensions[props.id];
   const enabled = () => extensionEnabled(props.id);
+  const available = () => featureSupported(props.id) && settingsAvailable();
   const details = createMemo(() => featureDetails(props.id));
   const link = relatedSettings[props.id];
   return <ExtensionCard kind="feature" id={props.id} title={tr(feature.label)} location={details().location}
     icon={<Icon name={featureIcons[feature.slot]} size={17} />} summary={tr(feature.hint)}
-    status={!settingsAvailable() ? tr("Unavailable") : enabled() ? tr("Enabled") : tr("Disabled")}
-    tone={!settingsAvailable() ? "neutral" : enabled() ? "active" : "muted"}
+    status={!available() ? tr("Unavailable") : enabled() ? tr("Enabled") : tr("Disabled")}
+    tone={!available() ? "neutral" : enabled() ? "active" : "muted"}
     expanded={props.expanded} onExpand={open => props.select(open ? props.id : undefined)}
-    control={<Switch label={feature.label} checked={enabled()} disabled={status.disabled()}
+    control={<Switch label={feature.label} checked={enabled()} disabled={!available() || status.disabled()}
       onChange={on => status.save(() => setExtensionEnabled(props.id, on))} />}
     footer={<>{status.error}<Options owner={props.id} /></>}>
     <p>{details().requirement}</p>
@@ -119,6 +121,7 @@ function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id
         </button>
       </div>
     }</Show>
+    <BuiltinVersions contracts={[featureContract(props.id)]} />
   </ExtensionCard>;
 }
 
@@ -169,7 +172,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (!words().length) return true;
     const item = extensions[id];
     const details = featureDetails(id);
-    return matches(id, item.slot, names(item.label), names(item.hint), names(groups[item.slot]),
+    return matches(id, featureContract(id).slot, names(item.label), names(item.hint), names(groups[item.slot]),
       details.location, details.requirement, ...optionNames(id));
   }));
   const ordered = createMemo(() => {
@@ -182,8 +185,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (!words().length) return ordered();
     const id = exactId();
     if (id) return ordered().filter(entry => entry.id === id);
-    return ordered().filter(entry => matches(entry.id, entry.label, ...providerRequirements(entry),
-      names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
+    return ordered().filter(entry => matches(entry.id, entry.label, providerSummary(entry), ...providerRequirements(entry),
+      ...entry.contracts.map(contract => contract.slot),
+      names(filters.providers), names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
         [key, names(capabilities[key].label), names(capabilities[key].hint)])));
   });
   const matchPackage = (item: PackagePreview) => {
@@ -243,7 +247,14 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const visible = (id: ExtensionId) => features().includes(id)
     && (showing("features") || (filter() === "disabled" && disabled(id)));
   const reset = () => batch(() => { setFilter("all"); setQuery(""); });
-  const catalogMatches = () => filter() === "all" && words().length > 0 && counts().catalog > 0;
+  // Match local tools without inflating the listing count or opening them.
+  const searchTools = () => showing("catalog") && words().length > 0 && !exactId() && packages.supported();
+  const developerMatch = createMemo(() => searchTools() && matches(names(trNoop("For developers")),
+    names(trNoop("Features and versions")), names(trNoop("API versions"))));
+  const importMatch = createMemo(() => searchTools() && !file() && !repository() && matches(names(trNoop("Import…")),
+    names(trNoop("Open catalog file…")), names(trNoop("Import package…")), names(trNoop("Import profile or kit…")),
+    names(trNoop("Paste catalog JSON…")), names(trNoop("Signed catalog"))));
+  const catalogMatches = () => filter() === "all" && words().length > 0 && (counts().catalog > 0 || importMatch());
   function manage(id: string) {
     batch(() => { setFilter("packages"); setQuery(id); });
     queueMicrotask(() => {
@@ -268,8 +279,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   let tools!: HTMLDivElement;
   const focusFirst = () => {
     const root = tools.parentElement;
-    const target = root?.querySelector<HTMLElement>(".extension-disclosure, .ec-card summary")
-      ?? root?.querySelector<HTMLElement>(".ec-discover, [data-setting=extension-packages] button:enabled");
+    const target = root?.querySelector<HTMLElement>(".extension-disclosure, .ec-card, .pc-developers > summary")
+      ?? root?.querySelector<HTMLElement>(".ec-discover, .ec-import > summary, [data-setting=extension-packages] button:enabled");
     target?.focus();
   };
 
@@ -294,13 +305,23 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         <ExtensionOrder kind={kind()} select={setLayout} />
       }</Show>
       <div class="extension-tools" ref={tools}>
-        <CatalogSearch label={tr("Search extensions and capabilities")} value={query()} onChange={setQuery}
-          openFirst={focusFirst} />
-        <div class="extension-filters" role="group" aria-label={tr("Filter extensions")}>
-          <For each={Object.keys(filters) as Filter[]}>{key =>
-            <button type="button" aria-pressed={filter() === key} data-filter={key}
-              data-setting={key === "catalog" ? "extension-catalog" : undefined} onClick={() => setFilter(key)}>
-              <Show when={key === "catalog"}><Icon name="box" size={14} /></Show>
+        <div class="extension-navigation">
+          <div class="extension-areas" role="group" aria-label={tr("Extensions")}>
+            <button type="button" aria-pressed={filter() !== "catalog"} data-area="manage"
+              onClick={() => { if (filter() === "catalog") setFilter("all"); }}>
+              <Icon name="layers" size={17} />{tr("My extensions")}<span>{counts().all}</span>
+            </button>
+            <button type="button" aria-pressed={filter() === "catalog"} data-filter="catalog"
+              data-setting="extension-catalog" onClick={() => setFilter("catalog")}>
+              <Icon name="box" size={17} />{tr(filters.catalog)}<span>{counts().catalog}</span>
+            </button>
+          </div>
+          <CatalogSearch label={tr("Search extensions and capabilities")} value={query()} onChange={setQuery}
+            openFirst={focusFirst} />
+        </div>
+        <div class="extension-filters" hidden={filter() === "catalog"} role="group" aria-label={tr("Filter extensions")}>
+          <For each={(Object.keys(filters) as Filter[]).filter(key => key !== "catalog")}>{key =>
+            <button type="button" aria-pressed={filter() === key} data-filter={key} onClick={() => setFilter(key)}>
               {tr(filters[key])} <span>{counts()[key]}</span>
             </button>
           }</For>
@@ -315,12 +336,15 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       {launcherStatus.error}
       <Show when={catalogMatches()}>
         <button type="button" class="btn small ec-discover" onClick={() => setFilter("catalog")}>
-          <Icon name="box" size={14} />{tr("View catalog matches (%1)", counts().catalog)}<Icon name="arrow-right" size={14} />
+          <Icon name="box" size={14} />
+          {counts().catalog ? tr("View catalog matches (%1)", counts().catalog) : tr("Import in Catalog")}
+          <Icon name="arrow-right" size={14} />
         </button>
       </Show>
-      <Show when={filter() === "catalog" && (file() || repository() || catalog().length)}>
-        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length}
-          source={source} listings={listings()} unavailable={unavailable()} />
+      <Show when={filter() === "all" && developerMatch()}><PackageCompatibility /></Show>
+      <Show when={filter() === "catalog" && (file() || repository() || catalog().length || developerMatch() || importMatch())}>
+        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length || importMatch()}
+          showDeveloper={!words().length || developerMatch()} source={source} listings={listings()} unavailable={unavailable()} />
       </Show>
       <Show when={visibleAdapters().length}>
         <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}
@@ -335,7 +359,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <For each={ids()}>{id => <ExtensionSetting id={id} expanded={expanded() === id} select={setExpanded} />}</For>
         </Group></Show>;
       }}</For>
-      <Show when={!counts()[filter()] && !showPackages() && !catalogMatches() && !(filter() === "catalog" && repository())}>
+      <Show when={!counts()[filter()] && !showPackages() && !catalogMatches() && !developerMatch() && !importMatch()
+        && !(filter() === "catalog" && repository())}>
         <div class="catalog-empty" role="status">{tr("No matching extensions")}
           <button type="button" class="btn small" onClick={() => filter() === "catalog" ? setQuery("") : reset()}>{tr("Clear filters")}</button>
         </div>

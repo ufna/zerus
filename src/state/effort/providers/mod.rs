@@ -2,6 +2,8 @@
 //! The caller resolves the profile. A catalog reader receives only its
 //! directory, with no session, transport, or model change operation.
 use super::ModelOption;
+#[cfg(test)]
+use crate::providers::ApiVersion;
 use crate::providers::Provider;
 use std::path::Path;
 
@@ -27,6 +29,9 @@ impl From<Vec<ModelOption>> for Snapshot {
 
 pub(super) struct ModelCatalog {
     provider: Provider,
+    // Catalog 1.1 adds an explicit availability result to the picker data.
+    #[cfg(test)]
+    required: ApiVersion,
     pub native_directory: &'static str,
     pub read: fn(&Path) -> Snapshot,
     // The active model may be absent from the provider's picker list.
@@ -36,18 +41,24 @@ pub(super) struct ModelCatalog {
 const BUILTINS: &[ModelCatalog] = &[
     ModelCatalog {
         provider: Provider::CLAUDE,
+        #[cfg(test)]
+        required: ApiVersion::V1_1,
         native_directory: ".claude",
         read: claude::catalog,
         efforts: claude::efforts,
     },
     ModelCatalog {
         provider: Provider::CODEX,
+        #[cfg(test)]
+        required: ApiVersion::V1_0,
         native_directory: ".codex",
         read: codex::catalog,
         efforts: codex::efforts,
     },
     ModelCatalog {
         provider: Provider::KIMI,
+        #[cfg(test)]
+        required: ApiVersion::V1_0,
         native_directory: ".kimi-code",
         read: kimi::catalog,
         efforts: kimi::efforts,
@@ -60,14 +71,16 @@ pub(super) fn get(agent: &str) -> Option<&'static ModelCatalog> {
 }
 
 #[cfg(test)]
-pub(in crate::state) fn registered() -> impl Iterator<Item = Provider> {
-    BUILTINS.iter().map(|entry| entry.provider)
+pub(in crate::state) fn registered() -> impl Iterator<Item = (Provider, ApiVersion)> {
+    BUILTINS
+        .iter()
+        .map(|entry| (entry.provider, entry.required))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{account_models, catalog, model_profile, options};
-    use super::{get, BUILTINS};
+    use super::{get, ApiVersion, BUILTINS};
     use serde_json::json;
     use std::{collections::BTreeSet, fs};
 
@@ -133,6 +146,14 @@ support_efforts = ["medium"]
             assert_eq!(
                 account.get("catalog_unavailable").is_some(),
                 agent == "claude"
+            );
+            assert_eq!(
+                get(agent).unwrap().required,
+                if account.get("catalog_unavailable").is_some() {
+                    ApiVersion::V1_1
+                } else {
+                    ApiVersion::V1_0
+                }
             );
             assert_eq!(account["models"].as_array().unwrap().len(), 1);
             assert_eq!(account["models"][0]["id"], id);

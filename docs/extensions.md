@@ -9,7 +9,7 @@ package code.
 ## What a person can change
 
 Open **Settings → Extensions**, or choose **Manage extensions** in
-**Settings → Agents**. The manager lists the provider adapters in this
+**Settings → Agents**. **My extensions** lists the provider adapters in this
 build, optional built-in features and local packages. Search by name,
 capability or ID. For example, search for `provider.codex` to see the
 Codex adapter or `ACP` to compare transports. The counts follow the search.
@@ -33,7 +33,7 @@ and the existing package list. It does not probe agents or sign-ins.
 
 Search for `Cursor` to see both Cursor and Grok Build, which share an
 account group. Use `provider.cursor` to find the exact ID. Device options
-stay visible when the card is collapsed. Changing a switch is separate
+are grouped with the feature they affect. Changing a switch is separate
 from opening the details. A local package uses the catalog name and
 description only when its ID, version, permissions and fingerprint match
 the shipped entry. Other copies show their actual ID and contributions.
@@ -48,8 +48,8 @@ ID such as `studio.groups`, a version or a capability such as
 `session.progress.render/1`. A full, known package ID narrows the package
 results to that ID and any kits containing it. Use spaces instead of dots
 to search for the words separately. From **All**, choose **View catalog matches**
-to keep the current search. Expand **Permissions and fingerprints** to
-inspect a listing before opening a review.
+to keep the current search. Expand **Details** to inspect
+permissions, versions and fingerprints before opening a review.
 
 | Listing | Where it appears |
 | --- | --- |
@@ -66,7 +66,7 @@ An older installed copy offers **Review update…**. If the installed copy
 is newer or differs at the same version, **Manage** takes you to the
 installed package for inspection. No catalog action silently replaces it.
 **Review kit…** checks all included files before opening the ordinary
-kit review. For a file from another computer, use **Your own JSON file**
+kit review. For a file from another computer, choose **Import…**
 with the search cleared. Personal imports stay in **Local packages** or
 **Profiles…**. These imports never register a catalog source.
 
@@ -75,9 +75,20 @@ local descriptions to the shipped examples and their expected fingerprints.
 Browsing uses the manager's existing snapshot. Searching or expanding
 details performs no native preview, file scan, provider probe or download.
 
+### Import a separately released catalog
+
+Download the raw [Kiln 1.0.0 catalog](../catalog/kiln/releases/1.0.0/kiln.json)
+from a reviewed commit. Clear the catalog search, choose **Import… → Open
+catalog file…** and check the source and fingerprints. The three packages
+support different combinations of Overview, plan, subagent and Activity
+views. This unsigned file is released independently of the bundled listings.
+The [release guide](../catalog/README.md) explains the separate package,
+catalog and interface versions, and how to reproduce the file offline.
+
 ### Try a second catalog without a server
 
-With the search cleared, choose **Open example catalog**. Zerus checks
+With the search cleared, choose **Import… → Examples and developer tools →
+Open example catalog**. Zerus checks
 the [Batch Watch example](../client/src/extensions/examples/catalogs/kiln.json)
 through the native file validator. It shows a withdrawn 1.0.0 and an
 available 1.1.0. The package adds two tool outcome counts and plan progress
@@ -87,7 +98,7 @@ and needs the usual review. Close the catalog to return to the file picker.
 
 ### Check compatibility by extension type
 
-Open **Settings → Extensions → Catalog → Supported extension APIs** to see
+Open **Settings → Extensions → Catalog → For developers** to see
 what this computer implements. Expand **Package compatibility** during
 review or in a local package to compare the minimum and available versions.
 This reads a fixed local table on demand. It never contacts an agent, an
@@ -124,9 +135,37 @@ A higher minor cannot authorize an unknown query or expand an old grant.
 These public slots are for data packages. Native provider adapters and
 built-in features still ship as compiled registrations with the host.
 
+### Check built-in features and provider adapters
+
+In **My extensions**, expand a feature or provider and open **API versions**.
+The table compares the required and available versions of each compiled
+interface. A required major must match and the available minor must be at
+least the required minor. The app version plays no part in this comparison.
+
+- The [client registry](../client/src/extensions/registry.ts) declares 11
+  `builtin.*` interfaces. It checks each of the 18 feature registrations
+  once. A mismatch leaves its card inspectable but prevents activation
+  and preference changes. Applying a profile skips unavailable features
+  and their options without erasing saved choices.
+- The [adapter inventory](../client/src/extensions/provider-adapters.json)
+  tracks `provider.catalog`, `provider.defaults`, `provider.launch`,
+  `provider.history`, `provider.acp` and `provider.binding` independently.
+  The catalog interface at 1.1 includes availability reporting used by
+  Claude. The ACP adapter interface at 1.1 includes usage arguments used
+  by Grok Build. This is the internal adapter version. It says nothing
+  about a remote agent's ACP wire version or installed binary.
+  The Rust registration test checks the inventory and the client only
+  lists capabilities with a compatible contract. Launch and account
+  routing remain compiled into the CLI.
+
+These interfaces are distinct from the JSON package API, including when
+both contribute to the same side panel. Imported data cannot request
+access to provider operations. Opening these details reads registered
+metadata without probing an account, agent or computer.
+
 ### Check the pinned GitHub copy
 
-Choose **Open from GitHub** to fetch the same example over HTTPS from
+Choose **Import… → Examples and developer tools → Open from GitHub** to fetch the same example over HTTPS from
 `raw.githubusercontent.com`. This contacts GitHub and discloses your IP
 address. The request carries no accounts, sessions, package inventory
 or credentials from Zerus. One background operation can run at a time.
@@ -152,7 +191,7 @@ independent updates have separate enrollment and recovery requirements.
 
 ### Open a catalog from another author
 
-Clear the search in **Settings → Extensions → Catalog** and choose
+Clear the search in **Settings → Extensions → Catalog → Import…** and choose
 **Open catalog file…** or **Paste catalog JSON…**. Zerus checks the
 entire document before showing any offers. Search matches package IDs,
 capabilities and event groups alongside the bundled listings. The file
@@ -192,7 +231,7 @@ no publisher registration, remote index, subscription or automatic update.
 ### Verify a signed catalog
 
 Obtain the publisher's **public** Ed25519 key from a separate trusted
-source. In **Settings → Extensions → Catalog**, select **Signed catalog**,
+source. In **Settings → Extensions → Catalog → Import…**, select **Signed catalog**,
 paste the 64 lowercase hexadecimal characters, then choose the file or
 paste the catalog JSON. The file cannot supply its own verification key.
 Zerus checks the signature over the entire catalog, including withdrawals.
@@ -263,8 +302,8 @@ terminal from the Zerus checkout with Rust, Python 3.11 or later and `uv`.
 bash crates/extension-contract/repository-lab/run.sh serve
 ```
 
-1. Wait for `ready`. In **Settings → Extensions → Catalog**, choose
-   **Test repository… → Open repository**. Look for `orbit.active` version
+1. Wait for `ready`. In **Settings → Extensions → Catalog → Import…**, choose
+   **Examples and developer tools → Test repository… → Open repository**. Look for `orbit.active` version
    `0.1.40`. Opening the catalog makes no package changes.
 2. Review the requested Overview counter permission before installing.
    The native client fetches the catalog again before committing a confirmed
@@ -302,7 +341,7 @@ This fixture can serve the same signed releases across restarts for
 test source per profile. Its verification history lasts until explicitly
 forgotten, even if the server is offline or the fixture expires.
 
-1. Choose **Test repository… → Open repository → Remember source…**.
+1. Choose **Import… → Examples and developer tools → Test repository… → Open repository → Remember source…**.
    Compare the **entire** fingerprint with `source` printed by the server.
    Only confirm a match. Zerus rechecks the exact catalog before saving
    its verified history. This does not install a package.
@@ -318,7 +357,7 @@ forgotten, even if the server is offline or the fixture expires.
    A failed download can advance verified metadata without advancing
    the accepted publisher edition.
 
-To disconnect, close the catalog, open **Test repository…** and choose
+To disconnect, close the catalog, open **Import… → Examples and developer tools → Test repository…** and choose
 **Forget source…**. Check the fingerprint and last edition before confirming.
 This clears the saved binding and verification history, including rollback
 protection across server restarts. The current server can still have

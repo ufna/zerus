@@ -1,6 +1,6 @@
 import { trNoop } from "../i18n";
 import { DEFAULTS, settings, settingsAvailable, setSetting } from "../store/settings";
-import type { ExtensionId } from "./registry";
+import { featureSupported, type ExtensionId } from "./registry";
 
 // Device preferences belong to trusted client controls. Package manifests
 // cannot declare a key, a control, or an allowed value.
@@ -31,6 +31,11 @@ export const extensionOptions = {
 
 export type OptionId = keyof typeof extensionOptions;
 export const optionIds = Object.keys(extensionOptions) as readonly OptionId[];
+export function optionSupported(id: OptionId) {
+  const { owner } = extensionOptions[id];
+  return owner === "local-packages" || featureSupported(owner);
+}
+
 type Value<Id extends OptionId> = {
   [K in OptionId]: (typeof extensionOptions)[K] extends { choices: readonly (infer N)[] } ? N : boolean
 }[Id];
@@ -47,6 +52,6 @@ export function extensionOption<Id extends OptionId>(id: Id): Value<Id> {
 }
 
 export function setExtensionOption<Id extends OptionId>(id: Id, value: Value<NoInfer<Id>>) {
-  return settingsAvailable() && validExtensionOption(id, value)
+  return optionSupported(id) && settingsAvailable() && validExtensionOption(id, value)
     ? setSetting(extensionOptions[id].key, value) : Promise.resolve(false);
 }

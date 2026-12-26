@@ -32,29 +32,50 @@
     gap: 8px;
   }
   .extension-profiles .ep-actions { gap: 4px; justify-content: flex-end; }
-  .extension-profiles .ep-save { padding-bottom: 2px; }
-  .ep-include {
+  .extension-profiles :is(.ep-pick, .ep-capture) {
+    padding: 12px;
     border: 1px solid var(--z-color-border);
-    border-radius: var(--z-radius-md);
-    padding: 8px 10px;
+    background: var(--z-color-field);
+    border-radius: var(--z-radius-lg);
   }
-  .ep-include summary { cursor: pointer; font-weight: 550; }
-  .ep-include p { margin: 8px 0 4px; }
-  .ep-include label {
+  .extension-profiles .ep-capture { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .extension-profiles .ep-capture .field { background: var(--z-color-surface); }
+  .extension-profiles .ep-capture > .btn { justify-self: start; }
+  .extension-profiles .ep-title { font-size: var(--fs-xl); }
+  .extension-profiles .ep-changes summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 32px;
+    font-weight: 600;
+    font-size: var(--fs-md);
+    list-style: none;
+    cursor: pointer;
+  }
+  .extension-profiles .ep-changes summary:hover { color: var(--z-color-accent); }
+  .extension-profiles .ep-changes summary::-webkit-details-marker { display: none; }
+  .extension-profiles .ep-changes[open] summary svg { transform: rotate(90deg); }
+  .extension-profiles .ep-include { border-top: 1px solid var(--z-color-divider); padding-top: 9px; }
+  .extension-profiles :is(.ep-include, .ep-json) summary { cursor: pointer; font-weight: 550; }
+  .extension-profiles :is(.ep-include, .ep-json) summary:hover { color: var(--z-color-accent); }
+  .extension-profiles .ep-include p { margin: 8px 0 4px; }
+  .extension-profiles .ep-include label {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 6px 0;
     cursor: pointer;
   }
-  .ep-include input { accent-color: var(--z-color-accent); }
-  .ep-include bdi { overflow-wrap: anywhere; }
-  .ep-include .chip { font-weight: 400; }
-  .pkg-dialog .pkg-required { margin-bottom: 8px; overflow-wrap: anywhere; }
+  .extension-profiles .ep-include input { accent-color: var(--z-color-accent); }
+  .extension-profiles .ep-include .mono { color: var(--z-color-muted); font-size: var(--fs-xs); }
+  .extension-profiles .ep-include bdi { overflow-wrap: anywhere; }
+  .extension-profiles .ep-include .chip { font-weight: 400; }
   .extension-profiles .dlg-foot { flex-wrap: wrap; }
-  .extension-profiles :is(.ep-pick p, input.field) { flex: 1 1 240px; min-width: 0; }
-  .extension-profiles .ep-pick .btn { margin-left: auto; }
-  .extension-profiles textarea.field { width: 100%; height: clamp(112px, 38vh, 320px); }
+  .extension-profiles :is(.ep-pick p, input.field) { flex: 1 1 195px; min-width: 0; }
+  .extension-profiles .ep-pick svg { flex: none; color: var(--z-color-accent); }
+  .extension-profiles .ep-pick .btn { margin-inline-start: auto; }
+  .extension-profiles .dlg-body .btn { max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal; }
+  .extension-profiles textarea.field { margin-top: 8px; width: 100%; height: clamp(96px, 20vh, 180px); resize: vertical; }
   .extension-profiles .ep-alert {
     color: var(--z-color-danger);
     padding: 8px 10px;
@@ -76,12 +97,13 @@
     border: 1px solid var(--z-color-border);
     border-radius: var(--z-radius-lg);
   }
+  .extension-profiles .ep-changes .ep-diff { margin-top: 6px; }
   .extension-profiles .ep-saved li,
   .extension-profiles .ep-diff > div {
     display: grid;
     align-items: center;
     gap: 6px 12px;
-    padding: 7px 10px;
+    padding: 9px 12px;
   }
   .extension-profiles .ep-saved li { grid-template-columns: minmax(0, 1fr) auto; }
   .extension-profiles .ep-saved li:hover { background: var(--z-color-field); }
@@ -95,15 +117,16 @@
     color: var(--z-color-danger);
   }
   .extension-profiles .ep-diff > div { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .extension-profiles .ep-diff > div:nth-child(even) { background: var(--z-color-field); }
   .extension-profiles .ep-diff dd {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
     gap: 8px;
     margin: 0;
-    color: var(--z-color-muted);
+    color: var(--z-color-text-2);
   }
-  .extension-profiles .ep-diff strong { font-weight: 550; color: var(--z-color-accent); }
+  .extension-profiles .ep-diff strong { font-weight: 600; color: var(--z-color-accent); }
   @container (width < 440px) {
     .extension-profiles .ep-diff > div { grid-template-columns: minmax(0, 1fr); }
     .extension-profiles .ep-diff dd { gap: 4px; }

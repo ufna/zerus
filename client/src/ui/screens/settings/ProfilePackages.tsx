@@ -1,4 +1,6 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
+import { catalogPackageTitle } from "../../../extensions/extensionCatalog";
+import type { ExtensionKit } from "../../../extensions/extensionKits";
 import { packages } from "../../../extensions/packages";
 import {
   comparePackage, packageReference, type PackageComparison, type ProfilePackage,
@@ -59,6 +61,7 @@ function Evidence(props: { source: string; item: ProfilePackage; expected?: read
 export function ProfilePackages(props: {
   requirements: readonly ProfilePackage[];
   mode?: "kit" | "export";
+  bundled?: ExtensionKit["items"];
   action?(reference: ProfilePackage): JSX.Element;
 }) {
   // The host owns the listener. Reading that same snapshot keeps the review
@@ -90,6 +93,9 @@ export function ProfilePackages(props: {
         <For each={props.requirements}>{(reference, index) => {
           const comparison = () => comparisons()[index()];
           const state = () => comparison().status;
+          const title = createMemo(() => catalogPackageTitle(
+            props.bundled?.get(reference.id)?.item ?? comparison().installed, reference,
+          ));
           const local = createMemo(() => {
             const item = comparison().installed;
             return item && packageReference(item);
@@ -102,13 +108,14 @@ export function ProfilePackages(props: {
           };
           return <li class="pp-row" data-status={state()}>
             <div class="pp-head">
-              <strong><bdi dir="ltr">{reference.id}</bdi></strong>
+              <strong><bdi>{title() ?? reference.id}</bdi></strong>
               <span class="pp-version tabular" dir="ltr">{reference.version}</span>
               <span class="pp-state" classList={{ "pp-match": included(state()) }}>
                 <Icon name={included(state()) ? "check" : "circle-alert"} size={14} />
                 {statusLabel(comparison())}
               </span>
             </div>
+            <Show when={title()}><bdi class="pp-id mono" dir="ltr">{reference.id}</bdi></Show>
             <dl class="pp-claims">
               <div><dt>{tr("Profile")}</dt><dd>{reference.permissions.map(permissionLabel).join(", ")}</dd></div>
               <Show when={different()}>

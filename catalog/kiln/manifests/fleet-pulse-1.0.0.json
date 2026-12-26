@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "kiln.fleet-pulse",
+  "version": "1.0.0",
+  "requires": {
+    "extensions": 1,
+    "features": [
+      "overview.metric/1",
+      "overview.active/1",
+      "overview.all/1"
+    ]
+  },
+  "contributes": [
+    {
+      "id": "active",
+      "slot": "overview.metric/1",
+      "query": "overview.active/1",
+      "scope": "selection"
+    },
+    {
+      "id": "total",
+      "slot": "overview.metric/1",
+      "query": "overview.all/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": [
+    "overview.active.read/1",
+    "overview.all.read/1"
+  ]
+}

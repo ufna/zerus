@@ -14,6 +14,7 @@ import { agentPreviews } from "../../store/agyPreview";
 import { teams } from "../../store/teams";
 import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
 import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
+import { packages } from "../../extensions/packages";
 import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
 import { builtinPlan, defaultPlan, launcherOrder, planOrder, saveLauncherOrder, savePlanOrder } from "../../extensions/layouts";
 import { launcherVisible, setLauncherVisible } from "../../extensions/providerVisibility";
@@ -59,6 +60,7 @@ it("keeps unique routes in contiguous groups and resolves old links", () => {
 });
 
 it("ranks labels ahead of related terms, preserving distinct groups and English names in Russian", () => {
+  vi.spyOn(packages, "supported").mockReturnValue(true);
   const search = settingsIndex(available(), source => translateWithCatalog(ru, "ru", source));
   for (const [q, id, anchor] of [
     ["ТЕМНАЯ", "appearance", "theme"], ["микрофон", "voice", "microphone"],
@@ -72,6 +74,14 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     ["Activity groups", "extensions", "extension-packages"],
     ["Extension profiles", "extensions", "extension-profiles"],
     ["Каталог расширений", "extensions", "extension-catalog"],
+    ["Providers", "extensions", "provider-adapters"],
+    ["Провайдеры", "extensions", "provider-adapters"],
+    ["Provider adapters", "extensions", "provider-adapters"],
+    ["Адаптеры провайдеров", "extensions", "provider-adapters"],
+    ["For developers", "extensions", "catalog-versions"],
+    ["Возможности и версии", "extensions", "catalog-versions"],
+    ["Версии API", "extensions", "catalog-versions"],
+    ["builtin.activity.reply", "extensions", "activity.reply-media"],
     ["studio.fleet-review", "extensions", "catalog-studio.fleet-review"],
     ["Профили расширений", "extensions", "extension-profiles"],
     ["Groups example", "extensions", "extension-packages"],
@@ -90,8 +100,26 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
     expect(matches[0]?.anchor, q).toBe(anchor);
   }
   expect(search("width").filter(m => m.section.id === "appearance")).toHaveLength(1);
+  expect(search("builtin.session.inspector").map(m => m.anchor)).toEqual([
+    "session.claude-loops", "session.goal", "session.plan", "session.usage-breakdown",
+  ]);
   expect(search("notifications").map(m => m.anchor)).toEqual(["questions", "phone-notifications"]);
   expect(search("   ")).toEqual([]);
+});
+
+it("navigates to the collapsed package API reference from Settings without inspecting versions", async () => {
+  await settingsReady;
+  vi.spyOn(packages, "supported").mockReturnValue(true);
+  mount();
+  type(find(".set-sidebar input"), "Features and versions");
+  find(".set-result").click();
+  await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("catalog-versions"));
+  expect(find("[data-filter=catalog]").getAttribute("aria-pressed")).toBe("true");
+  expect(find("[data-found]").hasAttribute("open")).toBe(false);
+  expect(find("[data-found] .pc-slots")).toBeNull();
+  type(find(".set-sidebar input"), "Providers");
+  find(".set-result").click();
+  await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("provider-adapters"));
 });
 
 it("keeps the existing built-ins on by default and stores each switch independently", async () => {
