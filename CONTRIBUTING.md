@@ -3,6 +3,26 @@
 Build requirements are documented in `docs/installation.md`. Keep fixtures synthetic and
 machine connection settings local. `AGENTS.md` describes the Beads workflow.
 
+## Extension submissions
+
+Start with the [author guide](docs/extension-author.md). Open a PR using the
+[extension template](.github/PULL_REQUEST_TEMPLATE/extension.md) by adding
+`?template=extension.md` to the PR creation URL or copying the template.
+For a catalog listing, include the manifests and the two reproducible files
+for each [release](catalog/README.md). Keep changes to validation, CI and
+signing infrastructure in separate reviews.
+
+The triaging maintainer records the reviewer and next action on the PR,
+uses `extensions` and applies the [existing queue rules](#pull-request-queue).
+For missing evidence, request specific changes and use `waiting-on-author`.
+Reply with the corrected commit and a fresh diff. The reviewer removes the
+hold on resumption, rechecks the exact revision against current main and
+records the decision. Verify the publisher separately, compare the grants,
+review changes to old files and reproduce each release using trusted tools.
+External workflow approval remains a separate maintainer action. Acceptance
+records a reviewed snapshot only. It grants no publisher key, automatic
+download or installation.
+
 ## Proposals and repository labels
 
 A feature PR is a proposal until maintainers accept its product scope. Before

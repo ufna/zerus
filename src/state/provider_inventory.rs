@@ -23,7 +23,7 @@ fn registered() -> Inventory {
     // Independent host versions, never inferred from the most demanding
     // adapter. A registration cannot upgrade the host by declaring a floor.
     let available = Versions::from([
-        ("catalog", ApiVersion::V1_1),
+        ("catalog", ApiVersion::V1_3),
         ("defaults", ApiVersion::V1_0),
         ("launch", ApiVersion::V1_0),
         ("history", ApiVersion::V1_0),
@@ -38,7 +38,9 @@ fn registered() -> Inventory {
             "duplicate {capability} for {provider:?}"
         );
     };
-    effort::registered_catalogs().for_each(|(id, version)| add("catalog", id, version));
+    effort::registered_catalogs()
+        .chain(providers::service_catalog::registered())
+        .for_each(|(id, version)| add("catalog", id, version));
     providers::registered().for_each(|(id, capability)| add(capability, id, ApiVersion::V1_0));
     search::registered_history().for_each(|id| add("history", id, ApiVersion::V1_0));
     crate::cursor::registered_adapters().for_each(|(id, version)| add("acp", id, version));
@@ -87,6 +89,28 @@ fn desktop_matches_registrations() {
 fn lowering_a_host_minor_affects_only_adapters_that_require_it() {
     let mut data = registered();
     let requires = |id| data.adapters.iter().find(|row| row.id == id).unwrap();
+    data.available.insert("catalog", ApiVersion::V1_2);
+    assert!(supports(
+        &data.available,
+        "catalog",
+        requires("provider.agy").requires["catalog"]
+    ));
+    assert!(!supports(
+        &data.available,
+        "catalog",
+        requires("provider.opencode").requires["catalog"]
+    ));
+    data.available.insert("catalog", ApiVersion::V1_1);
+    assert!(supports(
+        &data.available,
+        "catalog",
+        requires("provider.claude").requires["catalog"]
+    ));
+    assert!(!supports(
+        &data.available,
+        "catalog",
+        requires("provider.agy").requires["catalog"]
+    ));
     for (slot, basic, extended) in [
         ("catalog", "provider.codex", "provider.claude"),
         ("acp", "provider.cursor", "provider.grok"),

@@ -427,7 +427,7 @@ it("discovers provider adapters and their capabilities with launcher visibility 
   type(search, "ACP");
   expect(rows()).toEqual(["provider.cursor", "provider.grok"]);
   type(search, "Model catalog");
-  expect(rows()).toEqual(["provider.codex", "provider.claude", "provider.kimi"]);
+  expect(rows()).toEqual(["provider.codex", "provider.claude", "provider.kimi", "provider.agy", "provider.opencode"]);
   type(search, "provider.kimi");
   expect(rows()).toEqual(["provider.kimi"]);
   find(".adapter-toggle").click();

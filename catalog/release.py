@@ -9,6 +9,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent
 CRATE = ROOT.parent / "crates/extension-contract"
+HGS = None
 
 
 def version(value):
@@ -21,9 +22,10 @@ def version(value):
 
 
 def native(example, *args, data=b""):
+    command = ([HGS, "extension", example] if HGS else
+               ["cargo", "run", "--quiet", "--offline", "--locked", "--example", example, "--"])
     result = subprocess.run(
-        ["cargo", "run", "--quiet", "--offline", "--locked", "--example", example, "--", *args],
-        cwd=CRATE, input=data, capture_output=True, timeout=180,
+        [*command, *args], cwd=ROOT if HGS else CRATE, input=data, capture_output=True, timeout=180,
     )
     if result.returncode:
         raise ValueError(f"{example} {args[0]} failed: {result.stderr.decode().strip() or result.returncode}")
@@ -152,12 +154,17 @@ def create(folder, number, offers, withdrawals):
 
 
 def main():
+    global HGS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("namespace")
+    parser.add_argument("--hgs", type=Path, help="absolute path to an installed hgs instead of Cargo")
     parser.add_argument("--new", metavar="X.Y.Z")
     parser.add_argument("--offer", action="append", default=[])
     parser.add_argument("--withdraw", action="append", default=[])
     args = parser.parse_args()
+    if args.hgs and (not args.hgs.is_absolute() or not args.hgs.is_file()):
+        parser.error("choose the absolute path to your installed hgs")
+    HGS = args.hgs
     folder = ROOT / args.namespace
     if folder.parent != ROOT or folder.name != args.namespace:
         parser.error("choose a local namespace directory")

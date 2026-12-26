@@ -1,5 +1,9 @@
 # Extensions
 
+[Create your first package](extension-author.md) with the installed
+`hgs extension` commands. Generate an example, preview it on synthetic
+sessions, compare permissions and test an upgrade before sharing it.
+
 Zerus ships trusted built-ins with separate capabilities for desktop
 presentation, Activity processing and provider integration. The host owns
 permissions and operations. Separately, people can install local JSON
@@ -733,6 +737,18 @@ longer verify the selected parent session.
 These are counts of events in a moving window. A single tool call can
 produce both a start and a finish.
 
+On a verified local session, both Activity cards keep their history controls
+when the latest window is empty or contains only inherited entries. Live
+counts and **Save snapshot** need eligible events. A remote session with
+live counts directs you to the owning computer for retained history.
+
+When multiple packages supply the same report type, use the source picker.
+The open panel remembers the selected package ID across reorderings. While
+it is disabled the picker falls back to another available source. Reopening
+the panel may require choosing it again. A change to the source, package
+revision, digest or run closes the old controls. Check the report again
+before resuming. No history is read just to populate the picker.
+
 On a local desktop session, open **Retained Activity** in either Activity
 card and choose **Count history**. Zerus uses the named package's rules
 to count stored events, including verified conversations kept across
@@ -1220,11 +1236,23 @@ in the [native binding registry](../src/state/provider_binding.rs) resolve
 their saved identifiers through that store.
 
 The [model catalog registry](../src/state/effort/providers/mod.rs) selects
-an exact provider ID for Claude, Codex or Kimi. The session layer resolves
+an exact provider ID for Claude, Codex or Kimi on the profile path. The session layer resolves
 the native or managed profile and applies existing model server bindings.
 The catalog reader receives a profile directory and returns model options
 plus provider-specific availability when applicable. It can also resolve
 effort choices for a current model absent from a picker.
+
+Two additional `provider.catalog` contracts use different inputs.
+
+- Minor 2 lets [Antigravity](../src/state/effort/providers/agy.rs) project the
+  machine model cache and resolve aliases. The host selects the cache. Reading
+  cached choices for a session never launches a refresh or selects a different
+  account. The separate account settings path can still refresh the cache.
+- Minor 3 lets [OpenCode](../src/providers/opencode.rs) rank models from a
+  [service snapshot](../src/providers/service_catalog.rs). The host checks
+  the service, location and eligible models before ranking. It owns cache
+  updates and validation of the final selection. The adapter receives no
+  connection handle, service credentials or folder path.
 
 The CLI keeps the existing provider names, wire fields, limits and native
 selection checks. Registering a model source grants no launch, delivery,

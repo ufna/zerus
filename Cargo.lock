@@ -1222,6 +1222,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "fs2",
+ "hex",
  "hkdf 0.12.4",
  "http",
  "libc",

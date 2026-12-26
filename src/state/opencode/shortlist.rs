@@ -2,7 +2,8 @@
 //! 32 KiB budget of the account row, measured as the mobile connector
 //! measures its projection (`json.dumps(row, ensure_ascii=True)`).
 use super::super::*;
-use std::collections::{HashMap, HashSet};
+use crate::providers::service_catalog::{self, Selection};
+use std::collections::HashSet;
 
 pub(crate) const ROW_BUDGET: usize = 32 * 1024;
 pub(super) const MAX_SHORT: usize = 256;
@@ -91,9 +92,8 @@ pub(crate) fn ascii_len(value: &Value) -> usize {
     }
 }
 
-/// Default model, pinned models (a session's current and pending model),
-/// favorites (stored order), configured models, free models (service order);
-/// each once, at most `limit`; `true` when cut.
+// Host policy chooses the already projected snapshot, pinned session models
+// and 256-row picker or 512-row cache budget. No service handles cross here.
 pub(super) fn ordered(
     models: &[Value],
     default: &str,
@@ -102,48 +102,16 @@ pub(super) fn ordered(
     configured: &HashSet<String>,
     limit: usize,
 ) -> (Vec<Value>, bool) {
-    let by_value: HashMap<&str, &Value> = models
-        .iter()
-        .filter_map(|m| Some((m["value"].as_str()?, m)))
-        .collect();
-    let candidates = by_value
-        .get(default)
-        .copied()
-        .into_iter()
-        .chain(pinned.iter().filter_map(|p| by_value.get(p).copied()))
-        .chain(
-            favorites
-                .iter()
-                .filter_map(|f| by_value.get(f.as_str()).copied()),
-        )
-        .chain(models.iter().filter(|m| {
-            m["provider"]
-                .as_str()
-                .is_some_and(|p| configured.contains(p))
-        }))
-        .chain(models.iter().filter(|m| m["free"] == true));
-    let mut seen = HashSet::new();
-    let mut rows = Vec::new();
-    for model in candidates {
-        let Some(value) = model["value"].as_str() else {
-            continue;
-        };
-        if !seen.insert(value) {
-            continue;
-        }
-        if rows.len() == limit {
-            return (rows, true);
-        }
-        let mut row = model.clone();
-        if favorites.iter().any(|f| f == value) {
-            row["favorite"] = json!(true);
-        }
-        if value == default {
-            row["default"] = json!(true);
-        }
-        rows.push(row);
-    }
-    (rows, false)
+    let selection = Selection {
+        models: models.into(),
+        default,
+        pinned,
+        favorites,
+        configured,
+        limit,
+    };
+    let result = (service_catalog::OPENCODE.project)(selection);
+    (result.rows, result.truncated)
 }
 
 pub(super) fn build(
@@ -364,6 +332,41 @@ mod tests {
         assert!(options[1].get("favorite").is_none());
         assert_eq!(values.iter().filter(|v| **v == "fixture/local").count(), 1);
         assert!(!values.contains(&"gone/missing"));
+    }
+
+    #[test]
+    fn service_catalog_uses_only_projected_rows_and_does_not_rewrite_the_snapshot() {
+        let snapshot = snapshot_from(
+            &json!({"data":[{"id":"cloud","integrationID":"remote","settings":"private-fixture"}]}),
+            &json!({"data":[
+                {"providerID":"cloud","id":"vendor/model","variants":[{"id":"deep-search"}],
+                 "headers":"private-fixture"},
+                {"providerID":"cloud","id":"primary"},
+                {"providerID":"cloud","id":"disabled","enabled":false},
+                {"providerID":"cloud","id":"secondary"}
+            ]}),
+            &json!({"data":{"providerID":"cloud","id":"primary"}}),
+            None,
+        );
+        let favorites = ["cloud/disabled".to_owned(), "cloud/secondary".to_owned()];
+        let row = row_from(
+            &snapshot,
+            &favorites,
+            &["cloud/vendor/model", "cloud/disabled"],
+        );
+        let items = row["model_options"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["default"], true);
+        assert_eq!(items[1]["value"], "cloud/vendor/model");
+        assert_eq!(items[1]["effort_options"], json!(["deep-search"]));
+        assert_eq!(items[2]["favorite"], true);
+        assert!(!row.to_string().contains("private-fixture"));
+        let unrelated = row_from(&snapshot, &[], &[]);
+        assert_eq!(unrelated["model_options"].as_array().unwrap().len(), 1);
+        assert!(snapshot
+            .models
+            .iter()
+            .all(|model| model.get("default").is_none() && model.get("favorite").is_none()));
     }
 
     #[test]

@@ -6,9 +6,10 @@ import { tr } from "../../i18n";
 import { toast } from "../../store/notices";
 import { settingsAvailable } from "../../store/settings";
 import { clockOf, dayMonth } from "../lib/dates";
+import { Dropdown } from "../lib/Dropdown";
 import { InspectorCard } from "./InspectorCard";
 import { ActivityCounts } from "./RetainedCounts";
-import { RetainedActivity, type HistoryInput } from "./RetainedActivity";
+import { activitySource, RetainedActivity, type HistoryInput } from "./RetainedActivity";
 import { counters, Sources, type CardInput } from "./SessionPackageCards";
 
 function Counts(props: { value: ActivityBreakdown; saved?: boolean }) {
@@ -82,16 +83,25 @@ export function SavedActivitySnapshot() {
 
 export function PackageActivity(props: CardInput<ActivityBreakdown> & HistoryInput) {
   const counts = counters(props);
-  return <Show when={counts()}>{value =>
-    <InspectorCard class="ipkg-activity" id="plan-package-activity" title={planCards["package-activity"].label()} aside={<Sources ids={props.sources} />}>
-      <Counts value={value()} />
-      <span class="ipkg-window">{tr("Tool starts and finishes count separately.")}</span>
-      <SavedCounts />
-      <SnapshotAction read={counts} />
-      <span class="ipkg-window">{tr("One snapshot per device. No session text or names.")}</span>
-      <Show when={props.selection}>
-        <RetainedActivity selection={props.selection} id={props.sources[0]} kind="breakdown" />
+  const choices = createMemo(() => props.sources.map(id => ({ value: id, label: id })));
+  const { current, choose, history } = activitySource(props, choices, "breakdown");
+  return <Show when={(counts() || history()) && current()}>{source =>
+    <InspectorCard class="ipkg-activity" id="plan-package-activity" title={planCards["package-activity"].label()}
+      aside={<Sources ids={history() ? [source().value] : props.sources} />}>
+      <Show when={history() && choices().length > 1}>
+        <Dropdown class="field ipkg-picker" aria-label={tr("Activity breakdown source")}
+          value={source().value} options={choices()} onChange={choose} />
       </Show>
+      <Show when={counts()} fallback={<span class="ipkg-window">{tr("No events to count in the current window.")}</span>}>
+        {value => <>
+          <Counts value={value()} />
+          <span class="ipkg-window">{tr("Tool starts and finishes count separately.")}</span>
+          <SavedCounts />
+          <SnapshotAction read={counts} />
+          <span class="ipkg-window">{tr("One snapshot per device. No session text or names.")}</span>
+        </>}
+      </Show>
+      <RetainedActivity source={history()} remote={props.remote} kind="breakdown" />
     </InspectorCard>
   }</Show>;
 }

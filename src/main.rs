@@ -11,6 +11,7 @@ mod cursor;
 mod desktop;
 mod delegate;
 mod download;
+mod extension_tools;
 mod host;
 mod machines;
 mod macos_session;
@@ -44,7 +45,7 @@ mod teams;
 mod test_process;
 mod watch;
 
-fn main() {
+fn main() -> std::process::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--cursor-native") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         match state::cursor::run(&args) {
@@ -54,7 +55,7 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     if remote_shell::fleet_ssh_child() {
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
     // Capture and strip the internal test-only report variable before any
     // descendant can inherit it; only the measured top-level process writes.
@@ -66,7 +67,7 @@ fn main() {
         let args: Vec<String> = std::env::args().skip(2).collect();
         let (context, advisor) = state::opencode::hint_context(&args);
         println!("{}", serde_json::json!({"context":context,"advisor":advisor}));
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if std::env::args().nth(1).as_deref() == Some("--opencode-advisor") {
@@ -125,6 +126,11 @@ fn main() {
     if let Err(error) = desktop::session_resume::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);
+    }
+    // Authoring takes local files only. Enter after custody checks and before
+    // session configuration, remote routing or any background service.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("extension")) {
+        return extension_tools::run(std::env::args_os().skip(2));
     }
     // Byte framing is local SSH plumbing, before configuration or managers.
     if std::env::args().nth(1).as_deref() == Some("--ssh-bytes-client") {
