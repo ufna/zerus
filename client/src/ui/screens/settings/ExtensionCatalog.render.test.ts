@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import exampleText from "../../../extensions/examples/catalogs/kiln.json?raw";
 import * as bridge from "../../../bridge";
 import { extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
-import { packages, type InstalledPackage, type PackageChange, type PackageSnapshot } from "../../../extensions/packages";
+import { packages, type InstalledPackage, type PackageChange, type PackagePreview, type PackageSnapshot } from "../../../extensions/packages";
 import { bus } from "../../../store/notices";
 import { settingsReady } from "../../../store/settings";
 import { ExtensionsSection } from "./Extensions";
@@ -25,6 +25,11 @@ function sample(version: string) {
   return { manifest, digest: createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };
 }
 const external = sample("1.0.0");
+const release = {
+  commit: "a1".repeat(20), digest: createHash("sha256").update(exampleText).digest("hex"),
+  catalog: JSON.parse(exampleText),
+};
+const batchWatch: PackagePreview = release.catalog.packages[0];
 const catalog = { schema: 1, kind: "zerus-extension-catalog", namespace: "orbit", packages: [external], withdrawn: [] };
 const publisherKey = "ab12".repeat(16);
 const nextKey = "cd34".repeat(16);
@@ -39,6 +44,7 @@ function numbered(sequence: number, file: object = catalog, rotate = false) {
   return { text, response: { ...file, edition } };
 }
 const preview = (id: string) => id === external.manifest.id ? external :
+  id === batchWatch.manifest.id ? batchWatch :
   { manifest: entry(id).manifest, digest: entry(id).reference.digest };
 const installed = (id: string): InstalledPackage => ({ ...preview(id), enabled: false, previous: null, source: "local" });
 const filter = (key: string) => host.querySelector<HTMLButtonElement>('[data-filter="' + key + '"]')!;
@@ -264,6 +270,85 @@ it("checks the bundled author trial on demand and never labels an imported copy 
   paste(exampleText);
   await vi.waitFor(() => expect(host.querySelector(".ec-file")?.getAttribute("aria-label")).toBe("Catalog from file"));
   expect(host.querySelector(".ec-file")!.textContent).not.toContain("Batch Watch");
+  expect(host.querySelector(".ec-file")!.textContent).not.toContain("Verified against this build");
+  expect(ipc.invoke.mock.calls.some(([name]) => name === "extension_release_catalog_preview")).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+it("fetches only on explicit GitHub choice, shows the build pins and requires a separate unsigned install", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  const example = host.querySelector(".ec-example")!;
+  expect(example.textContent).toContain("same Batch Watch catalog");
+  expect(example.textContent).toContain("Open example catalog");
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+  ipc.invoke.mockResolvedValueOnce(release);
+  click(example, "Open from GitHub");
+  await vi.waitFor(() => expect(host.querySelector(".ec-file")?.getAttribute("aria-label")).toBe("GitHub example catalog"));
+  const panel = host.querySelector(".ec-file")!;
+  expect(panel.textContent).toContain("Verified against this build");
+  expect(panel.textContent).toContain("no publisher signature");
+  expect(panel.textContent).not.toContain("Signature verified");
+  expect([...panel.querySelectorAll(".ec-key code")].map(node => node.textContent)).toEqual([release.commit, release.digest]);
+  const listing = panel.querySelector('[data-file-package="kiln.batch-watch"]')!;
+  expect(listing.textContent).toContain(batchWatch.digest);
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"], ["extension_release_catalog_preview"]]);
+  click(listing, "Review installation…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(batchWatch.digest));
+  expect(writes).toEqual([]);
+  click(dialog(), "Install");
+  await vi.waitFor(() => expect(listing.textContent).toContain("Installed, disabled"));
+  expect(writes).toEqual([{ action: "install", id: batchWatch.manifest.id, text: JSON.stringify(batchWatch.manifest),
+    digest: batchWatch.digest, revision: 1 }]);
+  expect(writes[0]).not.toHaveProperty("proof");
+  expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "extension_packages_list", "extension_release_catalog_preview", "extension_package_preview", "extension_package_change",
+  ]);
+});
+
+it("keeps the offline option manual after a release refusal and hides example controls while importing", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  click(host, "Paste catalog JSON…");
+  expect(host.querySelector(".ec-example")).toBeNull();
+  click(host, "Cancel");
+  click(host, "Signed catalog");
+  expect(host.querySelector(".ec-example")).toBeNull();
+  click(host, "Signed catalog");
+  ipc.invoke.mockRejectedValueOnce("private network error");
+  click(host, "Open from GitHub");
+  await vi.waitFor(() => expect(host.querySelector(".ec-picker [role=alert]")?.textContent).toContain("bundled example offline"));
+  expect(host.textContent).not.toContain("private network error");
+  expect(host.querySelector(".ec-file")).toBeNull();
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"], ["extension_release_catalog_preview"]]);
+  ipc.invoke.mockResolvedValueOnce(release.catalog);
+  click(host, "Open example catalog");
+  await vi.waitFor(() => expect(host.querySelector(".ec-file")?.getAttribute("aria-label")).toBe("Example catalog"));
+  expect(host.querySelector(".ec-file")?.textContent).not.toContain("Verified against this build");
+  expect(writes).toEqual([]);
+});
+
+it("blocks duplicate release reads and discards late results after leaving the picker", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  let finish!: (result: typeof release) => void;
+  ipc.invoke.mockReturnValueOnce(new Promise<typeof release>(resolve => { finish = resolve; }));
+  const button = [...host.querySelectorAll(".ec-example button")].find(node => node.textContent === "Open from GitHub") as HTMLButtonElement;
+  button.click();
+  button.click();
+  expect([...host.querySelectorAll<HTMLButtonElement>(".ec-picker button")].every(node => node.disabled)).toBe(true);
+  filter("providers").click();
+  filter("catalog").click();
+  ipc.invoke.mockResolvedValueOnce(catalog);
+  paste(JSON.stringify(catalog));
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  finish(release);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(listing()).toBeTruthy();
+  expect(host.querySelector(".ec-file")?.getAttribute("aria-label")).toBe("Catalog from file");
+  expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "extension_packages_list", "extension_release_catalog_preview", "extension_catalog_preview",
+  ]);
   expect(writes).toEqual([]);
 });
 

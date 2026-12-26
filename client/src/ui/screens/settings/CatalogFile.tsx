@@ -1,7 +1,7 @@
 import exampleCatalog from "../../../extensions/examples/catalogs/kiln.json?raw";
 import { For, Show, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
 import {
-  MAX_CATALOG_BYTES, forgetRepository, previewRecovery, readCatalogFile, readRepositoryCatalog, recoverRepository,
+  MAX_CATALOG_BYTES, forgetRepository, previewRecovery, readCatalogFile, readReleaseCatalog, readRepositoryCatalog, recoverRepository,
   rememberRepository, repositoryStatus, validReplacement, withdrawalMatches, withdrawalState,
   type CatalogEdition, type CatalogFile, type RepositoryRecovery, type SavedRepository, type Withdrawal,
 } from "../../../extensions/catalogFile";
@@ -383,8 +383,9 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
   const [draft, setDraft] = createSignal<string>();
   const [key, setKey] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
-  const [failed, setFailed] = createSignal<boolean | "expired">(false);
+  const [failed, setFailed] = createSignal<boolean | "expired" | "github">(false);
   const signed = () => key() !== undefined;
+  const examples = () => !signed() && draft() === undefined;
   const blocked = () => busy() || (signed() && !validPublisherKey(key()));
   const saved = createMemo(() => packages.snapshot()?.packages.filter(item => item.publisherKey) ?? []);
   let input!: HTMLInputElement;
@@ -392,7 +393,7 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
   onCleanup(() => { alive = false; });
 
   async function review(source: Blob | string, example = false) {
-    if (blocked() || !alive || (example && (signed() || draft() !== undefined))) return;
+    if (blocked() || !alive || (example && !examples())) return;
     const publicKey = key();
     const current = props.claimReview();
     setBusy(true);
@@ -406,6 +407,19 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
       if (alive && current() && key() === publicKey) props.open(example ? { ...file, example: true } : file);
     } catch (reason) {
       if (alive && current()) setFailed(reason === "expired" ? "expired" : true);
+    } finally { if (alive) setBusy(false); }
+  }
+
+  async function openRelease() {
+    if (!alive || blocked() || !examples()) return;
+    const current = props.claimReview();
+    setBusy(true);
+    setFailed(false);
+    try {
+      const file = await readReleaseCatalog();
+      if (alive && current() && examples()) props.open(file);
+    } catch {
+      if (alive && current()) setFailed("github");
     } finally { if (alive) setBusy(false); }
   }
 
@@ -433,13 +447,22 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
           {tr("Test repository…")}
         </button>
       </Show>
-      <Show when={!signed() && draft() === undefined}>
-        <button type="button" class="btn small" disabled={busy()} onClick={() => void review(exampleCatalog, true)}>
-          {tr("Open example catalog")}
-        </button>
-      </Show>
       <Show when={busy()}><span role="status">{tr("Checking…")}</span></Show>
     </div>
+    <Show when={examples()}>
+      <section class="ec-publisher ec-example" aria-label={tr("Zerus example catalog")}>
+        <strong>{tr("Zerus example catalog")}</strong>
+        <p>{tr("Both options open the same Batch Watch catalog. Open the bundled copy offline or choose Open from GitHub to contact GitHub once.")}</p>
+        <div class="ec-contents">
+          <button type="button" class="btn small" disabled={busy()} onClick={() => void review(exampleCatalog, true)}>
+            {tr("Open example catalog")}
+          </button>
+          <button type="button" class="btn small" disabled={busy()} onClick={() => void openRelease()}>
+            {tr("Open from GitHub")}
+          </button>
+        </div>
+      </section>
+    </Show>
     <Show when={signed()}>
       <div class="ec-publisher">
         <strong>{tr("Publisher public key")}</strong>
@@ -478,7 +501,8 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
       <button type="button" class="btn small primary" disabled={blocked() || !draft()?.trim()}
         onClick={() => void review(draft()!)}>{tr("Review catalog")}</button>
     </Show>
-    <Show when={failed()}><p role="alert">{failed() === "expired"
+    <Show when={failed()}><p role="alert">{failed() === "github"
+      ? tr("Could not download or verify the GitHub catalog. Check your connection or open the bundled example offline.") : failed() === "expired"
       ? tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.") : signed()
       ? tr("Could not verify the signed catalog. Check the public key and file. No packages were changed.")
       : <>{tr("Could not verify this catalog. Choose a valid UTF-8 catalog file up to 256 KiB.")}{" "}

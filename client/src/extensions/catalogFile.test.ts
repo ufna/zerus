@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
+import exampleText from "./examples/catalogs/kiln.json?raw";
 import {
   catalogBlockReason, forgetRepository, MAX_CATALOG_BYTES, previewRecovery, readCatalogFile, readRepositoryCatalog,
-  recoverRepository, rememberRepository, repositoryStatus, withdrawalMatches, withdrawalState,
+  readReleaseCatalog, recoverRepository, rememberRepository, repositoryStatus, withdrawalMatches, withdrawalState,
 } from "./catalogFile";
 import { extensionCatalog } from "./extensionCatalog";
 import type { PackageManifest, PackagePreview, PackageSnapshot } from "./packages";
@@ -44,6 +45,43 @@ function setup() {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("requests only the native pinned release and leaves its unsigned listings unchanged", async () => {
+  const invoke = setup();
+  const commit = "ab".repeat(20), digest = createHash("sha256").update(exampleText).digest("hex");
+  const example = JSON.parse(exampleText);
+  invoke.mockResolvedValueOnce({ commit, digest, catalog: example });
+  const file = await readReleaseCatalog();
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(invoke.mock.calls[0][0]).toBe("extension_release_catalog_preview");
+  expect(invoke.mock.calls[0][1] ?? {}).toEqual({});
+  expect(file.release).toStrictEqual({ commit, digest });
+  expect(file.packages[0].proof).toBeUndefined();
+  expect(file.publisherKey).toBeUndefined();
+  invoke.mockResolvedValueOnce(example);
+  const local = await readCatalogFile(exampleText);
+  expect(local.release).toBeUndefined();
+  expect(file).toStrictEqual({ ...local, release: { commit, digest } });
+  invoke.mockResolvedValueOnce({ ...example, release: { commit, digest } });
+  await expect(readCatalogFile(exampleText)).rejects.toThrow("Invalid extension catalog");
+});
+
+it("refuses malformed release receipts and never retries or exposes a private network error", async () => {
+  const invoke = setup();
+  const valid = { commit: "ab".repeat(20), digest: "cd".repeat(32), catalog };
+  for (const bad of [null, {}, catalog, { ...valid, source: "other" }, { ...valid, commit: "ab".repeat(19) },
+    { ...valid, commit: valid.commit.toUpperCase() }, { ...valid, commit: 1 }, { ...valid, digest: valid.digest.slice(1) },
+    { ...valid, digest: valid.digest.toUpperCase() }, { ...valid, catalog: { ...catalog, edition } },
+    { ...valid, catalog: { ...catalog, packages: [{ ...item, proof: {} }] } },
+    { ...valid, catalog: { ...catalog, example: true } }]) {
+    invoke.mockClear().mockResolvedValueOnce(bad);
+    await expect(readReleaseCatalog()).rejects.toThrow("Invalid extension catalog");
+    expect(invoke).toHaveBeenCalledOnce();
+  }
+  invoke.mockClear().mockRejectedValueOnce("private network error");
+  await expect(readReleaseCatalog()).rejects.toThrow("Invalid extension catalog");
+  expect(invoke).toHaveBeenCalledOnce();
 });
 
 it("forwards the original file once, keeps native digests and returns manifest-only writer input", async () => {

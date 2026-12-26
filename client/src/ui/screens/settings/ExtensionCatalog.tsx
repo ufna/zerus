@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
-import { catalogBlockReason, type CatalogFileEntry } from "../../../extensions/catalogFile";
+import { catalogBlockReason, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import type { CatalogEntry, CatalogKit, CatalogPackage } from "../../../extensions/extensionCatalog";
 import { readExtensionKit, type ExtensionKit } from "../../../extensions/extensionKits";
 import { packages } from "../../../extensions/packages";
@@ -17,6 +17,12 @@ import { permissionLabel, statusLabel } from "./ProfilePackages";
 import "../../styles/extension-catalog.css";
 
 type ClaimReview = () => () => boolean;
+
+function catalogTitle(file: CatalogFile) {
+  if (file.release) return tr("GitHub example catalog");
+  if (file.repository) return tr("Local test repository");
+  return file.example ? tr("Example catalog") : tr("Catalog from file");
+}
 
 function icon(manifest: CatalogPackage["manifest"]) {
   const contribution = manifest.contributes[0];
@@ -175,10 +181,10 @@ export function ExtensionCatalog(props: {
         <RepositoryPanel source={source} />
       </Show>
     }>{file =>
-      <section class="ec-file" aria-label={file.repository ? tr("Local test repository") : file.example ? tr("Example catalog") : tr("Catalog from file")}>
+      <section class="ec-file" aria-label={catalogTitle(file)}>
         <header class="ec-contents">
           <Icon name="file-text" size={17} />
-          <h4>{file.repository ? tr("Local test repository") : file.example ? tr("Example catalog") : tr("Catalog from file")} <bdi dir="ltr">{file.namespace}</bdi></h4>
+          <h4>{catalogTitle(file)} <bdi dir="ltr">{file.namespace}</bdi></h4>
           <span>{tr("Packages in file (%1)", file.packages.length)}</span>
           <Show when={file.repository}>
             <button type="button" class="btn small" onClick={() => void source.checkRepository()}>
@@ -189,11 +195,20 @@ export function ExtensionCatalog(props: {
             {tr("Close catalog")}
           </button>
         </header>
-        <Show when={file.example}>
+        <Show when={file.example || file.release}>
           <p>{tr("Batch Watch counts successful and failed tool calls separately and shows plan progress. This unsigned example comes with Zerus. Installing it adds a real package on this computer.")}</p>
         </Show>
         <Show when={file.publisherKey} fallback={
-          <p>{tr("Publisher unverified. Check the source, permissions and SHA-256 before installing or updating. Packages start disabled.")}</p>
+          <Show when={file.release} keyed fallback={
+            <p>{tr("Publisher unverified. Check the source, permissions and SHA-256 before installing or updating. Packages start disabled.")}</p>
+          }>{release =>
+            <div class="ec-publisher">
+              <strong class="ec-on">{tr("Verified against this build")}</strong>
+              <p>{tr("This catalog matches the copy included with Zerus. It has no publisher signature. Check permissions before installing. Packages start disabled.")}</p>
+              <div class="ec-key"><span>{tr("GitHub commit")}</span><code dir="ltr">{release.commit}</code></div>
+              <div class="ec-key"><span>{tr("Catalog SHA-256")}</span><code dir="ltr">{release.digest}</code></div>
+            </div>
+          }</Show>
         }>{key =>
           <div class="ec-publisher">
             <strong class="ec-on">{tr("Signature verified")}</strong>

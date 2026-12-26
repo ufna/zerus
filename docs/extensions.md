@@ -85,6 +85,30 @@ to the selected session. The listing is unsigned and shipped with the app.
 Opening it performs no download and makes no changes. Installation is real
 and needs the usual review. Close the catalog to return to the file picker.
 
+### Check the pinned GitHub copy
+
+Choose **Open from GitHub** to fetch the same example over HTTPS from
+`raw.githubusercontent.com`. This contacts GitHub and discloses your IP
+address. The request carries no accounts, sessions, package inventory
+or credentials from Zerus. One background operation can run at a time.
+The request has a ten-second timeout and a 256 KiB body limit.
+The OS may finish a DNS lookup after the request times out. Zerus does
+not retry automatically. Browsing, startup and editing a search do not
+trigger this operation.
+
+The desktop release fixes the repository, immutable Git commit, path
+and SHA-256 of the entire file. A redirect, incomplete response, changed
+bytes or invalid catalog leaves no offers from that request. Open the
+bundled example separately if needed. The GitHub view shows the commit
+and file digest. A successful check establishes an exact match to the
+reviewed build. It establishes neither publisher ownership nor freshness.
+The ordinary manifest checks, publisher restrictions, disabled installation
+and separate permission review still apply.
+
+See the [catalog maintenance guide](../client/src/extensions/examples/catalogs/README.md)
+to reproduce the reviewed snapshot or propose a replacement. Sources with
+independent updates have separate enrollment and recovery requirements.
+
 ### Open a catalog from another author
 
 Clear the search in **Settings → Extensions → Catalog** and choose
