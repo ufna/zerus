@@ -8,14 +8,23 @@ use zerus_extension_contract::{
     SlotRequirement, ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
 };
 
-const USAGE: &str = "init ID overview|background|inspector\n\
+#[path = "author_api.rs"]
+mod api;
+#[path = "compose.rs"]
+mod compose;
+
+const USAGE: &str = "describe\n\
+                     compose DRAFT\n\
+                     draft FILE\n\
+                     review [OLD] NEW\n\
+                     init ID overview|background|inspector\n\
                      preview FILE\n\
                      diff OLD NEW\n\
                      Use a publisher ID such as example.review and local JSON files.\n\
                      Use - for one input from stdin. Preview uses synthetic data only.";
 const ID_HINT: &str = "Use a publisher and package such as example.review (up to 96 bytes). Each label starts with a lowercase ASCII letter and allows digits and internal hyphens, up to 40 bytes. The studio, zerus and review namespaces are reserved.";
 const MINIMUM_HINT: &str =
-    "List used slots once each in first-use order with minor 1 to 65535, or omit minimum.";
+    "List only slots needing an explicit floor, at most once in first-use order with minor 1 to 65535, or omit minimum.";
 
 type Result<T> = std::result::Result<T, Value>;
 
@@ -98,6 +107,53 @@ fn malformed_path(text: &str) -> Option<String> {
     None
 }
 
+fn contribution_issue(items: &[Contribution]) -> Option<Value> {
+    if items.is_empty() || items.len() > MAX_CONTRIBUTIONS {
+        return Some(issue(
+            if items.is_empty() { "invalid" } else { "limit" },
+            "$.contributes",
+            "Declare one to four contributions.",
+        ));
+    }
+    for (index, item) in items.iter().enumerate() {
+        let Err(reason) = requirements(&items[..=index]) else {
+            continue;
+        };
+        let field = |key: &str, hint: &str| json!({"error":reason, "path":format!("$.contributes[{index}].{key}"), "hint":hint});
+        if item.scope != "selection" {
+            return Some(field("scope", "Set scope to selection."));
+        }
+        let Some(slot) = slot_contracts().iter().find(|row| row.slot == item.slot) else {
+            return Some(field("slot", "Choose a slot from check --contracts."));
+        };
+        if !slot.queries.iter().any(|q| q.query == item.query)
+            || items[..index].iter().any(|p| p.query == item.query)
+        {
+            return Some(field(
+                "query",
+                "Choose a query from check --contracts for this slot. Use each query only once.",
+            ));
+        }
+        let mut probe = item.clone();
+        probe.id = "example".into();
+        if requirements(&[probe]).is_err() {
+            if item.query == "activity.groups/1"
+                && item
+                    .rules
+                    .as_ref()
+                    .is_some_and(|r| r.display == "percentage")
+            {
+                return Some(field("rules.groups", "For percentage on inspector 1.3, use two distinct groups. Put PostToolUse alone in one and PostToolUseFailure alone in the other."));
+            }
+            let mut issue = field("rules", "Only activity.groups/1 takes rules. For bars or counts, use 1 to 4 distinct groups with 1 to 8 kinds each. Use each kind only once. For percentage, group PostToolUse and PostToolUseFailure separately.");
+            issue["allowedKinds"] = json!(ACTIVITY_KINDS);
+            return Some(issue);
+        }
+        return Some(field("id", "Use a unique lowercase label of up to 40 bytes, starting with a letter, with digits and internal hyphens allowed."));
+    }
+    None
+}
+
 // The contract alone admits packages. On failure, point to a known field
 // without emitting raw serde errors, OS messages or arbitrary input keys.
 fn diagnose(text: &str, error: Error) -> Value {
@@ -133,48 +189,8 @@ fn diagnose(text: &str, error: Error) -> Value {
         );
     }
     let items = manifest.contributions();
-    if items.is_empty() || items.len() > MAX_CONTRIBUTIONS {
-        return issue(
-            if items.is_empty() { "invalid" } else { "limit" },
-            "$.contributes",
-            "Declare one to four contributions.",
-        );
-    }
-    for (index, item) in items.iter().enumerate() {
-        let Err(reason) = requirements(&items[..=index]) else {
-            continue;
-        };
-        let field = |key: &str, hint: &str| json!({"error":reason, "path":format!("$.contributes[{index}].{key}"), "hint":hint});
-        if item.scope != "selection" {
-            return field("scope", "Set scope to selection.");
-        }
-        let Some(slot) = slot_contracts().iter().find(|row| row.slot == item.slot) else {
-            return field("slot", "Choose a slot from check --contracts.");
-        };
-        if !slot.queries.iter().any(|q| q.query == item.query)
-            || items[..index].iter().any(|p| p.query == item.query)
-        {
-            return field(
-                "query",
-                "Choose a query from check --contracts for this slot. Use each query only once.",
-            );
-        }
-        let mut probe = item.clone();
-        probe.id = "example".into();
-        if requirements(&[probe]).is_err() {
-            if item.query == "activity.groups/1"
-                && item
-                    .rules
-                    .as_ref()
-                    .is_some_and(|r| r.display == "percentage")
-            {
-                return field("rules.groups", "For percentage on inspector 1.3, use two distinct groups. Put PostToolUse alone in one and PostToolUseFailure alone in the other.");
-            }
-            let mut issue = field("rules", "Only activity.groups/1 takes rules. For bars or counts, use 1 to 4 distinct groups with 1 to 8 kinds each. Use each kind only once. For percentage, group PostToolUse and PostToolUseFailure separately.");
-            issue["allowedKinds"] = json!(ACTIVITY_KINDS);
-            return issue;
-        }
-        return field("id", "Use a unique lowercase label of up to 40 bytes, starting with a letter, with digits and internal hyphens allowed.");
+    if let Some(error) = contribution_issue(items) {
+        return error;
     }
     if let Ok(derived) = requirements(items) {
         if value["requires"]["features"] != json!(derived.features) {
@@ -207,9 +223,9 @@ fn parse(text: &str) -> Result<Preview> {
     Ok(package)
 }
 
-fn load(path: &OsStr) -> Result<Preview> {
+fn load_text(path: &OsStr) -> Result<String> {
     use super::input::{self, Failure};
-    let text = if path == "-" {
+    if path == "-" {
         input::read(io::stdin().lock(), MAX_BYTES)
     } else {
         input::file(path, MAX_BYTES)
@@ -217,12 +233,17 @@ fn load(path: &OsStr) -> Result<Preview> {
     .map_err(|error| match error {
         Failure::Usage => usage(),
         Failure::Io => io_issue(),
-        Failure::Contract(Error::Limit) => {
-            issue("limit", "$", "Keep each manifest at or below 65536 bytes.")
-        }
+        Failure::Contract(Error::Limit) => issue(
+            "limit",
+            "$",
+            "Keep each draft or manifest at or below 65536 bytes.",
+        ),
         Failure::DigestMismatch | Failure::Contract(_) => issue("invalid", "$", "Use UTF-8 JSON."),
-    })?;
-    parse(&text)
+    })
+}
+
+fn load(path: &OsStr) -> Result<Preview> {
+    parse(&load_text(path)?)
 }
 
 fn init(id: &OsStr, template: &OsStr) -> Result<Manifest> {
@@ -297,8 +318,8 @@ fn grouped_example(rules: &ActivityRules, events: &[&str]) -> Value {
     sample
 }
 
-fn example(item: &Contribution) -> Result<Value> {
-    let (label, sample) = match item.query.as_str() {
+fn synthetic_sample(query: &str, rules: Option<&ActivityRules>) -> Result<(&'static str, Value)> {
+    Ok(match query {
         "overview.attention/1" => ("Needs attention", json!(2)),
         "overview.offline/1" => ("Sessions without current data", json!(1)),
         "overview.active/1" => ("Active", json!(5)),
@@ -322,7 +343,7 @@ fn example(item: &Contribution) -> Result<Value> {
                 json!({"prompts":prompts,"replies":replies,"tools":tools,"other":EVENTS.len()-prompts-replies-tools,"truncated":false}),
             )
         }
-        "activity.groups/1" if let Some(rules) = &item.rules => {
+        "activity.groups/1" if let Some(rules) = rules => {
             ("Activity groups", grouped_example(rules, EVENTS))
         }
         _ => {
@@ -332,7 +353,11 @@ fn example(item: &Contribution) -> Result<Value> {
                 "This tool has no example for this query.",
             ))
         }
-    };
+    })
+}
+
+fn example(item: &Contribution) -> Result<Value> {
+    let (label, sample) = synthetic_sample(&item.query, item.rules.as_ref())?;
     Ok(
         json!({"id":item.id, "slot":item.slot, "query":item.query,"scope":item.scope, "label":label, "example":sample}),
     )
@@ -366,8 +391,8 @@ fn summary(package: &Preview) -> Result<Summary<'_>> {
     })
 }
 
-fn preview(package: Preview) -> Result<(String, bool)> {
-    let release = summary(&package)?;
+fn preview(package: &Preview) -> Result<Value> {
+    let release = summary(package)?;
     let mut report = json!(release);
     let items = package.manifest.contributions();
     let grants = requirements(items).map_err(|_| usage())?;
@@ -376,14 +401,11 @@ fn preview(package: Preview) -> Result<(String, bool)> {
     report["permissions"] = json!(grants.permissions);
     report["synthetic"] = json!(true);
     report["contributions"] = Value::Array(items.iter().map(example).collect::<Result<_>>()?);
-    report["limits"] = json!({
-        "manifestBytes":MAX_BYTES,"idBytes":MAX_ID_BYTES,"contributions":MAX_CONTRIBUTIONS,
-        "groups":4,"kindsPerGroup":8,"activityEntries":256,"planItems":100,
-    });
-    Ok((format!("{report:#}"), release.compatible))
+    report["limits"] = api::limits();
+    Ok(report)
 }
 
-fn diff(old: &Preview, new: &Preview) -> Result<(String, bool)> {
+fn diff(old: &Preview, new: &Preview) -> Result<Value> {
     if old.manifest.id() != new.manifest.id() {
         return Err(issue(
             "invalid",
@@ -430,7 +452,7 @@ fn diff(old: &Preview, new: &Preview) -> Result<(String, bool)> {
         "permissionsAdded":difference(&new_perms, &old_perms), "permissionsRemoved":difference(&old_perms,&new_perms),
         "requirementsChanged":changed, "contributionsChanged":json!(old_items) != json!(new_items),
     });
-    Ok((format!("{report:#}"), new_report.compatible))
+    Ok(report)
 }
 
 fn evaluate(args: &[OsString]) -> Result<(String, bool)> {
@@ -446,31 +468,66 @@ fn evaluate(args: &[OsString]) -> Result<(String, bool)> {
                 true,
             ))
         }
-        [command, file] if command == "preview" => preview(load(file)?),
-        [command, old, new] if command == "diff" && !(old == "-" && new == "-") => {
+        [command] if command == "describe" => Ok((api::describe()?.to_string(), true)),
+        [command, file] if command == "compose" => {
+            let manifest = compose::compose(&load_text(file)?)?;
+            let slots = manifest.slot_requirements().map_err(|_| usage())?;
+            Ok((
+                serde_json::to_string_pretty(&manifest).map_err(|_| io_issue())?,
+                slots.iter().all(SlotRequirement::compatible),
+            ))
+        }
+        [command, file] if matches!(command.to_str(), Some("draft" | "preview" | "review")) => {
+            let new = load(file)?;
+            let report = if command == "draft" {
+                compose::draft(&new.manifest)
+            } else if command == "preview" {
+                preview(&new)?
+            } else {
+                api::review(&new, Value::Null)?
+            };
+            Ok((format!("{report:#}"), summary(&new)?.compatible))
+        }
+        [command, old, new]
+            if (command == "diff" || command == "review") && !(old == "-" && new == "-") =>
+        {
             let input = |name: &str, mut error: Value| {
                 error["input"] = json!(name);
                 error
             };
             let old = load(old).map_err(|err| input("old", err))?;
             let new = load(new).map_err(|err| input("new", err))?;
-            diff(&old, &new).map_err(|err| input("new", err))
+            let changes = diff(&old, &new).map_err(|err| input("new", err))?;
+            let report = if command == "review" {
+                api::review(&new, changes)?
+            } else {
+                changes
+            };
+            Ok((format!("{report:#}"), summary(&new)?.compatible))
         }
         _ => Err(usage()),
     }
 }
 
+pub fn print_output(report: &str, compatible: bool) -> ExitCode {
+    if writeln!(io::stdout().lock(), "{report}").is_err() {
+        let error = issue(
+            "io",
+            "$",
+            "Could not write stdout. Discard partial output and check the destination.",
+        );
+        let _ = writeln!(io::stderr().lock(), "{error}");
+        ExitCode::FAILURE
+    } else if compatible {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    }
+}
+
 pub fn run(args: &[OsString]) -> ExitCode {
     match evaluate(args) {
-        Ok((report, compatible)) => {
-            if writeln!(io::stdout().lock(), "{report}").is_err() {
-                ExitCode::FAILURE
-            } else if compatible {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(3)
-            }
-        }
+        Ok((report, compatible)) => print_output(&report, compatible),
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "{error}");
             if error["error"] == "usage" {

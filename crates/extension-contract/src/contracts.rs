@@ -3,7 +3,7 @@
 use super::{Error, Manifest, Preview, Result, GROUPS, INSPECTOR, OVERVIEW, VIEW};
 use serde::{Deserialize, Deserializer, Serialize};
 
-const TOOL_PERCENTAGE_SINCE: u16 = 3;
+pub const TOOL_PERCENTAGE_SINCE: u16 = 3;
 
 #[derive(Debug, Serialize)]
 pub struct SlotContract {

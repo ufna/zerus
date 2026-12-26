@@ -126,6 +126,9 @@ alongside an Overview counter. Review the requested features, install, then
 enable the package. You can copy the JSON, edit it and share it with another device.
 [Make your first extension](docs/extension-author.md) with `hgs extension`,
 or explore the [package format, built-in contracts and lifecycle](docs/extensions.md).
+To [work with an AI agent](docs/extension-author.md#work-with-an-ai-agent),
+ask it to start with `hgs guide extension`. The installed CLI lists supported
+queries, builds a manifest and checks permission changes offline.
 
 ### Voice control across agents and devices
 
