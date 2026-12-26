@@ -138,7 +138,6 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [filter, setFilter] = createSignal<Filter>("all");
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
-  const { file, open: setFile, expired } = useCatalogFile();
   const [expanded, setExpanded] = createSignal<string>();
   // Only the most recently requested review may open after a native check.
   let latest = 0;
@@ -146,6 +145,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     const ticket = ++latest;
     return () => ticket === latest;
   };
+  const source = useCatalogFile(claimReview);
+  const { file, expired, repository } = source;
   const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
   // Match a whole registration before splitting punctuation. A personal
   // package and a trusted registration can legitimately share the same ID.
@@ -314,9 +315,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <Icon name="box" size={14} />{tr("View catalog matches (%1)", counts().catalog)}<Icon name="arrow-right" size={14} />
         </button>
       </Show>
-      <Show when={filter() === "catalog" && (file() || catalog().length)}>
+      <Show when={filter() === "catalog" && (file() || repository() || catalog().length)}>
         <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length}
-          file={file()} setFile={setFile} listings={listings()} />
+          source={source} listings={listings()} />
       </Show>
       <Show when={visibleAdapters().length}>
         <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}
@@ -331,7 +332,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <For each={ids()}>{id => <ExtensionSetting id={id} expanded={expanded() === id} select={setExpanded} />}</For>
         </Group></Show>;
       }}</For>
-      <Show when={!counts()[filter()] && !showPackages() && !catalogMatches()}>
+      <Show when={!counts()[filter()] && !showPackages() && !catalogMatches() && !(filter() === "catalog" && repository())}>
         <div class="catalog-empty" role="status">{tr("No matching extensions")}
           <button type="button" class="btn small" onClick={() => filter() === "catalog" ? setQuery("") : reset()}>{tr("Clear filters")}</button>
         </div>

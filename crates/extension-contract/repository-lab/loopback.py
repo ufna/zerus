@@ -126,6 +126,14 @@ class Mirror:
         self.redirect: tuple[str, str] | None = None
         self._stop = threading.Event()
 
+    def connection(self, bootstrap: bytes, publisher_key: str) -> dict:
+        return {
+            "schema": 1,
+            "port": self._server.server_address[1],
+            "bootstrap": bootstrap.hex(),
+            "publisherKey": publisher_key,
+        }
+
     def __enter__(self):
         mirror = self
 

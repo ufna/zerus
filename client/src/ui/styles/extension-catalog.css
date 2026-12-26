@@ -15,7 +15,7 @@
     line-height: 1.5;
   }
   .extension-catalog > p { margin: 4px 0 10px; }
-  .ec-picker, .ec-file { margin: 10px 0 16px; }
+  .ec-picker, .ec-file, .ec-repository { margin: 10px 0 16px; }
   .ec-picker textarea { width: 100%; height: 110px; margin: 9px 0; resize: vertical; }
   .ec-picker [role="alert"] { color: var(--z-color-danger); margin-top: 6px; }
   .ec-picker .ec-signed[aria-pressed="true"] { color: var(--z-color-accent); border-color: currentColor; }
@@ -38,6 +38,16 @@
   }
   .ec-handover p { margin-top: 5px; line-height: 1.45; }
   .ec-publisher p, .ec-key { font-size: var(--fs-xs); color: var(--z-color-text-2); }
+  .ec-repository p { line-height: 1.5; }
+  .ec-repository [role="alert"] { color: var(--z-color-danger); }
+  .ec-repository code {
+    background: var(--z-color-hover);
+    border-radius: var(--z-radius-md);
+    font-size: var(--fs-xs);
+    padding: 8px;
+    white-space: normal;
+    user-select: all;
+  }
   .ec-key code { display: block; color: var(--z-color-text); white-space: normal; user-select: all; }
   .ec-picker .ec-publisher { margin-top: 9px; }
   .ec-picker .ec-publisher input { min-width: 0; width: 100%; }
@@ -52,7 +62,7 @@
     border-radius: var(--z-radius-lg);
   }
   .ec-file h4 { color: var(--z-color-text); font-size: var(--fs-md); }
-  .ec-file > header button { margin-inline-start: auto; }
+  .ec-file > header button:first-of-type { margin-inline-start: auto; }
   .ec-file p { color: var(--z-color-text-2); line-height: 1.5; }
   .ec-withdrawals {
     background: color-mix(in srgb, var(--z-color-warn) 8%, var(--z-color-surface));

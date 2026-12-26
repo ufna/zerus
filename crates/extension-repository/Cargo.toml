@@ -1,0 +1,22 @@
+[package]
+name = "zerus-extension-repository"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Bounded native review of a loopback extension repository"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+hex = "0.4"
+httparse = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tuf = { version = "=0.3.0-beta14", default-features = false }
+zerus-extension-contract = { path = "../extension-contract" }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

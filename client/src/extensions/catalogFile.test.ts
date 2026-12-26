@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
-import { catalogBlockReason, MAX_CATALOG_BYTES, readCatalogFile, withdrawalMatches, withdrawalState } from "./catalogFile";
+import {
+  catalogBlockReason, MAX_CATALOG_BYTES, readCatalogFile, readRepositoryCatalog, withdrawalMatches, withdrawalState,
+} from "./catalogFile";
 import { extensionCatalog } from "./extensionCatalog";
 import type { PackageManifest, PackagePreview, PackageSnapshot } from "./packages";
 import { packageReference } from "./profilePackages";
@@ -36,7 +38,10 @@ function setup() {
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
   return invoke;
 }
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it("forwards the original file once, keeps native digests and returns manifest-only writer input", async () => {
   const invoke = setup();
@@ -101,6 +106,8 @@ it("never trusts publisher fields or proofs supplied by the catalog projection i
   const invoke = setup();
   for (const raw of [
     { ...catalog, publisherKey: publicKey },
+    { ...catalog, repository: true },
+    { ...catalog, packages: [{ ...item, repository: true }] },
     { ...catalog, packages: [{ ...item, proof: { text: signed, publicKey } }] },
     { ...catalog, withdrawn: [{ ...withdrawn[0], publisherKey: publicKey }] },
     { ...catalog, packages: [{ ...item, manifest: { ...item.manifest, publisherKey: publicKey } }] },
@@ -335,4 +342,72 @@ it("requires the same publisher binding on withdrawals for both installed and ro
   }
   expect(withdrawalState(ref, { revision: 3, packages: [unbound] })).toBe("absent");
   expect(withdrawalState(pin(previous), { revision: 3, packages: [unbound] })).toBe("previous");
+});
+
+it("binds only the native repository result, after independently verifying the exact signed input", async () => {
+  const invoke = setup();
+  const raw = { text: numbered, publicKey };
+  vi.spyOn(Date, "now").mockReturnValue(edition.issuedAt * 1000);
+  invoke.mockResolvedValueOnce(raw).mockResolvedValue({ ...catalog, edition });
+  const result = await readRepositoryCatalog();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke.mock.calls[0][0]).toBe("extension_repository_preview");
+  expect(invoke.mock.calls[0][1] ?? {}).toEqual({});
+  expect(invoke.mock.calls[1].slice(0, 2)).toEqual(["extension_signed_catalog_preview", raw]);
+  expect(result.repository).toBe(true);
+  expect(result.edition).toEqual(edition);
+  expect(result.packages[0].proof).toStrictEqual({ ...raw, repository: true });
+  expect(result.packages[1].proof).toBe(result.packages[0].proof);
+  expect(Object.isFrozen(result.packages[0].proof)).toBe(true);
+  const fromDisk = await readCatalogFile(numbered, publicKey);
+  expect(fromDisk).not.toHaveProperty("repository");
+  expect(result.withdrawn).toStrictEqual(fromDisk.withdrawn);
+  expect(fromDisk.packages[0].proof).toStrictEqual(raw);
+  expect(result.packages[0].reference).toStrictEqual(fromDisk.packages[0].reference);
+});
+
+it("refuses malformed repository IPC and superseded results before any second command", async () => {
+  const invoke = setup();
+  const raw = { text: numbered, publicKey };
+  for (const invalid of [
+    null, {}, [], { text: numbered }, { ...raw, publicKey: "" }, { ...raw, publicKey: publicKey.toUpperCase() },
+    { ...raw, text: 10 }, { ...raw, text: "é".repeat(MAX_CATALOG_BYTES) }, { ...raw, text: "" },
+    { ...raw, url: "https://example.invalid/" }, { ...raw, repository: true },
+  ]) {
+    invoke.mockClear().mockResolvedValueOnce(invalid);
+    await expect(readRepositoryCatalog()).rejects.toBe("publisher");
+    expect(invoke).toHaveBeenCalledOnce();
+  }
+  let valid = true;
+  invoke.mockClear().mockResolvedValueOnce(raw);
+  const result = readRepositoryCatalog(() => valid);
+  valid = false;
+  await expect(result).rejects.toBe("unavailable");
+  expect(invoke).toHaveBeenCalledOnce();
+});
+
+it("requires a current orbit edition with no handover and never retries a refused repository", async () => {
+  const invoke = setup();
+  const now = vi.spyOn(Date, "now").mockReturnValue(edition.issuedAt * 1000);
+  for (const response of [
+    catalog,
+    { ...catalog, edition: { ...edition, nextKey } },
+    { ...catalog, edition, namespace: "nova", packages: [preview("nova.tool", "1.0.0")], withdrawn: [] },
+  ]) {
+    invoke.mockClear().mockResolvedValueOnce({ text: numbered, publicKey }).mockResolvedValueOnce(response);
+    await expect(readRepositoryCatalog()).rejects.toBe("publisher");
+    expect(invoke).toHaveBeenCalledTimes(2);
+  }
+  for (const instant of [edition.issuedAt * 1000 - 1, edition.expiresAt * 1000]) {
+    now.mockReturnValue(instant);
+    invoke.mockResolvedValueOnce({ text: numbered, publicKey }).mockResolvedValueOnce({ ...catalog, edition });
+    await expect(readRepositoryCatalog()).rejects.toBe("expired");
+  }
+  for (const error of ["unavailable", "metadata", "publisher", "limits", "delegation", "download", "storage", "busy"]) {
+    invoke.mockClear().mockRejectedValueOnce(error);
+    await expect(readRepositoryCatalog()).rejects.toBe(error);
+    expect(invoke).toHaveBeenCalledOnce();
+  }
+  invoke.mockRejectedValueOnce("private transport details");
+  await expect(readRepositoryCatalog()).rejects.toBe("unavailable");
 });

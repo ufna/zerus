@@ -33,7 +33,7 @@ export interface InstalledPackage extends PackagePreview {
   publisherSequence?: number;
 }
 export interface PackageSnapshot { revision: number; packages: InstalledPackage[] }
-export type CatalogProof = { text: string; publicKey: string };
+export type CatalogProof = { text: string; publicKey: string; repository?: true };
 export type PackageChange = { id: string; revision: number } & (
   | { action: "install"; text: string; digest: string; proof?: CatalogProof }
   | { action: "update"; text: string; digest: string; current: string; proof?: CatalogProof; acceptNextKey?: string }
@@ -224,7 +224,7 @@ export function createPackages(port: PackagePort) {
     } catch (error) {
       // A transport failure may obscure a committed mutation. Re-read state
       // without ever replaying the submitted change.
-      if (!["invalid", "incompatible", "permissions", "publisher", "sequence", "expired", "version", "limit"]
+      if (!["invalid", "incompatible", "permissions", "publisher", "sequence", "expired", "version", "limit", "repository"]
         .includes(error as string)) void refresh();
       throw error;
     } finally { setSaving(false); }

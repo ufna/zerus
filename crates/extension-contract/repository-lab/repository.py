@@ -18,6 +18,8 @@ from tuf.api.metadata import (
 
 
 def _sign(role: Root | Targets | Snapshot | Timestamp, *signers: CryptoSigner) -> bytes:
+    # Pin the wire format shared by python-tuf and rust-tuf before signing.
+    role.spec_version = "1.0.0"
     metadata = Metadata(role)
     for signer in signers:
         metadata.sign(signer, append=True)
@@ -84,7 +86,7 @@ class Repository:
                 [key.keyid],
                 threshold=1,
                 terminating=True,
-                paths=[f"{namespace}/*"],
+                paths=[path],
             )
             targets.delegations = Delegations({key.keyid: key}, {namespace: role})
 

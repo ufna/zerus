@@ -19,6 +19,7 @@ export type CatalogFileEntry = {
 };
 export type CatalogFile = {
   namespace: string;
+  repository?: true;
   publisherKey?: string;
   edition?: CatalogEdition;
   packages: readonly CatalogFileEntry[];
@@ -130,6 +131,31 @@ export async function readCatalogFile(text: string, publicKey?: string): Promise
     if (publicKey !== undefined && reason === "expired") throw reason;
     return invalid();
   }
+}
+
+// Only this native source can attach a repository check to a mutation.
+// Pasted catalogs have no way to supply that marker or choose an endpoint.
+export async function readRepositoryCatalog(current: () => boolean = () => true): Promise<CatalogFile> {
+  let raw: { text: string; publicKey: string };
+  try { raw = await invoke("extension_repository_preview"); }
+  catch (reason) {
+    if (typeof reason === "string" &&
+        ["metadata", "publisher", "limits", "delegation", "download", "storage", "busy", "expired"].includes(reason)) throw reason;
+    throw "unavailable";
+  }
+  if (!current()) throw "unavailable";
+  if (!exact(raw, "text", "publicKey") || !validPublisherKey(raw.publicKey) || typeof raw.text !== "string")
+    throw "publisher";
+  const { text, publicKey } = raw;
+  const file = await readCatalogFile(text, publicKey).catch(reason => {
+    throw reason === "expired" ? "expired" : "publisher";
+  });
+  if (!current()) throw "unavailable";
+  if (file.namespace !== "orbit" || !file.edition || file.edition.nextKey) throw "publisher";
+  const now = Date.now() / 1000;
+  if (now < file.edition.issuedAt || now >= file.edition.expiresAt) throw "expired";
+  const proof = Object.freeze({ text, publicKey, repository: true as const });
+  return { ...file, repository: true, packages: file.packages.map(listing => ({ ...listing, proof })) };
 }
 
 export function catalogBlockReason(

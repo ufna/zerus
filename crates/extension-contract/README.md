@@ -438,7 +438,9 @@ python3 -B crates/extension-contract/tests/catalog.py
 ### Check a repository target
 
 Use the [local rehearsal](repository-lab/README.md) to test the
-repository and publisher together. For the publisher check alone, run
+repository and publisher together. Use `run.sh compare` to exercise the
+native desktop verifier alongside the reference client or `run.sh serve`
+to try the local repository in Settings. For the publisher check alone, run
 `catalog verify-target SIGNED.json NAMESPACE PUBLIC_KEY_HEX [LAST_SEQUENCE LAST_SHA256]`.
 The command reads a local file, requires a current signed edition with
 the selected namespace and key, and returns the same summary as `verify`.

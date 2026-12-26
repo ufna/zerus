@@ -334,3 +334,19 @@ it("checks bounded disjoint Activity rules before rendering a preview or a saved
   await vi.waitFor(() => expect(store.failed()).toBe(true));
   expect(store.snapshot()).toBeUndefined();
 });
+
+it("does not retry or reload after the repository refused the reviewed file", async () => {
+  const { port, store, mount } = setup();
+  port.list.mockResolvedValueOnce(empty);
+  port.change.mockRejectedValueOnce("repository");
+  mount();
+  await vi.waitFor(() => expect(store.snapshot()).toEqual(empty));
+  const proof: CatalogProof = { publicKey: publisherKey, text: "signed edition", repository: true };
+  const install = { action: "install" as const, id: sample.id, text: JSON.stringify(sample),
+    revision: empty.revision, digest: preview.digest, proof };
+  await expect(store.change(install)).rejects.toBe("repository");
+  expect(port.change).toHaveBeenCalledExactlyOnceWith(install);
+  expect(port.list).toHaveBeenCalledOnce();
+  expect(store.snapshot()).toEqual(empty);
+  expect(store.saving()).toBe(false);
+});

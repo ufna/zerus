@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
-import { catalogBlockReason, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
+import { catalogBlockReason, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import type { CatalogEntry, CatalogKit, CatalogPackage } from "../../../extensions/extensionCatalog";
 import { readExtensionKit, type ExtensionKit } from "../../../extensions/extensionKits";
 import { packages } from "../../../extensions/packages";
@@ -7,7 +7,9 @@ import { comparePackage, type ProfilePackage } from "../../../extensions/profile
 import { tr } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Icon } from "../../lib/icons";
-import { CatalogFilePicker, EditionDetails, PublisherKey, WithdrawalList } from "./CatalogFile";
+import {
+  CatalogFilePicker, EditionDetails, PublisherKey, RepositoryNotice, RepositoryPanel, WithdrawalList, type useCatalogFile,
+} from "./CatalogFile";
 import { CatalogPackageAction, PackageImport } from "./ExtensionPackages";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { permissionLabel, statusLabel } from "./ProfilePackages";
@@ -96,7 +98,9 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
   </>;
 }
 
-function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimReview: ClaimReview; manage(id: string): void }) {
+function PackageCard(props: {
+  entry: CatalogPackage | CatalogFileEntry; claimReview: ClaimReview; manage(id: string): void; repositoryFailed?(error: string): void;
+}) {
   const entry = props.entry;
   const bundled = "kind" in entry;
   const id = entry.reference.id;
@@ -137,7 +141,7 @@ function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimRev
     </Show>
     <Show when={packages.supported()}>
       <footer>
-        <CatalogPackageAction entry={entry} claimReview={props.claimReview} />
+        <CatalogPackageAction entry={entry} claimReview={props.claimReview} repositoryFailed={props.repositoryFailed} />
         <Show when={comparison().installed}>
           <button type="button" class="btn small" onClick={() => props.manage(id)}>{tr("Manage")}</button>
         </Show>
@@ -148,9 +152,11 @@ function PackageCard(props: { entry: CatalogPackage | CatalogFileEntry; claimRev
 
 export function ExtensionCatalog(props: {
   entries: readonly CatalogEntry[]; showImport: boolean; manage(id: string): void; claimReview: ClaimReview;
-  file?: CatalogFile; listings: readonly CatalogFileEntry[]; setFile(file: CatalogFile | undefined): void;
+  source: ReturnType<typeof useCatalogFile>; listings: readonly CatalogFileEntry[];
 }) {
   const [importing, setImporting] = createSignal(false);
+  const source = props.source;
+  onCleanup(source.cancelRepository);
   return <section class="extension-catalog" aria-label={tr("Extension catalog")}>
     <h3>{tr("Extension catalog")}</h3>
     <Show when={!packages.supported()}><p>{tr("Open the desktop app to manage local packages.")}</p></Show>
@@ -159,17 +165,26 @@ export function ExtensionCatalog(props: {
         <button type="button" class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
       </div>
     </Show>
-    <Show when={props.file} keyed fallback={
-      <Show when={props.showImport && packages.supported()}>
-        <CatalogFilePicker open={props.setFile} claimReview={props.claimReview} />
+    <Show when={source.file()} keyed fallback={
+      <Show when={source.repository()} fallback={
+        <Show when={props.showImport && packages.supported()}>
+          <CatalogFilePicker open={source.open} claimReview={props.claimReview} testRepository={() => source.showRepository()} />
+        </Show>
+      }>
+        <RepositoryPanel source={source} />
       </Show>
     }>{file =>
-      <section class="ec-file" aria-label={tr("Catalog from file")}>
+      <section class="ec-file" aria-label={file.repository ? tr("Local test repository") : tr("Catalog from file")}>
         <header class="ec-contents">
           <Icon name="file-text" size={17} />
-          <h4>{tr("Catalog from file")} <bdi dir="ltr">{file.namespace}</bdi></h4>
+          <h4>{file.repository ? tr("Local test repository") : tr("Catalog from file")} <bdi dir="ltr">{file.namespace}</bdi></h4>
           <span>{tr("Packages in file (%1)", file.packages.length)}</span>
-          <button type="button" class="btn small" onClick={() => { props.claimReview(); props.setFile(undefined); }}>
+          <Show when={file.repository}>
+            <button type="button" class="btn small" onClick={() => void source.checkRepository()}>
+              {tr("Refresh repository")}
+            </button>
+          </Show>
+          <button type="button" class="btn small" onClick={() => { props.claimReview(); source.open(); }}>
             {tr("Close catalog")}
           </button>
         </header>
@@ -178,7 +193,9 @@ export function ExtensionCatalog(props: {
         }>{key =>
           <div class="ec-publisher">
             <strong class="ec-on">{tr("Signature verified")}</strong>
-            <p>{tr("Check that this key belongs to the publisher and the catalog is current. Review permissions before installing.")}</p>
+            <Show when={file.repository} fallback={
+              <p>{tr("Check that this key belongs to the publisher and the catalog is current. Review permissions before installing.")}</p>
+            }><RepositoryNotice /></Show>
             <PublisherKey value={key()} />
             <Show when={file.edition} fallback={<p>{tr("This catalog has no edition number or expiry date.")}</p>}>
               {edition => <EditionDetails edition={edition()} />}
@@ -192,7 +209,7 @@ export function ExtensionCatalog(props: {
           <div class="ec-grid">
             <For each={props.listings}>{entry =>
               <article class="ec-card" data-file-package={entry.reference.id}>
-                <PackageCard entry={entry} manage={props.manage} claimReview={props.claimReview} />
+                <PackageCard entry={entry} manage={props.manage} claimReview={props.claimReview} repositoryFailed={source.showRepository} />
               </article>
             }</For>
           </div>
