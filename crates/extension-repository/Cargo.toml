@@ -9,6 +9,7 @@ description = "Bounded native review of a loopback extension repository"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+getrandom = "0.4"
 hex = "0.4"
 httparse = "1"
 serde = { version = "1", features = ["derive"] }

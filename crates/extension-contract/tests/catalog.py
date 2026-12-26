@@ -60,6 +60,20 @@ class CheckCatalog(unittest.TestCase):
         self.assertEqual(reply.stdout, b"")
         self.assertEqual(reply.stderr, compact(dict(error=code)) + b"\n")
 
+    def test_author_trial_reproduces_the_reviewed_offline_listing(self):
+        directory = CRATE / "examples" / "batch-watch"
+        old, new = (directory / f"{version}.json" for version in ("1.0.0", "1.1.0"))
+        before, after = (json.loads(path.read_bytes()) for path in (old, new))
+        self.assertEqual(before["permissions"], ["activity.groups.render/1"])
+        self.assertEqual(after["permissions"], [*before["permissions"], "session.progress.render/1"])
+        built = catalog("build", "kiln", new, "--withdraw", old)
+        self.accepted(built)
+        listing = CRATE.parents[1] / "client/src/extensions/examples/catalogs/kiln.json"
+        self.assertEqual(built.stdout, listing.read_bytes())
+        self.assertEqual(self.accepted(catalog("check", listing)), {
+            "namespace": "kiln", "packages": [pin(after)], "withdrawn": [pin(before)],
+        })
+
     def test_build_and_check_documented_update(self):
         old, current = self.save(self.first), self.save(self.second)
         reply = catalog("build", "orbit", current, "--withdraw", old)

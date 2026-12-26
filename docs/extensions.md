@@ -75,6 +75,16 @@ local descriptions to the shipped examples and their expected fingerprints.
 Browsing uses the manager's existing snapshot. Searching or expanding
 details performs no native preview, file scan, provider probe or download.
 
+### Try a second catalog without a server
+
+With the search cleared, choose **Open example catalog**. Zerus checks
+the [Batch Watch example](../client/src/extensions/examples/catalogs/kiln.json)
+through the native file validator. It shows a withdrawn 1.0.0 and an
+available 1.1.0. The package adds two tool outcome counts and plan progress
+to the selected session. The listing is unsigned and shipped with the app.
+Opening it performs no download and makes no changes. Installation is real
+and needs the usual review. Close the catalog to return to the file picker.
+
 ### Open a catalog from another author
 
 Clear the search in **Settings → Extensions → Catalog** and choose
@@ -244,16 +254,59 @@ temporary verification history until it stops. Installed packages keep
 their own publisher, permissions, edition and rollback data. Forgetting
 a source does not authorize an update signed by another publisher.
 
-**Recovery.** The desktop checks a private `extension-repository-v1/state.json`
-and a sibling lock file `.extension-repository-v1.writer.lock` in the client
-data directory. The lock file remains between runs. If one part is missing
-or the checkpoint is damaged, checks stop. With Zerus closed, preserve
-both parts and restore the pair from the same trusted current backup.
-For a deliberate reset of this test profile, move both parts aside and
-review the source again. This loses the saved version history. Leave
-`extension-packages-v1.json` in place. If both parts are gone the profile
-looks new. A checksum cannot detect replacement with an older valid
-backup or protect against changes by someone controlling the account.
+#### Replace lost test keys
+
+If you still control the old keys, use the normal root rotation or
+publisher handover. For an exercise with lost keys, stop the original
+fixture and start the independent replacement.
+
+```sh
+bash crates/extension-contract/repository-lab/run.sh serve-recovery
+```
+
+1. Try to open the saved source. A changed identity stops the request
+   before any download. Choose **Recover source…**.
+2. Enter all 64 lowercase hexadecimal characters of the replacement
+   fingerprint. For the test, use `source` from the terminal you control.
+   Real recovery requires independent authentication of that fingerprint.
+   The server and the old signing keys cannot supply that assurance.
+3. Choose **Check replacement**. Verify the new source, publisher and
+   edition 42. Only a later edition can replace the saved source.
+   **Replace saved source** checks the live catalog again before committing
+   the replacement. Cancel to leave the existing enrollment in place.
+
+This is a new trust decision. The old repository history ends here.
+Recovery changes repository trust only. Installed packages stay bound
+to the previous publisher. A different publisher cannot update them.
+Neither recovery nor forgetting changes an installed package or its
+rollback record. Both decisions expire if another client changes the
+saved checkpoint, even if a revocation leaves the edition unchanged.
+
+#### Preserve local verification history
+
+With Zerus closed, preserve each complete set in the client data directory.
+
+* Source history uses `extension-repository-v1/state.json`,
+  `.extension-repository-v1.writer.lock` and `.extension-repository-v1.head`.
+* Installed packages use `extension-packages-v1.json`,
+  `extension-packages-v1.lock` and `extension-packages-v1.checkpoint`.
+
+The first use upgrades intact legacy records. A writer prepares the
+previous and next digests before replacing a document. On restart only
+a matching endpoint can be accepted. A missing or inconsistent part may
+block access. Preserve the evidence and restore the complete set from
+a trusted current backup. Do not mix generations or run older clients
+against an upgraded profile. Loss or replacement of **all** local evidence
+together cannot be detected from the profile alone. The replacement
+dialog requires readable current history and cannot bypass that check.
+
+An older desktop could leave an empty package lock after a rejected
+first installation. That lock alone is indistinguishable from missing
+package data. Zerus blocks further changes in this case. If there is no
+trusted backup, keep the old files for investigation. Only if you have
+independently established that this profile **never installed a package**,
+quit Zerus and move the lone empty lock outside the data directory before
+starting again. Never use this procedure to switch publishers.
 
 #### Requirements for a future repository
 
@@ -1115,3 +1168,20 @@ For each migration compare the default configuration, disabled startup,
 live changes and reactivation. Verify resource release, old client behavior
 and the absence of unexpected reads. Keep mandatory actions and their
 receipts under native control throughout.
+
+### Development trials
+
+The [network comparison](../client/bench/extensions/README.md) exercises
+the Background sessions view while a Mac sends catalog changes to an Arch
+WebKit window. It reports input latency, lost frames and idle I/O. One
+transport carries 100 synthetic computers. The [author
+trial](../crates/extension-contract/README.md#reproduce-the-batch-watch-author-trial)
+covers a second independent agent using only the author tools.
+
+The [aggregate experiment](../crates/extension-wasm-lab/README.md) tests
+whether two disclosed counts are enough for a derived metric. It has no
+path into the manager. Keep executable packages out of the application.
+For the failure percentage, prefer a host-computed operation if this
+request repeats. Expanding to general code requires a separate proposal
+covering OS confinement, inherited descriptors, total resident memory,
+process lifetime, revocation and trust in the reported result.

@@ -7,6 +7,7 @@ import { applyGrouping, defaultProject, groups } from "./organization";
 import { projectListFixture } from "./projectListFixture";
 import { counts, setAccountFilter, setCompactRows, setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
+import * as scopeFilters from "../ui/sessions/scope-filters";
 import { machineMeta } from "./testing";
 import { setTeamCollapsed } from "./teamCollapse";
 import { findTaskSession, projectSessions } from "./taskContext";
@@ -332,6 +333,42 @@ it("reuses unfiltered totals and keeps membership unique as pages arrive", () =>
   expect(orderedRows().map(r => r.key)).toEqual([0, 1, 3, 4, 5].map(i => "\nrun:" + i));
   expect(filterCounts().all).toBe(5);
   expect(pickerCounts().machine.get("")).toBe(5);
+});
+
+it("skips rebuilding unfiltered chooser maps on status bursts but recounts changed bindings and filtered rows", () => {
+  const { initial, row } = projectListFixture(256, 2);
+  apply(initial);
+  const choices = pickerCounts();
+  const rebuild = vi.spyOn(scopeFilters, "scopeCounts");
+  try {
+    apply({ upserts: Array.from({ length: 64 }, (_, i) => row(i, true)) });
+    expect(filterCounts().working).toBe(64);
+    expect(pickerCounts()).toBe(choices);
+    expect(rebuild).not.toHaveBeenCalled();
+    const changed = row(0, true);
+    const binding = accountBinding("", "claude", "first");
+    apply({ upserts: [{ ...changed, row: { ...changed.row, account_id: "first" } }] });
+    expect(pickerCounts().account.get(binding)).toBe(1);
+    expect(rebuild).toHaveBeenCalledOnce();
+    setAccountFilter([binding]);
+    expect(pickerCounts().machine.get("")).toBe(1);
+    apply({ upserts: [{ ...changed, row: { ...changed.row, account_id: "first", account_binding_reported: false } }] });
+    expect(pickerCounts().machine.size).toBe(0);
+    setAccountFilter([]);
+    setStateFilter("active");
+    expect(pickerCounts().machine.get("")).toBe(64);
+    apply({ upserts: [row(0)] });
+    expect(pickerCounts().machine.get("")).toBe(63);
+    setStateFilter("all");
+    expect(pickerCounts().machine.get("")).toBe(256);
+    expect(pickerCounts().account.has(binding)).toBe(false);
+    apply({ upserts: [{ ...changed, row: { ...changed.row, account_provider: "codex", account_home: "/synthetic" } }] });
+    expect(pickerCounts().account.get(accountBinding("", "codex", "", "/synthetic"))).toBe(1);
+  } finally {
+    rebuild.mockRestore();
+    setAccountFilter([]);
+    setStateFilter("all");
+  }
 });
 
 it("extends only affected projects and keeps stable ranks and task order across coalesced pages", () => {

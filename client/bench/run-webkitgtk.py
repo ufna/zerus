@@ -112,6 +112,9 @@ def main():
     parser.add_argument("--idle-seconds", type=float, default=10.0)
     parser.add_argument("--timeout", type=float, default=1200.0)
     parser.add_argument("--scenarios", help="comma-separated scenario ids (default: all)")
+    parser.add_argument("--extensions-mac", type=int, choices=(4, 20), metavar="PHASE_SECONDS",
+                        help="opt in to the Mac SSH sender for the extensions Xvfb benchmark")
+    parser.add_argument("--balanced-input", action="store_true", help="stratify scheduled input against SSH frames")
     parser.add_argument("--disable-feature", action="append", default=[], metavar="ID",
                         help="WebKit feature to turn off, e.g. PreferPageRenderingUpdatesNear60FPS")
     args = parser.parse_args()
@@ -124,7 +127,22 @@ def main():
         sys.exit(f"refusing: Xvfb mode but the GDK display is {display_type} {display_name}")
     print(f"run-webkitgtk: {'xvfb' if XVFB else DISPLAY_MODE}, GDK display {display_type} {display_name}", file=sys.stderr)
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(IsolatedHandler, directory=args.dist))
+    handler = IsolatedHandler
+    fleet = None
+    if args.balanced_input and (args.extensions_mac != 20 or args.runs != 3):
+        parser.error("--balanced-input requires the full three-pair Mac comparison")
+    if args.extensions_mac:
+        if not XVFB or not 1 <= args.runs <= 3:
+            parser.error("--extensions-mac requires Xvfb and 1-3 pairs")
+        from extensions.link import handler as fleet_handler
+
+        def webkit_pids():
+            root = os.getpid()
+            return {pid for pid, row in tree(root).items() if role(pid, root, row["name"]) in ("web", "network", "gpu")}
+
+        handler, fleet = fleet_handler(handler, args.extensions_mac, args.runs, webkit_pids)
+        fleet["balanced"] = args.balanced_input
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(handler, directory=args.dist))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     representative = "1" if REAL else "0"
     url = f"http://127.0.0.1:{server.server_address[1]}/index.html?label={args.label}&representative={representative}"
@@ -145,6 +163,8 @@ def main():
 
     state = {"report": None, "error": None}
     plan = {"hz": args.hz, "hzSource": "manual", "warmupMs": args.warmup_ms, "runMs": args.run_ms, "runs": args.runs}
+    if fleet:
+        plan["fleet"] = fleet
     if args.scenarios:
         plan["ids"] = [s for s in args.scenarios.split(",") if s]
     body = (

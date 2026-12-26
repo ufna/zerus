@@ -451,9 +451,35 @@ After first acceptance, always supply the previous sequence and lowercase
 SHA-256 of the entire accepted file, including its final newline if present.
 The sequence must increase, except when the same edition and exact file
 are rechecked. This digest identifies a catalog file. Each package keeps
-its own manifest digest and installation policy.
+its own manifest digest and installation policy. A later signed catalog can
+list an older package. Compare package versions against installed state
+separately. The desktop refuses downgrades during an update.
 
 Callers must separately verify repository metadata, enforce the trusted
 target path, byte length and digest, and retain the checkpoint per source,
 namespace and publisher. The tool has no network access or local trust
 store. An accepted target still requires the ordinary permissions review.
+
+## Reproduce the Batch Watch author trial
+
+An independent agent used these instructions and the offline tools to
+design [1.0.0](examples/batch-watch/1.0.0.json) and
+[1.1.0](examples/batch-watch/1.1.0.json) for batch migrations. It counted
+completed and failed tool calls separately and added plan progress in
+the second version. Only `session.progress.render/1` was added. The
+[example catalog](../../client/src/extensions/examples/catalogs/kiln.json) withdraws the exact
+old fingerprint. Rebuild it from the project root and compare the bytes.
+
+```sh
+crate=crates/extension-contract
+source="$crate/examples/batch-watch"
+cargo run --offline --locked --quiet --manifest-path "$crate/Cargo.toml" --example catalog -- \
+  build kiln "$source/1.1.0.json" --withdraw "$source/1.0.0.json" | cmp - client/src/extensions/examples/catalogs/kiln.json
+```
+
+This example is unsigned. The trial also exercised signature, expiry,
+withdrawal, handover and replay checks with disposable keys. It supplied
+no human endorsement or permanent publisher identity. A request to
+compare failure rates exposed a missing operation in the group rules.
+See the [separate experiment](../extension-wasm-lab/README.md) for a
+limited aggregate protocol. Do not put Wasm in a package.

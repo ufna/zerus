@@ -16,8 +16,8 @@ export function countRow(row: Session): Session {
 // large project, without retaining anything for rows that left the catalog.
 export function countBlocks<T, K extends string>(
   rows: readonly T[], count: (rows: readonly T[]) => Record<K, number>,
+  size: 8 | 64 = 64,
 ): Accessor<Record<K, number>> {
-  const size = 64;
   if (rows.length <= size) return createMemo(() => count(rows));
   const parts: Accessor<Record<K, number>>[] = [];
   for (let start = 0; start < rows.length; start += size) {

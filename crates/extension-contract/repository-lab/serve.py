@@ -122,15 +122,15 @@ def _expire(*_args):
 
 
 @contextmanager
-def _fixture(home: Path, saved: bool):
-    if not saved:
+def _fixture(home: Path, saved: bool, recovery: bool = False):
+    if not saved and not recovery:
         yield Live()
         return
     with (
         _private_home(home) as root,
-        _private_directory(root, ".zerus-extension-fixture", exclusive=False) as storage,
+        _private_directory(root, ".zerus-extension-recovery" if recovery else ".zerus-extension-fixture", exclusive=False) as storage,
     ):
-        fixture = Saved(*storage)
+        fixture = Saved(*storage, base=42 if recovery else 40)
         left = fixture.expires - time.time()
         if left <= 0:
             raise Expired
@@ -189,8 +189,8 @@ def _interactive(home: Path, fixture: Live | Saved) -> None:
     report("quit")
 
 
-def serve(home: Path, *, saved: bool = False) -> None:
-    with _fixture(home, saved) as fixture:
+def serve(home: Path, *, saved: bool = False, recovery: bool = False) -> None:
+    with _fixture(home, saved, recovery) as fixture:
         _interactive(home, fixture)
 
 
@@ -202,9 +202,9 @@ if __name__ == "__main__":
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, _stop)
     try:
-        if sys.argv[1:] not in ([], ["--saved"]):
+        if sys.argv[1:] not in ([], ["--saved"], ["--recovery"]):
             raise ValueError("Unexpected arguments")
-        serve(Path(os.environ["HOME"]), saved=bool(sys.argv[1:]))
+        serve(Path(os.environ["HOME"]), saved="--saved" in sys.argv, recovery="--recovery" in sys.argv)
     except (KeyboardInterrupt, BrokenPipeError):
         pass
     except Expired:

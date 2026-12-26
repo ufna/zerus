@@ -18,12 +18,15 @@ export type CatalogFileEntry = {
   edition?: CatalogEdition;
 };
 export type CatalogFile = {
+  // Presentation only. Set by the bundled example button, never from JSON.
+  example?: true;
   namespace: string;
   publisherKey?: string;
   edition?: CatalogEdition;
   packages: readonly CatalogFileEntry[];
   withdrawn: readonly Withdrawal[];
-} & ({ repository?: never; repositoryProof?: never } | { repository: true; repositoryProof: RepositoryProof });
+} & ({ repository?: never; repositoryProof?: never; repositoryRevision?: never } |
+     { repository: true; repositoryProof: RepositoryProof; repositoryRevision: string });
 
 type Preview = {
   schema: 1;
@@ -132,8 +135,11 @@ export async function readCatalogFile(text: string, publicKey?: string): Promise
   }
 }
 
-export type SavedRepository = { source: string; lastAccepted: number };
-const validSource = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+export type SavedRepository = { source: string; lastAccepted: number; revision: string };
+const validDigest = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+export type RepositoryRecovery = Readonly<{ source: string; lastAccepted: number; digest: string; publicKey: string }>;
+export const validReplacement = (saved: SavedRepository, replacement: string) =>
+  validDigest(replacement) && replacement !== saved.source;
 
 async function repositoryCommand<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try { return await (args ? invoke<T>(command, args) : invoke<T>(command)); }
@@ -146,9 +152,10 @@ async function repositoryCommand<T>(command: string, args?: Record<string, unkno
 }
 
 function savedRepository(raw: SavedRepository): SavedRepository {
-  if (!exact(raw, "source", "lastAccepted") || !validSource(raw.source) || !validPublisherSequence(raw.lastAccepted))
+  if (!exact(raw, "source", "lastAccepted", "revision") || !validDigest(raw.source) ||
+      !validPublisherSequence(raw.lastAccepted) || !validDigest(raw.revision))
     throw "storage";
-  return Object.freeze({ source: raw.source, lastAccepted: raw.lastAccepted });
+  return Object.freeze({ source: raw.source, lastAccepted: raw.lastAccepted, revision: raw.revision });
 }
 
 export async function repositoryStatus(): Promise<SavedRepository | null> {
@@ -165,20 +172,45 @@ export async function rememberRepository(file: CatalogFile): Promise<SavedReposi
 }
 
 export async function forgetRepository(saved: SavedRepository): Promise<void> {
-  const { source, lastAccepted } = savedRepository(saved);
-  const result = await repositoryCommand("extension_repository_forget", { source, lastAccepted });
+  const result = await repositoryCommand("extension_repository_forget", savedRepository(saved));
   if (result !== null && result !== undefined) throw "storage";
+}
+
+function checkedRecovery(saved: SavedRepository, replacement: string, raw: RepositoryRecovery): RepositoryRecovery {
+  if (!exact(raw, "source", "lastAccepted", "digest", "publicKey") ||
+      !validPublisherSequence(raw.lastAccepted) || !validDigest(raw.digest) || !validPublisherKey(raw.publicKey))
+    throw "publisher";
+  if (raw.source !== replacement || !validReplacement(saved, replacement) || raw.lastAccepted <= saved.lastAccepted)
+    throw "changed";
+  return Object.freeze({ source: raw.source, lastAccepted: raw.lastAccepted, digest: raw.digest, publicKey: raw.publicKey });
+}
+
+export async function previewRecovery(current: SavedRepository, replacement: string): Promise<RepositoryRecovery> {
+  const saved = savedRepository(current);
+  if (!validReplacement(saved, replacement)) throw "changed";
+  const raw = await repositoryCommand<RepositoryRecovery>("extension_repository_recovery_preview", { ...saved, replacement });
+  return checkedRecovery(saved, replacement, raw);
+}
+
+export async function recoverRepository(current: SavedRepository, review: RepositoryRecovery): Promise<SavedRepository> {
+  const saved = savedRepository(current);
+  const { source: replacement, lastAccepted: edition, digest } = checkedRecovery(saved, review.source, review);
+  const result = savedRepository(await repositoryCommand("extension_repository_recover", {
+    ...saved, replacement, edition, digest,
+  }));
+  if (result.source !== replacement || result.lastAccepted !== edition) throw "changed";
+  return result;
 }
 
 // Only this native source can attach a repository check to a mutation.
 // Pasted catalogs have no way to supply that marker or choose an endpoint.
 export async function readRepositoryCatalog(current: () => boolean = () => true): Promise<CatalogFile> {
-  const raw = await repositoryCommand<{ text: string; publicKey: string; source: string; saved: boolean }>(
+  const raw = await repositoryCommand<{ text: string; publicKey: string; source: string; saved: boolean; revision: string }>(
     "extension_repository_preview",
   );
   if (!current()) throw "unavailable";
-  if (!exact(raw, "text", "publicKey", "source", "saved") || !validPublisherKey(raw.publicKey) ||
-      typeof raw.text !== "string" || !validSource(raw.source) || typeof raw.saved !== "boolean")
+  if (!exact(raw, "text", "publicKey", "source", "saved", "revision") || !validPublisherKey(raw.publicKey) ||
+      typeof raw.text !== "string" || !validDigest(raw.source) || !validDigest(raw.revision) || typeof raw.saved !== "boolean")
     throw "publisher";
   const { text, publicKey, source, saved } = raw;
   const file = await readCatalogFile(text, publicKey).catch(reason => {
@@ -189,7 +221,10 @@ export async function readRepositoryCatalog(current: () => boolean = () => true)
   const now = Date.now() / 1000;
   if (now < file.edition.issuedAt || now >= file.edition.expiresAt) throw "expired";
   const proof = Object.freeze({ text, publicKey, repository: true as const, repositorySource: source, repositorySaved: saved });
-  return { ...file, repository: true, repositoryProof: proof, packages: file.packages.map(listing => ({ ...listing, proof })) };
+  return {
+    ...file, repository: true, repositoryProof: proof, repositoryRevision: raw.revision,
+    packages: file.packages.map(listing => ({ ...listing, proof })),
+  };
 }
 
 export function catalogBlockReason(

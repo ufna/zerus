@@ -89,7 +89,12 @@ fn offline_status_never_initializes_and_forget_requires_the_exact_saved_revision
     let store = dir.path().join("store");
     let source = hex::encode([1; 32]);
     assert_eq!(Client::status(&store), Ok(None));
-    assert_eq!(Client::forget(&store, &source, 7), Err(Error::Changed));
+    let mut expected = Saved {
+        source: source.clone(),
+        revision: "0".repeat(64),
+        last_accepted: 7,
+    };
+    assert_eq!(Client::forget(&store, &expected), Err(Error::Changed));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
     let (writer, saved) = binding(&store, true).unwrap().unwrap();
@@ -101,39 +106,60 @@ fn offline_status_never_initializes_and_forget_requires_the_exact_saved_revision
     let fixture = sandbox();
     let (_fixture_writer, mut state) = State::writer(fixture.path(), [1; 32]).unwrap();
     state.accept(7, [3; 32]);
-    state.save(&store).unwrap();
+    state.enroll(&store).unwrap();
     assert_eq!(Client::status(&store), Err(Error::Busy));
-    assert_eq!(Client::forget(&store, &source, 7), Err(Error::Busy));
+    assert_eq!(Client::forget(&store, &expected), Err(Error::Busy));
     drop(writer);
 
     let file = store.join("state.json");
     let disk = fs::read(&file).unwrap();
-    let expected = Saved {
-        source: source.clone(),
-        last_accepted: 7,
-    };
+    expected.revision = state.revision().unwrap();
     assert_eq!(Client::status(&store).unwrap().unwrap(), expected);
     assert_eq!(
-        serde_json::to_value(expected).unwrap(),
+        serde_json::to_value(&expected).unwrap(),
         serde_json::json!({
-            "source": source, "lastAccepted": 7,
+            "source": source, "lastAccepted": 7, "revision":expected.revision,
         })
     );
     assert_eq!(
-        Client::forget(&store, &hex::encode([2; 32]), 7),
+        Client::forget(
+            &store,
+            &Saved {
+                source: hex::encode([2; 32]),
+                ..expected.clone()
+            }
+        ),
         Err(Error::Changed)
     );
-    assert_eq!(Client::forget(&store, &source, 6), Err(Error::Changed));
+    assert_eq!(
+        Client::forget(
+            &store,
+            &Saved {
+                last_accepted: 6,
+                ..expected.clone()
+            }
+        ),
+        Err(Error::Changed)
+    );
     assert_eq!(fs::read(&file).unwrap(), disk);
-    Client::forget(&store, &source, 7).unwrap();
+    Client::forget(&store, &expected).unwrap();
     assert_eq!(Client::status(&store), Ok(None));
-    assert_eq!(Client::forget(&store, &source, 7), Err(Error::Changed));
+    assert_eq!(Client::forget(&store, &expected), Err(Error::Changed));
     assert!(file.is_file());
 }
 
 #[test]
 fn partial_store_loss_or_corruption_never_reinitializes_the_binding() {
-    for fault in ["witness", "directory", "file", "corrupt", "missing", "link"] {
+    for fault in [
+        "head",
+        "pair",
+        "witness",
+        "directory",
+        "file",
+        "corrupt",
+        "missing",
+        "link",
+    ] {
         let dir = sandbox();
         let store = dir.path().join("store");
         let lock = dir.path().join(".store.writer.lock");
@@ -142,12 +168,18 @@ fn partial_store_loss_or_corruption_never_reinitializes_the_binding() {
         let mut state = State {
             source: [1; 32],
             history: History::default(),
+            enrollment: None,
             last: None,
         };
         state.accept(20, [2; 32]);
-        state.save(&store).unwrap();
+        state.enroll(&store).unwrap();
         drop(writer);
         match fault {
+            "head" => fs::remove_file(dir.path().join(".store.head")).unwrap(),
+            "pair" => {
+                fs::remove_file(&lock).unwrap();
+                fs::remove_dir_all(&store).unwrap();
+            }
             "witness" => fs::remove_file(&lock).unwrap(),
             "directory" => fs::remove_dir_all(&store).unwrap(),
             "file" => fs::remove_file(&file).unwrap(),
@@ -170,7 +202,14 @@ fn partial_store_loss_or_corruption_never_reinitializes_the_binding() {
             "{fault}"
         );
         assert_eq!(
-            Client::forget(&store, &hex::encode([1; 32]), 20),
+            Client::forget(
+                &store,
+                &Saved {
+                    source: hex::encode([1; 32]),
+                    last_accepted: 20,
+                    revision: state.revision().unwrap()
+                }
+            ),
             Err(Error::Storage)
         );
     }

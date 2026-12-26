@@ -1,0 +1,16 @@
+[package]
+name = "zerus-extension-wasm-lab"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Standalone experiment with short-lived aggregate-only Wasm workers"
+
+[dependencies]
+signal-hook = { version = "0.4.4", default-features = false }
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
+wat = { version = "1.264", default-features = false }
+
+[dev-dependencies]
+libc = "0.2"

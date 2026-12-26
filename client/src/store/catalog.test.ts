@@ -104,6 +104,25 @@ it("resolves Activity links across renames and drops ambiguous, removed and repl
   expect(activityTarget("", "b", "c", "", true)).toBeUndefined();
 });
 
+it("keeps live name and conversation lookups through status bursts and moves the name on archive transitions", () => {
+  const { applyBatch, activityTarget } = createCatalog();
+  const put = (extra: Partial<ViewRow>) => applyBatch(batchOf({
+    upserts: [row("run:x", "a", { conversation_id: "c", ...extra })],
+  }));
+  put({});
+  const original = activityTarget("", "a");
+  expect(original).toBeDefined();
+  put({ status: "background", background: 1 });
+  expect(activityTarget("", "a")).toBe(original);
+  expect(activityTarget("", "a", "c")?.backgroundJobs).toBe(1);
+  put({ state: "archived", archive_id: "past" });
+  expect(activityTarget("", "a")).toBeUndefined();
+  expect(activityTarget("", "a", "c", "past")).toBe(original);
+  put({});
+  expect(activityTarget("", "a")).toBe(original);
+  expect(activityTarget("", "a", "c", "past")).toBeUndefined();
+});
+
 describe("applyBatch", () => {
   it("refreshes section density on key changes including in-place array reconciliation", () => {
     createRoot(dispose => {

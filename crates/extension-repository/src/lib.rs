@@ -58,17 +58,28 @@ pub struct Review {
     pub public_key: String,
     pub source: String,
     pub saved: bool,
+    pub revision: String,
     #[serde(skip)]
     _writer: File,
     #[serde(skip)]
     _store: Option<File>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Saved {
     pub source: String,
     pub last_accepted: u32,
+    pub revision: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replacement {
+    pub source: String,
+    pub last_accepted: u32,
+    pub digest: String,
+    pub public_key: String,
 }
 
 impl Client {
@@ -114,15 +125,16 @@ impl Client {
     pub fn refresh(&self) -> Result<Review> {
         let (writer, mut state) = State::writer(&self.cache, self.source)?;
         let text = self.verify(&mut state, &self.cache)?;
-        Ok(self.review(text, false, writer))
+        Ok(self.review(text, false, state.revision()?, writer))
     }
 
-    fn review(&self, text: String, saved: bool, writer: File) -> Review {
+    fn review(&self, text: String, saved: bool, revision: String, writer: File) -> Review {
         Review {
             text,
             public_key: self.publisher_key.clone(),
             source: hex::encode(self.source),
             saved,
+            revision,
             _writer: writer,
             _store: None,
         }
