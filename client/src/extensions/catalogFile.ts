@@ -18,8 +18,9 @@ export type CatalogFileEntry = {
   edition?: CatalogEdition;
 };
 export type CatalogFile = {
-  // Presentation only. Set by the bundled example button, never from JSON.
+  // Presentation only. Set by the explicit example actions, never from JSON.
   example?: true;
+  release?: Readonly<{ commit: string; digest: string }>;
   namespace: string;
   publisherKey?: string;
   edition?: CatalogEdition;
@@ -135,8 +136,20 @@ export async function readCatalogFile(text: string, publicKey?: string): Promise
   }
 }
 
-export type SavedRepository = { source: string; lastAccepted: number; revision: string };
 const validDigest = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+
+// The native command owns the build's fixed GitHub request and byte pin.
+// The resulting entries have the same authority as an unsigned local file.
+export async function readReleaseCatalog(): Promise<CatalogFile> {
+  try {
+    const raw = await invoke<{ commit: string; digest: string; catalog: Preview }>("extension_release_catalog_preview");
+    if (!exact(raw, "commit", "digest", "catalog") || typeof raw.commit !== "string" ||
+        !/^[0-9a-f]{40}$/.test(raw.commit) || !validDigest(raw.digest)) invalid();
+    return { ...project(raw.catalog), release: Object.freeze({ commit: raw.commit, digest: raw.digest }) };
+  } catch { return invalid(); }
+}
+
+export type SavedRepository = { source: string; lastAccepted: number; revision: string };
 export type RepositoryRecovery = Readonly<{ source: string; lastAccepted: number; digest: string; publicKey: string }>;
 export const validReplacement = (saved: SavedRepository, replacement: string) =>
   validDigest(replacement) && replacement !== saved.source;

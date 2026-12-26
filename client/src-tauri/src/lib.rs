@@ -1761,6 +1761,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         settings::extension_packages::extension_packages_list,
         settings::extension_packages::extension_package_preview,
         settings::extension_packages::extension_catalog_preview,
+        settings::extension_packages::extension_release_catalog_preview,
         settings::extension_packages::extension_signed_catalog_preview,
         settings::extension_packages::extension_repository_preview,
         settings::extension_packages::extension_repository_status,
