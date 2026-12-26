@@ -2,11 +2,16 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
-const port = vi.hoisted(() => ({ extra: (): Record<string, unknown> => ({}), opened: (): boolean => false, open: () => {}, close: () => {}, model: (): string => "first", chooseModel: (_value: string) => {}, effort: (): string => "low", chooseEffort: (_value: string) => {}, apply: vi.fn() }));
+const port = vi.hoisted(() => ({
+  extra: (): Record<string, unknown> => ({}), opened: (): boolean => false, open: () => {}, close: () => {},
+  model: (): string => "first", chooseModel: (_value: string) => {}, effort: (): string => "low", chooseEffort: (_value: string) => {},
+  speeds: (): string[] => [], speed: (): string => "", chooseSpeed: (_value: string) => {}, apply: vi.fn(),
+}));
 vi.mock("../../store/sessionModels", () => ({ sessionModels: {
   view: () => ({ accessible: "Model and effort", tooltip: "Private fixture", shownModel: "First", suffix: "", enabled: true, terminal: true, openCode: false, hint: "Private fixture", changeNotice: "", applyLabel: "Apply", ...port.extra() }),
   opened: () => port.opened(), open: () => port.open(), close: () => port.close(), model: () => port.model(), chooseModel: (v: string) => port.chooseModel(v),
   effort: () => port.effort(), chooseEffort: (v: string) => port.chooseEffort(v), options: () => [{ id: "first", label: "First" }, { id: "second", label: "Second" }],
+  speeds: () => port.speeds(), speed: () => port.speed(), chooseSpeed: (v: string) => port.chooseSpeed(v),
   efforts: () => [{ value: "low", label: "Low" }, { value: "high", label: "High" }], catalogError: () => "", canApply: () => true, apply: port.apply,
 } }));
 vi.mock("../../store/terminal", () => ({ terminal: { opened: vi.fn() } }));
@@ -14,18 +19,34 @@ vi.mock("../../store/ui", () => ({ setDetailTab: vi.fn() }));
 import { ModelSettingsButton } from "./ModelSettings";
 let host: HTMLDivElement, dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.replaceChildren(); vi.clearAllMocks(); port.effort = () => "low"; port.chooseEffort = () => {}; port.extra = () => ({}); });
-function setup() {
+function setup(speeds: string[] = []) {
   const [opened, setOpened] = createSignal(false), [model, setModel] = createSignal("first");
+  const [speed, setSpeed] = createSignal("");
+  port.speeds = () => speeds; port.speed = speed; port.chooseSpeed = setSpeed;
   port.opened = opened; port.open = () => setOpened(true); port.close = () => setOpened(false); port.model = model; port.chooseModel = setModel;
   host = document.createElement("div"); document.body.append(host); dispose = render(() => createComponent(ModelSettingsButton, {}), host);
   return host.querySelector<HTMLButtonElement>(".cmp-model")!;
 }
 const flush = async () => { await vi.dynamicImportSettled(); for (let i = 0; i < 5; i++) await Promise.resolve(); };
+it("offers only supported Codex speeds and leaves a Fast selection pending until Apply", async () => {
+  const button = setup(["standard", "fast"]); button.click(); await flush();
+  const dialog = host.querySelector<HTMLDialogElement>("dialog.cmp-settings-dialog")!;
+  expect(dialog.querySelector("h2")?.textContent).toBe("Model, effort and speed");
+  dialog.querySelector<HTMLButtonElement>("#session-speed")!.click(); await flush();
+  expect(dialog.querySelector('[role="option"][data-value="ultrafast"]')).toBeNull();
+  dialog.querySelector<HTMLButtonElement>('[role="option"][data-value="fast"]')!.click();
+  expect(port.speed()).toBe("fast");
+  expect(dialog.textContent).toContain("Faster responses use more of your usage allowance.");
+  expect(port.apply).not.toHaveBeenCalled();
+  dialog.querySelector<HTMLButtonElement>(".dlg-foot .primary")!.click();
+  expect(port.apply).toHaveBeenCalledOnce();
+});
 it("lets a fresh Claude session choose an effort while its current effort is unknown", async () => {
   const [effort, setEffort] = createSignal(""); port.effort = effort; port.chooseEffort = setEffort;
   const button = setup(); button.click(); await flush();
   const dialog = host.querySelector<HTMLDialogElement>("dialog.cmp-settings-dialog")!;
   const field = dialog.querySelector<HTMLButtonElement>("#session-effort-choice")!;
+  expect(dialog.querySelector("#session-speed")).toBeNull();
   expect(field.disabled).toBe(false);
   field.click(); await flush();
   dialog.querySelector<HTMLButtonElement>('[role="option"][data-value="high"]')!.click();
