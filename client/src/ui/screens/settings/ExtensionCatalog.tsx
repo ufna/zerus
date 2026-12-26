@@ -8,7 +8,8 @@ import { tr } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
 import { Icon } from "../../lib/icons";
 import {
-  CatalogFilePicker, EditionDetails, PublisherKey, RepositoryNotice, RepositoryPanel, WithdrawalList, type useCatalogFile,
+  CatalogFilePicker, EditionDetails, PublisherKey, RepositoryNotice, RepositoryPanel, RepositorySource,
+  WithdrawalList, type useCatalogFile,
 } from "./CatalogFile";
 import { CatalogPackageAction, PackageImport } from "./ExtensionPackages";
 import { ExtensionProfiles } from "./ExtensionProfiles";
@@ -195,7 +196,10 @@ export function ExtensionCatalog(props: {
             <strong class="ec-on">{tr("Signature verified")}</strong>
             <Show when={file.repository} fallback={
               <p>{tr("Check that this key belongs to the publisher and the catalog is current. Review permissions before installing.")}</p>
-            }><RepositoryNotice /></Show>
+            }>
+              <RepositorySource file={file} remember={source.remember} claimReview={props.claimReview} />
+              <RepositoryNotice />
+            </Show>
             <PublisherKey value={key()} />
             <Show when={file.edition} fallback={<p>{tr("This catalog has no edition number or expiry date.")}</p>}>
               {edition => <EditionDetails edition={edition()} />}

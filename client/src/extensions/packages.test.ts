@@ -341,7 +341,8 @@ it("does not retry or reload after the repository refused the reviewed file", as
   port.change.mockRejectedValueOnce("repository");
   mount();
   await vi.waitFor(() => expect(store.snapshot()).toEqual(empty));
-  const proof: CatalogProof = { publicKey: publisherKey, text: "signed edition", repository: true };
+  const proof: CatalogProof = { publicKey: publisherKey, text: "signed edition",
+    repository: true, repositorySource: "a".repeat(64), repositorySaved: false };
   const install = { action: "install" as const, id: sample.id, text: JSON.stringify(sample),
     revision: empty.revision, digest: preview.digest, proof };
   await expect(store.change(install)).rejects.toBe("repository");

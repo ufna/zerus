@@ -9,11 +9,11 @@ from pathlib import Path
 import signal
 import stat
 import sys
+import time
 
-from editions import Publisher, tool_path
+from fixtures import Expired, Live, Saved
 from loopback import Mirror
 from rehearsal import target_path
-from repository import Repository
 
 _DIR_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 _CONNECTION = "connection.json"
@@ -46,7 +46,7 @@ def _private_directory(parent: int, name: str, *, exclusive: bool):
         info = os.fstat(directory)
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise PermissionError("Expected a private owner directory")
-        yield directory
+        yield directory, created
     finally:
         # Leave pre-existing directories and any unknown contents alone.
         with suppress(OSError):
@@ -79,79 +79,119 @@ def _clear_session(session: int) -> None:
 
 
 @contextmanager
-def rendezvous(home: Path, connection: dict):
-    """Keep the original file open so a replacement can never be mistaken for it."""
+def _private_home(home: Path):
     if not home.is_absolute():
         raise ValueError("Expected an absolute home")
-    session_name = "session-" + sha256(bytes.fromhex(connection["bootstrap"])).hexdigest()
-    data = json.dumps(connection, separators=(",", ":")).encode()
     root = os.open(home, _DIR_FLAGS)
     try:
         if os.fstat(root).st_uid != os.geteuid():
             raise PermissionError("Expected an owned home")
-        with (
-            _private_directory(root, ".zerus-extension-lab", exclusive=False) as lab,
-            _private_directory(lab, session_name, exclusive=True) as session,
-        ):
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            fd = os.open(_CONNECTION, flags, 0o600, dir_fd=lab)
-            try:
-                if not _private_file(os.fstat(fd)) or os.write(fd, data) != len(data):
-                    raise OSError("Could not publish the connection")
-                yield
-            finally:
-                with suppress(OSError):
-                    if _same(lab, _CONNECTION, fd):
-                        os.unlink(_CONNECTION, dir_fd=lab)
-                os.close(fd)
-                with suppress(OSError):
-                    if _same(lab, session_name, session):
-                        _clear_session(session)
+        yield root
     finally:
         os.close(root)
 
 
-def serve(home: Path) -> None:
-    repo = Repository()
-    author = Publisher()
-    tool = tool_path()
-    edition = 40
-    revoked = False
-    payload = author.issue(tool, edition)
-    files = repo.publish(payload)
+@contextmanager
+def rendezvous(home: Path, connection: dict):
+    """Keep the original file open so a replacement can never be mistaken for it."""
+    session_name = "session-" + sha256(bytes.fromhex(connection["bootstrap"])).hexdigest()
+    data = json.dumps(connection, separators=(",", ":")).encode()
+    with (
+        _private_home(home) as root,
+        _private_directory(root, ".zerus-extension-lab", exclusive=False) as (lab, _),
+        _private_directory(lab, session_name, exclusive=True) as (session, _),
+    ):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(_CONNECTION, flags, 0o600, dir_fd=lab)
+        try:
+            if not _private_file(os.fstat(fd)) or os.write(fd, data) != len(data):
+                raise OSError("Could not publish the connection")
+            yield
+        finally:
+            with suppress(OSError):
+                if _same(lab, _CONNECTION, fd):
+                    os.unlink(_CONNECTION, dir_fd=lab)
+            os.close(fd)
+            with suppress(OSError):
+                if _same(lab, session_name, session):
+                    _clear_session(session)
+
+
+def _expire(*_args):
+    raise Expired
+
+
+@contextmanager
+def _fixture(home: Path, saved: bool):
+    if not saved:
+        yield Live()
+        return
+    with (
+        _private_home(home) as root,
+        _private_directory(root, ".zerus-extension-fixture", exclusive=False) as storage,
+    ):
+        fixture = Saved(*storage)
+        left = fixture.expires - time.time()
+        if left <= 0:
+            raise Expired
+        previous = signal.signal(signal.SIGALRM, _expire)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, left)
+            yield fixture
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+
+def _interactive(home: Path, fixture: Live | Saved) -> None:
+    active = fixture.current
+    source = sha256(fixture.bootstrap + fixture.key.encode("ascii")).hexdigest()
+    temporary = False
 
     def report(status: str):
-        print(json.dumps({"status": status, "edition": edition, "revoked": revoked}), flush=True)
+        print(json.dumps({
+            "status": status, "edition": active.edition, "revoked": active.revoked, "source": source,
+        }), flush=True)
 
-    with Mirror(files) as mirror, rendezvous(home, mirror.connection(repo.bootstrap, author.key)):
+    with (
+        Mirror(active.files) as mirror,
+        rendezvous(home, mirror.connection(fixture.bootstrap, fixture.key)),
+    ):
         report("ready")
         while raw := sys.stdin.buffer.readline(33):
             if len(raw) > 32:
                 raise ValueError("Command too long")
-            command = raw.rstrip(b"\r\n")
-            if command == b"quit":
+            command = raw.rstrip(b"\r\n").decode("ascii", "replace")
+            if command == "quit":
                 break
-            if command in (b"update", b"revoke", b"restore"):
-                if command == b"update":
-                    if edition == 40:
-                        repo.rotate_root()
-                    edition += 1
-                    payload = author.issue(tool, edition)
+            if command == "replay" and isinstance(fixture, Saved):
+                temporary = True
+                active = fixture.releases[0]
+                mirror.files, mirror.cut = active.files, None
+            elif command in ("cut", "tamper"):
+                temporary = True
+                path = target_path(active.files)
+                if command == "cut":
+                    mirror.files, mirror.cut = active.files, path
                 else:
-                    revoked = command == b"revoke"
-                files = repo.publish(payload, revoke=revoked)
-                mirror.files, mirror.cut = files, None
-            elif command in (b"cut", b"tamper"):
-                path = target_path(files)
-                if command == b"cut":
-                    mirror.files, mirror.cut = files, path
-                else:
-                    mirror.files, mirror.cut = {**files, path: b"!" + payload[1:]}, None
+                    altered = b"!" + active.files[path][1:]
+                    mirror.files, mirror.cut = {**active.files, path: altered}, None
+            elif (
+                isinstance(fixture, Saved) and temporary and command == "restore"
+            ) or fixture.advance(command):
+                temporary = False
+                active = fixture.current
+                mirror.files, mirror.cut = active.files, None
             else:
                 report("error")
                 continue
-            report(command.decode("ascii"))
+            report(command)
     report("quit")
+
+
+def serve(home: Path, *, saved: bool = False) -> None:
+    with _fixture(home, saved) as fixture:
+        _interactive(home, fixture)
 
 
 def _stop(*_args):
@@ -162,9 +202,14 @@ if __name__ == "__main__":
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, _stop)
     try:
-        serve(Path(os.environ["HOME"]))
+        if sys.argv[1:] not in ([], ["--saved"]):
+            raise ValueError("Unexpected arguments")
+        serve(Path(os.environ["HOME"]), saved=bool(sys.argv[1:]))
     except (KeyboardInterrupt, BrokenPipeError):
         pass
+    except Expired:
+        print(json.dumps({"status": "error", "reason": "expired"}), flush=True)
+        raise SystemExit(1) from None
     except (KeyError, OSError, ValueError):
         print(json.dumps({"status": "error"}), flush=True)
         raise SystemExit(1) from None

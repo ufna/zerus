@@ -207,6 +207,54 @@ The [rehearsal guide](../crates/extension-contract/repository-lab/README.md)
 covers the local trust boundary and running the Python and Rust clients
 against the same failures.
 
+#### Remember a test source across restarts
+
+To rehearse a persistent source, start this server instead of `serve`.
+
+```sh
+bash crates/extension-contract/repository-lab/run.sh serve-saved
+```
+
+This fixture can serve the same signed releases across restarts for
+12 hours. It keeps public data only. The desktop can remember **one**
+test source per profile. Its verification history lasts until explicitly
+forgotten, even if the server is offline or the fixture expires.
+
+1. Choose **Test repository… → Open repository → Remember source…**.
+   Compare the **entire** fingerprint with `source` printed by the server.
+   Only confirm a match. Zerus rechecks the exact catalog before saving
+   its verified history. This does not install a package.
+2. Open the saved repository. Enter `update` in the server terminal and
+   refresh to reach edition 41. Enter `quit`. The test repository panel
+   still shows the fingerprint and last accepted edition offline.
+3. Restart the same command. The local port may change. The fingerprint
+   binds the original trust root and the publisher key. A different root
+   or publisher stops the connection before the first HTTP request.
+   An authorized intermediate root rotation keeps the original identity.
+4. Type `replay`, then refresh. Zerus should refuse the older metadata
+   and retain edition 41. Type `restore` and open the repository again.
+   A failed download can advance verified metadata without advancing
+   the accepted publisher edition.
+
+To disconnect, close the catalog, open **Test repository…** and choose
+**Forget source…**. Check the fingerprint and last edition before confirming.
+This clears the saved binding and verification history, including rollback
+protection across server restarts. The current server can still have
+temporary verification history until it stops. Installed packages keep
+their own publisher, permissions, edition and rollback data. Forgetting
+a source does not authorize an update signed by another publisher.
+
+**Recovery.** The desktop checks a private `extension-repository-v1/state.json`
+and a sibling lock file `.extension-repository-v1.writer.lock` in the client
+data directory. The lock file remains between runs. If one part is missing
+or the checkpoint is damaged, checks stop. With Zerus closed, preserve
+both parts and restore the pair from the same trusted current backup.
+For a deliberate reset of this test profile, move both parts aside and
+review the source again. This loses the saved version history. Leave
+`extension-packages-v1.json` in place. If both parts are gone the profile
+looks new. A checksum cannot detect replacement with an older valid
+backup or protect against changes by someone controlling the account.
+
 #### Requirements for a future repository
 
 A valid offline file may be older than the newest published edition.

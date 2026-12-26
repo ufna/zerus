@@ -1,7 +1,8 @@
 import { For, Show, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
 import {
-  MAX_CATALOG_BYTES, readCatalogFile, readRepositoryCatalog, withdrawalMatches, withdrawalState,
-  type CatalogEdition, type CatalogFile, type Withdrawal,
+  MAX_CATALOG_BYTES, forgetRepository, readCatalogFile, readRepositoryCatalog, rememberRepository,
+  repositoryStatus, withdrawalMatches, withdrawalState,
+  type CatalogEdition, type CatalogFile, type SavedRepository, type Withdrawal,
 } from "../../../extensions/catalogFile";
 import { packages, validPublisherKey, type PackagePreview } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
@@ -21,42 +22,95 @@ export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean
   </Show>;
 }
 
-// One deadline per open file, including while its advisories are visible
-// outside the catalog tab. Recheck after sleep or a wall-clock change.
+type RepositoryState = {
+  pending?: "status" | "preview" | "write";
+  saved?: SavedRepository | null;
+  error?: string;
+};
+
 export function useCatalogFile(claimReview: () => () => boolean) {
   const [file, setFile] = createSignal<CatalogFile>();
   const [expired, setExpired] = createSignal(false);
-  const [repository, setRepository] = createSignal<{ checking?: boolean; error?: string }>();
+  const [repository, setRepository] = createSignal<RepositoryState>();
   onCleanup(() => setRepository(undefined));
   function open(next?: CatalogFile) {
     setExpired(false);
     setFile(next);
     setRepository(undefined);
   }
-  function showRepository(error?: string) {
-    claimReview();
-    setRepository({ error });
+  function panel(state: RepositoryState) {
+    setRepository(state);
     setExpired(false);
     setFile(undefined);
   }
+  function cancelRepository() {
+    // Let an explicit write finish across tab changes. Never replay it.
+    if (repository()?.pending !== "write") setRepository(undefined);
+  }
+  async function showRepository(error?: string) {
+    if (repository()?.pending) return;
+    claimReview();
+    if (error) return panel({ error, saved: reviewedSource() });
+    const request = { pending: "status" } as const;
+    panel(request);
+    try {
+      const saved = await repositoryStatus();
+      if (repository() === request) panel({ saved });
+    } catch (reason) {
+      if (repository() === request) panel({ error: repositoryError(reason) });
+    }
+  }
+  function reviewedSource(): SavedRepository | null | undefined {
+    const shown = file();
+    if (!shown?.repository || !shown.edition) return repository()?.saved;
+    return shown.repositoryProof.repositorySaved
+      ? { source: shown.repositoryProof.repositorySource, lastAccepted: shown.edition.sequence }
+      : null;
+  }
   async function checkRepository() {
-    if (repository()?.checking) return;
+    const saved = reviewedSource();
+    if (repository()?.pending || saved === undefined) return;
     const ticket = claimReview();
-    const request = { checking: true };
+    const request = { pending: "preview", saved } as const;
     const current = () => repository() === request && ticket();
     // Drop offers and withdrawal notices before a refresh. A cancelled
     // check must not replace a later file, even after reopening the panel.
-    setRepository(request);
-    setFile(undefined);
+    panel(request);
     try {
       const verified = await readRepositoryCatalog(current);
+      const proof = verified.repositoryProof;
+      if (!proof || proof.repositorySaved !== !!saved || (saved && (saved.source !== proof.repositorySource ||
+          !verified.edition || verified.edition.sequence < saved.lastAccepted))) throw "changed";
       if (current()) open(verified);
     } catch (reason) {
-      if (current()) setRepository({ error: repositoryError(reason) });
+      if (current()) panel({ saved, error: repositoryError(reason) });
     } finally {
-      if (repository() === request) setRepository({});
+      if (repository() === request) panel({ saved });
     }
   }
+  async function write(change: () => Promise<SavedRepository | null>) {
+    claimReview();
+    const request = { pending: "write" } as const;
+    panel(request);
+    try {
+      const saved = await change();
+      if (repository() === request) panel({ saved });
+    } catch (reason) {
+      // The write may have completed. Require a fresh local status before
+      // offering further changes, including another Forget.
+      if (repository() === request) panel({ error: repositoryError(reason) });
+    }
+  }
+  function remember(reviewed: CatalogFile) {
+    if (reviewed === file() && reviewed.repository && !reviewed.repositoryProof.repositorySaved)
+      return write(() => rememberRepository(reviewed));
+  }
+  function forget(reviewed: SavedRepository) {
+    if (reviewed === repository()?.saved && !repository()?.pending)
+      return write(async () => { await forgetRepository(reviewed); return null; });
+  }
+  // One deadline per open file, including while its advisories are visible
+  // outside the catalog tab. Recheck after sleep or a wall-clock change.
   createEffect(() => {
     const edition = file()?.edition;
     if (!edition) return;
@@ -82,7 +136,7 @@ export function useCatalogFile(claimReview: () => () => boolean) {
     });
     check();
   });
-  return { file, expired, open, repository, showRepository, checkRepository, cancelRepository: () => setRepository(undefined) };
+  return { file, expired, open, repository, showRepository, checkRepository, cancelRepository, remember, forget };
 }
 
 function repositoryError(reason: unknown) {
@@ -94,6 +148,7 @@ function repositoryError(reason: unknown) {
     case "download": return tr("The catalog download failed verification.");
     case "storage": return tr("Could not read or save the local repository state.");
     case "busy": return tr("Another repository check is in progress. Try again shortly.");
+    case "changed": return tr("The repository source changed. Check the server and reopen the test repository panel.");
     case "expired": return tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.");
     default: return tr("The local test server is unavailable. Check that it is running.");
   }
@@ -102,25 +157,87 @@ function repositoryError(reason: unknown) {
 export function RepositoryNotice() {
   return <>
     <p>{tr("Zerus will check the repository again before saving this package. If the catalog changes, review it again.")}</p>
-    <p>{tr("Each server run uses a new test key. Installed packages stay on this computer when the server stops.")}</p>
+    <p>{tr("Installed packages stay on this computer when the test server stops.")}</p>
   </>;
+}
+
+export function SourceFingerprint(props: { value: string; saved: boolean }) {
+  return <div class="ec-key">
+    <Show when={props.saved}><strong class="ec-on">{tr("Saved source")} </strong></Show>
+    <span>{tr("Source fingerprint")}</span>
+    <code dir="ltr">{props.value}</code>
+  </div>;
+}
+
+export function RepositorySource(props: {
+  file: CatalogFile; remember(file: CatalogFile): void; claimReview(): () => boolean;
+}) {
+  const [confirm, setConfirm] = createSignal(false);
+  return <Show when={props.file.repositoryProof} keyed>{proof =>
+    <div class="ec-source">
+      <SourceFingerprint value={proof.repositorySource} saved={proof.repositorySaved} />
+      <Show when={!proof.repositorySaved}>
+        <Show when={confirm()} fallback={
+          <button type="button" class="btn small" onClick={() => { props.claimReview(); setConfirm(true); }}>
+            {tr("Remember source…")}
+          </button>
+        }>
+          <p>{tr("Compare the full fingerprint with the source printed by the server. Only continue if they match.")}</p>
+          <p>{tr("Zerus will accept only this test source until you forget it.")}</p>
+          <div class="ec-contents">
+            <button type="button" class="btn small primary" onClick={() => props.remember(props.file)}>{tr("Remember source")}</button>
+            <button type="button" class="btn small" onClick={() => setConfirm(false)}>{tr("Cancel")}</button>
+          </div>
+        </Show>
+      </Show>
+    </div>
+  }</Show>;
 }
 
 export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFile> }) {
   const state = props.source.repository;
+  const [forget, setForget] = createSignal<SavedRepository>();
   return <section class="ec-repository ec-publisher" aria-label={tr("Local test repository")}>
     <h4>{tr("Local test repository")}</h4>
-    <p>{tr("Developer preview. Start the test server on this computer from the Zerus source folder.")}</p>
-    <code dir="ltr">bash crates/extension-contract/repository-lab/run.sh serve</code>
-    <p>{tr("Zerus contacts only the local test server. Opening the catalog does not install packages.")}</p>
+    <Show when={state()?.pending !== "write" && state()?.saved} keyed>{saved =>
+      <div class="ec-source">
+        <SourceFingerprint value={saved.source} saved />
+        <strong>{tr("Last accepted edition %1", saved.lastAccepted)}</strong>
+        <Show when={forget() === saved} fallback={
+          <button type="button" class="btn small" disabled={!!state()?.pending}
+            onClick={() => setForget(saved)}>{tr("Forget source…")}</button>
+        }>
+          <p class="ec-warning">{tr("Forgetting clears this source and its local verification history. Installed packages stay on this computer.")}</p>
+          <div class="ec-contents">
+            <button type="button" class="btn small danger" onClick={() => {
+              setForget(undefined);
+              props.source.forget(saved);
+            }}>{tr("Forget source")}</button>
+            <button type="button" class="btn small" onClick={() => setForget(undefined)}>{tr("Cancel")}</button>
+          </div>
+        </Show>
+      </div>
+    }</Show>
+    <details open={state()?.saved === null}>
+      <summary>{tr("Test server commands")}</summary>
+      <p>{tr("Developer preview. Start the test server on this computer from the Zerus source folder.")}</p>
+      <p>{tr("Start with a new source on each run")}</p>
+      <code dir="ltr">bash crates/extension-contract/repository-lab/run.sh serve</code>
+      <p>{tr("Reuse the same source for 12 hours across restarts. Private keys are not saved.")}</p>
+      <code dir="ltr">bash crates/extension-contract/repository-lab/run.sh serve-saved</code>
+    </details>
     <Show when={state()?.error}>{error => <p role="alert">{error()}</p>}</Show>
-    <div class="ec-contents">
-      <button class="btn small primary" type="button" disabled={state()?.checking}
-        onClick={() => void props.source.checkRepository()}>
-        {state()?.checking ? tr("Checking repository…") : tr("Open repository")}
-      </button>
-      <button class="btn small" type="button" onClick={props.source.cancelRepository}>{tr("Cancel")}</button>
-    </div>
+    <Show when={!forget()}>
+      <p>{tr("Zerus contacts only the local test server. Opening the catalog does not install packages.")}</p>
+      <div class="ec-contents">
+        <button class="btn small primary" type="button" disabled={!!state()?.pending || state()?.saved === undefined}
+          onClick={() => void props.source.checkRepository()}>
+          {state()?.pending === "write" ? tr("Saving…") : state()?.pending ? tr("Checking repository…") : tr("Open repository")}
+        </button>
+        <button class="btn small" type="button" disabled={state()?.pending === "write"}
+          onClick={props.source.cancelRepository}>{tr("Cancel")}</button>
+      </div>
+    </Show>
   </section>;
 }
 

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { CatalogPackage } from "./extensionCatalog";
 import {
   checkPreview, validPackageId, validPackageLabel, validPublisherKey, validPublisherSequence,
-  type CatalogProof, type InstalledPackage, type PackagePreview, type PackageSnapshot,
+  type CatalogProof, type InstalledPackage, type PackagePreview, type PackageSnapshot, type RepositoryProof,
 } from "./packages";
 import { matchesPackage, packageReference, validVersion, type ProfilePackage } from "./profilePackages";
 
@@ -19,12 +19,11 @@ export type CatalogFileEntry = {
 };
 export type CatalogFile = {
   namespace: string;
-  repository?: true;
   publisherKey?: string;
   edition?: CatalogEdition;
   packages: readonly CatalogFileEntry[];
   withdrawn: readonly Withdrawal[];
-};
+} & ({ repository?: never; repositoryProof?: never } | { repository: true; repositoryProof: RepositoryProof });
 
 type Preview = {
   schema: 1;
@@ -133,20 +132,55 @@ export async function readCatalogFile(text: string, publicKey?: string): Promise
   }
 }
 
+export type SavedRepository = { source: string; lastAccepted: number };
+const validSource = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+
+async function repositoryCommand<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try { return await (args ? invoke<T>(command, args) : invoke<T>(command)); }
+  catch (reason) {
+    if (typeof reason === "string" &&
+        ["metadata", "publisher", "limits", "delegation", "download", "storage", "busy", "expired", "changed"]
+          .includes(reason)) throw reason;
+    throw "unavailable";
+  }
+}
+
+function savedRepository(raw: SavedRepository): SavedRepository {
+  if (!exact(raw, "source", "lastAccepted") || !validSource(raw.source) || !validPublisherSequence(raw.lastAccepted))
+    throw "storage";
+  return Object.freeze({ source: raw.source, lastAccepted: raw.lastAccepted });
+}
+
+export async function repositoryStatus(): Promise<SavedRepository | null> {
+  const raw = await repositoryCommand<SavedRepository | null>("extension_repository_status");
+  return raw === null ? null : savedRepository(raw);
+}
+
+export async function rememberRepository(file: CatalogFile): Promise<SavedRepository> {
+  if (!file.repository || file.repositoryProof.repositorySaved || !file.edition) throw "changed";
+  const { repositorySource: source, text } = file.repositoryProof;
+  const result = savedRepository(await repositoryCommand("extension_repository_remember", { source, text }));
+  if (result.source !== source || result.lastAccepted !== file.edition.sequence) throw "changed";
+  return result;
+}
+
+export async function forgetRepository(saved: SavedRepository): Promise<void> {
+  const { source, lastAccepted } = savedRepository(saved);
+  const result = await repositoryCommand("extension_repository_forget", { source, lastAccepted });
+  if (result !== null && result !== undefined) throw "storage";
+}
+
 // Only this native source can attach a repository check to a mutation.
 // Pasted catalogs have no way to supply that marker or choose an endpoint.
 export async function readRepositoryCatalog(current: () => boolean = () => true): Promise<CatalogFile> {
-  let raw: { text: string; publicKey: string };
-  try { raw = await invoke("extension_repository_preview"); }
-  catch (reason) {
-    if (typeof reason === "string" &&
-        ["metadata", "publisher", "limits", "delegation", "download", "storage", "busy", "expired"].includes(reason)) throw reason;
-    throw "unavailable";
-  }
+  const raw = await repositoryCommand<{ text: string; publicKey: string; source: string; saved: boolean }>(
+    "extension_repository_preview",
+  );
   if (!current()) throw "unavailable";
-  if (!exact(raw, "text", "publicKey") || !validPublisherKey(raw.publicKey) || typeof raw.text !== "string")
+  if (!exact(raw, "text", "publicKey", "source", "saved") || !validPublisherKey(raw.publicKey) ||
+      typeof raw.text !== "string" || !validSource(raw.source) || typeof raw.saved !== "boolean")
     throw "publisher";
-  const { text, publicKey } = raw;
+  const { text, publicKey, source, saved } = raw;
   const file = await readCatalogFile(text, publicKey).catch(reason => {
     throw reason === "expired" ? "expired" : "publisher";
   });
@@ -154,8 +188,8 @@ export async function readRepositoryCatalog(current: () => boolean = () => true)
   if (file.namespace !== "orbit" || !file.edition || file.edition.nextKey) throw "publisher";
   const now = Date.now() / 1000;
   if (now < file.edition.issuedAt || now >= file.edition.expiresAt) throw "expired";
-  const proof = Object.freeze({ text, publicKey, repository: true as const });
-  return { ...file, repository: true, packages: file.packages.map(listing => ({ ...listing, proof })) };
+  const proof = Object.freeze({ text, publicKey, repository: true as const, repositorySource: source, repositorySaved: saved });
+  return { ...file, repository: true, repositoryProof: proof, packages: file.packages.map(listing => ({ ...listing, proof })) };
 }
 
 export function catalogBlockReason(
