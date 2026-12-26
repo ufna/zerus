@@ -147,7 +147,8 @@ fn an_agent_can_build_from_the_embedded_guide_without_an_account() {
         review["handoff"]["grants"][1],
         json!({"query":"sessions.background/1","id":"jobs","permission":"sessions.view.render/1"})
     );
-    assert_eq!(review["handoff"]["requiresHumanReview"], true);
+    assert_eq!(review["handoff"]["requiresHumanReview"], false);
+    assert_eq!(review["handoff"]["requiresAuthorization"], true);
     let namespace = review["handoff"]["namespace"].as_str().unwrap();
     let catalog = run(dir, &["catalog", "build", namespace, "next.json"], 0);
     fs::write(dir.join("catalog.json"), catalog.to_string()).unwrap();
@@ -311,4 +312,166 @@ fn guide_and_pipes_ignore_a_broken_profile() {
     let draft = pipe(&["extension", "draft", "-"], &manifest);
     assert_eq!(pipe(&["extension", "compose", "-"], &draft), manifest);
     assert!(!temp.path().join("state").exists());
+}
+
+#[test]
+fn discovery_exposes_delegated_actions_without_granting_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = run(dir.path(), &["describe"], 0);
+    assert_eq!(
+        api["delivery"]["guide"],
+        json!(["hgs", "guide", "extension-delivery"])
+    );
+    assert_eq!(api["delivery"]["startsDisabled"], true);
+    for command in [
+        "sign", "publish", "digest", "enable", "install", "update", "disable",
+    ] {
+        assert_eq!(run(dir.path(), &[command], 2)["error"], "usage");
+    }
+    let id = "cider.an-example";
+    let pin = "0".repeat(64);
+    let common = [
+        "install",
+        "missing",
+        id,
+        "--digest",
+        &pin,
+        "--revision",
+        "0",
+    ];
+    for invalid in [
+        vec!["--key", &pin],
+        vec!["--current", &pin],
+        vec!["--expect-sha256", &pin],
+        vec!["--key", &pin, "--key", &pin],
+    ] {
+        assert_eq!(
+            run(dir.path(), &[common.to_vec(), invalid].concat(), 2)["error"],
+            "usage"
+        );
+    }
+    assert_eq!(
+        run(
+            dir.path(),
+            &["update", "missing", id, "--digest", &pin, "--revision", "1"],
+            2
+        )["error"],
+        "usage"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn signing_and_publishing_pin_the_reviewed_files_and_use_only_explicit_helpers() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use zerus_extension_contract::{Catalog, CatalogEdition};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let first = run(dir, &["init", "cider.sample", "background"], 0);
+    fs::write(dir.join("pkg"), first.to_string()).unwrap();
+    let catalog = run(dir, &["catalog", "build", "cider", "pkg"], 0);
+    let raw = catalog.to_string();
+    fs::write(dir.join("unsigned"), &raw).unwrap();
+    let pin = run(dir, &["digest", "unsigned"], 0)["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let key = SigningKey::from_bytes(&[3u8; 32]);
+    let public = hex::encode(key.verifying_key().as_bytes());
+    let issued = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 1;
+    let edition = CatalogEdition {
+        sequence: 12,
+        issued_at: issued,
+        expires_at: issued + 600,
+        next_key: None,
+    };
+    let bytes = edition
+        .signing_bytes(&Catalog::parse(&raw).unwrap(), &public)
+        .unwrap();
+    fs::write(dir.join("payload"), &bytes).unwrap();
+    let signature = hex::encode(key.sign(&bytes).to_bytes());
+    let helper = dir.join("helper");
+    let script = |code: &str| {
+        fs::write(&helper, format!("#!/bin/sh\nset -eu\n{code}\n")).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let path = helper.to_str().unwrap();
+    let start = issued.to_string();
+    let end = (issued + 600).to_string();
+    let sign = [
+        "sign",
+        "unsigned",
+        "--namespace",
+        "cider",
+        "--key",
+        &public,
+        "--sequence",
+        "12",
+        "--issued-at",
+        &start,
+        "--expires-at",
+        &end,
+        "--expect-sha256",
+        &pin,
+        "--signer",
+        path,
+    ];
+    script(&format!(
+        r#"test "$#" = 0
+test -z "${{HGS_CONFIG_DIR+x}}"
+cat > received
+cmp payload received
+echo {signature}"#
+    ));
+    fs::write(dir.join("unsigned"), format!("{raw}\n")).unwrap();
+    assert_eq!(run(dir, &sign, 1)["error"], "digest_mismatch");
+    assert!(!dir.join("received").exists());
+    fs::write(dir.join("unsigned"), raw).unwrap();
+    let signed = run(dir, &sign, 0);
+    fs::write(dir.join("signed"), format!("{signed}\n")).unwrap();
+    assert_eq!(
+        run(dir, &["catalog", "verify", "signed", &public], 0)["sequence"],
+        12
+    );
+    let hash = run(dir, &["digest", "signed"], 0)["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let publish = [
+        "publish",
+        "signed",
+        "--publisher",
+        path,
+        "--namespace",
+        "cider",
+        "--key",
+        &public,
+        "--expect-sha256",
+        &hash,
+    ];
+    script(
+        r#"test "$#" = 3
+cat > uploaded
+printf '{"apiVersion":1,"namespace":"%s","sequence":%s,"sha256":"%s"}' "$1" "$2" "$3""#,
+    );
+    let receipt = run(dir, &publish, 0);
+    assert_eq!(receipt["acknowledged"], true);
+    assert_eq!(
+        fs::read(dir.join("signed")).unwrap(),
+        fs::read(dir.join("uploaded")).unwrap()
+    );
+    script("cat >/dev/null; echo private-signer-detail >&2; echo '{}'");
+    let failure = run(dir, &publish, 1);
+    assert_eq!(failure["error"], "unknown");
+    assert!(!failure.to_string().contains("private-signer-detail"));
+    script(&format!("cat >/dev/null;echo {}", "0".repeat(128)));
+    assert_eq!(run(dir, &sign, 1)["error"], "signature");
 }

@@ -1,8 +1,9 @@
-//! Reviewed, data-only local packages. The only installation input is the JSON
-//! text reviewed by the person. Applying it never invokes a provider or task.
+//! Reviewed, data-only local packages. The desktop and delegated CLI use the
+//! same verified writer. Applying JSON never invokes a provider or task.
 mod advisories;
 mod compatibility;
 mod kit;
+mod operation;
 mod release;
 mod repository;
 mod retained;
@@ -11,6 +12,7 @@ mod storage;
 mod tests;
 
 pub use compatibility::*;
+pub(crate) use operation::operation;
 pub use release::*;
 pub use repository::*;
 pub use retained::*;
@@ -34,6 +36,7 @@ pub enum Error {
     Incompatible,
     Permissions,
     Publisher,
+    Withdrawn,
     Repository,
     Expired,
     Sequence,
@@ -197,6 +200,9 @@ enum Action {
     Install,
     Update,
     Enable,
+    // Only the desktop can confirm an advisory interactively.
+    #[serde(skip)]
+    EnableUnwithdrawn,
     Disable,
     Rollback,
     Remember,
@@ -239,9 +245,15 @@ impl Snapshot {
                 Some(package)
             }
             (Action::Remember, None, Some(_)) => None,
-            (Action::Enable | Action::Disable | Action::Rollback | Action::Remove, None, None) => {
-                None
-            }
+            (
+                Action::Enable
+                | Action::EnableUnwithdrawn
+                | Action::Disable
+                | Action::Rollback
+                | Action::Remove,
+                None,
+                None,
+            ) => None,
             _ => return Err(Error::Invalid),
         };
         // The file may expire between preview, verification and acquiring
@@ -313,7 +325,10 @@ impl Snapshot {
                             return Err(Error::Stale);
                         }
                     }
-                    (Action::Enable, _) => {
+                    (verb @ (Action::Enable | Action::EnableUnwithdrawn), _) => {
+                        if matches!(verb, Action::EnableUnwithdrawn) && package.withdrawn() {
+                            return Err(Error::Withdrawn);
+                        }
                         package.manifest.validate()?;
                         package.enabled = true;
                     }

@@ -196,9 +196,30 @@ function checkSnapshot(value: PackageSnapshot) {
   return value;
 }
 
+// The CLI can update the native store outside this app's event bus. A return
+// often sends both events. Schedule at most one check for the burst, with no
+// background timer or package data accepted from the window.
+function watchReturn(view: Window, check: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function schedule() {
+    if (view.document.hidden || timer !== undefined) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!view.document.hidden) check();
+    }, 100);
+  }
+  view.addEventListener("focus", schedule);
+  view.document.addEventListener("visibilitychange", schedule);
+  return () => {
+    clearTimeout(timer);
+    view.removeEventListener("focus", schedule);
+    view.document.removeEventListener("visibilitychange", schedule);
+  };
+}
+
 // Share one listener across Settings, Sessions and Overview. Events are only
 // invalidations. Only a native command response can enable a package.
-export function createPackages(port: PackagePort) {
+export function createPackages(port: PackagePort, view?: Window) {
   const [snapshot, setSnapshot] = createSignal<PackageSnapshot>();
   const [failed, setFailed] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
@@ -209,6 +230,8 @@ export function createPackages(port: PackagePort) {
   });
   let viewers = 0, generation = 0;
   let stop: (() => void) | undefined;
+  let stopReturn: (() => void) | undefined;
+  let recheck: (() => Promise<void>) | undefined;
 
   function accept(next: PackageSnapshot) {
     const current = snapshot();
@@ -217,6 +240,7 @@ export function createPackages(port: PackagePort) {
   }
   function release() {
     generation++;
+    recheck = undefined;
     stop?.();
     stop = undefined;
     batch(() => {
@@ -246,9 +270,25 @@ export function createPackages(port: PackagePort) {
           const started = performance.now();
           setDiagnostics(d => ({ ...d, pending: d.pending + 1, reads: d.reads + 1 }));
           try {
-            const next = await port.list();
+            let next: PackageSnapshot;
+            try {
+              next = await port.list();
+            } catch {
+              if (mine !== generation) return;
+              // Another process may still own the profile lock. Drop all
+              // grants but retain the listener for the next invalidation.
+              batch(() => {
+                setSnapshot(undefined);
+                setFailed(true);
+                setDiagnostics(d => ({ ...d, failures: d.failures + 1 }));
+              });
+              continue;
+            }
             if (mine !== generation) return;
-            if (!dirty) accept(next);
+            if (!dirty) {
+              accept(next);
+              setFailed(false);
+            }
           } finally {
             // A late read still settles its cost, never its package grants.
             const lastMs = Math.max(0, Math.round(performance.now() - started));
@@ -262,6 +302,7 @@ export function createPackages(port: PackagePort) {
       const dispose = await port.listen(read);
       if (mine !== generation) { dispose(); return; }
       stop = dispose;
+      recheck = read;
       setDiagnostics(d => ({ ...d, subscribed: true }));
       await read();
     } catch { fail(); }
@@ -270,11 +311,23 @@ export function createPackages(port: PackagePort) {
     onMount(() => {
       viewers++;
       setDiagnostics(d => ({ ...d, viewers }));
-      if (viewers === 1) void refresh();
+      if (viewers === 1) {
+        void refresh();
+        if (view && port.supported()) stopReturn = watchReturn(view, () => {
+          // Reuse the current reader to keep the last validated snapshot
+          // while checking. A failed subscription needs a fresh listener.
+          if (recheck) void recheck();
+          else if (failed()) void refresh();
+        });
+      }
       onCleanup(() => {
         viewers--;
         setDiagnostics(d => ({ ...d, viewers }));
-        if (viewers === 0) release();
+        if (viewers === 0) {
+          stopReturn?.();
+          stopReturn = undefined;
+          release();
+        }
       });
     });
   }
@@ -288,7 +341,7 @@ export function createPackages(port: PackagePort) {
     setSaving(true);
     try {
       const next = await port.change(input);
-      if (mine === generation) accept(next);
+      if (mine === generation && !failed()) accept(next);
       else if (viewers) void refresh();
       return next.revision;
     } catch (error) {
@@ -301,7 +354,7 @@ export function createPackages(port: PackagePort) {
   }
   return { use, snapshot, saving, failed, diagnostics, refresh, change, preview, supported: port.supported };
 }
-export const packages = createPackages(native);
+export const packages = createPackages(native, typeof window === "undefined" ? undefined : window);
 export const usePackages = packages.use;
 export const activePackages = (): readonly PackageManifest[] =>
   packages.snapshot()?.packages.filter(item => item.enabled).map(item => item.manifest) ?? [];

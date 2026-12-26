@@ -56,6 +56,7 @@ zerus-extension-contract = { path = "crates/extension-contract" }
 zerus-client-core = { path = "client/core", default-features = false }
 
 [dev-dependencies]
+ed25519-dalek = "3"
 zerus-content-search = { path = "crates/content-search", features = ["test-support"] }
 zerus-file-lock = { path = "crates/file-lock", features = ["test-support"] }
 # Documents an older replica leaves, for the task index's tests.

@@ -10,6 +10,8 @@ use std::{
 };
 use zerus_client_core::fsx;
 
+mod watch;
+
 #[derive(Clone)]
 pub struct Packages {
     path: PathBuf,

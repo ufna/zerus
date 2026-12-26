@@ -274,6 +274,16 @@ pub struct Startup {
 /// `--build-info`. It then takes the single-instance socket, or hands the
 /// activation to the running instance and returns, and runs the app.
 pub fn run() {
+    // This local file operation cannot start or activate a desktop instance.
+    // Resolve the promoted bundle's actual identity just as the GUI does.
+    #[cfg(feature = "live")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--extension-operation-v1"))
+    {
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let identity = identity::current(&context.config().identifier);
+        std::process::exit(settings::extension_packages::operation(&identity));
+    }
     #[cfg(target_os = "linux")]
     if let Some(status) =
         linux_accessibility::probe_entry(&std::env::args_os().skip(1).collect::<Vec<_>>())
@@ -778,6 +788,9 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 let replay = std::env::var_os("ZERUS_CLIENT_REPLAY").is_some_and(|list| !list.is_empty());
                 app.manage(settings::open(app.handle(), &dir, replay));
                 app.manage(settings::extension_packages::Packages::new(&dir, replay));
+                if !replay {
+                    app.state::<settings::extension_packages::Packages>().watch(app.handle().clone());
+                }
                 if desktop_service::mode() {
                     let source=desktop_notification_controls::Source::default();
                     let handle=app.handle().clone();

@@ -45,7 +45,7 @@ impl From<std::io::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [-n tag] [-d] [--rc] [--dry-run] [-- args...]
-       hgs extension --help             create, preview and check local extension packages
+       hgs extension --help             create, sign, publish and install extension packages
        hgs mobile-peers --json        guarded direct-peer discovery (mobile-peer ABI 1)
        Mobile peer catalog ABI: mobile-peer-catalog-v1
        hgs approval-log begin|finish|list|detail  local automatic-approval journal (JSON stdin)

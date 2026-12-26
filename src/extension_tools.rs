@@ -3,6 +3,10 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+mod delivery;
+mod desktop;
+mod publish;
+
 #[path = "../crates/extension-contract/src/tools/author.rs"]
 mod author;
 #[path = "../crates/extension-contract/src/tools/catalog.rs"]
@@ -30,12 +34,66 @@ hgs extension check --contracts                      list slot APIs and queries
 hgs extension catalog --help                         build and verify local catalogs
 
 Use a package ID like ember.shift-watch. Redirect stdout to save JSON.
-Use - for one draft or manifest input from stdin. Authoring runs locally without reading the session profile or installing packages.
+Use - for one draft or manifest input from stdin. Authoring commands do not change installed packages.
+
+hgs guide extension-delivery                         delegate signing, publishing and installation
+hgs extension digest FILE                            SHA-256 of exact catalog file bytes
+hgs extension sign CATALOG ...                       sign via an authorized external signer
+hgs extension publish SIGNED ...                     release to a directory or trusted publisher
+hgs extension installed                              show local packages and store revision
+hgs extension install|update|enable|disable ...       apply one exact desktop change
 Exit codes: 0 success, 1 rejected or I/O error, 2 usage, 3 newer slot API required.";
+
+fn deliver(args: &[OsString]) -> delivery::Result<String> {
+    let [cmd, rest @ ..] = args else {
+        return Err(delivery::usage());
+    };
+    if matches!(rest, [flag] if flag=="--help" || flag=="-h") {
+        return Ok(include_str!("agent_guide/extension-delivery.md")
+            .trim_end()
+            .to_owned());
+    }
+    if args.iter().any(|arg| arg.len() > 4096) {
+        return Err(delivery::usage());
+    }
+    let report = match cmd.to_str() {
+        Some("digest") if rest.len() == 1 => delivery::digest(&rest[0])?,
+        Some("sign") => return delivery::sign(rest),
+        Some("publish") => delivery::publish(rest)?,
+        _ => desktop::run(args)?,
+    };
+    Ok(report.to_string())
+}
 
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     // Read one extra argument so excess inputs are rejected, never truncated.
     let args: Vec<_> = args.take(catalog::MAX_ARGS + 2).collect();
+    if matches!(
+        args.first().and_then(|cmd| cmd.to_str()),
+        Some(
+            "digest"
+                | "sign"
+                | "publish"
+                | "installed"
+                | "install"
+                | "update"
+                | "enable"
+                | "disable"
+        )
+    ) {
+        use std::io::Write;
+        return match deliver(&args) {
+            Ok(output) => author::print_output(&output, true),
+            Err(error) => {
+                let _ = writeln!(std::io::stderr().lock(), "{error}");
+                if error["error"] == "usage" {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+        };
+    }
     let output = match args.as_slice() {
         [] => HELP.to_owned(),
         [flag] if flag == "-h" || flag == "--help" || flag == "help" => HELP.to_owned(),

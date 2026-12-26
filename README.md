@@ -129,6 +129,9 @@ or explore the [package format, built-in contracts and lifecycle](docs/extension
 To [work with an AI agent](docs/extension-author.md#work-with-an-ai-agent),
 ask it to start with `hgs guide extension`. The installed CLI lists supported
 queries, builds a manifest and checks permission changes offline.
+With your authorization the agent can also [sign, publish, install and
+activate a release](docs/extension-author.md#delegate-a-release) using
+`hgs guide extension-delivery`.
 
 ### Voice control across agents and devices
 
