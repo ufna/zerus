@@ -261,6 +261,8 @@
   dialog.media-viewer { width: auto; max-width: min(1320px, 96vw); max-height: 96vh; }
   .media-body { display: flex; align-items: center; justify-content: center; min-width: min(640px, 90vw); }
   .media-picture { max-width: min(1280px, 92vw); max-height: min(860px, 76vh); object-fit: contain; image-rendering: auto; }
+  .media-copy-status { color: var(--z-color-text-2); font-size: var(--fs-sm); }
+  .media-copy-status.error { flex-basis: 100%; color: var(--z-color-danger); overflow-wrap: anywhere; }
   .media-broken { padding: 48px 24px; color: var(--z-color-text-3); }
   .media-player { display: flex; flex-direction: column; gap: 10px; width: min(960px, 90vw); }
   .media-video { width: 100%; min-height: 360px; max-height: 70vh; background: #000; border-radius: 6px; }

@@ -2131,6 +2131,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         session_files::session_file_close,
         session_files::media::session_media,
         session_files::media::session_media_external,
+        session_files::media::picture::session_media_copy_image,
         #[cfg(target_os = "linux")]
         session_files::video::session_video_open,
         #[cfg(target_os = "linux")]

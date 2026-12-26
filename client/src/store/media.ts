@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { inTauri, onSessionMedia, sessionMedia, sessionMediaExternal } from "../bridge";
+import { inTauri, onSessionMedia, sessionMedia, sessionMediaCopyImage, sessionMediaExternal } from "../bridge";
 import { mediaKind, mediaName, mediaNote, type MediaAnswer, type MediaKind } from "../ui/sessions/media";
 import { tr } from "../i18n";
 
@@ -12,7 +12,7 @@ import { tr } from "../i18n";
 /** Where a reference resolves: the session's computer, its folder (or the open subagent's) and its machine's name. */
 export interface MediaScope { sessionKey: string; catalogKey?: string; previewMiB?: number; computer: string; cwd: string; machine: string }
 
-export interface MediaTileState extends Partial<MediaAnswer> { state: MediaAnswer["state"] }
+export interface MediaTileState extends Partial<MediaAnswer> { state: MediaAnswer["state"]; stale?: boolean }
 
 /** The viewer's file, titled "<name> — Zerus". */
 export interface MediaViewerFile { url: string; token: string; kind: MediaKind; size: number; name: string; remote: boolean; machine: string }
@@ -51,7 +51,7 @@ function apply(answer: MediaAnswer) {
   if (!asked || answer.state === "loading") return;
   clearTimeout(asked.timeout);
   pending.delete(answer.request);
-  remember(asked.key, answer);
+  remember(asked.key, { ...answer, stale: false });
   if (asked.open) show(answer, asked.scope);
   drain();
 }
@@ -125,13 +125,26 @@ export function previewMedia(scope: MediaScope, href: string) {
 
 export function openMedia(scope: MediaScope, href: string) {
   const known = tiles[keyOf(scope, href)];
-  if (known?.state === "ready" && known.token && known.kind) {
+  if (known?.state === "ready" && !known.stale && known.token && known.kind) {
     show(known as MediaAnswer, scope);
     return;
   }
   if (known?.state === "loading") return;
   remember(keyOf(scope, href), { state: "loading", kind: mediaKind(href) });
   void ask(scope, href, true);
+}
+
+/** Never retry a copy. A changed grant needs a fresh lookup next time
+ * the user opens a tile, including any other tile sharing that token. */
+export async function copyMediaImage(file: MediaViewerFile) {
+  try {
+    await sessionMediaCopyImage(file.token);
+  } catch (error) {
+    if (error === "changed") {
+      for (const key of order) if (tiles[key]?.token === file.token) setTiles(key, "stale", true);
+    }
+    throw error;
+  }
 }
 
 /** "Open in default app", for the viewer's file. */
