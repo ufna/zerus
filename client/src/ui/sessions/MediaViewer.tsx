@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, untrack } from "solid-js";
-import { closeMediaViewer, mediaTile, mediaUrl, mediaViewer, openMedia, openMediaExternally, previewMedia, type MediaScope, type MediaViewerFile } from "../../store/media";
+import { closeMediaViewer, copyMediaImage, mediaTile, mediaUrl, mediaViewer, openMedia, openMediaExternally, previewMedia, type MediaScope, type MediaViewerFile } from "../../store/media";
 import { MEDIA_TILE, mediaClock, mediaFailure, mediaKind, mediaName, mediaNote } from "./media";
 import { attachVideo, previewFrame, type VideoSource } from "./activity-video";
 import { Icon } from "../lib/icons";
@@ -9,7 +9,7 @@ import { tr } from "../../i18n";
 // names, its name on a dark strip and a play mark on a video) and the media
 // viewer (a picture or animation at
 // up to 1280 x 860, or a player with Pause/Play, a position slider and the
-// time; Open in default app; Close). The viewer is an in-app dialog.
+// time). Images copy through the same file grant as the viewer.
 
 function VideoFrame(props: VideoSource & { failed: () => void }) {
   let canvas!: HTMLCanvasElement;
@@ -108,6 +108,33 @@ function Player(props: { file: MediaViewerFile }) {
   );
 }
 
+const copyChord = () => document.documentElement.dataset.platform === "macos" ? "⌘C" : "Ctrl+C";
+
+// A page-level menu would be inert behind the modal viewer. Use the same
+// top layer as a dropdown inside a dialog and keep Escape local to the menu.
+function PictureMenu(p: { x: number; y: number; copy: () => void; close: () => void }) {
+  let layer!: HTMLDialogElement;
+  let menu!: HTMLDivElement;
+  onMount(() => {
+    layer.showModal();
+    menu.style.left = Math.max(8, Math.min(p.x, innerWidth - menu.offsetWidth - 8)) + "px";
+    menu.style.top = Math.max(8, Math.min(p.y, innerHeight - menu.offsetHeight - 8)) + "px";
+    window.addEventListener("blur", p.close);
+    onCleanup(() => { window.removeEventListener("blur", p.close); layer.close(); });
+  });
+  return (
+    <dialog class="dropdown-layer" ref={layer} aria-label={tr("Copy image")}
+      onCancel={(e) => { e.preventDefault(); e.stopPropagation(); p.close(); }}
+      onClick={(e) => { if (e.target === layer) p.close(); }}>
+      <div ref={menu} class="menu" role="menu" data-shortcut-context="none">
+        <button class="menu-item" role="menuitem" onClick={p.copy}>
+          <Icon name="copy" size={14} />{tr("Copy image")}<span class="kbd">{copyChord()}</span>
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 /** The media viewer, an in-app dialog. */
 export function MediaViewerDialog() {
   return (
@@ -115,24 +142,74 @@ export function MediaViewerDialog() {
       {(file) => {
         let dialog: HTMLDialogElement | undefined;
         const [broken, setBroken] = createSignal(false);
+        const picture = file.kind === "image" || file.kind === "animation";
+        const [loaded, setLoaded] = createSignal(false);
+        const [menu, setMenu] = createSignal<{ x: number; y: number }>();
+        const [state, setState] = createSignal<"idle" | "copying" | "copied" | "changed" | "failed">("idle");
+        const ready = () => picture && loaded() && !broken() && state() !== "copying";
+        let reset: ReturnType<typeof setTimeout> | undefined;
+        onCleanup(() => clearTimeout(reset));
+        const copy = async () => {
+          if (!ready() || mediaViewer() !== file) return;
+          setMenu(undefined);
+          clearTimeout(reset);
+          setState("copying");
+          try {
+            await copyMediaImage(file);
+            if (mediaViewer() !== file) return;
+            setState("copied");
+            reset = setTimeout(() => setState("idle"), 1800);
+          } catch (error) {
+            if (mediaViewer() === file) setState(error === "changed" ? "changed" : "failed");
+          }
+        };
+        // Some system Edit menus send a copy event directly. Leave selected
+        // text alone and consume the key before it can also dispatch copy.
+        const shortcut = (e: KeyboardEvent | ClipboardEvent) => {
+          if (!picture || e.defaultPrevented) return;
+          if ("key" in e && (e.isComposing || e.altKey || e.shiftKey || e.metaKey === e.ctrlKey ||
+              (e.code !== "KeyC" && e.key.toLowerCase() !== "c"))) return;
+          const selection = document.getSelection();
+          if (selection && !selection.isCollapsed && dialog?.contains(selection.anchorNode)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!("repeat" in e && e.repeat)) void copy();
+        };
         const previous = document.activeElement;
         onMount(() => dialog?.showModal());
         onCleanup(() => { dialog?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); });
         const title = () => tr("%1 — Zerus", file.name);
         return (
-          <dialog class="dlg media-viewer" ref={dialog} aria-label={title()} data-kind={file.kind}
+          <dialog class="dlg media-viewer" ref={dialog} aria-label={title()} data-kind={file.kind} onKeyDown={shortcut} onCopy={shortcut}
             onCancel={(event) => { event.preventDefault(); closeMediaViewer(); }} onClose={() => { if (mediaViewer() === file) closeMediaViewer(); }}>
             <div class="dlg-head"><Icon name={file.kind === "video" ? "video" : "image"} size={18} class="accent" /><h2 class="ell">{title()}</h2><span class="grow" />
               <button class="icon-btn" aria-label={tr("Close")} onClick={closeMediaViewer}><Icon name="x" size={16} /></button></div>
             <div class="dlg-body media-body">
               <Show when={file.kind === "video"} fallback={
                 <Show when={!broken()} fallback={<div class="media-broken">{tr("This picture cannot be shown.")}</div>}>
-                  <img class="media-picture" src={file.url} alt={file.name} draggable={false} onError={() => setBroken(true)} />
+                  <img class="media-picture" src={file.url} alt={file.name} draggable={false}
+                    onLoad={() => setLoaded(true)} onError={() => { setMenu(undefined); setBroken(true); }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (ready()) setMenu({ x: e.clientX, y: e.clientY });
+                    }} />
                 </Show>
               }><Player file={file} /></Show>
             </div>
+            <Show when={menu()} keyed>
+              {(point) => <PictureMenu x={point.x} y={point.y} copy={copy} close={() => setMenu(undefined)} />}
+            </Show>
             <div class="dlg-foot">
-              <span class="grow" />
+              <span class="grow media-copy-status" classList={{ ell: state() === "copied", error: state() === "changed" || state() === "failed" }} role="status">
+                {state() === "copied" ? tr("Copied") : state() === "changed" ? tr("The image changed or is no longer available. Reopen it and try again.")
+                  : state() === "failed" ? tr("Could not copy the image.") : ""}
+              </span>
+              <Show when={picture}>
+                <button class="btn" data-media-copy title={tr("Copy image") + " (" + copyChord() + ")"} disabled={!ready()} onClick={copy}>
+                  <Icon name={state() === "copied" ? "check" : "copy"} size={14} />{tr("Copy image")}
+                </button>
+              </Show>
               <button class="btn" data-media-external onClick={() => openMediaExternally(file)}>{tr("Open in default app")}</button>
               <button class="btn primary" onClick={closeMediaViewer}>{tr("Close")}</button>
             </div>

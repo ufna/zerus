@@ -3465,6 +3465,12 @@ reading remote content. A larger file or an unverified size offers **Download**.
 That action retrieves the complete file into the same cache and opens the viewer.
 An existing local copy needs no network transfer.
 
+Open a picture and choose **Copy image** in the footer or the picture's
+right-click menu. Ctrl+C (⌘C on Mac) also copies the open picture. The
+clipboard receives the original pixel dimensions, up to 32 megapixels,
+with the first frame for animations. Copy uses the local or downloaded
+file already granted to the viewer. If it changed, reopen the preview.
+
 On Linux the built-in viewer plays local and downloaded videos over 64 MiB
 too. Zerus streams from disk in 64 KiB blocks through a temporary address
 on `127.0.0.1` for each preview or player. The address grants access only to

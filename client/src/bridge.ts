@@ -1432,6 +1432,7 @@ export const onSessionFileNotice = (listener: (notice: { text: string; warn: boo
 /** A picture, animation or video an agent names (src-tauri session_files/media.rs). */
 export const sessionMedia = (request: number, computer: string, href: string, key: string, open: boolean) =>
   desktop<import("./ui/sessions/media").MediaAnswer>("session_media", { request, computer, href, key, open });
+export const sessionMediaCopyImage = (token: string) => desktop<void>("session_media_copy_image", { token });
 export const sessionMediaExternal = (token: string) => desktop<void>("session_media_external", { token });
 export const sessionVideoOpen = (token: string) => desktop<{ port: number; id: string } | null>("session_video_open", { token });
 export const sessionVideoControl = (id: string, action: "read" | "play" | "hold" | "close", duration: number, position: number) =>

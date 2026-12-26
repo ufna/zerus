@@ -6,6 +6,8 @@
 use super::*;
 use std::collections::VecDeque;
 
+pub mod picture;
+
 /// Whole-file previews are capped. Linux video frames use the streaming route.
 pub const PREVIEW_LIMIT: u64 = 64 * 1024 * 1024;
 /// Tokens kept at once; the oldest goes first.
@@ -46,6 +48,7 @@ pub struct Grants {
 struct Grant {
     path: PathBuf,
     remote: bool,
+    picture: Option<picture::Version>,
     #[cfg(target_os = "linux")]
     video: Option<video::Identity>,
 }
@@ -130,6 +133,8 @@ pub fn local_answer(
     let token = lock(grants).grant(Grant {
         path: path.to_path_buf(),
         remote,
+        picture: matches!(kind, Kind::Image | Kind::Animation)
+            .then(|| picture::Version::from(&metadata)),
         #[cfg(target_os = "linux")]
         video: streaming.then(|| video::Identity::from(&metadata)),
     });
@@ -335,6 +340,7 @@ mod tests {
         let picture = |path: &str| Grant {
             path: PathBuf::from(path),
             remote: false,
+            picture: None,
             #[cfg(target_os = "linux")]
             video: None,
         };
