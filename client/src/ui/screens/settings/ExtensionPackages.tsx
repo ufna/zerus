@@ -6,7 +6,7 @@ import { comparePackage, matchesPackage, type ProfilePackage } from "../../../ex
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
-import { EditionDetails, PublisherKey, RepositoryNotice, WithdrawalNote } from "./CatalogFile";
+import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote } from "./CatalogFile";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
@@ -289,10 +289,11 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
             <p>{tr("Replacing installed version %1", v())}</p>}</Show>
           <Details item={r().item} />
           <Show when={r().publisherKey}>{key => <div class="ec-publisher">
-            <Show when={r().change.proof?.repository}>
+            <Show when={r().change.proof} keyed>{proof => proof.repository && <>
               <strong>{tr("Local test repository")}</strong>
+              <SourceFingerprint value={proof.repositorySource} saved={proof.repositorySaved} />
               <RepositoryNotice />
-            </Show>
+            </>}</Show>
             <PublisherKey value={key()} />
             <Show when={r().edition}>{edition => <EditionDetails edition={edition()} />}</Show>
             <Show when={r().publisherSequence && r().change.action === "rollback"}>

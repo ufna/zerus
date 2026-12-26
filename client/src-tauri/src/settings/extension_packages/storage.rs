@@ -11,6 +11,7 @@ use zerus_client_core::fsx;
 #[derive(Clone)]
 pub struct Packages {
     path: PathBuf,
+    repository: PathBuf,
 }
 
 // The checksum covers activation and rollback state too. It detects accidental
@@ -131,7 +132,18 @@ impl Packages {
         };
         Self {
             path: dir.join(name),
+            repository: dir.join(if replay {
+                "extension-repository-replay-v1"
+            } else {
+                "extension-repository-v1"
+            }),
         }
+    }
+
+    pub(super) fn repository_store(&self) -> zerus_extension_repository::Result<&Path> {
+        self.directory()
+            .map_err(|_| zerus_extension_repository::Error::Storage)?;
+        Ok(&self.repository)
     }
 
     fn directory(&self) -> Result<()> {
@@ -201,7 +213,8 @@ impl Packages {
 
     pub(super) fn change(&self, change: Change) -> Result<Snapshot> {
         let publisher = change.verified_publisher()?;
-        let _review = change.recheck_repository(super::refresh_repository)?;
+        let _review = change
+            .recheck_repository(|source, saved| super::repository::recheck(self, source, saved))?;
         let _guard = self.writer()?;
         let mut snapshot = self.read()?;
         snapshot.apply(change, publisher)?;

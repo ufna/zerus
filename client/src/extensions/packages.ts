@@ -33,7 +33,12 @@ export interface InstalledPackage extends PackagePreview {
   publisherSequence?: number;
 }
 export interface PackageSnapshot { revision: number; packages: InstalledPackage[] }
-export type CatalogProof = { text: string; publicKey: string; repository?: true };
+export type RepositoryProof = {
+  text: string; publicKey: string; repository: true; repositorySource: string; repositorySaved: boolean;
+};
+export type CatalogProof = RepositoryProof | {
+  text: string; publicKey: string; repository?: never; repositorySource?: never; repositorySaved?: never;
+};
 export type PackageChange = { id: string; revision: number } & (
   | { action: "install"; text: string; digest: string; proof?: CatalogProof }
   | { action: "update"; text: string; digest: string; current: string; proof?: CatalogProof; acceptNextKey?: string }

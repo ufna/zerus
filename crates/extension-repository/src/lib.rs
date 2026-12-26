@@ -1,4 +1,5 @@
 //! Fixed-source repository verification. No package installation authority.
+mod local;
 mod metadata;
 use serde::Serialize;
 
@@ -13,6 +14,7 @@ pub enum Error {
     Download,
     Storage,
     Busy,
+    Changed,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -54,36 +56,22 @@ pub struct Client {
 pub struct Review {
     pub text: String,
     pub public_key: String,
+    pub source: String,
+    pub saved: bool,
     #[serde(skip)]
     _writer: File,
+    #[serde(skip)]
+    _store: Option<File>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    pub source: String,
+    pub last_accepted: u32,
 }
 
 impl Client {
-    /// Desktop entry point. No connection parameters come from the renderer.
-    pub fn refresh_local(home: &Path) -> Result<Review> {
-        let start = Self::local(home)?;
-        let review = start.refresh()?;
-        let current = Self::local(home)?;
-        if current.source != start.source || current.port != start.port {
-            return Err(Error::Unavailable);
-        }
-        Ok(review)
-    }
-
-    fn local(home: &Path) -> Result<Self> {
-        let dir = home.join(".zerus-extension-lab");
-        storage::private_directory(&dir).map_err(|_| Error::Unavailable)?;
-        let bytes = storage::read(&dir.join("connection.json"), MAX_CONNECTION)
-            .map_err(|_| Error::Unavailable)?;
-        let mut client = Self::from_config(&dir, &bytes)?;
-        client.cache = dir.join(format!(
-            "session-{}",
-            hex::encode(Sha256::digest(&client.bootstrap))
-        ));
-        storage::private_directory(&client.cache).map_err(|_| Error::Unavailable)?;
-        Ok(client)
-    }
-
     /// The caller provides a private directory and independent trust anchors.
     pub fn from_config(cache: &Path, bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_CONNECTION
@@ -125,6 +113,22 @@ impl Client {
     /// failing a target check must not make an older timestamp admissible.
     pub fn refresh(&self) -> Result<Review> {
         let (writer, mut state) = State::writer(&self.cache, self.source)?;
+        let text = self.verify(&mut state, &self.cache)?;
+        Ok(self.review(text, false, writer))
+    }
+
+    fn review(&self, text: String, saved: bool, writer: File) -> Review {
+        Review {
+            text,
+            public_key: self.publisher_key.clone(),
+            source: hex::encode(self.source),
+            saved,
+            _writer: writer,
+            _store: None,
+        }
+    }
+
+    fn verify(&self, state: &mut State, dir: &Path) -> Result<String> {
         let mut session = Session::new(self.port)?;
         let previous = state.history.clone();
         let result = metadata::resolve(&mut state.history, &self.bootstrap, &mut |path| {
@@ -137,7 +141,7 @@ impl Client {
             })
         });
         if state.history != previous {
-            state.save(&self.cache)?;
+            state.save(dir)?;
         }
         let target = result?;
         if target.length == 0 || target.length > MAX_CATALOG_BYTES {
@@ -163,12 +167,8 @@ impl Client {
             .is_none_or(|p| p.sequence != edition.sequence)
         {
             state.accept(edition.sequence, target.sha256);
-            state.save(&self.cache)?;
+            state.save(dir)?;
         }
-        Ok(Review {
-            text,
-            public_key: self.publisher_key.clone(),
-            _writer: writer,
-        })
+        Ok(text)
     }
 }

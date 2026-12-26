@@ -1,11 +1,13 @@
 //! Reviewed, data-only local packages. The only installation input is the JSON
 //! text reviewed by the person. Applying it never invokes a provider or task.
 mod kit;
+mod repository;
 mod retained;
 mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use repository::*;
 pub use retained::*;
 use serde::{Deserialize, Serialize};
 pub use storage::Packages;
@@ -15,7 +17,6 @@ use zerus_extension_contract::{
     verify_signed_catalog, Catalog, CatalogEdition, Error as ContractError, Manifest, Preview,
     MAX_BYTES as LIMIT, MAX_CATALOG_BYTES, MAX_ID_BYTES,
 };
-use zerus_extension_repository::{Client as Repository, Error as RepositoryError, Review};
 
 const MAX_PACKAGES: usize = 16;
 const MAX_REVISION: u64 = (1 << 53) - 1;
@@ -100,6 +101,8 @@ struct CatalogProof {
     public_key: String,
     #[serde(default)]
     repository: bool,
+    repository_source: Option<String>,
+    repository_saved: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,22 +131,6 @@ fn check_time(edition: Option<&CatalogEdition>) -> Result<()> {
 }
 
 impl Change {
-    // Keep the repository writer through the local commit. No package
-    // writer is held while a mirror is slow or unavailable.
-    fn recheck_repository(
-        &self,
-        refresh: impl FnOnce() -> std::result::Result<Review, RepositoryError>,
-    ) -> Result<Option<Review>> {
-        let Some(proof) = self.proof.as_ref().filter(|proof| proof.repository) else {
-            return Ok(None);
-        };
-        let current = refresh().map_err(|_| Error::Repository)?;
-        if current.text != proof.text || current.public_key != proof.public_key {
-            return Err(Error::Repository);
-        }
-        Ok(Some(current))
-    }
-
     // Preview has no authority to install anything. Recheck the envelope
     // against the candidate's exact ID and digest before taking the store lock.
     fn verified_publisher(&self) -> Result<Option<Publisher>> {
@@ -341,23 +328,6 @@ fn verify_catalog(text: &str, public_key: &str) -> Result<SignedPreview> {
     Ok(SignedPreview { catalog, edition })
 }
 
-fn refresh_repository() -> std::result::Result<Review, RepositoryError> {
-    let home = std::env::home_dir().ok_or(RepositoryError::Unavailable)?;
-    Repository::refresh_local(&home)
-}
-
-// No host, port, path, key or trust configuration is accepted from IPC.
-#[tauri::command]
-pub async fn extension_repository_preview() -> std::result::Result<Review, RepositoryError> {
-    let permit = WORK.try_acquire().map_err(|_| RepositoryError::Busy)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _permit = permit;
-        refresh_repository()
-    })
-    .await
-    .map_err(|_| RepositoryError::Storage)?
-}
-
 #[tauri::command]
 pub async fn extension_package_change(
     app: AppHandle,
@@ -369,10 +339,11 @@ pub async fn extension_package_change(
             .accept_next_key
             .as_ref()
             .is_some_and(|s| s.len() > 64)
-        || change
-            .proof
-            .as_ref()
-            .is_some_and(|p| p.text.len() > MAX_CATALOG_BYTES || p.public_key.len() > 64)
+        || change.proof.as_ref().is_some_and(|p| {
+            p.text.len() > MAX_CATALOG_BYTES
+                || p.public_key.len() > 64
+                || p.repository_source.as_ref().is_some_and(|s| s.len() > 64)
+        })
         || change.id.len() > MAX_ID_BYTES
         || change
             .digest

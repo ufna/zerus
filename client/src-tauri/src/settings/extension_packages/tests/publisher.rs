@@ -2,6 +2,7 @@ use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use std::fmt::Write as _;
 use zerus_extension_contract::SignedCatalog;
+use zerus_extension_repository::Error as RepositoryError;
 
 const PACKAGE: &str = "orbit.fleet-review";
 
@@ -40,20 +41,46 @@ fn repository_confirmation_requires_a_fresh_review_but_file_import_stays_offline
     let mut request = signed(&EXAMPLE.replace(ID, PACKAGE), 0, None, 1);
     let file: Change = serde_json::from_value(request.clone()).unwrap();
     assert!(file
-        .recheck_repository(|| panic!("unexpected fetch"))
+        .recheck_repository(|_, _| panic!("unexpected fetch"))
         .unwrap()
         .is_none());
 
+    let source = "ac".repeat(32);
+    for marker in [
+        json!({"repository": true}),
+        json!({"repository": true, "repositorySource": source}),
+        json!({"repository": true, "repositorySource": "bad", "repositorySaved": false}),
+        json!({"repositorySource": source, "repositorySaved": true}),
+    ] {
+        let mut invalid = request.clone();
+        invalid["proof"]
+            .as_object_mut()
+            .unwrap()
+            .extend(marker.as_object().unwrap().clone());
+        let change: Change = serde_json::from_value(invalid).unwrap();
+        assert!(matches!(
+            change.recheck_repository(|_, _| panic!("malformed proof fetched")),
+            Err(Error::Repository)
+        ));
+    }
+
     request["proof"]["repository"] = json!(true);
+    request["proof"]["repositorySource"] = json!(source);
+    request["proof"]["repositorySaved"] = json!(false);
     let change: Change = serde_json::from_value(request).unwrap();
     assert!(change.verified_publisher().unwrap().is_some());
     for failure in [
         RepositoryError::Unavailable,
         RepositoryError::Delegation,
         RepositoryError::Busy,
+        RepositoryError::Changed,
     ] {
         assert!(matches!(
-            change.recheck_repository(|| Err(failure)),
+            change.recheck_repository(|actual, saved| {
+                assert_eq!(actual, source);
+                assert!(!saved);
+                Err(failure)
+            }),
             Err(Error::Repository)
         ));
     }

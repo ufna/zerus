@@ -43,6 +43,8 @@ its own private state. Each row adds a `native` result. The refusal stage,
 last accepted edition and target request decision must agree. Request
 counts can differ because Rust fetches all current roles on each check.
 The desktop and the comparison driver use the same Rust client.
+Compare mode also builds the `repository-session` example and tests
+remembering and forgetting a source across separate native processes.
 
 The client uses the prerelease
 [rust-tuf Database](https://docs.rs/tuf/0.3.0-beta14/tuf/database/struct.Database.html)
@@ -63,13 +65,17 @@ bash crates/extension-contract/repository-lab/run.sh serve
 The interactive fixture writes a private `~/.zerus-extension-lab/connection.json`
 with the bootstrap root, publisher public key and local port. Run the server
 and desktop under the same account. The test trusts that account and the
-fixture. Other programs under that account can replace local files. The
-checkpoint checksum detects corruption, not deliberate local modification.
-The desktop reads the descriptor only on explicit checks, with no Python
-runtime or persistent source enrollment.
+fixture. Other programs under that account can replace local files.
+Checksums detect accidental corruption. The desktop reads the descriptor
+only on explicit checks. Running the server never enrolls a source.
 
 Open [the test repository](../../../docs/extensions.md#try-the-local-test-repository)
-when the server reports `ready`. Commands are single lines.
+when the server reports `ready`. Compare its full `source` value with the
+desktop before remembering a source. This fingerprint is the lowercase
+hex SHA-256 digest of the original bootstrap bytes followed by the
+publisher's 64 ASCII hex characters. It stays constant through a root
+rotation and a change of port. Each command is a single line. Both server
+modes report JSON lines with `status`, `source`, `edition` and `revoked`.
 
 | Command | Effect |
 | --- | --- |
@@ -79,11 +85,65 @@ when the server reports `ready`. Commands are single lines.
 | `restore` | Republish the current edition with its delegation and intact bytes. |
 | `quit` | Stop the server and clean up its descriptor and idle state. |
 
-Each run creates a new key and cache directory. A writer holds a nonblocking
+Each `serve` run creates a new key and cache directory. A writer holds a nonblocking
 lock through verification and, on confirmation, through the local package
 commit. Cleanup leaves busy directories and unknown files alone. If a
 crash leaves a descriptor behind, inspect it and verify that the previous
 server has exited before moving it aside. A second server cannot overwrite it.
+
+## Restart with the same publisher
+
+```sh
+bash crates/extension-contract/repository-lab/run.sh serve-saved
+```
+
+Use this mode to check a remembered source after quitting and reopening
+the fixture. It uses the same connection file as `serve`, so stop any
+running fixture first. The first run signs four releases in memory.
+Only the signed public data, publisher public key and a checksum are saved.
+The single bundle is capped at 128 KiB, has mode 0600 and lives under
+`~/.zerus-extension-fixture/` with mode 0700. The private signing keys
+are discarded after generation. Each durable command renames the bundle
+under an exclusive lock. Its contents stay identical.
+
+1. Start at edition 40. Check the source fingerprint and choose whether
+   to remember it in the desktop.
+2. Enter `update`. Check edition 41 and the rotated root. Enter `quit`
+   and run the same command again. The new port serves edition 41 with
+   the original source fingerprint.
+3. Enter `replay` to offer the original release temporarily. A client
+   that already verified edition 41 should reject the older metadata.
+   Enter `restore` to return to the saved stage.
+4. Enter `revoke`. Check the missing delegation. Even after a restart,
+   the delegation stays revoked until you enter `restore`. This last
+   durable step reauthorizes edition 41 with newer metadata.
+
+The durable sequence runs once, in order. An out-of-order command reports
+`error` and leaves the saved stage unchanged. The temporary faults
+`cut`, `tamper` and `replay` never change the saved stage. The first
+`restore` after a fault clears the fault, preserving any saved revocation.
+Restarting during a fault also returns to the saved stage.
+
+### Expiry and recovery
+
+The saved fixture expires **12 hours after edition 40's signed issue
+time**. This time includes a one-minute allowance for clock skew.
+Expiry stops a running fixture or refuses startup with
+`{"status":"error","reason":"expired"}`. A corrupt, incomplete, linked
+or unsafe bundle also blocks startup. The server never renews keys or
+resets the saved stage automatically.
+
+To start over, quit the fixture and verify that no other fixture is
+running. Inspect `~/.zerus-extension-fixture/` and move that directory
+aside under an unused name. If a crash also left a descriptor in
+`~/.zerus-extension-lab/`, inspect it and its matching
+`session-<SHA-256 of bootstrap bytes>` directory. Only after confirming
+no check or installation still holds the writer lock, move these stale
+fixture entries aside. Keep the desktop's saved history separate.
+If you previously remembered the old source, use the desktop's forget
+action for that exact fingerprint. Run `serve-saved` again, compare
+the new fingerprint and explicitly choose whether to remember it.
+Existing installations retain their own publisher pins.
 
 ## What the rehearsal checks
 
