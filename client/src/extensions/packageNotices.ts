@@ -17,6 +17,7 @@ function result(action: PackageChange["action"]) {
     case "enable": return tr("Package enabled.");
     case "disable": return tr("Package disabled.");
     case "remove": return tr("Package removed.");
+    case "remember": return tr("Withdrawal warning saved on this device.");
   }
 }
 

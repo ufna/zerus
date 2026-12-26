@@ -10,6 +10,7 @@ import * as bridge from "../../../bridge";
 import { catalogPackageFor, extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import activity from "../../../extensions/examples/activity.json";
 import groups from "../../../extensions/examples/activity-groups.json";
+import outcomes from "../../../../../crates/extension-contract/examples/tool-outcomes.json";
 import mixed from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -604,6 +605,18 @@ it("reviews each group and event kind before installation and leaves custom coun
   ]);
 });
 
+it("explains the tool rate and warns before installing a newer display format", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  write(JSON.stringify(outcomes));
+  ipc.invoke.mockResolvedValueOnce({ manifest: outcomes, digest: grouped.digest });
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("dialog .pkg-rules dd")?.textContent).toBe("Tool failure rate"));
+  expect(host.querySelector(".pkg-version-warning")?.textContent).toContain("side panel API 1.3");
+  expect(host.querySelector(".pkg-details")?.textContent).toContain("excludes starts and other events");
+  expect(mutations).toEqual([]);
+});
+
 it("shows counts and bars separately for two packages that share the groups position", async () => {
   const alternate = {
     ...groups, id: "studio.counts", contributes: groups.contributes.map(c => ({ ...c, rules: { ...c.rules, display: "counts" } })),
@@ -823,4 +836,20 @@ it("filters packages and native adapters without re-reading, re-subscribing or c
   expect(ipc.invoke).toHaveBeenCalledOnce();
   expect(ipc.invoke.mock.calls[0][0]).toBe("extension_packages_list");
   expect(packages.diagnostics().viewers).toBe(1);
+});
+
+it("shows the ordered permissions derived by native preview and never echoes arbitrary error fields", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  write("invalid");
+  const permissions = ["activity.groups.render/1", "sessions.view.render/1"];
+  ipc.invoke.mockRejectedValueOnce({ permissions });
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("[role=alert]")?.textContent).toContain(JSON.stringify(permissions)));
+  write("invalid");
+  ipc.invoke.mockRejectedValueOnce({ permissions: ["private source text"] });
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("[role=alert]")?.textContent).toContain("Could not verify"));
+  expect(host.textContent).not.toContain("private source text");
+  expect(mutations).toEqual([]);
 });

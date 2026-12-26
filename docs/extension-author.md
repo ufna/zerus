@@ -105,6 +105,26 @@ Import the signed catalog, review the offer and enable it separately. Check
 the layout and reapply preferences as needed. There is no automatic trust,
 settings or rollback transfer. See [signed catalogs](extensions.md#verify-a-signed-catalog).
 
+## Show the share of failed tool calls
+
+Try the [tool outcomes example](../crates/extension-contract/examples/tool-outcomes.json)
+with `hgs extension preview`. Or generate your own file with
+`hgs extension init ember.outcomes inspector > outcomes.json`. In the
+`activity.groups/1` contribution change `rules.display` from `bars` to
+`percentage`. Keep the two groups, one containing only `PostToolUse` and
+one containing only `PostToolUseFailure`.
+
+Run `hgs extension preview outcomes.json`. Look for `failurePercent`
+in the first example. Two successes, one failure and seven other events
+give 33.3%. Group names and order do not affect the calculation.
+In **Plan & agents → Activity groups**, the live rate uses the latest
+256 loaded positions and is unavailable when neither group has an event.
+
+This display requires session inspector 1.3 and uses the existing
+`activity.groups.render/1` permission. To support inspector 1.2, use
+`counts` and keep the two totals separate. Bars use all eligible events
+as their denominator.
+
 ## Share an offline catalog
 
 ```sh
@@ -126,12 +146,14 @@ for offline signing and key changes. Never submit a private key.
 
 ## Propose a listing or a new API
 
-Use the [extension PR template](../.github/PULL_REQUEST_TEMPLATE/extension.md)
+Use the [extension PR template](PULL_REQUEST_TEMPLATE/extension.md)
 and [review process](../CONTRIBUTING.md#extension-submissions).
 For a listing, include your source files and reproducible
-[catalog release](../catalog/README.md). For an API request, describe a
-result the current queries cannot express. For example, a tool failure
-percentage needs separate success and failure counts over the same window,
-an unavailable value when both are zero, and visible coverage when truncated.
+[catalog release](../catalog/README.md). For an update, attach the output
+of `hgs extension diff OLD NEW` and explain why each new permission is needed.
+
+For an API request, describe a result the current queries cannot express.
+For example, to compare two periods, specify the time windows, which events
+to count and what to show when a window is empty or incomplete.
 A proposal grants no new access. Keep using supported queries until the host
 publishes the new contract.

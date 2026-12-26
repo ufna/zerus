@@ -79,6 +79,7 @@ import * as packages from "../../extensions/packages";
 import * as activityCounts from "../../extensions/activityBreakdown";
 import activityExample from "../../extensions/examples/activity.json";
 import groupsExample from "../../extensions/examples/activity-groups.json";
+import outcomeExample from "../../../../crates/extension-contract/examples/tool-outcomes.json";
 import inspectorExample from "../../extensions/examples/inspector.json";
 import * as inspectorData from "./inspector-data";
 import { composer } from "../../store/composer";
@@ -543,6 +544,37 @@ it("shares one scan of the granted Activity window across counts and groups, inc
   expect(card()!.textContent).toContain("Last 256 entries only");
   expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
   expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
+});
+
+it("limits tool failure rates to the same current and identity-checked Activity window", async () => {
+  const { key, install, publish } = await packageSession();
+  const result = () => [...host.querySelectorAll(".ipkg-outcomes dd")].map(el => el.textContent);
+  const replace = (events: unknown[]) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "replace", payload: { events },
+  }]);
+  const follows = vi.mocked(bridge.activityPort.follow).mock.calls.length;
+  const reads = vi.mocked(bridge.inspectSession).mock.calls.length;
+  install([outcomeExample as packages.PackageManifest]);
+  publish();
+  replace([]);
+  expect(result()).toEqual(["Unavailable", "0", "0"]);
+  replace([
+    { seq: 1, type: "PostToolUse", inherited_from: "parent" },
+    { seq: 2, type: "PostToolUseFailure", conversation_id: "other" },
+    { seq: 3, type: "PostToolUseFailure", run_id: "wrong" },
+    { seq: 4, type: "PreToolUse" }, { seq: 5, type: "PostToolUse" }, { seq: 6, type: "PostToolUseFailure" },
+  ]);
+  expect(result()).toEqual(["50.0%", "1", "1"]);
+  expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
+  expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
+  // Publishing a stale identity can itself trigger the host's normal
+  // reinspection. The rate must disappear until a verified match returns.
+  publish({ conversation_id: "stale" });
+  expect(result()).toEqual([]);
+  publish();
+  expect(result()).toEqual(["50.0%", "1", "1"]);
+  install([]);
+  expect(result()).toEqual([]);
 });
 
 it("keeps local history available after Clear and with only inherited events, without reading a report", async () => {

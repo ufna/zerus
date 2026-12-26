@@ -31,7 +31,7 @@ import { openFilterAccounts } from "../../store/accountFilters";
 import { sessionUsageView } from "./session-usage-ui";
 import { planOrder, type PlanPart } from "../../extensions/layouts";
 import { useInspectorPackages } from "../../extensions/inspectorPackages";
-import { activityBreakdown, activityHistogram } from "../../extensions/activityBreakdown";
+import { ACTIVITY_WINDOW_LIMIT, activityBreakdown, activityHistogram } from "../../extensions/activityBreakdown";
 import { messageRole } from "./transcript";
 import { PackageActivity } from "./PackageActivity";
 import { PackageGroups } from "./PackageGroups";
@@ -148,6 +148,9 @@ function PlanAgents() {
     const scope = activityScope();
     if (!scope) return;
     const events = activity.events();
+    // Keep a verified empty selection distinct from a missing observation.
+    // A rate with no tool outcomes is unavailable, even when every loaded
+    // entry was excluded. Never seek older events to obtain a denominator.
     return activityHistogram(events.length, index => {
       const event = events[index];
       if (!event || event.inherited_from !== undefined ||
@@ -157,7 +160,7 @@ function PlanAgents() {
       // distinction as Activity without passing a message to the processor.
       if (event.type === "Stop" && messageRole(event) === "assistant") return "AgentMessage";
       return event.type;
-    });
+    }) ?? { total: 0, byKind: new Map<string, number>(), truncated: events.length > ACTIVITY_WINDOW_LIMIT };
   });
   const progress = () => {
     const data = observed("task_lists");

@@ -1,4 +1,10 @@
-import { tr } from "../i18n";
+import { tr, trNoop } from "../i18n";
+import type { ActivityRules } from "./activityRules";
+
+export const activityDisplayNames = {
+  bars: trNoop("Bars"), counts: trNoop("Counts"), percentage: trNoop("Tool failure rate"),
+} satisfies Record<ActivityRules["display"], string>;
+export const toolFailureExplanation = trNoop("The rate counts failed tool calls among successful and failed calls in this window. It excludes starts and other events.");
 
 // One inert table serves review, search, ordering and card rendering.
 // The native contract separately checks each slot, query and permission.

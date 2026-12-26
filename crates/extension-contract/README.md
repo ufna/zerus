@@ -142,20 +142,22 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 `--contracts` prints a JSON array with each `slot`, its supported `minor`
 and its `queries`. Each query lists the first minor that supports it
 (`since`) and its exact `permission`. Overview metrics and the Background
-view currently support 1.0. The inspector supports 1.2. Progress and
+view currently support 1.0. The inspector supports 1.3. Progress and
 subagents require 1.0, Activity breakdown 1.1 and Activity groups 1.2.
+The grouped tool failure percentage requires inspector 1.3.
 
 `--compatibility` accepts a file path or `-`. It reports each contributed
 slot once, in first-use order. The Activity example prints
-`[{"slot":"session.inspector/1","required":1,"supported":2}]` and exits
+`[{"slot":"session.inspector/1","required":1,"supported":3}]` and exits
 with status 0. If a valid declaration requires a newer minor, it prints
 the entire array to stdout and exits **3** with empty stderr. Ordinary
 `check` and installation reject that package as `incompatible`. Unknown
 majors, invalid queries and incorrect permissions still fail inspection.
 
 **Omit `requires.minimum` unless needed.** The checker already takes the
-highest `since` among the queries on each slot. To require a higher
-minor explicitly, add `"minimum":[{"slot":"session.inspector/1","minor":2}]`
+highest requirement among the queries and display modes on each slot.
+To require a higher minor explicitly, add
+`"minimum":[{"slot":"session.inspector/1","minor":2}]`
 inside `requires` in the Activity example. That raises its requirement to
 1.2. A lower declaration cannot weaken the query requirement. Use a
 nonempty array of contributed slots, each at most once in first-use
@@ -174,9 +176,11 @@ counts messages, tool events and errors. Its `events` contribution has a
 `rules` object. Only `activity.groups/1` accepts this field and it is
 required for that query. Omit it entirely for every other query.
 
-* Set `display` to `bars` or `counts`.
-* List 1–4 objects in `groups`, in display order. Zerus uses each group's
-  unique `id` as its label. Follow the contribution ID rules. Supply a
+* Set `display` to `bars` or `counts` for general grouping. The
+  `percentage` mode below accepts only the tool outcome pair.
+* List 1–4 objects in `groups`. For bars and counts, Zerus follows the
+  declared order and uses each group's unique `id` as its label.
+  Follow the contribution ID rules. Supply a
   `kinds` array with 1–8 entries and use each kind at most once across
   the contribution.
 * Use the exact names from the [event kind list](../../client/src/extensions/activity-kinds.json).
@@ -195,6 +199,33 @@ started by the person on the owning computer. The host applies the same
 rules to bounded pages and counts ungrouped events separately. No new
 manifest fields or permissions are needed. To test a manifest without
 installing it, use the [local CLI](../../docs/analytics.md#count-retained-events-with-a-package).
+
+### Show the percentage of tool outcomes that failed
+
+The [tool outcomes example](examples/tool-outcomes.json) uses the same
+`activity.groups.render/1` permission. Set `rules.display` to `percentage`
+and declare exactly two groups, one for `PostToolUse` and one for
+`PostToolUseFailure`. Each group has a single kind. Zerus labels the
+live counts by kind regardless of group IDs or order.
+The checker derives inspector 1.3 even if
+the manifest omits its minimum or declares a lower one.
+
+```sh
+hgs extension preview crates/extension-contract/examples/tool-outcomes.json
+```
+
+In the synthetic example, two successes and one failure give
+`failurePercent` of 33.3. Seven other events, including tool starts, are
+outside the denominator. The inspector uses only the verified loaded
+window described above. It shows the two counts and rounds
+`100 × failures / (successes + failures)` to one decimal, with ties
+rounded up. No outcomes means the percentage is unavailable. Each
+observation counts one outcome event. Multiple events may belong to a
+single command or build.
+
+Before returning to an older desktop that does not recognize this
+display mode, remove packages containing it in the current or rollback
+copy, including disabled ones. Older readers reject the unknown rules.
 
 ## Compare fingerprints
 
@@ -226,6 +257,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6 \
   client/src/extensions/examples/activity-groups.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d \
+  crates/extension-contract/examples/tool-outcomes.json
 ```
 
 ## Share an offline catalog
@@ -531,7 +566,8 @@ cargo run --offline --locked --quiet --manifest-path "$crate/Cargo.toml" --examp
 
 This example is unsigned. The trial also exercised signature, expiry,
 withdrawal, handover and replay checks with disposable keys. It supplied
-no human endorsement or permanent publisher identity. A request to
-compare failure rates exposed a missing operation in the group rules.
-See the [separate experiment](../extension-wasm-lab/README.md) for a
-limited aggregate protocol. Do not put Wasm in a package.
+no human endorsement or permanent publisher identity. The request to
+compare failure rates led to the host-computed
+[tool failure percentage](#show-the-percentage-of-tool-outcomes-that-failed)
+in inspector 1.3. See the [separate experiment](../extension-wasm-lab/README.md)
+for a limited aggregate protocol. Do not put Wasm in a package.

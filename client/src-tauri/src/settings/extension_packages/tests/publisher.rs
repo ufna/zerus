@@ -227,6 +227,20 @@ fn edition_request(
     sequence: u32,
     issued_at: u64,
 ) -> Value {
+    let mut request = package(text, revision, current);
+    let entry = Preview::parse(text).unwrap();
+    let catalog = Catalog::build("orbit".into(), vec![entry], vec![]).unwrap();
+    sign_request(&mut request, catalog, signers, sequence, issued_at);
+    request
+}
+
+fn sign_request(
+    request: &mut Value,
+    catalog: Catalog,
+    signers: (u8, Option<u8>),
+    sequence: u32,
+    issued_at: u64,
+) {
     let signer = SigningKey::from_bytes(&[signers.0; 32]);
     let successor = signers.1.map(|seed| SigningKey::from_bytes(&[seed; 32]));
     let public = hex(signer.verifying_key().as_bytes());
@@ -238,8 +252,6 @@ fn edition_request(
             .as_ref()
             .map(|k| hex(k.verifying_key().as_bytes())),
     };
-    let entry = Preview::parse(text).unwrap();
-    let catalog = Catalog::build("orbit".into(), vec![entry], vec![]).unwrap();
     let bytes = edition.signing_bytes(&catalog, &public).unwrap();
     let sign = |key: &SigningKey| hex(&key.sign(&bytes).to_bytes());
     let envelope = edition
@@ -250,12 +262,10 @@ fn edition_request(
             successor.as_ref().map(sign).as_deref(),
         )
         .unwrap();
-    let mut request = package(text, revision, current);
     request["proof"] = json!({"publicKey":public, "text": String::from_utf8(envelope).unwrap()});
     if let Some(key) = edition.next_key {
         request["acceptNextKey"] = json!(key);
     }
-    request
 }
 
 fn now() -> u64 {
@@ -410,4 +420,116 @@ fn reviewed_handover_advances_legacy_pin_and_rollback_cannot_restore_old_authori
     disk.packages[0].publisher_key = None;
     fs::write(file, disk.encode().unwrap()).unwrap();
     assert_eq!(store.read().unwrap_err(), Error::Storage);
+}
+
+#[test]
+fn signed_withdrawal_survives_close_reopen_rollback_and_activation() {
+    let dir = TempDir::new().unwrap();
+    let store = Packages::new(dir.path(), false);
+    let first = EXAMPLE.replace(ID, PACKAGE);
+    let next = first.replace("0.1.0", "0.2.0");
+    let previous = Preview::parse(&first).unwrap();
+    let offered = Preview::parse(&next).unwrap();
+    let initial = change(
+        &store,
+        edition_request(&first, 0, None, (1, None), 1, now()),
+    )
+    .unwrap();
+    assert!(initial["packages"][0].get("advisories").is_none());
+    let mut update = package(&next, 1, Some(&previous.digest));
+    let edition = Catalog::build(
+        "orbit".into(),
+        vec![offered.clone()],
+        vec![previous.clone()],
+    )
+    .unwrap();
+    sign_request(&mut update, edition, (1, None), 3, now());
+    let saved = change(&store, update).unwrap();
+    let notice = json!([{"digest":previous.digest, "sequence":3}]);
+    assert_eq!(saved["packages"][0]["advisories"], notice);
+    let reopened = Packages::new(dir.path(), false);
+    let rolled = change(&reopened, action("rollback", 2, &offered.digest)).unwrap();
+    assert_eq!(rolled["packages"][0]["advisories"], notice);
+    assert_eq!(rolled["packages"][0]["enabled"], false);
+    assert_eq!(rolled["packages"][0]["publisherSequence"], 3);
+    let enabled = change(&reopened, action("enable", 3, &previous.digest)).unwrap();
+    assert_eq!(enabled["packages"][0]["advisories"], notice);
+    let later = change(
+        &reopened,
+        edition_request(&next, 4, Some(&previous.digest), (1, None), 4, now()),
+    )
+    .unwrap();
+    assert_eq!(later["packages"][0]["advisories"], notice);
+    let newest = next.replace("0.2.0", "0.3.0");
+    let dropped = change(
+        &reopened,
+        edition_request(&newest, 5, Some(&offered.digest), (1, None), 5, now()),
+    )
+    .unwrap();
+    assert!(dropped["packages"][0].get("advisories").is_none());
+}
+
+#[test]
+fn saving_a_notice_checks_the_exact_copy_and_cannot_change_the_update_authority() {
+    let dir = TempDir::new().unwrap();
+    let store = Packages::new(dir.path(), false);
+    let first = EXAMPLE.replace(ID, PACKAGE);
+    let next = first.replace("0.1.0", "0.2.0");
+    let previous = Preview::parse(&first).unwrap();
+    let current = Preview::parse(&next).unwrap();
+    change(
+        &store,
+        edition_request(&first, 0, None, (1, None), 1, now()),
+    )
+    .unwrap();
+    let before = change(
+        &store,
+        edition_request(&next, 1, Some(&previous.digest), (1, None), 2, now()),
+    )
+    .unwrap();
+    let make = |entry: &Preview, key, seq, revision| {
+        let mut req = action("remember", revision, &current.digest);
+        req["digest"] = json!(entry.digest);
+        let catalog = Catalog::build("orbit".into(), vec![], vec![entry.clone()]).unwrap();
+        sign_request(&mut req, catalog, (key, None), seq, now());
+        req
+    };
+    assert_eq!(
+        change(&store, make(&current, 2, 3, 2)),
+        Err(Error::Publisher)
+    );
+    assert_eq!(
+        change(&store, make(&previous, 1, 1, 2)),
+        Err(Error::Sequence)
+    );
+    let mut forged = make(&previous, 1, 3, 2);
+    forged["digest"] = json!(current.digest);
+    assert_eq!(change(&store, forged), Err(Error::Publisher));
+    let mut no_proof = make(&current, 1, 3, 2);
+    no_proof.as_object_mut().unwrap().remove("proof");
+    assert_eq!(change(&store, no_proof), Err(Error::Publisher));
+    let other = Preview::parse(&first.replace("0.1.0", "0.1.1")).unwrap();
+    assert_eq!(change(&store, make(&other, 1, 3, 2)), Err(Error::Stale));
+    assert_eq!(json!(store.read().unwrap()), before);
+    let saved = change(&store, make(&previous, 1, 3, 2)).unwrap();
+    assert_eq!(saved["packages"][0]["publisherSequence"], 2);
+    assert_eq!(
+        saved["packages"][0]["advisories"][0]["digest"],
+        previous.digest
+    );
+    assert_eq!(change(&store, make(&previous, 1, 3, 3)), Err(Error::Stale));
+    let both = change(&store, make(&current, 1, 4, 3)).unwrap();
+    assert_eq!(
+        both["packages"][0]["advisories"].as_array().unwrap().len(),
+        2
+    );
+    let mut corrupt = store.read().unwrap();
+    corrupt.packages[0].advisories[0].digest = other.digest;
+    assert_eq!(corrupt.packages[0].check_advisories(), Err(Error::Storage));
+    assert!(
+        change(&store, action("remove", 4, &current.digest)).unwrap()["packages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

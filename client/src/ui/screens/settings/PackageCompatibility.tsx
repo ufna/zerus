@@ -1,5 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { supportsVersion, type ApiVersion } from "../../../extensions/apiVersions";
+import { TOOL_FAILURE_RATE_MINOR } from "../../../extensions/activityRules";
+import { activityDisplayNames } from "../../../extensions/inspectorSlots";
 import { readPackageContracts, requiredMinor, type SlotContract } from "../../../extensions/packageContracts";
 import {
   inspectorLabel, metricLabel, type InspectorQuery, type MetricQuery, type PackageManifest, type SlotMismatch,
@@ -58,11 +60,16 @@ function SupportedFeatures(props: { rows: SlotContract[] }) {
             </div>
             <p>{purpose(row.slot)}</p>
           </div>
-          <ul class="pc-features"><For each={row.queries}>{item =>
+          <ul class="pc-features"><For each={row.queries}>{item => <>
             <li><span>{feature(row.slot, item.query)}</span>
               <span>{tr("since %1", version(row.slot, item.since))}</span>
             </li>
-          }</For></ul>
+            <Show when={item.query === "activity.groups/1" && row.minor >= TOOL_FAILURE_RATE_MINOR}>
+              <li><span>{tr(activityDisplayNames.percentage)}</span>
+                <span>{tr("since %1", version(row.slot, Math.max(item.since, TOOL_FAILURE_RATE_MINOR)))}</span>
+              </li>
+            </Show>
+          </>}</For></ul>
         </section>
       }</For>
     </div>

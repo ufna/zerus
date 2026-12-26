@@ -446,7 +446,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let mut manifest: Value = serde_json::from_str(GROUPED).unwrap();
-        manifest["requires"]["minimum"] = json!([{"slot":"session.inspector/1","minor":3}]);
+        manifest["requires"]["minimum"] = json!([{"slot":"session.inspector/1","minor":4}]);
         let mut package = Installed::from(Preview::for_catalog(&manifest.to_string()).unwrap());
         package.enabled = true;
         let request = json!({

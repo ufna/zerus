@@ -100,6 +100,12 @@ async function mount(initial: InstalledPackage[] = []) {
     const change: PackageChange = payload.change;
     writes.push(change);
     const prior = snapshot.packages.find(p => p.manifest.id === change.id);
+    if (change.action === "remember" && prior && change.proof) {
+      const sequence = JSON.parse(change.proof.text).sequence;
+      snapshot = { packages: [{ ...prior, advisories: [{ digest: change.digest, sequence }] }],
+        revision: snapshot.revision + 1 };
+      return snapshot;
+    }
     const key = (change.action === "update" ? change.acceptNextKey : undefined)
       ?? change.proof?.publicKey ?? prior?.publisherKey;
     const sequence = change.proof ? JSON.parse(change.proof.text).sequence : prior?.publisherSequence;
@@ -177,7 +183,8 @@ it("finds provider names and catalog tools in Russian and English without readin
     expect(document.activeElement).toBe(details.querySelector("summary"));
     filter("catalog").click();
     expect(host.querySelector(".extension-catalog .pc-developers")).toBeTruthy();
-    expect(host.querySelector(".catalog-empty, .ec-import")).toBeNull();
+    expect(host.querySelector(".catalog-empty")).toBeNull();
+    expect(host.querySelector<HTMLDetailsElement>(".ec-import")?.open).toBe(false);
     manageTab().click();
   }
   type("Open catalog file…");
@@ -190,7 +197,8 @@ it("finds provider names and catalog tools in Russian and English without readin
   }
   type("nothing matches here");
   expect(host.querySelector(".catalog-empty")).toBeTruthy();
-  expect(host.querySelector(".ec-import, .pc-developers")).toBeNull();
+  expect(host.querySelector(".pc-developers")).toBeNull();
+  expect(host.querySelector<HTMLDetailsElement>(".ec-import")?.open).toBe(false);
   expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
   expect(writes).toEqual([]);
 });
@@ -265,7 +273,7 @@ it("inspects supported extension APIs locally on demand and retries a failed rea
       queries: [{ query: "overview.all/1", since: 0, permission: "overview.all.read/1" }] },
     { slot: "sessions.view/1", minor: 0,
       queries: [{ query: "sessions.background/1", since: 0, permission: "sessions.view.render/1" }] },
-    { slot: "session.inspector/1", minor: 2, queries: [
+    { slot: "session.inspector/1", minor: 3, queries: [
       { query: "activity.groups/1", since: 2, permission: "activity.groups.render/1" },
       { query: "activity.breakdown/1", since: 1, permission: "activity.breakdown.render/1" },
     ] },
@@ -277,12 +285,12 @@ it("inspects supported extension APIs locally on demand and retries a failed rea
     "Overview metrics", "Session views", "Session side panel",
   ]);
   expect([...details.querySelectorAll(".pc-version")].map(badge => badge.getAttribute("title"))).toEqual([
-    "Available here 1.0", "Available here 1.0", "Available here 1.2",
+    "Available here 1.0", "Available here 1.0", "Available here 1.3",
   ]);
   expect(details.querySelector("[role=alert]")).toBeNull();
   expect([...details.querySelectorAll("li")].map(el => [...el.children].map(c => c.textContent))).toEqual([
     ["All sessions", "since 1.0"], ["Background sessions", "since 1.0"],
-    ["Activity groups", "since 1.2"], ["Activity breakdown", "since 1.1"],
+    ["Activity groups", "since 1.2"], ["Tool failure rate", "since 1.3"], ["Activity breakdown", "since 1.1"],
   ]);
   expect(details.textContent).not.toContain("/1");
   const technical = details.querySelector<HTMLDetailsElement>("details")!;
@@ -803,6 +811,46 @@ it("reuses a saved key for an update and shows matching signed withdrawals on cu
     current: current.digest, digest: external.digest, revision: 1, proof }]);
 });
 
+it("keeps Import reachable after Manage leaves an exact-ID filter and the catalog is closed", async () => {
+  const writes = await mount([installed(external.manifest.id)]);
+  filter("catalog").click();
+  const first = numbered(1);
+  field(signedPicker(), publisherKey);
+  ipc.invoke.mockResolvedValueOnce(first.response);
+  paste(first.text);
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(listing().textContent).toContain("Unsigned local copy");
+  expect(listing().textContent).toContain("confirm the key with the publisher through a separate channel");
+  expect(listing().textContent).toContain("copy the JSON and note your settings");
+  expect(listing().textContent).not.toContain("Different publisher key");
+  expect([...listing().querySelectorAll("button")].map(b => b.textContent)).toEqual(["Manage"]);
+  click(listing(), "Manage");
+  expect(search().value).toBe(external.manifest.id);
+  expect(host.querySelector(".pkg-installed")?.textContent).toContain("Copy JSON");
+  filter("catalog").click();
+  click(host, "Close catalog");
+  await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".ec-import > summary")));
+  expect(count("catalog")).toBe(0);
+  expect(host.querySelector(".catalog-empty")).toBeTruthy();
+  expect(search().value).toBe(external.manifest.id);
+  const importer = host.querySelector<HTMLDetailsElement>(".ec-import")!;
+  expect(importer.open).toBe(false);
+  importer.querySelector("summary")!.click();
+  expect(importer.open).toBe(true);
+  expect(ipc.invoke).toHaveBeenCalledTimes(2);
+  const next = numbered(2, catalog, true);
+  field(signedPicker(), publisherKey);
+  ipc.invoke.mockResolvedValueOnce(next.response);
+  paste(next.text);
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(count("catalog")).toBe(1);
+  expect(listing().textContent).toContain("Update only");
+  expect(listing().textContent).toContain("signed with the original key");
+  expect(listing().textContent).not.toContain("removing the local package");
+  expect([...listing().querySelectorAll("button")].map(b => b.textContent)).toEqual(["Manage"]);
+  expect(writes).toEqual([]);
+});
+
 it.each(["unsigned", "another key"])("offers only Manage for a bound package from a catalog with %s", async kind => {
   const previous = sample("0.2.0");
   const writes = await mount([{ ...installed(external.manifest.id), previous, publisherKey }]);
@@ -814,7 +862,8 @@ it.each(["unsigned", "another key"])("offers only Manage for a bound package fro
   ipc.invoke.mockResolvedValueOnce(file);
   paste(kind === "unsigned" ? JSON.stringify(file) : signed(file));
   await vi.waitFor(() => expect(listing()).toBeTruthy());
-  expect(listing().textContent).toContain("Different publisher key");
+  expect(listing().textContent).toContain(kind === "unsigned" ? "Signed catalog required" : "Different publisher key");
+  expect(listing().textContent).not.toContain("removing the local package");
   expect([...listing().querySelectorAll("button")].map(b => b.textContent)).toEqual(["Manage"]);
   expect(host.querySelector(".ec-withdrawals [data-match]")?.getAttribute("data-match")).toBe("absent");
   click(listing(), "Manage");
@@ -1423,4 +1472,67 @@ it("invalidates an in-flight package preview and binds an update to the refreshe
     action: "update", current: current.digest, id: external.manifest.id, digest: external.digest,
     text: JSON.stringify(external.manifest), proof: { ...proof, repository: true, repositorySource: fingerprint, repositorySaved: false }, revision: 1,
   }]);
+});
+
+it("saves a withdrawal-only edition explicitly and reviews a withdrawn version even after closing the file", async () => {
+  const current = sample("0.3.0");
+  const writes = await mount([{ ...current, previous: null, enabled: false, source: "local", publisherKey, publisherSequence: 4 }]);
+  const id = current.manifest.id;
+  const file = { ...catalog, packages: [], withdrawn: [{ id, version: current.manifest.version, digest: current.digest }] };
+  filter("catalog").click();
+  field(signedPicker(), publisherKey);
+  const { text, response } = numbered(5, file);
+  ipc.invoke.mockResolvedValueOnce(response);
+  paste(text);
+  await vi.waitFor(() => expect(host.querySelector(".ec-withdrawals [data-match=current]")).toBeTruthy());
+  expect(host.querySelector(".ec-withdrawals [role=alert]")).toBeNull();
+  expect(writes).toEqual([]);
+  click(host, "Save warning");
+  await vi.waitFor(() => expect(host.querySelector(".ec-withdrawals")?.textContent).toContain("Saved on this device"));
+  expect(writes).toStrictEqual([{ action: "remember", revision: 1, id, current: current.digest,
+    digest: current.digest, proof: { text, publicKey: publisherKey } }]);
+  click(host, "Close catalog");
+  manageTab().click();
+  filter("packages").click();
+  expect(host.querySelector(".pkg-installed .ec-warning")?.textContent).toContain("withdrew version 0.3.0 in edition 5");
+  click(host, "Review and enable…");
+  expect(dialog().textContent).toContain("withdrew version 0.3.0 in edition 5");
+  click(dialog(), "Cancel");
+  expect(writes).toHaveLength(1);
+  expect(packages.snapshot()?.packages[0]).toMatchObject({ enabled: false, publisherSequence: 4 });
+});
+
+it("warns before rolling back a saved withdrawal without an open catalog", async () => {
+  const current = sample("0.3.0"), previous = sample("0.2.0");
+  const writes = await mount([{ ...current, previous, enabled: true, source: "local", publisherKey,
+    publisherSequence: 5, advisories: [{ digest: previous.digest, sequence: 5 }] }]);
+  filter("packages").click();
+  expect(host.querySelector(".pkg-installed .ec-warning")?.textContent).toContain("withdrew rollback copy 0.2.0");
+  click(host, "Roll back…");
+  expect(dialog().textContent).toContain("withdrew version 0.2.0 in edition 5");
+  click(dialog(), "Cancel");
+  expect(writes).toEqual([]);
+});
+
+it("drops a stale repository preview when saving its warning fails verification", async () => {
+  const copy = sample("0.8.0");
+  const writes = await mount([{ ...copy, source: "local", enabled: true, previous: null, publisherKey, publisherSequence: 6 }]);
+  await enterRepository();
+  const proof = repositoryResponse(7, { ...catalog, withdrawn: [
+    { id: copy.manifest.id, version: copy.manifest.version, digest: copy.digest },
+  ] });
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(host.querySelector(".ec-withdrawals [role=alert]")).toBeNull();
+  ipc.invoke.mockRejectedValueOnce("repository");
+  click(host, "Save warning");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")?.textContent)
+    .toContain("The repository changed or could not be verified."));
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_package_change", { change: {
+    action: "remember", id: copy.manifest.id, revision: 1, current: copy.digest, digest: copy.digest,
+    proof: { ...proof, repository: true, repositorySource: fingerprint, repositorySaved: false },
+  } });
+  expect(listing()).toBeNull();
+  expect(host.querySelector(".ec-withdrawals")).toBeNull();
+  expect(writes).toEqual([]);
 });

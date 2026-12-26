@@ -6,7 +6,7 @@ machine connection settings local. `AGENTS.md` describes the Beads workflow.
 ## Extension submissions
 
 Start with the [author guide](docs/extension-author.md). Open a PR using the
-[extension template](.github/PULL_REQUEST_TEMPLATE/extension.md) by adding
+[extension template](docs/PULL_REQUEST_TEMPLATE/extension.md) by adding
 `?template=extension.md` to the PR creation URL or copying the template.
 For a catalog listing, include the manifests and the two reproducible files
 for each [release](catalog/README.md). Keep changes to validation, CI and

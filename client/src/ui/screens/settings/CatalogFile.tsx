@@ -5,22 +5,39 @@ import {
   rememberRepository, repositoryStatus, validReplacement, withdrawalMatches, withdrawalState,
   type CatalogEdition, type CatalogFile, type RepositoryRecovery, type SavedRepository, type Withdrawal,
 } from "../../../extensions/catalogFile";
-import { packages, validPublisherKey, type PackagePreview } from "../../../extensions/packages";
+import { packages, validPublisherKey, type PackagePreview, type CatalogProof } from "../../../extensions/packages";
+import { packageNotice } from "../../../extensions/packageNotices";
 import { tr } from "../../../i18n";
 import { platform } from "../../../store/shortcuts";
 import { Icon } from "../../lib/icons";
 import { TextArea, TextInput } from "../../lib/TextField";
 
-// Keep advisories visible during local review, scoped to this open file.
+// Preview notices are scoped to this file. Remembered notices come only
+// from a verified write and follow their exact local copy across restarts.
 export const CatalogWithdrawals = createContext<() => readonly Withdrawal[] | undefined>();
+
+function savedNotice(item: PackagePreview) {
+  return packages.snapshot()?.packages.find(p => p.manifest.id === item.manifest.id)
+    ?.advisories?.find(n => n.digest === item.digest);
+}
+
+export function useWithdrawalCheck() {
+  const entries = useContext(CatalogWithdrawals);
+  return (item: PackagePreview, key?: string, sequence?: number) =>
+    !!savedNotice(item) || !!entries?.()?.some(ref => withdrawalMatches(ref, item, key, sequence));
+}
 
 export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean; publisherKey?: string; publisherSequence?: number }) {
   const entries = useContext(CatalogWithdrawals);
-  return <Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item, props.publisherKey, props.publisherSequence))}>
-    <span class="ec-warning">{props.rollback
-      ? tr("The open catalog marks rollback copy %1 as withdrawn.", props.item.manifest.version)
-      : tr("The open catalog marks version %1 as withdrawn.", props.item.manifest.version)}</span>
-  </Show>;
+  return <Show when={savedNotice(props.item)} fallback={
+    <Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item, props.publisherKey, props.publisherSequence))}>
+      <span class="ec-warning">{props.rollback
+        ? tr("The open catalog marks rollback copy %1 as withdrawn.", props.item.manifest.version)
+        : tr("The open catalog marks version %1 as withdrawn.", props.item.manifest.version)}</span>
+    </Show>
+  }>{notice => <span class="ec-warning">{props.rollback
+    ? tr("The publisher withdrew rollback copy %1 in edition %2.", props.item.manifest.version, notice().sequence)
+    : tr("The publisher withdrew version %1 in edition %2.", props.item.manifest.version, notice().sequence)}</span>}</Show>;
 }
 
 type RepositoryState = {
@@ -514,10 +531,27 @@ export function CatalogFilePicker(props: { open(file: CatalogFile): void; claimR
   </div>;
 }
 
-export function WithdrawalList(props: { entries: readonly Withdrawal[]; manage(id: string): void }) {
+export function WithdrawalList(props: { entries: readonly Withdrawal[]; proof?: CatalogProof; manage(id: string): void; repositoryFailed(): void }) {
+  const [failed, setFailed] = createSignal(false);
+  async function remember(entry: Withdrawal) {
+    const snapshot = packages.snapshot();
+    const current = snapshot?.packages.find(p => p.manifest.id === entry.id);
+    if (!snapshot || !current || !props.proof || packages.saving()) return;
+    setFailed(false);
+    try {
+      const revision = await packages.change({ action: "remember", id: entry.id, digest: entry.digest,
+        current: current.digest, revision: snapshot.revision, proof: props.proof });
+      packageNotice("remember", entry.id, revision);
+    } catch (reason) {
+      if (reason === "repository" && props.proof.repository) props.repositoryFailed();
+      else setFailed(true);
+    }
+  }
   return <div class="ec-withdrawals">
     <strong>{tr("Withdrawn versions (%1)", props.entries.length)}</strong>
-    <p>{tr("These notices apply only to this file. Check the source before disabling, removing or rolling back a package.")}</p>
+    <p>{props.proof ? tr("Save a warning to see it offline. This does not disable the package. Earlier clients cannot open a package list with saved warnings.")
+      : tr("Preview warnings close with this file. A signed update can save a warning for its rollback copy.")}</p>
+    <Show when={failed()}><p role="alert">{tr("Could not confirm the saved warning. Check Local packages and reopen the catalog.")}</p></Show>
     <For each={props.entries}>{entry => {
       const state = createMemo(() => withdrawalState(entry, packages.snapshot()));
       const label = () => {
@@ -535,6 +569,14 @@ export function WithdrawalList(props: { entries: readonly Withdrawal[]; manage(i
         </details>
         <span role="status">{label()}</span>
         <Show when={state() === "current" || state() === "previous"}>
+          <Show when={props.proof}>
+            <Show when={!packages.snapshot()?.packages.find(p => p.manifest.id === entry.id)
+              ?.advisories?.some(n => n.digest === entry.digest && n.sequence >= entry.edition!.sequence)}
+              fallback={<span>{tr("Saved on this device")}</span>}>
+              <button type="button" class="btn small" disabled={packages.saving()}
+                onClick={() => void remember(entry)}>{tr("Save warning")}</button>
+            </Show>
+          </Show>
           <button type="button" class="btn small" onClick={() => props.manage(entry.id)}>{tr("Manage")}</button>
         </Show>
       </div>;

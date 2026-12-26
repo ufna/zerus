@@ -11,6 +11,7 @@ import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
 import { catalogFields, catalogPackageFor, extensionCatalog } from "../../../extensions/extensionCatalog";
 import { featureDetails } from "../../../extensions/featureDetails";
+import { activityDisplayNames } from "../../../extensions/inspectorSlots";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
 import { inspectorLabel, metricLabel, packages, validPackageId, type PackagePreview } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
@@ -200,7 +201,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         if (c.slot === "sessions.view/1") return [c.id, names(trNoop("Background sessions on connected computers"))];
         const fields = [c.id, inspectorLabel(c.query)];
         if (c.query === "activity.groups/1") {
-          fields.push(names(c.rules.display === "bars" ? trNoop("Bars") : trNoop("Counts")),
+          fields.push(names(activityDisplayNames[c.rules.display]), c.rules.display,
             ...c.rules.groups.flatMap(group => [group.id, ...group.kinds]));
         }
         return fields;
@@ -342,8 +343,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         </button>
       </Show>
       <Show when={filter() === "all" && developerMatch()}><PackageCompatibility /></Show>
-      <Show when={filter() === "catalog" && (file() || repository() || catalog().length || developerMatch() || importMatch())}>
-        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview} showImport={!words().length || importMatch()}
+      <Show when={filter() === "catalog"}>
+        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview}
           showDeveloper={!words().length || developerMatch()} source={source} listings={listings()} unavailable={unavailable()} />
       </Show>
       <Show when={visibleAdapters().length}>

@@ -70,8 +70,8 @@ An older installed copy offers **Review update…**. If the installed copy
 is newer or differs at the same version, **Manage** takes you to the
 installed package for inspection. No catalog action silently replaces it.
 **Review kit…** checks all included files before opening the ordinary
-kit review. For a file from another computer, choose **Import…**
-with the search cleared. Personal imports stay in **Local packages** or
+kit review. For a file from another computer, choose **Import…**.
+It remains available when a search has no results. Personal imports stay in **Local packages** or
 **Profiles…**. These imports never register a catalog source.
 
 The [catalog registry](../client/src/extensions/extensionCatalog.ts) binds
@@ -82,7 +82,7 @@ details performs no native preview, file scan, provider probe or download.
 ### Import a separately released catalog
 
 Download the raw [Kiln 1.0.0 catalog](../catalog/kiln/releases/1.0.0/kiln.json)
-from a reviewed commit. Clear the catalog search, choose **Import… → Open
+from a reviewed commit. Choose **Import… → Open
 catalog file…** and check the source and fingerprints. The three packages
 support different combinations of Overview, plan, subagent and Activity
 views. This unsigned file is released independently of the bundled listings.
@@ -91,7 +91,7 @@ catalog and interface versions, and how to reproduce the file offline.
 
 ### Try a second catalog without a server
 
-With the search cleared, choose **Import… → Examples and developer tools →
+Choose **Import… → Examples and developer tools →
 Open example catalog**. Zerus checks
 the [Batch Watch example](../client/src/extensions/examples/catalogs/kiln.json)
 through the native file validator. It shows a withdrawn 1.0.0 and an
@@ -121,12 +121,13 @@ uses. Three separate decisions apply.
 | --- | --- | --- |
 | Overview metrics, `overview.metric/1` | 1.0 | All four counters use 1.0 |
 | Session views, `sessions.view/1` | 1.0 | The Background filter uses 1.0 |
-| Session side panel, `session.inspector/1` | 1.2 | Progress and subagents use 1.0, Activity breakdown 1.1 and grouped Activity 1.2 |
+| Session side panel, `session.inspector/1` | 1.3 | Progress and subagents use 1.0, Activity breakdown 1.1, group bars and counts 1.2, and the tool failure rate 1.3 |
 
-For example, a package with plan progress and grouped Activity requires
-inspector 1.2. A host with inspector 1.3 can display both. If a
-progress-only package explicitly requests inspector 1.3, the current
-1.2 host understands its declarations and lists it as unavailable.
+For example, a package with plan progress and grouped Activity counts
+requires inspector 1.2. Switching its groups to the tool failure rate
+raises that requirement to 1.3 without adding a permission. If a
+progress-only package explicitly requests inspector 1.4, the current
+1.3 host understands its declarations and lists it as unavailable.
 Other offers stay usable. An inspector 2 host must also implement the
 1.x interface to support a 1.x package. Changes to the inspector leave
 the other types alone.
@@ -195,7 +196,7 @@ independent updates have separate enrollment and recovery requirements.
 
 ### Open a catalog from another author
 
-Clear the search in **Settings → Extensions → Catalog → Import…** and choose
+In **Settings → Extensions → Catalog → Import…**, choose
 **Open catalog file…** or **Paste catalog JSON…**. Zerus checks the
 entire document before showing any offers. Search matches package IDs,
 capabilities and event groups alongside the bundled listings. The file
@@ -222,10 +223,28 @@ the ID, version and fingerprint with both the installed package and its
 rollback copy. The publisher key must match too. Unsigned notices can
 match only unsigned installations. **Manage** opens an exact match in
 **Local packages**.
-An update may move a withdrawn version into the rollback slot. The
-notice follows the exact copy into Local packages and the rollback
-confirmation while the file remains open. A notice never disables, removes or
-restores anything. Closing the file also closes its advisories.
+
+An open file supplies temporary warnings. To keep a warning offline, use
+**Save warning** on a matching entry in a dated, signed edition. This also
+works for a file containing withdrawals alone. The native writer rechecks
+the publisher, edition, expiry, exact ID, version, digest and package revision.
+A repository offer also requires a fresh check of the reviewed source.
+Saving has no effect on activation, the saved key or the update sequence.
+Unsigned, undated and key transition previews have no standalone save action.
+
+When you accept an update from a signed, numbered edition that withdraws
+your current copy, Zerus saves its warning with the rollback copy. This
+also applies to a confirmed key transition. A saved warning follows the
+exact copy through rollback, closure, expiry and restart. It is shown
+before rollback and before enabling the copy. You can still proceed.
+No notice silently enables, disables, restores or removes anything.
+
+The package store retains only the digest and withdrawal edition for
+each affected local copy, at most two per package. A later omission or
+key change does not rescind a notice. A warning expires with its exact
+copy when it leaves both slots or you remove the package. Older clients
+cannot open a list containing saved warnings. There is no background feed,
+remote kill switch or retroactive discovery for previously closed files.
 
 The [author guide](../crates/extension-contract/README.md#share-an-offline-catalog)
 covers building and checking a catalog with up to 16 offers and 32
@@ -261,7 +280,7 @@ information together. The catalog and confirmation dialog show the issue
 and expiry times in local time. Each edition is valid for up to 30 days,
 from issue until just before expiry, using the computer clock. Check the
 clock if Zerus rejects a file. Zerus checks again under the write lock.
-Expiry closes the open catalog and clears its notices. Installed packages
+Expiry closes the open catalog and clears preview-only notices. Installed packages
 remain usable offline.
 
 **Local packages** shows the last accepted edition for each package.
@@ -724,8 +743,8 @@ events, revisions and replacement windows update the counts automatically.
 The host examines at most the last 256 loaded positions and labels the
 limit when it clips the window. It skips inherited events, missing event
 types and conflicting source identities without fetching earlier entries.
-The card disappears when no eligible events remain or the host can no
-longer verify the selected parent session.
+The live breakdown disappears when no eligible events remain. Losing
+verification of the selected parent session hides all live values.
 
 | Counter | Activity event types |
 |---|---|
@@ -738,9 +757,9 @@ These are counts of events in a moving window. A single tool call can
 produce both a start and a finish.
 
 On a verified local session, both Activity cards keep their history controls
-when the latest window is empty or contains only inherited entries. Live
-counts and **Save snapshot** need eligible events. A remote session with
-live counts directs you to the owning computer for retained history.
+when the latest window is empty or contains only inherited entries.
+**Save snapshot** needs eligible events. A remote session with live counts
+directs you to the owning computer for retained history.
 
 When multiple packages supply the same report type, use the source picker.
 The open panel remembers the selected package ID across reorderings. While
@@ -787,7 +806,22 @@ window. Open **Review package → Edit groups…** to customize it.
    When several packages supply rules, select the source in the card.
    Groups with the same name in different packages remain independent.
 
-For an installed package, use **Edit groups…** on its row. Zerus suggests
+For a fixed comparison, choose **Tool failure rate** in the group editor
+or import the [tool outcomes example](../crates/extension-contract/examples/tool-outcomes.json).
+If your draft already has one group for each outcome and nothing else,
+Zerus keeps the two IDs and their order. Otherwise the editor warns before
+replacing the groups in the draft. Switch back to **Bars** or **Counts**
+before applying to keep your original groups.
+
+The live card shows the successful and failed outcome counts alongside
+the percentage of failures among those outcomes. Seven successes and
+two failures give 22.2%, regardless of how many starts or other events
+appear in the window. The card reports **Unavailable** when there are
+no outcomes, including in an empty verified window. The same 256-position
+limit and coverage warning apply. Retained reports still provide counts
+separately. There is no automatic history read.
+
+For an installed unsigned package, use **Edit groups…** on its row. Zerus suggests
 the next patch version when possible and keeps the package ID. Changing
 the draft has no effect on the installed version. An update requires
 another review and starts disabled. The previous version is available
@@ -908,14 +942,17 @@ each slot. Omitting the field preserves the original digest. Adding it
 changes the digest and requires a new package version for an update.
 See the [checker commands](../crates/extension-contract/README.md#inspect-slot-compatibility).
 
-Only `activity.groups/1` takes a required `rules` object. Set `display`
-to `bars` or `counts`. Provide 1–4 ordered `groups`, each with a unique
+Only `activity.groups/1` takes a required `rules` object. For `display`
+set to `bars` or `counts`, provide 1–4 ordered `groups`, each with a unique
 `id` following contribution ID rules and 1–8 `kinds` from the
 [supported event types](../client/src/extensions/activity-kinds.json).
 A kind may appear once per contribution. Unknown types in the manifest
 are rejected. Unmatched events still count toward the window total.
 Zerus classifies a `Stop` carrying an assistant reply as `AgentMessage`
-before grouping. See the [authoring guide](../crates/extension-contract/README.md#group-activity-by-event-kind).
+before grouping. For `display` set to `percentage`, declare exactly two
+groups, one containing only `PostToolUse` and the other containing only
+`PostToolUseFailure`. Zerus identifies failures by event kind and supplies
+the labels. See the [authoring guide](../crates/extension-contract/README.md#group-activity-by-event-kind).
 
 List each distinct slot once in first occurrence order, then all the queries
 in contribution order in `requires.features`. List the corresponding
@@ -957,9 +994,9 @@ A compatible update or rollback still starts disabled. A rollback to a
 copy with an unmet minimum is blocked. Profiles keep pinning exact bytes.
 A kit must pass all checks before review.
 
-**Before downgrading** to a client without these slots or support for
-`requires.minimum`, remove any package
-that uses them, including in its rollback version. Older hosts validate
+**Before downgrading** to a client without these slots, `requires.minimum`
+or the `percentage` display mode, remove any package using declarations
+the older client cannot parse, including in its rollback version. Older hosts validate
 the entire local package list, including disabled packages and previous
 versions. If an older host cannot open that list, use a compatible version
 to remove unsupported packages.
@@ -1338,7 +1375,7 @@ covers a second independent agent using only the author tools.
 The [aggregate experiment](../crates/extension-wasm-lab/README.md) tests
 whether two disclosed counts are enough for a derived metric. It has no
 path into the manager. Keep executable packages out of the application.
-For the failure percentage, prefer a host-computed operation if this
-request repeats. Expanding to general code requires a separate proposal
+Inspector 1.3 computes the requested failure percentage directly from its
+existing histogram. Expanding to general code requires a separate proposal
 covering OS confinement, inherited descriptors, total resident memory,
 process lifetime, revocation and trust in the reported result.

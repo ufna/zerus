@@ -1,5 +1,6 @@
 import { batch, createMemo, createSignal, For, Index, Show } from "solid-js";
 import { activityKinds, validActivityRules, type ActivityRules } from "../../../extensions/activityRules";
+import { activityDisplayNames, toolFailureExplanation } from "../../../extensions/inspectorSlots";
 import type { PackageManifest } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
 import { TextInput } from "../../lib/TextField";
@@ -14,10 +15,20 @@ export function ActivityRuleEditor(props: Props) {
   const contribution = props.manifest.contributes.find(c =>
     c.slot === "session.inspector/1" && c.query === "activity.groups/1");
   if (!contribution || !validActivityRules(contribution.rules)) return null;
-  const [draft, setDraft] = createSignal<ActivityRules>(contribution.rules);
+  const [display, setDisplay] = createSignal(contribution.rules.display);
+  const [groups, setGroups] = createSignal(contribution.rules.groups);
+  // Switching display modes never discards edits. Retain the package's own
+  // group IDs and order if it already separates the two outcomes.
+  const replaceGroups = () => display() === "percentage" &&
+    !validActivityRules({ display: "percentage", groups: groups() });
+  const draft = createMemo<ActivityRules>(() => ({
+    display: display(), groups: replaceGroups() ? [
+      { id: "successes", kinds: ["PostToolUse"] },
+      { id: "failures", kinds: ["PostToolUseFailure"] },
+    ] : groups(),
+  }));
   const [index, select] = createSignal(0);
   const [removing, confirmRemove] = createSignal(false);
-  const groups = () => draft().groups;
   const current = () => groups()[index()];
   const valid = createMemo(() => validActivityRules(draft()));
   function choose(i: number) {
@@ -26,7 +37,7 @@ export function ActivityRuleEditor(props: Props) {
   }
   function change(groups: ActivityRules["groups"], next = index()) {
     batch(() => {
-      setDraft({ ...draft(), groups });
+      setGroups(groups);
       choose(next);
     });
   }
@@ -59,53 +70,60 @@ export function ActivityRuleEditor(props: Props) {
     <div class="rule-head">
       <bdi class="ell" title={props.manifest.id}>{props.manifest.id}</bdi>
       <div role="group" aria-label={tr("Display")}>
-        <For each={["bars", "counts"] as const}>{mode =>
-          <button type="button" class="btn small" aria-pressed={draft().display === mode}
-            onClick={() => setDraft({ ...draft(), display: mode })}>{mode === "bars" ? tr("Bars") : tr("Counts")}</button>
+        <For each={["bars", "counts", "percentage"] as const}>{mode =>
+          <button type="button" class="btn small" aria-pressed={display() === mode}
+            onClick={() => { confirmRemove(false); setDisplay(mode); }}>{tr(activityDisplayNames[mode])}</button>
         }</For>
       </div>
     </div>
-    <div class="rule-choices" role="group" aria-label={tr("Activity groups")}>
-      <Index each={groups()}>{(group, i) =>
-        <button type="button" class="btn small" aria-pressed={index() === i} onClick={() => choose(i)}>
-          <bdi class="ell">{group().id || tr("Group %1", i + 1)}</bdi>
-          <span class="tabular">{group().kinds.length}</span>
-        </button>
-      }</Index>
-      <button type="button" class="btn small" disabled={groups().length >= 4} onClick={add}>
-        <Icon name="plus" size={13} />{tr("Add group")}
-      </button>
-    </div>
-    <div class="rule-name">
-      <label>{tr("Group ID")}
-        <TextInput class="field mono" historyKey={index()} maxlength={40} spellcheck={false}
-          aria-label={tr("Group ID")} value={current().id} onInput={e => rename(e.currentTarget.value)} />
-      </label>
-      <Show when={removing()} fallback={
-        <button type="button" class="btn small" disabled={groups().length <= 1}
-          onClick={() => confirmRemove(true)}>{tr("Remove group…")}</button>
-      }>
-        <span>{tr("Remove this group?")}</span>
-        <button type="button" class="btn small" onClick={() => confirmRemove(false)}>{tr("Keep")}</button>
-        <button type="button" class="btn small danger" onClick={remove}>{tr("Remove")}</button>
+    <Show when={display() !== "percentage"} fallback={<>
+      <p>{tr(toolFailureExplanation)}</p>
+      <Show when={replaceGroups()}>
+        <p class="notice">{tr("Applying this mode replaces the current groups with successful and failed tool calls.")}</p>
       </Show>
-    </div>
-    <p>{tr("Select up to eight event kinds. Selecting a kind from another group moves it here.")}</p>
-    <div class="rule-kinds">
-      <For each={activityKinds}>{kind => {
-        const owner = () => groups().find(g => g.kinds.includes(kind));
-        const active = () => current().kinds.includes(kind);
-        return <button type="button" aria-pressed={active()} aria-label={kind}
-          disabled={!active() && current().kinds.length >= 8} onClick={() => toggle(kind)}>
-          <code>{kind}</code>
-          <Show when={active()} fallback={<span class="ell" title={owner()?.id}>{owner()?.id}</span>}>
-            <Icon name="check" size={14} />
-          </Show>
-        </button>;
-      }}</For>
-    </div>
-    <Show when={!valid()}>
-      <p class="notice danger" role="alert">{tr("Each group needs an event and a unique ID. Use lowercase letters, digits and internal hyphens. Start with a letter.")}</p>
+    </>}>
+      <div class="rule-choices" role="group" aria-label={tr("Activity groups")}>
+        <Index each={groups()}>{(group, i) =>
+          <button type="button" class="btn small" aria-pressed={index() === i} onClick={() => choose(i)}>
+            <bdi class="ell">{group().id || tr("Group %1", i + 1)}</bdi>
+            <span class="tabular">{group().kinds.length}</span>
+          </button>
+        }</Index>
+        <button type="button" class="btn small" disabled={groups().length >= 4} onClick={add}>
+          <Icon name="plus" size={13} />{tr("Add group")}
+        </button>
+      </div>
+      <div class="rule-name">
+        <label>{tr("Group ID")}
+          <TextInput class="field mono" historyKey={index()} maxlength={40} spellcheck={false}
+            aria-label={tr("Group ID")} value={current().id} onInput={e => rename(e.currentTarget.value)} />
+        </label>
+        <Show when={removing()} fallback={
+          <button type="button" class="btn small" disabled={groups().length <= 1}
+            onClick={() => confirmRemove(true)}>{tr("Remove group…")}</button>
+        }>
+          <span>{tr("Remove this group?")}</span>
+          <button type="button" class="btn small" onClick={() => confirmRemove(false)}>{tr("Keep")}</button>
+          <button type="button" class="btn small danger" onClick={remove}>{tr("Remove")}</button>
+        </Show>
+      </div>
+      <p>{tr("Select up to eight event kinds. Selecting a kind from another group moves it here.")}</p>
+      <div class="rule-kinds">
+        <For each={activityKinds}>{kind => {
+          const owner = () => groups().find(g => g.kinds.includes(kind));
+          const active = () => current().kinds.includes(kind);
+          return <button type="button" aria-pressed={active()} aria-label={kind}
+            disabled={!active() && current().kinds.length >= 8} onClick={() => toggle(kind)}>
+            <code>{kind}</code>
+            <Show when={active()} fallback={<span class="ell" title={owner()?.id}>{owner()?.id}</span>}>
+              <Icon name="check" size={14} />
+            </Show>
+          </button>;
+        }}</For>
+      </div>
+      <Show when={!valid()}>
+        <p class="notice danger" role="alert">{tr("Each group needs an event and a unique ID. Use lowercase letters, digits and internal hyphens. Start with a letter.")}</p>
+      </Show>
     </Show>
     <div class="rule-foot">
       <button type="button" class="btn" onClick={props.cancel}>{tr("Cancel")}</button>

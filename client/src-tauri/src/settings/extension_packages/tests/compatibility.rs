@@ -25,17 +25,19 @@ fn request(item: &Preview, revision: u64, current: Option<&str>) -> Value {
 #[test]
 fn preview_reports_only_the_mismatch_and_the_writer_enforces_it_independently() {
     let _slot = CATALOG_TEST.lock().unwrap();
-    let next = activity("0.2.0", 3);
+    let next = activity("0.2.0", 4);
     let text = serde_json::to_string(&next.manifest).unwrap();
     let failure = block_on(extension_package_preview(text.clone())).unwrap_err();
     assert_eq!(
         json!(failure),
-        json!({"slot":SLOT,"required":3,"supported":2})
+        json!({"slot":SLOT,"required":4,"supported":3})
     );
     let invalid = text.replace("activity.groups.render/1", "activity.breakdown.render/1");
     assert_eq!(
         block_on(extension_package_preview(invalid)).unwrap_err(),
-        Error::Permissions
+        Error::Expected {
+            permissions: vec!["activity.groups.render/1"]
+        }
     );
 
     let temp = TempDir::new().unwrap();
@@ -63,11 +65,11 @@ fn preview_reports_only_the_mismatch_and_the_writer_enforces_it_independently() 
 fn signed_and_unsigned_catalogs_project_only_compatible_offers_and_keep_withdrawals() {
     let _slot = CATALOG_TEST.lock().unwrap();
     let supported = Preview::parse(&EXAMPLE.replace(ID, "orbit.fleet-review")).unwrap();
-    let next = activity("0.2.0", 3);
+    let next = activity("0.2.0", 4);
     let catalog = Catalog::build(
         "orbit".into(),
         vec![next.clone(), supported.clone()],
-        vec![activity("0.1.0", 3)],
+        vec![activity("0.1.0", 4)],
     )
     .unwrap();
     let expected = json!({
@@ -75,7 +77,7 @@ fn signed_and_unsigned_catalogs_project_only_compatible_offers_and_keep_withdraw
         "packages":[supported],"withdrawn":catalog.withdrawn,
         "unavailable":[{
             "id":ACTIVITY,"version":"0.2.0","digest":next.digest,
-            "slot":SLOT,"required":3,"supported":2
+            "slot":SLOT,"required":4,"supported":3
         }]
     });
     let text = String::from_utf8(catalog.canonical_json().unwrap()).unwrap();
@@ -133,7 +135,7 @@ fn action(verb: &str, revision: u64, item: &Preview) -> Value {
 #[test]
 fn downgraded_host_pauses_only_the_unavailable_activity_without_rewriting_consent() {
     let temp = TempDir::new().unwrap();
-    let current = activity("0.2.0", 3);
+    let current = activity("0.2.0", 4);
     let previous = activity("0.1.0", 2);
     let store = prior_store(&temp, &current, &previous);
     let path = temp.path().join("extension-packages-v1.json");
@@ -145,7 +147,7 @@ fn downgraded_host_pauses_only_the_unavailable_activity_without_rewriting_consen
     assert_eq!(
         item["incompatible"],
         json!({
-            "slot":SLOT,"required":3,"supported":2,"wasEnabled":true
+            "slot":SLOT,"required":4,"supported":3,"wasEnabled":true
         })
     );
     assert_eq!(item["previous"], json!(previous));
@@ -180,7 +182,7 @@ fn downgraded_host_pauses_only_the_unavailable_activity_without_rewriting_consen
 fn unsupported_rollback_copy_cannot_replace_the_active_supported_package() {
     let temp = TempDir::new().unwrap();
     let current = activity("0.2.0", 2);
-    let previous = activity("0.1.0", 3);
+    let previous = activity("0.1.0", 4);
     let store = prior_store(&temp, &current, &previous);
     let projected = json!(store.read().unwrap().project().unwrap());
     let item = &projected["packages"][0];
@@ -188,7 +190,7 @@ fn unsupported_rollback_copy_cannot_replace_the_active_supported_package() {
     assert!(item.get("incompatible").is_none());
     assert_eq!(
         item["rollbackIncompatible"],
-        json!({"slot":SLOT,"required":3,"supported":2})
+        json!({"slot":SLOT,"required":4,"supported":3})
     );
     assert_eq!(
         change(&store, action("rollback", 7, &current)),

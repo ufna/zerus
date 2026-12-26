@@ -1,5 +1,6 @@
 //! Reviewed, data-only local packages. The only installation input is the JSON
 //! text reviewed by the person. Applying it never invokes a provider or task.
+mod advisories;
 mod compatibility;
 mod kit;
 mod release;
@@ -26,7 +27,7 @@ const MAX_PACKAGES: usize = 16;
 const MAX_REVISION: u64 = (1 << 53) - 1;
 static WORK: Semaphore = Semaphore::const_new(4);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Error {
     Invalid,
@@ -42,6 +43,10 @@ pub enum Error {
     Storage,
     #[serde(untagged)]
     Unsupported(zerus_extension_contract::SlotRequirement),
+    #[serde(untagged)]
+    Expected {
+        permissions: Vec<&'static str>,
+    },
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -78,6 +83,10 @@ struct Installed {
     publisher_key: Option<String>,
     #[serde(rename = "publisherSequence", skip_serializing_if = "Option::is_none")]
     publisher_sequence: Option<u32>,
+    // At most the installed digest and its single rollback copy. Never retain
+    // a file, an advisory for an unrelated package or a renderer-supplied pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    advisories: Vec<advisories::Notice>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -122,6 +131,7 @@ pub struct SignedPreview {
 struct Publisher {
     key: String,
     edition: Option<CatalogEdition>,
+    withdrawn: Vec<zerus_extension_contract::Withdrawal>,
 }
 
 fn check_time(edition: Option<&CatalogEdition>) -> Result<()> {
@@ -141,12 +151,15 @@ impl Change {
     // against the candidate's exact ID and digest before taking the store lock.
     fn verified_publisher(&self) -> Result<Option<Publisher>> {
         let Some(proof) = &self.proof else {
-            if self.accept_next_key.is_some() {
+            if self.accept_next_key.is_some() || matches!(self.action, Action::Remember) {
                 return Err(Error::Publisher);
             }
             return Ok(None);
         };
-        if !matches!(self.action, Action::Install | Action::Update) {
+        if !matches!(
+            self.action,
+            Action::Install | Action::Update | Action::Remember
+        ) {
             return Err(Error::Publisher);
         }
         let SignedPreview { catalog, edition } = verify_catalog(&proof.text, &proof.public_key)?;
@@ -156,7 +169,16 @@ impl Change {
         {
             return Err(Error::Publisher);
         }
-        if !catalog.packages.iter().any(|entry| {
+        if matches!(self.action, Action::Remember) {
+            if edition.is_none()
+                || !catalog
+                    .withdrawn
+                    .iter()
+                    .any(|entry| entry.id == self.id && self.digest.as_ref() == Some(&entry.digest))
+            {
+                return Err(Error::Publisher);
+            }
+        } else if !catalog.packages.iter().any(|entry| {
             entry.manifest.id() == self.id && self.digest.as_ref() == Some(&entry.digest)
         }) {
             return Err(Error::Publisher);
@@ -164,6 +186,7 @@ impl Change {
         Ok(Some(Publisher {
             key: proof.public_key.clone(),
             edition,
+            withdrawn: catalog.withdrawn,
         }))
     }
 }
@@ -176,6 +199,7 @@ enum Action {
     Enable,
     Disable,
     Rollback,
+    Remember,
     Remove,
 }
 
@@ -189,6 +213,7 @@ impl From<Preview> for Installed {
             previous: None,
             publisher_key: None,
             publisher_sequence: None,
+            advisories: Vec::new(),
         }
     }
 }
@@ -205,14 +230,15 @@ impl Snapshot {
             .packages
             .iter()
             .position(|p| p.manifest.id() == change.id);
-        let candidate = match (&change.action, change.text, change.digest) {
+        let candidate = match (&change.action, change.text, change.digest.as_ref()) {
             (Action::Install | Action::Update, Some(text), Some(digest)) => {
                 let package = Preview::parse(&text)?;
-                if package.manifest.id() != change.id || package.digest != digest {
+                if package.manifest.id() != change.id || &package.digest != digest {
                     return Err(Error::Stale);
                 }
                 Some(package)
             }
+            (Action::Remember, None, Some(_)) => None,
             (Action::Enable | Action::Disable | Action::Rollback | Action::Remove, None, None) => {
                 None
             }
@@ -249,13 +275,43 @@ impl Snapshot {
                         if next.manifest.version()? <= package.manifest.version()? {
                             return Err(Error::Version);
                         }
+                        // Only the current copy survives an update. A signed
+                        // edition may withdraw it while offering its successor.
+                        if let Some(authority) = &publisher {
+                            package.record_notice(authority, &current)?;
+                        }
                         let old = std::mem::replace(package, next.into());
                         package.publisher_key = change.accept_next_key.or(old.publisher_key);
                         package.publisher_sequence = sequence;
+                        package.advisories = old
+                            .advisories
+                            .into_iter()
+                            .filter(|notice| notice.digest == old.digest)
+                            .collect();
                         package.previous = Some(Preview {
                             manifest: old.manifest,
                             digest: old.digest,
                         });
+                    }
+                    (Action::Remember, _) => {
+                        let authority = publisher.as_ref().ok_or(Error::Publisher)?;
+                        if authority.edition.is_none()
+                            || package.publisher_key.as_ref() != Some(&authority.key)
+                        {
+                            return Err(Error::Publisher);
+                        }
+                        if package
+                            .publisher_sequence
+                            .is_some_and(|floor| sequence < Some(floor))
+                        {
+                            return Err(Error::Sequence);
+                        }
+                        if !package.record_notice(
+                            authority,
+                            change.digest.as_deref().ok_or(Error::Invalid)?,
+                        )? {
+                            return Err(Error::Stale);
+                        }
                     }
                     (Action::Enable, _) => {
                         package.manifest.validate()?;
@@ -268,6 +324,10 @@ impl Snapshot {
                             Installed::from(package.previous.take().ok_or(Error::Stale)?);
                         restored.publisher_key = package.publisher_key.take();
                         restored.publisher_sequence = package.publisher_sequence;
+                        restored.advisories = std::mem::take(&mut package.advisories)
+                            .into_iter()
+                            .filter(|notice| notice.digest == restored.digest)
+                            .collect();
                         *package = restored;
                     }
                     (Action::Remove, _) => {

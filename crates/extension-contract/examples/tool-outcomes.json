@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "example.tool-outcomes",
+  "version": "1.0.0",
+  "requires": {
+    "extensions": 1,
+    "features": ["session.inspector/1", "activity.groups/1"]
+  },
+  "contributes": [
+    {
+      "id": "outcomes",
+      "slot": "session.inspector/1",
+      "query": "activity.groups/1",
+      "scope": "selection",
+      "rules": {
+        "display": "percentage",
+        "groups": [
+          {"id": "successes", "kinds": ["PostToolUse"]},
+          {"id": "failures", "kinds": ["PostToolUseFailure"]}
+        ]
+      }
+    }
+  ],
+  "permissions": ["activity.groups.render/1"]
+}

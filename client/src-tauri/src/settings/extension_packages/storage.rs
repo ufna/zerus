@@ -128,6 +128,7 @@ impl Snapshot {
         }
         let mut ids = BTreeSet::new();
         for package in &self.packages {
+            package.check_advisories()?;
             if package
                 .publisher_sequence
                 .is_some_and(|n| n == 0 || package.publisher_key.is_none())

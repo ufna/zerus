@@ -6,7 +6,7 @@ import { comparePackage, matchesPackage, type ProfilePackage } from "../../../ex
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
-import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote } from "./CatalogFile";
+import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote, useWithdrawalCheck } from "./CatalogFile";
 import { PackageCompatibility, mismatchLabel } from "./PackageCompatibility";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { permissionLabel } from "./ProfilePackages";
@@ -16,7 +16,7 @@ import groups from "../../../extensions/examples/activity-groups.json";
 import background from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
-import { packageCards } from "../../../extensions/inspectorSlots";
+import { activityDisplayNames, packageCards, toolFailureExplanation } from "../../../extensions/inspectorSlots";
 import {
   MAX_PACKAGE_BYTES, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
@@ -30,6 +30,13 @@ import "../../styles/package-dialog.css";
 
 function message(error: unknown) {
   if (isSlotMismatch(error)) return mismatchLabel(error);
+  if (error && typeof error === "object" && "permissions" in error && Object.keys(error).length === 1) {
+    const list = error.permissions;
+    if (Array.isArray(list) && list.length > 0 && list.length <= 4 &&
+        list.every(p => typeof p === "string" && /^[a-z][a-z.-]{0,62}\/1$/.test(p))) {
+      return tr("Replace the permissions array with %1. Keep this order.", JSON.stringify(list));
+    }
+  }
   switch (error) {
     case "invalid": return tr("Check the JSON, package ID and contribution IDs. Unknown or repeated fields are rejected.");
     case "permissions": return tr("The requested permissions must match the contributions in order.");
@@ -94,11 +101,12 @@ function Capabilities(props: { item: PackagePreview }) {
       <Show when={rules()}>{rule => <>
         <p>{tr("Zerus groups events by the kinds below. A Stop event with an assistant message counts as AgentMessage. Snapshots exclude custom groups.")}</p>
         <dl class="pkg-rules">
-          <div><dt>{tr("Display")}</dt><dd>{rule().display === "bars" ? tr("Bars") : tr("Counts")}</dd></div>
+          <div><dt>{tr("Display")}</dt><dd>{tr(activityDisplayNames[rule().display])}</dd></div>
           <For each={rule().groups}>{group =>
             <div><dt><code>{group.id}</code></dt><dd><code>{group.kinds.join(", ")}</code></dd></div>
           }</For>
         </dl>
+        <Show when={rule().display === "percentage"}><p>{tr(toolFailureExplanation)}</p></Show>
       </>}</Show>
     </Show>
   </>;
@@ -207,6 +215,7 @@ function initialReview(intent: Intent): Review | undefined {
 }
 
 function PackageDialog(props: { intent: Intent; close(changedId?: string): void }) {
+  const withdrawn = useWithdrawalCheck();
   const intent = props.intent;
   const installed = intent.action === "import" ? intent.editItem : undefined;
   const [editing, setEditing] = createSignal(installed && updateDraft(installed.manifest));
@@ -369,9 +378,19 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
         </Match>
         <Match when={review()}>{r => <>
           <WithdrawalNote item={r().item} publisherKey={r().publisherKey} publisherSequence={r().publisherSequence} />
+          <Show when={r().change.action === "update" && r().edition && r().replacing && withdrawn(r().replacing!)}>
+            <p class="notice pkg-version-warning">{tr("The rollback copy is withdrawn. Its warning will stay on this device. Earlier clients cannot open a package list with saved warnings.")}</p>
+          </Show>
           <Details item={r().item} replacing={r().replacing} />
-          <Show when={r().item.manifest.requires.minimum && ["install", "update"].includes(r().change.action)}>
-            <p class="notice pkg-version-warning">{tr("Earlier clients cannot open the package list while a package or its rollback copy declares a minimum API version.")}</p>
+          <Show when={["install", "update"].includes(r().change.action)}>
+            <Switch>
+              <Match when={groupRules(r().item.manifest)?.display === "percentage"}>
+                <p class="notice pkg-version-warning">{tr("Clients without side panel API 1.3 cannot open the package list while a package or its rollback copy uses the tool failure rate.")}</p>
+              </Match>
+              <Match when={r().item.manifest.requires.minimum}>
+                <p class="notice pkg-version-warning">{tr("Earlier clients cannot open the package list while a package or its rollback copy declares a minimum API version.")}</p>
+              </Match>
+            </Switch>
           </Show>
           <Show when={r().publisherKey}>{key => <div class="ec-publisher">
             <Show when={r().change.proof} keyed>{proof => proof.repository && <>
@@ -572,17 +591,24 @@ export function PackageImport(props: { label: string; before(): void; installed?
 
 export function LocalPackages(props: { children?: JSX.Element; visible?: boolean; matches?(item: InstalledPackage): boolean }) {
   usePackages();
+  const withdrawn = useWithdrawalCheck();
   const [intent, open] = createSignal<Intent>();
   const [error, setError] = createSignal("");
   const [copied, setCopied] = createSignal<string>();
   const locked = () => packages.saving() || !packages.snapshot();
-  async function toggle(item: InstalledPackage) {
+  async function toggle(item: InstalledPackage, origin: HTMLElement) {
     setError("");
     try {
       if (item.incompatible && !item.incompatible.wasEnabled) return;
       const action = item.enabled || item.incompatible ? "disable" : "enable";
+      const snapshot = packages.snapshot();
+      if (!snapshot?.packages.includes(item)) return;
+      if (action === "enable" && withdrawn(item)) {
+        open({ action, item, origin, revision: snapshot.revision });
+        return;
+      }
       const revision = await packages.change({ id: item.manifest.id, current: item.digest,
-        action, revision: packages.snapshot()!.revision });
+        action, revision: snapshot.revision });
       packageNotice(action, item.manifest.id, revision);
     } catch (e) { setError(message(e)); }
   }
@@ -622,8 +648,8 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             {item.previous && <WithdrawalNote item={item.previous} rollback publisherKey={item.publisherKey} publisherSequence={item.publisherSequence} />}
           </>}
           status={item.incompatible ? tr("Newer API required") : item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
-          control={<Show when={!item.incompatible || item.incompatible.wasEnabled}><button class="btn small" disabled={locked()} onClick={() => void toggle(item)}>
-            {item.enabled || item.incompatible ? tr("Disable") : tr("Enable")}
+          control={<Show when={!item.incompatible || item.incompatible.wasEnabled}><button class="btn small" disabled={locked()} onClick={e => void toggle(item, e.currentTarget)}>
+            {item.enabled || item.incompatible ? tr("Disable") : withdrawn(item) ? tr("Review and enable…") : tr("Enable")}
           </button></Show>}
           footer={<Actions>
             <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>

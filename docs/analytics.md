@@ -382,6 +382,14 @@ A package declaring both queries yields two views of the same rows.
 Supply the same manifest on each continuation. Changing its fingerprint
 invalidates the checkpoint.
 
+The [tool outcomes example](../crates/extension-contract/examples/tool-outcomes.json)
+uses inspector 1.3 to show the failure percentage for the live window.
+Retained reports still return additive group counts. To compute the share
+across several pages of a single verified report, sum both outcome groups
+separately, then divide the failure total by the sum of both totals.
+Exclude `ungrouped`. A zero denominator means the share is unavailable.
+Keep the coverage fields alongside the result.
+
 ### Save and resume a local report
 
 Use `--job` to let the CLI accumulate pages and save progress. The CLI

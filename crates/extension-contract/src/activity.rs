@@ -49,7 +49,9 @@ impl ActivityRules {
         if self.groups.len() > 4 {
             return Err(Error::Limit);
         }
-        if self.groups.is_empty() || !matches!(self.display.as_str(), "bars" | "counts") {
+        if self.groups.is_empty()
+            || !matches!(self.display.as_str(), "bars" | "counts" | "percentage")
+        {
             return Err(Error::Invalid);
         }
         let mut ids = BTreeSet::new();
@@ -62,10 +64,18 @@ impl ActivityRules {
                 return Err(Error::Invalid);
             }
             for kind in &group.kinds {
-                if !ACTIVITY_KINDS.contains(&kind.as_str()) || !kinds.insert(kind) {
+                if !ACTIVITY_KINDS.contains(&kind.as_str()) || !kinds.insert(kind.as_str()) {
                     return Err(Error::Invalid);
                 }
             }
+        }
+        // Distinct, nonempty groups and globally unique kinds make these
+        // two singletons. IDs and display order never choose the numerator.
+        if self.display == "percentage"
+            && (self.groups.len() != 2
+                || kinds != BTreeSet::from(["PostToolUse", "PostToolUseFailure"]))
+        {
+            return Err(Error::Invalid);
         }
         Ok(())
     }

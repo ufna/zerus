@@ -3,6 +3,8 @@
 use super::{Error, Manifest, Preview, Result, GROUPS, INSPECTOR, OVERVIEW, VIEW};
 use serde::{Deserialize, Deserializer, Serialize};
 
+const TOOL_PERCENTAGE_SINCE: u16 = 3;
+
 #[derive(Debug, Serialize)]
 pub struct SlotContract {
     pub slot: &'static str,
@@ -45,7 +47,7 @@ pub fn slot_contracts() -> &'static [SlotContract] {
         },
         SlotContract {
             slot: INSPECTOR,
-            minor: 2,
+            minor: TOOL_PERCENTAGE_SINCE,
             queries: &[
                 query("session.progress/1", 0, "session.progress.render/1"),
                 query("session.subagents/1", 0, "session.subagents.render/1"),
@@ -109,12 +111,23 @@ impl Manifest {
         let mut rows = Vec::<SlotRequirement>::new();
         for item in &self.contributes {
             let (contract, query) = lookup(&item.slot, &item.query)?;
+            // The original groups query still runs on inspector 1.2.
+            // Only the new rendering mode raises its implicit floor.
+            let required = if item
+                .rules
+                .as_ref()
+                .is_some_and(|r| r.display == "percentage")
+            {
+                TOOL_PERCENTAGE_SINCE
+            } else {
+                query.since
+            };
             if let Some(row) = rows.iter_mut().find(|row| row.slot == contract.slot) {
-                row.required = row.required.max(query.since);
+                row.required = row.required.max(required);
             } else {
                 rows.push(SlotRequirement {
                     slot: contract.slot,
-                    required: query.since,
+                    required,
                     supported: contract.minor,
                 });
             }

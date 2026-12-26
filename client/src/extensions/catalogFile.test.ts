@@ -270,19 +270,21 @@ it("requires a matching publisher and a newer edition for updates and disallows 
   const pinned = { ...local, publisherKey: publicKey };
   const floor = { ...pinned, publisherSequence: edition.sequence };
   const bundled = extensionCatalog.find(entry => entry.kind === "package")!;
-  expect(catalogBlockReason(bundled, pinned)).toBe("key");
-  expect(catalogBlockReason(plain, pinned)).toBe("key");
+  expect(catalogBlockReason(bundled, pinned)).toBe("unsigned-offer");
+  expect(catalogBlockReason(plain, pinned)).toBe("unsigned-offer");
   expect(catalogBlockReason(plain, local)).toBeUndefined();
+  expect(catalogBlockReason(legacy, local)).toBe("unsigned-local");
   expect(catalogBlockReason(legacy, pinned)).toBeUndefined();
   expect(catalogBlockReason(legacy, floor)).toBe("sequence");
   expect(catalogBlockReason(offer)).toBeUndefined();
   expect(catalogBlockReason(handover)).toBe("handover");
+  expect(catalogBlockReason(offer, local)).toBe("unsigned-local");
+  expect(catalogBlockReason(handover, local)).toBe("handover");
   const exact = { ...floor, ...item, enabled: false };
   expect(catalogBlockReason(offer, exact)).toBeUndefined();
   expect(catalogBlockReason(offer, { ...exact, digest: previous.digest })).toBe("sequence");
   expect(catalogBlockReason(handover, exact)).toBe("sequence");
   for (const entry of [offer, handover]) {
-    expect(catalogBlockReason(entry, local)).toBe("key");
     expect(catalogBlockReason(entry, { ...pinned, publisherKey: nextKey })).toBe("key");
     expect(catalogBlockReason(entry, pinned)).toBeUndefined();
     expect(catalogBlockReason(entry, { ...pinned, publisherSequence: 9 })).toBeUndefined();

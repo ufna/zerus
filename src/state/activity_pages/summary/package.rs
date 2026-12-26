@@ -80,6 +80,31 @@ mod tests {
         include_str!("../../../../client/src/extensions/examples/fleet-review.json");
 
     #[test]
+    fn percentage_preserves_additive_retained_counts_and_coverage() {
+        let projection = Projection::parse(include_str!(
+            "../../../../crates/extension-contract/examples/tool-outcomes.json"
+        ))
+        .unwrap();
+        let mut counts = Counts::default();
+        for kind in [
+            Category::PreToolUse,
+            Category::PostToolUse,
+            Category::PostToolUse,
+            Category::PostToolUseFailure,
+            Category::StopFailure,
+        ] {
+            counts.accept(Observation::Event(kind));
+        }
+        counts.accept(Observation::Malformed);
+        let mut reply = json!({"partial": true});
+        projection.render(&counts, &mut reply);
+        assert_eq!(
+            reply,
+            json!({"partial":true,"groups":{"successes":2,"failures":1},"ungrouped":2})
+        );
+    }
+
+    #[test]
     fn shipped_projections_preserve_host_fields_and_count_only_valid_events() {
         let grouped = Projection::parse(GROUPED).unwrap();
         let fixed = Projection::parse(FIXED).unwrap();
