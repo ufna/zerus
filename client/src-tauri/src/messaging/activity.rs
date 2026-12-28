@@ -26,6 +26,20 @@ pub(super) struct Identity {
     pub(super) launch: Option<String>,
 }
 
+impl Identity {
+    pub(super) fn link(
+        &self,
+        position: Option<(&str, i64)>,
+    ) -> Option<crate::session_link::SessionLink> {
+        crate::session_link::SessionLink::new(
+            &self.machine,
+            &self.selection.session,
+            &self.selection.conversation,
+            position,
+        )
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Host {
     pub pump: Pump,
@@ -394,6 +408,7 @@ impl Files {
 }
 
 pub(super) struct Publication {
+    pub seq: Option<i64>,
     pub files: Option<Files>,
     pub text: String,
     pub digest: String,
@@ -740,6 +755,7 @@ impl Page {
         }
         .map_err(|_| super::STATE)?;
         Ok(Publication {
+            seq: None,
             files,
             text,
             digest: format!("{:x}", Sha256::digest(bytes)),
@@ -933,7 +949,7 @@ impl Page {
             } else {
                 c.recent.last().cloned()
             };
-            let item = if user {
+            let mut item = if user {
                 self.owner_message(c.seq, id.as_deref(), &shown, files.clone(), resume_digest)?
             } else if r["message_text_truncated"] == true
                 || r["streaming"] == true
@@ -943,6 +959,10 @@ impl Page {
             } else {
                 self.reply(c.seq, id.as_deref(), shown, resume_digest)?
             };
+            // A snapshot, delayed answer or progress slice has no stable journal row.
+            if !self.snapshot {
+                item.seq = r["seq"].as_i64().filter(|n| *n == c.seq && *n > 0);
+            }
             if let Some((prior, expected)) = resume {
                 if item.digest != expected {
                     skipped = true;

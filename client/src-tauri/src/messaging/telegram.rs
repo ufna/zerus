@@ -607,11 +607,54 @@ fn message_body(chat: Address, formatted: format::Formatted, update: bool) -> Va
     body
 }
 
+fn visit_label() -> String {
+    crate::native_text::render(&zerus_client_core::text!("Open in Zerus"))
+}
+
+fn album_caption_limit() -> usize {
+    1024 - 2 - visit_label().encode_utf16().count()
+}
+
+fn append_visit(
+    body: &mut Value,
+    field: &str,
+    entities: &str,
+    link: &crate::session_link::SessionLink,
+) {
+    let label = visit_label();
+    let mut text = body[field].as_str().unwrap_or("").to_owned();
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    let entity = json!({"type":"text_link","url":link.url(),"offset":text.encode_utf16().count(),"length":label.encode_utf16().count()});
+    text.push_str(&label);
+    body[field] = json!(text);
+    if let Some(spans) = body[entities].as_array_mut() {
+        spans.push(entity);
+    } else {
+        body[entities] = json!([entity]);
+    }
+}
+
+fn visit_row(link: &crate::session_link::SessionLink) -> Value {
+    json!([{"text":visit_label(),"url":link.url()}])
+}
+
+fn visit_markup(link: &crate::session_link::SessionLink) -> Value {
+    json!({"inline_keyboard":[visit_row(link)]})
+}
+
 fn send_text(
     chat: Address,
     part: Part<'_>,
     mut request: impl FnMut(&str, Value) -> SendResult,
 ) -> std::result::Result<usize, PostFailure> {
+    let mut request = |method: &str, mut body: Value| {
+        if let Some(link) = part.link {
+            body["reply_markup"] = visit_markup(link);
+        }
+        request(method, body)
+    };
     let text = part.text;
     let rich = !part.update && markdown(text);
     if rich {
@@ -715,7 +758,13 @@ impl Adapter for Telegram {
         Ok(batch)
     }
 
-    fn draft(&self, chat: Address, id: u32, text: &str) -> std::result::Result<(), PostFailure> {
+    fn draft(
+        &self,
+        chat: Address,
+        id: u32,
+        text: &str,
+        link: Option<&crate::session_link::SessionLink>,
+    ) -> std::result::Result<(), PostFailure> {
         if !chat.private() || id == 0 {
             return Err(PostFailure::Rejected(REJECTED, 0));
         }
@@ -728,10 +777,26 @@ impl Adapter for Telegram {
                 Duration::from_secs(2),
             )
         };
-        let rich = json!({"draft_id":id, "rich_message":{"markdown":text}});
+        let markdown = link.map_or_else(
+            || text.to_owned(),
+            |link| {
+                let suffix = format!("\n\n[{}]({})", visit_label(), link.url());
+                let head = prefix(text, 4096 - suffix.encode_utf16().count());
+                format!("{head}{suffix}")
+            },
+        );
+        let rich = json!({"draft_id":id, "rich_message":{"markdown":markdown}});
         let result = match send("sendRichMessageDraft", rich) {
             Err(PostFailure::Rejected(UNSUPPORTED, _)) => {
-                send("sendMessageDraft", json!({"draft_id":id, "text":text}))
+                let mut body = json!({"draft_id":id, "text":text});
+                if let Some(link) = link {
+                    body["text"] = json!(prefix(
+                        text,
+                        4096 - 2 - visit_label().encode_utf16().count()
+                    ));
+                    append_visit(&mut body, "text", "entities", link);
+                }
+                send("sendMessageDraft", body)
             }
             result => result,
         };
@@ -802,6 +867,10 @@ impl Adapter for Telegram {
         format::fit(text, 1024)
     }
 
+    fn album_caption<'a>(&self, text: &'a str) -> &'a str {
+        format::fit(text, album_caption_limit())
+    }
+
     fn album_limit(file: &Attachment) -> usize {
         match file.mime.as_str() {
             "image/png" | "image/jpeg" | "image/webp" | "image/bmp" => media::ALBUM_LIMIT,
@@ -825,6 +894,11 @@ impl Adapter for Telegram {
         let mut body = json!({"caption":first["caption"]});
         if first["caption_entities"].is_array() {
             body["caption_entities"] = first["caption_entities"].clone();
+        }
+        if files.len() == 1 {
+            if let Some(link) = caption.link {
+                body["reply_markup"] = visit_markup(link);
+            }
         }
         Ok(preview::prompt(chat, &first, body))
     }
@@ -1218,6 +1292,7 @@ mod tests {
     #[test]
     fn plain_progress_only_styles_the_heading() {
         let part = Part {
+            link: None,
             text: "💭 Progress\nChecking the result",
             heading: true,
             update: true,
@@ -1242,6 +1317,7 @@ mod tests {
         for heading in [true, false] {
             let text = if heading { text.as_str() } else { detail };
             let part = Part {
+                link: None,
                 text,
                 heading,
                 update: true,
@@ -1270,6 +1346,7 @@ mod tests {
     #[test]
     fn progress_removes_only_the_refused_link_and_keeps_source_offsets() {
         let part = Part {
+            link: None,
             text: "💭 Progress\n[Report](https://bad.example.test/) [OK](https://example.test/)",
             heading: true,
             update: true,
@@ -1383,6 +1460,7 @@ mod tests {
             let result = send_text(
                 chat,
                 Part {
+                    link: None,
                     text,
                     heading: true,
                     update,

@@ -1,5 +1,6 @@
-//! Untrusted public links can request one review. They carry neither a
-//! manifest nor a source URL, and never reach a settings writer.
+//! OS activation accepts a bounded extension review or session visit.
+//! Links can navigate only. They never reach a settings or input writer.
+use crate::session_link::SessionLink;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
@@ -15,6 +16,9 @@ impl Link {
     pub fn parse(raw: &str) -> Option<Self> {
         if raw.len() > LIMIT {
             return None;
+        }
+        if SessionLink::parse(raw).is_some() {
+            return Some(Self(raw.to_owned()));
         }
         let (id, hash) = raw
             .strip_prefix(PREFIX)
@@ -59,7 +63,17 @@ pub struct Pending(pub Mutex<Option<Link>>);
 
 impl Pending {
     fn take(&self) -> Option<String> {
-        self.0.lock().ok()?.take().map(Link::anchor)
+        let mut pending = self.0.lock().ok()?;
+        pending
+            .take_if(|link| SessionLink::parse(&link.0).is_none())
+            .map(Link::anchor)
+    }
+
+    fn session(&self) -> Option<String> {
+        let mut pending = self.0.lock().ok()?;
+        let token = SessionLink::parse(&pending.as_ref()?.0)?.to_owned();
+        *pending = None;
+        Some(token)
     }
 }
 
@@ -68,17 +82,42 @@ pub fn take_extension_review(state: tauri::State<'_, Pending>) -> Option<String>
     state.take()
 }
 
+#[tauri::command]
+pub fn take_session_link(state: tauri::State<'_, Pending>) -> Option<String> {
+    state.session()
+}
+
 pub fn open(app: &tauri::AppHandle, link: Link) {
+    let event = if SessionLink::parse(&link.0).is_some() {
+        "session-link-requested"
+    } else {
+        "extension-review-requested"
+    };
     if let Ok(mut pending) = app.state::<Pending>().0.lock() {
         *pending = Some(link);
     }
     let _ = crate::lifecycle::request_main(app);
-    let _ = app.emit_to(crate::MAIN_WINDOW, "extension-review-requested", ());
+    let _ = app.emit_to(crate::MAIN_WINDOW, event, ());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_visit_is_not_an_extension_review() {
+        let token = "v1.11111111-2222-4333-8444-555555555555.427bef25a56bf7bcfc7a6fd051f512cb.42.acba25512100f80b";
+        let uri = format!("zerus://open/{token}");
+        let link = Link::parse(&uri).unwrap();
+        assert!(
+            matches!(crate::cli::parse(&["--sessions".into(), uri.clone()]), Ok(crate::cli::Command::Run(opts))
+            if opts.sessions && opts.extension_review.as_ref() == Some(&link))
+        );
+        assert!(crate::cli::parse(&["--sessions".into(), uri, "--new".into()]).is_err());
+        let pending = Pending(Mutex::new(Some(link)));
+        assert_eq!(pending.take(), None);
+        assert_eq!(pending.session().as_deref(), Some(token));
+        assert_eq!(pending.session(), None);
+    }
     #[test]
     fn exact_link_survives_startup_and_forwarding_once() {
         let hash = "b3".repeat(32);

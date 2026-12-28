@@ -76,10 +76,11 @@ fn file_path(metadata: &Value) -> Result<&str> {
 fn send_media(
     mut inline: bool,
     caption: Part<'_>,
+    limit: usize,
     mut send: impl FnMut(bool, &format::Formatted) -> SendResult,
 ) -> std::result::Result<Value, PostFailure> {
     let (sent, _) = with_link_retry(caption.text, |text, attempt| {
-        let formatted = format::render(Part { text, ..caption }, 1024, attempt)?;
+        let formatted = format::render(Part { text, ..caption }, limit, attempt)?;
         match send(inline, &formatted) {
             Err(SendError::Other(PostFailure::Rejected(UNSUPPORTED, _)))
                 if inline && attempt == Attempt::Original =>
@@ -154,7 +155,9 @@ impl Telegram {
         let inline = photos
             .iter()
             .all(|p| matches!(p.mime.as_str(), "image/png" | "image/jpeg"));
-        let sent = send_media(inline, caption, |inline, caption| {
+        let link = caption.link;
+        let limit = link.map_or(1024, |_| super::album_caption_limit());
+        let sent = send_media(inline, caption, limit, |inline, caption| {
             let boundary = uuid::Uuid::new_v4().simple().to_string();
             let kind = if inline { "photo" } else { "document" };
             let mut media = Vec::with_capacity(files.len());
@@ -166,6 +169,13 @@ impl Telegram {
                     item["caption"] = json!(caption.text);
                     if !caption.entities.is_empty() {
                         item["caption_entities"] = json!(caption.entities);
+                    }
+                }
+                // Telegram albums have no keyboard. A single caption keeps
+                // the photos grouped, including when there was no source text.
+                if i == 0 {
+                    if let Some(link) = link {
+                        super::append_visit(&mut item, "caption", "caption_entities", link);
                     }
                 }
                 media.push(item);
@@ -224,14 +234,15 @@ impl Telegram {
             media.mime.as_str(),
             "image/png" | "image/jpeg" | "image/gif"
         );
-        let sent = send_media(inline, caption, |as_media, caption| {
+        let link = caption.link;
+        let sent = send_media(inline, caption, 1024, |as_media, caption| {
             let (method, field, upload) = match (as_media, media.mime.as_str()) {
                 (true, "image/gif") => ("sendAnimation", "animation", media),
                 (true, _) => ("sendPhoto", "photo", media),
                 (false, _) => ("sendDocument", "document", file),
             };
             let boundary = uuid::Uuid::new_v4().simple().to_string();
-            let body = multipart(&boundary, chat, field, upload, caption);
+            let body = multipart(&boundary, chat, field, upload, caption, link);
             self.send_bytes(
                 method,
                 &format!("multipart/form-data; boundary={boundary}"),
@@ -287,9 +298,18 @@ fn multipart(
     field: &str,
     file: &Attachment,
     caption: &format::Formatted,
+    link: Option<&crate::session_link::SessionLink>,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(file.bytes.len() + caption.text.len() + 1024);
     address_parts(&mut body, boundary, chat);
+    if let Some(link) = link {
+        text_part(
+            &mut body,
+            boundary,
+            "reply_markup",
+            &super::visit_markup(link).to_string(),
+        );
+    }
     if !caption.text.is_empty() {
         text_part(&mut body, boundary, "caption", &caption.text);
         if !caption.entities.is_empty() {
@@ -373,6 +393,7 @@ mod tests {
             &format::render("Hello\n🚀".into(), 1024, Attempt::Original)
                 .ok()
                 .unwrap(),
+            None,
         );
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"chat_id\"\r\n\r\n-5\r\n"));
@@ -385,6 +406,7 @@ mod tests {
             "photo",
             &file,
             &format::Formatted::default(),
+            None,
         );
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"photo\""));

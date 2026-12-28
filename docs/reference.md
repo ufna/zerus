@@ -2897,6 +2897,22 @@ a topic creation request with an uncertain result. If automatic export fails,
 **External Chat** can show the last warning for that session while still
 offering a manual connection.
 
+Each new session message from the Telegram bot has an **Open in Zerus**
+button, including mirrored prompts, replies, separate progress posts and
+individual files. An album has a single link in its shared caption. Opening
+the link may require confirmation in the browser. The desktop client uses
+the exact journal entry when available. It can read one additional history
+page to find the message. Snapshot-only messages and progress open the
+conversation. Android opens the conversation on a paired phone.
+
+The HTTPS landing page at `https://zerus.dev/?open` receives no session
+parameters. Only the URL fragment contains the session UUID and identity
+fingerprint, optionally a journal sequence and run fingerprint. The link
+can be forwarded. It contains no text, project name, host address or
+credentials. The app looks up the destination on already configured
+computers. It never uses a name as a fallback, runs commands or grants
+access. Clearing a conversation invalidates its old links.
+
 For an existing session or one created elsewhere, open **External Chat**.
 The **Connect to** button names the destination group. The bot uses a
 topic for this session and shares only new messages. Check Telegram

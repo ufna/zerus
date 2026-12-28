@@ -12,7 +12,8 @@ import { motionReduced } from "../motion";
 import { activityMotion } from "./activity-motion";
 import { createActivityScroll } from "./activity-scroll";
 import { activityReadingRows, createActivityAnchor } from "./activity-anchor";
-import { activityAnchorSeq, activityNearestRow, activityPositionCursor, activityPositions, type ActivityPosition } from "./activity-position";
+import { linkedPosition, setLinkedPosition } from "../../store/linkedPosition";
+import { exactActivityRow, activityAnchorSeq, activityNearestRow, activityPositionCursor, activityPositions, type ActivityPosition } from "./activity-position";
 import { ACTIVITY_ESTIMATED_ROW_HEIGHT, ActivityHeights, activityMeasureWindow, activityOpeningWindow, activityOverscan, createActivityResize, syncActivityHeights } from "./activity-heights";
 import { searchPreview, clearSearchPreview } from "../../store/searchSelection";
 import { SearchHighlight } from "./SearchHighlight";
@@ -990,6 +991,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     return source().stalled?.() || (!!session && !source().readOnly && shellSession(session));
   };
   const [restoring, setRestoring] = createSignal<ActivityPosition>();
+  const [linkedHighlight, setLinkedHighlight] = createSignal<string>();
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(highlightTimer));
   let restoredPage = false, windowEvents: readonly ActivityEvent[] = [], showingPreview = false;
   const [layoutHeld, setLayoutHeld] = createSignal(false);
   // Measure new/changed loaded rows while the layout gate is idle. A first
@@ -1111,7 +1115,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       let anchor = saved ? items.findIndex(item => saved.anchors.some(anchor => anchor.key === `item-${item.id}`)) : -1;
       if (saved && anchor < 0 && saved.seq !== undefined) {
         const keys = items.map(item => `item-${item.id}`);
-        const nearest = activityNearestRow(source().events(), keys, saved.seq);
+        const nearest = (saved.exact ? exactActivityRow : activityNearestRow)(source().events(), keys, saved.seq);
         if (nearest !== undefined) anchor = keys.indexOf(nearest);
       }
       const candidates = placed() && view.loaded ? items.keys() : activityOpeningWindow(items.length, scroller.clientHeight, anchor);
@@ -1573,6 +1577,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (layoutTarget === target) return;
     savePosition();
     layoutTarget = target;
+    setLinkedHighlight(undefined);
     ownNavigation.reset(); setOwnReveal(undefined); setOwnPivot(undefined);
     const saved = activityPositions.get(target);
     setRestoring(saved && !saved.following ? saved : undefined);
@@ -1594,6 +1599,19 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (restoring()) end.release(); else end.pin();
   };
   createEffect(on(displayTarget, resetTarget));
+  createEffect(() => {
+    const visit = linkedPosition(), row = s();
+    if (!visit || source().readOnly || subagentOpen() || row?.key !== visit.key
+      || !displayTarget() || source().target()?.id !== visit.key) return;
+    setLinkedPosition(undefined);
+    if (visit.run !== row.runId || visit.conversation !== row.conversationId || visit.expires < Date.now()) return;
+    resetTarget();
+    restoredPage = false;
+    ownNavigation.reset(); setOwnReveal(undefined); setLinkedHighlight(undefined);
+    end.release(); setFollowing(false);
+    setRestoring({ following: false, exact: true, seq: visit.seq, after: visit.seq - 1,
+      anchors: [], expanded: {}, more: {} });
+  });
   // A full journal tail can shrink to a few messages in concise mode.
   // Without a scrollbar the usual near-top gesture cannot fetch older rows.
   // Wait for the summary (it has its own message window) and measured layout.
@@ -1657,12 +1675,18 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         // restore its old pixel offset: put the nearest surviving message at
         // or before the saved top row at the top, still released. With none
         // left (a cleared or fully expired transcript), follow Latest.
-        const key = activityNearestRow(windowEvents, view.items.map(item => `item-${item.id}`), saved.seq);
+        const key = (saved.exact ? exactActivityRow : activityNearestRow)(windowEvents, view.items.map(item => `item-${item.id}`), saved.seq);
         const offset = key === undefined ? undefined : measuredOffset(key);
         if (key === undefined || offset === undefined) {
+          if (saved.exact) toast("Zerus", tr("The linked message is unavailable. Showing the latest activity."));
           batch(() => { setRestoring(undefined); setFollowing(true); clearUnseen(); });
           reading.reset(); end.pin();
           return;
+        }
+        if (saved.exact) {
+          clearTimeout(highlightTimer);
+          setLinkedHighlight(key.slice(5));
+          highlightTimer = setTimeout(() => setLinkedHighlight(undefined), 3000);
         }
         top = scroller.scrollTop + offset; anchors = [{ key, offset: 0 }];
       }
@@ -1867,7 +1891,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
                     const item = () => byId().get(id);
                     // Solid writes data-index after this ref, so supply it before measuring.
                     return (
-                      <div class="act-virtual-row" classList={{ "act-own-highlight": ownNavigation.highlight() === id }} data-index={indexOf().get(id) ?? 0} data-start={flow().starts.get(id) ?? 0}
+                      <div class="act-virtual-row" classList={{ "act-own-highlight": ownNavigation.highlight() === id || linkedHighlight() === id }} data-index={indexOf().get(id) ?? 0} data-start={flow().starts.get(id) ?? 0}
                         ref={(node) => {
                           const index = indexOf().get(id) ?? 0;
                           node.dataset.index = String(index);

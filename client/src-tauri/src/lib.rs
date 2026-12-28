@@ -58,6 +58,8 @@ mod exit_flush;
 #[cfg(feature = "live")]
 mod extension_link;
 #[cfg(feature = "live")]
+mod session_link;
+#[cfg(feature = "live")]
 mod external_open;
 mod file_reference;
 #[cfg(feature = "live")]
@@ -1752,6 +1754,7 @@ fn main_commands(
 fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         extension_link::take_extension_review,
+        extension_link::take_session_link,
         commands::start,
         commands::fleet_refresh,
         commands::dashboard_watch,
