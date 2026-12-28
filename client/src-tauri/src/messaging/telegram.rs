@@ -384,6 +384,25 @@ pub(super) fn decode(update: &Value) -> Option<Event> {
         if let Some(request) = profile::parse(m, actor) {
             return Some(Event::Menu(request));
         }
+        if m["is_topic_message"] != true && m["message_thread_id"].is_null() {
+            let root = Address::Private {
+                owner: actor,
+                thread: 0,
+            };
+            if let Some(command) = cards::progress(m, root, actor) {
+                return Some(command);
+            }
+            if !text.trim_start().starts_with('/') && (file.is_some() || !text.trim().is_empty()) {
+                return Some(Event::Menu(super::profile::Request {
+                    actor,
+                    date: m["date"].as_i64()?,
+                    bot: None,
+                    help: false,
+                    russian: cards::russian(sender),
+                    unlinked: Some(root),
+                }));
+            }
+        }
     }
     let nonce = m["text"]
         .as_str()
@@ -474,6 +493,7 @@ pub(super) fn decode(update: &Value) -> Option<Event> {
                 return None;
             }
             Some(Event::Message {
+                russian: cards::russian(sender),
                 chat: address,
                 album: m["media_group_id"]
                     .as_str()

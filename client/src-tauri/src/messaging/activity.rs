@@ -291,9 +291,7 @@ impl super::Sessions for Host {
             return Err(InputFailure::NotStarted(CHANGED));
         }
         if row.attention.is_some() || matches!(row.phase.as_deref(), Some("approval" | "input")) {
-            return Err(InputFailure::Refused(
-                "Answer the pending request in Zerus first.",
-            ));
+            return Err(InputFailure::Refused(super::collect::Refusal::Attention));
         }
         let target = Target {
             computer: id.selection.computer.clone(),
@@ -318,8 +316,8 @@ impl super::Sessions for Host {
                     .map(|p| format!("claude:{p}"));
                 Ok(prompt)
             }
-            Ok(actions::ExternalResult::Finished(Outcome::Failed { .. })) => Err(
-                InputFailure::Refused("Zerus could not send this message. Check the session."),
+            Ok(actions::ExternalResult::Finished(Outcome::Failed { detail })) => Err(
+                InputFailure::Refused(super::collect::Refusal::from_failure(&detail)),
             ),
             _ => Err(InputFailure::Unknown(
                 "Delivery is uncertain. Check Activity before resending.",

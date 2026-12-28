@@ -56,7 +56,9 @@ impl Address {
     }
     pub fn thread(self) -> Option<i64> {
         match self {
-            Self::Group(_) => None,
+            // Zero represents the private bot menu only. valid_topics
+            // rejects it as a persistent session or input destination.
+            Self::Group(_) | Self::Private { thread: 0, .. } => None,
             Self::Topic { thread, .. } | Self::Private { thread, .. } => Some(thread),
         }
     }

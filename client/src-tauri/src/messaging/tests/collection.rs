@@ -263,6 +263,34 @@ fn cancel_removes_the_entire_encrypted_collection_and_retires_its_card() {
 }
 
 #[test]
+fn refused_forward_keeps_a_safe_actionable_reason_without_replay() {
+    let (_temp, mut w) = fixture();
+    w.host.denied.set(true);
+    poll(&mut w, vec![photo(10)]);
+    w.store.links[0].batches[0].expire();
+    settle(&mut w);
+    w.store = load(&w.file);
+    w.store.recover();
+    w.host.denied.set(false);
+    poll(&mut w, vec![photo(10)]);
+    let api = w.api.as_ref().unwrap();
+    let cards = api.cards.borrow();
+    let (_, id, card) = cards.last().unwrap();
+    assert_eq!(*id, cards[0].1);
+    assert!(card.text.contains("pending request"));
+    assert!(w.host.deliveries.borrow().is_empty());
+    assert!(api.deleted.borrow().is_empty());
+    use collect::Refusal;
+    let cause = Refusal::from_failure(
+        "hgs: terminal has a draft, dialog, or unrecognized prompt; private path",
+    );
+    assert_eq!(cause, Refusal::Terminal);
+    assert!(cause.label().contains("Terminal") && !cause.label().contains("private"));
+    assert_eq!(Refusal::from_failure("private details"), Refusal::Other);
+    assert_eq!(Refusal::from_failure("hgs: agent busy"), Refusal::Busy);
+}
+
+#[test]
 fn uncertain_delivery_keeps_warning_without_replay_on_restart() {
     let (_temp, mut w) = fixture();
     w.host.uncertain_send.set(true);

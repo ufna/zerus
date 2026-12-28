@@ -274,6 +274,7 @@ pub(super) fn supports_native_accept(record: &Value) -> bool {
 enum TerminalOffer<'a> {
     KimiQueue,
     CodexOutbox(&'a str),
+    CodexDirect(&'a str),
 }
 
 impl SendMode {
@@ -285,11 +286,18 @@ impl SendMode {
             Self::DesktopOutbox => idle_reminder_ready(record),
             _ => false,
         };
-        if outbox && record["agent"] == "codex" && !codex_tasks::multiple(record) {
+        // Ordinary sends, including External Chat, have no desktop queue tick.
+        // Only a live direct server on this exact idle run could have drawn
+        // diagnostics over its own composer. Attribution grants no authority.
+        let direct = self == Self::Ordinary && record["agent"] == "codex"
+            && record["codex_voice"]["run"].as_str().is_some_and(|run| {
+                !run.is_empty() && record["run_id"] == run && idle_reminder_ready(record)
+            });
+        if (outbox || direct) && record["agent"] == "codex" && !codex_tasks::multiple(record) {
             let terminal = backend::current();
             return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
                 terminal.capture(pane, backend::Capture::Styled)
-            }, Some(TerminalOffer::CodexOutbox(request)));
+            }, Some(if direct { TerminalOffer::CodexDirect(request) } else { TerminalOffer::CodexOutbox(request) }));
         }
         self.check_send_gate(record)
     }
@@ -2221,16 +2229,22 @@ fn terminal_gate_with_capture(
         if !empty_composer {
             if sending {
                 diagnostic::save(record, screen, cursor_x, cursor_y, true);
-                if let Some(TerminalOffer::CodexOutbox(request)) = offer {
+                if let Some(TerminalOffer::CodexOutbox(request) | TerminalOffer::CodexDirect(request)) = offer {
                     if codex_overwritten_marker(screen, cursor_x, cursor_y)
                         || (record["codex_voice"]["run"] == claim.run_id && cursor_x == 2
                             && pane_columns().is_some_and(|columns| {
                                 codex_server_overwrite(screen, cursor_x, cursor_y, columns)
                             }))
                     {
-                        // Refuse this attempt even after a resize. The next tick must
-                        // verify ownership, queue order and the full new frame again.
-                        let _ = terminal.repaint_prompt(&claim, request);
+                        // The desktop queue still waits for its next tick. A direct
+                        // send can re-read once under the original lock, before
+                        // staging files or input. Never trust the damaged frame.
+                        if terminal.repaint_prompt(&claim, request).is_ok()
+                            && matches!(offer, Some(TerminalOffer::CodexDirect(_)))
+                        {
+                            std::thread::sleep(Duration::from_millis(150));
+                            return terminal_gate_with_capture(record, empty, sending, terminal, capture, None);
+                        }
                     }
                 }
                 if string(record, "agent") == "claude"

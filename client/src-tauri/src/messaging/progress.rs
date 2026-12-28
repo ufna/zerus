@@ -1,7 +1,9 @@
 //! Owner-only progress controls. The polling cursor and the setting are
 //! committed together. A card is short lived and is not an access grant.
+mod picker;
 use super::*;
 use crate::native_text::render_in;
+use picker::{Page, Target};
 use zerus_client_core::text;
 
 #[derive(Clone)]
@@ -20,8 +22,16 @@ pub(super) struct Press {
     pub id: String,
     pub ticket: String,
     pub author: i64,
-    pub group: bool,
-    pub choice: Option<bool>,
+    pub action: Action,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Change { group: bool, choice: Option<bool> },
+    Pick(usize),
+    Previous,
+    Next,
+    Back,
 }
 
 #[derive(PartialEq)]
@@ -35,7 +45,7 @@ pub(super) struct Panel {
     ticket: String,
     address: Address,
     message: i64,
-    settings: Settings,
+    view: View,
     expires: Instant,
 }
 
@@ -121,100 +131,198 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         }
     }
 
-    fn apply_press(&mut self, r: &Request, p: &Press, current: &Settings) -> bool {
-        let Some(index) = self.store.progress_panels.iter().position(|panel| {
+    fn initial_view(&self, address: Address, russian: bool) -> Option<View> {
+        let settings = self.progress_settings(address);
+        if settings.chat.is_some() || settings.group.is_some() {
+            Some(View::Edit {
+                address,
+                settings,
+                origin: None,
+            })
+        } else if address.private() {
+            Some(View::Choose(self.store.progress_page(0, russian)))
+        } else {
+            None
+        }
+    }
+
+    fn apply_press(&mut self, r: &Request, p: &Press) -> Option<(View, bool)> {
+        let index = self.store.progress_panels.iter().position(|panel| {
             panel.ticket == p.ticket
                 && panel.address == r.chat
                 && panel.message == r.message
                 && panel.expires > Instant::now()
-                && panel.settings == *current
-        }) else {
-            return false;
-        };
-        if p.group {
-            if current.group.is_none() {
-                return false;
-            }
-            self.change_group_updates(r.chat.group(), p.choice);
-        } else {
-            let Some((key, _, _)) = &current.chat else {
-                return false;
-            };
-            let Some(link) = self
+        })?;
+        let panel = &self.store.progress_panels[index];
+        // An unlinked owner thread can become a session between taps. Never
+        // apply an old selection under that new binding, or vice versa.
+        let picker =
+            r.chat.private() && !self.store.links.iter().any(|link| link.chat.id == r.chat);
+        if r.chat.private()
+            && self
                 .store
                 .links
-                .iter_mut()
-                .find(|l| l.key == *key && l.chat.id == r.chat && !l.paused)
-            else {
-                return false;
-            };
-            link.update_override = p.choice;
-            // Publish takes the fresh baseline. Never block a button on SSH.
-            self.revoke_updates(|l| l.key == *key);
+                .iter()
+                .any(|link| link.chat.id == r.chat && link.paused)
+        {
+            return None;
         }
+        let next = match &panel.view {
+            View::Choose(page) if picker => {
+                if *page != self.store.progress_page(page.index, r.russian) {
+                    return None;
+                }
+                match p.action {
+                    Action::Pick(i) => {
+                        let target = page.entries.get(i)?.clone();
+                        View::Edit {
+                            address: target.address,
+                            settings: self.progress_settings(target.address),
+                            origin: Some((page.index, target)),
+                        }
+                    }
+                    Action::Next if page.more => {
+                        View::Choose(self.store.progress_page(page.index + 1, r.russian))
+                    }
+                    Action::Previous if page.index > 0 => {
+                        View::Choose(self.store.progress_page(page.index - 1, r.russian))
+                    }
+                    _ => return None,
+                }
+            }
+            View::Edit {
+                address,
+                settings,
+                origin,
+            } if picker == origin.is_some() => {
+                let address = *address;
+                let origin = origin.clone();
+                if let Some((page, item)) = &origin {
+                    if matches!(p.action, Action::Back) {
+                        let view = View::Choose(self.store.progress_page(*page, r.russian));
+                        self.store.progress_panels.remove(index);
+                        return Some((view, false));
+                    }
+                    if !self
+                        .store
+                        .progress_page(*page, r.russian)
+                        .entries
+                        .contains(item)
+                    {
+                        return None;
+                    }
+                }
+                let Action::Change { group, choice } = p.action else {
+                    return None;
+                };
+                if self.progress_settings(address) != *settings {
+                    return None;
+                }
+                if group {
+                    settings.group.as_ref()?;
+                    self.change_group_updates(address.group(), choice);
+                } else {
+                    let (key, _, _) = settings.chat.as_ref()?;
+                    let key = key.clone();
+                    let link = self
+                        .store
+                        .links
+                        .iter_mut()
+                        .find(|l| l.key == key && l.chat.id == address && !l.paused)?;
+                    link.update_override = choice;
+                    self.revoke_updates(|l| l.key == key);
+                }
+                View::Edit {
+                    address,
+                    settings: self.progress_settings(address),
+                    origin,
+                }
+            }
+            _ => return None,
+        };
         self.store.progress_panels.remove(index);
-        true
+        Some((next, matches!(p.action, Action::Change { .. })))
     }
 
     pub(super) fn progress_request(&mut self, r: Request, now: i64) -> Result<bool> {
         self.activation.check()?;
         let t = |message| render_in(&message, r.russian);
-        let authorized = self.store.account.as_ref().is_some_and(|a| {
-            a.owner.id == r.actor
-                && r.bot
-                    .as_ref()
-                    .is_none_or(|b| a.bot.name.eq_ignore_ascii_case(b))
-                && r.press.as_ref().is_none_or(|p| p.author == a.bot.id)
-        });
-        if self.store.account.is_none() || (!authorized && r.press.is_none()) {
+        let Some(account) = self.store.account.as_ref() else {
             return Ok(false);
-        }
-        let mut settings = self.progress_settings(r.chat);
-        let mut show = authorized && (settings.chat.is_some() || settings.group.is_some());
-        let mut response = None;
-        if let Some(p) = &r.press {
-            show = show && self.apply_press(&r, p, &settings);
-            response = Some(if !authorized {
-                t(text!("Only the bot owner can change progress settings."))
-            } else if !show {
-                t(text!("This menu has expired. Send /progress again."))
-            } else {
-                settings = self.progress_settings(r.chat);
-                t(text!("Progress settings saved."))
-            });
+        };
+        let authorized = account.owner.id == r.actor
+            && (!r.chat.private() || r.chat.group() == r.actor)
+            && r.bot
+                .as_ref()
+                .is_none_or(|b| account.bot.name.eq_ignore_ascii_case(b))
+            && r.press.as_ref().is_none_or(|p| p.author == account.bot.id);
+        let (view, changed) = if let Some(p) = &r.press {
+            match authorized.then(|| self.apply_press(&r, p)).flatten() {
+                Some((view, changed)) => (Some(view), changed),
+                None => (None, false),
+            }
         } else {
-            show &=
-                r.date.abs_diff(now) <= 600
-                    && !self.store.links.iter().any(|l| {
-                        l.chat.id == r.chat && r.message <= l.input_after.max(l.chat.message)
-                    });
-        }
-        if !show && r.press.is_none() {
-            return Ok(false);
-        }
+            if !authorized
+                || r.date.abs_diff(now) > 600
+                || self.store.links.iter().any(|l| {
+                    l.chat.id == r.chat
+                        && (l.paused || r.message <= l.input_after.max(l.chat.message))
+                })
+            {
+                return Ok(false);
+            }
+            let Some(view) = self.initial_view(r.chat, r.russian) else {
+                return Ok(false);
+            };
+            (Some(view), false)
+        };
         self.persist()?;
         self.activation.check()?;
-        if show && r.press.is_some() {
+        if changed {
             if let Some(changed) = &self.settings_changed {
                 changed();
             }
         }
         let api = self.api.as_ref().ok_or(LOCKED)?;
-        if let (Some(p), Some(answer)) = (&r.press, response) {
+        if let Some(p) = &r.press {
+            let answer = if !authorized {
+                t(text!("Only the bot owner can change progress settings."))
+            } else if view.is_none() {
+                t(text!("This menu has expired. Send /progress again."))
+            } else if changed {
+                t(text!("Progress settings saved."))
+            } else {
+                String::new()
+            };
             let _ = api.answer_button(&p.id, &answer);
             self.activation.check()?;
         }
-        if !show {
-            return Ok(true);
-        }
+        let Some(view) = view else { return Ok(true) };
         let ticket = Uuid::new_v4().simple().to_string();
-        let mut card = settings.card(&r, &ticket);
-        card.link = self
-            .store
-            .links
-            .iter()
-            .find(|l| !l.paused && l.chat.id == r.chat)
-            .and_then(|l| l.id.link(None));
+        let card = match &view {
+            View::Choose(page) => page.card(&r, &ticket),
+            View::Edit {
+                address,
+                settings,
+                origin,
+            } => {
+                let mut card = settings.card(&r, &ticket, *address, origin.is_some());
+                if let Some((_, target)) = origin {
+                    card.text = format!("{}\n\n{}", target.label, card.text);
+                    card.buttons.push(vec![(
+                        t(text!("Choose another chat")),
+                        format!("zp:{ticket}:back"),
+                    )]);
+                }
+                card.link = self
+                    .store
+                    .links
+                    .iter()
+                    .find(|l| !l.paused && l.chat.id == *address)
+                    .and_then(|l| l.id.link(None));
+                card
+            }
+        };
         let edit = r.press.as_ref().map(|_| r.message);
         // Unknown sends and edits are never replayed. A new command is safe.
         if let Ok(message) = api.card(r.chat, edit, &card) {
@@ -226,7 +334,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 ticket,
                 address: r.chat,
                 message,
-                settings,
+                view,
                 expires: Instant::now() + Duration::from_secs(600),
             });
         }
@@ -234,8 +342,17 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
     }
 }
 
+enum View {
+    Choose(Page),
+    Edit {
+        address: Address,
+        settings: Settings,
+        origin: Option<(usize, Target)>,
+    },
+}
+
 impl Settings {
-    fn card(&self, r: &Request, ticket: &str) -> collect::Card {
+    fn card(&self, r: &Request, ticket: &str, address: Address, selected: bool) -> collect::Card {
         let t = |message| render_in(&message, r.russian);
         let state = |enabled| {
             if enabled {
@@ -265,15 +382,25 @@ impl Settings {
             } else {
                 t(text!("Zerus settings"))
             };
-            let here = if r.chat.thread().is_some() {
+            let here = if selected {
+                t(text!("Selected session"))
+            } else if address.thread().is_some() {
                 t(text!("This topic"))
             } else {
                 t(text!("This chat"))
             };
             lines.push(format!("{here} — {} ({source})", state(*enabled)));
+            let (on, off) = if selected {
+                (
+                    t(text!("Enable for session")),
+                    t(text!("Disable for session")),
+                )
+            } else {
+                (t(text!("Enable here")), t(text!("Disable here")))
+            };
             buttons.push(vec![
-                button(t(text!("Enable here")), "on", *choice == Some(true)),
-                button(t(text!("Disable here")), "off", *choice == Some(false)),
+                button(on, "on", *choice == Some(true)),
+                button(off, "off", *choice == Some(false)),
             ]);
             if choice.is_some() {
                 buttons.push(vec![button(

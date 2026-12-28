@@ -16,7 +16,7 @@ impl Batch {
                 return Card {
                     link: None,
                     reply_to: Some(self.anchor),
-                    text: ResultKind::TooLarge.label(),
+                    text: ResultKind::TooLarge.label(None),
                     buttons: vec![],
                 }
             }
@@ -97,12 +97,12 @@ impl Batch {
 }
 
 impl ResultKind {
-    fn label(self) -> String {
+    fn label(self, refusal: Option<Refusal>) -> String {
         match self {
             Self::Accepted => render(&text!("✓ Zerus accepted your message.")),
             Self::Cancelled => render(&text!("Collection cancelled.")),
             Self::RunChanged => render(&text!("Session restarted. The queued message was not sent. Please send it again.")),
-            Self::Refused => render(&text!("Message not sent. Check the session in Zerus.")),
+            Self::Refused => refusal.unwrap_or(Refusal::Other).label(),
             Self::Unknown => render(&text!("Delivery is uncertain. Check both chats before resending.")),
             Self::TooLarge => render(&text!("Collection not sent. Send fewer messages and keep attachments under 20 MiB in total.")),
             Self::Voice => render(&text!("Voice note unavailable. Nothing was sent. Check voice settings in Zerus.")),
@@ -249,7 +249,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                         .find(|l| l.chat.id == r.chat && Some(&l.key) == r.binding.as_ref())
                         .and_then(|l| l.id.link(None)),
                     reply_to: None,
-                    text: r.result.label(),
+                    text: r.result.label(r.refusal),
                     buttons: vec![],
                 };
                 if let Err(failure) = api.card(r.chat, Some(r.card), &card) {
