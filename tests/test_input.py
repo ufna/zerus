@@ -2253,6 +2253,29 @@ sys.exit(result.returncode)
         body = json.dumps(self.payload(only_when_idle=True))
         refused(82)
 
+    def test_ordered_busy_codex_repaints_damaged_border_once_without_typing(self):
+        transcript = self.root / f'rollout-{self.conversation_id}.jsonl'
+        transcript.write_text(json.dumps(dict(type="session_meta", payload=dict(id=self.conversation_id))) + "\n")
+        self.record.update(activity="busy", phase="working", codex_voice=dict(run=self.run_id),
+                           transcript=str(transcript))
+        self.write_record()
+        self.assertEqual(self.inspect()["phase"], "working")
+        payload = self.payload(only_when_idle=True)
+        rule = "─" * 100
+        prompt = "› \x1b[2mAsk Codex to do anything\x1b[0m"
+        # A partial redraw restored the placeholder but left a damaged rule.
+        frame = f"\x1b[2J\x1b[12;1H{rule}\r\n{prompt}\r\n{'timed out'.ljust(100, '─')}\x1b[13;3H"
+        for _ in range(2):
+            self.screen(frame, "2:12")
+            result = subprocess.run([str(HGS), "send", self.name, "--codex-ordered-turn", "--json"],
+                                    env=self.env, input=json.dumps(payload), text=True, capture_output=True,
+                                    timeout=10, check=True)
+            receipt = json.loads(result.stdout)
+            self.assertEqual(receipt["status"], "waiting_for_idle", receipt)
+            self.assertTrue(receipt.get("terminal_wait"), receipt)
+            self.assertEqual(self.received(), b"")
+            self.assertEqual(self.tmux("display-message", "-p", "-t", self.pane, "#{pane_height}").strip(), "31")
+
     def test_desktop_outbox_recognizes_the_interrupted_codex_goal_footer(self):
         transcript = self.root / f'rollout-{self.conversation_id}.jsonl'
         header = {'type':'session_meta','payload':{'id':self.conversation_id}}
