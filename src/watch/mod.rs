@@ -613,7 +613,7 @@ impl ListingPace {
         let urgent = indexed && !self.spent && self.cost >= Duration::from_secs(1)
             && matches!(cause, "global_inputs" | "point_interval" | "point_slot" | "point_pending"
                 | "revision_tombstone" | "revision_gap" | "row_refresh_unavailable"
-                | "publication_pending" | "mixed_saved");
+                | "publication_pending" | "mixed_saved" | "saved_check");
         let gap = if urgent { LISTING_GAP } else { self.interval() };
         at.max(started + gap)
     }
@@ -751,7 +751,13 @@ enum Probe {
     Structure,
 }
 
-type RefreshResult = std::result::Result<Option<(Vec<Value>, Duration)>, String>;
+enum RefreshRows {
+    Complete(Vec<Value>, Duration),
+    SavedChanged(Option<(Vec<Value>, Duration)>),
+    Unavailable,
+}
+
+type RefreshResult = std::result::Result<RefreshRows, String>;
 
 fn small_live_batch(names: &BTreeSet<String>, by_name: &BTreeMap<String, Vec<usize>>, rows: &[(String, Value)]) -> bool {
     (1..=LIVE_SAMPLE_LIMIT).contains(&names.len()) && names.iter().all(|name| {
@@ -768,6 +774,7 @@ fn read_refresh(
     structure: Option<u64>,
     probe: Option<Probe>,
     roster: &[(String, Value)],
+    allow_sample: bool,
 ) -> RefreshResult {
     #[cfg(test)]
     crate::state::pause_watch_paging("refresh", None).map_err(|error| error.to_string())?;
@@ -775,7 +782,7 @@ fn read_refresh(
         if std::env::var_os("ZERUS_WATCH_PROFILE").is_some() {
             eprintln!("ZERUS_WATCH_REFRESH_UNAVAILABLE={reason}");
         }
-        Ok(None)
+        Ok(RefreshRows::Unavailable)
     };
     match probe {
         Some(Probe::All | Probe::Checked(..)) => {
@@ -783,7 +790,17 @@ fn read_refresh(
                 if !checks.unchanged(|index, row| roster.get(index).is_some_and(|(key, old)| {
                     *key == catalog::key(row) && catalog::row_digest(old) == catalog::row_digest(row)
                 })) {
-                    return unavailable("saved_check");
+                    // The journal can already be past the final event for
+                    // these live rows. Keep the required walk, but do not
+                    // lose that read to an unrelated saved binding.
+                    let missed = unavailable("saved_check");
+                    if allow_sample && !native {
+                        let sample = live_walk::checked_sample(&wanted, &indices, roster, structure, || {
+                            source::display_rows(&wanted).ok().flatten()
+                        });
+                        return Ok(RefreshRows::SavedChanged(sample));
+                    }
+                    return missed;
                 }
                 indices.iter().map(|&i| &roster[i].1).collect()
             } else {
@@ -821,7 +838,7 @@ fn read_refresh(
         }
         rows.extend(derived);
     }
-    Ok(Some((rows, wait)))
+    Ok(RefreshRows::Complete(rows, wait))
 }
 
 type Identities = BTreeMap<PathBuf, Option<(String, String)>>;
@@ -1145,12 +1162,16 @@ impl<'a> Watch<'a> {
             // that observation on each pulse must not restart the retry.
             return;
         }
-        self.publication_retry_until = None;
+        let retry = self.publication_retry_until.take().is_some();
         self.publication_walk_only = if self.listing_due.is_none() {
             // Saved-row publication can time out before the next journal
             // event. Allow live reads during that wait without extending
             // the revision retry or moving the required walk.
-            cause == "point_pending" || RevisionRetry::publication_pending(cause)
+            matches!(cause, "point_pending" | "saved_check") || RevisionRetry::publication_pending(cause)
+        } else if cause == "saved_check" {
+            // Supersede an optional publication retry without losing live
+            // sampling. An unrelated pending walk still takes precedence.
+            retry || self.publication_walk_only
         } else {
             self.publication_walk_only && RevisionRetry::transient(cause)
         };
@@ -1409,13 +1430,14 @@ impl<'a> Watch<'a> {
         let wanted = std::mem::take(&mut self.stale);
         let native = std::mem::take(&mut self.stale_native);
         let probe = self.probe_due.take();
+        let allow_sample = self.checked_sample_allowed(probe.as_ref());
         let roster = Arc::clone(&self.rows);
         let structure = self.structure;
         let sender = self.git_results.clone();
         self.catalog_job = Some(CatalogJob::Refresh);
         if let Err(error) = std::thread::Builder::new().name("hgs-watch-refresh".into()).spawn(move || {
             let (result, requests) = source::deferred::capture(|| {
-                std::panic::catch_unwind(move || read_refresh(wanted, native, structure, probe, &roster))
+                std::panic::catch_unwind(move || read_refresh(wanted, native, structure, probe, &roster, allow_sample))
                     .unwrap_or_else(|_| Err("Catalog refresh worker stopped".into()))
             });
             // The read lease must be released before notifying the controller.
@@ -1434,19 +1456,34 @@ impl<'a> Watch<'a> {
         }
         let mut successful = false;
         let wait = match result {
-            Ok(rows) => {
-                let wait = rows.and_then(|(rows, wait)| {
-                    let applied = self.apply_refresh(rows, &requests);
-                    if !applied && self.listing_counters.is_some() {
+            Ok(RefreshRows::Complete(rows, wait)) => {
+                successful = self.apply_refresh(rows, &requests);
+                if !successful {
+                    if self.listing_counters.is_some() {
                         eprintln!("ZERUS_WATCH_REFRESH_UNAVAILABLE=row_identity");
                     }
-                    applied.then_some(wait)
-                });
-                successful = wait.is_some();
-                wait.unwrap_or_else(|| {
                     self.schedule(started, "row_refresh_unavailable");
                     Duration::ZERO
-                })
+                } else {
+                    wait
+                }
+            }
+            Ok(RefreshRows::SavedChanged(sample)) => {
+                // Publication can still lag on the next pulse. Keep sampling
+                // live activity without granting a deferral or moving the cut.
+                self.schedule(started, "saved_check");
+                if let Some((rows, wait)) = sample {
+                    if !self.catalog_resync && self.out.writer.backlog() <= DEFER_BYTES {
+                        self.apply_refresh(rows, &requests);
+                    }
+                    wait
+                } else {
+                    Duration::ZERO
+                }
+            }
+            Ok(RefreshRows::Unavailable) => {
+                self.schedule(started, "row_refresh_unavailable");
+                Duration::ZERO
             }
             Err(error) => {
                 self.out.failure("listing_failed", &error, Some(topic::CATALOG), None);

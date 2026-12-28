@@ -37,7 +37,7 @@ impl Progress {
 
 pub(super) struct Sample {
     started: Instant,
-    result: RefreshResult,
+    result: std::result::Result<Option<(Vec<Value>, Duration)>, String>,
     requests: source::deferred::Requests,
 }
 
@@ -71,7 +71,56 @@ fn same_run(key: &str, old: &Value, row: &Value) -> bool {
         && row["conversation_id"] == old["conversation_id"]
 }
 
+// Unlike a sample during a walk, this is the original refresh job.
+// Validate only the requested live runs and let the controller merge
+// them normally, including parent decoration and pending metadata.
+pub(super) fn checked_sample(
+    wanted: &BTreeSet<String>,
+    live: &[usize],
+    roster: &[(String, Value)],
+    structure: Option<u64>,
+    read: impl FnOnce() -> Option<(Vec<Value>, u64, Duration)>,
+) -> Option<(Vec<Value>, Duration)> {
+    let shape = structure?;
+    if wanted.is_empty() || wanted.len() > live.len() || live.len() > catalog::INDEXED_LIVE_LIMIT {
+        return None;
+    }
+    let mut expected = BTreeMap::new();
+    for &index in live {
+        let (key, old) = roster.get(index)?;
+        let name = old["name"].as_str()?;
+        if wanted.contains(name) && expected.insert(name, (key, old)).is_some() {
+            return None;
+        }
+    }
+    if expected.len() != wanted.len() {
+        return None;
+    }
+    let (rows, observed, wait) = read()?;
+    if observed != shape || rows.len() != expected.len() {
+        return None;
+    }
+    for row in &rows {
+        let (key, old) = expected.remove(row["name"].as_str()?)?;
+        if !same_run(key, old, row) {
+            return None;
+        }
+    }
+    Some((rows, wait))
+}
+
 impl Watch<'_> {
+    pub(super) fn checked_sample_allowed(&self, probe: Option<&Probe>) -> bool {
+        self.indexed
+            && self.snapshot_sent
+            && self.snapshot_page.is_none()
+            && !self.catalog_resync
+            && self.out.writer.backlog() <= DEFER_BYTES
+            && matches!((probe, &self.live_subset),
+                (Some(Probe::Checked(rows, checks)), Some(catalog::LiveSubset::Checked(live, current)))
+                    if rows == live && Arc::ptr_eq(checks, current))
+    }
+
     pub(super) fn small_targets(&self) -> Option<&[usize]> {
         let live = self.live_subset.as_ref()?.indices();
         (1..=LIVE_SAMPLE_LIMIT).contains(&live.len()).then_some(live)

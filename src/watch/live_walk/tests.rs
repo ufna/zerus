@@ -84,6 +84,150 @@ fn observed(rows: Vec<Value>) -> Sample {
 }
 
 #[test]
+fn failed_saved_check_accepts_only_exact_requested_live_identities() {
+    let base = listing((1..=4).map(|i| row(i, "idle")).collect());
+    let names = |indices: &[usize]| {
+        indices
+            .iter()
+            .map(|&i| base.rows[i].1["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let wanted = names(&[0, 2]);
+    let live = &[0, 1, 2];
+    let read = |rows, shape| {
+        checked_sample(&wanted, live, &base.rows, Some(1), || {
+            Some((rows, shape, PULSE))
+        })
+    };
+    let rows = vec![row(3, "busy"), row(1, "busy")];
+    assert_eq!(read(rows.clone(), 1), Some((rows.clone(), PULSE)));
+    assert!(read(rows.clone(), 2).is_none());
+    assert!(read(vec![row(1, "busy")], 1).is_none());
+    assert!(read(vec![row(1, "busy"), row(1, "busy")], 1).is_none());
+    for field in ["name", "session_id", "conversation_id", "run_id", "state"] {
+        let mut changed = rows.clone();
+        changed[1][field] = json!("foreign");
+        assert!(read(changed, 1).is_none(), "{field}");
+    }
+    for indices in [&[][..], &[3], &[0, 3]] {
+        assert!(
+            checked_sample(&names(indices), live, &base.rows, Some(1), || panic!(
+                "unexpected read"
+            ))
+            .is_none()
+        );
+    }
+    assert!(checked_sample(&wanted, &[0, 0, 2], &base.rows, Some(1), || panic!()).is_none());
+    assert!(checked_sample(&wanted, live, &base.rows, None, || panic!()).is_none());
+    assert!(checked_sample(&wanted, live, &base.rows, Some(1), || None).is_none());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_quiet_saved_check_can_precede_the_first_journal_event() {
+    held_walk_with(32, |watch, _| {
+        let start = watch.listed_at.unwrap();
+        let now = start + Duration::from_secs(2);
+        watch.listing_pace.cost = Duration::from_secs(2);
+        watch.listing_pace.spent = true;
+        watch.live_subset = Some(catalog::LiveSubset::Checked(
+            (0..32).collect(),
+            Default::default(),
+        ));
+        for retry in [false, true] {
+            watch.catalog_job = Some(CatalogJob::Refresh);
+            watch.refreshed_at = Some(now);
+            watch.listing_due = retry.then_some(start + Duration::from_secs(7));
+            watch.publication_retry_until = retry.then_some(now + FULL);
+            watch.publication_walk_only = false;
+            watch.finish_refresh(Ok(RefreshRows::SavedChanged(None)), Default::default());
+            let due = watch.listing_due.unwrap();
+            assert_eq!(due, start + Duration::from_secs(if retry { 7 } else { 8 }));
+            assert_eq!(watch.publication_retry_until, None);
+            assert!(watch.stale.is_empty());
+            assert!(watch.refresh_due.is_none());
+            for pulse in 1..=5 {
+                let at = now + PULSE * pulse;
+                let (extended, budget) = watch.live_retry_policy(Some("revision_unready"));
+                assert!(extended);
+                assert_eq!(budget, Duration::ZERO);
+                watch.probe_live_subset(at, extended);
+                assert_eq!(watch.stale.len(), 32);
+                watch.schedule(at, "revision_unready");
+                watch.defer_live_retry(at);
+                assert_eq!(watch.listing_due, Some(due));
+                watch.stale.clear();
+                watch.refresh_due = None;
+            }
+        }
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn failed_saved_probe_delivers_live_rows_and_keeps_sampling_without_deferring_the_walk() {
+    held_walk_with(32, |watch, sink| {
+        let start = watch.listed_at.unwrap();
+        let now = start + Duration::from_secs(2);
+        let live: Vec<_> = (0..32).collect();
+        let checks = Arc::default();
+        watch.live_subset = Some(catalog::LiveSubset::Checked(
+            live.clone(),
+            Arc::clone(&checks),
+        ));
+        watch.listing_pace.cost = Duration::from_secs(2);
+        watch.listing_pace.spent = true;
+        watch.catalog_job = Some(CatalogJob::Refresh);
+        watch.refreshed_at = Some(now);
+        let probe = Probe::Checked(live.clone(), Arc::clone(&checks));
+        assert!(watch.checked_sample_allowed(Some(&probe)));
+        assert!(!watch.checked_sample_allowed(Some(&Probe::All)));
+        assert!(!watch.checked_sample_allowed(Some(&Probe::Checked(live.clone(), Arc::default()))));
+        watch.catalog_resync = true;
+        assert!(!watch.checked_sample_allowed(Some(&probe)));
+        watch.catalog_resync = false;
+        // The empty private check set cannot certify even a quiet probe.
+        let missed = read_refresh(
+            Default::default(),
+            false,
+            Some(1),
+            Some(probe),
+            &watch.rows,
+            true,
+        );
+        assert!(matches!(missed, Ok(RefreshRows::SavedChanged(None))));
+        let wanted = watch.live_names(&live).unwrap();
+        let sample = checked_sample(&wanted, &live, &watch.rows, Some(1), || {
+            Some((
+                (1..=32).map(|i| row(i, "busy")).collect(),
+                1,
+                Duration::ZERO,
+            ))
+        });
+        watch.pending = true; // Metadata from the same probe.
+        watch.finish_refresh(Ok(RefreshRows::SavedChanged(sample)), Default::default());
+        watch.emit_catalog();
+        assert!(sink.shows("\"activity\":\"busy\""));
+        let due = start + Duration::from_secs(8);
+        assert_eq!(watch.listing_due, Some(due));
+        assert_eq!(watch.publication_retry_until, None);
+        assert!(!watch.point_clean);
+        assert_eq!((watch.source_revision, watch.journal_max), (51, 72));
+        let (extended, budget) = watch.live_retry_policy(Some("revision_unready"));
+        assert!(extended);
+        assert_eq!(budget, Duration::ZERO);
+        watch.probe_live_subset(now + PULSE, extended);
+        assert_eq!(watch.stale, wanted);
+        watch.schedule(now + PULSE, "revision_unready");
+        watch.defer_live_retry(due - PULSE);
+        assert_eq!(watch.listing_due, Some(due));
+        watch.schedule(now + PULSE, "global_inputs");
+        watch.schedule(now + PULSE, "saved_check");
+        assert!(!watch.publication_walk_only);
+    });
+}
+
+#[test]
 fn checked_saved_rows_keep_their_probe_and_only_defer_a_bounded_live_retry() {
     held_walk(|watch, _| {
         let now = Instant::now();
