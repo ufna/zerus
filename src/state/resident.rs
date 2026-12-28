@@ -3,8 +3,12 @@
 //! CLI writer holding a native Admission can pin a route and enter input.
 
 use super::{
-    input, native_launch, process_index_writer, processes::WorkSample,
-    repositories::directory::Directory, session_id, storage, telemetry, terminating,
+    input, native_launch, process_index_writer,
+    processes::WorkSample,
+    repositories::directory::Directory,
+    session_id,
+    session_ops::{Input, Run},
+    storage, telemetry, terminating,
 };
 use crate::extension_tools::resident::Admission;
 use crate::platform::{self, FileIdentity, ProcessRow};
@@ -41,11 +45,16 @@ impl Target {
                 .all(|id| Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == **id))
     }
 
+    fn run(&self) -> Run<'_> {
+        Run {
+            name: &self.name,
+            run_id: &self.run_id,
+            conversation_id: &self.conversation_id,
+        }
+    }
+
     fn exact(&self, record: &Value) -> bool {
-        record["name"] == self.name
-            && record["session_id"] == self.session_id
-            && record["run_id"] == self.run_id
-            && record["conversation_id"] == self.conversation_id
+        self.run().matches(record) && record["session_id"] == self.session_id
     }
 
     // Only absence of the ID slot permits checking the label holder. Never
@@ -271,17 +280,17 @@ pub(crate) fn submitted(target: &Target, token: Uuid, text: &str) -> bool {
     else {
         return false;
     };
-    receipt["origin"] == "extension"
+    let input = Input {
+        target: target.run(),
+        request_id: &token.to_string(),
+        digest: &format!("{:x}", Sha256::digest(request)),
+    };
+    input.confirmed(&receipt)
+        && receipt["origin"] == "extension"
         && receipt["sender"].is_null()
         && receipt["extension_session_id"] == target.session_id
-        && receipt["request_id"] == token.to_string()
-        && receipt["digest"] == format!("{:x}", Sha256::digest(request))
-        && receipt["status"] == "submitted"
         && receipt["delivery"].is_null()
         && receipt["transport"] == "terminal"
-        && receipt["name"] == target.name
-        && receipt["run_id"] == target.run_id
-        && receipt["conversation_id"] == target.conversation_id
         && receipt["text"] == text
         && receipt["submitted_text"] == text
         && receipt["attachments"].as_array().is_some_and(Vec::is_empty)
@@ -419,7 +428,7 @@ mod tests {
                 "origin":"extension","extension_session_id":target.session_id,
                 "request_id":token.to_string(),"name":target.name,"run_id":target.run_id,
                 "conversation_id":target.conversation_id,"digest":format!("{:x}", Sha256::digest(request)),
-                "status":"submitted","transport":"terminal","text":text,"submitted_text":text,"attachments":[]
+                "first_message":false,"status":"submitted","transport":"terminal","text":text,"submitted_text":text,"attachments":[]
             });
             let path = root
                 .path()
@@ -435,6 +444,9 @@ mod tests {
                 ("extension_session_id", json!(Uuid::new_v4().to_string())),
                 ("request_id", json!(Uuid::new_v4().to_string())),
                 ("status", json!("in_progress")),
+                ("first_message", json!(true)),
+                ("conversation_id", Value::Null),
+                ("run_id", json!(Uuid::new_v4().to_string())),
                 ("transport", json!("codex_queue")),
                 ("delivery", json!("uncertain")),
                 ("digest", json!("wrong")),

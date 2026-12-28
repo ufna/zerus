@@ -10,7 +10,7 @@ measures a package workflow against native review rules. Independent replacement
 | --- | --- |
 | Host | [Caller evidence](../src/caller/ancestry.rs), [bounded environment reads](../src/caller/environment.rs), session and computer identity, transport, permission checks, confirmation, process custody, quotas, cancellation and durable action receipts. The refusal-only check cannot grant person authority. It runs locally before SSH forwarding even when the peer has other extensions. |
 | Bundled Tasks | [CLI entry](../extensions/tasks/cli/mod.rs), [subscription worker](../extensions/tasks/cli/watch.rs), [board policy](../extensions/tasks/board/src/lib.rs) and [desktop contributions](../client/src/extensions/taskWorkspace.tsx). Owns project tasks, commands, workflow rules, projection, reports and task control. Required while native consumers depend on it. No preference or diagnostic flag may strand work. |
-| Agent Teams | Plans, roles, handouts, scheduling and an [integration with Tasks](../extensions/agent-teams/tasks). The board receives optional menu and drop actions. Agent Teams has no authority over another product's records. |
+| Agent Teams | Plans, roles, handouts, [member availability](../extensions/agent-teams/actor), scheduling and an [integration with Tasks](../extensions/agent-teams/tasks). The board receives optional menu and drop actions. Agent Teams has no authority over another product's records. |
 | Retired package planner | [Historical plan decoder](../extensions/team-planner) validates stored data. The [compatibility path](extension-team-engine.md) reads plans, stored observations and receipts, exports history and checks previously admitted transfers. Ordinary board jobs remain separate. |
 
 The CLI binds a single trusted Tasks module at build time. Its command,
@@ -125,6 +125,42 @@ custom canvases and a full graphical designer remain outside this trial.
 Require cursor recovery, a fresh snapshot after a gap, backpressure and
 bounded off-thread I/O at 20,000 sessions. A failed trial must identify
 the missing primitive before adding a new widget or method.
+
+### Shared session evidence
+
+The [local catalog reader](../src/desktop/session_observation.rs) selects
+one run by generation and key from the active, complete snapshot of the
+requested computer and service epoch. It checks the payload against the
+durable launch binding, including the current name, agent, run, conversation
+and session ID when present. Only a fresh catalog row can use a null
+conversation for an empty binding. Legacy run-only members have a narrower
+check covering their run and agent. A mismatched row grants no availability.
+The [Teams policy](../extensions/agent-teams/actor/availability.rs) resolves
+member handles, decides which counts matter and asks for native proof before
+the first message. It repeats the observation at final admission.
+
+The [shared evidence checks](../src/state/session_ops.rs) have two consumers.
+The linked Teams adapter uses the Tasks reservation and the local input
+writer. A Linux resident uses its separate installation lease, native
+approval and pinned process. It observes one authorized target through its
+own bounded reader. Only the redacted status reaches the guest. The raw
+catalog row, terminal writer and Tasks authority stay private.
+
+One input attempt can yield a confirmed receipt, a live refusal before input
+or an unknown outcome. Reconciliation checks the original name, run,
+conversation, first-message flag, request UUID and payload digest. A
+submitted status combined with uncertain delivery is conflicting evidence.
+An unresolved attempt stays unresolved until the original proof is available.
+Never paste again to find out. A resident additionally requires the original
+extension session, origin, reviewed text and terminal transport. Hosted
+DeepSeek deliveries retain their own ledger. No receipt format changes.
+
+The [process restart tests](../extensions/agent-teams/tasks/delivery/tests/processes.rs)
+interrupt the writer at reservation, receipt and settlement. The
+[terminal test](../tests/test_tasks.py) changes one receipt field at a time
+and counts actual pastes during repeat and recovery. These are internal
+operations. Launch, turn stop, checkout custody and a portable resident
+runtime still require their own qualification.
 
 ### Operations to prove
 

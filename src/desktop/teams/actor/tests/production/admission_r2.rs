@@ -159,6 +159,11 @@ fn review08_r2_hold_between_handout_intent_and_spawn() {
         "fleet unknown",
         "fleet epoch",
         "fleet run",
+        "fleet launch",
+        "fleet session",
+        "fleet conversation",
+        "fleet name",
+        "fleet agent",
     ] {
         window(mode);
     }

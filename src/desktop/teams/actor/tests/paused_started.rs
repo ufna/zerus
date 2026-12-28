@@ -4,37 +4,15 @@
 //! member out of the active set; the member's return ends the memory, so a
 //! later leave tells the lead again. No timer starts, and the person's own
 //! pause is not stored, so the item is written in every case.
+use super::production::fleet::row;
 use super::real_rows::Production;
-use super::rows::seed_row;
 use crate::teams::ops::tests::*;
 use crate::teams::ops::{Actor, Operation};
 use crate::teams::store::rows;
-use serde_json::{json, Value};
+use serde_json::json;
 
 const MINUTE: i64 = 60_000;
 const T0: i64 = 10_000_000;
-
-/// The member's committed fleet row, as its producer writes it.
-fn row(p: &Production, h: &Harness, member: &str, changes: &[(&str, Value)]) {
-    let m = h.store.member(TEAM, member).unwrap().unwrap();
-    let launch = m.session.as_ref().unwrap().session_id["launch_id:".len()..].to_owned();
-    let run = format!("fixture-{member}");
-    let mut all = vec![
-        ("name", json!(format!("{}/fixture/{member}", m.agent))),
-        ("run_id", json!(run)),
-        ("launch_id", json!(launch)),
-        ("conversation_id", json!(format!("conversation-{member}"))),
-    ];
-    all.extend(changes.iter().cloned());
-    let row = seed_row(&m.agent, &all).to_string();
-    rusqlite::Connection::open(p.native.config.state.join("desktop/state.sqlite3"))
-        .unwrap()
-        .execute(
-            "INSERT OR REPLACE INTO desktop_catalog_rows(generation,key,json,bytes) VALUES(1,?1,?2,?3)",
-            rusqlite::params![format!("run:{run}"), row, row.len()],
-        )
-        .unwrap();
-}
 
 /// A running team whose task 1 can go to m1 only (m2 is busy), the lead
 /// bound; the first pass has not run.

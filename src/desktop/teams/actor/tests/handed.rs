@@ -4,36 +4,13 @@
 //! task that waits and its refusal never counts as a failed hand-out.
 //! Through the production Native, the real tick and the producers' rows.
 use super::super::Runtime;
+use super::production::fleet::row;
 use super::real_rows::Production;
-use super::rows::seed_row;
 use crate::teams::ops::tests::*;
-use serde_json::{json, Value};
+use serde_json::json;
 
 const MINUTE: i64 = 60_000;
 const T0: i64 = 10_000_000;
-
-/// Commits `member`'s row: the producer's idle row of its agent, with its
-/// identity and `changes`.
-fn row(p: &Production, h: &Harness, member: &str, changes: &[(&str, Value)]) {
-    let m = h.store.member(TEAM, member).unwrap().unwrap();
-    let launch = m.session.as_ref().unwrap().session_id["launch_id:".len()..].to_owned();
-    let run = format!("fixture-{member}");
-    let mut all = vec![
-        ("name", json!(format!("{}/fixture/{member}", m.agent))),
-        ("run_id", json!(run)),
-        ("launch_id", json!(launch)),
-        ("conversation_id", json!(format!("conversation-{member}"))),
-    ];
-    all.extend(changes.iter().cloned());
-    let row = seed_row(&m.agent, &all).to_string();
-    rusqlite::Connection::open(p.native.config.state.join("desktop/state.sqlite3"))
-        .unwrap()
-        .execute(
-            "INSERT OR REPLACE INTO desktop_catalog_rows(generation,key,json,bytes) VALUES(1,?1,?2,?3)",
-            rusqlite::params![format!("run:{run}"), row, row.len()],
-        )
-        .unwrap();
-}
 
 /// m1 and m2 bound, `tasks` ready, m2 working: the first pass hands task 1
 /// to m1. Returns the harness, the actor and the ports after that pass.

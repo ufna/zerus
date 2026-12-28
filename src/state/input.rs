@@ -2808,7 +2808,7 @@ pub(super) fn task_reply(
         let recorded = !string(&receipt, "conversation_id").is_empty();
         let same_conversation =
             !recorded || receipt["conversation_id"] == record["conversation_id"];
-        if receipt["status"] != "submitted" {
+        if !session_ops::submitted(&receipt) {
             return Err(changed());
         }
         match continuation {
@@ -2851,15 +2851,24 @@ pub(crate) enum Lookup {
 
 pub(super) fn task_reply_lookup(name: &str, request: &Value) -> Result<Lookup> {
     let parsed: Request = serde_json::from_value(request.clone()).map_err(|e| e.to_string())?;
-    // The submission names its receipt by the canonical form of the ID.
-    let request_id = uuid::Uuid::parse_str(&parsed.request_id)
-        .map_err(|_| "invalid message identity")?
-        .to_string();
     let digest = format!("{:x}", Sha256::digest(request.to_string().as_bytes()));
-    lookup(name, &request_id, &digest)
+    lookup(&session_ops::Input {
+        target: session_ops::Run {
+            name,
+            run_id: &parsed.expected_run_id,
+            conversation_id: &parsed.expected_conversation_id,
+        },
+        request_id: &parsed.request_id,
+        digest: &digest,
+    })
 }
 
-fn lookup(name: &str, request_id: &str, digest: &str) -> Result<Lookup> {
+/// Recovery binds the original target even if the session has since changed.
+/// Only a complete, different request can be affirmative evidence of Other.
+pub(super) fn lookup(input: &session_ops::Input<'_>) -> Result<Lookup> {
+    let request_id = uuid::Uuid::parse_str(input.request_id)
+        .map_err(|_| "invalid message identity")?
+        .to_string();
     let path = absolute_root()?
         .join("input_receipts")
         .join(format!("{request_id}.json"));
@@ -2885,13 +2894,18 @@ fn lookup(name: &str, request_id: &str, digest: &str) -> Result<Lookup> {
     {
         return Err("the receipt is malformed".into());
     }
-    let _ = (
-        &stored.run_id,
-        &stored.conversation_id,
-        stored.first_message,
-    );
-    if stored.digest != digest || stored.name != name {
+    if stored.run_id.is_empty() || stored.first_message != stored.conversation_id.is_empty()
+        || (stored.status == "submitted" && !session_ops::submitted(&receipt))
+    {
+        return Err("the receipt contains conflicting delivery evidence".into());
+    }
+    if stored.digest != input.digest || stored.name != input.target.name {
         return Ok(Lookup::Other);
+    }
+    // The writer uses the canonical UUID for both file and receipt.
+    let canonical = session_ops::Input { request_id: &request_id, ..*input };
+    if !canonical.matches(&receipt) {
+        return Err("the receipt does not match the original target".into());
     }
     Ok(Lookup::Found(receipt))
 }
@@ -2906,20 +2920,6 @@ struct Stored {
     first_message: bool,
     digest: String,
     status: String,
-}
-
-/// The receipt of request `request_id` to `name` whose exact bytes hashed to
-/// `digest`, read only: an attempt's retained delivery binding recovers it
-/// without the original request (C3 A3), typed as `task_reply_lookup`.
-pub(super) fn task_reply_receipt_bound(
-    name: &str,
-    request_id: &str,
-    digest: &str,
-) -> Result<Lookup> {
-    let request_id = uuid::Uuid::parse_str(request_id)
-        .map_err(|_| "invalid message identity")?
-        .to_string();
-    lookup(name, &request_id, digest)
 }
 
 pub(super) fn submit(name: &str, input: &[u8], recovery_id: Option<&str>) -> Result<Value> {
@@ -2965,35 +2965,26 @@ pub(super) fn submit_resident(
     record: &Value,
 ) -> std::result::Result<(), resident::SendFailure> {
     let witness = native_readiness::witness(record).ok_or(resident::SendFailure::NotOffered)?;
-    submit_core(
+    match witnessed(
         &approved.target().name,
         approved.request(),
         Origin::Resident(approved),
-        false,
-        SendMode::Ordinary,
-        None,
         ProcessCheck::Pinned(Box::new(witness)),
-    )
-    .map(|_| ())
-    .map_err(|failure| match failure {
-        Failure::NotOffered(_witness) => {
+    ) {
+        Submission::Receipt(_) => Ok(()),
+        Submission::NotOffered(_witness) => {
             #[cfg(test)]
             eprintln!("resident refusal: {}", _witness.reason);
-            resident::SendFailure::NotOffered
+            Err(resident::SendFailure::NotOffered)
         }
-        Failure::Unknown(_) | Failure::TerminalRefusal(_) => resident::SendFailure::Unknown,
-    })
+        Submission::Unknown(_) => Err(resident::SendFailure::Unknown),
+    }
 }
 
 /// A keep-warm ping (`keep_warm::TEXT`) for ping `id`. Like a task reply it
 /// tells a refusal before any input from a possibly delivered ping.
 pub(super) fn submit_keep_warm(name: &str, input: &[u8], id: &str) -> Submission {
-    match submit_core(name, input, Origin::KeepWarm(id), false, SendMode::Ordinary, None, ProcessCheck::Legacy) {
-        Ok(receipt) => Submission::Receipt(receipt),
-        Err(Failure::NotOffered(witness)) => Submission::NotOffered(*witness),
-        Err(Failure::Unknown(error)) => Submission::Unknown(error),
-        Err(Failure::TerminalRefusal(_)) => Submission::Unknown("Terminal refusal is unavailable to internal callers".into()),
-    }
+    witnessed(name, input, Origin::KeepWarm(id), ProcessCheck::Legacy)
 }
 
 /// `submit` for a question's answer: it refuses, before any key, when pending
@@ -3106,7 +3097,7 @@ pub(super) fn technical_review_notice(
     }
 }
 
-/// What one exact task submission came to.
+/// What one witnessed submission came to.
 pub(crate) enum Submission {
     /// The request's exact submitted receipt.
     Receipt(Value),
@@ -3119,8 +3110,15 @@ pub(crate) enum Submission {
 /// `submit` for a task reply that must tell a refusal before any input from
 /// one that may have delivered it.
 pub(super) fn submit_witnessed(name: &str, input: &[u8]) -> Submission {
-    match submit_core(name, input, Origin::Person, false, SendMode::Ordinary, None, ProcessCheck::Legacy) {
-        Ok(receipt) => Submission::Receipt(receipt),
+    witnessed(name, input, Origin::Person, ProcessCheck::Legacy)
+}
+
+/// One native attempt. Callers supply their own authority and process proof.
+/// Only the writer holding the input lock can produce a negative witness.
+fn witnessed(name: &str, input: &[u8], origin: Origin<'_>, process: ProcessCheck) -> Submission {
+    match submit_core(name, input, origin, false, SendMode::Ordinary, None, process) {
+        Ok(receipt) if session_ops::submitted(&receipt) => Submission::Receipt(receipt),
+        Ok(_) => Submission::Unknown("Submission could not be confirmed".into()),
         Err(Failure::NotOffered(witness)) => Submission::NotOffered(*witness),
         Err(Failure::Unknown(error)) => Submission::Unknown(error),
         Err(Failure::TerminalRefusal(_)) => Submission::Unknown("Terminal refusal is unavailable to internal callers".into()),
@@ -3185,7 +3183,7 @@ fn existing_value_with_route(
     if string(&receipt, "digest") != digest {
         return wrong_payload();
     }
-    let submitted = receipt["status"] == "submitted";
+    let submitted = session_ops::submitted(&receipt);
     if submitted && !receipt["delivery_binding"].is_null() {
         if !bound_route(&receipt) {
             return Existing::Unknown("request ID belongs to another session".into());
@@ -3981,8 +3979,9 @@ fn submit_core(
         guard = Some(lock(None).map_err(unknown)?);
     }
     let uncertain = |receipt: &mut Value, error: String, residue: Option<String>| {
-        // The receipt stays `in_progress` (never resent) and names why and
-        // what the composer held, bounded text only.
+        // A failed post-Enter persist may already have changed the in-memory
+        // status. Never publish that positive marker alongside uncertainty.
+        receipt["status"] = json!("in_progress");
         receipt["delivery"] = json!("uncertain");
         receipt["uncertain_reason"] = json!(error);
         receipt["composer"] = json!(residue);
@@ -4297,6 +4296,11 @@ mod tests {
             matches!(existing(&path, "d", "n"), Existing::Submitted(r) if r["status"] == "submitted")
         );
         for (receipt, digest, name) in [
+            (
+                json!({"digest": "d", "name": "n", "status": "submitted", "delivery":"uncertain"}),
+                "d",
+                "n",
+            ),
             (
                 json!({"digest": "d", "name": "n", "status": "in_progress"}),
                 "d",

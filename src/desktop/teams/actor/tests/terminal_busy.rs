@@ -401,6 +401,15 @@ fn a_changed_row_ends_the_members_fact_at_once() {
         pass(&mut h, &mut a, &mut p, 100);
         pass(&mut h, &mut a, &mut p, 500);
         assert_eq!(sent(&p), [(100, "m1", "waiting")], "{path}");
+        if path == "$.conversation_id" {
+            // A real conversation change reaches both the session and its
+            // projection. A catalog-only change cannot authorize delivery.
+            let sid = super::production::fleet::session_of("m1");
+            let file = h.temp.path().join("sessions").join(format!("{sid}.json"));
+            let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            crate::state::listing_fixture::confirmed(&mut record, during.as_str().unwrap());
+            std::fs::write(file, record.to_string()).unwrap();
+        }
         set(&p, path, &during);
         p.answers.insert("m1".into(), Answer::Submitted);
         pass(&mut h, &mut a, &mut p, 1_000);

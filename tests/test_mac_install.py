@@ -265,6 +265,7 @@ fi
             for path in (
                 'extensions/tasks/cli/guide.md', 'extensions/tasks/cli/mod.rs',
                 'extensions/agent-teams/tasks/policy/mod.rs',
+                'extensions/agent-teams/actor/fleet.rs', 'extensions/agent-teams/actor/availability.rs',
                 'examples/extensions/team-plan.json', 'examples/extensions/wasm-catalog.json',
                 'client/core/tests/support/fake_hgs_launcher.rs',
                 'crates/extension-contract/examples/studio.json',
@@ -278,6 +279,7 @@ fi
         for tree in (cli_tar, retained, tray_tar):
             self.assertNotIn('extensions', tree)
             self.assertNotIn('extensions/tasks', tree)
+            self.assertNotIn('extensions/agent-teams', tree)
         for crate in cli:
             for suffix in ('Cargo.toml', 'src'):
                 required = crate / suffix
@@ -331,10 +333,13 @@ fi
     def test_linked_sources_travel_as_selected_files(self):
         source = self.root / 'source'
         included = ('extensions/tasks/cli/guide.md', 'extensions/tasks/cli/mod.rs',
-                    'extensions/agent-teams/tasks/policy/mod.rs')
+                    'extensions/agent-teams/tasks/policy/mod.rs',
+                    'extensions/agent-teams/actor/fleet.rs', 'extensions/agent-teams/actor/availability.rs')
         excluded = ('extensions/tasks/cli/local.secret', 'extensions/tasks/cli/target/generated.rs',
                     'extensions/agent-teams/tasks/.private/notes.rs',
-                    'extensions/agent-teams/tasks/policy/guide.md')
+                    'extensions/agent-teams/tasks/policy/guide.md',
+                    'extensions/agent-teams/actor/local.secret', 'extensions/agent-teams/actor/target/generated.rs',
+                    'extensions/agent-teams/actor/.private/notes.rs', 'extensions/agent-teams/other/mod.rs')
         for name in included + excluded:
             path = source / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -349,7 +354,7 @@ fi
 import os, sys
 args = sys.argv[1:]
 if args[:3] == ["czf", "-", "-C"]:
-    args = args[:4] + [path for path in args[4:] if path.startswith(("extensions/tasks/cli", "extensions/agent-teams/tasks"))]
+    args = args[:4] + [path for path in args[4:] if path.startswith(("extensions/tasks/cli", "extensions/agent-teams"))]
 os.execv({tar!r}, ["tar", *args])
 ''')
 
@@ -363,9 +368,13 @@ os.execv({tar!r}, ["tar", *args])
             self.assertEqual((build / name).read_text(), name)
         for name in excluded:
             self.assertFalse((build / name).exists(), name)
-        (source / 'extensions/tasks/cli/linked.rs').symlink_to('local.secret')
-        self.assertNotEqual(install().returncode, 0)
-        self.assertFalse((build / 'extensions/tasks/cli/linked.rs').is_symlink())
+        for root in ('extensions/tasks/cli', 'extensions/agent-teams/actor'):
+            with self.subTest(root=root):
+                link = source / root / 'linked.rs'
+                link.symlink_to('local.secret')
+                self.assertNotEqual(install().returncode, 0)
+                self.assertFalse((build / root / 'linked.rs').is_symlink())
+                link.unlink()
 
     def test_moved_sources_do_not_survive_on_the_mac(self):
         (self.bin / 'tar').unlink()  # pack and unpack for real
@@ -377,7 +386,7 @@ os.execv({tar!r}, ["tar", *args])
         catalog.symlink_to(target)
         (catalog / 'retired/releases/1.0.0/review.json').write_text('old review')
         for stale in ('src/platform.rs', 'target/release/keep', 'extensions/tasks/cli/removed.rs',
-                      'extensions/agent-teams/tasks/removed.rs'):
+                      'extensions/agent-teams/tasks/removed.rs', 'extensions/agent-teams/actor/removed.rs'):
             (build / stale).parent.mkdir(parents=True, exist_ok=True)
             (build / stale).write_text('previous')
         for path in ('extensions/team-planner/src/removed.rs', 'extensions/tasks/board/src/removed.rs',
@@ -390,10 +399,12 @@ os.execv({tar!r}, ["tar", *args])
         self.assertTrue((build / 'src/platform/mod.rs').is_file())
         self.assertEqual((build / 'target/release/keep').read_text(), 'previous')
         for path in ('extensions/tasks/cli/guide.md', 'extensions/tasks/cli/controls/wire/canonical.rs',
+                     'extensions/agent-teams/actor/fleet.rs', 'extensions/agent-teams/actor/availability.rs',
                      'extensions/agent-teams/tasks/delivery/planned.rs', 'extensions/tasks/board/src/lib.rs'):
             self.assertEqual((build / path).read_bytes(), (REPO / path).read_bytes())
         self.assertFalse((build / 'extensions/tasks/cli/removed.rs').exists())
         self.assertFalse((build / 'extensions/agent-teams/tasks/removed.rs').exists())
+        self.assertFalse((build / 'extensions/agent-teams/actor/removed.rs').exists())
         for package in ('extensions/tasks/board', 'extensions/team-planner'):
             self.assertFalse((checkout / package / 'src/removed.rs').exists())
             self.assertEqual((checkout / package / 'src/lib.rs').read_bytes(),

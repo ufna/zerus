@@ -116,6 +116,7 @@ pub(crate) use recovery::{account_priority, account_reset};
 mod service_worker;
 mod session_limits;
 pub(crate) mod session_id;
+pub(crate) mod session_ops;
 mod session_detail;
 mod session_index;
 mod task_binding_index;
@@ -1707,12 +1708,8 @@ pub(crate) fn technical_review_notice(
 ) -> input::Submission {
     input::technical_review_notice(name, request.to_string().as_bytes(), admit)
 }
-pub(crate) fn task_reply_receipt_bound(
-    name: &str,
-    request_id: &str,
-    digest: &str,
-) -> Result<ReceiptLookup> {
-    input::task_reply_receipt_bound(name, request_id, digest)
+pub(crate) fn input_receipt(input: &session_ops::Input<'_>) -> Result<ReceiptLookup> {
+    input::lookup(input)
 }
 /// The receipt store's answer for `request`, typed (#1519 R2).
 pub(crate) fn task_reply_lookup(name: &str, request: &Value) -> Result<ReceiptLookup> {

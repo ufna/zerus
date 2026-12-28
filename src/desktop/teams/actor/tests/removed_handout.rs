@@ -2,8 +2,8 @@
 //! removed while it holds a hand-out of a task that has not started. The
 //! removal settles the effect and tells the lead once; the actor ends the
 //! delivery's ledger row without delivering, whatever state it was left in.
+use super::production::fleet::row;
 use super::real_rows::Production;
-use super::rows::seed_row;
 use crate::desktop::teams::actor::ports::{DeliveryResult, Ports};
 use crate::teams::ops::tests::*;
 use crate::teams::ops::{Actor, HandoutOutcome, Operation};
@@ -13,27 +13,6 @@ use zerus_team_plan::model::{Member, Node, TaskRef, Team};
 const MINUTE: i64 = 60_000;
 const T0: i64 = 10_000_000;
 
-/// The member's committed fleet row, as its producer writes it.
-fn row(p: &Production, h: &Harness, member: &str, changes: &[(&str, Value)]) {
-    let m = h.store.member(TEAM, member).unwrap().unwrap();
-    let launch = m.session.as_ref().unwrap().session_id["launch_id:".len()..].to_owned();
-    let run = format!("fixture-{member}");
-    let mut all = vec![
-        ("name", json!(format!("{}/fixture/{member}", m.agent))),
-        ("run_id", json!(run)),
-        ("launch_id", json!(launch)),
-        ("conversation_id", json!(format!("conversation-{member}"))),
-    ];
-    all.extend(changes.iter().cloned());
-    let row = seed_row(&m.agent, &all).to_string();
-    rusqlite::Connection::open(p.native.config.state.join("desktop/state.sqlite3"))
-        .unwrap()
-        .execute(
-            "INSERT OR REPLACE INTO desktop_catalog_rows(generation,key,json,bytes) VALUES(1,?1,?2,?3)",
-            rusqlite::params![format!("run:{run}"), row, row.len()],
-        )
-        .unwrap();
-}
 /// A running team whose task 1 can go to m1 only (m2 is busy), the lead
 /// bound; the first pass has not run.
 fn team() -> (Harness, super::super::Runtime, Production, Actor) {

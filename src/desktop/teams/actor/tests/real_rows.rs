@@ -393,6 +393,55 @@ fn a_real_idle_member_is_free_and_handed_a_task() {
 }
 
 #[test]
+fn a_matching_run_and_launch_do_not_override_a_conflicting_member_identity() {
+    use super::super::{auxiliary::presence, ports::Ports};
+    use super::production::fleet::{row, session_of};
+    use crate::teams::ops::tests::*;
+
+    let mut h = Harness::new();
+    h.bind("m1");
+    let team = h.store.team(TEAM).unwrap().unwrap();
+    let member = h.store.member(TEAM, "m1").unwrap().unwrap();
+    let mut p = Production {
+        native: super::production::native(&h),
+        deliveries: vec![],
+    };
+    assert!(p.free(&team, &member).unwrap());
+    assert!(presence(&p.native, &team, &member).unwrap().idle());
+    h.add(&person(), 1);
+    let mut actor = super::super::Runtime::open(h.temp.path(), &team.home).unwrap();
+    for (at, (field, value)) in [
+        ("conversation_id", json!("conversation-m2")),
+        ("session_id", json!(session_of("m2"))),
+        ("agent", json!("codex")),
+        ("name", json!("claude/fixture/m2")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        row(&p, &h, "m1", &[(field, value)]);
+        assert!(!p.free(&team, &member).unwrap(), "{field}");
+        assert!(presence(&p.native, &team, &member).is_none(), "{field}");
+        assert!(
+            p.native.row_stamp(&team, &member).unwrap().is_none(),
+            "{field}"
+        );
+        actor.begin_pass();
+        actor
+            .tick(&mut h.store, &mut p, TEAM, at as i64 + 100, true)
+            .unwrap();
+        assert!(p.deliveries.is_empty(), "{field}");
+        assert!(
+            h.store.effects(TEAM, 200, None).unwrap().rows.is_empty(),
+            "{field}"
+        );
+    }
+    row(&p, &h, "m1", &[]);
+    assert!(p.free(&team, &member).unwrap());
+    assert!(presence(&p.native, &team, &member).unwrap().idle());
+}
+
+#[test]
 fn a_real_row_with_an_active_child_or_an_unknown_count_is_not_free() {
     for (path, value) in [
         ("$.subagent_active_count", json!(1)),

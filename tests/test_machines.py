@@ -288,8 +288,16 @@ target.mkdir(parents=True)
             'extensions/tasks/cli/guide.md',
             'extensions/tasks/cli/controls/wire/canonical.rs',
             'extensions/agent-teams/tasks/delivery/planned.rs',
+            'extensions/agent-teams/actor/fleet.rs',
+            'extensions/agent-teams/actor/availability.rs',
         )
-        for path in (*linked, 'extensions/team-planner/src/lib.rs'):
+        excluded = (
+            'extensions/team-planner/src/lib.rs',
+            'extensions/agent-teams/actor/local.secret',
+            'extensions/agent-teams/actor/target/generated.rs',
+            'extensions/agent-teams/other/mod.rs',
+        )
+        for path in linked + excluded:
             (source / path).parent.mkdir(parents=True, exist_ok=True)
             (source / path).write_text('fixture')
         (remote / '.config/hgs').mkdir(parents=True)
@@ -313,7 +321,8 @@ target.mkdir(parents=True)
         self.assertIn('client/core/src/lib.rs', names)
         for path in linked:
             self.assertIn(path, names)
-        self.assertNotIn('extensions/team-planner/src/lib.rs', names)
+        for path in excluded:
+            self.assertNotIn(path, names)
         self.assertNotIn('client/core/target/private.secret', names)
         self.assertIn('build.rs', names)
         self.assertIn('scripts/install-macos-session-service.py', names)

@@ -56,24 +56,7 @@ fn world(members: &[&str], tasks: u32) -> World {
 /// Commits `member`'s row: the producer's idle row of its agent, with its
 /// identity and `changes`.
 fn row(w: &World, member: &str, changes: &[(&str, Value)]) {
-    let m = w.h.store.member(TEAM, member).unwrap().unwrap();
-    let launch = m.session.as_ref().unwrap().session_id["launch_id:".len()..].to_owned();
-    let run = format!("fixture-{member}");
-    let mut all = vec![
-        ("name", json!(format!("{}/fixture/{member}", m.agent))),
-        ("run_id", json!(run)),
-        ("launch_id", json!(launch)),
-        ("conversation_id", json!(format!("conversation-{member}"))),
-    ];
-    all.extend(changes.iter().cloned());
-    let row = seed_row(&m.agent, &all).to_string();
-    rusqlite::Connection::open(w.p.native.config.state.join("desktop/state.sqlite3"))
-        .unwrap()
-        .execute(
-            "INSERT OR REPLACE INTO desktop_catalog_rows(generation,key,json,bytes) VALUES(1,?1,?2,?3)",
-            rusqlite::params![format!("run:{run}"), row, row.len()],
-        )
-        .unwrap();
+    super::production::fleet::row(&w.p, &w.h, member, changes);
 }
 fn unknown(w: &World, member: &str, path: &str) {
     row(w, member, &[(path, Value::Null)]);

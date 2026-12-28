@@ -26,8 +26,10 @@ never separates values with dots; `scripts/check-ui-separators.py` enforces it
 in CI (mobile clients are out of that rule's scope).
 The required Tasks extension lives in `extensions/tasks` and
 `client/src/extensions/taskWorkspace.tsx`. Its trusted Agent Teams integration
-is in `extensions/agent-teams/tasks`. Keep the compatibility scheduler in
-`extensions/team-planner` separate from the public host API. See
+is in `extensions/agent-teams/tasks`. Member availability and assignment
+policy live in `extensions/agent-teams/actor` and the linked Teams runtime.
+Keep the retired planner reader in `extensions/team-planner` separate
+from the public host API. See
 [extension ownership](docs/extension-host-design.md).
 Agent Teams live in `src/teams`, `src/desktop/teams`, `crates/team-plan` and
 `client/src/ui/teams`, behind a per-computer preview switch that is off by

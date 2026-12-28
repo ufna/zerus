@@ -1,19 +1,17 @@
-//! Point reads of the fleet rows already committed by Broker. No session cache
-//! and no catalog walk: the existing (generation,key) index selects one row.
+//! Resolve a member binding and decide whether the observed session can take work.
 use super::ports::{Availability, Fact};
 use super::*;
 use crate::{
     config::Config,
-    desktop::store::Location,
+    desktop::session_observation::{self, Selection},
+    state::session_ops::Run,
     state::{
         team_provider_stop::{self, ProviderStop},
         TeamRecord,
     },
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use std::time::{Duration, Instant};
-const SQL:&str="SELECT r.json FROM desktop_catalog_sources s JOIN desktop_catalog_owner o ON o.id=1 AND o.epoch=s.epoch JOIN desktop_catalog_rows r ON r.generation=s.visible AND r.key=?1 WHERE s.computer='' AND s.epoch=?2 AND s.active=1 AND s.complete=1 AND json_extract(s.hello,'$.machine_id')=?3 AND r.bytes<=1048576 LIMIT 1";
 /// Whether `member` is live and idle in its current run. With `backfill`, a
 /// member bound before handles gets its handle recorded once it is verified;
 /// a read inside an admission passes false and never writes.
@@ -121,26 +119,26 @@ fn read(
     {
         return Ok(Read::Stopped(Box::new(record.clone()), stop));
     }
-    let db = connection(config)?;
-    let row: Option<String> = db
-        .query_row(
-            SQL,
-            params![format!("run:{run}"), epoch, session.machine],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(crate::teams::store::storage)?;
-    let Some(row) = row else {
+    let selection = match record {
+        Some(record) => Selection::Bound {
+            target: Run {
+                name: &record.name,
+                run_id: &record.run_id,
+                conversation_id: &record.conversation_id,
+            },
+            session_id: &record.session_id,
+            launch_id: &record.launch_id,
+        },
+        None => Selection::Run(run),
+    };
+    let Some(value) =
+        session_observation::local_row(config, epoch, &session.machine, &member.agent, selection)
+            .map_err(crate::teams::store::storage)?
+    else {
         return Ok(Read::Missing);
     };
-    let value: Value = serde_json::from_str(&row).map_err(crate::teams::store::storage)?;
     let named = super::fleet::Identity::of(&value);
-    let identity = named.run == run
-        && match session.session_id.strip_prefix("launch_id:") {
-            Some(id) => named.launch == id,
-            None => true,
-        };
-    let bound_run_record = if provider && identity && record.is_none() {
+    let bound_run_record = if provider && record.is_none() {
         match crate::state::observe_team_run_for_provider(
             &config.state,
             run,
@@ -160,10 +158,7 @@ fn read(
         None
     };
     if let Some(record) = record.or(bound_run_record.as_ref()).filter(|record| {
-        provider
-            && identity
-            && named.conversation == record.conversation_id
-            && value["agent"] == record.agent
+        provider && named.conversation == record.conversation_id && value["agent"] == record.agent
     }) {
         let progress = record
             .provider
@@ -178,11 +173,7 @@ fn read(
             return Ok(Read::Stopped(Box::new(record.clone()), stop));
         }
     }
-    Ok(if identity {
-        Read::Row(value)
-    } else {
-        Read::Missing
-    })
+    Ok(Read::Row(value))
 }
 
 fn validate_host(read: Read, member: &Member) -> Read {
@@ -465,27 +456,6 @@ fn record_handle(config: &Config, team: &str, member: &Member, id: &str, hint: &
         Err(p) => Err(p),
     }
 }
-fn connection(config: &Config) -> Result<Connection> {
-    // Location resolves the configured state directory; SQLite still refuses
-    // symlinks below it, including the database leaf.
-    let location = Location::new(config).map_err(|_| problem("Fleet location unavailable"))?;
-    location
-        .check_existing()
-        .map_err(|_| problem("Fleet location is not private"))?;
-    crate::desktop::store::database_files(&location)
-        .map_err(|_| problem("Fleet database is not private"))?;
-    let path = location.root.join("state.sqlite3");
-    let identity = crate::sqlite_file::private(&path).map_err(crate::teams::store::storage)?;
-    let db = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(crate::teams::store::storage)?;
-    crate::sqlite_file::bind_private(&db, &path, identity).map_err(crate::teams::store::storage)?;
-    db.busy_timeout(Duration::from_millis(100))
-        .map_err(crate::teams::store::storage)?;
-    Ok(db)
-}
 /// Free for work: live, ready and idle, with no job, child or question,
 /// each known. The row is read only by [`super::fleet::Facts`].
 pub(super) fn idle(row: &Value) -> bool {
@@ -517,7 +487,10 @@ mod tests {
         let dsh = seed_row("dsh", &[]);
         assert_eq!(dsh["process_work"]["count"], 0);
         assert!(idle(&dsh));
-        assert!(!idle(&seed_row("dsh", &[("process_work.count", Value::Null)])));
+        assert!(!idle(&seed_row(
+            "dsh",
+            &[("process_work.count", Value::Null)]
+        )));
         for (path, value) in [
             ("activity", json!("busy")),
             ("phase", json!("approval")),
@@ -544,33 +517,11 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn fleet_query_is_indexed_by_generation_and_key_and_requires_the_current_complete_source() {
-        let db = Connection::open_in_memory().unwrap();
-        zerus_desktop_catalog::migrate(&db).unwrap();
-        let mut s = db.prepare(&format!("EXPLAIN QUERY PLAN {SQL}")).unwrap();
-        let details = s
-            .query_map(params!["run:run", "epoch", "machine"], |r| {
-                r.get::<_, String>(3)
-            })
-            .unwrap()
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .unwrap();
-        assert!(
-            details.iter().any(|r| r.contains("generation=? AND key=?")),
-            "{details:?}"
-        );
-        assert!(db
-            .query_row(SQL, params!["run:run", "epoch", "machine"], |r| r
-                .get::<_, String>(0))
-            .optional()
-            .unwrap()
-            .is_none());
-    }
 }
 #[cfg(test)]
 mod record_tests {
     use super::*;
+    use rusqlite::{params, Connection};
     use serde_json::json;
     fn config(temp: &Path) -> Config {
         Config {

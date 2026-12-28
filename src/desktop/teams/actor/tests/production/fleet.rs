@@ -82,17 +82,39 @@ fn seed_member(n: &native::Native, db: &rusqlite::Connection, m: &Member) {
             .join(format!("{launch}.json")),
         json!({"launch_id":launch,"session_id":sid,"name":name,"started_at":1.0}),
     );
-    // The producer's idle row of the member's agent kind, with its identity.
-    let row = super::super::rows::seed_row(
-        &m.agent,
-        &[
-            ("name", json!(name)),
-            ("run_id", json!(run)),
-            ("launch_id", json!(launch)),
-            ("conversation_id", json!(format!("conversation-{}", m.id))),
-        ],
-    )
-    .to_string();
+    publish(db, m, launch, &[]);
+}
+
+/// Republish the same bound member, changing only the requested fields.
+pub(in crate::desktop::teams::actor::tests) fn row(
+    p: &super::super::real_rows::Production,
+    h: &Harness,
+    member: &str,
+    changes: &[(&str, Value)],
+) {
+    let m = h.store.member(TEAM, member).unwrap().unwrap();
+    let binding = &m.session.as_ref().unwrap().session_id;
+    let db =
+        rusqlite::Connection::open(p.native.config.state.join("desktop/state.sqlite3")).unwrap();
+    publish(
+        &db,
+        &m,
+        binding.strip_prefix("launch_id:").unwrap(),
+        changes,
+    );
+}
+
+fn publish(db: &rusqlite::Connection, m: &Member, launch: &str, changes: &[(&str, Value)]) {
+    let run = format!("fixture-{}", m.id);
+    let mut fields = vec![
+        ("name", json!(format!("{}/fixture/{}", m.agent, m.id))),
+        ("session_id", json!(session_of(&m.id))),
+        ("run_id", json!(run)),
+        ("launch_id", json!(launch)),
+        ("conversation_id", json!(format!("conversation-{}", m.id))),
+    ];
+    fields.extend(changes.iter().cloned());
+    let row = super::super::rows::seed_row(&m.agent, &fields).to_string();
     db.execute(
         "INSERT OR REPLACE INTO desktop_catalog_rows(generation,key,json,bytes) VALUES(1,?1,?2,?3)",
         params![format!("run:{run}"), row, row.len()],
@@ -120,6 +142,10 @@ pub(super) fn change(n: &native::Native, mode: &str) {
                 "fleet background" => ("$.process_work.count", json!(1)),
                 "fleet run" => ("$.run_id", json!("other-run")),
                 "fleet launch" => ("$.launch_id", json!("another-launch")),
+                "fleet session" => ("$.session_id", json!(session_of("m2"))),
+                "fleet conversation" => ("$.conversation_id", json!("conversation-m2")),
+                "fleet name" => ("$.name", json!("claude/fixture/m2")),
+                "fleet agent" => ("$.agent", json!("codex")),
                 _ => panic!("unknown fleet mutation"),
             };
             db.execute(

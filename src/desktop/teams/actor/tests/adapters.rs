@@ -193,7 +193,7 @@ impl Ports for ResumeAtView {
         panic!("busy resumed member must not be sent a task")
     }
 }
-fn fleet_runs(native: &super::super::native::Native, launch: &str) {
+fn fleet_runs(native: &super::super::native::Native, member: &Member, launch: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&native.config.state, std::fs::Permissions::from_mode(0o700)).unwrap();
     crate::platform::private_dir(&native.config.dir).unwrap();
@@ -220,9 +220,13 @@ fn fleet_runs(native: &super::super::native::Native, launch: &str) {
     .unwrap();
     for (run, activity) in [("old-run", "idle"), ("new-run", "busy")] {
         let row = super::rows::seed_row(
-            "codex",
+            &member.agent,
             &[
-                ("name", json!("codex/resumed")),
+                ("name", json!(format!("{}/resumed", member.agent))),
+                (
+                    "session_id",
+                    json!(super::production::fleet::session_of(&member.id)),
+                ),
                 ("activity", json!(activity)),
                 ("run_id", json!(run)),
                 ("launch_id", json!(launch)),
@@ -262,8 +266,8 @@ fn a_member_resumed_between_the_view_and_the_intent_is_rechecked_on_its_new_run(
     )
     .unwrap();
     let node = h.add(&person(), 1);
-    fleet_runs(&native, &launch);
     let bound = h.store.member(TEAM, "m1").unwrap().unwrap();
+    fleet_runs(&native, &bound, &launch);
     session_record(&native, &bound, &launch, "old-run");
     // The launcher records the handle at binding.
     h.run(
