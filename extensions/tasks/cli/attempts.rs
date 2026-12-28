@@ -56,6 +56,23 @@ pub(super) fn native(to: &SessionKey, request: &Value) -> NativeRequest {
     }
 }
 
+/// Recover from a frozen delivery without resolving the current session.
+pub(super) fn lookup(
+    id: &str,
+    delivery: &zerus_replica::execution::Delivery,
+) -> std::result::Result<ReceiptLookup, String> {
+    use crate::state::session_ops::{Input, Run};
+    crate::state::input_receipt(&Input {
+        target: Run {
+            name: &delivery.name,
+            run_id: &delivery.run_id,
+            conversation_id: &delivery.conversation_id,
+        },
+        request_id: id,
+        digest: &delivery.digest,
+    })
+}
+
 /// A native receipt as the executor's managed receipts hold it.
 fn receipt(value: &Value) -> Receipt {
     let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
@@ -143,9 +160,22 @@ pub(super) fn deliver(
     to: &SessionKey,
     request: &Value,
 ) -> Delivered {
-    use crate::state::Submission;
+    use crate::state::{
+        session_ops::{Input, Run},
+        Submission,
+    };
+    let expected = native(to, request);
+    let binding = Input {
+        target: Run {
+            name: &expected.name,
+            run_id: &expected.run_id,
+            conversation_id: &expected.conversation_id,
+        },
+        request_id: id,
+        digest: &expected.digest,
+    };
     match crate::state::submit_task_reply_witnessed(&to.session, request) {
-        Submission::Receipt(native) if native["status"] == "submitted" => {
+        Submission::Receipt(native) if binding.confirmed(&native) => {
             match settle(config, project, uuid, id, &native) {
                 Ok(()) => Delivered::Submitted(native),
                 Err(error) => Delivered::Uncertain(format!(
@@ -158,13 +188,12 @@ pub(super) fn deliver(
         // Only a witness of this exact request, from this very submission,
         // settles it as not admitted (desktop-u's (a)).
         Submission::NotOffered(witness) => {
-            let native = native(to, request);
             if !witness.binds(
                 id,
-                &native.name,
-                &native.run_id,
-                &native.conversation_id,
-                &native.digest,
+                &expected.name,
+                &expected.run_id,
+                &expected.conversation_id,
+                &expected.digest,
             ) {
                 return Delivered::Uncertain(format!("{UNCONFIRMED} {}", witness.reason));
             }
@@ -646,7 +675,7 @@ pub(super) fn reopen_again(
         return Err(fail("this reopen's receipt is on another computer"));
     }
     let uuid = task.uuid().to_owned();
-    let receipt = crate::state::task_reply_receipt_bound(&delivery.name, id, &delivery.digest);
+    let receipt = lookup(id, &delivery);
     let (state, error) = match receipt {
         Ok(ReceiptLookup::Found(native)) if native["status"] == "submitted" => {
             settle(config, &project.0, &uuid, id, &native)?;

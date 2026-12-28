@@ -731,7 +731,7 @@ fn recover(
     if facts.contains(&EventKind::NotStarted) {
         return Ok(body.reply("refused", "The attempt was not admitted.", None));
     }
-    match crate::state::task_reply_receipt_bound(&native.name, &body.id, &native.digest) {
+    match attempts::lookup(&body.id, &native) {
         Ok(crate::state::ReceiptLookup::Found(receipt)) if receipt["status"] == "submitted" => {
             if let Err(error) = attempts::settle(
                 config,

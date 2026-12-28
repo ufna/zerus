@@ -476,11 +476,16 @@ fn fixture() {
                 let native = attempt.delivery.unwrap();
                 assert!(native.conversation_id.is_empty());
                 drop(tasks);
-                let receipt = crate::state::task_reply_receipt_bound(
-                    w.terminal.record["name"].as_str().unwrap(),
-                    &effect.request_id,
-                    &native.digest,
-                )
+                use crate::state::session_ops::{Input, Run};
+                let receipt = crate::state::input_receipt(&Input {
+                    target: Run {
+                        name: w.terminal.record["name"].as_str().unwrap(),
+                        run_id: RUN,
+                        conversation_id: "",
+                    },
+                    request_id: &effect.request_id,
+                    digest: &native.digest,
+                })
                 .unwrap();
                 let crate::state::ReceiptLookup::Found(receipt) = receipt else {
                     panic!("missing native receipt")

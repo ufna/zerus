@@ -83,7 +83,7 @@ if [ "$with_tray" -eq 1 ]; then
 fi
 
 # Follow the linked CLI source policy in src/machines/source.rs. Expand
-# regular files locally. Only the two fixed root names enter the remote
+# regular files locally. Only the fixed root names enter the remote
 # cleanup command. Never interpolate a discovered filename into that shell.
 linked=()
 linked_count=0
@@ -124,7 +124,7 @@ for parent in extensions extensions/tasks extensions/agent-teams; do
     exit 1
   fi
 done
-linked_roots=(extensions/tasks/cli extensions/agent-teams/tasks)
+linked_roots=(extensions/tasks/cli extensions/agent-teams/tasks extensions/agent-teams/actor)
 for root in "${linked_roots[@]}"; do linked_sources "$root" 0; done
 
 ssh -o BatchMode=yes "$host" "$setup"
@@ -134,7 +134,7 @@ ssh -o BatchMode=yes "$host" "$setup"
 # and break its build. target/ is kept for incremental builds.
 # The mobile connector, the relay and crypto libraries it links, the replica crate and
 # the desktop crates hgs takes by path are named file by file, so no Linux target/ of
-# theirs travels either. The CLI also links two module trees directly and
+# theirs travels either. The CLI also links module trees directly and
 # embeds four examples outside the Cargo graph.
 sources=(Cargo.toml Cargo.lock build.rs .cargo src scripts install.sh hgs hgs_state.py tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore
   extensions/tasks/board/Cargo.toml extensions/tasks/board/src
@@ -174,7 +174,7 @@ bash "$HOME/.local/src/hgs/.rust-build/install.sh"
 # their entry points after a working native binary exists, using atomic renames.
 # Preserve the CLI's mobile path dependencies in that checkout as well.
 cd "$HOME/.local/src/hgs/.rust-build"
-copy="Cargo.toml Cargo.lock build.rs .cargo src crates extensions/tasks/cli extensions/agent-teams/tasks extensions/tasks/board/Cargo.toml extensions/tasks/board/src examples/extensions/team-plan.json examples/extensions/wasm-catalog.json client/core/Cargo.toml client/core/src client/core/tests/support/fake_hgs_launcher.rs services/mobile/relay/src/voice_video.rs services/mobile/relay/src/voice_rejection.rs services/mobile/crypto/Cargo.toml services/mobile/crypto/src services/mobile/endpoint/Cargo.toml services/mobile/endpoint/src services/mobile/windows-private/Cargo.toml services/mobile/windows-private/src scripts install.sh tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore"
+copy="Cargo.toml Cargo.lock build.rs .cargo src crates extensions/tasks/cli extensions/agent-teams/tasks extensions/agent-teams/actor extensions/tasks/board/Cargo.toml extensions/tasks/board/src examples/extensions/team-plan.json examples/extensions/wasm-catalog.json client/core/Cargo.toml client/core/src client/core/tests/support/fake_hgs_launcher.rs services/mobile/relay/src/voice_video.rs services/mobile/relay/src/voice_rejection.rs services/mobile/crypto/Cargo.toml services/mobile/crypto/src services/mobile/endpoint/Cargo.toml services/mobile/endpoint/src services/mobile/windows-private/Cargo.toml services/mobile/windows-private/src scripts install.sh tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore"
 (cd .. && rm -rf $copy)
 tar cf - $copy | tar xf - -C ..
 for entry in hgs hgs_state.py; do

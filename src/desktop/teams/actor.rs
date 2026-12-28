@@ -4,11 +4,13 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod auxiliary;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../../../extensions/agent-teams/actor/availability.rs"]
 mod availability;
 mod cancel;
 mod delivery;
 mod finish;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../../../extensions/agent-teams/actor/fleet.rs"]
 mod fleet;
 mod integration;
 mod ledger;

@@ -48,7 +48,12 @@ mod test_process;
 mod watch;
 
 /// CLI source roots shared by remote setup and checks of privileged call sites.
-const CLI_SOURCES: [&str; 3] = ["src", "extensions/tasks/cli", "extensions/agent-teams/tasks"];
+const CLI_SOURCES: [&str; 4] = [
+    "src",
+    "extensions/tasks/cli",
+    "extensions/agent-teams/tasks",
+    "extensions/agent-teams/actor",
+];
 
 fn main() -> std::process::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--cursor-native") {

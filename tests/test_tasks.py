@@ -2255,7 +2255,8 @@ class TaskDelivery(DeliveryFixture):
         self.assertEqual(self.execution(legacy)["attempts"], 1)
         self.assertEqual(self.execution(legacy)["current"]["id"], plan["id"])
         receipt = self.state / "input_receipts" / (plan["id"] + ".json")
-        original = json.loads(receipt.read_text())
+        saved = receipt.read_bytes()
+        original = json.loads(saved)
         # Unreadable JSON, or JSON that is not a whole receipt (review-win-c
         # on #1519 R3: `{}`, a missing or mistyped field, another schema).
         malformed = ("{corrupt", "{}", "null", "[]", json.dumps(dict(original, digest=None)),
@@ -2266,12 +2267,23 @@ class TaskDelivery(DeliveryFixture):
             for extra in ((), ("--recover-only",)):
                 again = self.hgs("start-deliver", legacy["ref"], *extra, text=json.dumps(plan))
                 self.assertEqual(again["state"], "uncertain", (body, again))
-        # A foreign receipt cannot settle this already submitted managed
-        # original. It stays uncertain, with no new offer on repeat/recovery.
-        receipt.write_text(json.dumps(dict(original, digest="0" * 64)))
+        # A submitted marker with contradictory delivery evidence or a
+        # different target cannot settle the original, even on a repeat.
+        for field, value in (("delivery", "uncertain"),
+                             ("run_id", str(uuid.uuid4())),
+                             ("conversation_id", str(uuid.uuid4())),
+                             ("first_message", not original["first_message"]),
+                             ("digest", "0" * 64)):
+            receipt.write_text(json.dumps({**original, field: value}))
+            for extra in ((), ("--recover-only",)):
+                again = self.hgs("start-deliver", legacy["ref"], *extra, text=json.dumps(plan))
+                self.assertEqual(again["state"], "uncertain", (field, extra, again))
+        receipt.write_bytes(saved)
         for extra in ((), ("--recover-only",)):
             self.assertEqual(self.hgs("start-deliver", legacy["ref"], *extra,
-                                      text=json.dumps(plan))["state"], "uncertain")
+                                      text=json.dumps(plan))["state"], "submitted")
+        self.assertEqual(self.execution(legacy)["attempts"], 1)
+        self.assertEqual(self.execution(legacy)["current"]["id"], plan["id"])
         self.assertEqual((self.received().count("RECEIPT_MANAGED"), self.received().count("RECEIPT_LEGACY")), (1, 1))
 
     def test_the_agent_limit_bounds_a_frozen_handoff_too(self):

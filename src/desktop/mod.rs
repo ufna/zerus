@@ -86,6 +86,8 @@ pub(crate) mod deferred_send;
 pub(crate) mod advisor_input;
 /// The resume-then-send leaf (zerus-5wmh.66.4.9, slice 3).
 pub(crate) mod session_resume;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod session_observation;
 pub(crate) mod task_message;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod task_start_reconcile;

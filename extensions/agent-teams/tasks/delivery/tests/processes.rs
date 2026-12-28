@@ -1039,6 +1039,32 @@ fn restarts_after_reservation_receipt_and_settlement_never_send_again() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!reply.exists());
+        if mode == "crash-receipt" {
+            let path = f
+                .config
+                .state
+                .join("input_receipts")
+                .join(format!("{}.json", f.body.id));
+            let original = std::fs::read(&path).unwrap();
+            let revision = f.document().revision();
+            for (field, conflict) in [
+                ("delivery", json!("uncertain")),
+                ("run_id", json!("replacement")),
+                ("conversation_id", json!("replacement")),
+                ("first_message", Value::Null),
+            ] {
+                let mut changed: Value = serde_json::from_slice(&original).unwrap();
+                changed[field] = conflict;
+                std::fs::write(&path, changed.to_string()).unwrap();
+                for recover in [true, false] {
+                    let out = f.run("submitted", recover);
+                    assert_eq!(out["reply"]["state"], "uncertain", "{field}: {out}");
+                    assert_eq!(f.count(), 1);
+                    assert_eq!(f.document().revision(), revision);
+                }
+            }
+            std::fs::write(path, original).unwrap();
+        }
         for recover in [true, false, true] {
             let out = f.run("submitted", recover);
             assert_eq!(out["reply"]["state"], state, "{mode}: {out}");
