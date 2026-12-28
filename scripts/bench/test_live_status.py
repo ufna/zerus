@@ -16,6 +16,30 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_baseline_excludes_cut_and_does_not_infer_missing_reasons(self):
+        baseline = bench["baseline_work"]
+        self.assertIsNone(baseline((1, 0, None)))
+        old = dict(cloned_rows=16, cut={"epoch": "private"})
+        self.assertEqual(baseline((1, 0, old)), {"cloned_rows": 16})
+        counts = dict(old, censuses={"stream_start": 2, "feed_restart": 4}, clones={})
+        self.assertEqual(baseline((1, 0, counts)), dict(cloned_rows=16, censuses=counts["censuses"], clones={}))
+
+    def test_recovery_requires_both_observed_gap_and_last_walk_when_requested(self):
+        check = bench["check_recovery"]
+        initial = dict(scheduled={"revision_gap": 1}, coalesced={})
+        cpu = dict(after_seconds=1.5, last_walk_accepted=True)
+        work = dict(validated=1, timeouts=3)
+        check(initial, initial, cpu, {}, work, False)
+        with self.assertRaisesRegex(RuntimeError, 'did not observe.*"observed_gap": false'):
+            check(initial, initial, cpu, {}, work, True)
+        late = dict(initial, coalesced={"revision_gap": 1})
+        check(initial, late, cpu, {}, work, True)
+        with self.assertRaisesRegex(RuntimeError, 'Missing the final walk sample'):
+            check(initial, late, {}, {}, work, True)
+        cpu["last_walk_accepted"] = False
+        with self.assertRaisesRegex(RuntimeError, 'No accepted replacement.*"observed_gap": true.*"timeouts": 3'):
+            check(initial, late, cpu, {}, work, True)
+
     def test_preparation_waits_for_a_new_accepted_walk_and_keeps_checking_late_rows(self):
         prepare = bench["prepare_replacement"]
         current = {"walk": {"start_us": 11, "accepted": True}}

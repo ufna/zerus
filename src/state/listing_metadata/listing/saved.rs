@@ -24,6 +24,9 @@ fn inline(
 }
 
 fn helper(pending: &[Pending<'_>], inputs: &SavedInputs<'_>, until: Instant) -> Option<Vec<Value>> {
+    // Only Watch submits these rows. The listing thread's transcript
+    // cache policy is thread-local and does not cross spawn_scoped.
+    crate::state::scan_cache::enter_listing_worker();
     let scope = storage::listing_scope::Scope::projection(until);
     let mut result = Vec::with_capacity(pending.len());
     for &item in pending {

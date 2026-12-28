@@ -13336,10 +13336,17 @@ window switches to a 70 ms quiet period and raises the limit once to
 640 ms from the same observation.
 Loss, a half-full queue or a change that requires a new census ends the
 wait immediately. The native queue skips the advisory `process-index`
-tree and the root Activity database `events.sqlite3` and its SQLite
+and `scan-cache` trees and the root Activity database `events.sqlite3` and its SQLite
 sidecars. Loss flags always reach the consumer. The delivery marker and
 the separate Activity journal reader are unchanged. See the
 [tool completion measurements](benchmarks/2026-12-21-mac-writers.md).
+
+Watch helpers that project a page of saved sessions use the same bounded
+transcript cache as the listing thread. On macOS, reading model settings
+and Codex provider errors from histories up to 16 KiB does not create a
+disk entry per scan on these threads. Larger histories retain disk reuse.
+The [recovery measurements](benchmarks/2026-12-29-mac-scan-cache.md)
+separate worker starts before the first timed update from subsequent work.
 
 On macOS, if the certified worker has already published a cut and
 finds the index writer lock busy, it gives queued state writers up to

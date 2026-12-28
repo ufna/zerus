@@ -805,6 +805,31 @@ def prepare_replacement(watch, root, before, check_catalog):
     raise RuntimeError("No replacement accepted before the timed groups")
 
 
+def baseline_work(baseline):
+    """Keep worker starts before the first timed group separate from later deltas."""
+    counts = baseline[2]
+    if counts is None:
+        return None
+    return {name: counts[name] for name in ("cloned_rows", "clones", "censuses") if name in counts}
+
+
+def check_recovery(before, final, cpu, worker_cpu, replacements, revision_gap):
+    observed = any(final.get(k, {}).get("revision_gap", 0) > before.get(k, {}).get("revision_gap", 0)
+                   for k in ("scheduled", "coalesced"))
+    if "last_walk_accepted" not in cpu:
+        reason = "Missing the final walk sample"
+    elif not cpu["last_walk_accepted"]:
+        reason = "No accepted replacement by the end of the quiet interval"
+    elif revision_gap and not observed:
+        reason = "Watch did not observe the requested retention gap"
+    else:
+        return
+    # Keep failed trials out of the successful latency distribution. The
+    # last walk alone cannot tell whether an earlier walk was accepted.
+    raise RuntimeError(reason + " " + json.dumps(dict(
+        observed_gap=observed, watch_cpu=cpu, worker_cpu=worker_cpu, replacements=replacements)))
+
+
 def watch_only(args, fixture, runs, accounting=None, worker=None):
     """Isolate catalog rebuilds from the extra stages of a desktop run."""
     watch_type = runpy.run_path(str(Path(__file__).with_name("watch-scale.py")))["Watch"]
@@ -860,6 +885,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             if remaining > 0:
                 drain(min(remaining, args.after_replacement_ms) / 1000)
         baseline = index_position(fixture, runs, "idle", accounting)
+        if args.verbose and accounting:
+            print("baseline_worker", json.dumps(baseline_work(baseline)), flush=True)
         before = previous = watch.listing_counters(1, check_catalog=check_idle if args.after_replacement_ms else None)
         if args.after_replacement_ms and before["walk"]["start_us"] != prepared["walk"]["start_us"]:
             raise RuntimeError("Another walk displaced the prepared replacement")
@@ -1080,17 +1107,15 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             if "walk" in settled:
                 cpu["last_walk_accepted"] = settled["walk"]["accepted"]
                 cpu["after_retries"] = final["publication_retries"] - counters["publication_retries"]
-                if (args.start_during_walk or args.during_copy) and not cpu["last_walk_accepted"]:
-                    raise RuntimeError("No accepted replacement by the end of the quiet interval")
-                if args.revision_gap and not any(final[k].get("revision_gap", 0) > before["counts"][k].get("revision_gap", 0)
-                                                     for k in ("scheduled", "coalesced")):
-                    raise RuntimeError("Watch did not observe the requested retention gap")
             if "quiet_polls" in final:
                 cpu["after_quiet_polls"] = final["quiet_polls"] - counters["quiet_polls"]
         work, replacements = walk_work(watch.stderr, profile_start, profile_end, watch.counter_end) if args.stages else (None, None)
+        if args.start_during_walk or args.during_copy:
+            check_recovery(before["counts"], final, cpu, worker_cpu, replacements, args.revision_gap)
         print(json.dumps(dict(platform=sys.platform, jitter=args.jitter, tool_events=args.tool_events,
                               tool_exits=args.tool_exits, saved=args.saved, canonical_saved=args.canonical_saved, events=len(samples),
-                              live=len(runs), index=index, extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
+                              live=len(runs), index=index, baseline_worker=baseline_work(baseline),
+                              extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
                               walk_work=work, replacements=replacements,
                               publishers=publishers.totals if publishers else None,
                               unrelated_writes=writes, background=load_stats,
@@ -1317,7 +1342,7 @@ def measure(args, fixture, runs, db, service, reports, accounting, worker):
                               copy_starts=len(samples) // 2 if args.during_copy else 0,
                               tool_events=args.tool_events, tool_exits=args.tool_exits, hook_locks=args.hook_locks,
                               selected=args.select, batch_samples=sum("decode" in sample for sample in samples),
-                              history_events=args.history_events,
+                              history_events=args.history_events, baseline_worker=baseline_work(baseline),
                               index=advances(fixture, runs, activity, baseline, accounting, stamps), index_samples=observed,
                               publishers=publishers.totals if publishers else None,
                               ms=times)), flush=True)

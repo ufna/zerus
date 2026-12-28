@@ -34,6 +34,9 @@ fn ignored_cache_paths_preserve_loss_markers_and_nearby_sources() {
     let root = Path::new("/state");
     for name in [
         "process-index/coverage-lost.json",
+        "scan-cache",
+        "scan-cache/.hgs-pending",
+        "scan-cache/result.json",
         "listing-metadata/writer.lock",
         "events.sqlite3",
         "events.sqlite3-wal",
@@ -66,6 +69,8 @@ fn ignored_cache_paths_preserve_loss_markers_and_nearby_sources() {
         "renames/change",
         "name_routes",
         "process-index-other",
+        "scan-cache-other/result.json",
+        "bindings/scan-cache",
         "events.sqlite3-wal.json",
         "opencode/bindings/events.sqlite3.json",
         "/elsewhere/events.sqlite3",
