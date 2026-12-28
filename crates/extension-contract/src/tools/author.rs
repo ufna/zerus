@@ -17,7 +17,7 @@ const USAGE: &str = "describe\n\
                      compose DRAFT\n\
                      draft FILE\n\
                      review [OLD] NEW\n\
-                     init ID overview|background|inspector|teams|board|workflow|studio\n\
+                     init ID overview|background|inspector|teams|board|workflow\n\
                      preview FILE\n\
                      diff OLD NEW\n\
                      Use a publisher ID such as example.review and local JSON files.\n\
@@ -28,7 +28,7 @@ const MINIMUM_HINT: &str =
 const WORKFLOW_HINT: &str =
     "Only board.tasks/1 accepts workflow. Set api to board.workflow/1 and maxRounds to 1–8. Give 1–12 stages unique id labels. Set each onReturn to its own or an earlier stage ID.";
 const ENGINE_HINT: &str =
-    "Pair team.engine/1 with workflow on board.tasks/1. Match stages with developer or reviewer roles, starting with developer and ending with reviewer. Use fifo, lifo or a priority list such as priority:chain,review. Use 1–4 views with distinct ids and kinds. See sdk.board.engine and examples.studio in describe.";
+    "This legacy planner is read-only. Use a board or workflow for a new extension. Keep the original manifest to verify its digest.";
 
 type Result<T> = std::result::Result<T, Value>;
 
@@ -290,6 +290,23 @@ fn load(path: &OsStr) -> Result<Preview> {
     parse(&load_text(path)?)
 }
 
+// Legacy manifests remain inspectable, including as the previous version
+// of a proposal. Never silently strip a planner when producing a new draft.
+pub(super) fn authorable(manifest: &Manifest) -> Result<()> {
+    if let Some(index) = manifest
+        .contributions()
+        .iter()
+        .position(|c| c.engine.is_some())
+    {
+        return Err(issue(
+            "incompatible",
+            &format!("$.contributes[{index}].engine"),
+            ENGINE_HINT,
+        ));
+    }
+    Ok(())
+}
+
 fn init(id: &OsStr, template: &OsStr) -> Result<Manifest> {
     let id = id.to_str().ok_or_else(id_issue)?;
     let items = match template.to_str() {
@@ -312,9 +329,6 @@ fn init(id: &OsStr, template: &OsStr) -> Result<Manifest> {
                 .map_err(|_| usage())?["contributes"]
                 .take()
         }
-        Some("studio") => serde_json::from_str::<Value>(include_str!("../../examples/studio.json"))
-            .map_err(|_| usage())?["contributes"]
-            .take(),
         Some("inspector") => json!([
             {"id":"tools","slot":"session.inspector/1","query":"activity.groups/1","scope":"selection",
              "rules":{"display":"bars","groups":[
@@ -605,6 +619,7 @@ pub(super) fn evaluate(args: &[OsString]) -> Result<(String, bool)> {
         [command, file] if matches!(command.to_str(), Some("draft" | "preview")) => {
             let new = load(file)?;
             let report = if command == "draft" {
+                authorable(&new.manifest)?;
                 compose::draft(&new.manifest)
             } else {
                 preview(&new)?

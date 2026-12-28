@@ -165,14 +165,11 @@ hgs extension compose draft.json > revised.json
 hgs extension review workflow.json revised.json
 ```
 
-The [studio starter](examples/studio.json) adds a `team.engine/1` declaration
-beside `workflow`. It selects the role at each stage, scheduling order and up
-to four host-rendered views on the protected board. Change a view title or
-set `strategy` to `priority:chain,review,rework` to rank by the longest
-unfinished chain, then reviewer stages, then higher rounds. Compare
-`update.engineChanged` in the review. The
-[author guide](../../docs/extension-author.md#declare-a-team-engine) explains
-the role and view constraints. The engine adds no permissions to the board.
+The [legacy planner fixture](examples/studio.json) preserves the canonical
+digest of an existing package. You can still check, preview and compare
+these manifests. Their plans, journals and receipts are read-only. Use the
+workflow starter for new work. Creating a draft or proposal from a manifest
+with a planner fails explicitly so the original stays intact.
 
 The [Activity example](../../client/src/extensions/examples/activity.json)
 shows counts from up to 256 currently loaded Activity entries. Zerus excludes
@@ -207,8 +204,8 @@ and its `queries`. Each query lists the first minor that supports it
 (`since`) and its exact `permission`. Overview metrics, the Background view,
 phase progress and session tabs currently support 1.0.
 Workspace pages support 1.2. A plain board still requires only 1.0.
-Adding a workflow raises the workspace requirement to 1.1. Including an
-engine raises it to 1.2. The optional session tab still requires only 1.0.
+Adding a workflow raises the workspace requirement to 1.1. Legacy planner
+packages retain their 1.2 requirement. The optional session tab still requires only 1.0.
 The inspector supports 1.3. Progress and
 subagents require 1.0, Activity breakdown 1.1 and Activity groups 1.2.
 The grouped tool failure percentage requires inspector 1.3.

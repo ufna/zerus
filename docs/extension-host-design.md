@@ -1,8 +1,8 @@
 # The extension host and the Tasks migration
 
 The release test is whether two unrelated team products can ship on one
-unchanged host. The five successful [routing comparisons](team-extension-design.md)
-measure configuration of one planner. Independent replacement remains open.
+unchanged host. The [routing comparison](team-extension-design.md)
+measures a package workflow against native review rules. Independent replacement remains open.
 
 ## Ownership today
 
@@ -11,7 +11,7 @@ measure configuration of one planner. Independent replacement remains open.
 | Host | [Caller evidence](../src/caller/ancestry.rs), [bounded environment reads](../src/caller/environment.rs), session and computer identity, transport, permission checks, confirmation, process custody, quotas, cancellation and durable action receipts. The refusal-only check cannot grant person authority. It runs locally before SSH forwarding even when the peer has other extensions. |
 | Bundled Tasks | [CLI entry](../extensions/tasks/cli/mod.rs), [subscription worker](../extensions/tasks/cli/watch.rs), [board policy](../extensions/tasks/board/src/lib.rs) and [desktop contributions](../client/src/extensions/taskWorkspace.tsx). Owns project tasks, commands, workflow rules, projection, reports and task control. Required while native consumers depend on it. No preference or diagnostic flag may strand work. |
 | Agent Teams | Plans, roles, handouts, scheduling and an [integration with Tasks](../extensions/agent-teams/tasks). The board receives optional menu and drop actions. Agent Teams has no authority over another product's records. |
-| Legacy package planner | [Frozen compatibility implementation](../extensions/team-planner) owns its state machine, roles, order and assignment deltas. Tauri still owns the transaction, authorization and receipts. The fixed four views, team.engine/1, jobs, handoff and team.result/1 are legacy formats. No new scheduler should depend on them. |
+| Retired package planner | [Historical plan decoder](../extensions/team-planner) validates stored data. The [compatibility path](extension-team-engine.md) reads plans, stored observations and receipts, exports history and checks previously admitted transfers. Ordinary board jobs remain separate. |
 
 The CLI binds a single trusted Tasks module at build time. Its command,
 literal discovery lines for mobile, control marker, agent guide, session
@@ -157,11 +157,10 @@ clients demonstrate a shared need.
    Exercise pending cutover with an older peer, restart, reassignment and a
    late pinned report. Verify the seal and distinguish legacy, history-only
    and accepted effects. Never move a successor attempt.
-4. **Retire the duplicate planner.** Inventory existing Dev and Nightly
-   installations. Supply export and read-only history. Drain or fence pending
-   jobs, handoffs and shares. Preserve receipts across rollback. Then remove
-   new authoring, scheduling and bridge paths with their UI. Keep ordinary
-   boards separate. Never infer an empty installation from missing evidence.
+4. **Retired the duplicate planner.** Schema 5 fences the old desktop.
+   [History and export](extension-team-engine.md) preserve previous decisions.
+   The host no longer creates assignments, sends work or shares updates
+   from a package plan. Pending board jobs keep their existing settlement path.
 5. **Move native Teams.** Use only proven host operations. Prove recovery,
    remote failure handling and process custody on Linux and macOS. Leave
    decisions about nodes, retries, assignment and jobs in the provider.

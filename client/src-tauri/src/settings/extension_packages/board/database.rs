@@ -29,12 +29,32 @@ CREATE INDEX events_link ON events(machine,conversation,revision);
 PRAGMA user_version=1;";
 
 impl From<rusqlite::Error> for Error {
-    fn from(_: rusqlite::Error) -> Self {
-        Error::Storage
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Error::Busy
+            }
+            _ => Error::Storage,
+        }
     }
 }
 
 pub(super) fn database(dir: &Path, key: &str, create: bool) -> Result<Connection> {
+    open(dir, key, create, true)
+}
+
+// A package can retain a board across update, disable and rollback. Close
+// old scheduler admission even when the current manifest has no engine.
+// Visiting an ordinary board here must not cause a schema migration.
+pub(in super::super) fn retire(dir: &Path, key: &str) -> Result<()> {
+    drop(open(dir, key, false, false)?);
+    Ok(())
+}
+
+fn open(dir: &Path, key: &str, create: bool, upgrade_board: bool) -> Result<Connection> {
+    if !super::uuid(key) {
+        return Err(Error::Storage);
+    }
     let folder = dir.join("extension-boards-v1");
     let path = folder.join(format!("{key}.sqlite"));
     if !folder.try_exists().map_err(|_| Error::Storage)? {
@@ -117,7 +137,7 @@ pub(super) fn database(dir: &Path, key: &str, create: bool) -> Result<Connection
         tx.commit()?;
     }
     let version = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
-    if !matches!(version, 1..=4) {
+    if !matches!(version, 1..=5) {
         return Err(Error::Storage);
     }
     let actual: String = connection.query_row(
@@ -128,7 +148,25 @@ pub(super) fn database(dir: &Path, key: &str, create: bool) -> Result<Connection
     if actual != key {
         return Err(Error::Storage);
     }
-    if version == 1 {
+    if version == 4 {
+        // Older desktops reject versions above 4 before their first tick,
+        // handoff or share. Commit that barrier and disarm together. Leave
+        // the plan, cursor, identities, pending jobs and receipts untouched.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if tx.execute(
+            "UPDATE team_state SET package_revision=NULL,sponsor=NULL WHERE singleton=1",
+            [],
+        )? != 1
+        {
+            return Err(Error::Storage);
+        }
+        tx.execute_batch("PRAGMA user_version=5;")?;
+        tx.commit()?;
+    }
+    if version == 1 && upgrade_board {
         // Add constant defaults without rewriting existing history. The
         // earlier host rejects version 2 rather than bypassing protection.
         let tx = connection.unchecked_transaction()?;
@@ -163,45 +201,6 @@ pub(in super::super) fn provision(dir: &Path, key: &str) -> Result<()> {
             .map_err(|_| Error::Storage)?;
     }
     Ok(())
-}
-
-// A handed-off attempt must stay spent even if the separate host history
-// is lost. No credentials or native task data enter the public board log.
-pub(in super::super) fn handoff_witness(
-    dir: &Path,
-    key: &str,
-    task: &str,
-    attempt: u32,
-    reserve: Option<&str>,
-) -> Result<Option<String>> {
-    let db = database(dir, key, false)?;
-    if !super::engine::available(&db)? {
-        return Err(Error::Storage);
-    }
-    if let Some(request) = reserve {
-        let tx = db.unchecked_transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS native_handoffs(
-            task TEXT NOT NULL REFERENCES team_keys(task), attempt INTEGER NOT NULL,
-            request TEXT UNIQUE NOT NULL, PRIMARY KEY(task,attempt)) STRICT;",
-        )?;
-        tx.execute(
-            "INSERT INTO native_handoffs VALUES(?,?,?)",
-            params![task, attempt, request],
-        )?;
-        tx.commit()?;
-        return Ok(Some(request.to_owned()));
-    }
-    if !db.table_exists(None, "native_handoffs")? {
-        return Ok(None);
-    }
-    Ok(db
-        .query_row(
-            "SELECT request FROM native_handoffs WHERE task=? AND attempt=?",
-            params![task, attempt],
-            |row| row.get(0),
-        )
-        .optional()?)
 }
 
 pub(in super::super) fn ensure_removable(dir: &Path, key: &str) -> Result<()> {
@@ -617,10 +616,11 @@ pub(super) fn exchange(
     let revision = revision(&tx)?;
     reply["revision"] = json!(revision);
     match req.action {
-        Engine | Plan | Journal => {
+        Engine => return Err(Error::Permissions),
+        Plan | Journal => {
             let policy = workflow.zip(provider).ok_or(Error::Permissions)?;
             engine::handle(&tx, req, &actor, reply, revision, policy)?;
-            if req.action != Journal {
+            if req.action == Plan {
                 super::shared::project(&tx, key, &req.id, &actor, reply)?;
             }
         }
@@ -683,9 +683,6 @@ pub(super) fn exchange(
             }
             if matches!(req.action, Protect | Grant | Revoke) {
                 auth::manage(&tx, req, &actor, revision + 1, reply)?;
-                if req.action == Revoke {
-                    engine::revoke(&tx)?;
-                }
             } else {
                 write(&tx, req, revision + 1, &actor, workflow)?;
                 reply["revision"] = json!(revision + 1);

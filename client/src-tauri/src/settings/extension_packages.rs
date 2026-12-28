@@ -1,6 +1,7 @@
 //! Reviewed, data-only local packages. The desktop and delegated CLI use the
 //! same verified writer. Applying JSON never invokes a provider or task.
 mod advisories;
+pub mod archive;
 pub mod board;
 mod compatibility;
 pub mod handoff;

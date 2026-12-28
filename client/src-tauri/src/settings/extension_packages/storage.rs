@@ -497,8 +497,7 @@ impl Packages {
         self.path.parent().ok_or(Error::Storage)
     }
 
-    // Both board writes and handoff admission must exclude cross-process
-    // package changes. Never hold this lock across a dialog or native RPC.
+    // Serialize board access with cross-process package changes.
     pub(super) fn with_board<T>(
         &self,
         read: impl FnOnce(&Path, &Snapshot) -> Result<T>,
@@ -515,13 +514,49 @@ impl Packages {
         self.with_board(|dir, snapshot| super::board::execute(&request, dir, snapshot, window))
     }
 
-    pub(super) fn drive(&self, id: &str) -> Result<bool> {
-        if self.path.file_name() != Some(std::ffi::OsStr::new("extension-packages-v1.json")) {
-            return Err(Error::Permissions);
+    // A name hint and missing-board check for a read-only archive. No
+    // authority is derived from these names. Do not repair the checkpoint.
+    pub(super) fn archive_inventory(
+        &self,
+    ) -> Result<(String, std::collections::BTreeMap<String, String>)> {
+        let (snapshot, head) = self.document()?;
+        if snapshot.revision == 0
+            && (self.checkpoint()?.is_some()
+                || self
+                    .path
+                    .with_extension("lock")
+                    .try_exists()
+                    .map_err(|_| Error::Storage)?)
+        {
+            return Err(Error::Storage);
         }
+        let keys = snapshot
+            .packages
+            .into_iter()
+            .filter_map(|p| p.board_key.map(|key| (key, p.manifest.id().to_owned())))
+            .collect();
+        Ok((head.digest, keys))
+    }
+
+    pub(super) fn retire_planners(&self) -> Result<()> {
+        let dir = self.live_directory()?;
         let _access = self.access.try_lock().map_err(|_| Error::Busy)?;
         let (_lock, snapshot, _) = self.open_with_contention()?;
-        super::board::pump(self.path.parent().ok_or(Error::Storage)?, &snapshot, id)
+        // At most MAX_PACKAGES independent databases. A damaged board
+        // must never prevent deactivation of another installation.
+        let mut outcome = Ok(());
+        for key in snapshot
+            .packages
+            .iter()
+            .filter_map(|p| p.board_key.as_deref())
+        {
+            if let Err(error) = super::board::retire(dir, key) {
+                if outcome != Err(Error::Busy) {
+                    outcome = Err(error);
+                }
+            }
+        }
+        outcome
     }
 
     pub(super) fn read(&self) -> Result<Snapshot> {

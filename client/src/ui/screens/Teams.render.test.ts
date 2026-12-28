@@ -265,9 +265,8 @@ it("opens the new product-bound lead from a refreshed list rather than its old s
   expect(ui.selectedKey()).toBe(fresh.key); expect(nav.navigationTeamFor(old)).toBeUndefined();
 });
 
-it("opens a selected team extension without changing the native team or starting an action", async () => {
+it("omits the retired planner menu even with legacy board packages enabled", async () => {
   const { packages } = await import("../../extensions/packages");
-  const { engineDestination } = await import("../../extensions/boardWorkspace");
   const { default: studio } = await import("../../../../crates/extension-contract/examples/studio.json");
   const rows = ["first.studio", "second.studio"].map((id, i) => ({
     manifest: { ...studio, id } as import("../../extensions/packages").PackageManifest,
@@ -278,11 +277,7 @@ it("opens a selected team extension without changing the native team or starting
     publish(data.running);
     const host = show(TeamsListPage);
     const before = store.list();
-    button(host, "Team extensions").click();
-    const choice = [...document.querySelectorAll<HTMLElement>("[role=option]")].find(el => el.textContent === "second.studio")!;
-    choice.click();
-    expect(ui.page()).toBe("boards");
-    expect(engineDestination()).toEqual({ id: rows[1].manifest.id, digest: rows[1].digest, packageRevision: 3 });
+    expect(button(host, "Team extensions")).toBeUndefined();
     expect(store.list()).toBe(before);
     expect(store.newTeamOpen()).toBe(false);
     expect(f.calls).toEqual([]);

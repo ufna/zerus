@@ -41,10 +41,20 @@ fn discovery_examples_are_checked_without_accessing_the_desktop() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let desc = board(dir, &["--describe"], "", true);
-    let status = &desc["teamEngine"]["nativeHandoff"]["teamResult"];
-    assert_eq!(status["api"], "team.result/1");
-    assert_eq!(status["optional"], true);
-    assert_eq!(status["fields"].as_object().unwrap().len(), 3);
+    let legacy = &desc["teamEngine"];
+    assert_eq!(legacy["readOnly"], true);
+    for verb in ["plan", "journal", "receipt"] {
+        assert!(legacy["reads"][verb].is_string());
+    }
+    for key in [
+        "starter",
+        "write",
+        "operations",
+        "schedule",
+        "nativeHandoff",
+    ] {
+        assert!(legacy.get(key).is_none());
+    }
     let list = &desc["example"];
     let starter = zerus_extension_contract::Preview::parse(include_str!(
         "../crates/extension-contract/examples/board.json"
@@ -86,12 +96,38 @@ fn discovery_examples_are_checked_without_accessing_the_desktop() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn handoff_preserves_raw_request_and_never_retries_a_mismatched_receipt() {
+fn legacy_planner_mutations_stop_before_offline_approval_or_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = board(dir.path(), &["--describe"], "", true)["examples"]["create"].clone();
+    for field in ["task", "title", "assignee"] {
+        request.as_object_mut().unwrap().remove(field);
+    }
+    request["action"] = json!("engine");
+    request["token"] = json!("a".repeat(64));
+    for command in [
+        json!({"op":"tick"}),
+        json!({"op":"schedule","enabled":true}),
+        json!({"op":"schedule","enabled":false}),
+        json!({"op":"create","task":"review","title":"Review","dependsOn":[]}),
+        json!({"op":"archive"}),
+    ] {
+        request["engine"] = command;
+        let text = request.to_string();
+        for args in [&["--check", "-"][..], &["-"], &["--remote", "example", "-"]] {
+            let refusal = board(dir.path(), args, &text, false);
+            assert_eq!(refusal["error"], "permissions", "{refusal}");
+            assert_eq!(refusal["path"], "$.action");
+            assert!(!refusal.to_string().contains(&"a".repeat(64)));
+        }
+        let peer = board(dir.path(), &["--peer-v1", "-"], &text, true);
+        assert_eq!(peer, json!({"version":1,"refused":"permissions"}));
+    }
+}
+
+#[cfg(unix)]
+fn mock_desktop(dir: &Path) {
     use std::{fs, os::unix::fs::PermissionsExt};
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
     let helper = dir.join(if cfg!(target_os = "macos") {
         "Applications/hgs-tray.app/Contents/MacOS/hgs-tray"
     } else {
@@ -109,6 +145,75 @@ cat "$HOME/reply"
     )
     .unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_plan_journal_and_schedule_receipt_are_still_readable() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    mock_desktop(dir);
+    let legacy = zerus_extension_contract::Preview::parse(include_str!(
+        "../crates/extension-contract/examples/studio.json"
+    ))
+    .unwrap();
+    let manifest = serde_json::to_value(&legacy.manifest).unwrap();
+    let binding = &manifest["contributes"][0];
+    let request_id = "2b030000-1111-4444-aaaa-000000000001";
+    let receipt = json!({
+        "revision":4,"requestId":request_id,"actor":"owner","background":false,
+        "digest":"b".repeat(64),"action":"engine","op":"schedule",
+        "command":{"op":"schedule","enabled":true}
+    });
+    for action in ["plan", "journal", "receipt"] {
+        let mut req = json!({
+            "api":"board.tasks/1","action":action,"id":manifest["id"],
+            "digest":legacy.digest,"packageRevision":2
+        });
+        let mut reply = req.clone();
+        req["token"] = json!("a".repeat(64));
+        reply["kind"] = json!("zerus-board");
+        reply["apiVersion"] = json!(1);
+        reply["protected"] = json!(true);
+        reply["actor"] = json!("64a16552-2381-47af-b4aa-7fc274150045");
+        reply["role"] = json!("lead");
+        reply["epoch"] = json!("e".repeat(64));
+        reply["revision"] = json!(4);
+        match action {
+            "plan" => {
+                reply["workflow"] = binding["workflow"].clone();
+                reply["engine"] = binding["engine"].clone();
+                reply["scheduled"] = json!(false);
+                reply["plan"] = json!({"tasks":[],"members":[]});
+            }
+            "journal" => {
+                req["after"] = json!(0);
+                reply["events"] = json!([receipt]);
+                reply["next"] = json!(4);
+            }
+            _ => {
+                req["requestId"] = json!(request_id);
+                reply["requestId"] = json!(request_id);
+                reply["receipt"] = receipt.clone();
+            }
+        }
+        std::fs::write(dir.join("reply"), reply.to_string()).unwrap();
+        assert_eq!(board(dir, &["-"], &req.to_string(), true), reply);
+        if action == "plan" {
+            reply["readOnly"] = json!(true);
+            std::fs::write(dir.join("reply"), reply.to_string()).unwrap();
+            assert_eq!(board(dir, &["-"], &req.to_string(), true), reply);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_preserves_raw_request_and_never_retries_a_mismatched_receipt() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    mock_desktop(dir);
     let desc = board(dir, &["--describe"], "", true);
     let req = &desc["examples"]["create"];
     let body = serde_json::to_string_pretty(req).unwrap();

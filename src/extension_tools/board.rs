@@ -104,6 +104,25 @@ fn describe() -> Value {
     })
 }
 
+// Gate the same typed operations before offline validation, SSH forwarding
+// and direct desktop dispatch. Older peers can still decode engine writes.
+fn request(text: &str) -> Result<Request> {
+    let request = Request::parse(text).map_err(|why| {
+        let mut failure = issue("invalid", why.hint);
+        failure["path"] = json!(why.path);
+        failure
+    })?;
+    if request.action == Action::Engine {
+        let mut refusal = issue(
+            "permissions",
+            "The legacy planner is read-only. Read plan, journal or receipt for existing work.",
+        );
+        refusal["path"] = json!("$.action");
+        return Err(refusal);
+    }
+    Ok(request)
+}
+
 pub(super) fn run(args: &[OsString]) -> Result<String> {
     let bad = || issue("usage", HELP);
     if let [flag, name, rest @ ..] = args {
@@ -169,11 +188,7 @@ pub(super) fn run(args: &[OsString]) -> Result<String> {
             "Supply one UTF-8 request on stdin or in a regular local file (8 KiB maximum).",
         )
     })?;
-    let request = Request::parse(&text).map_err(|why| {
-        let mut failure = issue("invalid", why.hint);
-        failure["path"] = json!(why.path);
-        failure
-    })?;
+    let request = request(&text)?;
     if check {
         return Ok(
             json!({"apiVersion":1,"valid":true,"checked":"syntax","action":request.action,
@@ -189,7 +204,7 @@ pub(super) fn run(args: &[OsString]) -> Result<String> {
 
 fn peer() -> Result<Value> {
     let text = input::read(std::io::stdin().lock(), MAX).map_err(|_| issue("invalid", HELP))?;
-    let request = Request::parse(&text).map_err(|_| issue("invalid", HELP))?;
+    let request = request(&text)?;
     if request.token.is_none() {
         return Err(issue(
             "permissions",
@@ -200,7 +215,7 @@ fn peer() -> Result<Value> {
 }
 
 pub(super) fn send_to(text: &str, remote: Option<&str>) -> Result<Value> {
-    let request = Request::parse(text).map_err(|e| issue("invalid", e.hint))?;
+    let request = request(text)?;
     let envelope = json!({"action":"board","text":text});
     let Some(alias) = remote else {
         return desktop::dispatch(envelope);
@@ -481,7 +496,7 @@ pub(super) fn confirms(request: &Value, response: &Value) -> bool {
                 .is_some_and(zerus_extension_contract::board::uuid)
     };
     match req["action"].as_str() {
-        Some("plan" | "journal" | "engine") => engine::confirms(&req, response, rev),
+        Some("plan" | "journal") => engine::confirms(&req, response, rev),
         Some("list") => response["tasks"].as_array().is_some_and(|p| {
             p.len() <= PAGE_SIZE
                 && response.get("workflow").is_none_or(workflow)
@@ -562,7 +577,7 @@ pub(super) fn confirms(request: &Value, response: &Value) -> bool {
             (valid_receipt(&response["receipt"])
                 || (req["api"] == "board.tasks/1"
                     && response["protected"] == true
-                    && engine::receipt(&response["receipt"]))
+                    && zerus_extension_contract::board::engine::receipt(&response["receipt"]))
                 || (matches!(
                     response["receipt"]["action"].as_str(),
                     Some("protect" | "grant" | "revoke")

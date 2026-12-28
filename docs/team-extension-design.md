@@ -1,10 +1,8 @@
 # Extending Agent Teams
 
-An installed [team planner](extension-team-engine.md) can now manage its own
-assignments on a protected board. It can select, order and name four host
-views, declare routing and scheduling rules or work with an independent
-planner through reviewed commands. No package acquires authority over
-native agents or project Tasks. The built-in `workspace.agent-teams` owns
+A package can own an independent task board and review route. The
+[retired package planner](extension-team-engine.md) retains read-only
+history. The built-in `workspace.agent-teams` owns
 the native service selected at compile time. Installing a team workspace
 does not transfer that service's authority or change an existing session.
 
@@ -17,8 +15,7 @@ does not transfer that service's authority or change an existing session.
 | CLI and background service | [TeamsServiceV1](../src/desktop/team_extension.rs) selects dispatch, write classification, custody and a worker together | Host enforces caller and transport rules, accepts fleet events, and waits for physical drain before replacement. |
 | Author tools | [Plans and decisions](extension-workflows.md) expose independent `teams.plan/1` and `teams.proposal/1` previews | The caller supplies reference evidence. Review and execution are separate native operations. |
 | Independent tasks | [Package boards](extension-boards.md) add a host page and a session tab, with attempts, history, receipts and ordered events | Local labels and conversation links confer no member authority. No native Tasks writes. |
-| Owner handoff | [Send to a team](extension-team-engine.md#send-work-to-a-native-team) creates a native Task from a protected developer assignment using the existing native review | Window only. One durable original per installation, task and attempt. The native queue chooses the executor. |
-| Work status | [Share a snapshot](extension-team-engine.md#check-work-and-share-a-status) projects `team.result/1` to an exact board attempt | Local confirmation. The board sees state, report availability and check time. The native handout stays private. |
+| Historical transfers | [Read receipts and export](extension-team-engine.md) | The desktop can check the original of an unknown transfer. The retired bridge cannot send or refresh work. |
 | Computation | [Local metric](executable-extensions.md) with an explicit input grant | One calculation on two counts. No task, session, event, tool or network handle reaches the guest. |
 
 The workspace API and the service interface evolve separately. A version
@@ -46,42 +43,14 @@ example, returning a stage to an author may create a new attempt in one
 provider and a fresh project assignment in another. Showing the prior
 report must never authorize a decision on its replacement.
 
-## What the linked planner can do
+## Test provider replacement
 
-These comparisons measure the options of one implementation. The last row
-is an unmet requirement. See the [host design and release tests](extension-host-design.md)
-for independent scheduling and the retirement of the compatibility planner.
-
-| Gate | Comparison to run | Coverage |
-|---|---|---|
-| Review routing | Return to implementation, accept on the second round or escalate on exhaustion. Change the return destination with another package. | Shared fixture, native rule tests and public board operations below. |
-| Staffing | Separate implementation from review and handle missing staff. | Per-stage member assignments, prior-author exclusion, vacancy inbox and exact attempts on protected engine tasks. |
-| Dependency graph | Start independent tasks in parallel, block joins, reject cycles, edit a running plan. | Validated DAG, editable pending tasks and parallel handoffs. |
-| Workspace composition | Replace the task editor and lead and member views using published descriptors. | Ordered designer, graph, inbox and member views. The session tab remains scoped to its bound rows. |
-| Background execution | Resume after restart, disconnect, cancel and drain, without duplicate actions. | Opt-in assignments with a transactional checkpoint, no remote process launches. |
-| Independent replacement | Install, upgrade and disable a separately supplied planner. | A planner can supply work and read an owner-shared status. Teams still chooses the worker, executes the task and owns its lifecycle. |
-
-The [shared draft](../tests/fixtures/extension-team-intake.json) connects
-the [desktop adapter test](../client/src-tauri/src/settings/extension_packages/handoff/tests.rs)
-to the [native intake test](../src/desktop/teams/person_actions/runtime/tests.rs).
-Both sides use the same typed payload. The latter saves a project document,
-checks the team queue and recovers the original result after the service
-epoch changes. These tests model the confirmed native boundary. They do
-not exercise a physical confirmation or launch a live agent.
-
-The [native work tests](../src/desktop/teams/person_actions/runtime/tests/progress.rs)
-follow the managed attempt through delivery, observation, report and
-reassignment. The [board projection tests](../client/src-tauri/src/settings/extension_packages/board/tests/engine/shared.rs)
-use independent board credentials. These checks cover receipt-based
-attribution and a separate owner decision. They leave autonomous dispatch,
-remote worker selection and full provider replacement open.
-
-The [full comparison](extension-team-engine.md#try-it-without-changing-your-installation)
-uses four different installations on the same host. Two use FIFO and LIFO,
-one uses a custom priority list, and one delegates a proposal to a standalone
-program through an explicit caller. The program does not inherit credentials.
-Passing this comparison establishes which parts of team planning can already
-be replaced. It cannot certify full parity with the native Teams service.
+The old package scheduler varied routing, staffing and four fixed views.
+It could not own a different task model or replace native worker custody.
+Keep scheduling policy with the provider. The [host design](extension-host-design.md)
+defines the remaining release tests, including restart, disconnection,
+cancellation and concurrent providers. The narrower comparison below
+continues to exercise ordinary boards.
 
 ### Run the routing comparison
 

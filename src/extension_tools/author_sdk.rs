@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use zerus_extension_contract::Manifest;
 
 const HELP: &str =
-    "hgs extension create ID [overview|background|inspector|teams|board|workflow|studio]   manifest (default overview)
+    "hgs extension create ID [overview|background|inspector|teams|board|workflow]   manifest (default overview)
 hgs extension dev FILE                                   synthetic preview
 hgs extension validate FILE                              API, digest and grant review
 hgs extension submit FILE [--previous FILE]              local JSON proposal for a catalog PR
@@ -35,6 +35,7 @@ struct Proposal<'a> {
 
 fn submit(file: &OsStr, previous: Option<&OsStr>) -> Result<(String, bool), Value> {
     let (package, review) = author::reviewed(file, previous)?;
+    author::authorable(&package.manifest)?;
     if review["preview"]["compatible"] != true {
         return Ok((format!("{review:#}"), false));
     }

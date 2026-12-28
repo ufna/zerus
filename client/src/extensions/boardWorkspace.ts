@@ -1,11 +1,10 @@
-import { batch, createEffect, createSignal, lazy } from "solid-js";
+import { createEffect, lazy } from "solid-js";
 import { tr, trNoop } from "../i18n";
 import { machineCards } from "../store/machines";
 import { page, setPage, subagentOpen } from "../store/ui";
 import type { Session } from "../ui/sessions/types";
-import { boardProviders, type BoardBinding, type BoardProvider } from "./boards";
-import { blockedCopy } from "./incidentDecisions";
-import { boardEngine, packages, usePackages } from "./packages";
+import { boardProviders, type BoardBinding } from "./boards";
+import { usePackages } from "./packages";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const stableId = (id?: string) => id && uuid.test(id) && id !== "00000000-0000-0000-0000-000000000000"
@@ -22,28 +21,6 @@ export function boardBinding(row: Session | undefined): BoardBinding | undefined
 
 const visible = () => boardProviders("page").length > 0;
 const route = "boards";
-
-// A direct link is a one-page selection, never an identity or a preference
-// for another session. Keep its exact pins across the lazy screen import.
-const [destination, navigate] = createSignal<BoardProvider>();
-export const engineDestination = () => page() === route ? destination() : undefined;
-export const clearEngineDestination = () => navigate(undefined);
-
-export function teamWorkspaces() {
-  const snapshot = packages.snapshot();
-  if (!snapshot) return [];
-  return boardProviders("page").filter(provider => {
-    const item = snapshot.packages.find(p => p.manifest.id === provider.id && p.digest === provider.digest);
-    return !!item && !!boardEngine(item.manifest) && !blockedCopy(snapshot.incidents, item);
-  });
-}
-
-export function openTeamWorkspace(target: BoardProvider) {
-  const current = teamWorkspaces().find(p => p.id === target.id && p.digest === target.digest &&
-    p.packageRevision === target.packageRevision);
-  if (!current || packages.saving()) return;
-  batch(() => { navigate(current); setPage(route); });
-}
 
 // One trusted renderer per surface, regardless of how many packages offer
 // the slot. Only the package list is followed while the board is closed.
@@ -65,8 +42,7 @@ export const boardWorkspace = {
   mount() {
     usePackages();
     createEffect(() => {
-      if (page() !== route) clearEngineDestination();
-      else if (!visible()) setPage("sessions");
+      if (page() === route && !visible()) setPage("sessions");
     });
   },
 } as const;

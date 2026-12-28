@@ -18,10 +18,9 @@ Copy list.workflow.stages[].id into stages on create. Send no workflow,
 round or escalated. Tasks retain their original rules. Read before review.
 Return follows onReturn. At maxRounds a lead must reassign to restart.
 
-Use hgs extension create ember.studio studio for independent reviewers.
-Read sdk.board.engine and examples.studio in hgs extension describe.
-Pair team.engine/1 with workflow. In hgs extension board --describe see
-teamEngine for plan, journal and engine actions on a protected workspace.
+Existing package plans are read-only. See teamEngine.reads in
+hgs extension board --describe for plan, journal and receipt.
+Never replay a recorded command or assume a scheduled flag is active.
 
 Keep tokens in private stdin only. Protect and grant return them once.
 Pin stage and attempt for protected or staged task decisions. Submitters

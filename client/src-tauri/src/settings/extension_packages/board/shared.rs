@@ -1,40 +1,15 @@
-//! An owner may share one checked, minimal observation with the protected
-//! workspace. It is not a plan command. The latest observation lives outside
-//! the reducer, revision, receipt log and scheduler. Readers refresh the plan
-//! explicitly. Older schema 4 hosts can ignore this optional projection.
-use super::{auth, database, engine, uuid, Error, Result, MAX_REVISION};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::{Deserialize, Serialize};
+//! Read the last shared observation from a schema 4 board. A history read
+//! cannot publish another snapshot or ask a native team for current work.
+use super::{auth, uuid, Error, Result, MAX_REVISION};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::Path;
-use zerus_client_core::desktop::team_person_actions::{digest, WorkSnapshot, WorkState};
+use zerus_client_core::desktop::team_person_actions::{digest, WorkState};
 
 // Milliseconds must also be representable by Date in the board UI.
 const LAST_DATE: u64 = 8_640_000_000_000_000;
 
-pub(in super::super) struct TeamResult<'a> {
-    pub id: &'a str,
-    pub task: &'a str,
-    pub member: &'a str,
-    pub attempt: u32,
-    pub stage: u32,
-    pub round: u32,
-    pub epoch: &'a str,
-    pub revision: u64,
-    pub request_id: &'a str,
-    pub work: &'a WorkSnapshot,
-    pub checked_at: u64,
-}
-
-// No native worker identity, report body or task metadata in this table.
-// One bounded row per shared task even across repeated observations.
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS team_results(
-    task TEXT PRIMARY KEY, attempt INTEGER NOT NULL,
-    data TEXT NOT NULL, checksum TEXT NOT NULL,
-    FOREIGN KEY(task,attempt) REFERENCES native_handoffs(task,attempt)
-) STRICT;";
-
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     holder: String,
@@ -48,18 +23,6 @@ struct Snapshot {
 impl Snapshot {
     fn public(&self) -> Value {
         json!({"state":self.state,"report":self.report,"checkedAt":self.checked_at})
-    }
-
-    fn follows(&self, old: &Self) -> bool {
-        self.holder == old.holder
-            && self.board_revision >= old.board_revision
-            && self.native_revision >= old.native_revision
-            && self.checked_at >= old.checked_at
-            // A cancellation no longer exposes the prior report. It must
-            // still be a newer observation of the original holder.
-            && (!old.report || self.report || self.state == WorkState::Cancelled)
-            && ((self.native_revision > old.native_revision && self.checked_at > old.checked_at)
-                || (self.state == old.state && self.report == old.report))
     }
 }
 
@@ -99,6 +62,7 @@ fn read(db: &Connection, epoch: &str, row: &Value, revision: u64) -> Result<Opti
     };
     let snapshot: Snapshot = serde_json::from_str(&data).map_err(|_| Error::Storage)?;
     if !uuid(&request)
+        || !zerus_client_core::desktop::digest(&snapshot.holder)
         || checksum(epoch, row, &request, &data)? != saved
         || !(1..=revision).contains(&snapshot.board_revision)
         || !(1..=MAX_REVISION).contains(&snapshot.native_revision)
@@ -138,88 +102,94 @@ pub(super) fn project(
     Ok(())
 }
 
-// The caller holds the package lock and has rechecked the live installation
-// and native confirmation. Rebind the source to this board transaction, too.
-pub(in super::super) fn share_result(
-    dir: &Path,
-    key: &str,
-    result: TeamResult<'_>,
-) -> Result<Value> {
-    let work = result.work;
-    if !work.valid()
-        || work.worker.is_none()
-        || work.binding.is_none()
-        || work.task != result.request_id
-        || !(1..=LAST_DATE).contains(&result.checked_at)
-    {
-        return Err(Error::Invalid);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use zerus_extension_contract::board::{Request, WORKSPACE};
+
+    const KEY: &str = "00000000-0000-4000-8000-000000000001";
+    const ID: &str = "ember.studio";
+    const MEMBER: &str = "00000000-0000-4000-8000-000000000002";
+    const OTHER: &str = "00000000-0000-4000-8000-000000000003";
+    const ORIGINAL: &str = "00000000-0000-4000-8000-000000000004";
+
+    fn legacy_snapshot() -> (Connection, Value) {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE owner(singleton INTEGER PRIMARY KEY, protected INTEGER);
+            INSERT INTO owner VALUES(1,1);
+            CREATE TABLE members(member TEXT PRIMARY KEY,role TEXT,fingerprint TEXT UNIQUE);
+            CREATE TABLE native_handoffs(task TEXT,attempt INTEGER,request TEXT,PRIMARY KEY(task,attempt));
+            CREATE TABLE team_results(task TEXT PRIMARY KEY,attempt INTEGER,data TEXT,checksum TEXT);
+            PRAGMA user_version=4;").unwrap();
+        for (id, token) in [(MEMBER, "a"), (OTHER, "b")] {
+            let hash = format!("{:x}", Sha256::digest(token.repeat(64).as_bytes()));
+            db.execute(
+                "INSERT INTO members VALUES(?,'member',?)",
+                params![id, hash],
+            )
+            .unwrap();
+        }
+        let row = json!({"id":"one","memberId":MEMBER,"role":"developer","status":"assigned",
+                         "attempt":1,"stage":1,"round":1});
+        let data = json!({"holder":"c".repeat(64),"board_revision":5,"native_revision":9,
+                          "state":"reported","report":true,"checked_at":1000})
+        .to_string();
+        let sum = checksum(&auth::owner_epoch(KEY, ID).unwrap(), &row, ORIGINAL, &data).unwrap();
+        db.execute("INSERT INTO native_handoffs VALUES('one',1,?)", [ORIGINAL])
+            .unwrap();
+        db.execute(
+            "INSERT INTO team_results VALUES('one',1,?,?)",
+            params![data, sum],
+        )
+        .unwrap();
+        db.execute_batch("PRAGMA query_only=ON;").unwrap();
+        (db, json!({"revision":5,"plan":{"tasks":[row]}}))
     }
-    let mut db = database::database(dir, key, false)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !tx.query_row("SELECT protected FROM owner WHERE singleton=1", [], |row| {
-        row.get::<_, bool>(0)
-    })? {
-        return Err(Error::Permissions);
+
+    fn view(db: &Connection, mut plan: Value, token: Option<&str>) -> Result<Value> {
+        let mut input = json!({"api":WORKSPACE,"action":"plan","id":ID,
+            "packageRevision":2,"digest":"d".repeat(64)});
+        if let Some(token) = token {
+            input["token"] = json!(token.repeat(64));
+        }
+        let request = Request::parse(&input.to_string()).unwrap();
+        let actor = auth::authorize(db, &request, true, KEY, &mut plan)?;
+        project(db, KEY, ID, &actor, &mut plan)?;
+        Ok(plan["plan"]["tasks"][0]["teamResult"].clone())
     }
-    if result.epoch != auth::owner_epoch(key, result.id)?
-        || result.revision != database::revision(&tx)?
-    {
-        return Err(Error::Stale);
+
+    #[test]
+    fn only_the_owner_and_eligible_member_read_the_old_three_field_result() {
+        let (db, plan) = legacy_snapshot();
+        let shared = json!({"state":"reported","report":true,"checkedAt":1000});
+        assert_eq!(view(&db, plan.clone(), None).unwrap(), shared);
+        assert_eq!(view(&db, plan.clone(), Some("a")).unwrap(), shared);
+        assert_eq!(view(&db, plan.clone(), Some("b")).unwrap(), Value::Null);
+        for (field, changed) in [
+            ("attempt", json!(2)),
+            ("status", json!("submitted")),
+            ("role", json!("reviewer")),
+        ] {
+            let mut successor = plan.clone();
+            successor["plan"]["tasks"][0][field] = changed;
+            assert_eq!(view(&db, successor, None).unwrap(), Value::Null);
+        }
     }
-    let plan = engine::current_plan(&tx)?;
-    let row = plan["tasks"]
-        .as_array()
-        .and_then(|tasks| tasks.iter().find(|r| r["id"] == result.task))
-        .ok_or(Error::Stale)?;
-    if row["role"] != "developer"
-        || row["status"] != "assigned"
-        || row["attempt"] != result.attempt
-        || row["memberId"] != result.member
-        || row["stage"] != result.stage
-        || row["round"] != result.round
-    {
-        return Err(Error::Stale);
+
+    #[test]
+    fn an_older_plan_or_missing_witness_cannot_project_a_different_result() {
+        let (db, plan) = legacy_snapshot();
+        let mut stale = plan.clone();
+        stale["revision"] = json!(4);
+        assert_eq!(view(&db, stale, None), Err(Error::Storage));
+        let mut changed = plan.clone();
+        changed["plan"]["tasks"][0]["memberId"] = json!(OTHER);
+        assert_eq!(view(&db, changed, Some("b")), Err(Error::Storage));
+        db.execute_batch(
+            "PRAGMA query_only=OFF; DELETE FROM native_handoffs; PRAGMA query_only=ON;",
+        )
+        .unwrap();
+        assert_eq!(view(&db, plan, None), Err(Error::Storage));
     }
-    auth::check_member(&tx, result.member)?;
-    if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_handoffs WHERE task=? AND attempt=? AND request=?)",
-        params![result.task, result.attempt, result.request_id],
-        |row| row.get::<_, bool>(0),
-    )? {
-        return Err(Error::Stale);
-    }
-    let snapshot = Snapshot {
-        holder: digest(&(
-            &work.project,
-            &work.team,
-            work.node,
-            work.generation,
-            &work.worker,
-            &work.binding,
-        ))
-        .ok_or(Error::Storage)?,
-        board_revision: result.revision,
-        native_revision: work.revision,
-        state: work.state,
-        report: work.report,
-        checked_at: result.checked_at,
-    };
-    tx.execute_batch(SCHEMA)?;
-    if read(&tx, result.epoch, row, result.revision)?.is_some_and(|old| !snapshot.follows(&old)) {
-        return Err(Error::Stale);
-    }
-    let data = serde_json::to_string(&snapshot).map_err(|_| Error::Storage)?;
-    let hash = checksum(result.epoch, row, result.request_id, &data)?;
-    let changed = tx.execute(
-        "INSERT INTO team_results(task,attempt,data,checksum) VALUES(?,?,?,?)
-         ON CONFLICT(task) DO UPDATE SET attempt=excluded.attempt,
-             data=excluded.data,checksum=excluded.checksum
-         WHERE team_results.attempt<=excluded.attempt",
-        params![result.task, result.attempt, data, hash],
-    )?;
-    if changed != 1 {
-        return Err(Error::Stale);
-    }
-    tx.commit()?;
-    Ok(snapshot.public())
 }

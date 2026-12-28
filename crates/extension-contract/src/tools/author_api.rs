@@ -5,8 +5,8 @@ use super::{
 };
 use serde_json::{json, Value};
 use zerus_extension_contract::{
-    board, ActivityGroup, ActivityRules, Engine, Workflow, BOARD_WORKFLOW_SINCE, MAX_CATALOG_BYTES,
-    MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS, TEAM_ENGINE_SINCE, TOOL_PERCENTAGE_SINCE,
+    board, ActivityGroup, ActivityRules, Workflow, BOARD_WORKFLOW_SINCE, MAX_CATALOG_BYTES,
+    MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS, TOOL_PERCENTAGE_SINCE,
 };
 
 const VERSION: u32 = 1;
@@ -14,37 +14,10 @@ const VERSION: u32 = 1;
 fn sdk() -> Value {
     json!({
         "apiVersion":1,"offline":true,"writesFiles":false,
-        "starters":["overview","background","inspector","teams","board","workflow","studio"],"defaultStarter":"overview",
+        "starters":["overview","background","inspector","teams","board","workflow"],"defaultStarter":"overview",
         "board":{
             "describe":["hgs","extension","board","--describe"],
             "workflowVersion":1,"runner":["hgs","extension","runner","--describe"],
-            "engine":{
-                "api":Engine::API,"query":board::WORKSPACE,"since":TEAM_ENGINE_SINCE,
-                "requires":"Include workflow on the same board.tasks/1 contribution.",
-                "roles":{"allowed":Engine::ROLES,"first":"developer","last":"reviewer",
-                    "minItems":2,"maxItems":Workflow::MAX_STAGES,"order":"One role per workflow stage, in order."},
-                "strategy":Engine::strategies(),
-                "priority":{
-                    "prefix":"priority:","allowed":Engine::PRIORITIES,"separator":",",
-                    "minItems":1,"maxItems":Engine::MAX_PRIORITIES,"uniqueItems":true,
-                    "example":"priority:chain,review,rework","tieBreak":"fifo",
-                    "order":"Compare eligible tasks left to right. The first difference decides.",
-                    "chain":"Longest unfinished chain of dependents first.",
-                    "review":"Reviewer stages first.",
-                    "rework":"Highest round first.",
-                    "unblocks":"Most immediate unfinished dependents first."
-                },
-                "views":{"minItems":1,"maxItems":Engine::KINDS.len(),"kinds":Engine::KINDS,
-                    "id":"Unique label using the contribution ID syntax. Use each kind at most once.",
-                    "titleBytes":Engine::MAX_TITLE_BYTES,
-                    "title":"Letters or digits with internal ASCII spaces or hyphens."},
-                "example":"examples.studio",
-                "teamResult":{"api":"team.result/1","optionalResponseField":"plan.tasks[].teamResult",
-                    "discover":"Check teamEngine.nativeHandoff.teamResult in hgs extension board --describe.",
-                    "scope":"Owner-shared snapshot only. Read a fresh plan, even when its revision is unchanged. No manifest field, permission or automatic transition."},
-                "preview":"example.stageRoles pairs stages with roles. Compare update.engineChanged on a version increase.",
-                "scope":"Declarative scheduling on a protected provider board. No native Tasks writes, agent launches or package code."
-            },
             "workflow":{
                 "api":Workflow::API,"query":board::WORKSPACE,"since":BOARD_WORKFLOW_SINCE,
                 "maxRounds":{"minimum":1,"maximum":Workflow::MAX_ROUNDS},
@@ -125,7 +98,7 @@ fn query_usage(query: &str) -> Result<(&'static str, &'static str)> {
         ),
         "board.tasks/1" => (
             "localProviderBoard",
-            "Zerus lets you create and review tasks on this provider's local board. An optional engine schedules protected board work. The package cannot read records or session data.",
+            "Zerus lets you create and review tasks on this provider's local board. The package cannot read records or session data.",
         ),
         "board.assigned/1" => (
             "linkedConversation",
@@ -198,7 +171,6 @@ pub(super) fn describe() -> Result<Value> {
         "ember.workflow".as_ref(),
         "workflow".as_ref(),
     )?);
-    let studio = super::compose::draft(&super::init("ember.studio".as_ref(), "studio".as_ref())?);
     Ok(json!({
         "apiVersion":VERSION, "manifestSchema":1, "extensions":1,
         "queries":queries, "limits":limits,
@@ -215,7 +187,7 @@ pub(super) fn describe() -> Result<Value> {
                 "denominator":["PostToolUse","PostToolUseFailure"],"empty":null,
                 "groups":"Exactly two single-kind groups, one per outcome."}
         },
-        "examples":{"first":first,"update":update,"board":board,"workflow":workflow,"studio":studio},
+        "examples":{"first":first,"update":update,"board":board,"workflow":workflow},
         "workflow":{
             "start":["compose DRAFT","review NEW","check NEW"],
             "update":["draft OLD","compose DRAFT","review OLD NEW","check NEW"],

@@ -33,7 +33,7 @@ mod input;
 mod schema;
 
 const HELP: &str = "hgs guide extension                                  author workflow for agents
-hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams, board, workflow, studio)
+hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams, board, workflow)
 hgs extension board --describe                       local task board operations, event pages and receipts
 hgs extension board [--check] FILE                  validate offline or send a local board request
 hgs extension board [--remote ALIAS] [--replica NAME] -   use a board on stdin or save a sync page
@@ -54,7 +54,7 @@ hgs extension compose DRAFT                          derive a complete manifest 
 hgs extension draft FILE                             edit a validated manifest as a draft
 hgs extension review [OLD] NEW                       preview, compare and prepare a handoff
 hgs extension template                               write the Markdown submission form
-hgs extension init ID overview|background|inspector|teams|board|workflow|studio   write a starter manifest
+hgs extension init ID overview|background|inspector|teams|board|workflow   write a starter manifest
 hgs extension schema [--draft]                       write a manifest or draft JSON Schema
 hgs extension preview FILE                           preview on synthetic sessions
 hgs extension diff OLD NEW                           review an update and its grants
