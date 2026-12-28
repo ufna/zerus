@@ -84,6 +84,7 @@ export const SECTIONS: readonly Section[] = [
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages"),
       { ...topic(trNoop("Team handoffs"), "extension-handoffs", trNoop("Task history")), visible: packages.supported },
+      { ...topic(trNoop("Planner history"), "extension-handoffs", trNoop("Export history…")), visible: packages.supported },
       { ...topic(trNoop("Executable metrics"), "extension-wasm", "WebAssembly Wasm"), visible: () => platform !== "windows" && packages.supported() },
       topic(trNoop("Package tools"), "extension-package-tools", trNoop("Import JSON…")),
       { ...topic(trNoop("Import…"), "catalog-import", trNoop("Open catalog file…")), visible: () => packages.supported() },

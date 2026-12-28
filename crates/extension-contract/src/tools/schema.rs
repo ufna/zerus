@@ -40,10 +40,12 @@ pub fn manifest(draft: bool) -> Value {
                 required.push("rules");
             } else if query.query == board::WORKSPACE {
                 props["workflow"] = json!({"$ref":"#/definitions/workflow"});
-                props["engine"] = json!({"$ref":"#/definitions/engine"});
+                if !draft {
+                    props["engine"] = json!({"$ref":"#/definitions/engine"});
+                }
             }
             let mut option = object(props, &required);
-            if query.query == board::WORKSPACE {
+            if !draft && query.query == board::WORKSPACE {
                 option["dependencies"] = json!({"engine":["workflow"]});
             }
             options.push(option);
@@ -60,7 +62,7 @@ pub fn manifest(draft: bool) -> Value {
         }),
         &["api", "maxRounds", "stages"],
     );
-    let engine = object(
+    let mut engine = object(
         json!({
             "api":{"const":Engine::API},
             "roles":{"type":"array","minItems":2,"maxItems":Workflow::MAX_STAGES,
@@ -149,6 +151,11 @@ pub fn manifest(draft: bool) -> Value {
     } else {
         json!("Zerus extension manifest v1")
     };
-    schema["definitions"] = json!({"rules":rules,"workflow":workflow,"engine":engine});
+    schema["definitions"] = json!({"rules":rules,"workflow":workflow});
+    if !draft {
+        engine["description"] = json!("Legacy planner. Read-only for existing manifests.");
+        engine["deprecated"] = json!(true);
+        schema["definitions"]["engine"] = engine;
+    }
     schema
 }

@@ -1,7 +1,6 @@
 """Black-box tests for the offline check and author examples using synthetic input."""
 
 from functools import lru_cache
-from itertools import permutations
 import json
 from pathlib import Path
 import re
@@ -266,7 +265,6 @@ class AuthorPackage(unittest.TestCase):
         slots = {"overview": ["overview.metric/1"], "background": ["sessions.view/1"],
                  "inspector": ["session.inspector/1"], "teams": ["teams.phase/1"],
                  "board": ["workspace.page/1", "session.tab/1"],
-                 "studio": ["workspace.page/1", "session.tab/1"],
                  "workflow": ["workspace.page/1", "session.tab/1"]}
         for template, expected in slots.items():
             with self.subTest(template=template):
@@ -289,28 +287,25 @@ class AuthorPackage(unittest.TestCase):
                     self.assertTrue(item["label"])
                     self.assertTrue(item["example"])
 
-    def test_studio_round_trip_and_diff_report_scheduling_changes(self):
+    def test_legacy_planner_can_be_checked_but_cannot_be_authored(self):
         path = CRATE / "examples/studio.json"
         api = self.report(author("describe"))
-        self.assertIn("studio", api["sdk"]["starters"])
-        policy = api["sdk"]["board"]["engine"]
-        self.assertEqual((policy["api"], policy["query"], policy["since"]),
-                         ("team.engine/1", "board.tasks/1", 2))
-        priority = policy["priority"]
-        keys = ["chain", "review", "rework", "unblocks"]
-        self.assertEqual(priority["allowed"], keys)
-        self.assertEqual(priority["tieBreak"], "fifo")
-        self.assertEqual(policy["strategy"], ["fifo", "lifo"] + [
-            "priority:" + ",".join(p) for n in (1, 2, 3) for p in permutations(keys, n)])
-        draft = self.report(author("draft", path))
-        self.assertEqual(draft, api["examples"]["studio"])
-        manifest = self.report(author("compose", "-", data=json.dumps(draft).encode()))
-        self.assertEqual(manifest, self.report(author("init", "ember.studio", "studio")))
-        self.assertEqual(manifest, json.loads(path.read_bytes()))
-        old = draft["contributes"][0]["engine"]
+        self.assertNotIn("studio", api["sdk"]["starters"])
+        self.assertNotIn("engine", api["sdk"]["board"])
+        self.assertNotIn("studio", api["examples"])
+        self.rejected(author("init", "ember.studio", "studio"), "usage")
+        self.rejected(author("draft", path), "incompatible", "$.contributes[0].engine")
+        manifest = json.loads(path.read_bytes())
+        draft = api["examples"]["workflow"]
+        draft["contributes"][0]["engine"] = manifest["contributes"][0]["engine"]
+        self.rejected(author("compose", "-", data=json.dumps(draft).encode()),
+                      "incompatible", "$.contributes[0].engine")
+        preview = self.report(author("preview", path))
+        self.assertEqual(preview["digest"], FINGERPRINTS[path])
+        old = preview["contributions"][0]["engine"]
         manifest["version"] = "1.1.0"
         new = manifest["contributes"][0]["engine"]
-        new["strategy"] = priority["example"]
+        new["strategy"] = "priority:chain,review,rework"
         new["views"] = new["views"][1:]
         report = self.report(author("review", path, "-", data=json.dumps(manifest).encode()))
         contribution = report["preview"]["contributions"][0]
@@ -326,16 +321,15 @@ class AuthorPackage(unittest.TestCase):
 
     def test_engine_diagnostics_hide_private_input(self):
         path = CRATE / "examples/studio.json"
-        for command, source in [("compose", self.report(author("draft", path))),
-                                ("preview", json.loads(path.read_bytes()))]:
-            item = source["contributes"][0]
-            for bad, code in [(None, "invalid"), (dict(item["engine"], command="private"), "invalid"),
-                              (dict(item["engine"], roles=["private"]), "invalid"),
-                              (dict(item["engine"], strategy="private"), "invalid"),
-                              (dict(item["engine"], api="private"), "incompatible")]:
-                item["engine"] = bad
-                self.rejected(author(command, "-", data=json.dumps(source).encode()),
-                              code, "$.contributes[0].engine")
+        source = json.loads(path.read_bytes())
+        item = source["contributes"][0]
+        for bad, code in [(None, "invalid"), (dict(item["engine"], command="private"), "invalid"),
+                          (dict(item["engine"], roles=["private"]), "invalid"),
+                          (dict(item["engine"], strategy="private"), "invalid"),
+                          (dict(item["engine"], api="private"), "incompatible")]:
+            item["engine"] = bad
+            self.rejected(author("preview", "-", data=json.dumps(source).encode()),
+                          code, "$.contributes[0].engine")
 
     def test_workflow_round_trip_and_review_show_rule_changes_without_new_permissions(self):
         path = CRATE / "examples/workflow.json"

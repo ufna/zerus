@@ -1,21 +1,21 @@
-//! The local owner may copy an exact board assignment into native Teams
-//! and separately share a minimal status snapshot back. Packages, credentials
-//! and background schedulers never acquire the native reader or writer.
-use super::{board, Error, Packages, Result, MAX_REVISION};
-use crate::desktop_service::team_person_actions::{self, TaskReview};
+//! Receipt-only compatibility with transfers made by the retired package
+//! planner. No live installation, assignment or native worker is needed to
+//! read a page. An explicit check can settle only the saved original.
+use super::{Error, Packages, Result, MAX_REVISION};
+use crate::desktop_service::team_person_actions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 use tauri::{Manager, State};
-use zerus_client_core::{desktop::team_person_actions as wire, text::Text};
+use zerus_client_core::desktop::team_person_actions as wire;
 use zerus_extension_contract::board::{engine, uuid, Request, WORKSPACE};
 
 mod ledger;
-mod progress;
+pub(super) use ledger::{export, witness_exists};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Source {
+struct Source {
     id: String,
     digest: String,
     package_revision: u64,
@@ -52,9 +52,9 @@ struct Record {
 }
 
 impl Source {
-    // All reads start from the native owner entry point. Never accept a
-    // renderer-supplied title, credential, service, workflow or native request ID.
-    fn request(&self) -> Result<Request> {
+    // Retain the original board envelope validator for on-disk records.
+    // The parsed request is never dispatched.
+    fn validate(&self) -> Result<()> {
         if !(1..=MAX_REVISION).contains(&self.package_revision)
             || !(1..=MAX_REVISION).contains(&self.revision)
             || !(1..=12).contains(&self.stage)
@@ -73,6 +73,7 @@ impl Source {
             "digest":self.digest,"packageRevision":self.package_revision,"epoch":self.epoch})
             .to_string(),
         )
+        .map(|_| ())
         .map_err(|_| Error::Invalid)
     }
 
@@ -89,20 +90,12 @@ impl Source {
             },
         }
     }
-
-    fn context(&self) -> Vec<Text> {
-        vec![
-            zerus_client_core::text!("From %1, task %2, stage %3, attempt %4.",
-                self.id.as_str(), self.task.as_str(), i64::from(self.stage), i64::from(self.attempt)),
-            zerus_client_core::text!("Board member %1. The native team chooses its own assignee. The board remains unchanged.", self.member_id.as_str())
-        ]
-    }
 }
 
 impl Record {
     fn valid(&self) -> bool {
         uuid(&self.installation)
-            && self.source.request().is_ok()
+            && self.source.validate().is_ok()
             && self.original.valid()
             && valid_title(&self.source.task, &self.title)
             && self
@@ -127,98 +120,6 @@ fn valid_title(task: &str, title: &str) -> bool {
         .is_ok()
 }
 
-struct Assignment {
-    installation: String,
-    title: String,
-    prior: Option<Record>,
-}
-
-// Inspect once before the dialog, then again at the sole durable offer.
-// The package writer lock serializes the whole final read and reservation
-// with CLI, scheduler and package changes, including disable and removal.
-fn inspect<T>(
-    packages: &Packages,
-    source: &Source,
-    f: impl FnOnce(&Path, Assignment) -> Result<T>,
-) -> Result<T> {
-    let request = source.request()?;
-    packages.with_board(|dir, snapshot| {
-        let reply = board::execute(&request, dir, snapshot, true)?;
-        if reply["protected"] != true
-            || reply["role"] != "owner"
-            || reply["actor"] != "owner"
-            || reply["epoch"] != source.epoch
-            || reply["revision"] != source.revision
-        {
-            return Err(Error::Stale);
-        }
-        let row = reply["plan"]["tasks"]
-            .as_array()
-            .and_then(|tasks| tasks.iter().find(|t| t["id"] == source.task))
-            .ok_or(Error::Stale)?;
-        if row["status"] != "assigned"
-            || row["role"] != "developer"
-            || row["memberId"] != source.member_id
-            || row["attempt"] != source.attempt
-            || row["round"] != source.round
-            || row["stage"] != source.stage
-        {
-            return Err(Error::Stale);
-        }
-        let title = row["title"].as_str().ok_or(Error::Storage)?.to_owned();
-        if !valid_title(&source.task, &title) {
-            return Err(Error::Limit);
-        }
-        let key = snapshot
-            .packages
-            .iter()
-            .find(|p| p.manifest.id() == source.id)
-            .and_then(|p| p.board_key.as_deref())
-            .ok_or(Error::Storage)?;
-        let prior = ledger::find(dir, key, &source.task, source.attempt)?;
-        if let Some(witness) = board::handoff_witness(dir, key, &source.task, source.attempt, None)?
-        {
-            if prior.as_ref().map(|r| &r.original.plan.request_id) != Some(&witness) {
-                return Err(Error::Storage);
-            }
-        }
-        f(
-            dir,
-            Assignment {
-                installation: key.to_owned(),
-                title,
-                prior,
-            },
-        )
-    })
-}
-
-fn admit(packages: &Packages, record: &Record) -> Result<()> {
-    if !record.valid() || record.status != Status::Unknown {
-        return Err(Error::Invalid);
-    }
-    let source = &record.source;
-    inspect(packages, source, |dir, active| {
-        if active.installation != record.installation || active.title != record.title {
-            return Err(Error::Stale);
-        }
-        if active.prior.is_some() {
-            return Err(Error::Conflict);
-        }
-        ledger::reserve(dir, record)?;
-        // A failure between the two commits spends the slot conservatively.
-        // Neither partial persistence nor checking a receipt admits a send.
-        board::handoff_witness(
-            dir,
-            &active.installation,
-            &source.task,
-            source.attempt,
-            Some(&record.original.plan.request_id),
-        )?;
-        Ok(())
-    })
-}
-
 #[derive(Deserialize)]
 #[serde(
     tag = "op",
@@ -227,33 +128,14 @@ fn admit(packages: &Packages, record: &Record) -> Result<()> {
     deny_unknown_fields
 )]
 pub(crate) enum Operation {
-    Send {
-        source: Source,
-    },
-    Lookup {
-        source: Source,
-    },
-    History {
-        before: Option<u64>,
-    },
-    Check {
-        request_id: String,
-    },
-    Work {
-        request_id: String,
-    },
-    Share {
-        source: Source,
-        request_id: String,
-        fingerprint: String,
-    },
+    History { before: Option<u64> },
+    Check { request_id: String },
 }
 
 fn code(error: Error) -> String {
     match error {
         Error::Stale | Error::Permissions | Error::Incompatible => "stale",
         Error::Busy => "busy",
-        Error::Limit => "invalidTitle",
         Error::Invalid => "invalid",
         Error::Conflict => "conflict",
         _ => "storage",
@@ -275,15 +157,6 @@ fn classified(reply: &serde_json::Map<String, Value>) -> Status {
     }
 }
 
-fn complete(dir: &Path, record: Record, status: Status) -> Result<Value> {
-    if status == Status::Unknown {
-        // A parallel status read may already have settled this entry.
-        return Ok(ledger::get(dir, &record.original.plan.request_id)?.public());
-    }
-    ledger::settle(dir, &record, status)?;
-    Ok(Record { status, ..record }.public())
-}
-
 fn history(dir: &Path, before: Option<u64>) -> Result<Value> {
     let (page, next) = ledger::list(dir, before)?;
     let mut reply = json!({"items":page.iter().map(Record::public).collect::<Vec<_>>()});
@@ -295,88 +168,31 @@ fn history(dir: &Path, before: Option<u64>) -> Result<Value> {
 
 fn operate(
     packages: &Packages,
-    app: &tauri::AppHandle,
     request: Operation,
-) -> std::result::Result<Value, String> {
-    let dir = packages.live_directory().map_err(code)?;
-    let (source, assignment, existing) = match request {
-        Operation::History { before } => return history(dir, before).map_err(code),
-        Operation::Work { request_id } => {
-            return progress::check(dir, app, &request_id);
-        }
-        Operation::Share {
-            source,
-            request_id,
-            fingerprint,
-        } => {
-            return progress::share(packages, app, &source, &request_id, &fingerprint);
-        }
-        Operation::Lookup { source } => {
-            if !source.project.is_empty() || !source.team.is_empty() {
-                return Err(code(Error::Invalid));
-            }
-            return inspect(packages, &source, |_, row| {
-                Ok(row.prior.map_or(Value::Null, |r| r.public()))
-            })
-            .map_err(code);
-        }
+    read_original: impl FnOnce(&wire::TaskOriginal) -> Status,
+) -> Result<Value> {
+    let dir = packages.live_directory()?;
+    match request {
+        Operation::History { before } => history(dir, before),
         Operation::Check { request_id } => {
-            let record = ledger::get(dir, &request_id).map_err(code)?;
+            let record = ledger::get(dir, &request_id)?;
             if record.status != Status::Unknown {
                 return Ok(record.public());
             }
-            (record.source.clone(), None, Some(record))
+            // No lock spans the read. A concurrent check may settle this
+            // exact original. A replaced or missing original is an error.
+            ledger::reconcile(dir, &record, read_original(&record.original)).map(|r| r.public())
         }
-        Operation::Send { source } => {
-            let row = inspect(packages, &source, |_, row| Ok(row)).map_err(code)?;
-            if let Some(record) = row.prior {
-                return if record.source == source {
-                    Ok(record.public())
-                } else {
-                    Err(code(Error::Conflict))
-                };
-            }
-            (source, Some(row), None)
-        }
-    };
-    let actions = app.state::<crate::teams::Teams>().native_actions();
+    }
+}
+
+fn read_original(app: &tauri::AppHandle, original: &wire::TaskOriginal) -> Status {
     let service = app.state::<crate::commands::AppState>().desktop_service();
-    let (draft, original, mode) = if let Some(row) = &assignment {
-        let draft = source.draft(&row.title, &uuid::Uuid::new_v4().to_string());
-        if !draft.valid() {
-            return Err(code(Error::Invalid));
-        }
-        (draft, None, TaskReview::Board(source.context()))
-    } else {
-        let record = existing.as_ref().ok_or("storage")?;
-        (
-            source.draft(&record.title, &record.original.plan.request_id),
-            Some(record.original.clone()),
-            TaskReview::Check,
-        )
-    };
-    let mut saved = existing;
-    let result =
-        team_person_actions::run_task(app, service, &actions, &draft, original, mode, |original| {
-            let row = assignment.as_ref().ok_or("storage")?;
-            let record = Record {
-                original: original.clone(),
-                installation: row.installation.clone(),
-                source: source.clone(),
-                title: row.title.clone(),
-                status: Status::Unknown,
-            };
-            admit(packages, &record).map_err(code)?;
-            saved = Some(record);
-            Ok(())
-        });
-    let outcome = match result {
+    match team_person_actions::check_task(service, original) {
         Ok(reply) => classified(&reply),
-        Err(error) if saved.is_none() => return Err(error.message),
         Err(error) if error.closed_without_task => Status::Refused,
         Err(_) => Status::Unknown,
-    };
-    complete(dir, saved.ok_or("storage")?, outcome).map_err(code)
+    }
 }
 
 // No CLI dispatcher, extension job, provider or replay profile has this path.
@@ -385,7 +201,6 @@ pub(crate) async fn extension_team_handoff(
     window: tauri::Webview,
     identity: State<'_, crate::identity::Identity>,
     packages: State<'_, Packages>,
-    state: State<'_, crate::task_details::TaskWrites>,
     request: Operation,
 ) -> std::result::Result<Value, String> {
     if window.label() != crate::MAIN_WINDOW
@@ -396,15 +211,11 @@ pub(crate) async fn extension_team_handoff(
         return Err("unavailable".into());
     }
     let permit = super::WORK.try_acquire().map_err(|_| "busy")?;
-    let write = matches!(request, Operation::Send { .. } | Operation::Share { .. })
-        .then(|| state.begin())
-        .transpose()
-        .map_err(|_| "busy")?;
     let packages = packages.inner().clone();
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (_permit, _write) = (permit, write);
-        operate(&packages, &app, request)
+        let _permit = permit;
+        operate(&packages, request, |original| read_original(&app, original)).map_err(code)
     })
     .await
     .map_err(|_| "storage".to_owned())?

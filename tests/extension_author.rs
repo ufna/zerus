@@ -36,6 +36,47 @@ fn run(root: &Path, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn old_planner_digests_are_readable_but_new_proposals_must_omit_the_planner() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let legacy = include_str!("../crates/extension-contract/examples/studio.json");
+    fs::write(dir.join("legacy.json"), legacy).unwrap();
+    let digest = "3e3b8dba452bb1ba6aaef5b21003c67e022e2548341796627a24061c23466058";
+    assert_eq!(
+        run(dir, &["validate", "legacy.json"], 0)["preview"]["digest"],
+        digest
+    );
+    assert_eq!(
+        run(dir, &["create", "ember.studio", "studio"], 2)["error"],
+        "usage"
+    );
+    assert_eq!(
+        run(dir, &["submit", "legacy.json"], 1)["path"],
+        "$.contributes[0].engine"
+    );
+    let draft = run(dir, &["schema", "--draft"], 0);
+    assert!(!draft.to_string().contains("engine"));
+    assert_eq!(
+        run(dir, &["schema"], 0)["definitions"]["engine"]["deprecated"],
+        true
+    );
+    let mut replacement: Value = serde_json::from_str(legacy).unwrap();
+    replacement["contributes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("engine");
+    replacement["version"] = json!("1.1.0");
+    fs::write(dir.join("replacement.json"), replacement.to_string()).unwrap();
+    let proposal = run(
+        dir,
+        &["submit", "replacement.json", "--previous", "legacy.json"],
+        0,
+    );
+    assert_eq!(proposal["previous"]["digest"], digest);
+    assert_eq!(proposal["manifest"], replacement);
+}
+
+#[test]
 fn sdk_discovers_creates_previews_and_prepares_an_offline_catalog_update() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

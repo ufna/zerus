@@ -1,290 +1,289 @@
-//! Run the same engine used by the desktop watch with independent package
-//! handles. Closing the handle after each operation simulates a restart.
+//! Use the retired schema on disk. No scheduler is linked to these tests.
+use super::super::database;
 use super::*;
-mod shared;
+use crate::settings::extension_packages::archive;
+use rusqlite::{params, Connection};
+use std::fs;
 
 const STUDIO: &str =
     include_str!("../../../../../../../crates/extension-contract/examples/studio.json");
 const NAME: &str = "ember.studio";
+const V4: &str = "
+    CREATE TABLE team_state(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), plan TEXT NOT NULL, package_revision INTEGER, sponsor TEXT, seen INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE team_keys(task TEXT PRIMARY KEY) STRICT;
+    CREATE TABLE team_events(revision INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL, receipt TEXT NOT NULL) STRICT;
+    PRAGMA user_version=4;";
 
-fn write(revision: u64, cmd: Value) -> Value {
-    json!({"revision":revision,"action":"engine","requestId":Uuid::new_v4().to_string(),"engine":cmd})
-}
-fn create(task: &str) -> Value {
-    json!({"op":"create","task":task,"title":"Render","dependsOn":[]})
-}
-
-struct Fixture {
-    home: Home,
-    pin: Value,
-    lead: Value,
-    member: Value,
-}
-impl Fixture {
-    fn new() -> Self {
-        let home = Home::new();
-        home.install(STUDIO);
-        home.change(NAME, "enable");
-        let mut pin = home.pin(NAME);
-        assert_eq!(
-            home.board(&pin, write(0, create("one"))),
-            Err(Error::Permissions)
-        );
-        let leader = home
-            .board(
-                &pin,
-                json!({"action":"protect","requestId":Uuid::new_v4().to_string(),"revision":0}),
-            )
-            .unwrap()["credential"]
-            .clone();
-        pin["token"] = leader["token"].clone();
-        let member=home.board(&pin,json!({"action":"grant","requestId":Uuid::new_v4().to_string(),"revision":1,"role":"member"})).unwrap()["credential"].clone();
-        let staff = write(
-            2,
-            json!({"op":"staff","memberId":member["memberId"],"roles":["developer","reviewer"]}),
-        );
-        home.board(&pin, staff).unwrap();
-        Self {
-            home,
-            pin,
-            lead: leader,
-            member,
-        }
-    }
-    fn send(&self, revision: u64, cmd: Value) -> Value {
-        self.home.board(&self.pin, write(revision, cmd)).unwrap()
-    }
-    fn schedule(&self, rev: u64, enabled: bool) {
-        assert_eq!(
-            self.send(rev, json!({"op":"schedule","enabled":enabled}))["scheduled"],
-            enabled
+fn old() -> (Home, Value, Value) {
+    let home = Home::new();
+    home.install(STUDIO);
+    home.change(NAME, "enable");
+    let mut pin = home.pin(NAME);
+    let lead = home.board(&pin, access(0, "protect")).unwrap()["credential"].clone();
+    pin["token"] = lead["token"].clone();
+    let mut grant = access(1, "grant");
+    grant["role"] = json!("member");
+    let member = home.board(&pin, grant).unwrap()["credential"]["memberId"].clone();
+    let manifest: Value = serde_json::from_str(STUDIO).unwrap();
+    let plan = json!({
+        "tasks":[{"id":"one","title":"Render","dependsOn":[],
+            "workflow":manifest["contributes"][0]["workflow"],"roles":["developer","reviewer"],
+            "status":"assigned","stage":1,"role":"developer","round":1,"attempt":1,
+            "memberId":member,"implementers":[]}],
+        "members":[{"memberId":member,"roles":["developer"]}]
+    });
+    let db = Connection::open(path(&home)).unwrap();
+    database::ensure_process(&db).unwrap();
+    db.execute_batch(V4).unwrap();
+    db.execute(
+        "INSERT INTO team_state VALUES(1,?,?,?,3)",
+        params![
+            plan.to_string(),
+            pin["packageRevision"].as_i64(),
+            lead["memberId"].as_str()
+        ],
+    )
+    .unwrap();
+    db.execute("INSERT INTO team_keys VALUES('one')", [])
+        .unwrap();
+    let mut receipt = Value::Null;
+    for revision in 3..=45 {
+        let request = Uuid::new_v4().to_string();
+        receipt = json!({"revision":revision,"requestId":request,"action":"engine","op":"tick",
+            "background":true, "command":{"op":"tick"},"actor":lead["memberId"],
+            "digest":pin["digest"],"assignments":[]});
+        db.execute(
+            "INSERT INTO team_events VALUES(?,?,?)",
+            params![revision, request, receipt.to_string()],
         )
+        .unwrap();
     }
-    fn plan(&self) -> Value {
-        self.home
-            .board(&self.pin, json!({"action":"plan"}))
-            .unwrap()
-    }
-    fn pump(&self) -> bool {
-        self.home.store().drive(NAME).unwrap()
-    }
+    (home, pin, receipt)
+}
+
+fn state(home: &Home) -> (u32, bool, u32, u32) {
+    let db = Connection::open(path(home)).unwrap();
+    db.query_row(
+        "SELECT user_version, sponsor IS NULL AND package_revision IS NULL, seen,
+        (SELECT count(*) FROM team_events) FROM pragma_user_version, team_state",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .unwrap()
 }
 
 #[test]
-fn desktop_pump_is_opt_in_atomic_and_resumes_once() {
-    let f = Fixture::new();
-    f.send(3, create("one"));
-    assert!(!f.pump());
-    f.schedule(4, true);
-    assert!(f.pump());
-    assert!(!f.pump());
-    let p = f.plan();
-    assert_eq!(p["revision"], 6);
-    assert_eq!(p["plan"]["tasks"][0]["memberId"], f.member["memberId"]);
-    let log = f
-        .home
-        .board(&f.pin, json!({"action":"journal","after":0}))
+fn startup_disarms_without_ticking_and_keeps_authorized_reads_and_identity() {
+    let (home, pin, last) = old();
+    assert_eq!(state(&home), (4, false, 3, 43));
+    home.store().retire_planners().unwrap();
+    assert_eq!(state(&home), (5, true, 3, 43));
+    let before = fs::read(path(&home)).unwrap();
+    home.store().retire_planners().unwrap();
+    let plan = home.board(&pin, json!({"action":"plan"})).unwrap();
+    assert_eq!(plan["revision"], 45);
+    assert_eq!(plan["plan"]["tasks"][0]["attempt"], 1);
+    assert_eq!(plan["scheduled"], false);
+    assert_eq!(plan["readOnly"], true);
+    let page = home
+        .board(&pin, json!({"action":"journal","after":0}))
         .unwrap();
-    assert_eq!(log["next"], 6);
-    let event = &log["events"][3];
-    assert_eq!(event["background"], true);
-    assert_eq!(event["actor"], f.lead["memberId"]);
-    assert_eq!(event["assignments"][0]["attempt"], 1);
-    assert_eq!(event["digest"], f.pin["digest"]);
+    assert_eq!(page["events"].as_array().unwrap().len(), 20);
+    assert_eq!(page["next"], 22);
+    let receipt = json!({"action":"receipt","requestId":last["requestId"]});
+    assert_eq!(home.board(&pin, receipt.clone()).unwrap()["receipt"], last);
     assert_eq!(
-        f.home
-            .board(
-                &f.pin,
-                json!({"action":"receipt","requestId":event["requestId"]})
-            )
-            .unwrap()["receipt"],
-        *event
-    );
-    assert!(f.send(6, json!({"op":"tick"}))["receipt"]["assignments"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    f.schedule(7, false);
-    f.send(8, json!({"op":"cancel","task":"one"}));
-    f.send(9, create("two"));
-    assert!(!f.pump());
-    f.schedule(10, true);
-    assert!(f.pump());
-    assert_eq!(f.plan()["plan"]["tasks"][1]["attempt"], 1);
-}
-
-#[test]
-fn revocation_and_package_change_end_delegated_dispatch() {
-    let mut f = Fixture::new();
-    f.schedule(3, true);
-    f.send(4, create("test"));
-    assert!(f.pump());
-    f.home.board(&f.pin,json!({"action":"revoke","revision":6,"memberId":f.member["memberId"],"requestId":Uuid::new_v4().to_string()})).unwrap();
-    assert!(f.plan()["plan"]["tasks"][0].get("memberId").is_none());
-    assert!(f.pump());
-    assert_eq!(f.plan()["plan"]["tasks"][0]["status"], "vacant");
-    let mut owner = f.home.pin(NAME);
-    let remove = json!({"action":"revoke","revision":8,"memberId":f.lead["memberId"],"requestId":Uuid::new_v4().to_string()});
-    owner
-        .as_object_mut()
-        .unwrap()
-        .extend(remove.as_object().unwrap().clone());
-    f.home
-        .store()
-        .board_request(&owner.to_string(), true)
-        .unwrap();
-    assert!(!f.pump());
-    assert_eq!(
-        f.home.board(&f.pin, json!({"action":"plan"})),
+        home.board(&home.pin(NAME), receipt.clone()),
         Err(Error::Permissions)
     );
-    // Owner can grant fresh consent, but changing packages invalidates it.
-    let mut request = f.home.pin(NAME);
-    request.as_object_mut().unwrap().extend(
-        write(9, json!({"op":"schedule","enabled":true}))
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
-    f.home
-        .store()
-        .board_request(&request.to_string(), true)
-        .unwrap();
-    f.home.change(NAME, "disable");
-    assert_eq!(f.home.store().drive(NAME), Err(Error::Permissions));
-    f.home.change(NAME, "enable");
-    f.pin = f.home.pin(NAME);
-    f.pin["action"] = json!("plan");
-    let result = f
-        .home
-        .store()
-        .board_request(&f.pin.to_string(), true)
-        .unwrap();
-    assert_eq!(result["scheduled"], false);
-    assert_eq!(result["plan"]["tasks"][0]["id"], "test");
-    assert!(!f.pump());
-}
-
-#[test]
-fn archive_preserves_request_and_task_identity_and_isolates_the_tab() {
-    let f = Fixture::new();
-    let event = f.send(3, create("saved"))["receipt"].clone();
-    let archive = json!({"op":"archive"});
     assert_eq!(
-        f.home.board(&f.pin, write(4, archive.clone())),
+        home.board(&linked(&pin, 1, 2), receipt.clone()),
         Err(Error::Conflict)
     );
-    f.send(4, json!({"op":"cancel","task":"saved"}));
-    assert_eq!(f.send(5, archive)["plan"]["tasks"], json!([]));
-    assert_eq!(
-        f.home.board(&f.pin, write(6, create("saved"))),
-        Err(Error::Conflict)
-    );
-    let mut reuse = write(6, create("fresh"));
-    reuse["requestId"] = event["requestId"].clone();
-    assert_eq!(f.home.board(&f.pin, reuse), Err(Error::Conflict));
-    assert_eq!(
-        f.home
-            .board(
-                &f.pin,
-                json!({"action":"receipt","requestId":event["requestId"]})
-            )
-            .unwrap()["receipt"],
-        event
-    );
-    let tab = linked(&f.pin, 1, 2);
-    assert_eq!(
-        f.home.board(&tab, json!({"action":"plan"})),
-        Err(Error::Invalid)
-    );
-    assert_eq!(
-        f.home.board(
-            &tab,
-            json!({"action":"receipt","requestId":event["requestId"]})
-        ),
-        Err(Error::Conflict)
-    );
-    f.send(6, create("fresh"));
-    for rev in 7..29 {
-        f.send(rev, json!({"op":"tick"}));
+    for cmd in [
+        json!({"op":"schedule","enabled":true}),
+        json!({"op":"tick"}),
+        json!({"op":"archive"}),
+    ] {
+        let mut req = access(45, "engine");
+        req["engine"] = cmd;
+        assert_eq!(home.board(&pin, req), Err(Error::Permissions));
     }
-    let events = f
-        .home
-        .board(&f.pin, json!({"action":"journal","after":0}))
-        .unwrap();
-    assert_eq!(events["events"].as_array().unwrap().len(), 20);
-    let rest = f
-        .home
-        .board(
-            &f.pin,
-            json!({"action":"journal","after":events["next"],"epoch":events["epoch"]}),
-        )
-        .unwrap();
-    assert_eq!(rest["events"].as_array().unwrap().len(), 7);
-    assert_eq!(rest["next"], 29);
+    let mut stolen = access(45, "grant");
+    stolen["role"] = json!("member");
+    stolen["requestId"] = last["requestId"].clone();
+    assert_eq!(home.board(&pin, stolen), Err(Error::Conflict));
+    assert_eq!(fs::read(path(&home)).unwrap(), before);
+    home.install(&STUDIO.replace("1.0.0", "1.1.0"));
+    home.change(NAME, "rollback");
+    home.change(NAME, "enable");
+    let mut restored = home.pin(NAME);
+    restored["token"] = pin["token"].clone();
+    assert_eq!(home.board(&restored, receipt).unwrap()["receipt"], last);
+    assert_eq!(state(&home), (5, true, 3, 43));
 }
 
 #[test]
-fn failed_receipt_rolls_back_the_assignment_and_background_checkpoint() {
-    let f = Fixture::new();
-    f.schedule(3, true);
-    f.send(4, create("build"));
-    let file = path(&f.home);
-    let inject = |sql| {
-        rusqlite::Connection::open(&file)
-            .unwrap()
-            .execute_batch(sql)
-            .unwrap()
-    };
-    inject("CREATE TRIGGER reject_receipt BEFORE INSERT ON team_events BEGIN SELECT RAISE(ABORT,'write failure'); END;");
-    assert_eq!(f.home.store().drive(NAME), Err(Error::Storage));
-    let before = f.plan();
-    assert_eq!(before["revision"], 5);
-    assert_eq!(before["plan"]["tasks"][0]["attempt"], 0);
-    inject("DROP TRIGGER reject_receipt;");
-    assert!(f.pump());
-    assert!(!f.pump());
-    let after = f.plan();
-    assert_eq!(after["revision"], 6);
-    assert_eq!(after["plan"]["tasks"][0]["attempt"], 1);
-    assert_eq!(after["plan"]["tasks"][0]["status"], "assigned");
+fn contention_and_interrupted_retirement_never_half_disarm() {
+    let (home, pin, _) = old();
+    let db = Connection::open(path(&home)).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(home.store().retire_planners(), Err(Error::Busy));
+    db.execute_batch(
+        "ROLLBACK; CREATE TRIGGER interrupt BEFORE UPDATE ON team_state
+        BEGIN SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    assert!(home.store().retire_planners().is_err());
+    assert_eq!(state(&home), (4, false, 3, 43));
+    db.execute_batch("DROP TRIGGER interrupt;").unwrap();
+    // A direct board request can arrive before the first background scan.
+    home.list(&pin);
+    assert_eq!(state(&home), (5, true, 3, 43));
+}
+
+fn exported(home: &Home, name: &str) -> Vec<Value> {
+    let file = home.0.path().join(name);
+    archive::save(&home.store(), &file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }
 
 #[test]
-fn uncommitted_upgrade_keeps_ordinary_rows_and_schema_readable() {
-    let h = Home::new();
-    h.install(STUDIO);
-    h.change(NAME, "enable");
-    let mut pin = h.pin(NAME);
-    let old = json!({"action":"create","title":"Old task","assignee":"Writer","task":"ordinary",
-        "stages":["implement","verify"],"revision":0,"requestId":Uuid::new_v4().to_string()});
-    h.board(&pin, old).unwrap();
-    let lead = h
-        .board(
-            &pin,
-            json!({"action":"protect","requestId":Uuid::new_v4().to_string(),"revision":1}),
-        )
-        .unwrap();
-    pin["token"] = lead["credential"]["token"].clone();
-    let db = rusqlite::Connection::open(path(&h)).unwrap();
-    let schema = || {
-        db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
-            .unwrap()
+fn streaming_archive_precedes_migration_survives_removal_and_never_clobbers() {
+    let (home, pin, last) = old();
+    let db = path(&home);
+    let bytes = fs::read(&db).unwrap();
+    let rows = exported(&home, "before.jsonl");
+    assert_eq!(fs::read(&db).unwrap(), bytes);
+    assert_eq!(rows.len(), 46);
+    assert_eq!(rows[1]["package"], NAME);
+    assert_eq!(rows[1]["plan"]["tasks"][0]["title"], "Render");
+    assert_eq!(rows[44]["receipt"], last);
+    assert_eq!(rows[45]["counts"]["events"], 43);
+    let text = json!(rows).to_string();
+    assert!(!text.contains(pin["token"].as_str().unwrap()));
+    assert!(!text.contains(&key(home.store().read().unwrap())));
+    let file = home.0.path().join("before.jsonl");
+    assert!(archive::save(&home.store(), &file).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(file.metadata().unwrap().mode() & 0o077, 0);
+    }
+    home.store().retire_planners().unwrap();
+    assert_eq!(exported(&home, "after.jsonl"), rows);
+    home.change(NAME, "disable");
+    home.change(NAME, "remove");
+    let removed = exported(&home, "removed.jsonl");
+    assert!(removed[1]["package"].is_null());
+    assert_eq!(removed[44]["receipt"], last);
+}
+
+#[test]
+fn archive_rejects_bad_evidence_without_leaving_a_partial_file() {
+    let (home, _, _) = old();
+    let db = path(&home);
+    let output = home.0.path().join("out.jsonl");
+    let check = || {
+        assert!(archive::save(&home.store(), &output).is_err());
+        assert!(!output.exists());
     };
-    assert_eq!(schema(), 3);
-    db.execute_batch("CREATE TABLE team_events(dummy TEXT);")
+    Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE team_events SET receipt='{}' WHERE revision=45", [])
         .unwrap();
+    check();
+    let moved = home.0.path().join("other.sqlite");
+    fs::rename(&db, &moved).unwrap();
+    check();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&moved, &db).unwrap();
+        check();
+        fs::remove_file(&db).unwrap();
+    }
+    fs::rename(moved, &db).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE owner SET installation='other'", [])
+        .unwrap();
+    check();
+}
+
+#[test]
+fn simple_boards_are_not_promoted_and_empty_archives_create_no_state() {
+    let home = Home::new();
+    assert_eq!(exported(&home, "empty.jsonl").len(), 2);
+    assert_eq!(fs::read_dir(home.0.path()).unwrap().count(), 1);
+    home.enabled();
+    let db = path(&home);
+    let before = fs::read(&db).unwrap();
+    home.store().retire_planners().unwrap();
+    assert_eq!(exported(&home, "simple.jsonl").len(), 2);
+    assert_eq!(fs::read(&db).unwrap(), before);
+}
+
+#[test]
+fn mixed_board_running_job_can_drain_after_retirement_but_never_readmit() {
+    let home = Home::new();
+    let pin = home.enabled();
+    home.board(&pin, write(0, "release", "create")).unwrap();
+    home.board(&pin, decision(1, "start", 1, 0)).unwrap();
+    let job = |command: Value| {
+        let mut req = decision(2, "job", 1, 1);
+        req["job"] = command;
+        home.board(&pin, req).map(|row| row["job"].clone())
+    };
+    let hash = "b".repeat(64);
+    let queued = job(json!({"op":"enqueue","recipe":"manifest/1","sha256":hash})).unwrap();
+    let id = queued["id"].clone();
+    job(json!({"op":"claim","id":id,"revision":1,"sha256":hash})).unwrap();
+    let admit = json!({"op":"admit","id":id,"revision":2});
+    assert_eq!(job(admit.clone()).unwrap()["state"], "running");
+    // A package can stop contributing a planner and keep its ordinary
+    // board, job receipts and a previous armed plan in the same store.
+    let db = Connection::open(path(&home)).unwrap();
+    database::ensure_process(&db).unwrap();
+    db.execute_batch(V4).unwrap();
+    db.execute(
+        "INSERT INTO team_state VALUES(1,?,1,'owner',0)",
+        [json!({"tasks":[],"members":[]}).to_string()],
+    )
+    .unwrap();
+    home.store().retire_planners().unwrap();
+    assert_eq!(state(&home), (5, true, 0, 0));
+    assert_eq!(job(admit), Err(Error::Stale));
     assert_eq!(
-        h.board(&pin, write(2, create("isolated"))),
-        Err(Error::Storage)
+        job(json!({"op":"cancel","id":id,"revision":3})).unwrap()["state"],
+        "draining"
     );
-    assert_eq!(schema(), 3);
-    assert_eq!(h.list(&pin)["tasks"][0]["task"], "ordinary");
-    db.execute_batch("DROP TABLE team_events;").unwrap();
-    h.board(&pin, write(2, create("isolated"))).unwrap();
-    assert_eq!(schema(), 4);
-    let list = h.list(&pin);
-    assert_eq!(list["revision"], 3);
-    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
-    assert_eq!(list["tasks"][0]["task"], "ordinary");
+    let done = job(json!({"op":"drain","id":id,"revision":4})).unwrap();
+    assert_eq!(done["state"], "cancelled");
+    assert_eq!(done["receipts"].as_array().unwrap().len(), 5);
+    home.change(ID, "disable");
+}
+
+#[test]
+fn a_spent_handoff_without_its_ledger_is_not_a_clean_export() {
+    let (home, _, _) = old();
+    let db = Connection::open(path(&home)).unwrap();
+    db.execute_batch("CREATE TABLE native_handoffs(task TEXT,attempt INTEGER,request TEXT,PRIMARY KEY(task,attempt)) STRICT;").unwrap();
+    db.execute(
+        "INSERT INTO native_handoffs VALUES('one',1,?)",
+        [Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    let output = home.0.path().join("broken.jsonl");
+    assert_eq!(
+        archive::save(&home.store(), &output).unwrap_err(),
+        Error::Storage
+    );
+    assert!(!output.exists());
+    home.store().retire_planners().unwrap();
+    assert_eq!(state(&home), (5, true, 3, 43));
 }

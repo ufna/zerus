@@ -1,7 +1,5 @@
 import { For, Index, Show, batch, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
-import { boardBinding, clearEngineDestination, engineDestination, teamWorkspaces } from "../../extensions/boardWorkspace";
-import { confirmedChange, engineFor, exchangePlan, type EngineCommand, type Mutation } from "../../extensions/boardEngine";
-import type { EngineView } from "../../extensions/packages";
+import { boardBinding } from "../../extensions/boardWorkspace";
 import {
   boardHistory, boardMembers, boardProviders, boardRights, boardUuid, changeBoard, changeBoardAccess, readBoard, validStages, watchBoard,
   type AccessChange, type BoardLink,
@@ -17,7 +15,6 @@ import { BoardWorkflowPreview } from "./BoardWorkflowPreview";
 import { BoardAccessPanel } from "./ExtensionBoardAccess";
 import { BoardTaskLink, localTaskTarget } from "./ExtensionBoardLink";
 import { BoardJobs } from "./ExtensionBoardJobs";
-import { EngineWorkspace, WorkspaceViews } from "./EngineWorkspace";
 import "../styles/extension-board.css";
 
 const lanes = ["todo", "working", "review", "accepted"] as const;
@@ -42,34 +39,15 @@ export const BoardTab = () => <BoardHost scope="tab" />;
 
 function BoardHost(props: { scope: "page" | "tab" }) {
   const sources = createMemo(() => boardProviders(props.scope));
-  const destination = () => props.scope === "page" ? engineDestination() : undefined;
-  const choose = (provider: BoardProvider) => batch(() => {
-    prefer(provider);
-    if (props.scope === "page") clearEngineDestination();
-  });
   const context = createMemo<Context | undefined>(() => {
     const providers = sources();
-    const pinned = destination();
-    if (pinned) {
-      const provider = teamWorkspaces().find(p => sameProvider(p, pinned));
-      return provider && { provider };
-    }
     const provider = providers.find(p => sameProvider(p, preferred())) ?? providers[0];
     if (!provider) return;
     if (props.scope === "page") return { provider };
     const binding = boardBinding(selected());
     if (binding) return { provider, binding };
   }, undefined, { equals: sameContext });
-  return <Show keyed when={context()} fallback={
-    <Show when={destination()}>
-      <section class="xb" aria-label={tr("Task boards")}>
-        <p class="xb-alert" role="status">{tr("This workspace changed. Choose a board to continue.")}</p>
-        <For each={sources()}>{provider =>
-          <button type="button" class="xb-pick" onClick={() => choose(provider)}><bdi>{provider.id}</bdi></button>
-        }</For>
-      </section>
-    </Show>
-  }>{target =>
+  return <Show keyed when={context()}>{target =>
     <section class="xb" aria-label={tr("Task boards")}>
       <header class="xb-head">
         <h2><Icon name="layers" size={18} />{tr("Task boards")}</h2>
@@ -78,7 +56,7 @@ function BoardHost(props: { scope: "page" | "tab" }) {
             options={sources().map(p => ({ value: p.id, label: p.id }))}
             onChange={id => {
               const next = sources().find(p => p.id === id);
-              if (next) choose(next);
+              if (next) prefer(next);
             }} />
         </Show>
         <Show when={target.binding && boardProviders("page").some(p => sameProvider(p, target.provider))}>
@@ -112,18 +90,8 @@ function BoardSession(props: Context) {
 // Never update a draft or retry a mutation in response to a background read.
 function BoardView(props: Context & { token?: string; enter(token?: string): void }) {
   const { provider, binding } = props;
-  // Only a workspace can read a plan. The session tab keeps its original
-  // binding and offers the separate, explicit "Open full board" action.
-  const engine = binding ? undefined : engineFor(provider);
   const auth: [string] | [] = props.token ? [props.token] : [];
   const [page, showPage] = createSignal<BoardPage>();
-  const [selectedView, chooseView] = createSignal<EngineView | "board">();
-  const view = () => {
-    const choice = selectedView();
-    if (choice) return choice === "board" ? undefined : choice;
-    return (page()?.role === "member" ? engine?.views.find(v => v.kind === "member") : undefined) ?? engine?.views[0];
-  };
-  const [uncertain, setUncertain] = createSignal<{ before: BoardPage; change: Mutation; confirmed?: boolean }>();
   const [busy, setBusy] = createSignal(false);
   const [blocked, block] = createSignal<string>();
   const [error, fail] = createSignal<string>();
@@ -249,55 +217,14 @@ function BoardView(props: Context & { token?: string; enter(token?: string): voi
     } finally { setBusy(false); }
   }
 
-  async function command(snapshot: BoardPage, input: EngineCommand) {
-    if (disposed || !view() || !snapshot.protected || snapshot !== page() || visible() || locked() || uncertain() || pageHidden()) return;
-    const requestId = crypto.randomUUID();
-    setBusy(true);
-    try {
-      const { revision } = await exchangePlan(provider, snapshot, props.token, { requestId, engine: input });
-      if (!disposed) {
-        setBusy(false);
-        await load(undefined, revision);
-      }
-    } catch (reason) {
-      if (disposed) return;
-      if (reason === "invalid" || reason === "limit" || reason === "conflict") throw reason;
-      if (reason === "permissions" || reason === "busy" || reason === "stale") problem(reason);
-      else {
-        block(unknown);
-        setUncertain({ before: snapshot, change: { requestId, engine: input } });
-      }
-    } finally { setBusy(false); }
-  }
-
-  async function checkReceipt() {
-    const pending = uncertain();
-    if (!pending || disposed || busy() || pageHidden()) return;
-    setBusy(true);
-    try {
-      const confirmed = await confirmedChange(provider, pending.before, props.token, pending.change).catch(() => false);
-      if (disposed) return;
-      setUncertain({ ...pending, confirmed });
-      if (confirmed) {
-        setBusy(false);
-        await load(undefined, pending.before.revision + 1);
-      }
-    } finally { setBusy(false); }
-  }
-
   const close = () => { edit(undefined); showHistory(undefined); setLastEvent(undefined); fail(undefined); };
   const visible = () => editor() !== undefined;
   const locked = () => !!blocked() || busy();
   const workspace = () => !binding || boardProviders("page").some(p => sameProvider(p, provider));
   const access = () => { close(); edit(ACCESS); };
   return <>
-    <Show when={engine}>{definition =>
-      <WorkspaceViews engine={definition()} view={view()} locked={busy() || visible()}
-        choose={chooseView} />
-    }</Show>
     <div class="xb-tools">
-      <div class="xb-note">{view() ? tr("Assignments stay on this board. No agent starts automatically.")
-        : binding ? tr("Tasks created here are linked to this session.")
+      <div class="xb-note">{binding ? tr("Tasks created here are linked to this session.")
         : tr("This computer hosts the board. Assigning a name does not notify anyone or start an agent.")}</div>
       <Show when={props.token}>
         <Show when={page()}>{access =>
@@ -313,26 +240,14 @@ function BoardView(props: Context & { token?: string; enter(token?: string): voi
       <button type="button" class="btn ghost" disabled={busy()} onClick={() => void load()}>
         <Icon name="refresh-cw" size={14} />{tr("Refresh")}
       </button>
-      <Show when={!view() && page() && boardRights(page()!).lead}>
+      <Show when={page() && boardRights(page()!).lead}>
         <button type="button" class="btn primary" disabled={locked() || editor() === ""}
           onClick={() => { close(); edit(""); }}><Icon name="plus" size={14} />{tr("New task")}</button>
       </Show>
     </div>
     <Show when={blocked()}>{message => <div class="xb-error" role="alert">{tr(message())}</div>}</Show>
-    <Show when={uncertain()}>{pending =>
-      <div class="xb-alert xe-receipt" role="alert">
-        {pending().confirmed ? tr("The receipt confirms your change.") : pending().confirmed === false
-          ? tr("No matching receipt yet. Do not send the command again.") : tr("Check the receipt before sending another command.")}
-        <code>{pending().change.requestId}</code>
-        <Show when={!pending().confirmed}>
-          <button type="button" class="btn" disabled={busy()} onClick={checkReceipt}>{tr("Check receipt")}</button>
-        </Show>
-        <button type="button" class="btn ghost" disabled={busy()} onClick={() => setUncertain(undefined)}>{tr("Dismiss")}</button>
-      </div>
-    }</Show>
     <Show when={page()} fallback={<Show when={busy()}><p role="status">{tr("Loading…")}</p></Show>}>{snapshot =>
       <div class="xb-body" classList={{ inspecting: visible() }} aria-busy={busy()}>
-        <Show when={view()} fallback={
         <div class="xb-list">
           <Show when={snapshot().tasks.length} fallback={
             <div class="xb-empty"><Icon name="layers" size={26} />{binding ? tr("No tasks linked to this session.") : tr("No tasks yet")}</div>
@@ -371,10 +286,6 @@ function BoardView(props: Context & { token?: string; enter(token?: string): voi
             <button type="button" class="btn ghost" disabled={locked()} onClick={() => void load(snapshot().next)}>{tr("Older")}</button>
           </Show>
         </div>
-        }>{active =>
-          <EngineWorkspace provider={provider} engine={engine!} view={active()} page={snapshot()} token={props.token}
-            locked={locked() || visible() || !!uncertain()} send={command} access={access} problem={problem} />
-        }</Show>
         <Show when={visible()}>
           <aside class="xb-editor">
             <div class="xb-editor-head">

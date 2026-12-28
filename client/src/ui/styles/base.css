@@ -378,7 +378,7 @@
       .ns-accounts, .ns-agent-list, .wt-tree, .ocm-list, .wtp-tree, .session-picker-results, .advisor-picker-body, .su-page, .proj-list, .ft-list, .su-tablewrap, .ip-summary, .ip-body, .ip-diff,
       .bc-details, .sp-scroll, .strip-scroll, .project-menu-scroll, .set-nav, .set-table-wrap, .voice-list, .an-detail, .an-json, .sw-clist,
       .sw-review, .tasks-list, .tasks-detail, .tk-scroll, .tk-create, .act-tasks, .tk-damaged-review, .tv-scroll, .tk-assign, .tk-session-menu, .wtl-panel, .wto-tree, .term-host--codex, .xterm-viewport, .ms-list, .ms-raw, .ms-logs,
-      .resident-services, .xb, .xb-list, .xb-editor, .xe-side, .nt-body, .nt-blocker, .newteam-page, .catalog-page, .nt-lead-pane, .nt-template-list, .nt-intro, .nt-phases, .team-canvas,
+      .resident-services, .xb, .xb-list, .xb-editor, .nt-body, .nt-blocker, .newteam-page, .catalog-page, .nt-lead-pane, .nt-template-list, .nt-intro, .nt-phases, .team-canvas,
       .team-drawer, .team-drawer-rows, .team-members-list, .team-proposals, .lead-proposals, .team-waiting-list, .team-waiting-output,
       .team-questions, .team-findings-list, .team-plan-scroll, .team-overview, .team-toolbar, .team-board, .team-lane-body, .team-members, .team-task-detail-body, .team-body, .phase-layers, .phase-editor-list, .phase-metric-findings, .newteam-page-dialog, .waiting-page, .archive-list, .archive-details, .clear-input-text):not(
       :is(.menu, .att-pop, .archive-pop, .acct-more, .acct-connection[open], .ns-choice-list, .ns-panel, .tk-tip, .goto-scrim, dialog.ns-model-pop[open], .phase-metric-warnings[open], :popover-open) *) {

@@ -100,78 +100,23 @@ fn validated_outcome(
     })
 }
 
-/// Work is an opt-in extension of the receipt read. Legacy replies (and
-/// older services that refuse the field) cannot impersonate a fresh read.
-pub(crate) fn read_work(
-    service: Option<Arc<Service>>,
-    original: &wire::TaskOriginal,
-) -> Option<wire::WorkSnapshot> {
-    if crate::actions::blocked() || !original.valid() {
-        return None;
-    }
-    let read = Read::new(service).ok()?;
-    if read.scope.configuration != original.intent.scope.configuration {
-        return None;
-    }
-    let bytes = read
-        .exchange(
-            None,
-            json!({
-                "op":"team_person_action_result","intent":original.intent,"work":true
-            }),
-            false,
-            None,
-        )
-        .ok()?;
-    let work = decode_work(original, &bytes)?;
-    read.current().then_some(work)
-}
-
-fn decode_work(original: &wire::TaskOriginal, bytes: &[u8]) -> Option<wire::WorkSnapshot> {
-    let wire::Action::NewTask { project, .. } = &original.plan.action else {
-        return None;
-    };
-    let mut value: Value = serde_json::from_slice(bytes).ok()?;
-    let reply = validated_outcome(original, &value).ok()?;
-    let work: wire::WorkSnapshot = serde_json::from_value(value["work"].take()).ok()?;
-    let team = reply.get("team")?;
-    (work.valid()
-        && reply.get("ok") == Some(&Value::Bool(true))
-        && team["queued"] == true
-        && team["node"] == work.node
-        && work.team == original.plan.team
-        && work.project == *project
-        && work.task == original.plan.request_id
-        && work.revision > original.plan.expected_revision)
-        .then_some(work)
-}
-
 pub(crate) enum TaskReview {
     Native,
-    Board(Vec<Text>),
     Check,
 }
 
-pub(crate) fn run_task(
-    app: &tauri::AppHandle,
+fn task_reader(
     service: Option<Arc<Service>>,
-    actions: &Actions,
-    draft: &wire::TaskDraft,
-    original: Option<wire::TaskOriginal>,
-    mode: TaskReview,
-    checkpoint: impl FnMut(&wire::TaskOriginal) -> Result<(), String>,
-) -> Result<Map<String, Value>, TaskError> {
+    action: &wire::Action,
+) -> Result<Arc<Read>, TaskError> {
     if crate::actions::blocked() {
         return Err(TaskError::not_sent(
             "Team intake requires the live Zerus window.",
         ));
     }
-    if !draft.valid() {
-        return Err(TaskError::not_sent("The exact task intake is invalid."));
-    }
     let read = Read::new(service)
         .map_err(|_| TaskError::not_sent("Connect this window to its desktop service."))?;
-    for marker in wire::action_markers(&draft.action) {
+    for marker in wire::action_markers(action) {
         if !read.supports(marker).unwrap_or(false) {
             return Err(TaskError::not_sent(
                 if marker == wire::NEW_TASK_ROUTE_MARKER {
@@ -184,25 +129,54 @@ pub(crate) fn run_task(
             ));
         }
     }
+    Ok(read)
+}
+
+/// Recovery accepts only an existing original and has no confirmation,
+/// registration, native offer or checkpoint callback.
+pub(crate) fn check_task(
+    service: Option<Arc<Service>>,
+    original: &wire::TaskOriginal,
+) -> Result<Map<String, Value>, TaskError> {
+    if !original.valid() {
+        return Err(TaskError::unknown());
+    }
+    let read = task_reader(service, &original.plan.action)?;
+    if read.scope.configuration != original.intent.scope.configuration {
+        return Err(TaskError::unknown());
+    }
+    read.exchange(
+        None,
+        json!({"op":"team_person_action_result","intent":original.intent}),
+        false,
+        None,
+    )
+    .map_err(|_| TaskError::unknown())
+    .and_then(|bytes| outcome(original, &bytes))
+}
+
+pub(crate) fn run_task(
+    app: &tauri::AppHandle,
+    service: Option<Arc<Service>>,
+    actions: &Actions,
+    draft: &wire::TaskDraft,
+    original: Option<wire::TaskOriginal>,
+    mode: TaskReview,
+    checkpoint: impl FnMut(&wire::TaskOriginal) -> Result<(), String>,
+) -> Result<Map<String, Value>, TaskError> {
+    if !draft.valid() {
+        return Err(TaskError::not_sent("The exact task intake is invalid."));
+    }
     if let Some(original) = original {
         if !matches(draft, &original) {
             return Err(TaskError::unknown());
         }
-        return read
-            .exchange(
-                None,
-                json!({"op":"team_person_action_result","intent":original.intent}),
-                false,
-                None,
-            )
-            .map_err(|_| TaskError::unknown())
-            .and_then(|bytes| outcome(&original, &bytes));
+        return check_task(service, &original);
     }
-    let context = match mode {
-        TaskReview::Check => return Err(TaskError::unknown()),
-        TaskReview::Native => Vec::new(),
-        TaskReview::Board(lines) => lines,
-    };
+    if matches!(mode, TaskReview::Check) {
+        return Err(TaskError::unknown());
+    }
+    let read = task_reader(service, &draft.action)?;
     if actions.reviewing.swap(true, Ordering::AcqRel) {
         return Err(TaskError::not_sent(
             "Finish the open team confirmation first.",
@@ -232,8 +206,8 @@ pub(crate) fn run_task(
             "The complete task plan could not be prepared.",
         ));
     }
-    let confirmed = confirm(app, &original.plan, review, labels.as_ref(), context)
-        .map_err(TaskError::not_sent)?;
+    let confirmed =
+        confirm(app, &original.plan, review, labels.as_ref()).map_err(TaskError::not_sent)?;
     if confirmed.0 != original.intent || !read.current() {
         return Err(TaskError::not_sent(
             "The selected service changed during confirmation.",
@@ -366,31 +340,6 @@ mod tests {
         assert!(!matches(&changed, &original));
         let value = json!({"intent":original.intent,"reply":{"ok":true,"request_id":draft.request_id,"actor":{"kind":"person","person":"local","origin":"desktop_ui"},"task_exists":true,"task":{"uuid":draft.request_id,"project":"example"},"team":{"id":draft.team,"queued":true}}});
         assert!(outcome(&original, &serde_json::to_vec(&value).unwrap()).is_ok());
-        let decode = |v: &Value| decode_work(&original, &serde_json::to_vec(v).unwrap());
-        assert!(decode(&value).is_none());
-        let mut current = value.clone();
-        current["reply"]["team"]["node"] = json!(7);
-        current["work"] = json!({"project":"example","team":draft.team,"task":draft.request_id,
-            "node":7,"generation":1,"revision":12,"state":"reported",
-            "worker":"m1","binding":"d".repeat(64),"report":true,"archived":false});
-        assert!(decode(&current).unwrap().report);
-        for (field, bad) in [
-            ("project", json!("other")),
-            ("team", json!(draft.request_id)),
-            ("task", json!(draft.team)),
-            ("node", json!(1)),
-            ("generation", json!(0)),
-            ("revision", json!(8)),
-            ("binding", json!(null)),
-            ("worker", json!("\n")),
-            ("text", json!("private")),
-        ] {
-            let mut changed = current.clone();
-            changed["work"][field] = bad;
-            assert!(decode(&changed).is_none(), "{field}");
-        }
-        current["reply"]["team"]["queued"] = json!(false);
-        assert!(decode(&current).is_none());
         let mut foreign = value.clone();
         foreign["reply"]["actor"]["origin"] = json!("cli_interim");
         assert!(outcome(&original, &serde_json::to_vec(&foreign).unwrap()).is_err());

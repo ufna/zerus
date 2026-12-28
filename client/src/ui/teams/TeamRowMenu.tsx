@@ -4,8 +4,6 @@ import { menu, setMenu, type MenuEntry } from "../../store/ui";
 import { orderedRows } from "../../store/catalog";
 import { newRequestId, teams, type TeamCall, type TeamSummary } from "../../store/teams";
 import { Icon } from "../lib/icons";
-import { Dropdown } from "../lib/Dropdown";
-import { openTeamWorkspace, teamWorkspaces } from "../../extensions/boardWorkspace";
 import { TeamsScreen } from "../screens/Teams";
 import { openTeamLead } from "./lead-navigation";
 import { rowIsSession } from "./session-binding";
@@ -110,14 +108,6 @@ export function TeamsListPage() {
   return <>
     <Show when={cleanup()} keyed>{request => <ArchiveCleanup {...request} close={() => setCleanup(undefined)} />}</Show>
     <TeamsScreen notices={<ArchiveNotices />} manageArchived={rows => setCleanup({ rows })}
-      headerActions={<Show when={teamWorkspaces().length}>
-        <Dropdown class="btn ghost" aria-label={tr("Team extensions")} actionLabel={tr("Team extensions")} value=""
-          options={teamWorkspaces().map(p => ({ value: JSON.stringify(p), label: p.id }))}
-          onChange={key => {
-            const target = teamWorkspaces().find(p => JSON.stringify(p) === key);
-            if (target) openTeamWorkspace(target);
-          }} />
-      </Show>}
       rowActions={team => <TeamRowMenu team={team()} remove={row => setCleanup({ rows: [row], single: true })} />}
       rowDetails={team => <TeamRowNotice team={team()} />} />
     <TeamConfirmDialog source={asking()?.call.action.kind === "delete_archived" ? archiveSource : asking() ? rowSource(asking()!.call.team) : undefined} />

@@ -55,7 +55,6 @@ impl Packages {
         let packages = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut watch = Watch::default();
-            let mut candidates = Vec::new();
             let mut refresh = false;
             loop {
                 let file = path.clone();
@@ -67,33 +66,18 @@ impl Packages {
                     refresh = true;
                     let _ = app.emit_to(crate::MAIN_WINDOW, "extension-packages-changed", ());
                 }
-                // Only discover engines on a package change. Keep at most 16
-                // hints. A single provider gets a turn per wake, and admission
-                // always reopens the current authenticated store.
+                // Fence retained v4 databases on startup and package
+                // changes. Retry lock contention off the UI thread.
                 if refresh && !watch.settling {
                     let p = packages.clone();
-                    if let Ok(Ok(snapshot)) =
-                        tauri::async_runtime::spawn_blocking(move || p.read()).await
-                    {
-                        candidates = snapshot
-                            .packages
-                            .iter()
-                            .filter(|p| {
-                                p.enabled
-                                    && p.manifest
-                                        .contributions()
-                                        .iter()
-                                        .any(|c| c.engine.is_some())
-                            })
-                            .map(|p| p.manifest.id().to_owned())
-                            .collect();
-                        refresh = false;
+                    match tauri::async_runtime::spawn_blocking(move || p.retire_planners()).await {
+                        Ok(Ok(())) => refresh = false,
+                        Ok(Err(super::Error::Busy)) => (),
+                        _ => {
+                            eprintln!("Could not retire all legacy extension plans. Check local storage before downgrading.");
+                            refresh = false;
+                        }
                     }
-                }
-                if let Some(id) = candidates.first().cloned() {
-                    candidates.rotate_left(1);
-                    let p = packages.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || p.drive(&id)).await;
                 }
                 // The atomic rename precedes sealing the checkpoint and
                 // releasing the writer lock. Coalesce successive commands.

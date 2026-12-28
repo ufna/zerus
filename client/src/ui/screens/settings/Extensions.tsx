@@ -439,7 +439,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     ...(platform !== "windows" && packages.supported() ? [{ value: "wasm", label: tr("Executable metrics") }] : []),
     ...(residents.available() ? [{ value: "services", label: tr("Local services") }] : []),
     ...(packages.supported() ? [
-      { value: "handoffs", label: tr("Team handoffs") },
+      { value: "handoffs", label: tr("Planner history and team handoffs") },
       { value: "import", label: tr("Import…"), disabled: repository()?.pending === "write" },
       { value: "packages", label: tr("Package tools") },
       { value: "developer", label: tr("Developer tools") },

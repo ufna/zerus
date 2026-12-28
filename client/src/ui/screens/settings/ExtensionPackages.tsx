@@ -11,7 +11,6 @@ import { comparePackage, matchesPackage, type ProfilePackage } from "../../../ex
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { BoardWorkflowPreview } from "../BoardWorkflowPreview";
-import { openTeamWorkspace, teamWorkspaces } from "../../../extensions/boardWorkspace";
 import { ExtensionCard } from "./ExtensionCard";
 import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote, useWithdrawalCheck } from "./CatalogFile";
 import { PackageCompatibility, mismatchLabel, packageFeature } from "./PackageCompatibility";
@@ -26,7 +25,7 @@ import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activityDisplayNames, packageCards, toolFailureExplanation } from "../../../extensions/inspectorSlots";
 import {
-  MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, boardEngine, boardWorkflow, isBoardSlot, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
+  MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, boardWorkflow, isBoardSlot, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
@@ -166,7 +165,7 @@ function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPacka
     <PackageSource item={props.item} origin={props.origin} publisherKey={props.publisherKey} />
     <PackagePreviewPanel item={props.item} />
     <Show when={boardWorkflow(manifest())}>{workflow =>
-      <BoardWorkflowPreview workflow={workflow()} engine={boardEngine(manifest())} />
+      <BoardWorkflowPreview workflow={workflow()} />
     }</Show>
     <Show when={props.replacing && (boardWorkflow(props.replacing.manifest) || boardWorkflow(manifest()))}>
       <p>{tr("Existing tasks keep their workflow.")}</p>
@@ -205,7 +204,7 @@ function Details(props: {
       <strong>{tr("Capabilities")}</strong>
       <Capabilities item={props.item} />
       <Show when={boardWorkflow(manifest())}>{workflow =>
-        <BoardWorkflowPreview workflow={workflow()} engine={boardEngine(manifest())} />
+        <BoardWorkflowPreview workflow={workflow()} />
       }</Show>
     </Show>
     <details class="pkg-permissions"><summary><Icon name="chevron-right" />{tr("Permissions")}</summary>
@@ -473,7 +472,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
               tr("Starts disabled. Enable it separately in My extensions. This package cannot run code or read messages.")}
               <Show when={intent.action === "remove"}>
                 <Show when={intent.action === "remove" && retainsBoard(intent.item)}>
-                  {" "}<strong>{tr("Removing this package permanently disconnects its board, team plan and history, including pending work. Reinstalling starts a new board. Disabling the package keeps everything.")}</strong>
+                  {" "}<strong>{tr("Removing this package permanently disconnects its board, including pending work. Reinstalling starts a new board. Disable it to keep using the same board later.")}</strong>
                 </Show>
                 {" "}{tr("Saved profiles and Activity snapshots stay on this computer. Reinstalling requires a new review.")}
               </Show>
@@ -808,11 +807,6 @@ export function LocalPackages(props: {
             {disabling() ? review() ? tr("Review and disable…") : tr("Disable") : review() ? tr("Review and enable…") : tr("Enable")}
           </button></Show>}
           footer={<Actions>
-            <Show keyed when={boardEngine(item.manifest) && teamWorkspaces().find(p => p.id === item.manifest.id && p.digest === item.digest)}>{target =>
-              <button type="button" class="btn small" disabled={locked()} onClick={() => openTeamWorkspace(target)}>
-                <Icon name="layers" size={14} />{tr("Open team workspace")}
-              </button>
-            }</Show>
             <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>
             <Show when={!item.publisherKey && !item.incompatible && groupRules(item.manifest)}>
               <button class="btn small" disabled={locked()} onClick={e => {

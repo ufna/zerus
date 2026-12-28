@@ -14,10 +14,8 @@ These are separate contracts. A package version orders updates. Check support
 using `hgs extension describe` and the installed desktop's compatibility
 review. The Zerus build number alone says nothing about either contract.
 
-The [team engine](extension-team-engine.md) adds protected assignments,
-dependency graphs, authored views and a resumable scheduler to the workspace
-at minor 2. Use its separate plan protocol for independent reviewers. The
-ordinary rows described below still use manual handoffs.
+See [retired planner history](extension-team-engine.md) for old packages
+that contributed `team.engine/1`. Their ordinary board operations remain available.
 
 ## Try it
 
@@ -233,7 +231,7 @@ first-round return with the same rule as the board.
   `nextRound` and `escalated`. Read the current task for its latest state.
   An offline replica checks each event against that task's original rules.
 
-For the [modularity benchmark](team-extension-design.md#what-the-linked-planner-can-do)
+For the [modularity benchmark](team-extension-design.md#run-the-routing-comparison)
 two independent local packages use identical task IDs and different return
 destinations. It exercises only synthetic data.
 
@@ -365,16 +363,7 @@ even with the package disabled. Keep a consistent pre-upgrade backup and use
 a compatible host to manage these packages. Rolling back a package does not
 downgrade its board database.
 
-If you use [native team handoffs](extension-team-engine.md#send-work-to-a-native-team),
-include the private `extension-handoffs-v1` directory in the same backup.
-The host retains the reviewed original locally, including the title, team,
-member and project identifiers. It also records the spent attempt on its
-board. Neither record enters a public board response. Private history also
-pins the first observed native handout. A separately confirmed
-[status snapshot](extension-team-engine.md#check-work-and-share-a-status)
-is stored on the board. Only the exact active developer assignment can
-display it to the owner, leads and that member. Restore the package
-store, boards and handoff history together from a current trusted snapshot
-with all writers stopped. Loss of the ledger with a surviving board marker
-blocks a new offer for that attempt. Complete loss or a coherent replacement
-of all evidence cannot be detected locally.
+For [retired planners](extension-team-engine.md), keep the private
+`extension-handoffs-v1` directory in that same backup. A schema 4 board
+is disarmed and advanced to schema 5. Earlier desktops refuse the entire
+upgraded board. Use a current desktop to settle its outstanding jobs.

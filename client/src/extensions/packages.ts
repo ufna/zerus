@@ -17,9 +17,10 @@ export type BoardWorkflow = {
   maxRounds: number;
   stages: { id: string; onReturn: string }[];
 };
-export type StageRole = "developer" | "reviewer";
-export type EngineView = { id: string; title: string; kind: "designer" | "graph" | "inbox" | "member" };
-export type BoardEngine = {
+// Accept legacy descriptors for installed packages. They have no live views or scheduler.
+type StageRole = "developer" | "reviewer";
+type EngineView = { id: string; title: string; kind: "designer" | "graph" | "inbox" | "member" };
+type BoardEngine = {
   api: "team.engine/1";
   roles: StageRole[];
   strategy: "fifo" | "lifo" | `priority:${string}`;
@@ -103,11 +104,7 @@ export function boardWorkflow(manifest: PackageManifest) {
   return manifest.contributes.find(c => c.query === "board.tasks/1")?.workflow;
 }
 
-export function boardEngine(manifest: PackageManifest) {
-  return manifest.contributes.find(c => c.query === "board.tasks/1")?.engine;
-}
-
-export function validStageRoles(roles: StageRole[], workflow: BoardWorkflow) {
+function validStageRoles(roles: StageRole[], workflow: BoardWorkflow) {
   return Array.isArray(roles) && roles.length === workflow.stages.length &&
     roles[0] === "developer" && roles.at(-1) === "reviewer" &&
     roles.every(role => role === "developer" || role === "reviewer");
@@ -121,7 +118,7 @@ function validStrategy(strategy: BoardEngine["strategy"]) {
     criteria.every(key => ["chain", "review", "rework", "unblocks"].includes(key));
 }
 
-export function validBoardEngine(engine: BoardEngine, workflow: BoardWorkflow) {
+function validBoardEngine(engine: BoardEngine, workflow: BoardWorkflow) {
   if (engine?.api !== "team.engine/1" || Object.keys(engine).length !== 4 ||
     !validStageRoles(engine.roles, workflow) || !validStrategy(engine.strategy) ||
     !Array.isArray(engine.views) || !engine.views.length || engine.views.length > 4) return false;

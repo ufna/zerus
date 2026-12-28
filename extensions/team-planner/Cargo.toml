@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 license = "MIT"
 publish = false
-description = "Bundled scheduling rules for existing Zerus team.engine/1 boards"
+description = "Read-only validation of stored Zerus team.engine/1 plans"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -15,8 +15,6 @@ import phaseProgress from "../../../../../crates/extension-contract/examples/pha
 import board from "../../../../../crates/extension-contract/examples/board.json";
 import workflow from "../../../../../crates/extension-contract/examples/workflow.json";
 import studio from "../../../../../crates/extension-contract/examples/studio.json";
-import { clearEngineDestination, engineDestination } from "../../../extensions/boardWorkspace";
-import { setExtensionsPaused } from "../../../extensions/diagnostics";
 import mixed from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -110,34 +108,15 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("opens only the exact active team workspace from its installed card", async () => {
-  const old = page();
+it("shows only the ordinary board workflow for a package with a retired planner", async () => {
   const target = { ...installed, enabled: true, manifest: studio as PackageManifest, digest: "5".repeat(64) };
-  try {
-    setPage("settings");
-    const { mutations, externalChange } = await mount([
-      { ...installed, ...boardPackage, enabled: true }, target,
-      { ...target, enabled: false, manifest: { ...target.manifest, id: "local.disabled" } },
-    ]);
-    expect([...host.querySelectorAll("button")].filter(b => b.textContent === "Open team workspace")).toHaveLength(1);
-    setExtensionsPaused(true);
-    expect(button("Open team workspace")).toBeUndefined();
-    setExtensionsPaused(false);
-    const before = button("Open team workspace");
-    externalChange();
-    await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(2));
-    before.click();
-    expect(page()).toBe("settings");
-    button("Open team workspace").click();
-    expect(page()).toBe("boards");
-    expect(engineDestination()).toEqual({ id: studio.id, digest: target.digest, packageRevision: 2 });
-    expect(mutations).toEqual([]);
-    expect(ipc.invoke.mock.calls.some(call => call[0] === "extension_board")).toBe(false);
-  } finally {
-    clearEngineDestination();
-    setExtensionsPaused(false);
-    setPage(old);
-  }
+  const { mutations } = await mount([target]);
+  expect(host.querySelector(".xb-workflow")?.textContent).toContain("Workflow for new tasks");
+  expect(host.textContent).not.toContain("Team workspace");
+  expect(host.textContent).not.toContain("Automatic assignment");
+  expect(button("Open team workspace")).toBeUndefined();
+  expect(mutations).toEqual([]);
+  expect(ipc.invoke.mock.calls.some(call => call[0] === "extension_board")).toBe(false);
 });
 
 it("distinguishes keeping board tasks on disable from permanently detaching them on removal", async () => {
@@ -154,7 +133,7 @@ it("distinguishes keeping board tasks on disable from permanently detaching them
   const dialog = host.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Matching the assignee alone is never enough.");
   expect(dialog.textContent).toContain("The package cannot read them or your messages.");
-  expect(dialog.querySelector(".pkg-outcome")?.textContent).toContain("permanently disconnects its board, team plan and history, including pending work.");
+  expect(dialog.querySelector(".pkg-outcome")?.textContent).toContain("disconnects its board, including pending work.");
   button("Cancel").click();
   expect(mutations.map(m => m.action)).toEqual(["disable"]);
   expect(ipc.invoke.mock.calls.some(call => call[0] === "extension_board")).toBe(false);
