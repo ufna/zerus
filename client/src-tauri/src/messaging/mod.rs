@@ -59,6 +59,7 @@ enum Event {
     Control(collect::Control),
     Progress(progress::Request),
     Message {
+        russian: bool,
         album: Option<String>,
         photo: bool,
         date: i64,
@@ -86,7 +87,8 @@ enum InputFailure {
     Pending,
     // The local check failed before a native action could start.
     NotStarted(&'static str),
-    Refused(&'static str),
+    Refused(collect::Refusal),
+    Media(&'static str),
     Unknown(&'static str),
 }
 
@@ -373,6 +375,8 @@ struct Store {
     group_updates: std::collections::BTreeMap<i64, bool>,
     #[serde(skip)]
     progress_panels: VecDeque<progress::Panel>,
+    #[serde(skip)]
+    private_hint: Option<(Address, Instant)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<profile::Profile>,
     #[serde(default)]

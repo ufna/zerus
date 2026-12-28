@@ -363,9 +363,7 @@ impl Sessions for FakeHost {
             return Err(InputFailure::NotStarted(STALE));
         }
         if self.denied.get() {
-            return Err(InputFailure::Refused(
-                "Answer the pending request in Zerus first.",
-            ));
+            return Err(InputFailure::Refused(super::collect::Refusal::Attention));
         }
         assert_eq!(run, "run");
         let s = load(&self.file);
@@ -553,6 +551,7 @@ fn msg(id: i64, actor: i64, chat: i64) -> Incoming {
     Incoming {
         id,
         event: Some(Event::Message {
+            russian: false,
             album: None,
             photo: false,
             date: chrono::Utc::now().timestamp() + 1,
@@ -1379,6 +1378,7 @@ fn file_message(actor: i64, chat: i64, caption: &str) -> Incoming {
     Incoming {
         id: 10,
         event: Some(Event::Message {
+            russian: false,
             album: None,
             photo: false,
             date: chrono::Utc::now().timestamp() + 1,
@@ -1897,6 +1897,7 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     let pending = |chat, message| Incoming {
         id: 10,
         event: Some(Event::Message {
+            russian: false,
             album: None,
             photo: false,
             date: chrono::Utc::now().timestamp() + 1,
@@ -3114,6 +3115,7 @@ fn private_start_works_before_the_first_link_and_does_not_repeat_after_restart()
             bot: None,
             date: chrono::Utc::now().timestamp(),
             russian: false,
+            unlinked: None,
             help: false,
         })),
     };
@@ -3223,6 +3225,7 @@ fn only_the_owner_gets_private_destinations_and_only_five_active_chats() {
     let req = Request {
         actor: 7,
         date: 19,
+        unlinked: None,
         help: false,
         russian: false,
         bot: None,

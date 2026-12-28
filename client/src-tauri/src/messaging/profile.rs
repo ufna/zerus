@@ -67,6 +67,7 @@ pub(super) struct Request {
     pub date: i64,
     pub russian: bool,
     pub help: bool,
+    pub unlinked: Option<Address>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,6 +151,20 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             || request.date.abs_diff(now) > 600
         {
             return Ok(None);
+        }
+        if let Some(chat) = request.unlinked {
+            if account.owner.id != request.actor
+                || !chat.private()
+                || chat.group() != request.actor
+                || self.store.links.iter().any(|l| l.chat.id == chat)
+                || self.store.private_hint.is_some_and(|(address, at)| {
+                    address == chat && at.elapsed() < Duration::from_secs(5)
+                })
+            {
+                return Ok(None);
+            }
+            // One hint per burst, even when Telegram splits an album across polls.
+            self.store.private_hint = Some((chat, Instant::now()));
         }
         if account.owner.id == request.actor {
             return Ok(Some(Role::Owner));

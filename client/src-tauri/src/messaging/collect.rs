@@ -165,8 +165,63 @@ pub(super) enum ResultKind {
     Voice,
 }
 
+// Keep the durable result compatible with older clients. This optional
+// explanation is display-only, never authorization to replay a request.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) enum Refusal {
+    Terminal,
+    Attention,
+    Busy,
+    #[serde(other)]
+    Other,
+}
+
+impl Refusal {
+    pub(super) fn from_failure(detail: &str) -> Self {
+        // Older CLIs return stderr. Never forward a path, terminal row,
+        // provider output or other arbitrary text to a shared chat.
+        let reason = detail.trim().strip_prefix("hgs: ").unwrap_or(detail.trim());
+        let reason = reason
+            .strip_prefix("Message was not sent: ")
+            .unwrap_or(reason);
+        if reason.starts_with("terminal has a draft, dialog, or unrecognized prompt")
+            || reason.starts_with("the terminal kept redrawing")
+            || reason.starts_with("agent busy: terminal queue prompt")
+        {
+            Self::Terminal
+        } else if reason.starts_with("agent busy") || reason.starts_with("agent is busy") {
+            Self::Busy
+        } else if reason.starts_with("agent is waiting for input, approval")
+            || ["Codex", "Claude", "Kimi"].iter().any(|name| {
+                reason
+                    .strip_prefix(name)
+                    .is_some_and(|s| s.starts_with(" is waiting for "))
+            })
+        {
+            Self::Attention
+        } else {
+            Self::Other
+        }
+    }
+
+    pub(super) fn source(self) -> &'static str {
+        match self {
+            Self::Terminal => zerus_client_core::source!("Message not sent. Zerus could not verify an empty input line. Open Terminal, check for a draft or dialog, then resend here."),
+            Self::Attention => zerus_client_core::source!("Message not sent. Answer the pending request in Zerus, then resend here."),
+            Self::Busy => zerus_client_core::source!("Message not sent. The agent is busy. Resend when it is ready."),
+            Self::Other => zerus_client_core::source!("Zerus declined the message. Open the session and check Activity and Terminal before resending."),
+        }
+    }
+
+    pub(super) fn label(self) -> String {
+        render(&zerus_client_core::text::Text::new(self.source()))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refusal: Option<Refusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binding: Option<String>,
     chat: Address,
@@ -228,6 +283,16 @@ impl Store {
     }
 
     pub(super) fn receipt(&mut self, chat: Address, card: Option<i64>, result: ResultKind) {
+        self.receipt_with_reason(chat, card, result, None)
+    }
+
+    pub(super) fn receipt_with_reason(
+        &mut self,
+        chat: Address,
+        card: Option<i64>,
+        result: ResultKind,
+        refusal: Option<Refusal>,
+    ) {
         let Some(card) = card else { return };
         if self.receipts.len() >= MAX_INBOX {
             self.receipts.pop_front();
@@ -238,6 +303,7 @@ impl Store {
             .find(|l| l.chat.id == chat)
             .map(|l| l.key.clone());
         self.receipts.push_back(Receipt {
+            refusal,
             binding,
             chat,
             card,

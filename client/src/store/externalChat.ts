@@ -154,6 +154,10 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
 
 // Translate only known messages. An arbitrary IPC error may contain a credential.
 const commonErrors = [
+  trNoop("Message not sent. Zerus could not verify an empty input line. Open Terminal, check for a draft or dialog, then resend here."),
+  trNoop("Message not sent. Answer the pending request in Zerus, then resend here."),
+  trNoop("Message not sent. The agent is busy. Resend when it is ready."),
+  trNoop("Zerus declined the message. Open the session and check Activity and Terminal before resending."),
   trNoop("External Chat is active in another Zerus window."),
   trNoop("External Chat is unavailable for this agent."),
   trNoop("Resume this session before connecting an external chat."),

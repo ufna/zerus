@@ -94,7 +94,13 @@ class VoiceTerminal(native.StartupFixture):
     def test_detached_ordered_send_recovers_partial_rule_overwrite(self):
         self.check_detached_recovery("rule")
 
-    def check_detached_recovery(self, damage_type):
+    def test_direct_send_rechecks_after_server_diagnostic(self):
+        self.check_detached_recovery("rule", direct=True)
+
+    def test_direct_send_preserves_hidden_draft(self):
+        self.check_detached_recovery("full", direct=True)
+
+    def check_detached_recovery(self, damage_type, direct=False):
         self.enable_direct_fixture()
         self.launch_with_hook_trust()
         self.deliver_first()
@@ -156,6 +162,27 @@ class VoiceTerminal(native.StartupFixture):
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertEqual(field("window_height"), height)
         self.t("set-option", "-w", "-u", "-t", self.name, "window-size")
+        if direct:
+            # The ordinary External Chat transport has no desktop queue tick.
+            request.pop("only_when_idle")
+            request["request_id"] = str(uuid.uuid4())
+            result = subprocess.run(
+                [str(HGS), "send", self.name, "--json"], env=self.env,
+                input=json.dumps(request), text=True, capture_output=True, timeout=25,
+            )
+            if damage_type == "full":
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("draft", result.stderr)
+                self.until("uncovered draft", lambda: "UNSENT_DRAFT" in self.screen())
+                self.assertFalse(any(row["texts"][-1:] == [text] for row in self.server.requests))
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["status"], "submitted")
+                self.until("ordinary message", lambda: self.turn_completed(text))
+                self.assertEqual(sum(row["texts"][-1:] == [text] for row in self.server.requests), 1)
+            self.assertEqual(field("session_attached"), "0")
+            self.assertFalse(self.t("show-options", "-w", "-v", "-t", self.name, "window-size").strip())
+            return
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertFalse(any(row["texts"][-1:] == [text] for row in self.server.requests))
         if damage_type == "full":

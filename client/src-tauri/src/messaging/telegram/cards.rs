@@ -1,10 +1,10 @@
 //! Inline keyboards act on the bot's own progress message. The opaque ticket
 //! alone never conveys authority to another participant, group or topic.
-use super::super::progress::{Press, Request};
+use super::super::progress::{Action as Progress, Press, Request};
 use super::*;
 use crate::messaging::collect::{Action, Card, Control};
 
-fn russian(user: &Value) -> bool {
+pub(super) fn russian(user: &Value) -> bool {
     user["language_code"]
         .as_str()
         .is_some_and(|s| s.split('-').next() == Some("ru"))
@@ -43,16 +43,18 @@ pub(super) fn callback(query: &Value) -> Option<Event> {
     }
     let group = message["chat"]["id"].as_i64()?;
     let chat = if group >= 0 {
-        if group == 0
-            || message["chat"]["type"] != "private"
-            || query["from"]["id"] != group
-            || message["is_topic_message"] != true
-        {
+        if group == 0 || message["chat"]["type"] != "private" || query["from"]["id"] != group {
             return None;
         }
         Address::Private {
             owner: group,
-            thread: message["message_thread_id"].as_i64().filter(|v| *v > 1)?,
+            thread: if message["is_topic_message"] == true {
+                message["message_thread_id"].as_i64().filter(|v| *v > 1)?
+            } else if message["message_thread_id"].is_null() {
+                0
+            } else {
+                return None;
+            },
         }
     } else if message["is_topic_message"] == true {
         Address::Topic {
@@ -72,14 +74,18 @@ pub(super) fn callback(query: &Value) -> Option<Event> {
         {
             return None;
         }
-        let (scope, choice) = match verb {
-            "on" => (false, Some(true)),
-            "off" => (false, Some(false)),
-            "reset" => (false, None),
-            "all-on" => (true, Some(true)),
-            "all-off" => (true, Some(false)),
-            "all-reset" => (true, None),
-            _ => return None,
+        let change = |group, choice| Progress::Change { group, choice };
+        let action = match verb {
+            "on" => change(false, Some(true)),
+            "off" => change(false, Some(false)),
+            "reset" => change(false, None),
+            "all-on" => change(true, Some(true)),
+            "all-off" => change(true, Some(false)),
+            "all-reset" => change(true, None),
+            "prev" => Progress::Previous,
+            "next" => Progress::Next,
+            "back" => Progress::Back,
+            _ => Progress::Pick(verb.strip_prefix("pick")?.parse().ok()?),
         };
         return Some(Event::Progress(Request {
             chat,
@@ -92,12 +98,11 @@ pub(super) fn callback(query: &Value) -> Option<Event> {
                 id: query["id"].as_str()?.to_owned(),
                 ticket: ticket.into(),
                 author: bot["id"].as_i64()?,
-                group: scope,
-                choice,
+                action,
             }),
         }));
     }
-    if prefix != "z1" {
+    if prefix != "z1" || (chat.private() && chat.thread().is_none()) {
         return None;
     }
     Some(Event::Control(Control {

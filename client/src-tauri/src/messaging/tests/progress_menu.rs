@@ -54,6 +54,13 @@ fn tap(w: &mut Bot, action: &str) {
     send(w, data);
 }
 
+fn personal(thread: Option<i64>) -> Value {
+    let mut m = command(thread);
+    m["message"]["chat"] = json!({"type":"private","id":7});
+    m["message"]["text"] = json!("/progress");
+    m
+}
+
 fn setup() -> (tempfile::TempDir, Bot) {
     let (tmp, mut w) = fixture();
     w.store.recover();
@@ -276,4 +283,130 @@ fn a_failed_commit_cannot_acknowledge_or_edit_a_progress_card() {
     assert_eq!(w.tick(), Err(STATE));
     assert!(w.stopped && w.api.is_none());
     assert!(load(&old).group_updates.is_empty());
+}
+
+#[test]
+fn private_root_and_new_threads_pick_a_destination_without_routing_input() {
+    for thread in [None, Some(21)] {
+        let (_tmp, mut w) = setup();
+        let card = |w: &Bot| {
+            w.api
+                .as_ref()
+                .unwrap()
+                .cards
+                .borrow()
+                .last()
+                .unwrap()
+                .clone()
+        };
+        send(&mut w, personal(thread));
+        let (origin, id, first) = card(&w);
+        assert!(origin.private() && origin.thread() == thread);
+        assert!(first.link.is_none() && first.buttons.len() == 2);
+        assert!(first.buttons[0][0].0.contains("Forum"));
+        assert!(first.buttons[1][0].0.contains("First"));
+        assert!(!format!("{:?}", first.buttons).contains("binding"));
+        tap(&mut w, "pick0");
+        assert!(card(&w).2.text.contains("Forum\n\n"));
+        assert!(w.store.group_updates.is_empty());
+        tap(&mut w, "all-on");
+        assert!(load(&w.file).group_updates[&-17]);
+        tap(&mut w, "back");
+        tap(&mut w, "pick1");
+        assert!(card(&w).2.text.contains("First"));
+        assert!(card(&w).2.link.is_some());
+        tap(&mut w, "off");
+        assert_eq!(load(&w.file).links[0].update_override, Some(false));
+        tap(&mut w, "reset");
+        assert_eq!(load(&w.file).links[0].update_override, None);
+        assert!(w
+            .api
+            .as_ref()
+            .unwrap()
+            .cards
+            .borrow()
+            .iter()
+            .all(|(chat, mid, _)| *chat == origin && *mid == id));
+        assert!(w.host.deliveries.borrow().is_empty());
+    }
+}
+
+#[test]
+fn private_picker_pages_recheck_owner_thread_binding_and_target_on_each_tap() {
+    let (_tmp, mut w) = setup();
+    for n in 0..7 {
+        let mut extra = forum(-24 - n, Some("extra"));
+        extra.key = format!("forum-{n}");
+        extra.project = Some(format!("extra-{n}"));
+        extra.title = format!("Group {n}");
+        w.store.forums.push(extra);
+    }
+    let mut visitor = personal(Some(21));
+    visitor["message"]["chat"]["id"] = json!(9);
+    visitor["message"]["from"]["id"] = json!(9);
+    send(&mut w, visitor);
+    assert!(w.api.as_ref().unwrap().cards.borrow().is_empty());
+    send(&mut w, personal(Some(21)));
+    tap(&mut w, "next");
+    tap(&mut w, "prev");
+    tap(&mut w, "pick0");
+    let mut other = press(&w, "all-on");
+    other["callback_query"]["message"]["message_thread_id"] = json!(22);
+    send(&mut w, other);
+    assert!(w.store.group_updates.is_empty());
+    w.store.forums[0].key = "replaced".into();
+    tap(&mut w, "all-on");
+    assert!(w.store.group_updates.is_empty());
+    send(&mut w, personal(Some(21)));
+    tap(&mut w, "pick0");
+    w.store.links[0].chat.id = Address::Private {
+        owner: 7,
+        thread: 21,
+    };
+    w.store.links[0].chat.scope = Scope::Session;
+    tap(&mut w, "all-on");
+    assert!(w.store.group_updates.is_empty());
+}
+
+#[test]
+fn ordinary_unlinked_private_input_only_gets_guidance_and_does_not_download() {
+    let (_tmp, mut w) = setup();
+    for (i, thread) in [None, Some(21)].into_iter().enumerate() {
+        let mut u = personal(thread);
+        let m = &mut u["message"];
+        m.as_object_mut().unwrap().remove("text");
+        m["photo"] = json!([{"file_id":"fixture","width":40,"height":30,"file_size":42}]);
+        let event = telegram::decode(&u);
+        assert!(event.is_some());
+        w.api.as_ref().unwrap().incoming.replace(vec![Incoming {
+            id: 47 + 2 * i as i64,
+            event,
+        }]);
+        w.tick().unwrap();
+        let req = profile::Request {
+            actor: 7,
+            bot: None,
+            help: false,
+            date: 0,
+            russian: false,
+            unlinked: Some(Address::Private {
+                owner: 7,
+                thread: thread.unwrap_or(0),
+            }),
+        };
+        let menu = telegram::menu_body(&req, profile::Role::Owner, &w.store.links);
+        assert_eq!(menu["message_thread_id"].as_i64(), thread);
+        assert_eq!(menu["disable_notification"], true);
+        assert!(menu["text"].as_str().unwrap().contains("Nothing was sent"));
+        let followup = Incoming {
+            id: w.store.offset,
+            event: telegram::decode(&u),
+        };
+        w.api.as_ref().unwrap().incoming.replace(vec![followup]);
+        w.tick().unwrap();
+        assert_eq!(w.api.as_ref().unwrap().menus.borrow().len(), i + 1);
+    }
+    assert!(w.host.deliveries.borrow().is_empty());
+    assert!(w.api.as_ref().unwrap().downloads.borrow().is_empty());
+    assert!(w.store.links[0].inbox.is_empty());
 }

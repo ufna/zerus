@@ -42,7 +42,28 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             }) {
                 self.pin_access(i)?;
             }
-            match update.event {
+            // A new private thread has no implied destination. Drop its
+            // content before the owner-only menu and never download media.
+            let event = match update.event {
+                Some(Event::Message {
+                    chat,
+                    actor,
+                    date,
+                    russian,
+                    ..
+                }) if chat.private() && !self.store.links.iter().any(|l| l.chat.id == chat) => {
+                    Some(Event::Menu(profile::Request {
+                        actor,
+                        date,
+                        russian,
+                        bot: None,
+                        help: false,
+                        unlinked: Some(chat),
+                    }))
+                }
+                event => event,
+            };
+            match event {
                 Some(Event::Progress(request)) => {
                     // One local transaction commits both the choice and the
                     // polling offset before Telegram sees any acknowledgement.
@@ -136,6 +157,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     }
                 }
                 Some(Event::Message {
+                    russian: _,
                     date,
                     forward,
                     album,
@@ -453,18 +475,25 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             Ok(files) => self
                 .host
                 .deliver(A::ID, &link.id, &run, &text, files, request),
-            Err(error) => Err(InputFailure::Refused(error)),
+            Err(error) => Err(InputFailure::Media(error)),
         };
         if let Some(card) = card {
             self.store.take_receipt(chat, card)?;
             let kind = match &result {
                 Ok(_) => Some(collect::ResultKind::Accepted),
-                Err(InputFailure::Refused(_)) => Some(collect::ResultKind::Refused),
+                Err(InputFailure::Refused(_) | InputFailure::Media(_)) => {
+                    Some(collect::ResultKind::Refused)
+                }
                 Err(InputFailure::Unknown(_)) => Some(collect::ResultKind::Unknown),
                 Err(InputFailure::NotStarted(_) | InputFailure::Pending) => None,
             };
             if let Some(kind) = kind {
-                self.store.receipt(chat, Some(card), kind);
+                let refusal = match &result {
+                    Err(InputFailure::Refused(reason)) => Some(*reason),
+                    _ => None,
+                };
+                self.store
+                    .receipt_with_reason(chat, Some(card), kind, refusal);
             }
         }
         let link = &mut self.store.links[i];
@@ -510,12 +539,17 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             }
             Err(InputFailure::Refused(e)) => {
                 link.missed_notice = Some(Uuid::new_v4().to_string());
-                notice = Some(e);
+                notice = Some(e.label());
+                Some(e.source())
+            }
+            Err(InputFailure::Media(e)) => {
+                link.missed_notice = Some(Uuid::new_v4().to_string());
+                notice = Some(e.to_owned());
                 Some(e)
             }
             Err(InputFailure::Unknown(e)) => {
                 link.uncertain = true;
-                notice = Some(e);
+                notice = Some(e.to_owned());
                 Some(e)
             }
         };
@@ -531,7 +565,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     link.chat.id,
                     Part {
                         link: link.id.link(None).as_ref(),
-                        ..e.into()
+                        ..e.as_str().into()
                     },
                 )
                 .is_ok()

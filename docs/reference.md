@@ -3042,7 +3042,14 @@ projects** (off by default) or choose a project. A project can have its own
 rule even if it uses the shared group. Up to 64 project rules can be saved.
 Changing the destination or auto-export does not change this preference.
 
-The bot owner can send `/progress` in a linked group, forum topic or
+Send `/progress` directly to the bot or in a new private thread to pick a
+group or session. The owner sees six destinations at a time. Choosing one
+opens its settings in the same message. It does not connect the thread to
+that session. If the owner sends a message in an unlinked private thread,
+the bot offers recent chats where they can resend it. Zerus never guesses
+the destination or downloads attachments from that thread.
+
+The bot owner can also send `/progress` in a linked group, forum topic or
 private session topic. In a forum, use **Enable here** or **Disable here**
 for just that topic, or the group buttons for all current and future topics.
 Send `/progress` in General for the group controls alone. The bot edits
@@ -3688,7 +3695,13 @@ In tmux, Zerus grows a detached, automatically sized single-pane window
 by one row, up to 192 rows. It skips linked windows and remembers the last
 request on the pane to avoid repeated resizing. Other supported terminal
 hosts keep the fixed 80-row target. That check sends no input. The next
-check verifies the new frame and queue order before sending.
+queue check verifies the new frame and queue order before sending.
+An ordinary send to an idle direct Codex session, including a Telegram
+message, can request the same redraw once under its input lock. It must
+verify a fresh, stable empty composer before staging attachments or typing.
+If the composer remains blocked, Telegram asks the sender to check Terminal.
+A pending question calls for an answer in Zerus. An uncertain delivery
+still requires checking both chats before resending.
 
 **Ready** describes the agent's activity. **Waiting for Terminal** on a
 queued Codex message means the last check stopped before input. Use

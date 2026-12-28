@@ -329,6 +329,7 @@ fn the_private_menu_respects_guest_grants_project_moves_and_the_operator_identit
     let date = chrono::Utc::now().timestamp() + 2;
     let request = |actor| Request {
         actor,
+        unlinked: None,
         date,
         help: false,
         russian: false,

@@ -13,8 +13,7 @@ pub(super) fn parse(m: &Value, actor: i64) -> Option<Request> {
     let (verb, bot) = cmd
         .split_once('@')
         .map_or((cmd, None), |(v, b)| (v, Some(b.to_owned())));
-    let root_progress = verb == "/progress" && m["is_topic_message"] != true;
-    if !(matches!(verb, "/start" | "/help") || root_progress)
+    if !matches!(verb, "/start" | "/help")
         || bot.as_ref().is_some_and(|b| {
             b.len() > 64
                 || b.is_empty()
@@ -30,7 +29,8 @@ pub(super) fn parse(m: &Value, actor: i64) -> Option<Request> {
         russian: m["from"]["language_code"]
             .as_str()
             .is_some_and(|l| l.split('-').next() == Some("ru")),
-        help: verb == "/help" || root_progress,
+        help: verb == "/help",
+        unlinked: None,
     })
 }
 
@@ -38,7 +38,11 @@ pub(in crate::messaging) fn menu_body(req: &Request, role: Role, links: &[Bindin
     let ru = req.russian;
     let t = |msg| render_in(&msg, ru);
     let mut keys = Vec::new();
-    let mut lines = vec![t(text!("I connect Telegram with AI agents in Zerus ADE."))];
+    let mut lines = if req.unlinked.is_some() {
+        vec![t(text!("Nothing was sent. This thread is not connected to a session. Open a connected chat and resend your message there."))]
+    } else {
+        vec![t(text!("I connect Telegram with AI agents in Zerus ADE."))]
+    };
     if role == Role::Visitor {
         lines.push(t(text!("Send a task from your phone and get the result in the same chat. Install Zerus to connect your own agents, or ask the owner for access to an existing session.")));
         keys.push(json!([{"text":t(text!("Get started with Zerus")),"url":"https://zerus.dev/#download"}]));
@@ -50,7 +54,9 @@ pub(in crate::messaging) fn menu_body(req: &Request, role: Role, links: &[Bindin
             if count == 0 {
                 lines.push(t(text!("You own this bot. In Zerus, open a session and choose External Chat to connect a group or topic.")));
             } else {
-                lines.push(t(text!("You own this bot. Connected sessions: %1. Open a recent chat below or use External Chat in Zerus to manage access.",count.to_string())));
+                if req.unlinked.is_none() {
+                    lines.push(t(text!("You own this bot. Connected sessions: %1. Open a recent chat below or use External Chat in Zerus to manage access.",count.to_string())));
+                }
                 for link in active.take(5) {
                     let chat = &link.chat;
                     let name = chat
@@ -73,12 +79,19 @@ pub(in crate::messaging) fn menu_body(req: &Request, role: Role, links: &[Bindin
             lines.push(t(text!("Where you manage guests, reply to a person's message with /allow or /revoke. You and the bot must both be Telegram group administrators.")));
         }
         if role == Role::Owner {
-            lines.push(t(text!("Send /progress in a connected chat or topic to change progress updates. Send it in General to manage the whole group.")));
+            lines.push(t(text!("Send /progress here to choose a group or session. In a connected topic, /progress opens its settings.")));
         }
         keys.push(json!([{"text":t(text!("Zerus guide")),"url":"https://github.com/ufna/zerus/blob/main/docs/reference.md#telegram-and-external-chat"},{"text":"zerus.dev","url":"https://zerus.dev/"}]));
     }
-    json!({"chat_id":req.actor,"text":lines.join("\n\n"),"link_preview_options":{"is_disabled":true},
-        "reply_markup":{"inline_keyboard":keys}})
+    let body = json!({"chat_id":req.actor,"text":lines.join("\n\n"),"link_preview_options":{"is_disabled":true},
+        "reply_markup":{"inline_keyboard":keys}});
+    if let Some(chat) = req.unlinked {
+        let mut body = address(chat, body);
+        body["disable_notification"] = json!(true);
+        body
+    } else {
+        body
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -315,6 +328,7 @@ mod tests {
             Some(Event::Menu(Request {
                 actor: 9,
                 russian: true,
+                unlinked: None,
                 help: false,
                 ..
             }))
@@ -428,6 +442,7 @@ mod tests {
             date: 17,
             bot: None,
             help: true,
+            unlinked: None,
             russian: false,
         };
         for role in [Role::Manager, Role::Member, Role::Visitor, Role::Owner] {
