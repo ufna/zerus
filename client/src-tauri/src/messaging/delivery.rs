@@ -183,11 +183,19 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 self.persist()?;
                 dirty = false;
                 self.activation.check()?;
-                let _ = self
-                    .api
-                    .as_ref()
-                    .ok_or(LOCKED)?
-                    .post(chat, text.as_str().into());
+                let visit = self
+                    .store
+                    .links
+                    .iter()
+                    .find(|l| l.chat.id == chat && !l.paused)
+                    .and_then(|l| l.id.link(None));
+                let _ = self.api.as_ref().ok_or(LOCKED)?.post(
+                    chat,
+                    Part {
+                        link: visit.as_ref(),
+                        ..text.as_str().into()
+                    },
+                );
                 drained &= updates.peek().is_none();
                 break;
             }
@@ -506,7 +514,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 .api
                 .as_ref()
                 .ok_or(LOCKED)?
-                .post(link.chat.id, e.into())
+                .post(
+                    link.chat.id,
+                    Part {
+                        link: link.id.link(None).as_ref(),
+                        ..e.into()
+                    },
+                )
                 .is_ok()
                 && link.missed_notice != previous_notice
             {
@@ -675,7 +689,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                         let id = *link.draft.id.get_or_insert_with(|| {
                             ((Uuid::new_v4().as_u128() as u32) & 0x7fff_ffff).max(1)
                         });
-                        api.draft(link.chat.id, id, &preview.text)
+                        api.draft(link.chat.id, id, &preview.text, link.id.link(None).as_ref())
                     } else if let Some(prompt) = link
                         .draft
                         .prompt
@@ -720,6 +734,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             link.progress = None;
         }
         let Some(activity::Publication {
+            seq,
             text,
             digest,
             files,
@@ -760,6 +775,8 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     file_digest = hashes;
                     let first = if batch.is_empty() {
                         "Zerus could not send this attachment. Check the original file in Activity."
+                    } else if sent == 0 && batch.len() > 1 {
+                        api.album_caption(rest)
                     } else if sent == 0 {
                         api.caption(rest)
                     } else {
@@ -816,7 +833,11 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
 
         let link = &mut self.store.links[i];
         let api = self.api.as_ref().ok_or(LOCKED)?;
+        let visit = link
+            .id
+            .link(seq.map(|n| (link.id.selection.run.as_str(), n)));
         let part = Part {
+            link: visit.as_ref(),
             text: first,
             heading: heading && start == 0 && file_index == 0,
             update,
@@ -827,7 +848,14 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 .map(|target| (first.len(), target))
         } else if file_index < count {
             // A notice advances just that file, not the caption.
-            api.post(link.chat.id, first.into()).map(|_| (0, None))
+            api.post(
+                link.chat.id,
+                Part {
+                    link: visit.as_ref(),
+                    ..first.into()
+                },
+            )
+            .map(|_| (0, None))
         } else if capture {
             api.post_prompt(link.chat.id, part)
         } else {

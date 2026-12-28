@@ -43,3 +43,11 @@ it("finds the top saved row's journal seq and the nearest surviving row at or be
   expect(activityNearestRow(events, rows, undefined)).toBeUndefined();
   expect(activityNearestRow([], [], 50)).toBeUndefined();
 });
+
+it("a link can only focus its exact journal row, including a merged display identity", async () => {
+  const { exactActivityRow } = await import("./activity-position");
+  const events = [{ seq: 41, activity_display_key: "shown" }, { seq: 42, activity_display_key: "merged" }];
+  expect(exactActivityRow(events, ["item-shown","item-merged"], 42)).toBe("item-merged");
+  expect(exactActivityRow(events, ["item-shown"], 42)).toBeUndefined();
+  expect(exactActivityRow(events, ["item-shown","item-merged"], 43)).toBeUndefined();
+});

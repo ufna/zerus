@@ -747,6 +747,15 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     return index;
   };
 
+  // One bounded durable-ID bucket per known computer. Never fall back
+  // to a label match or materialize the complete catalog for an OS link.
+  const visitCandidates = (computer: string, session: string) => {
+    const ids = members.get(String(computer) + "\n" + session) ?? [];
+    if (ids.length > 32) return [];
+    return ids.map(id => catalog.rows[id]).filter(row => row && !row.archiveId
+      && row.state !== "archived" && row.sessionId === session && row.computer === computer);
+  };
+
   function setTerminalParent(child: Session, parent: Session | null) {
     const row = catalog.rows[child.key];
     if (!row?.discovered || row.discovered.id !== child.discovered?.id || row.discovered.machine !== child.discovered.machine) return false;
@@ -756,11 +765,11 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     return true;
   }
 
-  return { catalog, setTerminalParent, orderChange, lookupParent: parents.lookup, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests, restoreGit: git.restore };
+  return { catalog, setTerminalParent, orderChange, lookupParent: parents.lookup, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, visitCandidates, sessionRowId, gitInterests: git.interests, restoreGit: git.restore };
 }
 
 /** The app's catalog. Tests build their own with `createCatalog`. */
-export const { catalog, setTerminalParent, orderChange, lookupParent, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests, restoreGit } = createCatalog(appMarks, applyMachines);
+export const { catalog, setTerminalParent, orderChange, lookupParent, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, visitCandidates, sessionRowId, gitInterests, restoreGit } = createCatalog(appMarks, applyMachines);
 
 // Membership changes replace order. Existing rows reconcile in place, so
 // consumers still get reactive rows without a signal per array slot and id.

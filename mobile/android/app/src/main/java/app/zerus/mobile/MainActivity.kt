@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
         RecordingKeys.Result.Pass -> super.dispatchKeyEvent(event)
     }
     private var invitation by mutableStateOf<PairingInvite?>(null)
+    private var sessionVisit: SessionVisit? = null
     private var updateRequest by mutableIntStateOf(0)
     private val requestNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) SessionNotifications.initialize(this)
@@ -173,6 +174,13 @@ class MainActivity : ComponentActivity() {
     }
     override fun onNewIntent(intent: Intent) { sanitizeLaunchIntent(intent); super.onNewIntent(intent); setIntent(intent); readIntent(intent) }
     private fun sanitizeLaunchIntent(intent: Intent) {
+        sessionVisit = null
+        if (intent.data?.scheme == "zerus" && intent.data?.host == "open") {
+            if (intent.action == Intent.ACTION_VIEW) sessionVisit = SessionVisit.parse(intent.data.toString())
+            intent.data = null
+            intent.replaceExtras(Bundle())
+            return
+        }
         intent.data?.toString()?.let { PairingInvite.parse(it) }?.let { invitation = it }
         intent.data = null
         // Analytics lifecycle must never see pairing URIs or campaign/referrer extras.
@@ -182,6 +190,12 @@ class MainActivity : ComponentActivity() {
         intent.replaceExtras(retained)
     }
     private fun readIntent(intent: Intent) {
+        sessionVisit?.let { visit ->
+            sessionVisit = null
+            model.restoreActivityChat(null)
+            model.openFromLink(visit)
+            return
+        }
         if (invitation != null || intent.hasExtra("session") || intent.getBooleanExtra("open_updates", false))
             model.restoreActivityChat(null)
         if(intent.getBooleanExtra("open_updates", false)) { updateRequest++;intent.removeExtra("open_updates") }

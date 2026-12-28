@@ -14,6 +14,7 @@ impl Batch {
         match self.phase {
             Phase::Overflow(_) => {
                 return Card {
+                    link: None,
                     reply_to: Some(self.anchor),
                     text: ResultKind::TooLarge.label(),
                     buttons: vec![],
@@ -87,6 +88,7 @@ impl Batch {
             _ => {}
         }
         Card {
+            link: None,
             reply_to: (self.anchor > 0).then_some(self.anchor),
             text: lines.join("\n"),
             buttons,
@@ -152,6 +154,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         for i in 0..self.store.links.len() {
             let chat = self.store.links[i].chat.id;
             for j in 0..self.store.links[i].batches.len() {
+                let visit = self.store.links[i].id.link(None);
                 let b = &mut self.store.links[i].batches[j];
                 if b.next_edit > at {
                     continue;
@@ -160,7 +163,8 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 if id.is_none() && b.attempted {
                     continue;
                 }
-                let card = b.view(at);
+                let mut card = b.view(at);
+                card.link = visit;
                 if b.shown.as_ref() == Some(&card) {
                     continue;
                 }
@@ -238,6 +242,12 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 }
             } else {
                 let card = Card {
+                    link: self
+                        .store
+                        .links
+                        .iter()
+                        .find(|l| l.chat.id == r.chat && Some(&l.key) == r.binding.as_ref())
+                        .and_then(|l| l.id.link(None)),
                     reply_to: None,
                     text: r.result.label(),
                     buttons: vec![],

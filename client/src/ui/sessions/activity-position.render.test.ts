@@ -4,6 +4,8 @@ import { batch, createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import type { ActivityEvent, CardView, ComposerView, QuestionView } from "../../types";
 import questionCards from "../../../fixtures/question-card-v1.json";
+import * as ui from "../../store/ui";
+import { setLinkedPosition } from "../../store/linkedPosition";
 import { composer } from "../../store/composer";
 import type { ActivitySource } from "../../store/activitySource";
 import { restoreSettings, setSetting } from "../../store/settings";
@@ -688,4 +690,21 @@ it("keeps the playable voice card while recognition finishes and the terminal re
   view.host.querySelector<HTMLButtonElement>(".vm-tbtn")!.click();
   await settle();
   expect(view.host.querySelector(".vm-text")?.textContent).toBe("Go ahead");
+});
+
+it("reveals the exact linked row in a live source supplied by SessionDetail", async () => {
+  const view = mount();
+  await settle();
+  const key = view.target();
+  vi.spyOn(ui, "selected").mockReturnValue({ key, runId: "run", conversationId: "conversation", state: "running" } as Session);
+  try {
+    setLinkedPosition({ key, run: "run", conversation: "conversation", seq: 5, expires: Date.now() + 15000 });
+    await settle();
+    expect(view.host.querySelector(".act-own-highlight")?.textContent).toContain("Reply 5");
+    expect(following()).toBe(false);
+    expect(view.loadOlder).not.toHaveBeenCalled();
+    setLinkedPosition({ key, run: "other", conversation: "conversation", seq: 9, expires: Date.now() + 15000 });
+    await settle();
+    expect(view.host.querySelector(".act-own-highlight")?.textContent).toContain("Reply 5");
+  } finally { setLinkedPosition(undefined); }
 });

@@ -265,7 +265,12 @@ pub(super) fn render(
     } else {
         out.push(source);
     }
-    // Expanding tabs in indented blocks can grow the rendered message.
+    // Expanding tabs in indented blocks can grow a fitted caption.
+    // Preserve all source text and leave room for the album link.
+    if out.units > limit && part.text.encode_utf16().count() <= limit {
+        out = Formatted::default();
+        out.push(part.text);
+    }
     if out.units > limit || (out.text.trim().is_empty() && !part.text.trim().is_empty()) {
         return Err(PostFailure::Rejected(INVALID_ENTITIES, 60));
     }
@@ -290,6 +295,7 @@ mod tests {
     #[test]
     fn progress_uses_italics_only_for_explicit_emphasis_outside_code() {
         let out = render(Part {
+            link: None,
             text: "A _D `a_b` **B**_\n\n```rust\n*x*\n```\n🚀",
             heading: false,
             update: true,

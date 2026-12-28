@@ -55,6 +55,7 @@ pub(super) struct Control {
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct Card {
+    pub link: Option<crate::session_link::SessionLink>,
     pub reply_to: Option<i64>,
     pub text: String,
     pub buttons: Vec<Vec<(String, String)>>,
@@ -166,6 +167,8 @@ pub(super) enum ResultKind {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<String>,
     chat: Address,
     pub card: i64,
     pub result: ResultKind,
@@ -229,7 +232,13 @@ impl Store {
         if self.receipts.len() >= MAX_INBOX {
             self.receipts.pop_front();
         }
+        let binding = self
+            .links
+            .iter()
+            .find(|l| l.chat.id == chat)
+            .map(|l| l.key.clone());
         self.receipts.push_back(Receipt {
+            binding,
             chat,
             card,
             result,

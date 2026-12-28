@@ -1222,6 +1222,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     var receiptFlights by mutableStateOf<Set<String>>(emptySet()); private set
     var notifications by mutableStateOf(store.notificationEnabled()); private set
     var pushStatuses by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    private var pendingVisit: SessionVisit? = null
     private var pendingNotification: Triple<String, String, String>? = null
     private var restoredChat: String? = null
     internal fun restoreActivityChat(token: String?) {
@@ -1290,7 +1291,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 storageReady = true
                 // Select in the same main-thread turn that publishes the index.
                 // Background unread decoration may immediately replace that list.
-                if (installIndex && restored != null && restoredChat == token && pendingNotification == null &&
+                if (installIndex && restored != null && restoredChat == token && pendingNotification == null && pendingVisit == null &&
                     selected == null && navigationId == 0L) {
                     open(restored)
                 }
@@ -3035,6 +3036,14 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             watchHistoryHeads()
             selectedProject?.let { chosen -> selectedProject = projects.find { it.key == chosen.key } ?: chosen }
             sessionProjectScope?.let { chosen -> sessionProjectScope = projects.find { it.key == chosen.key } ?: chosen }
+            if (connections == originalConnections && catalogGate.owns(operation.id)) {
+                pendingVisit?.let { visit ->
+                    pendingVisit = null
+                    val destination = visit.resolve(newSessions, newMachines)
+                    if (destination == null) error = "This session is unavailable. Check the connection to its computer."
+                    else open(destination)
+                }
+            }
             pendingNotification?.let { (connection, computer, name) ->
                 newSessions.find { it.target.connectionId == connection && it.target.computerId == computer && it.target.session == name && it.target.archiveId.isBlank() }?.let {
                     pendingNotification = null; open(it)
@@ -3413,6 +3422,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     fun openProject(project: ProjectSummary) { selectedProject = project }
     fun clearProject() { selectedProject = null }
     fun open(session: Session, preserveProject: Boolean = false) {
+        pendingVisit = null
         RelayReadTiming.point(RelayReadTiming.Stage.OpenConversation)
         contextNotice="";actionResultNotice="";firstUnreadEventId="";unreadBoundaryCaptured=false;restoreHistoryAttempt="";pendingHistoryPosition="";pendingHistoryPublication="";lastHistoryObservation=0L;lastHistoryReadCompletedAt=0L
         hasOlder=false;hasNewer=false;historyEpoch="";historyIndexing=false;historyComplete=false;olderError="";lastHistoryWasLatest=false
@@ -3531,7 +3541,25 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             else -> inspectAgent(target, pending.agentId)
         }
     }
+    internal fun openFromLink(visit: SessionVisit) {
+        pendingNotification = null
+        if (demo || connections.isEmpty()) {
+            error = "Connect this phone to the session's computer first."
+            return
+        }
+        pendingVisit = visit
+        refresh()
+        viewModelScope.launch {
+            delay(15000)
+            if (pendingVisit === visit) {
+                pendingVisit = null
+                error = "This session is unavailable. Check the connection to its computer."
+            }
+        }
+    }
+
     fun openFromNotification(connection: String, computer: String, session: String) {
+        pendingVisit = null
         pendingNotification = Triple(connection, computer, session); refresh()
     }
     private fun cancelDetail() {
@@ -3555,6 +3583,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun returnToList() { parentSelection = null; back() }
     fun back() {
+        pendingVisit = null
         if(selected?.target?.agentId?.isNotBlank() == true && parentSelection != null) { val parent=parentSelection!!;parentSelection=null;open(parent,true);return }
         cancelCompactContinuation(); clearExpectation = null
         flushDrafts()

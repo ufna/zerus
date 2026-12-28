@@ -25,6 +25,7 @@ struct FakeAdapter {
     disable_on_poll: Option<Arc<AtomicU64>>,
     pending_failed: Cell<bool>,
     sent: RefCell<Vec<(i64, String)>>,
+    visits: RefCell<Vec<Option<String>>>,
     drafts: RefCell<Vec<(Address, u32, String)>>,
     previews: RefCell<Vec<(Address, i64, Option<String>)>>,
     topics: RefCell<Vec<(i64, String)>>,
@@ -154,7 +155,13 @@ impl Adapter for FakeAdapter {
             .unwrap()
             .caption(text)
     }
-    fn draft(&self, chat: Address, id: u32, text: &str) -> std::result::Result<(), PostFailure> {
+    fn draft(
+        &self,
+        chat: Address,
+        id: u32,
+        text: &str,
+        _link: Option<&crate::session_link::SessionLink>,
+    ) -> std::result::Result<(), PostFailure> {
         self.drafts.borrow_mut().push((chat, id, text.into()));
         if self.lost_ack.get() {
             Err(PostFailure::Unknown(UNAVAILABLE))
@@ -169,6 +176,7 @@ impl Adapter for FakeAdapter {
         if self.rate_limit.get() {
             return Err(PostFailure::Rejected("limited", 30));
         }
+        self.visits.borrow_mut().push(part.link.map(|l| l.url()));
         self.sent.borrow_mut().push((id.group(), text.into()));
         if self.lost_ack.get() {
             return Err(PostFailure::Unknown(UNAVAILABLE));
@@ -1629,6 +1637,27 @@ fn list_badges_exposes_only_bound_session_identity_and_chat_label() {
 fn reply_page(text: &str) -> serde_json::Value {
     json!({"agent":"codex","cursor":1,"events":[
         {"run_id":"run","type":"Stop","seq":1,"message_text":text}]})
+}
+
+#[test]
+fn a_split_reply_uses_the_same_exact_visible_journal_address_on_every_part() {
+    let (_temp, mut w) = fixture();
+    let id = &mut w.store.links[0].id;
+    id.machine = "22222222-2222-4333-8444-555555555555".into();
+    id.selection.session = "11111111-2222-4333-8444-555555555555".into();
+    let expected = id.link(Some(("run", 42))).unwrap().url();
+    w.api.as_ref().unwrap().split.set(true);
+    w.host
+        .page
+        .replace(Some(json!({"agent":"codex","cursor":57,"events":[
+        {"run_id":"run","type":"Stop","seq":42,"message_text":"12345678"}]})));
+    w.tick().unwrap();
+    w.tick().unwrap();
+    let api = w.api.as_ref().unwrap();
+    assert_eq!(
+        *api.visits.borrow(),
+        vec![Some(expected.clone()), Some(expected)]
+    );
 }
 
 #[test]

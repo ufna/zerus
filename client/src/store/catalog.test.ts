@@ -628,6 +628,21 @@ describe("setDraftKeys", () => {
     });
   });
 
+  it("resolves session links through the live machine index and drops removed rows", () => {
+    createRoot((dispose) => {
+      const session_id = "3f2a9c1d-6b7e-4c2a-9d1f-0a1b2c3d4e5f";
+      const { catalog, applyBatch, visitCandidates } = createCatalog();
+      const session = row("run:a", "claude/p/a", { session_id, conversation_id: "conv" }, "mac");
+      applyBatch(batchOf({ replaces: [{ computer: "mac", rows: [session] }] }));
+      expect(visitCandidates("mac", session_id)[0]).toBe(catalog.rows[rowId("mac", "run:a")]);
+      expect(visitCandidates("mac", session_id)[0].conversationId).toBe("conv");
+      expect(visitCandidates("lab", session_id)).toEqual([]);
+      applyBatch(batchOf({ replaces: [{ computer: "mac", rows: [] }] }));
+      expect(visitCandidates("mac", session_id)).toEqual([]);
+      dispose();
+    });
+  });
+
   // zerus-ucck P2c-2: a row with a durable ID is marked by its ID key, and by a
   // draft still under its name key until its composer moves it.
   it("marks a row with a session ID by either of its keys", () => {

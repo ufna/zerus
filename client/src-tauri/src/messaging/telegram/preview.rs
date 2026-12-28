@@ -58,6 +58,7 @@ fn append(body: &mut Value, text: &str) -> std::result::Result<(), PostFailure> 
     };
     let rendered = format::render(
         Part {
+            link: None,
             text: snippet,
             heading: true,
             update: true,

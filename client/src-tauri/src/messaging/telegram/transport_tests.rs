@@ -352,6 +352,7 @@ fn owner_label_and_formatted_body_stay_bold_in_both_languages() {
         let text = format!("👤 {label}\nПривет! 👋");
         let formatted = format!("👤 {label}\n**body**");
         let owner = Part {
+            link: None,
             text: &text,
             heading: true,
             update: false,
@@ -361,6 +362,7 @@ fn owner_label_and_formatted_body_stay_bold_in_both_languages() {
             api.post(
                 Address::Group(-5),
                 Part {
+                    link: None,
                     text: &formatted,
                     heading: true,
                     update: false,
@@ -622,6 +624,7 @@ fn one_silent_topic_card_is_edited_acknowledged_and_deleted() {
     };
     assert!(matches!(c.action, Action::Hold) && c.chat == chat && c.actor == 7 && c.message == 50);
     let card = Card {
+        link: None,
         reply_to: Some(49),
         text: "Collecting".into(),
         buttons: vec![vec![("Hold".into(), format!("z1:{ticket}:hold"))]],
@@ -633,6 +636,7 @@ fn one_silent_topic_card_is_edited_acknowledged_and_deleted() {
             chat,
             Some(50),
             &Card {
+                link: None,
                 reply_to: None,
                 text: "Done".into(),
                 buttons: vec![]
@@ -657,6 +661,15 @@ fn only_direct_collect_commands_are_controls() {
 fn album_is_one_multipart_with_one_heading_in_the_right_topic() {
     for reject_photo in [false, true] {
         let (listener, api) = loopback();
+        let link = crate::session_link::SessionLink::new(
+            "22222222-2222-4333-8444-555555555555",
+            "11111111-2222-4333-8444-555555555555",
+            "conversation",
+            None,
+        )
+        .unwrap();
+        let expected = link.url();
+        let label = visit_label();
         let server = std::thread::spawn(move || {
             let reply = json!({"ok":true,"result":[
                 {"message_id":12,"media_group_id":"x","chat":{"id":-5},"message_thread_id":22},
@@ -678,12 +691,16 @@ fn album_is_one_multipart_with_one_heading_in_the_right_topic() {
                 .next()
                 .unwrap();
             let media: Value = serde_json::from_str(data).unwrap();
-            assert_eq!(media[0]["caption"], "👤 You via Zerus\nPhotos");
+            assert_eq!(
+                media[0]["caption"],
+                format!("👤 You via Zerus\nPhotos\n\n{label}")
+            );
             assert_eq!(
                 media[0]["caption_entities"],
                 json!([
                     {"type":"bold","offset":3,"length":13},
-                    {"type":"text_link","offset":17,"length":6,"url":"https://example.test/photos"}
+                    {"type":"text_link","offset":17,"length":6,"url":"https://example.test/photos"},
+                    {"type":"text_link","offset":25,"length":label.encode_utf16().count(),"url":expected}
                 ])
             );
             assert!(media[1]["caption"].is_null());
@@ -710,6 +727,7 @@ fn album_is_one_multipart_with_one_heading_in_the_right_topic() {
                 },
                 &files,
                 Part {
+                    link: Some(&link),
                     text: "👤 You via Zerus\n[Photos](https://example.test/photos)",
                     heading: true,
                     update: false
@@ -941,6 +959,14 @@ fn upgrade_requires_every_profile_field_to_be_empty_before_writing() {
 #[test]
 fn owner_private_topic_round_trip_and_group_notifications_on_the_wire() {
     let (listener, api) = loopback();
+    let link = crate::session_link::SessionLink::new(
+        "22222222-2222-4333-8444-555555555555",
+        "11111111-2222-4333-8444-555555555555",
+        "conversation",
+        None,
+    )
+    .unwrap();
+    let expected = link.url();
     let server = std::thread::spawn(move || {
         let body = |method: &str, status, response: Value| -> Value {
             let request = exchange(
@@ -969,6 +995,14 @@ fn owner_private_topic_round_trip_and_group_notifications_on_the_wire() {
             assert_eq!(request["chat_id"], 7);
             assert_eq!(request["message_thread_id"], 42);
             assert_eq!(request["draft_id"], 11);
+            if rich {
+                let draft = request["rich_message"]["markdown"].as_str().unwrap();
+                assert!(draft.ends_with(&format!("]({expected})")));
+                assert!(draft.encode_utf16().count() <= 4096);
+            } else {
+                assert_eq!(request["entities"][0]["url"], expected);
+                assert!(request["text"].as_str().unwrap().encode_utf16().count() <= 4096);
+            }
             assert!(request["can_stop"].is_null());
         }
         let final_reply = body(
@@ -993,19 +1027,21 @@ fn owner_private_topic_round_trip_and_group_notifications_on_the_wire() {
     };
     api.check_forum(7).unwrap();
     assert_eq!(api.create_topic(7, "Design: Review").unwrap(), 42);
-    assert!(api.draft(chat, 11, "First").is_ok());
-    assert!(api.draft(chat, 11, "Second").is_ok());
+    for text in ["🚀".repeat(2200), "Second".repeat(700)] {
+        assert!(api.draft(chat, 11, &text, Some(&link)).is_ok());
+    }
     assert!(api.post(chat, "**Done**".into()).is_ok());
     let group = Address::Topic {
         group: -5,
         thread: 19,
     };
-    assert!(api.draft(group, 11, "Never in group").is_err());
+    assert!(api.draft(group, 11, "Never in group", None).is_err());
     for heading in [true, false] {
         assert!(api
             .post(
                 group,
                 Part {
+                    link: None,
                     text: "Step",
                     heading,
                     update: true
@@ -1142,6 +1178,7 @@ fn inline_progress_only_edits_verified_text_rich_and_media_prompts_then_sends_a_
         ("👤 You\n📷", true),
     ] {
         let part = Part {
+            link: None,
             text,
             heading: true,
             update: false,
@@ -1166,5 +1203,100 @@ fn inline_progress_only_edits_verified_text_rich_and_media_prompts_then_sends_a_
         }
     }
     assert!(api.post(group, "All done".into()).is_ok());
+    server.join().unwrap();
+}
+
+#[test]
+fn links_survive_plain_rich_silent_and_edited_messages_and_card_controls() {
+    let (listener, api) = loopback();
+    let link = crate::session_link::SessionLink::new(
+        "22222222-2222-4333-8444-555555555555",
+        "11111111-2222-4333-8444-555555555555",
+        "conversation",
+        Some(("run", 42)),
+    )
+    .unwrap();
+    let expected = link.url();
+    let server = std::thread::spawn(move || {
+        let ok = br#"{"ok":true,"result":{"message_id":12,"chat":{"id":-5}}}"#;
+        for (i, method) in [
+            "sendMessage",
+            "editMessageText",
+            "sendRichMessage",
+            "sendMessage",
+            "sendMessage",
+            "sendDocument",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bytes = exchange(&listener, &format!("POST /bot1:fixture/{method}"), 200, ok);
+            if i == 5 {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(text.contains("name=\"reply_markup\""));
+                assert!(text.contains(&expected));
+                continue;
+            }
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            let rows = request["reply_markup"]["inline_keyboard"]
+                .as_array()
+                .unwrap();
+            assert_eq!(rows.last().unwrap()[0]["url"], expected);
+            if i == 4 {
+                assert_eq!(rows[0][0]["callback_data"], "cancel");
+            }
+            if i == 3 {
+                assert_eq!(request["disable_notification"], true);
+            }
+            if i == 2 {
+                assert!(request["disable_notification"].is_null());
+            }
+        }
+    });
+    let chat = Address::Group(-5);
+    let part = Part {
+        text: "👤 You via Zerus\nHi",
+        link: Some(&link),
+        update: false,
+        heading: true,
+    };
+    let (_, prompt) = api.post_prompt(chat, part).unwrap();
+    api.edit_prompt(&prompt.unwrap(), Some("progress")).unwrap();
+    api.post(
+        chat,
+        Part {
+            text: "**reply**",
+            heading: false,
+            ..part
+        },
+    )
+    .unwrap();
+    api.post(
+        chat,
+        Part {
+            text: "status",
+            update: true,
+            ..part
+        },
+    )
+    .unwrap();
+    api.card(
+        chat,
+        None,
+        &crate::messaging::collect::Card {
+            link: Some(link.clone()),
+            reply_to: Some(2),
+            text: "Queued".into(),
+            buttons: vec![vec![("Cancel".into(), "cancel".into())]],
+        },
+    )
+    .unwrap();
+    let file = Attachment {
+        name: "file.txt".into(),
+        mime: "text/plain".into(),
+        bytes: vec![1, 2].into(),
+        reference: String::new(),
+    };
+    api.post_files(chat, &[file], part).unwrap();
     server.join().unwrap();
 }

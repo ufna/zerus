@@ -1,3 +1,4 @@
+import { startSessionLinks } from "./store/sessionLinks";
 import { startExtensionReviewLinks } from "./extensions/reviewLinks";
 import { importLocalFavorites } from "./store/importLocalFavorites";
 import { showQtUpgradeNotice } from "./store/qtUpgrade";
@@ -131,7 +132,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
   ];
   onMount(() => {
     void agyPreview.probe();
-    const off = [startExtensionReviewLinks(), installShortcutRouter(), ...commands.map(([id, run]) => onCommand(id, run)), installWindowCommands()];
+    const off = [startSessionLinks(), startExtensionReviewLinks(), installShortcutRouter(), ...commands.map(([id, run]) => onCommand(id, run)), installWindowCommands()];
     onCleanup(() => off.forEach((undo) => undo()));
   });
   return (

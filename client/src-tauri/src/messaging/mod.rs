@@ -88,6 +88,7 @@ enum InputFailure {
     Unknown(&'static str),
 }
 
+#[cfg_attr(test, derive(Debug))]
 enum PostFailure {
     Rejected(&'static str, i64),
     Unknown(&'static str),
@@ -158,6 +159,7 @@ trait Messenger: Adapter + Clone + Send + 'static {
 /// keeps its style across parts. Never infer either from the message body.
 #[derive(Clone, Copy)]
 struct Part<'a> {
+    link: Option<&'a crate::session_link::SessionLink>,
     text: &'a str,
     heading: bool,
     update: bool,
@@ -166,6 +168,7 @@ struct Part<'a> {
 impl<'a> From<&'a str> for Part<'a> {
     fn from(text: &'a str) -> Self {
         Self {
+            link: None,
             text,
             heading: false,
             update: false,
@@ -198,6 +201,9 @@ trait Adapter {
     fn deferred_download(&self, file: RemoteFile) -> voice::Download;
     fn download(&self, file: &RemoteFile) -> Result<Attachment>;
     fn caption<'a>(&self, text: &'a str) -> &'a str;
+    fn album_caption<'a>(&self, text: &'a str) -> &'a str {
+        self.caption(text)
+    }
     /// Maximum contiguous media of this type in one provider request.
     fn album_limit(file: &Attachment) -> usize;
     fn post_files(
@@ -218,7 +224,13 @@ trait Adapter {
         preview: Option<&str>,
     ) -> std::result::Result<(), PostFailure>;
     /// A preview can expire or fail without touching durable sends.
-    fn draft(&self, chat: Address, id: u32, text: &str) -> std::result::Result<(), PostFailure>;
+    fn draft(
+        &self,
+        chat: Address,
+        id: u32,
+        text: &str,
+        link: Option<&crate::session_link::SessionLink>,
+    ) -> std::result::Result<(), PostFailure>;
     /// Number of source bytes confirmed, including a shorter plain-text fallback.
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
     fn request_user(&self, owner: i64, request: i32) -> Result<()>;

@@ -97,6 +97,11 @@ impl Telegram {
             })
             .collect::<Vec<_>>();
         let mut body = json!({"chat_id":chat.group(),"text":card.text,"reply_markup":{"inline_keyboard":keyboard}});
+        if let Some(link) = &card.link {
+            if let Some(rows) = body["reply_markup"]["inline_keyboard"].as_array_mut() {
+                rows.push(visit_row(link));
+            }
+        }
         if let Some(id) = id {
             body["message_id"] = json!(id);
             self.request("editMessageText", body)?;

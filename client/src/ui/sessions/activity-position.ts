@@ -6,6 +6,7 @@ import type { ActivityEvent } from "../../types";
  * scroll offset: the transcript around it can change before it returns. */
 export interface ActivityPosition {
   following: boolean;
+  exact?: boolean;
   anchors: readonly ReadingAnchor[];
   /** Read immediately before the visible row if it has left the new tail. */
   after?: number;
@@ -35,6 +36,15 @@ export function activityAnchorSeq(events: readonly ActivityEvent[], anchors: rea
     if (seq !== undefined) return seq;
   }
   return undefined;
+}
+
+/** External links never highlight a neighboring message. */
+export function exactActivityRow(events: readonly ActivityEvent[], rows: readonly string[], seq?: number) {
+  if (seq === undefined) return;
+  const event = events.find(e => seqOf(e) === seq);
+  if (!event) return;
+  const key = "item-" + (event.activity_display_key ?? eventKey(event));
+  return rows.includes(key) ? key : undefined;
 }
 
 /** The shown row whose journal seq is nearest at or before `seq`, if any. */
