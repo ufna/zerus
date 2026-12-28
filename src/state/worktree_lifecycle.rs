@@ -27,36 +27,88 @@ pub(super) fn receipt_path_in(state: &Path, common: &Path, path: &Path) -> PathB
 }
 
 pub(super) fn created(common: &Path, path: &Path, branch: &str, head: &str) -> Result<()> {
-    let metadata = git(
-        path,
-        &["rev-parse", "--absolute-git-dir"],
-        Instant::now() + Duration::from_secs(3),
-    )
-    .map_err(|e| e.detail)?;
-    created_at(common, path, branch, head, &metadata).map(drop)
+    NewCheckout::capture(path, None)?
+        .register(common, branch, head)
+        .map(drop)
 }
 
-/// `metadata` is the checkout's `rev-parse --absolute-git-dir` output. The
-/// owned effect writes through its pinned entry instead.
-fn created_at(
-    common: &Path,
-    path: &Path,
-    branch: &str,
-    head: &str,
-    metadata: &[u8],
-) -> Result<Value> {
-    let metadata = crate::platform::canonical(String::from_utf8_lossy(metadata).trim())
-        .map_err(|e| e.to_string())?;
-    if !metadata.starts_with(common.join("worktrees")) {
-        return Err("Cannot verify linked worktree metadata".into());
+/// Capture the reserved directory before Git populates it. A later directory
+/// with the same name and Git link cannot become the original by observation.
+pub(super) struct NewCheckout<'a> {
+    path: &'a Path,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    object: super::live_checkout::DirectoryId,
+}
+
+impl<'a> NewCheckout<'a> {
+    pub(super) fn capture(
+        path: &'a Path,
+        pinned: Option<&super::repositories::directory::Directory>,
+    ) -> Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let object = {
+            let id = super::live_checkout::DirectoryId::capture(path)
+                .map_err(|e| e.to_string())?
+                .ok_or("The reserved checkout is unavailable")?;
+            if let Some(pin) = pinned {
+                if pin.object()? != (id.device, id.inode) {
+                    return Err("The reserved checkout changed".into());
+                }
+            }
+            id
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = pinned;
+        Ok(Self {
+            path,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            object,
+        })
     }
-    let value = owner_value(common, path, branch, head, &metadata);
-    atomic(&metadata.join("zerus-owner.json"), &format!("{value}\n"))?;
-    record_owner(common, path, value)
+
+    pub(super) fn owner(
+        &self,
+        common: &Path,
+        branch: &str,
+        head: &str,
+        metadata: &Path,
+    ) -> Result<Value> {
+        let value = owner_value(common, self.path, branch, head, metadata);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let value = {
+            if super::live_checkout::DirectoryId::capture(self.path).map_err(|e| e.to_string())?
+                != Some(self.object)
+            {
+                return Err("The reserved checkout changed before ownership was recorded".into());
+            }
+            let mut value = value;
+            value["checkout_object"] = json!(self.object);
+            value
+        };
+        Ok(value)
+    }
+
+    /// Direct creation and Restore. The owned service writes through its
+    /// pinned entry instead.
+    pub(super) fn register(&self, common: &Path, branch: &str, head: &str) -> Result<Value> {
+        let metadata = git(
+            self.path,
+            &["rev-parse", "--absolute-git-dir"],
+            Instant::now() + Duration::from_secs(3),
+        )
+        .map_err(|e| e.detail)?;
+        let metadata = crate::platform::canonical(String::from_utf8_lossy(&metadata).trim())
+            .map_err(|e| e.to_string())?;
+        if !metadata.starts_with(common.join("worktrees")) {
+            return Err("Cannot verify linked worktree metadata".into());
+        }
+        let value = self.owner(common, branch, head, &metadata)?;
+        atomic(&metadata.join("zerus-owner.json"), &format!("{value}\n"))?;
+        record_owner(common, self.path, value)
+    }
 }
 
-/// A new checkout's ownership record, for its metadata entry `metadata`.
-pub(super) fn owner_value(
+fn owner_value(
     common: &Path,
     path: &Path,
     branch: &str,

@@ -1,8 +1,8 @@
 //! Immutable directory-object provenance captured by the launch's worktree
 //! verification. A missing observation grants no standing confirmation.
 use super::*;
+use crate::state::live_checkout::DirectoryId;
 use crate::teams::store::begin_error;
-use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, time::UNIX_EPOCH};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +19,11 @@ pub(in crate::desktop::teams) struct Checkout {
 }
 impl Checkout {
     fn capture(plan: &Plan, tree: &Worktree) -> Option<Self> {
-        let (device, inode, birth) = object(Path::new(&tree.path))?;
+        let DirectoryId {
+            device,
+            inode,
+            birth,
+        } = DirectoryId::capture(Path::new(&tree.path)).ok()??;
         Some(Self {
             team: plan.team.clone(),
             member: plan.member.clone(),
@@ -36,47 +40,15 @@ impl Checkout {
         self.path == path
             && self.common == common
             && self.nonce == nonce
-            && object(Path::new(path)) == Some((self.device, self.inode, self.birth))
+            && DirectoryId::capture(Path::new(path)).ok().flatten() == Some(self.directory())
     }
-}
-type Object = (u64, u64, Option<(i64, u32)>);
-fn object(path: &Path) -> Option<Object> {
-    if crate::platform::canonical(path).ok()?.as_path() != path {
-        return None;
+    pub fn directory(&self) -> DirectoryId {
+        DirectoryId {
+            device: self.device,
+            inode: self.inode,
+            birth: self.birth,
+        }
     }
-    let file = crate::platform::no_follow(
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK),
-    )
-    .open(path)
-    .ok()?;
-    let (id, meta) = crate::platform::FileIdentity::with_metadata(&file).ok()?;
-    if !meta.is_dir() {
-        return None;
-    }
-    let (current, _) = crate::platform::FileIdentity::at(path).ok()?;
-    if (id.device, id.inode) != (current.device, current.inode) {
-        return None;
-    }
-    let birth = meta
-        .created()
-        .ok()
-        .and_then(|at| match at.duration_since(UNIX_EPOCH) {
-            Ok(d) => i64::try_from(d.as_secs())
-                .ok()
-                .map(|seconds| (seconds, d.subsec_nanos())),
-            Err(e) => {
-                let d = e.duration();
-                let seconds = i64::try_from(d.as_secs()).ok()?.checked_neg()?;
-                if d.subsec_nanos() == 0 {
-                    Some((seconds, 0))
-                } else {
-                    Some((seconds.checked_sub(1)?, 1_000_000_000 - d.subsec_nanos()))
-                }
-            }
-        });
-    Some((id.device, id.inode, birth))
 }
 
 /// One store statement of the checkout record, named for the test-only
@@ -105,7 +77,12 @@ fn statement<T>(name: Statement, run: impl FnOnce() -> rusqlite::Result<T>) -> r
     }
 }
 
-pub(super) fn record(db: &mut Connection, plan: &Plan, tree: &Worktree) -> Result<bool> {
+pub(super) fn record(
+    db: &mut Connection,
+    plan: &Plan,
+    tree: &Worktree,
+    reuse: Option<&str>,
+) -> Result<bool> {
     // Absence is preserved, never backfilled by the confirmation reader.
     let Some(proof) = Checkout::capture(plan, tree) else {
         return Ok(false);
@@ -117,6 +94,17 @@ pub(super) fn record(db: &mut Connection, plan: &Plan, tree: &Worktree) -> Resul
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(begin_error)?;
+    if let Some(previous) = reuse {
+        let prior = lookup(&tx, &plan.team, &plan.member, previous)?;
+        if !prior.is_some_and(|mut p| {
+            p.launch.clone_from(&proof.launch);
+            p == proof
+        }) {
+            return Err(super::super::launch::uncertain(
+                "The stopped member's original checkout is unconfirmed",
+            ));
+        }
+    }
     let inserted = statement(Statement::Insert, || {
         tx.execute(
             "INSERT OR IGNORE INTO launch_checkout_objects VALUES(?1,?2,?3,?4)",
@@ -131,7 +119,7 @@ pub(super) fn record(db: &mut Connection, plan: &Plan, tree: &Worktree) -> Resul
     statement(Statement::Commit, move || tx.commit()).map_err(begin_error)?;
     Ok(inserted == 1)
 }
-pub(super) fn lookup(
+pub(in crate::desktop::teams) fn lookup(
     db: &Connection,
     team: &str,
     member: &str,

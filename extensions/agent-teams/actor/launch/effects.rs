@@ -1,6 +1,30 @@
 use super::*;
 
 impl Runtime {
+    fn checkpoint_checkout(
+        &mut self,
+        effects: &mut impl Effects,
+        plan: &Plan,
+        tree: &super::super::ports::Worktree,
+        reuse: Option<&super::super::ledger::Reuse>,
+    ) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let inserted = match reuse {
+                Some(previous) => self.ledger().record_reuse(plan, tree, &previous.launch)?,
+                None => self.ledger().record_checkout(plan, tree)?,
+            };
+            // A non-insert may mean either an idempotent write or a missing
+            // object. Require the original evidence before advancing.
+            if !inserted {
+                effects.verify_binding(plan, tree)?;
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = (effects, plan, tree, reuse);
+        Ok(())
+    }
+
     pub(super) fn worktree(
         &mut self,
         effects: &mut impl Effects,
@@ -20,11 +44,13 @@ impl Runtime {
             Effect::Submitted(Some(tree))
                 if !tree.path.is_empty() && !tree.ownership_nonce.is_empty() =>
             {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                self.ledger
-                    .as_mut()
-                    .ok_or_else(|| invalid("Launch ledger is missing"))?
-                    .record_checkout(plan, &tree)?;
+                if let Err(p) = self.checkpoint_checkout(effects, plan, &tree, row.reuse.as_ref()) {
+                    if p.code != code::DELIVERY_UNCERTAIN {
+                        return Err(p);
+                    }
+                    self.block(row, p, now)?;
+                    return Ok(true);
+                }
                 row.worktree = Some(tree);
                 row.state = State::WorktreeDone;
             }
@@ -73,11 +99,13 @@ impl Runtime {
                         .as_ref()
                         .is_none_or(|reuse| reuse.worktree == tree) =>
             {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                self.ledger
-                    .as_mut()
-                    .ok_or_else(|| invalid("Launch ledger is missing"))?
-                    .record_checkout(plan, &tree)?;
+                if let Err(p) = self.checkpoint_checkout(effects, plan, &tree, row.reuse.as_ref()) {
+                    if p.code != code::DELIVERY_UNCERTAIN {
+                        return Err(p);
+                    }
+                    self.block(row, p, now)?;
+                    return Ok(true);
+                }
                 row.worktree = Some(tree);
                 row.state = State::WorktreeDone;
                 row.retry_at = 0;
@@ -227,6 +255,17 @@ impl Runtime {
             )?;
             return Ok(true);
         }
+        let _checkout = match effects.verify_binding(plan, &observed.worktree) {
+            Ok(held) => held,
+            Err(p) if p.code == code::DELIVERY_UNCERTAIN => {
+                self.block_binding(store, team, row, p, now)?;
+                return Ok(true);
+            }
+            Err(p) => {
+                self.failure(store, row, p, now, false)?;
+                return Ok(false);
+            }
+        };
         let key = SessionKey {
             machine: plan.machine.clone(),
             session_id: format!("launch_id:{}", plan.launch_id),

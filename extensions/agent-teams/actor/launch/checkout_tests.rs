@@ -3,6 +3,7 @@ use crate::desktop::teams::ports as p;
 use crate::teams::ops::tests::{Harness, TEAM};
 struct Verified(p::Worktree);
 impl Effects for Verified {
+    type BindingGuard = ();
     fn placement(&mut self, _: &str, _: &str) -> Result<p::Placement> {
         unreachable!()
     }
@@ -25,6 +26,9 @@ impl Effects for Verified {
         Ok(self.0.clone())
     }
     fn launch(&mut self, _: &Plan, _: &p::Worktree, _: &str) -> Effect<()> {
+        unreachable!()
+    }
+    fn verify_binding(&mut self, _: &Plan, _: &p::Worktree) -> Result<Self::BindingGuard> {
         unreachable!()
     }
     fn observe(&mut self, _: &Plan) -> Result<LaunchRead> {

@@ -138,6 +138,33 @@ pub(crate) fn original_receipt(id: &str) -> Result<Option<Value>> {
     read(id)
 }
 
+/// Cleanup can prove ownership of a missing checkout from its Git backlink.
+/// A prepared checkout must still exist and match the original directory on
+/// both sides of the Git read. Older receipts have only the ownership pair.
+fn live_owner(common: &Path, path: &Path, owner: &Value) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let before = match super::live_checkout::DirectoryId::capture(path) {
+        Ok(Some(id)) if id.matches_owner(owner) => id,
+        _ => return false,
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    if !path.is_dir() {
+        return false;
+    }
+    if super::worktree_lifecycle::owned(common, path).as_ref() != Some(owner) {
+        return false;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if super::live_checkout::DirectoryId::capture(path)
+        .ok()
+        .flatten()
+        != Some(before)
+    {
+        return false;
+    }
+    true
+}
+
 fn snapshot(id: &str) -> Result<Value> {
     let Some(mut value) = read(id)? else {
         return Ok(json!({"schema":1,"request_id":id,"status":"not_found"}));
@@ -153,10 +180,10 @@ fn snapshot(id: &str) -> Result<Value> {
         let current = value["common_dir"]
             .as_str()
             .zip(value["path"].as_str())
-            .and_then(|(common, path)| {
-                super::worktree_lifecycle::owned(Path::new(common), Path::new(path))
+            .is_some_and(|(common, path)| {
+                live_owner(Path::new(common), Path::new(path), &value["creation_owner"])
             });
-        if current.is_none() || current.as_ref() != Some(&value["creation_owner"]) {
+        if !current {
             value["resource_error"]=json!("The prepared worktree ownership changed or cannot be verified. Inspect the retained checkout.");
         }
     }
@@ -393,17 +420,6 @@ fn create_receipt(
     ORIGINAL.with(|slot| *slot.borrow_mut() = None);
     match result {
         Ok(value) => {
-            // An owned creation returns its ownership evidence, verified under
-            // its own custody; it starts no plain Git lookup here.
-            if control.is_none() {
-                receipt["creation_owner"] = value["common_dir"]
-                    .as_str()
-                    .zip(value["path"].as_str())
-                    .and_then(|(common, path)| {
-                        super::worktree_lifecycle::owned(Path::new(common), Path::new(path))
-                    })
-                    .unwrap_or(Value::Null);
-            }
             for (key, value) in value.as_object().ok_or("Invalid worktree result")? {
                 receipt[key] = value.clone();
             }
@@ -867,6 +883,82 @@ mod tests {
             .success()
     }
 
+    /// Run in the private real-Git probe below. A status read never rewrites
+    /// the original result, even if the linked directory is missing or copied.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn prepared_checkout_status(repo: &std::path::Path, id: &str) {
+        use super::super::{live_checkout::DirectoryId, worktree_lifecycle};
+        use std::{fs, path::Path};
+        let destination = repo.with_file_name("prepared");
+        let args = [
+            "--path",
+            repo.to_str().unwrap(),
+            "--branch",
+            "prepared",
+            "--destination",
+            destination.to_str().unwrap(),
+            "--request-id",
+            id,
+            "--json",
+        ]
+        .map(String::from);
+        let receipt = super::create_direct(&args).unwrap();
+        assert_eq!(receipt["status"], "created", "{receipt}");
+        let common = repo.join(".git");
+        let owner = &receipt["creation_owner"];
+        assert_eq!(
+            owner["checkout_object"],
+            serde_json::json!(DirectoryId::capture(&destination).unwrap().unwrap())
+        );
+        fs::write(destination.join("ordinary-edit"), "keep").unwrap();
+        assert_eq!(super::snapshot(id).unwrap(), receipt);
+        let reserved = worktree_lifecycle::NewCheckout::capture(&destination, None).unwrap();
+        let kept = repo.with_file_name("original");
+        fs::rename(&destination, &kept).unwrap();
+        let unavailable = || {
+            assert_eq!(
+                worktree_lifecycle::owned(&common, &destination).as_ref(),
+                Some(owner)
+            );
+            let status = super::snapshot(id).unwrap();
+            assert_eq!(status["status"], "created");
+            assert!(status["resource_error"].is_string());
+            assert_eq!(super::read(id).unwrap().as_ref(), Some(&receipt));
+        };
+        unavailable(); // The metadata backlink still documents the missing checkout.
+        std::os::unix::fs::symlink(&kept, &destination).unwrap();
+        assert!(super::snapshot(id).unwrap()["resource_error"].is_string());
+        fs::remove_file(&destination).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::copy(kept.join(".git"), destination.join(".git")).unwrap();
+        assert!(reserved.register(&common, "prepared", "fixture").is_err());
+        unavailable(); // Even Git and both owner files still agree.
+        fs::rename(&destination, repo.with_file_name("copy")).unwrap();
+        fs::rename(&kept, &destination).unwrap();
+        assert_eq!(super::snapshot(id).unwrap(), receipt);
+
+        // A pre-upgrade v1 ownership pair has no directory object. Keep it
+        // readable while present, without adopting a new baseline on disk.
+        let mut legacy = receipt.clone();
+        let old = &mut legacy["creation_owner"];
+        old.as_object_mut().unwrap().remove("checkout_object");
+        let metadata = Path::new(old["metadata"].as_str().unwrap());
+        fs::write(metadata.join("zerus-owner.json"), old.to_string()).unwrap();
+        fs::write(
+            worktree_lifecycle::receipt_path(&common, &destination),
+            old.to_string(),
+        )
+        .unwrap();
+        let original = super::root()
+            .join("worktree-requests")
+            .join(format!("{id}.json"));
+        fs::write(original, legacy.to_string()).unwrap();
+        assert_eq!(super::snapshot(id).unwrap(), legacy);
+        fs::rename(&destination, &kept).unwrap();
+        assert!(super::snapshot(id).unwrap()["resource_error"].is_string());
+        assert_eq!(super::read(id).unwrap(), Some(legacy));
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn owned_creation_with_real_git_checks_every_step_and_its_pinned_objects() {
@@ -972,6 +1064,8 @@ mod tests {
             assert_eq!(config(&destination, "core.eol").as_deref(), Some("lf"));
         }
 
+        prepared_checkout_status(&repository(&base.join("status"), false), &id());
+
         // Baseline: all six steps, the checkout, tracking and ownership.
         // The repository's post-checkout hook runs once in the checkout, as
         // `worktree add` runs it.
@@ -1008,6 +1102,18 @@ mod tests {
             Some("origin")
         );
         assert!(receipt["creation_owner"]["id"].is_string(), "{receipt}");
+        assert_eq!(
+            receipt["creation_owner"]["checkout_object"],
+            serde_json::json!(
+                super::super::live_checkout::DirectoryId::capture(&destination)
+                    .unwrap()
+                    .unwrap()
+            )
+        );
+        assert_eq!(
+            super::snapshot(receipt["request_id"].as_str().unwrap()).unwrap(),
+            receipt
+        );
         let metadata =
             std::path::PathBuf::from(receipt["creation_owner"]["metadata"].as_str().unwrap());
         assert!(metadata.join("zerus-owner.json").is_file());

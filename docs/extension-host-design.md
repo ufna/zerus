@@ -159,8 +159,34 @@ The [process restart tests](../extensions/agent-teams/tasks/delivery/tests/proce
 interrupt the writer at reservation, receipt and settlement. The
 [terminal test](../tests/test_tasks.py) changes one receipt field at a time
 and counts actual pastes during repeat and recovery. These are internal
-operations. Launch, turn stop, checkout custody and a portable resident
-runtime still require their own qualification.
+operations.
+
+### Checkout and launch recovery
+
+The [linked launch policy](../extensions/agent-teams/actor/launch/member.rs)
+selects the member, account, model, effort and parent. It owns the decision
+to wait, bind or ask for help after a lost reply. The host checks the
+original child admission and holds filesystem evidence through spawn. No
+Git command runs inside the final spawn check.
+
+The [directory identity](../src/state/live_checkout.rs) is shared by
+managed checkout creation and the native launch adapter on Linux and macOS.
+New ownership pairs retain the directory object. A status read preserves the
+original creation result and reports a resource error if the directory no
+longer matches. Old receipts remain readable without inventing an identity.
+Cleanup retains its existing evidence for missing folders.
+
+A Teams launch additionally records the directory in its own immutable
+ledger. Trust, initial start and session binding require that evidence.
+A stopped member edit must preserve the previous object. The initial start
+checks the planned branch. Later work can change branches. A start marker
+that names a session ID cannot resolve to a different session through a
+reused label. After a lost reply the service only observes that launch ID.
+It never acquires another spawn permit from the journal.
+
+This tests two internal consumers. External packages still lack authority
+to launch, stop a turn or lease a working folder. Each needs a scoped grant,
+independent qualification and native review before release.
 
 ### Operations to prove
 

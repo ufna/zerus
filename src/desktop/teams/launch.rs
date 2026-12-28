@@ -30,8 +30,11 @@ pub(super) struct Runtime {
 mod branch;
 mod budget;
 mod card;
+#[path = "../../../extensions/agent-teams/actor/launch/edits.rs"]
 mod edits;
+#[path = "../../../extensions/agent-teams/actor/launch/effects.rs"]
 mod effects;
+#[path = "../../../extensions/agent-teams/actor/launch/member.rs"]
 mod member;
 mod retry;
 #[cfg(test)]

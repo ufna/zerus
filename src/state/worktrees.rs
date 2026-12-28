@@ -914,7 +914,10 @@ pub(super) fn create(args: &[String]) -> Result<Value> {
 }
 
 pub(super) fn create_with(args: &[String], control: Option<&Control<'_>>) -> Result<Value> {
-    if super::worktree_requests::has_receipt_id(args) { super::worktree_requests::original_current(args)?; }
+    let receipt = super::worktree_requests::has_receipt_id(args);
+    if receipt {
+        super::worktree_requests::original_current(args)?;
+    }
     let mobile = args.iter().any(|value| value == "--mobile");
     if mobile && control.is_some() {
         return Err("An owned worktree creation has no mobile form".into());
@@ -1099,6 +1102,7 @@ pub(super) fn create_with(args: &[String], control: Option<&Control<'_>>) -> Res
             None
         }
     };
+    let checkout = super::worktree_lifecycle::NewCheckout::capture(&destination, pinned.as_ref())?;
     let destination_text = destination.to_string_lossy().into_owned();
     let add = [
         "worktree",
@@ -1341,13 +1345,7 @@ pub(super) fn create_with(args: &[String], control: Option<&Control<'_>>) -> Res
                 return Err("Cannot verify linked worktree metadata".into());
             }
             entry.verify()?;
-            let value = super::worktree_lifecycle::owner_value(
-                &common,
-                &destination,
-                branch,
-                &head,
-                &entry.path,
-            );
+            let value = checkout.owner(&common, branch, &head, &entry.path)?;
             // No replacement: an existing owner file is never overwritten.
             entry.write_new("zerus-owner.json", format!("{value}\n").as_bytes())?;
             entry.verify()?;
@@ -1355,17 +1353,15 @@ pub(super) fn create_with(args: &[String], control: Option<&Control<'_>>) -> Res
             pinned.verify()?;
             super::worktree_lifecycle::record_owner(&common, &destination, value)
         }
-        None => super::worktree_lifecycle::created(&common, &destination, branch, &head)
-            .map(|()| Value::Null),
+        None => checkout.register(&common, branch, &head),
     };
-    // An owned failure above has already returned: the owned path never
-    // reports Created without its ownership evidence.
-    let owned_evidence = control.is_some();
     let mut created = json!({"status":"created", "path":destination, "branch":branch, "base":base, "head":head,
         "upstream":upstream, "common_dir":common, "request_id":options.get("--request-id"),
         "managed_cleanup":managed.is_ok(), "cleanup_note":managed.as_ref().err(),
         "machine":crate::config::Config::load().map_err(|e|e.to_string())?.host()});
-    if owned_evidence {
+    // Keep the original evidence with its UUID receipt. A second lookup by
+    // path could silently adopt a later checkout. Legacy callers get no owner.
+    if receipt {
         created["creation_owner"] = managed.unwrap_or(Value::Null);
     }
     Ok(created)

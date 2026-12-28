@@ -8,6 +8,8 @@ pub(super) fn started() -> (Harness, Runtime, FakeEffects) {
     let mut r = runtime(&h);
     let mut e = FakeEffects {
         worktree_unverified: true,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        checkout_root: Some(h.temp.path().canonicalize().unwrap()),
         ..Default::default()
     };
     advance(&mut r, &mut h, &mut e, 80);
@@ -357,6 +359,53 @@ fn stopped_swap_retains_identity_checkout_and_old_receipts_without_replay() {
         assert_eq!(e.plans.len(), launches);
     }
 }
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn stopped_swap_keeps_the_binding_without_the_original_checkout_or_its_proof() {
+    let (mut h, _r, _e) = started();
+    stop(&mut h, "m1");
+    let member = h.store.member(TEAM, "m1").unwrap().unwrap();
+    let handle = h.store.member_handle(TEAM, "m1").unwrap().unwrap();
+    let revision = h.store.team(TEAM).unwrap().unwrap().revision;
+    let original = row(&h, "m1");
+    let refused = |h: &mut Harness| {
+        let err = h.run(&person(), swap("m1")).unwrap_err();
+        assert_eq!(err.code, code::INVALID_STATE);
+        assert!(err.message.contains("original checkout"), "{err:?}");
+        assert_eq!(h.store.team(TEAM).unwrap().unwrap().revision, revision);
+        assert_eq!(h.store.member(TEAM, "m1").unwrap().unwrap(), member);
+        assert_eq!(h.store.member_handle(TEAM, "m1").unwrap().unwrap(), handle);
+        assert_eq!(row(h, "m1"), original);
+    };
+
+    let kept = h.temp.path().join("kept");
+    std::fs::rename(&member.worktree, &kept).unwrap();
+    refused(&mut h);
+    std::fs::create_dir(&member.worktree).unwrap();
+    refused(&mut h);
+    std::fs::remove_dir(&member.worktree).unwrap();
+    std::fs::rename(kept, &member.worktree).unwrap();
+
+    // The original directory is back. A legacy launch without a recorded
+    // identity still cannot acquire one from today's path.
+    let ledger = Ledger::open(h.temp.path()).unwrap();
+    assert_eq!(
+        ledger
+            .connection()
+            .execute(
+                "DELETE FROM launch_checkout_objects WHERE team=?1 AND member=?2 AND launch=?3",
+                rusqlite::params![TEAM, "m1", original.plan.as_ref().unwrap().launch_id],
+            )
+            .unwrap(),
+        1
+    );
+    refused(&mut h);
+    assert!(ledger
+        .checkout(TEAM, "m1", &handle.launch)
+        .unwrap()
+        .is_none());
+}
+
 #[test]
 fn active_or_unsettled_members_cannot_be_swapped() {
     let (mut h, _r, _e) = started();

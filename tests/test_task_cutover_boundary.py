@@ -19,17 +19,17 @@ class TaskWriterOwnership(unittest.TestCase):
 
     def test_session_evidence_has_no_scheduling_or_task_dependencies(self):
         root = test_tasks.REPO
-        for path in ("src/state/session_ops.rs", "src/desktop/session_observation.rs"):
+        for path in ("src/state/live_checkout.rs", "src/state/session_ops.rs", "src/desktop/session_observation.rs"):
             with self.subTest(path=path):
                 self.assertNotRegex(
                     (root / path).read_text(),
                     r"agent-teams/|\b(?:zerus_team_plan|zerus_replica|team_extension|task_integrations|teams|tasks)\b",
                 )
-        for path in ("availability.rs", "fleet.rs"):
+        for path in ("availability.rs", "fleet.rs", "launch/edits.rs", "launch/effects.rs", "launch/member.rs"):
             with self.subTest(path=path):
                 policy = (root / "extensions/agent-teams/actor" / path).read_text()
                 production = policy.split("#[cfg(test)]\nmod ", 1)[0]
-                self.assertNotRegex(production, r"desktop_catalog_|state\.sqlite3|\brusqlite\b")
+                self.assertNotRegex(production, r"desktop_catalog_|state\.sqlite3|\brusqlite\b|std::(?:fs|process)::")
 
     def test_assignment_paths_do_not_save_task_documents_directly(self):
         root = test_tasks.REPO

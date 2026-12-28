@@ -472,8 +472,18 @@ of every approved task is confirmed; then it starts the other members.
 
 **Pause planning** stops new launches and automatic messages; the lead's current
 work may continue. **Resume planning** returns to Planning. A lead cannot
-remove your pause. **Stop** ends the team. An uncertain launch remains visible
-and is never automatically launched again after a restart.
+remove your pause. **Stop** ends the team.
+
+If the service restarts after losing a launch reply, it looks for the
+original session for up to five minutes. It can reconnect when the launch,
+session and working folder match. A conflicting identity or a confirmed
+absence after the wait opens a review card. An unavailable status check
+does not prove absence. Zerus never repeats an uncertain launch.
+
+Zerus also checks the original directory before a stopped member swap.
+Copying the Git link into a replacement folder cannot restore that evidence.
+If the original directory cannot be verified, keep the old session and
+review its working folder.
 
 Starting a planned team requires the new Teams engine. Older `hgs` versions
 cannot open that computer's Teams store afterward; use the updated CLI and

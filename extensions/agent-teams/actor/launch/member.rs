@@ -61,7 +61,16 @@ impl Runtime {
             }
         }
         match row.state {
-            State::WorktreeIntent | State::LaunchIntent if !self.owns(&row) => {
+            State::LaunchIntent if !self.owns(&row) => {
+                // A crash can lose even the child's unknown outcome. Observe
+                // only the saved launch ID. Never recover spawn authority.
+                row.state = State::LaunchUnknown;
+                row.problem = Some(uncertain("The original launch reply was lost"));
+                row.unknown_until = now.saturating_add(5 * 60_000);
+                self.save(&mut row, now)?;
+                Ok(true)
+            }
+            State::WorktreeIntent if !self.owns(&row) => {
                 self.block(
                     &mut row,
                     uncertain("Member creation was interrupted; the original is never continued"),

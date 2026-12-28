@@ -62,7 +62,7 @@ def cases():
     yield "final_pause", original, DELIVERY + "final_native_record", ("super::observation::paused(&current)", "false")
     yield "final_late_stop", original, DELIVERY + "a_stop_after", ("self.stop.load(Ordering::Acquire)", "false")
     yield "final_self_exit", original, DELIVERY + "missing_pins", ("!super::observation::self_exit(&current, snapshot.archive.is_some())", "false")
-    yield "producer_records_object", "src/desktop/teams/launch/effects.rs", "desktop::teams::launch::effects::checkout_tests::", "producer"
+    yield "producer_records_object", "extensions/agent-teams/actor/launch/effects.rs", "desktop::teams::launch::effects::checkout_tests::", "producer"
 
     admission_test = DELIVERY + "admission::"
     yield "admission_facts_outside_lock", original, admission_test, "outside_lock"
@@ -116,19 +116,10 @@ def mutate(text, edit):
 
 
 def mutate_producer(text):
-    # Remove both real producer calls, keeping every helper and test unchanged.
-    lines = text.splitlines(True)
-    removed = 0
-    for end in reversed(range(len(lines))):
-        if ".record_checkout(plan, &tree)?;" in lines[end]:
-            start = end
-            while "#[cfg(" not in lines[start]:
-                start -= 1
-            del lines[start:end + 1]
-            removed += 1
-    if removed != 2:
-        raise RuntimeError("Expected both verified producer paths")
-    return "".join(lines)
+    # Both original and deferred worktree verification use this checkpoint.
+    start = text.index("        #[cfg(", text.index("fn checkpoint_checkout("))
+    end = text.index("        Ok(())", start)
+    return text[:start] + "        let _ = (effects, plan, tree, reuse);\n" + text[end:]
 
 
 def run(cmd, log, env):
@@ -163,9 +154,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="zerus-confirm-build-", dir=ROOT / "target") as build, \
             tempfile.TemporaryDirectory(prefix="zerus-confirm-production-") as temporary, (OUT / name).open("w") as log:
         source = Path(temporary)
-        shutil.copytree(ROOT / "src", source / "src")
+        # A mutation must never write through a link into the working copy.
+        for tree in ("src", "extensions"):
+            shutil.copytree(ROOT / tree, source / tree, ignore=shutil.ignore_patterns("target"))
         for entry in ROOT.iterdir():
-            if entry.name not in ["src", "target", ".git"]:
+            if entry.name not in ["src", "extensions", "target", ".git"]:
                 (source / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
         binary = Path(build) / "full-tests"
         cmd = command(source, binary)
@@ -175,6 +168,8 @@ def main():
         killed = 0
         for name, file, test, edit in selected:
             path = source / file
+            if not path.resolve().is_relative_to(source.resolve()):
+                raise RuntimeError("Mutation outside isolated source")
             original = path.read_text()
             path.write_text(mutate(original, edit))
             log.write("MUTANT: " + name + "\n")

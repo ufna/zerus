@@ -113,6 +113,23 @@ pub(crate) fn check(state: &Path, team: &Team, member: &Member) -> Result<()> {
     }
     let row: Row = serde_json::from_str(&raw).map_err(storage)?;
     known(&row, team, member)?;
+    let plan = row.plan.as_ref().expect("known launch");
+    // Swapping clears the old session and handle. Check the original object
+    // before that commit, even though the launch worker checks it again.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !super::ledger::checkout::lookup(&db, &team.id, &member.id, &plan.launch_id)?.is_some_and(
+        |proof| {
+            proof.matches(
+                &member.worktree,
+                &plan.placement.git_dir,
+                &member.ownership_nonce,
+            )
+        },
+    ) {
+        return Err(refused(
+            "The stopped member's original checkout could not be verified. Swap is refused.",
+        ));
+    }
     doorbells(&db, team, member)?;
     let Some(db) = read(&state.join("teams/standing-v1/journal.sqlite3"))? else {
         return Ok(());
@@ -133,7 +150,7 @@ pub(crate) fn check(state: &Path, team: &Team, member: &Member) -> Result<()> {
             "Let the updated Teams service read this member's receipts before swapping.",
         ));
     }
-    let launch = &row.plan.as_ref().expect("known launch").launch_id;
+    let launch = &plan.launch_id;
     let unknown:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM standing_effects INDEXED BY standing_unresolved WHERE team=?1 AND member=?2 AND launch=?3 AND (pending=1 OR json_extract(body,'$.state')='unknown') LIMIT 1)",rusqlite::params![team.id,member.id,launch],|r|r.get(0)).map_err(storage)?;
     if unknown {
         return Err(refused(

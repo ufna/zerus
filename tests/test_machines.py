@@ -289,6 +289,7 @@ target.mkdir(parents=True)
             'extensions/tasks/cli/controls/wire/canonical.rs',
             'extensions/agent-teams/tasks/delivery/planned.rs',
             'extensions/agent-teams/actor/fleet.rs',
+            'extensions/agent-teams/actor/launch/member.rs',
             'extensions/agent-teams/actor/availability.rs',
         )
         excluded = (

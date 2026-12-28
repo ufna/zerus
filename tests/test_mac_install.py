@@ -265,6 +265,7 @@ fi
             for path in (
                 'extensions/tasks/cli/guide.md', 'extensions/tasks/cli/mod.rs',
                 'extensions/agent-teams/tasks/policy/mod.rs',
+                'extensions/agent-teams/actor/launch/member.rs',
                 'extensions/agent-teams/actor/fleet.rs', 'extensions/agent-teams/actor/availability.rs',
                 'examples/extensions/team-plan.json', 'examples/extensions/wasm-catalog.json',
                 'client/core/tests/support/fake_hgs_launcher.rs',
@@ -334,6 +335,7 @@ fi
         source = self.root / 'source'
         included = ('extensions/tasks/cli/guide.md', 'extensions/tasks/cli/mod.rs',
                     'extensions/agent-teams/tasks/policy/mod.rs',
+                    'extensions/agent-teams/actor/launch/member.rs',
                     'extensions/agent-teams/actor/fleet.rs', 'extensions/agent-teams/actor/availability.rs')
         excluded = ('extensions/tasks/cli/local.secret', 'extensions/tasks/cli/target/generated.rs',
                     'extensions/agent-teams/tasks/.private/notes.rs',
@@ -399,6 +401,7 @@ os.execv({tar!r}, ["tar", *args])
         self.assertTrue((build / 'src/platform/mod.rs').is_file())
         self.assertEqual((build / 'target/release/keep').read_text(), 'previous')
         for path in ('extensions/tasks/cli/guide.md', 'extensions/tasks/cli/controls/wire/canonical.rs',
+                     'extensions/agent-teams/actor/launch/member.rs',
                      'extensions/agent-teams/actor/fleet.rs', 'extensions/agent-teams/actor/availability.rs',
                      'extensions/agent-teams/tasks/delivery/planned.rs', 'extensions/tasks/board/src/lib.rs'):
             self.assertEqual((build / path).read_bytes(), (REPO / path).read_bytes())

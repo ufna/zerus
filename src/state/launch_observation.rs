@@ -575,6 +575,50 @@ mod unix {
             .filter(|v| v.is_finite() && *v >= 0.0)
             .ok_or(Fault)
     }
+    /// A launch can predate session allocation. A supplied allocation is
+    /// immutable even when the only route to a record is a mutable label.
+    pub(super) struct Start<'a> {
+        pub launch_id: &'a str,
+        pub label: &'a str,
+        pub agent: &'a str,
+        pub session_id: Option<&'a str>,
+    }
+
+    pub(super) fn start_identity(value: &Value) -> Checked<Start<'_>> {
+        finite(value, "started_at")?;
+        let label = text(value, "name")?;
+        if !name(label) {
+            return Err(Fault);
+        }
+        let agent = label.split('/').next().ok_or(Fault)?;
+        let session_id = value
+            .get("session_id")
+            .map(|v| v.as_str().filter(|id| canonical(id)).ok_or(Fault))
+            .transpose()?;
+        Ok(Start {
+            launch_id: text(value, "launch_id")?,
+            label,
+            agent,
+            session_id,
+        })
+    }
+
+    /// A supervisor's private, still-draining report cannot prove an exit.
+    /// The caller checks the launch ID and its required name evidence.
+    pub(super) fn completed_end(value: &Value) -> Checked<(i32, f64)> {
+        if value.get("draining").is_some()
+            || value.get("error").is_some()
+            || value.get("output").is_some_and(|v| !v.is_string())
+        {
+            return Err(Fault);
+        }
+        let code = value
+            .get("code")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or(Fault)?;
+        Ok((code, finite(value, "ended_at")?))
+    }
     pub(super) fn valid_path(path: &Path) -> Checked<()> {
         if !path.is_absolute()
             || path.as_os_str().len() > 4096
@@ -600,17 +644,17 @@ mod unix {
         let start = capture(&launches, &start_leaf, SMALL, &mut bytes, counts)?;
         let end = capture(&launches, &end_leaf, SMALL, &mut bytes, counts)?;
         let start_value = start.as_ref().map(json).transpose()?;
+        let original = start_value.as_ref().map(start_identity).transpose()?;
         let end_value = end.as_ref().map(json).transpose()?;
         let mut routes = None;
         let mut route_absent = None;
         let mut binding = None;
         let mut binding_leaf = None;
-        if let Some(start) = &start_value {
-            if text(start, "launch_id")? != launch || !name(text(start, "name")?) {
+        if let Some(start) = &original {
+            if start.launch_id != launch {
                 return Err(Fault);
             }
-            finite(start, "started_at")?;
-            let leaf = format!("{:x}.json", Sha256::digest(text(start, "name")?.as_bytes()));
+            let leaf = format!("{:x}.json", Sha256::digest(start.label.as_bytes()));
             let route_path = path.join("name_routes");
             match path_stamp(&route_path, counts)? {
                 None => route_absent = Some(route_path),
@@ -627,15 +671,19 @@ mod unix {
         }
         let result = if let Some(binding) = &binding {
             let value = json(binding)?;
-            let original_name = text(start_value.as_ref().ok_or(Fault)?, "name")?;
+            let start = original.as_ref().ok_or(Fault)?;
             let agent = text(&value, "agent")?;
             let run = text(&value, "run_id")?;
             let conversation = text(&value, "conversation_id")?;
             if value.get("version").and_then(Value::as_u64) != Some(1)
                 || text(&value, "launch_id")? != launch
-                || text(&value, "name")? != original_name
+                || text(&value, "name")? != start.label
                 || !matches!(agent, "claude" | "codex")
-                || original_name.split('/').next() != Some(agent)
+                || start.agent != agent
+                // Older display-only bindings can omit the session ID.
+                || start.session_id.is_some_and(|id| {
+                    value.get("session_id").is_some_and(|actual| actual != id)
+                })
                 || !canonical(run)
                 || !canonical(conversation)
                 || [
@@ -652,7 +700,7 @@ mod unix {
                 return Err(Fault);
             }
             Observation::ObservedBinding {
-                name: original_name.into(),
+                name: start.label.into(),
                 agent: agent.into(),
                 run_id: run.into(),
                 conversation_id: conversation.into(),
@@ -661,24 +709,17 @@ mod unix {
             let observed_name = text(end, "name")?;
             if text(end, "launch_id")? != launch
                 || !name(observed_name)
-                || end.get("draining").is_some()
-                || end.get("error").is_some()
-                || end.get("output").is_some_and(|v| !v.is_string())
-                || start_value.as_ref().is_some_and(|start| {
-                    start.get("name").and_then(Value::as_str) != Some(observed_name)
-                })
+                || original
+                    .as_ref()
+                    .is_some_and(|start| start.label != observed_name)
             {
                 return Err(Fault);
             }
-            let code = end
-                .get("code")
-                .and_then(Value::as_i64)
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or(Fault)?;
+            let (code, ended_at) = completed_end(end)?;
             Observation::ObservedEnd {
                 name: observed_name.into(),
                 code,
-                ended_at: finite(end, "ended_at")?,
+                ended_at,
                 binding_unresolved: true,
             }
         } else {
@@ -828,13 +869,25 @@ mod unix {
             }
         }
         #[test]
-        fn an_optional_allocated_session_in_start_evidence_changes_no_strict_result() {
+        fn a_display_binding_can_omit_but_never_contradict_the_allocated_session() {
             let f = Fixture::new();
             f.start();
             f.put_binding(&f.binding());
             let before = f.read().0;
-            write(&f.start_path(),&serde_json::to_vec(&json!({"launch_id":id(2),"name":"codex/fixture/original","started_at":1.0,"session_id":id(8)})).unwrap());
+            let start = json!({
+                "launch_id":id(2),"name":"codex/fixture/original","started_at":1.0,"session_id":id(8)
+            });
+            write(&f.start_path(), &serde_json::to_vec(&start).unwrap());
             assert_eq!(f.read().0, before);
+            let mut binding = f.binding();
+            binding["session_id"] = json!(id(8));
+            f.put_binding(&binding);
+            assert_eq!(f.read().0, before);
+            for other in [json!(id(9)), json!(""), Value::Null] {
+                binding["session_id"] = other;
+                f.put_binding(&binding);
+                assert_eq!(f.status(), "unknown");
+            }
         }
         #[test]
         fn an_original_binding_is_closed_body_free_evidence() {

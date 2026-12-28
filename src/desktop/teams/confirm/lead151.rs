@@ -387,7 +387,7 @@ fn swap159_refuses_an_unknown_brief_and_accepts_a_completed_one() {
     use crate::teams::ops::tests::person;
     use zerus_team_plan::catalog::AccountChoice;
     for unknown in [false, true] {
-        let mut w = World::new();
+        let mut w = World::from_harness(crate::desktop::teams::tests::bound159_fixture());
         w.unknown = unknown;
         w.pass();
         let key = w.sends[0].key.clone();

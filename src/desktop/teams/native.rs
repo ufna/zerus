@@ -11,7 +11,7 @@ use super::{
     ledger::BranchPlan,
     ports::*,
 };
-use crate::{config::Config, teams::integrate};
+use crate::{config::Config, state::live_checkout::Pin, teams::integrate};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -107,12 +107,12 @@ impl Native {
     /// verified, so no review appears for them (zerus-f67qp). Its outcome is
     /// journaled there and never holds the launch: a hook still pending is
     /// the person's review.
-    fn pretrust(&self, plan: &Plan, worktree: &Worktree) {
+    fn pretrust(&self, plan: &Plan, worktree: &Worktree, pins: &[Pin]) {
         let home = match crate::accounts::hook_profile(&self.config, &plan.account) {
             Ok((agent, home)) if agent == "codex" => Some(home),
             _ => None,
         };
-        let outcome = self.pretrust_at(plan, worktree, home);
+        let outcome = self.pretrust_at(plan, worktree, home, pins);
         if let Some(outcome) = outcome.filter(|outcome| {
             !matches!(
                 outcome,
@@ -134,13 +134,16 @@ impl Native {
         plan: &Plan,
         worktree: &Worktree,
         home: Option<PathBuf>,
+        pins: &[Pin],
     ) -> Option<super::confirm::hook_trust::Pretrust> {
         use super::confirm::hook_trust::{self, Start};
-        let on = crate::teams::store::Store::open(&self.config.state)
-            .ok()
-            .and_then(|store| store.team(&plan.team).ok().flatten())
-            .is_some_and(|team| team.settings.delegations.confirm_trust);
-        let home = home.filter(|_| on)?;
+        let on = || {
+            crate::teams::store::Store::open(&self.config.state)
+                .ok()
+                .and_then(|store| store.team(&plan.team).ok().flatten())
+                .is_some_and(|team| team.settings.delegations.confirm_trust)
+        };
+        let home = home.filter(|_| on())?;
         let session = if plan.session_name.is_empty() {
             &plan.member
         } else {
@@ -161,10 +164,19 @@ impl Native {
                 base: &plan.base_commit,
                 home: &home,
             },
+            || {
+                !self.stop.load(Ordering::Acquire)
+                    && crate::teams::enabled(&self.config.state)
+                    && !pins.is_empty()
+                    && child::admission(&self.config, plan, false).is_ok()
+                    && on()
+                    && pins.iter().all(Pin::current)
+            },
         ))
     }
 }
 impl Effects for Native {
+    type BindingGuard = Vec<Pin>;
     fn hosted_ready(&mut self, plan: &Plan, bound: bool) -> Result<()> {
         if plan.agent != "dsh" { return Ok(()); }
         let (agent, home) = crate::accounts::hook_profile(&self.config, &plan.account)
@@ -338,27 +350,29 @@ impl Effects for Native {
             Ok(args) => args,
             Err(p) => return Effect::Refused(p),
         };
-        match observation::ownership(&self.config, &plan.placement) {
-            Ok(current) if &current == worktree => (),
-            Ok(_) => return Effect::Refused(uncertain("Generated worktree ownership changed")),
+        let pins = match observation::hold(&self.config, plan, worktree, true) {
+            Ok(pins) => pins,
             Err(p) if p.code == code::DELIVERY_UNCERTAIN => return Effect::Refused(p),
             Err(p) => return Effect::Deferred(p),
-        }
+        };
         if plan.agent == "codex" {
-            self.pretrust(plan, worktree);
+            self.pretrust(plan, worktree, &pins);
         }
-        match child::run(
+        match child::run_guarded(
             &self.config,
             &args,
             None,
-            Some(child::Original {
-                id: original,
-                plan,
-                bound: false,
-            }),
+            Some(original),
             true,
             Instant::now() + Duration::from_secs(90),
             &self.stop,
+            || {
+                child::admission(&self.config, plan, false)?;
+                if !pins.iter().all(Pin::current) {
+                    return Err(uncertain("Checkout changed before launch"));
+                }
+                Ok(pins)
+            },
         ) {
             Ended::NotStarted => Effect::NotStarted,
             Ended::Unknown(reason) => Effect::Unknown(uncertain(reason)),
@@ -371,6 +385,9 @@ impl Effects for Native {
                 )))
             }
         }
+    }
+    fn verify_binding(&mut self, plan: &Plan, tree: &Worktree) -> Result<Self::BindingGuard> {
+        observation::hold(&self.config, plan, tree, false)
     }
     fn observe(&mut self, plan: &Plan) -> Result<LaunchRead> {
         observation::session(self, plan, Instant::now() + Duration::from_secs(15))

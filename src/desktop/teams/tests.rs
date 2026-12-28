@@ -34,6 +34,7 @@ struct FakeEffects {
     read_error: bool,
     parent_pending: bool,
     worktree_unverified: bool,
+    checkout_root: Option<std::path::PathBuf>,
     /// Verification fails for good: the row is Blocked.
     verify_uncertain: bool,
     launch_verification_unavailable: bool,
@@ -65,6 +66,7 @@ impl Default for FakeEffects {
             read_error: false,
             parent_pending: false,
             worktree_unverified: false,
+            checkout_root: None,
             verify_uncertain: false,
             launch_verification_unavailable: false,
             hosted_refusal: None,
@@ -88,6 +90,7 @@ fn account(id: &str) -> AccountUsage {
     }
 }
 impl Effects for FakeEffects {
+    type BindingGuard = ();
     fn hosted_ready(&mut self, plan: &Plan, bound: bool) -> Result<()> {
         #[cfg(unix)]
         if self.older_deepseek_host && plan.agent == "dsh" {
@@ -107,11 +110,15 @@ impl Effects for FakeEffects {
         if let Some(placement) = &self.placement_override {
             return Ok(placement.clone());
         }
+        let root = self
+            .checkout_root
+            .as_deref()
+            .map_or("/workspace", |path| path.to_str().unwrap());
         Ok(Placement {
             source: "/workspace/example".into(),
             git_dir: "/workspace/example/.git".into(),
             branch: format!("team-{launch}"),
-            destination: format!("/workspace/zerus-team-{launch}"),
+            destination: format!("{root}/zerus-team-{launch}"),
         })
     }
     fn member_branch_available(&mut self, placement: &Placement) -> Result<()> {
@@ -147,6 +154,11 @@ impl Effects for FakeEffects {
     }
     fn worktree(&mut self, plan: &Plan, _: &str) -> Effect<Option<Worktree>> {
         self.events.push(format!("worktree:{}", plan.member));
+        if let Some(root) = &self.checkout_root {
+            let path = std::path::Path::new(&plan.placement.destination);
+            assert_eq!(path.parent(), Some(root.as_path()));
+            std::fs::create_dir(path).unwrap();
+        }
         if self.worktree_unverified {
             return Effect::Submitted(None);
         }
@@ -197,6 +209,9 @@ impl Effects for FakeEffects {
         };
         self.sessions.insert(plan.launch_id.clone(), s);
         Effect::Submitted(())
+    }
+    fn verify_binding(&mut self, _: &Plan, _: &Worktree) -> Result<Self::BindingGuard> {
+        Ok(())
     }
     fn observe(&mut self, plan: &Plan) -> Result<LaunchRead> {
         if self.read_error {
@@ -821,6 +836,7 @@ impl LockingEffects {
     }
 }
 impl Effects for LockingEffects {
+    type BindingGuard = ();
     fn placement(&mut self, p: &str, l: &str) -> Result<Placement> {
         self.inner.placement(p, l)
     }
@@ -850,6 +866,9 @@ impl Effects for LockingEffects {
         let result = self.inner.launch(p, t, o);
         self.after("launch");
         result
+    }
+    fn verify_binding(&mut self, plan: &Plan, tree: &Worktree) -> Result<Self::BindingGuard> {
+        self.inner.verify_binding(plan, tree)
     }
     fn observe(&mut self, p: &Plan) -> Result<LaunchRead> {
         self.inner.observe(p)
@@ -904,7 +923,14 @@ fn review07_lost_outcome_never_reruns_a_launch() {
         1,
         "the launch must not run twice"
     );
-    assert_eq!(cards(&h).len(), 1);
+    let lead = row(&h, "lead");
+    let launch = &lead.plan.unwrap().launch_id;
+    assert_eq!(lead.observed.as_ref().unwrap().launch_id, *launch);
+    assert_eq!(
+        h.store.member(ops::tests::TEAM, "lead").unwrap().unwrap().session.unwrap().session_id,
+        format!("launch_id:{launch}")
+    );
+    assert!(cards(&h).is_empty());
 }
 
 #[test]
@@ -1943,8 +1969,15 @@ fn followup_failed_save_of_new_outcomes_never_replays_effect() {
         assert!(failed);
         drop(r);
         let mut r = runtime(&h);
+        if kind == "launch" {
+            r.tick(&mut h.store, &mut e, ops::tests::TEAM, 10_000_000).unwrap();
+            let waiting = row(&h, "lead");
+            assert_eq!(waiting.state, State::LaunchUnknown);
+            assert_eq!(waiting.unknown_until, 10_300_000);
+            assert!(cards(&h).is_empty());
+        }
         for _ in 0..20 {
-            r.tick(&mut h.store, &mut e, ops::tests::TEAM, 10_000_000)
+            r.tick(&mut h.store, &mut e, ops::tests::TEAM, 10_300_000)
                 .unwrap();
         }
         assert_eq!(row(&h, "lead").state, State::Blocked);

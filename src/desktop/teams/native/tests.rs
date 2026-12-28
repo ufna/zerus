@@ -466,11 +466,13 @@ fn a_codex_members_launch_pretrust_follows_the_teams_trust_setting() {
         stop: Arc::new(AtomicBool::new(false)),
     };
     assert!(matches!(
-        native.pretrust_at(&plan, &worktree, Some(home.clone())),
+        native.pretrust_at(&plan, &worktree, Some(home.clone()), &[]),
         Some(Pretrust::Refused(_))
     ));
-    assert_eq!(native.pretrust_at(&plan, &worktree, None), None);
+    assert_eq!(native.pretrust_at(&plan, &worktree, None, &[]), None);
     h.settings(|s| s.delegations.confirm_trust = false);
-    assert_eq!(native.pretrust_at(&plan, &worktree, Some(home)), None);
+    assert_eq!(native.pretrust_at(&plan, &worktree, Some(home), &[]), None);
     assert!(!blocker.join("codex-home").exists());
 }
+
+mod recovery;

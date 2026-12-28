@@ -89,6 +89,7 @@ pub(super) enum Effect<T> {
 /// only after original custody actually settles. A result read never admits
 /// execution. No implementation is constructed from CLI input.
 pub(super) trait Effects {
+    type BindingGuard;
     fn hosted_ready(&mut self, _plan: &Plan, _bound: bool) -> Result<()> { Ok(()) }
     fn placement(&mut self, project: &str, launch: &str) -> Result<Placement>;
     /// Read-only preflight before a new fixed member plan is saved.
@@ -102,6 +103,8 @@ pub(super) trait Effects {
     /// None means creation settled successfully but ownership still needs a read.
     fn worktree(&mut self, plan: &Plan, original: &str) -> Effect<Option<Worktree>>;
     fn verify_worktree(&mut self, plan: &Plan) -> Result<Worktree>;
+    /// Recheck the checkout against the original launch, even for a saved observation.
+    fn verify_binding(&mut self, plan: &Plan, tree: &Worktree) -> Result<Self::BindingGuard>;
     fn launch(&mut self, plan: &Plan, worktree: &Worktree, original: &str) -> Effect<()>;
     /// Exact launch ID lookup; ambiguity must return an error, not one match.
     fn observe(&mut self, plan: &Plan) -> Result<LaunchRead>;

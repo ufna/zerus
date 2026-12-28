@@ -33,6 +33,9 @@ pub(super) fn common_dir(source: &Path) -> Result<PathBuf> {
     Ok(common)
 }
 pub(super) fn ownership(config: &Config, p: &Placement) -> Result<Worktree> {
+    owned(config, p).map(|(tree, _)| tree)
+}
+pub(super) fn owned(config: &Config, p: &Placement) -> Result<(Worktree, Value)> {
     match std::fs::metadata(&p.destination) {
         Ok(m) if m.is_dir() => (),
         Ok(_) => return Err(uncertain("Generated worktree is not a directory")),
@@ -55,14 +58,48 @@ pub(super) fn ownership(config: &Config, p: &Placement) -> Result<Worktree> {
     if owner["branch"] != p.branch {
         return Err(uncertain("Generated worktree branch changed"));
     }
-    Ok(Worktree {
+    let id = crate::state::live_checkout::DirectoryId::capture(Path::new(&p.destination))
+        .map_err(|_| invalid("Generated worktree identity unavailable"))?;
+    if !id.is_some_and(|id| id.matches_owner(&owner)) {
+        return Err(uncertain("Generated worktree directory changed"));
+    }
+    let tree = Worktree {
         path: p.destination.clone(),
         ownership_nonce: owner["id"]
             .as_str()
             .ok_or_else(|| uncertain("Worktree nonce unavailable"))?
             .into(),
-    })
+    };
+    Ok((tree, owner))
 }
+
+/// A receipt alone can outlive the directory it once described. Pin the
+/// live checkout, then compare the immutable launch record while it is held.
+pub(super) fn hold(
+    config: &Config,
+    plan: &Plan,
+    tree: &Worktree,
+    initial: bool,
+) -> Result<Vec<Pin>> {
+    let (current, owner) = owned(config, &plan.placement)?;
+    if &current != tree {
+        return Err(uncertain("Generated worktree ownership changed"));
+    }
+    let branch = initial.then_some(plan.placement.branch.as_str());
+    let pins = Pin::checkout(&config.state, &owner, branch).map_err(|why| uncertain(&why))?;
+    let proof = super::super::ledger::Ledger::open(&config.state)?.checkout(
+        &plan.team,
+        &plan.member,
+        &plan.launch_id,
+    )?;
+    if !proof.is_some_and(|p| p.matches(&tree.path, &plan.placement.git_dir, &tree.ownership_nonce))
+        || !pins.iter().all(Pin::current)
+    {
+        return Err(uncertain("Original launch checkout unconfirmed"));
+    }
+    Ok(pins)
+}
+
 pub(super) fn session(native: &Native, plan: &Plan, deadline: Instant) -> Result<LaunchRead> {
     use crate::state::TeamObservation;
     match crate::state::observe_team_launch(&native.config.state, &plan.launch_id, deadline) {
