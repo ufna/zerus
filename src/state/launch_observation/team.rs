@@ -112,14 +112,26 @@ impl<'a> Reads<'a> {
         Ok(value)
     }
 }
-fn record(value: Value, launch: &str) -> Checked<TeamObservation> {
-    let actual = text(&value, "launch_id")?;
-    if actual != launch {
-        return Ok(TeamObservation::Mismatch {
-            field: "launch_id".into(),
-        });
+fn mismatch(field: &str) -> TeamObservation {
+    TeamObservation::Mismatch {
+        field: field.into(),
     }
-    Ok(TeamObservation::Record(team_record(&value)?))
+}
+
+/// Every route must agree with the original allocation. A rename may
+/// change the label but cannot change the provider or session.
+fn record(value: &Value, start: &Start<'_>) -> Checked<TeamObservation> {
+    if text(value, "launch_id")? != start.launch_id {
+        return Ok(mismatch("launch_id"));
+    }
+    if start.session_id.is_some_and(|id| value["session_id"] != id) {
+        return Ok(mismatch("session_id"));
+    }
+    let record = team_record(value)?;
+    if record.agent != start.agent || record.name.split('/').next() != Some(start.agent) {
+        return Ok(mismatch("agent"));
+    }
+    Ok(TeamObservation::Record(record))
 }
 
 fn team_record(value: &Value) -> Checked<TeamRecord> {
@@ -174,41 +186,42 @@ fn selected_team(state: &Path, launch: &str, r: &mut Reads<'_>) -> Checked<TeamO
         &state.join("launches").join(format!("{launch}.end.json")),
         SMALL,
     )?;
+    let original = start.as_ref().map(start_identity).transpose()?;
+    if original.as_ref().is_some_and(|s| s.launch_id != launch) {
+        return Ok(mismatch("launch_id"));
+    }
     if let Some(end) = end {
         if end["launch_id"] != launch {
-            return Ok(TeamObservation::Mismatch {
-                field: "launch_id".into(),
-            });
+            return Ok(mismatch("launch_id"));
         }
-        let code = end["code"]
-            .as_i64()
-            .and_then(|c| i32::try_from(c).ok())
-            .ok_or(Fault)?;
+        // The supervisor can exit before it has a name. A named end
+        // identifies the original launch label, even after a rename.
+        if !end["name"].is_null() {
+            let label = text(&end, "name")?;
+            if !name(label) {
+                return Err(Fault);
+            }
+            if original.as_ref().is_some_and(|s| s.label != label) {
+                return Ok(mismatch("name"));
+            }
+        }
+        let (code, _) = completed_end(&end)?;
         return Ok(TeamObservation::Ended { code });
     }
-    let Some(start) = start else {
+    let Some(start) = original else {
         return Ok(TeamObservation::Absent { legacy: true });
     };
-    if start["launch_id"] != launch {
-        return Ok(TeamObservation::Mismatch {
-            field: "launch_id".into(),
-        });
-    }
-    let label = text(&start, "name")?;
-    if !name(label) {
-        return Err(Fault);
-    }
-    let agent = label.split('/').next().ok_or(Fault)?;
-    if let Some(id) = start["session_id"].as_str() {
+    let (label, agent) = (start.label, start.agent);
+    if let Some(id) = start.session_id {
         if let Some(v) = r.by_id(state, id, agent)? {
-            return record(v, launch);
+            return record(&v, &start);
         }
     }
     let mut candidate = r.label(state, label)?;
     for _ in 0..3 {
         let Some(v) = &candidate else { break };
         if v["launch_id"] != launch || v["rename_shadow"] != true {
-            return record(v.clone(), launch);
+            return record(v, &start);
         }
         let target = text(v, "rename_target")?.to_owned();
         candidate = r.label(state, &target)?;
@@ -237,11 +250,11 @@ fn selected_team(state: &Path, launch: &str, r: &mut Reads<'_>) -> Checked<TeamO
             }
         }
         if let Some(v) = found {
-            return record(v, launch);
+            return record(&v, &start);
         }
     }
     Ok(TeamObservation::Absent {
-        legacy: start["session_id"].is_null(),
+        legacy: start.session_id.is_none(),
     })
 }
 /// The most rename shadows the label hint is followed through.

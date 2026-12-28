@@ -371,6 +371,8 @@ mod worktree_programs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use worktree_programs::{ProgramRemovalClaim, ProgramStopClaim};
 mod worktree_lifecycle;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod live_checkout;
 mod worktree_lock;
 mod worktree_references;
 mod worktree_maintenance;

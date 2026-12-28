@@ -105,6 +105,34 @@ class Worktrees(Repository,unittest.TestCase):
         self.assertEqual((receipts/f'{prior}.json').read_bytes(), original)
         self.assertFalse((receipts/f'{refused_id}.json').exists())
 
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native directory identity')
+    def test_receipt_requires_the_original_live_directory(self):
+        request = str(uuid.uuid4())
+        folder = self.root / 'receipt-checkout'
+        original = self.root / 'original'
+        created = subprocess.run(self.receipt_create(request), env=self.env, text=True,
+                                 capture_output=True, timeout=15)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        receipt = self.receipt_control('status', request)
+        self.assertEqual(receipt['status'], 'created')
+        self.assertNotIn('resource_error', receipt)
+        owner = receipt['creation_owner']
+        self.assertEqual(owner['checkout_object']['inode'], folder.stat().st_ino)
+        (folder / 'draft').write_text('kept')
+        self.assertEqual(self.receipt_control('status', request), receipt)
+        folder.rename(original)
+        self.assertIn('resource_error', self.receipt_control('status', request))
+        folder.mkdir()
+        shutil.copyfile(original / '.git', folder / '.git')
+        self.assertEqual(self.git('-C', str(folder), 'branch', '--show-current'), 'receipt-work')
+        replaced = self.receipt_control('status', request)
+        self.assertEqual(replaced['creation_owner'], owner)
+        self.assertIn('resource_error', replaced)
+        folder.rename(self.root / 'copy')
+        original.rename(folder)
+        self.assertEqual(self.receipt_control('status', request), receipt)
+        self.assertEqual((folder / 'draft').read_text(), 'kept')
+
     def poll_receipt(self, request, end):
         status=self.receipt_control('status',request,polling=True)
         # The worker can settle between reading the receipt and checking its lock.

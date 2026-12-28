@@ -772,6 +772,7 @@ fn native_prestart_writes_the_exact_hook_audit_and_never_repeats_it() {
     for (member, account, session) in [
         ("lead", "zt-codex", "teams-fixture-lead"),
         ("m1", "zt-codex-member", "teams-fixture-m1-zt-dev"),
+        ("revoked", "zt-codex-revoked", "teams-fixture-revoked"),
     ] {
         let launch = uuid::Uuid::new_v4().to_string();
         let home = root.join(account);
@@ -801,8 +802,29 @@ fn native_prestart_writes_the_exact_hook_audit_and_never_repeats_it() {
         assert!(prepared.uncovered.is_empty());
         let grant = prepared.grant.clone();
         drop(prepared);
+        if member == "revoked" {
+            // Withdraw the authority after native inspection and reservation,
+            // immediately before the account write. No retry can spend it.
+            let audit = crate::approval_log::open(&config.state.join("approval-audit")).unwrap();
+            let status = || {
+                audit.query_row(
+                    "SELECT status FROM attempts WHERE session=?1",
+                    [session],
+                    |r| r.get::<_, String>(0),
+                )
+            };
+            let before = std::fs::read(&settings).unwrap();
+            assert!(matches!(
+                before_start(&config, &start, || matches!(status(), Err(rusqlite::Error::QueryReturnedNoRows))),
+                Pretrust::Unknown(_)
+            ));
+            assert_eq!(status().unwrap(), "unknown");
+            assert_eq!(before_start(&config, &start, || true), Pretrust::Repeated);
+            assert_eq!(std::fs::read(&settings).unwrap(), before);
+            continue;
+        }
         assert_eq!(
-            before_start(&config, &start),
+            before_start(&config, &start, || true),
             Pretrust::Trusted(grant.len())
         );
 
@@ -811,7 +833,7 @@ fn native_prestart_writes_the_exact_hook_audit_and_never_repeats_it() {
         for (key, hash) in &grant {
             assert_eq!(stored["hooks"]["state"][key]["trusted_hash"], hash.as_str());
         }
-        assert_eq!(before_start(&config, &start), Pretrust::Nothing);
+        assert_eq!(before_start(&config, &start, || true), Pretrust::Nothing);
 
         let audit = crate::approval_log::open(&config.state.join("approval-audit")).unwrap();
         let (provider, session, status, detail, raw): (String, String, String, String, String) = audit
@@ -847,5 +869,5 @@ fn native_prestart_writes_the_exact_hook_audit_and_never_repeats_it() {
     let count: usize = audit
         .query_row("SELECT count(*) FROM attempts", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
 }

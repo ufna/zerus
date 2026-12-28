@@ -269,7 +269,11 @@ impl Ledger {
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn record_checkout(&mut self, plan: &Plan, tree: &Worktree) -> Result<bool> {
-        checkout::record(&mut self.0, plan, tree)
+        checkout::record(&mut self.0, plan, tree, None)
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn record_reuse(&mut self, plan: &Plan, tree: &Worktree, previous: &str) -> Result<bool> {
+        checkout::record(&mut self.0, plan, tree, Some(previous))
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn checkout(&self, team: &str, member: &str, launch: &str) -> Result<Option<Checkout>> {

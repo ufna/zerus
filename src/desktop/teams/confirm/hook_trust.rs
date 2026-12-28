@@ -788,7 +788,12 @@ pub(in crate::desktop::teams) enum Pretrust {
 pub(in crate::desktop::teams) fn before_start(
     config: &crate::config::Config,
     start: &Start,
+    admit: impl Fn() -> bool,
 ) -> Pretrust {
+    const CHANGED: &str = "Member checkout or trust delegation changed";
+    if !admit() {
+        return Pretrust::Refused(CHANGED.into());
+    }
     if let Err(why) = crate::state::install_codex_hooks(start.home, "codex") {
         return Pretrust::Refused(why);
     }
@@ -804,6 +809,9 @@ pub(in crate::desktop::teams) fn before_start(
     };
     if prepared.grant.is_empty() {
         return Pretrust::Nothing;
+    }
+    if !admit() {
+        return Pretrust::Refused(CHANGED.into());
     }
     let count = prepared.grant.len();
     let question = journal_question(start, &prepared.grant);
@@ -829,7 +837,11 @@ pub(in crate::desktop::teams) fn before_start(
     if reserved["fresh"] != true {
         return Pretrust::Repeated;
     }
-    let outcome = prepared.write();
+    let outcome = if admit() {
+        prepared.write()
+    } else {
+        Err(CHANGED.into())
+    };
     let (status, detail) = match &outcome {
         Ok(true) => ("approved", SAVED.to_owned()),
         Ok(false) => ("unknown", NOT_SAVED.to_owned()),

@@ -488,6 +488,7 @@ fn an_unopenable_items_file_leaves_the_success_saved_and_the_next_pass_clears_th
 /// Round 2: the bind's own success path behaves the same.
 struct Never;
 impl super::super::ports::Effects for Never {
+    type BindingGuard = ();
     fn placement(&mut self, _: &str, _: &str) -> super::super::ports::Result<super::super::ports::Placement> {
         unreachable!("the observed session is already set")
     }
@@ -511,6 +512,9 @@ impl super::super::ports::Effects for Never {
     }
     fn launch(&mut self, _: &super::super::ports::Plan, _: &super::super::ports::Worktree, _: &str) -> super::super::ports::Effect<()> {
         unreachable!("the observed session is already set")
+    }
+    fn verify_binding(&mut self, _: &super::super::ports::Plan, _: &super::super::ports::Worktree) -> super::super::ports::Result<Self::BindingGuard> {
+        Ok(())
     }
     fn observe(&mut self, _: &super::super::ports::Plan) -> super::super::ports::Result<super::super::ports::LaunchRead> {
         unreachable!("the observed session is already set")

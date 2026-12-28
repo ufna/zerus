@@ -116,6 +116,105 @@ fn an_older_start_record_uses_the_legacy_label_route() {
     v.as_object_mut().unwrap().remove("layout");
     f.legacy(v);
     assert!(matches!(f.read(), TeamObservation::Record(_)));
+    let mut legacy = f.legacy_value("kimi/example/original");
+    legacy.as_object_mut().unwrap().remove("session_id");
+    f.legacy(legacy);
+    assert!(matches!(f.read(), TeamObservation::Record(r) if r.session_id.is_empty()));
+}
+
+#[test]
+fn an_allocated_session_cannot_be_substituted_on_any_fallback_route() {
+    let f = Fixture::new();
+    f.start(true);
+    let mut other = f.legacy_value("kimi/example/original");
+    other["session_id"] = json!(id(7));
+    f.legacy(other.clone());
+    assert_eq!(f.read(), mismatch("session_id"));
+    let mut shadow = f.legacy_value("kimi/example/original");
+    shadow["rename_shadow"] = json!(true);
+    shadow["rename_target"] = json!("kimi/example/renamed");
+    f.legacy(shadow);
+    other["name"] = json!("kimi/example/renamed");
+    f.at_label("kimi/example/renamed", other.clone());
+    assert_eq!(f.read(), mismatch("session_id"));
+    f.at_label(
+        "kimi/example/renamed",
+        f.legacy_value("kimi/example/renamed"),
+    );
+    assert!(matches!(f.read(), TeamObservation::Record(r) if r.session_id == id(2)));
+
+    let f = Fixture::new();
+    f.start(true);
+    let label = "kimi/example/original";
+    let leaf = format!("{:x}.json", Sha256::digest(label.as_bytes()));
+    f.put(
+        &format!("labels/{leaf}"),
+        json!({"label":label,"ids":[id(7)]}),
+    );
+    other["layout"] = json!("id");
+    f.put(&format!("sessions/{}.json", id(7)), other);
+    // The full index route may exhaust the directory recheck budget
+    // before it can prove a mismatch. Neither outcome admits a binding.
+    assert!(matches!(
+        f.read(),
+        TeamObservation::Mismatch { .. } | TeamObservation::Unavailable
+    ));
+}
+
+#[test]
+fn neither_the_binding_nor_the_renamed_label_can_change_provider() {
+    let f = Fixture::new();
+    f.start(true);
+    for (field, changed) in [("agent", "codex"), ("name", "codex/example/renamed")] {
+        let mut v = f.value();
+        v[field] = json!(changed);
+        f.put(&format!("sessions/{}.json", id(2)), v);
+        assert_eq!(f.read(), mismatch("agent"));
+    }
+}
+
+#[test]
+fn a_malformed_allocation_does_not_fall_back_to_a_legacy_label() {
+    let f = Fixture::new();
+    f.legacy(f.legacy_value("kimi/example/original"));
+    for bad in [json!("not-an-id"), json!(42), Value::Null] {
+        f.put(
+            &format!("launches/{}.json", id(1)),
+            json!({"launch_id":id(1),"name":"kimi/example/original","started_at":1.0,"session_id":bad}),
+        );
+        assert_eq!(f.read(), TeamObservation::Unavailable);
+    }
+}
+
+#[test]
+fn only_a_complete_end_consistent_with_the_start_can_report_exit() {
+    let f = Fixture::new();
+    f.start(true);
+    let path = format!("launches/{}.end.json", id(1));
+    let end = json!({"launch_id":id(1),"code":2,"ended_at":3.0});
+    f.put(&path, end.clone());
+    assert_eq!(f.read(), TeamObservation::Ended { code: 2 });
+    for (key, value) in [
+        ("draining", json!(true)),
+        ("error", Value::Null),
+        ("output", json!({})),
+        ("ended_at", json!(-1)),
+    ] {
+        let mut incomplete = end.clone();
+        incomplete[key] = value;
+        f.put(&path, incomplete);
+        assert_eq!(f.read(), TeamObservation::Unavailable, "{key}");
+    }
+    let mut different = end.clone();
+    different["name"] = json!("kimi/example/other");
+    f.put(&path, different);
+    assert_eq!(f.read(), mismatch("name"));
+    f.put(&path, end);
+    f.put(
+        &format!("launches/{}.json", id(1)),
+        json!({"launch_id":id(8),"name":"kimi/example/original","started_at":1.0}),
+    );
+    assert_eq!(f.read(), mismatch("launch_id"));
 }
 #[test]
 fn a_record_from_another_launch_in_the_same_folder_is_positive_mismatch() {

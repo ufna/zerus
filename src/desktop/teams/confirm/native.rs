@@ -529,6 +529,16 @@ impl Native<'_> {
                 base: &facts.team.base_commit,
                 home: &home,
             },
+            || {
+                !self.pins.is_empty()
+                    && self.fresh_facts(b).is_ok_and(|f| {
+                        super::policy::stored(b, &f).is_ok()
+                            && f.team.base_commit == facts.team.base_commit
+                            && f.team.settings.delegations.confirm_trust
+                    })
+                    && self.anchored(b).unwrap_or(false)
+                    && self.pins.iter().all(ownership::Pin::current)
+            },
         ))
     }
     /// The member's Codex account, from the held observation's record.

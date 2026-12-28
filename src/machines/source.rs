@@ -348,6 +348,7 @@ mod tests {
             "extensions/agent-teams/tasks/delivery/planned.rs",
             "extensions/agent-teams/tasks/policy/mod.rs",
             "extensions/agent-teams/actor/fleet.rs",
+            "extensions/agent-teams/actor/launch/member.rs",
             "extensions/agent-teams/actor/availability.rs",
             "crates/extension-contract/examples/studio.json",
             "crates/extension-contract/examples/workflow.json",
