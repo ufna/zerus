@@ -48,21 +48,26 @@ pub(crate) struct TeamRecord {
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TeamObservation {
+pub(crate) enum LaunchObservation {
     Record(TeamRecord),
     Absent { legacy: bool },
     Ended { code: i32 },
     Mismatch { field: String },
     Unavailable,
 }
-/// Bounded identity facts for Teams, including a record at a trust prompt.
-/// This is not the strict creation result and never settles a CLI outcome.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn observe_team_launch(
+pub(crate) use LaunchObservation as TeamObservation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use observe_local_launch as observe_team_launch;
+
+/// Bounded identity facts about one local launch, including a record at
+/// a trust prompt. This does not establish readiness or a CLI exit code.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn observe_local_launch(
     state: &Path,
     launch: &str,
     deadline: Instant,
-) -> TeamObservation {
+) -> LaunchObservation {
     team::observe(state, launch, deadline)
 }
 /// What a team member's durable handle, its session's own `session_id`,

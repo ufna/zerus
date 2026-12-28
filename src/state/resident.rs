@@ -1,6 +1,9 @@
-//! A resident's read-only, local status projection and one confirmed effect.
+//! A resident's read-only, local status projection and confirmed effects.
 //! The background reader never selects a CLI session. Only a separate, one-shot
 //! CLI writer holding a native Admission can pin a route and enter input.
+
+mod start;
+pub(crate) use start::Start;
 
 use super::{
     input, native_launch, process_index_writer,

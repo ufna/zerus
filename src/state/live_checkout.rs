@@ -19,7 +19,33 @@ pub(crate) struct DirectoryId {
     pub inode: u64,
     pub birth: Option<(i64, u32)>,
 }
+#[cfg(target_os = "linux")]
+const EXPECTED: &str = "HGS_EXPECT_LAUNCH_DIRECTORY_V1";
+
 impl DirectoryId {
+    /// A refusal-only constraint on the original detached launch. Never
+    /// provides a path, chooses a session or grants permission.
+    #[cfg(target_os = "linux")]
+    pub fn guard_launch(&self, command: &mut std::process::Command) -> io::Result<()> {
+        command.env(EXPECTED, serde_json::to_string(self)?);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn check_launch(path: &Path) -> bool {
+        let Some(expected) = std::env::var_os(EXPECTED) else {
+            return true;
+        };
+        std::env::remove_var(EXPECTED);
+        Self::launch_matches(path, expected.as_encoded_bytes())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn launch_matches(path: &Path, expected: &[u8]) -> bool {
+        serde_json::from_slice::<Self>(expected)
+            .is_ok_and(|id| Self::capture(path).ok() == Some(Some(id)))
+    }
+
     pub fn capture(path: &Path) -> io::Result<Option<Self>> {
         match Self::present(path) {
             Err(error)
@@ -293,6 +319,28 @@ mod tests {
         assert!(!pin.current());
         assert!(Pin::open(&path, false).is_err());
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launch_evidence_matches_the_original_directory_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = platform::canonical(temp.path()).unwrap();
+        let path = root.join("source");
+        std::fs::create_dir(&path).unwrap();
+        let mut command = std::process::Command::new("hgs");
+        DirectoryId::capture(&path)
+            .unwrap()
+            .unwrap()
+            .guard_launch(&mut command)
+            .unwrap();
+        let (_, expected) = command.get_envs().next().unwrap();
+        let bytes = expected.unwrap().as_encoded_bytes();
+        assert!(DirectoryId::launch_matches(&path, bytes));
+        assert!(!DirectoryId::launch_matches(&path, b"null"));
+        std::fs::rename(&path, root.join("moved")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(!DirectoryId::launch_matches(&path, bytes));
+    }
+
     #[test]
     fn replacing_the_checkout_directory_is_refused_but_ordinary_edits_are_allowed() {
         let temp = tempfile::tempdir().unwrap();

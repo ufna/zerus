@@ -5158,6 +5158,10 @@ pub(crate) fn launch(
             state::launch_identity::address::reserve(launch, ids, &session)
                 .map_err(|error| Error::new(1, error))?;
         }
+        #[cfg(target_os = "linux")]
+        if !state::live_checkout::DirectoryId::check_launch(Path::new(&spec.cwd)) {
+            return Err(Error::new(1, "The reviewed working folder has changed."));
+        }
         let rc = terminal().launch(&spec)?.code;
         if rc == 0 {
             if let Some(id) = &options.launch_id {

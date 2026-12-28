@@ -21,6 +21,7 @@ fn initial() -> Entry {
         grants: Grants {
             observe: true,
             review: true,
+            start: false,
         },
         enabled: true,
         epoch: "initial".into(),
@@ -30,6 +31,7 @@ fn initial() -> Entry {
         output: serde_json::from_value(json!({"state":"01","page":view,"tab":view})).unwrap(),
         pending: None,
         admitted: false,
+        launch: None,
         last: None,
         fault: false,
     }
@@ -42,9 +44,10 @@ fn open(path: &Path) -> Store {
 fn propose(entry: &mut Entry, message: &str) -> Result<()> {
     let mut output = entry.output.clone();
     output.intent = Some(protocol::Intent {
+        kind: protocol::Kind::Send,
         text: message.into(),
     });
-    entry.apply(output, true)
+    entry.apply(output, true, true)
 }
 
 #[test]
@@ -127,6 +130,8 @@ fn valid_text_needs_a_current_grant_and_a_known_previous_result() {
     assert_eq!(propose(&mut s, "Review"), Err("grant"));
     s.grants.review = true;
     s.last = Some(Receipt {
+        start: false,
+        session: None,
         token: Uuid::new_v4(),
         outcome: Outcome::Unknown,
     });
@@ -134,4 +139,77 @@ fn valid_text_needs_a_current_grant_and_a_known_previous_result() {
     s.last.as_mut().unwrap().outcome = Outcome::Refused;
     propose(&mut s, "Review").unwrap();
     assert!(s.validate().is_ok());
+}
+
+#[test]
+fn legacy_sends_keep_their_exact_storage_shape_and_cannot_request_a_launch() {
+    let mut entry = initial();
+    propose(&mut entry, "Ready").unwrap();
+    let review = entry.review().unwrap();
+    let encoded = serde_json::to_string(&entry).unwrap();
+    assert!(!encoded.contains("start") && !encoded.contains("launch"));
+    let old: Entry = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(encoded, serde_json::to_string(&old).unwrap());
+    assert_eq!(
+        json!(review),
+        json!({"id":entry.id,"sha256":entry.sha256,"target":entry.target,
+        "token":entry.pending.unwrap().token,"text":"Ready"})
+    );
+    let mut entry = initial();
+    let mut output = entry.output.clone();
+    output.intent = Some(serde_json::from_value(json!({"kind":"start","text":"Review"})).unwrap());
+    assert_eq!(entry.apply(output.clone(), true, true), Err("grant"));
+    entry.grants.start = true;
+    entry.grants.review = false;
+    assert_eq!(propose(&mut entry, "Ready"), Err("grant"));
+    assert_eq!(entry.apply(output.clone(), true, false), Err("grant"));
+    entry.observed = 2;
+    assert_eq!(entry.apply(output, true, true), Err("grant"));
+    for intent in [
+        json!({"kind":"start","text":"Review","folder":"/tmp"}),
+        json!({"kind":"run","text":"Review"}),
+    ] {
+        assert!(serde_json::from_value::<protocol::Intent>(intent).is_err());
+    }
+}
+
+#[test]
+fn a_start_requires_its_own_reservation_even_with_both_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store::path(dir.path());
+    let mut s = initial();
+    s.grants.start = true;
+    propose(&mut s, "For a review").unwrap();
+    let offer = s.pending.as_mut().unwrap();
+    let token = offer.token;
+    let plan = native::Start {
+        folder: dir.path().to_str().unwrap().into(),
+        tag: format!("service-{token}"),
+        account: "native-codex".into(),
+        directory: crate::state::live_checkout::DirectoryId::capture(dir.path())
+            .unwrap()
+            .unwrap(),
+    };
+    offer.start = Some(plan);
+    Store::install(&path, &s, BYTES).unwrap();
+    let mut db = open(&path);
+    assert_eq!(approve(&mut db, &s, s.review().unwrap()), Err("review"));
+    let mut admitted = s.clone();
+    admitted.admitted = true;
+    assert_eq!(admitted.validate(), Err("store"));
+    admitted.launch = Some(serde_json::from_value(json!({"id":Uuid::new_v4(),"until":1})).unwrap());
+    db.save(&s, &mut admitted).unwrap();
+    assert_eq!(db.journal_state(&admitted), Ok(Some(false)));
+    let mut changed = admitted.clone();
+    changed.launch.as_mut().unwrap().id = Uuid::new_v4();
+    assert_eq!(db.journal_state(&changed), Ok(None));
+    let mut colliding = changed.clone();
+    colliding.launch.as_mut().unwrap().id = token;
+    assert_eq!(colliding.validate(), Err("store"));
+    db.save(&admitted, &mut changed).unwrap();
+    update(&mut db, Request::Revoke { pin: changed.pin }).unwrap();
+    let record = db.list().unwrap().remove(0);
+    assert!(!record.enabled && !record.admitted && record.launch.is_none());
+    let receipt = record.last.unwrap();
+    assert!(receipt.start && receipt.outcome == Outcome::Unknown && receipt.session.is_none());
 }

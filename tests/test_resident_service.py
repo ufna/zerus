@@ -2,6 +2,8 @@
 
 Set HGS_TEST_BIN to the Linux CLI. Optionally point ZERUS_PULSE_WASM at a second
 author's observation-only guest and ZERUS_RESIDENT_CAPTURE at a new JSON file.
+Set ZERUS_RESIDENT_TEST_BIN to the matching Rust test binary to exercise a
+confirmed blank start in the private tmux fixture.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -17,9 +19,11 @@ import unittest
 import uuid
 
 import test_pause
-from test_resident_input import ResidentHarness
+from test_resident_input import ResidentHarness, TEST_BIN
 
 HGS = test_pause.HGS
+STARTER = "example.starter"
+CONFIRMED_START = "extension_tools::service::resident::fixture::confirmed_start"
 
 
 def digest(path):
@@ -64,15 +68,207 @@ class ResidentTrial(ResidentHarness):
         self.assertNotIn("Private fixture", p.stdout)
         return {s["id"]: s for s in json.loads(p.stdout)["entries"]}
 
-    def until(self, condition):
+    def until(self, condition, service="shift.desk"):
         end = time.monotonic() + 15
         while time.monotonic() < end:
             entries = self.call()
             self.assertTrue(all(e["status"] != "fault" for e in entries.values()), entries)
-            if condition(entries["shift.desk"], entries.get("example.pulse")):
-                return entries["shift.desk"]
+            if condition(entries[service], entries.get("example.pulse")):
+                return entries[service]
             time.sleep(.10)
         self.fail(f"Services did not advance: {entries}")
+
+    def starter_spec(self, target):
+        module = self.root / "starter.wasm"
+        subprocess.run(["sh", test_pause.REPO / "examples/session-starter/build.sh", module],
+                       check=True, env=self.env, cwd=self.root, timeout=20)
+        return dict(id=STARTER, module=str(module), sha256=digest(module), target=target,
+                    grants={"session.observe/1": True, "session.send.review/1": False,
+                            "session.start.review/1": True})
+
+    def starter_idle(self):
+        return self.until(lambda entry, _: entry["status"] == "idle", STARTER)
+
+    def propose_start(self, spec):
+        idle = self.starter_idle()
+        self.assertIsNone(idle["pending"])
+        self.assertEqual(idle["page"]["actions"], [{"id": 1, "label": "Prepare session"}])
+        entry = self.call("act", pin=idle["pin"], id=1)[STARTER]
+        pending = entry["pending"]
+        self.assertEqual(set(pending), {"token", "text", "start"})
+        self.assertEqual(pending["text"], "Open a blank Codex session for a second opinion.")
+        token = str(uuid.UUID(pending["token"]))
+        start = pending["start"]
+        self.assertEqual(set(start), {"folder", "account", "tag", "directory"})
+        self.assertEqual(start["folder"], str(self.project.resolve()))
+        self.assertEqual(start["account"], "native-codex")
+        self.assertEqual(start["tag"], "service-" + token)
+        directory = start["directory"]
+        self.assertEqual(directory["device"], self.project.stat().st_dev)
+        self.assertEqual(directory["inode"], self.project.stat().st_ino)
+        if directory["birth"] is not None:
+            seconds, nanos = directory["birth"]
+            self.assertIsInstance(seconds, int)
+            self.assertTrue(0 <= nanos < 1_000_000_000)
+        self.assertFalse(entry["admitted"])
+        self.assertEqual(entry["page"]["actions"], [])
+        return dict(pin=entry["pin"], review=dict(id=STARTER, sha256=spec["sha256"],
+                                                  target=spec["target"], **pending))
+
+    def test_start_requires_desktop_review(self):
+        self.env["XDG_RUNTIME_DIR"] = str(self.root)
+        _, record, target, log, _, save = self.prepare()
+        before = (self.root / "argv.jsonl").read_bytes()
+        spec = self.starter_spec(target)
+        # A message grant cannot stand in for permission to propose a start.
+        self.call("install", **dict(spec, grants={"session.observe/1": True,
+                                                "session.send.review/1": True}))
+        with self.supervisor():
+            idle = self.starter_idle()
+            self.call("act", pin=idle["pin"], id=1, error="grant")
+            self.assertIsNone(self.call()[STARTER]["pending"])
+            revoked = self.call("revoke", pin=idle["pin"])[STARTER]
+            self.call("retire", pin=revoked["pin"])
+        self.call("install", **spec)
+        with self.supervisor():
+            idle = self.starter_idle()
+            save(dict(record, phase="working", activity="busy"))
+            busy = self.until(lambda s, _: s["status"] == "busy", STARTER)
+            self.assertEqual(busy["page"]["actions"], [])
+            self.call("act", pin=idle["pin"], id=1, error="stale")
+            self.call("act", pin=busy["pin"], id=1, error="command")
+            save(record)
+            idle = self.starter_idle()
+            original = self.root / "original-folder"
+            self.project.rename(original)
+            self.project.mkdir()
+            try:
+                self.call("act", pin=idle["pin"], id=1, error="target")
+                self.assertIsNone(self.call()[STARTER]["pending"])
+            finally:
+                self.project.rmdir()
+                original.rename(self.project)
+            for changed in (dict(record, agent_home=str(self.root / "other-home")),
+                            dict(record, model_server="local")):
+                save(changed)
+                self.call("act", pin=idle["pin"], id=1, error="target")
+            save(record)
+            request = self.propose_start(spec)
+            review = request["review"]
+            self.call("approve", **request, error="review")
+            self.call("start", **request, error="consent")
+            for change in (dict(folder=str(self.root)), dict(account="other"), dict(tag="other"),
+                           dict(directory=dict(review["start"]["directory"], inode=1))):
+                altered = dict(review, start=dict(review["start"], **change))
+                self.call("start", pin=request["pin"], review=altered, error="review")
+        with self.supervisor():
+            fresh = self.starter_idle()
+            self.assertEqual(fresh["pending"]["token"], review["token"])
+            self.call("start", **request, error="stale")
+            self.call("reject", pin=fresh["pin"])
+            refused = self.starter_idle()
+            self.assertEqual(refused["last"]["outcome"], "refused")
+            self.assertEqual(refused["last"]["token"], review["token"])
+            self.assertTrue(refused["last"]["start"])
+            second = self.propose_start(spec)
+            self.assertNotEqual(second["review"]["token"], review["token"])
+            self.call("start", pin=second["pin"], review=review, error="review")
+            revoked = self.call("revoke", pin=second["pin"])[STARTER]
+            self.assertIsNone(revoked["pending"])
+            self.call("start", **second, error="stale")
+            self.call("start", pin=revoked["pin"], review=second["review"], error="revoked")
+        with closing(sqlite3.connect(self.root / "state/resident-services-v1/services.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM journal").fetchone()[0], 0)
+        self.assertEqual((self.root / "argv.jsonl").read_bytes(), before)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_confirmed_blank_start(self):
+        self.env["XDG_RUNTIME_DIR"] = str(self.root)
+        _, record, target, log, _, _ = self.prepare()
+        self.assertTrue(Path(self.socket).is_socket())
+        (self.bin / "hgs").symlink_to(HGS)
+        spec = self.starter_spec(target)
+        self.call("install", **spec)
+        with self.supervisor():
+            request = self.propose_start(spec)
+            review = request["review"]
+            db = self.root / "state/resident-services-v1/services.sqlite3"
+            generation = request["pin"]["generation"]
+            with closing(sqlite3.connect(db)) as conn:
+                pending = json.loads(conn.execute("SELECT body FROM services WHERE generation=?",
+                                                  (generation,)).fetchone()[0])
+            (self.root / "resident-fixture.json").write_bytes(
+                encoded([target, review["token"], record["pid"]]))
+            (self.root / "resident-start.json").write_bytes(encoded(dict(op="start", **request)))
+            env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
+            result = subprocess.run([Path(TEST_BIN).resolve(), "--exact", CONFIRMED_START,
+                                     "--ignored", "--nocapture"], stdin=subprocess.DEVNULL,
+                                    env=env, cwd=self.root, capture_output=True, text=True,
+                                    pass_fds=(self.custody.writer,), timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("1 passed", result.stdout)
+            # Source availability can be idle before the off-actor worker
+            # has reconciled the newly admitted launch.
+            accepted = self.until(lambda s, _: s["status"] == "idle" and s["last"] is not None, STARTER)
+            self.assertIsNone(accepted["pending"])
+            self.assertEqual(accepted["last"]["token"], review["token"])
+            self.assertEqual(accepted["last"]["outcome"], "accepted")
+            self.assertTrue(accepted["last"]["start"])
+            name = accepted["last"]["session"]
+            self.assertEqual(name, f"codex/{self.project.name}/" + review["start"]["tag"])
+            self.wait(lambda: self.binding(name).get("conversation_id"))
+            new = self.binding(name)
+            self.assertEqual(new["cwd"], str(self.project.resolve()))
+            self.assertNotEqual(str(uuid.UUID(new["launch_id"])), review["token"])
+            for key in ("run_id", "session_id", "conversation_id"):
+                self.assertNotEqual(new[key], record[key])
+            self.call("start", **request, error="stale")
+        with self.supervisor():
+            settled = self.starter_idle()
+            self.assertEqual(settled["last"], accepted["last"])
+            self.assertIsNone(settled["pending"])
+            self.assertEqual(settled["page"]["actions"], [])
+            self.assertEqual(self.binding(name)["run_id"], new["run_id"])
+        # Reconstruct a crash after the helper ran but before the background
+        # service wrote its receipt. Keep the actual launch ID and journal.
+        with closing(sqlite3.connect(db)) as conn:
+            saved, launch = json.loads(conn.execute("SELECT review FROM journal WHERE token=?",
+                                                    (review["token"],)).fetchone()[0])
+            self.assertEqual(saved, review)
+            self.assertEqual(launch["id"], new["launch_id"])
+            pending["pin"]["revision"] += 1
+            pending["admitted"] = True
+            # Preserve the canonical order checked by the store.
+            admitted = {}
+            for key, value in pending.items():
+                admitted[key] = value
+                if key == "admitted":
+                    admitted["launch"] = launch
+            conn.execute("UPDATE services SET body=? WHERE generation=?", (encoded(admitted), generation))
+            conn.commit()
+        self.assertTrue(self.call()[STARTER]["admitted"])
+        with self.supervisor():
+            recovered = self.starter_idle()
+            self.assertEqual(recovered["last"], accepted["last"])
+            self.assertEqual(self.binding(name)["run_id"], new["run_id"])
+            self.assertIsNone(recovered["pending"])
+        # A conflicting or lost reservation cannot be reconstructed just
+        # from a matching name and a genuine native launch record.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("UPDATE services SET body=? WHERE generation=?", (encoded(admitted), generation))
+            conn.execute("DELETE FROM journal WHERE token=?", (review["token"],))
+            conn.commit()
+        with self.supervisor():
+            unknown = self.starter_idle()
+            self.assertEqual(unknown["last"], dict(token=review["token"], start=True, outcome="unknown"))
+            self.assertIsNone(unknown["pending"])
+            self.assertFalse(self.call("revoke", pin=unknown["pin"])[STARTER]["enabled"])
+        launches = [json.loads(line) for line in (self.root / "argv.jsonl").read_text().splitlines()]
+        self.assertEqual([row["agent"] for row in launches], ["codex", "codex"])
+        self.assertEqual(launches[0]["codex_home"], launches[1]["codex_home"])
+        self.assertNotIn(review["text"], json.dumps(launches[1]["argv"]))
+        self.assertEqual(log.read_bytes(), b"")
 
     def test_trial(self):
         before = digest(HGS)

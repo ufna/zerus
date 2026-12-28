@@ -2,8 +2,8 @@
 
 A local preview for x86-64 and arm64 Linux. One independent WebAssembly
 service can observe one selected local Codex run, save private state, set a
-timer, render two views and propose a message. The installed desktop asks
-the user to confirm each send. The [author lab](extension-service-lab.md)
+timer, render two views and propose a message or a blank local Codex
+session. The installed desktop asks for confirmation of each effect. The [author lab](extension-service-lab.md)
 uses the same guest ABI with a simulated recipient and completely separate
 data. Try that first.
 
@@ -39,8 +39,8 @@ printf '%s\n' '{"op":"list"}' | hgs extension resident
 Open **Settings → Extensions → More → Local services**, then refresh.
 The Services button appears in the sidebar with installed services. The
 session tab matches the local name, session UUID, run and conversation.
-The native app renders the guest's labels as text. It owns message review,
-delivery status and revocation. Guest UI actions carry a number from the
+The native app renders the guest's labels as text. It owns message and launch review,
+outcome status and revocation. Guest UI actions carry a number from the
 current view. A guest cannot name a second destination, collect transcripts,
 issue commands or draw its own confirmation.
 
@@ -50,6 +50,49 @@ proposal in Zerus. Closing the native dialog leaves it pending. **Decline**
 delivers a refusal to the module. Shift Desk then offers one explicit
 retry. Its task graph, stage runs and retry limit are entirely in
 [shift.c](../examples/shift-service/shift.c).
+
+## Propose a blank session
+
+Build [Session Starter](../examples/session-starter/README.md) independently.
+Check `hgs extension resident --describe` for `supported: true` and
+`start.grant`. Include the following grants for a start-only installation.
+
+```json
+{"session.observe/1":true,"session.send.review/1":false,"session.start.review/1":true}
+```
+
+Only an explicit action on an idle run can produce this intent. The
+purpose follows the message label limits. Omit the timer for this step.
+
+```json
+{"kind":"start","text":"Open a blank Codex session for a second opinion."}
+```
+
+The host derives the local account and canonical directory from the exact
+source run. It checks the live process's working directory and rejects a
+different account home or a model server override. The native dialog shows
+the purpose, source, tag, account and shared directory. Closing it leaves
+the request pending. The grant cannot approve a launch, choose another
+folder, create a worktree or transfer control of the new session.
+
+Approval reserves a private launch UUID alongside the complete review
+before starting one detached Codex with the account defaults and project
+launch scripts disabled. The purpose never becomes a prompt or an argument.
+The original helper holds the installation lease and checks directory
+identity again before terminal creation. Ordinary sign-in and trust
+prompts still apply. The two sessions can edit the same files.
+
+For a start, `pending.start` on the local CLI contains `folder`, `account`,
+`tag` and the native `directory` evidence. Treat that evidence as opaque.
+Only the desktop can approve. `last.start` is true on its receipt. A
+matching launch record supplies `last.session` for the user. Accepted means
+creation was observed, even if a trust prompt is still open. Rejection or
+a proven refusal before spawn gives refused. The background service can
+wait up to five minutes from admission for missing evidence. Conflicts,
+a lost durable reservation or unresolved creation give unknown. No restart
+or revoke repeats the launch. Revocation does not stop a created session.
+The guest gets only the existing receipt code (1 accepted, 2 refused,
+3 unknown). The author lab rejects start intents.
 
 ## API for tools
 
@@ -61,6 +104,10 @@ on timeout. Retain the exact selected generation when refreshing.
 
 * `install` requires all fields shown above. Observation is mandatory.
   Set `session.send.review/1` to false for an observation-only module.
+  The optional `session.start.review/1` defaults to false. Existing
+  message intents without a kind retain their send semantics. If reverting
+  to a preview that predates this grant, revoke and retire start-enabled
+  installations first. Older readers reject unknown fields in active rows.
   Unknown fields and mismatched targets or digests fail closed.
 * `list` returns the ID, digest, target, pin, enabled flag, status, page,
   tab, outstanding proposal, admission flag and last receipt. Guest state
@@ -75,10 +122,10 @@ on timeout. Retain the exact selected generation when refreshing.
   bridge to inspect a pinned proposal. It rereads the destination, exact
   text, token, ID and digest for the native dialog. A fresh installed CLI
   verifies its desktop parent and input socket, current worker, grant and
-  target. The store reserves the token and complete review before the
+  target. For sends, the store reserves the token and complete review before the
   dedicated extension input path checks the live run again. Terminal
   commands, pending settings, queues and uncertain readiness block input.
-* Accepted means confirmed submission to the terminal. It says nothing
+* For sends, accepted means confirmed submission to the terminal. It says nothing
   about whether the model completed. A proven pre-input refusal is
   returned as refused. A missing result after reservation is reconciled
   from the original journal or exact native receipt. An unknown outcome
@@ -99,14 +146,14 @@ cursor. A new supervisor and settlement after a pending proposal force a
 fresh snapshot with a cursor gap. Intermediate changes between samples can
 be missed. The API cannot reconstruct session history. No application
 version comparison controls compatibility. The guest export is
-`zerus_step_v1`, with the two independent versioned grants above.
+`zerus_step_v1`, with independently versioned grants for observation, sends and starts.
 
 The private `resident-services-v1` directory in the local state root holds
 the SQLite database and locks. Module, private state, timer and proposal
 commit under one generation and revision check. The generation lease
 serializes evaluation with admission and settlement. Revocation can
 invalidate a running evaluation. An admitted original retains its lease
-through the physical send. No other worker retries the effect. The preview
+through the physical send or the original launch child. No other worker retries the effect. The preview
 keeps at most 64 total installation records and 4,096 admitted requests.
 It refuses new entries at capacity. Retired history survives. No automatic
 cleanup, updates, public distribution, migration from the lab, remote
@@ -125,10 +172,15 @@ ZERUS_RESIDENT_LOAD=1 python3 -B tests/test_resident_load.py -v
 # Set ZERUS_RESIDENT_TEST_BIN to the test executable printed by this command.
 cargo test --locked --bin hgs --no-run
 python3 -B tests/test_resident_input.py -v
+python3 -B tests/test_resident_service.py -v
 ```
 
 The terminal fixture requires that test executable. It checks the writer
 separately from the native dialog, including duplicate submission, target
-changes and waiting input. The opt-in load trial uses 20,000 saved sessions
+changes and waiting input. With that binary, the service trial also supplies
+test-only consent to create one isolated session and checks recovery after
+a background restart. It also reconstructs interrupted settlement with
+the original journal and with a lost reservation. It does not automate
+a native user gesture. The opt-in load trial uses 20,000 saved sessions
 and one active fixture. Report CLI and catalog latency separately. This
 trial does not measure 20,000 simultaneous live agents.

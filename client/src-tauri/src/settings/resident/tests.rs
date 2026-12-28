@@ -32,6 +32,29 @@ fn approval() -> Request {
     serde_json::from_value(json!({"op":"approve","pin":pin(),"token":TOKEN})).unwrap()
 }
 
+fn start() -> Request {
+    serde_json::from_value(json!({"op":"start","pin":pin(),"token":TOKEN})).unwrap()
+}
+
+fn starter() -> Value {
+    let mut source = entry();
+    source["pending"] = json!({
+        "text": "Check the staging branch",
+        "token": TOKEN,
+        "start": {
+            "folder": "/work/50% complete",
+            "account": "native-codex",
+            "tag": format!("service-{TOKEN}"),
+            "directory": {
+                "device": (1_u64 << 53) + 1,
+                "inode": u64::MAX,
+                "birth": [-1, 999_999_999]
+            }
+        }
+    });
+    source
+}
+
 #[test]
 fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
     for bad in [
@@ -41,6 +64,10 @@ fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
         json!({"op":"approve","pin":pin(),"token":TOKEN,"confirmed":true}),
         json!({"op":"approve","pin":pin(),"token":TOKEN,"text":"Changed"}),
         json!({"op":"approve","pin":pin(),"token":TOKEN,"target":entry()["target"]}),
+        json!({"op":"start","pin":pin(),"token":TOKEN,"review":starter()["pending"]}),
+        json!({"op":"start","pin":pin(),"token":TOKEN,"start":starter()["pending"]["start"]}),
+        json!({"op":"start","pin":pin(),"token":TOKEN,"confirmed":true}),
+        json!({"op":"start","pin":pin(),"token":TOKEN,"folder":"/another"}),
         json!({"op":"act","pin":pin(),"id":1.5}),
         json!({"op":"reject","pin":{"generation":TOKEN,"revision":4,"session":OTHER}}),
         json!({"op":"retire","pin":pin()}),
@@ -54,6 +81,8 @@ fn noncanonical_or_unbounded_identifiers_never_reach_the_cli() {
     for bad in [
         json!({"op":"approve","pin":pin(),"token":TOKEN.to_uppercase()}),
         json!({"op":"approve","pin":pin(),"token":uuid::Uuid::nil().to_string()}),
+        json!({"op":"start","pin":pin(),"token":TOKEN.to_uppercase()}),
+        json!({"op":"start","pin":{"generation":TOKEN,"revision":0},"token":TOKEN}),
         json!({"op":"act","pin":pin(),"id":0}),
         json!({"op":"act","pin":{"generation":TOKEN,"revision":0},"id":7}),
         json!({"op":"reject","pin":{"generation":TOKEN,"revision":1_u64<<53}}),
@@ -119,7 +148,10 @@ fn only_the_freshly_displayed_proposal_is_submitted_once_even_if_its_receipt_is_
             }
         },
         |service, message| {
-            assert_eq!(message, Some(MESSAGE));
+            assert_eq!(
+                message.map(|proposal| proposal.text.as_str()),
+                Some(MESSAGE)
+            );
             let body = dialog_body(service, message);
             for field in ["name", "sessionId", "runId", "conversationId"] {
                 assert!(body.contains(source["target"][field].as_str().unwrap()));
@@ -142,6 +174,189 @@ fn only_the_freshly_displayed_proposal_is_submitted_once_even_if_its_receipt_is_
             }}),
         ]
     );
+}
+
+#[test]
+fn starting_uses_a_separate_native_review_and_the_exact_directory_never_leaves_native_code() {
+    let source = starter();
+    let mut visible = source.clone();
+    visible["pending"]["start"]
+        .as_object_mut()
+        .unwrap()
+        .remove("directory");
+    let rendered = serde_json::to_value(list(&source).unwrap()).unwrap();
+    assert_eq!(rendered, json!({"entries":[visible]}));
+    let mut calls = vec![];
+    let approved = std::cell::Cell::new(false);
+    let result = execute(
+        start(),
+        |wire| {
+            let call = invocation(&wire)?;
+            let sent = serde_json::from_slice::<Value>(&call.stdin.unwrap()).unwrap();
+            calls.push(sent);
+            if !approved.get() {
+                assert_eq!(call.timeout, Duration::from_secs(12));
+                return list(&source);
+            }
+            assert_eq!(call.timeout, Duration::from_secs(100));
+            Err("unknown")
+        },
+        |service, proposal| {
+            let dialog = dialog_body(service, proposal);
+            for value in [
+                "ember.review",
+                "codex/example/work",
+                "/work/50%% complete",
+                "native-codex",
+                &format!("service-{TOKEN}"),
+                "Check the staging branch",
+                "default settings",
+                "will not be sent",
+                "change the same files",
+                "does not grant",
+            ] {
+                assert!(dialog.contains(value), "{dialog}");
+            }
+            assert!(!dialog.contains("\nMessage\n"));
+            assert!(!approved.replace(true));
+            Ok(true)
+        },
+    );
+    assert_eq!(result.err(), Some("unknown"));
+    assert_eq!(
+        calls,
+        [
+            json!({"op":"list"}),
+            json!({"op":"start","pin":pin(),"review":{
+                "id":source["id"], "sha256":source["sha256"], "target":source["target"],
+                "token":TOKEN,"text":source["pending"]["text"],"start":source["pending"]["start"]
+            }}),
+        ]
+    );
+}
+
+#[test]
+fn cancellation_stale_launch_or_crossed_operation_does_not_authorize_an_effect() {
+    let mut stale_token = starter();
+    stale_token["pending"]["token"] = json!(OTHER);
+    stale_token["pending"]["start"]["tag"] = json!(format!("service-{OTHER}"));
+    for (request, source) in [
+        (approval(), starter()),
+        (start(), entry()),
+        (start(), stale_token),
+        (start(), {
+            let mut item = starter();
+            item["pin"]["revision"] = json!(5);
+            item
+        }),
+        (start(), {
+            let mut item = starter();
+            item["last"] = json!({"outcome":"unknown","token":OTHER,"start":true});
+            item
+        }),
+        (start(), {
+            let mut item = starter();
+            item["admitted"] = json!(true);
+            item
+        }),
+        (start(), {
+            let mut item = starter();
+            item["status"] = json!("busy");
+            item
+        }),
+    ] {
+        let result = execute(
+            request,
+            |wire| {
+                assert_eq!(wire, json!({"op":"list"}));
+                list(&source)
+            },
+            |_, _| panic!("the operation or its admission changed"),
+        );
+        assert_eq!(result.err(), Some("stale"));
+    }
+    let result = execute(
+        start(),
+        |wire| {
+            assert_eq!(wire, json!({"op":"list"}));
+            list(&starter())
+        },
+        |_, _| Ok(false),
+    );
+    assert_eq!(result.err(), Some("cancelled"));
+}
+
+#[test]
+fn launch_fields_are_bounded_and_only_the_host_can_choose_the_name() {
+    for (field, bad) in [
+        ("folder", json!("relative")),
+        ("folder", json!("/a/../b")),
+        ("folder", json!("/work\nAccount: other")),
+        ("folder", json!(format!("/{}", "ы".repeat(512)))),
+        ("account", json!("-other")),
+        ("account", json!("abc\u{202e}def")),
+        ("account", json!("ы".repeat(65))),
+        ("account", json!(" ")),
+        ("tag", json!(format!("service-{OTHER}"))),
+        ("tag", json!(format!("service-{}", TOKEN.to_uppercase()))),
+        ("directory", json!([1, 2, null])),
+        ("directory", json!({"device":1,"inode":2})),
+        ("directory", json!({"device":1,"inode":-1,"birth":null})),
+        (
+            "directory",
+            json!({"device":1,"inode":2,"birth":[0,1_000_000_000]}),
+        ),
+        (
+            "directory",
+            json!({"device":1,"inode":2,"birth":null,"path":"/other"}),
+        ),
+        ("message", json!("send instead")),
+    ] {
+        let mut item = starter();
+        item["pending"]["start"][field] = bad;
+        assert!(list(&item).is_err(), "{field}");
+    }
+    let mut item = starter();
+    item["pending"]["start"]["directory"]["birth"] = Value::Null;
+    assert!(list(&item).is_ok());
+    item["pending"]["start"] = json!([
+        "/work", "account", format!("service-{TOKEN}"),
+        {"device":1,"inode":2,"birth":null}
+    ]);
+    assert!(list(&item).is_err());
+    item["pending"]["start"] = Value::Null;
+    assert!(list(&item).is_err());
+}
+
+#[test]
+fn only_a_successful_start_receipt_can_name_a_session_and_sends_keep_their_shape() {
+    let mut source = entry();
+    source["pending"] = Value::Null;
+    for receipt in [
+        json!({"token":TOKEN,"outcome":"accepted"}),
+        json!({"token":TOKEN,"outcome":"accepted","start":true}),
+        json!({"token":TOKEN,"outcome":"accepted","start":true,"session":"codex/example/new"}),
+        json!({"token":TOKEN,"outcome":"refused","start":true}),
+        json!({"token":TOKEN,"outcome":"unknown","start":true}),
+    ] {
+        source["last"] = receipt;
+        assert_eq!(
+            serde_json::to_value(list(&source).unwrap()).unwrap()["entries"][0],
+            source
+        );
+    }
+    for receipt in [
+        json!({"token":TOKEN,"outcome":"accepted","session":"codex/example/new"}),
+        json!({"token":TOKEN,"outcome":"accepted","start":false}),
+        json!({"token":TOKEN,"outcome":"accepted","start":null}),
+        json!({"token":TOKEN,"outcome":"accepted","start":true,"session":"codex/../new"}),
+        json!({"token":TOKEN,"outcome":"accepted","start":true,"session":"codex/example\nnew"}),
+        json!({"token":TOKEN,"outcome":"refused","start":true,"session":"codex/example/new"}),
+        json!({"token":TOKEN,"outcome":"unknown","start":true,"session":"codex/example/new"}),
+    ] {
+        source["last"] = receipt;
+        assert!(list(&source).is_err(), "{}", source["last"]);
+    }
 }
 
 #[test]

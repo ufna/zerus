@@ -181,7 +181,8 @@ impl Installation {
 
     fn set_output(&mut self, mut output: Output) -> Result<()> {
         self.pending = if let Some(intent) = output.intent.take() {
-            if !self.grants.send
+            if intent.kind != protocol::Kind::Send
+                || !self.grants.send
                 || self.cursor == 0
                 || self.last.as_ref().is_some_and(|r| r.outcome == "unknown")
             {

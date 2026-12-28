@@ -22,6 +22,8 @@ const target = { name: "codex/example/one", sessionId: uuid(1), runId: uuid(2), 
 const row = { ...target, computer: "", state: "running" } as Session;
 const pin = { generation: uuid(4), revision: 1 };
 const proposal = { token: uuid(5), text: "zerus://session?example" };
+const start = { folder: "/example/project", account: "example-account", tag: `service-${proposal.token}` };
+const launch = { token: proposal.token, text: "Review <img src=x> in another session", start };
 const item: Resident = {
   id: "fixture.steps", sha256: "6".repeat(64), pin, target, enabled: true, status: "idle",
   page: { title: "Steps", rows: [{ label: "State", value: "<img src=x>" }], actions: [{ id: 8, label: "Advance" }] },
@@ -190,6 +192,136 @@ it("blocks stale, admitted, disabled and uncertain actions while preserving nati
   expect(native).toHaveBeenLastCalledWith("extension_resident", { request: { op: "revoke", pin } });
   expect(screen.textContent).toContain("Last saved view");
   expect(screen.querySelector("article button")).toBeNull();
+});
+
+it("reviews a separate empty Codex session and never sends its purpose, folder or account", async () => {
+  const pending = { ...launch, start: { ...start, directory: { inode: 12345 } } };
+  const native = setup().mockResolvedValue(reply({ pending }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  const review = screen.querySelector("aside")!;
+  expect(review.textContent).toContain("Start a new Codex session");
+  expect(review.textContent).toContain("empty local session with default settings");
+  expect(review.textContent).toContain("will not be sent");
+  expect(review.textContent).toContain("Both sessions can change the same files");
+  expect(review.textContent).toContain("does not grant the extension access");
+  expect([...review.querySelectorAll("dd")].map(d => d.textContent))
+    .toEqual([launch.text, target.name, start.account, start.folder, start.tag]);
+  expect(review.querySelector("img, a")).toBeNull();
+  expect(button("Review and send…")).toBeUndefined();
+  const entry = residents.entries()[0];
+  expect(entry.pending).toEqual(launch);
+  expect(residents.can(entry, entry.page, { op: "approve" })).toBe(false);
+  native.mockClear().mockRejectedValueOnce("cancelled");
+  const open = button("Review and start…")!;
+  open.click();
+  open.click();
+  await settle();
+  const request = { op: "start", pin, token: launch.token };
+  expect(native.mock.calls).toEqual([
+    ["extension_resident", { request }], ["extension_resident", { request: { op: "list" } }],
+  ]);
+  expect(button("Review and start…")?.disabled).toBe(false);
+  expect(screen.querySelector("[role=alert]")).toBeNull();
+
+  const session = `codex/example/${start.tag}`;
+  native.mockClear().mockResolvedValue(reply({ last: { token: launch.token, outcome: "accepted", start: true, session } }));
+  button("Review and start…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request });
+  expect(screen.textContent).toContain("Codex session started.");
+  expect(screen.textContent).toContain(session);
+  expect(screen.textContent).not.toContain("delivery");
+  expect(screen.querySelector("aside")).toBeNull();
+});
+
+it("separates declined, pending and unknown launches from message delivery", async () => {
+  const native = setup().mockResolvedValue(reply({ pending: launch, status: "busy" }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(button("Review and start…")?.disabled).toBe(true);
+  expect(screen.textContent).toContain("when the current session is ready");
+  const receipt = { token: launch.token, start: true } as const;
+  native.mockResolvedValue(reply({ last: { ...receipt, outcome: "refused" } }));
+  button("Reject")!.click();
+  await settle();
+  expect(native).toHaveBeenLastCalledWith("extension_resident", { request: { op: "reject", pin } });
+  expect(screen.textContent).toContain("Session launch declined.");
+  expect(screen.textContent).not.toContain("Last message");
+  native.mockResolvedValue(reply({ last: { ...receipt, outcome: "accepted" } }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Launch accepted.");
+  native.mockResolvedValue(reply({ pending: launch, admitted: true }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Checking launch status…");
+  expect(button("Review and start…")).toBeUndefined();
+  expect(button("Reject")).toBeUndefined();
+  native.mockResolvedValue(reply({ last: { ...receipt, outcome: "unknown" } }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("could not confirm the launch");
+  expect(screen.textContent).not.toContain("Delivery unknown");
+  expect(button("Advance")).toBeUndefined();
+  expect(button("Revoke access…")?.disabled).toBe(false);
+});
+
+it("never retries a launch after losing the native reply", async () => {
+  vi.useFakeTimers();
+  const native = setup().mockResolvedValue(reply({ pending: launch }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  native.mockClear().mockRejectedValueOnce("unknown");
+  button("Review and start…")!.click();
+  await settle();
+  expect(screen.querySelector("[role=alert]")?.textContent).toContain("The result is unknown");
+  expect(button("Review and start…")?.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "start", pin, token: launch.token },
+  });
+  native.mockResolvedValue(reply({ last: { token: launch.token, outcome: "unknown", start: true } }));
+  button("Refresh")!.click();
+  await settle();
+  expect(native).toHaveBeenLastCalledWith("extension_resident", { request: { op: "list" } });
+  expect(button("Review and start…")).toBeUndefined();
+  expect(screen.textContent).toContain("could not confirm the launch");
+});
+
+it("abandons stale launch clicks on the session tab even if a send replaces the proposal", async () => {
+  const native = setup().mockResolvedValue(reply({ pending: launch }));
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  mount(ResidentTab);
+  await settle();
+  const original = residents.entries()[0];
+  native.mockClear().mockResolvedValue(reply({ pin: { ...pin, revision: 2 }, pending: proposal }));
+  void residents.refresh();
+  button("Review and start…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  const current = residents.entries()[0];
+  expect(residents.can(original, original.tab, { op: "start" })).toBe(false);
+  expect(residents.can(current, current.tab, { op: "start" })).toBe(false);
+  expect(button("Review and send…")?.disabled).toBe(false);
+});
+
+it("refuses malformed launches instead of treating them as messages", () => {
+  const other = { ...target, name: "claude/example/one" };
+  expect(() => residentEntries(reply({ target: other, pending: launch }))).toThrow();
+  expect(residentEntries(reply({ target: other, pending: proposal }))[0].pending).toEqual(proposal);
+  for (const invalid of [
+    null, undefined, true, [], {}, { ...start, tag: `service-${uuid(6)}` }, { ...start, tag: start.tag.toUpperCase() },
+    { ...start, folder: "relative" }, { ...start, folder: "/example/../other" }, { ...start, folder: "/x\u202e" },
+    { ...start, folder: "/" + "я".repeat(512) }, { ...start, account: "" }, { ...start, account: "-default" },
+    { ...start, account: "x".repeat(129) }, { ...start, account: "line\nbreak" },
+  ]) expect(() => residentEntries({ entries: [{ ...item, pending: { ...launch, start: invalid } }] })).toThrow();
+  for (const patch of [
+    { start: false }, { start: null }, { session: "codex/example/missing-kind" },
+    { start: true, session: "" }, { start: true, session: "claude/example/other" },
+    { start: true, session: "codex/example/.." }, { start: true, session: "codex/\u202ex" },
+    { start: true, session: "codex/example/other", outcome: "unknown" },
+    { start: true, session: "codex/example/other", outcome: "refused" },
+  ]) expect(() => residentEntries({ entries: [{
+    ...item, last: { token: launch.token, outcome: "accepted", ...patch },
+  }] })).toThrow();
 });
 
 it("distinguishes a paused background service from waiting for the first observation", async () => {

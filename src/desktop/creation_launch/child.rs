@@ -39,7 +39,7 @@ pub(crate) fn adopt_custody() -> Result<(), String> {
 
 /// How the original launch child ended.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Ended {
+pub(crate) enum Ended {
     /// It exited with `code`, and both output pipes ended, within the deadline.
     Exited { code: i32, stderr: String },
     /// It never started: refused before any child existed (the own image, its
@@ -62,6 +62,18 @@ pub(super) fn run(
     custody: &Arc<InheritedLock>,
     deadline: Instant,
 ) -> Ended {
+    run_guarded(program, args, custody, deadline, |_| Ok(()))
+}
+
+/// The final check runs in the spawn turn. Its return value stays pinned
+/// through the original child spawn.
+pub(crate) fn run_guarded<T>(
+    program: &Path,
+    args: &[String],
+    custody: &Arc<InheritedLock>,
+    deadline: Instant,
+    final_check: impl FnOnce(&mut std::process::Command) -> std::io::Result<T>,
+) -> Ended {
     let spec = Spec {
         custody_env: CUSTODY_FD,
         input: Input::Closed,
@@ -69,7 +81,7 @@ pub(super) fn run(
         codes: CODES,
         retain: None,
     };
-    match original_child::run(program, args, spec, custody, deadline, |_| Ok(())) {
+    match original_child::run(program, args, spec, custody, deadline, final_check) {
         original_child::Ended::Exited { code, output } => Ended::Exited {
             code,
             stderr: String::from_utf8_lossy(&output).into_owned(),

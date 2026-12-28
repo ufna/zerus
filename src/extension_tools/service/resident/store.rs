@@ -56,6 +56,14 @@ fn connect(root: &Path) -> Result<Store> {
     })
 }
 
+fn journal(entry: &Entry, review: &super::Review) -> Result<Vec<u8>> {
+    match &entry.launch {
+        Some(launch) => serde_json::to_vec(&(review, launch)),
+        None => serde_json::to_vec(review),
+    }
+    .map_err(|_| "store")
+}
+
 fn encode(entry: &Entry) -> Result<Vec<u8>> {
     entry.validate()?;
     serde_json::to_vec(entry).map_err(|_| "store")
@@ -224,7 +232,10 @@ impl Store {
             .ok_or("stale")
     }
 
-    pub fn lease(&self, s: &Entry) -> Result<File> {
+    pub fn lease(
+        &self,
+        s: &Entry,
+    ) -> Result<std::sync::Arc<zerus_client_core::run::custody::InheritedLock>> {
         let path = self.root.join(format!("{}.lock", s.pin.generation));
         let f = OpenOptions::new()
             .read(true)
@@ -236,8 +247,7 @@ impl Store {
             .open(&path)
             .map_err(|_| "store")?;
         private(&path, false)?;
-        f.try_lock().map_err(|_| "busy")?;
-        Ok(f)
+        zerus_client_core::run::custody::InheritedLock::try_lock(f).map_err(|_| "busy")
     }
 
     pub fn module(&self, s: &Entry) -> Result<Vec<u8>> {
@@ -278,7 +288,7 @@ impl Store {
                     params![
                         review.token.to_string(),
                         old.pin.generation.to_string(),
-                        serde_json::to_vec(&review).map_err(|_| "store")?
+                        journal(next, &review)?
                     ],
                 )
                 .map_err(|_| "store")?;
@@ -308,7 +318,7 @@ impl Store {
                 params![
                     review.token.to_string(),
                     entry.pin.generation.to_string(),
-                    serde_json::to_vec(&review).map_err(|_| "store")?
+                    journal(entry, &review)?
                 ],
             )
             .map_err(|_| "store")?;
@@ -319,6 +329,11 @@ impl Store {
     }
 
     pub fn accepted(&self, entry: &Entry) -> Result<bool> {
+        self.journal_state(entry)?.ok_or("store")
+    }
+
+    pub fn journal_state(&self, entry: &Entry) -> Result<Option<bool>> {
+        use rusqlite::OptionalExtension;
         let review = entry.review()?;
         self.db
             .query_row(
@@ -326,10 +341,11 @@ impl Store {
                 params![
                     review.token.to_string(),
                     entry.pin.generation.to_string(),
-                    serde_json::to_vec(&review).map_err(|_| "store")?
+                    journal(entry, &review)?
                 ],
                 |r| r.get(0),
             )
+            .optional()
             .map_err(|_| "store")
     }
 }

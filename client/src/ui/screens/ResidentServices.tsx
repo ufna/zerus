@@ -31,6 +31,13 @@ function issue() {
 }
 
 function receipt(item: Resident) {
+  if (item.last?.start) {
+    switch (item.last.outcome) {
+      case "accepted": return item.last.session ? tr("Codex session started.") : tr("Launch accepted. Check Sessions for the new Codex session.");
+      case "refused": return tr("Session launch declined.");
+      case "unknown": return tr("Zerus could not confirm the launch. Further actions are blocked. Check Sessions for the new Codex session.");
+    }
+  }
   switch (item.last?.outcome) {
     case "accepted": return tr("Last message accepted for delivery.");
     case "refused": return tr("Last message declined.");
@@ -43,6 +50,8 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
   // during native confirmation can substitute another target or proposal.
   const item = props.item;
   const view = props.tab ? item.tab : item.page;
+  const start = item.pending?.start;
+  const approval: ResidentChange = { op: start ? "start" : "approve" };
   const historical = !item.enabled || item.status === "fault" || item.status === "paused";
   let mounted = true;
   const can = (action: ResidentChange) => residents.can(item, view, action);
@@ -75,18 +84,36 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
       </Show>
     </section>
     <Show when={receipt(item)}>{message =>
-      <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>{message()}</p>
+      <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>{message()}
+        <Show when={item.last?.session}>{session => <> <bdi>{session()}</bdi></>}</Show>
+      </p>
     }</Show>
     <Show when={item.pending}>{pending =>
       <aside class="resident-review">
-        <h4>{item.admitted ? tr("Awaiting receipt") : tr("Proposed message")}</h4>
-        <bdi>{pending().text}</bdi>
+        <Show when={start} fallback={<>
+          <h4>{item.admitted ? tr("Awaiting receipt") : tr("Proposed message")}</h4>
+          <bdi>{pending().text}</bdi>
+        </>}>{details => <>
+          <h4>{item.admitted ? tr("Checking launch status…") : tr("Start a new Codex session")}</h4>
+          <p>{tr("Codex will start an empty local session with default settings. The purpose below will not be sent.")}</p>
+          <dl>
+            <div><dt>{tr("Purpose from the extension")}</dt><dd><bdi>{pending().text}</bdi></dd></div>
+            <div><dt>{tr("Source session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div>
+            <div><dt>{tr("Account")}</dt><dd><bdi>{details().account}</bdi></dd></div>
+            <div><dt>{tr("Working folder")}</dt><dd><bdi>{details().folder}</bdi></dd></div>
+            <div><dt>{tr("Session tag")}</dt><dd><bdi>{details().tag}</bdi></dd></div>
+          </dl>
+          <p class="resident-warning">{tr("Both sessions can change the same files. This does not grant the extension access to the new session.")}</p>
+        </>}</Show>
         <Show when={!historical && !item.admitted && item.last?.outcome !== "unknown"}>
-          <p>{item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
-            : tr("Sending is available when the session is ready.")}</p>
+          <Show when={!start || item.status !== "idle"}>
+            <p>{start ? tr("A new session can start when the current session is ready.")
+              : item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
+              : tr("Sending is available when the session is ready.")}</p>
+          </Show>
           <div class="resident-actions">
-            <button type="button" class="btn primary" disabled={!can({ op: "approve" })}
-              onClick={() => change({ op: "approve" })}>{tr("Review and send…")}</button>
+            <button type="button" class="btn primary" disabled={!can(approval)}
+              onClick={() => change(approval)}>{start ? tr("Review and start…") : tr("Review and send…")}</button>
             <button type="button" class="btn" disabled={!can({ op: "reject" })}
               onClick={() => change({ op: "reject" })}>{tr("Reject")}</button>
           </div>
