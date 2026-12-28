@@ -490,13 +490,51 @@ def raise_revision_floor(fixture, runs, baseline):
             db.execute("UPDATE source_change_state SET floor=max(floor,?) WHERE id=1", (through,))
 
 
+class PublisherTrace:
+    """Keep run totals and at most one interval of received datagrams."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.totals = self.empty()
+        self.group = None
+
+    @staticmethod
+    def empty():
+        return {"counts": {}, "max_wait_us": 0, "total_wait_us": 0}
+
+    def begin_group(self):
+        with self.lock:
+            self.group = self.empty()
+
+    def end_group(self):
+        with self.lock:
+            group, self.group = self.group, None
+            return group
+
+    def record(self, message):
+        fields = message.split()
+        if len(fields) != 6 or fields[0] != b"1" or not fields[4].isdigit():
+            return
+        event = b"/".join(fields[1:4]).decode("ascii", "replace")
+        wait = int(fields[4])
+        with self.lock:
+            for stats in (self.totals, self.group):
+                if stats is None:
+                    continue
+                counts = stats["counts"]
+                if event in counts or len(counts) < 32:
+                    counts[event] = counts.get(event, 0) + 1
+                stats["max_wait_us"] = max(stats["max_wait_us"], wait)
+                stats["total_wait_us"] += wait
+
+
 @contextlib.contextmanager
 def publisher_trace(fixture):
     """Aggregate the private publisher trace without retaining gap identities."""
     if sys.platform not in ("linux", "darwin"):
         yield None
         return
-    stats = {"counts": {}, "max_wait_us": 0, "total_wait_us": 0}
+    stats = PublisherTrace()
     path = fixture.root / "state/listing-metadata/publisher-trace.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as trace:
         trace.bind(str(path))
@@ -506,18 +544,9 @@ def publisher_trace(fixture):
         def listen():
             while not done.is_set():
                 try:
-                    fields = trace.recv(128).split()
+                    stats.record(trace.recv(128))
                 except socket.timeout:
                     continue
-                if len(fields) != 6 or fields[0] != b"1" or not fields[4].isdigit():
-                    continue
-                event = b"/".join(fields[1:4]).decode("ascii", "replace")
-                counts = stats["counts"]
-                if event in counts or len(counts) < 32:
-                    counts[event] = counts.get(event, 0) + 1
-                wait = int(fields[4])
-                stats["max_wait_us"] = max(stats["max_wait_us"], wait)
-                stats["total_wait_us"] += wait
 
         thread = threading.Thread(target=listen, daemon=True)
         thread.start()
@@ -831,6 +860,10 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
 
         def after_group(i, status, start, journal):
             nonlocal previous, during
+            # The delivery timer and optional exit checks have finished.
+            # Background publishers can also contribute to this interval.
+            if args.verbose and publishers:
+                print("publishers", i, status, json.dumps(publishers.end_group()), flush=True)
             deliveries.setdefault(status, []).append(samples[-1])
             if journal:
                 deliveries.setdefault("last_event_to_" + status, []).append(
@@ -898,6 +931,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                     wait_for_walk(i)
                 if not i and args.delay_first_list_ms:
                     calls.with_suffix(".pause").touch(mode=0o600, exist_ok=False)
+                if args.verbose and publishers:
+                    publishers.begin_group()
                 if args.host_pressure and args.verbose:
                     group_pressure = pressure_sample()
 
@@ -998,7 +1033,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                               tool_exits=args.tool_exits, saved=args.saved, canonical_saved=args.canonical_saved, events=len(samples),
                               live=len(runs), index=index, extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
                               walk_work=work, replacements=replacements,
-                              publishers=publishers, unrelated_writes=writes, background=load_stats,
+                              publishers=publishers.totals if publishers else None,
+                              unrelated_writes=writes, background=load_stats,
                               host_pressure=host_pressure, delay_first_list_ms=args.delay_first_list_ms,
                               hold_publisher_ms=args.hold_publisher_ms, hold_state_ms=args.hold_state_ms,
                               idle_before=args.idle_before,
@@ -1220,7 +1256,7 @@ def measure(args, fixture, runs, db, service, reports, accounting):
                               selected=args.select, batch_samples=sum("decode" in sample for sample in samples),
                               history_events=args.history_events,
                               index=advances(fixture, runs, activity, baseline, accounting, stamps), index_samples=observed,
-                              publishers=publishers,
+                              publishers=publishers.totals if publishers else None,
                               ms=times)), flush=True)
 
 
@@ -1278,7 +1314,8 @@ def main():
                         help="Report Linux host PSI during active Watch delivery and per group with --verbose.")
     parser.add_argument("--unrelated-write-ms", type=int, default=0,
                         help="Rewrite an unrelated fixture file during Watch updates every 1–1000 ms.")
-    parser.add_argument("--trace-publishers", action="store_true", help="Count publisher retries and gaps.")
+    parser.add_argument("--trace-publishers", action="store_true",
+                        help="Count publisher retries and gaps. With --watch-only --verbose also report each interval.")
     parser.add_argument("--hold-publisher-ms", type=int, default=0,
                         help="Hold the fixture writer gate once at the third round, up to 1000 ms.")
     parser.add_argument("--hold-state-ms", type=int, default=0,

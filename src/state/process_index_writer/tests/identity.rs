@@ -1,5 +1,6 @@
 use super::*;
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 pub(super) const MACHINE: &str = "00000000-0000-4000-8000-000000000001";
 

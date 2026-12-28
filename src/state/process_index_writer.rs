@@ -2,12 +2,11 @@
 use super::process_index::{self as index, *};
 use super::repositories::directory::Directory;
 use fs2::FileExt;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -246,7 +245,6 @@ struct Owner {
     filename: String,
     scope: Scope,
     store: Store,
-    auxiliary: Rc<Connection>,
 }
 fn directory(root: &Path) -> anyhow::Result<(Arc<Directory>, Arc<Directory>)> {
     let path = crate::platform::canonical(root)?;
@@ -356,22 +354,7 @@ impl Owner {
             Store::open(db, scope.clone())?
         };
         store.incomplete()?;
-        let auxiliary = Rc::new(Connection::open_with_flags(
-            index.path.join(&filename),
-            flags,
-        )?);
-        #[cfg(unix)]
-        crate::sqlite_file::bind_private(
-            &auxiliary,
-            &index.path.join(&filename),
-            crate::sqlite_file::Identity {
-                device: object.device,
-                inode: object.inode,
-            },
-        )?;
-        auxiliary.busy_timeout(std::time::Duration::ZERO)?;
-        auxiliary.execute_batch("PRAGMA max_page_count=131072;")?;
-        auxiliary.execute_batch("CREATE TABLE IF NOT EXISTS process_native_locations(source TEXT PRIMARY KEY,location TEXT NOT NULL);")?;
+        store.init_native_locations()?;
         let owner = Self {
             root: original,
             index,
@@ -382,7 +365,6 @@ impl Owner {
             filename,
             scope,
             store,
-            auxiliary,
         };
         owner.verify()?;
         if checked(owner.index.read_private_optional("coverage.json"))?.is_none() {
@@ -402,16 +384,7 @@ impl Owner {
         verify_file(&self.index, &self.filename, self.object)
     }
     fn locate(&self, source: &Source, location: &str) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            location.len() <= 256 && !location.contains(['\n', '\r', '\\']),
-            "Invalid source locator"
-        );
-        let key = serde_json::to_string(source)?;
-        let old:Option<String>=self.auxiliary.query_row("SELECT CASE WHEN length(CAST(location AS BLOB))<=256 THEN location ELSE NULL END FROM process_native_locations WHERE source=?1",[&key],|r|r.get(0)).optional()?;
-        if old.as_deref() != Some(location) {
-            self.auxiliary.execute("INSERT INTO process_native_locations VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET location=excluded.location",params![key,location])?;
-        }
-        Ok(())
+        self.store.note_native_location(source, location)
     }
 }
 // Compare the current namespace identity after the source operation. SQLite
@@ -487,17 +460,17 @@ pub(super) fn write_at<T>(
         kind: Kind::Native,
         key: pin.session.clone(),
     };
-    let prepared = (|| -> anyhow::Result<(Owner, Change, String, bool)> {
+    let prepared = (|| -> anyhow::Result<_> {
         let mut owner = Owner::open(root)?;
         owner.locate(&key, &location)?;
-        let old = owner.store.current_source(&key)?;
+        let (old, pending, epoch) = owner.store.native_write_base(&key)?;
         let before = old.as_ref().map_or(0, |s| s.revision);
         let publication = pin.publication(record, &key, &location, before + 1, now())?;
         let fp = fingerprint(&publication, &location)?;
-        let stable = old
-            .as_ref()
-            .is_some_and(|s| fingerprint(&s.publication, &location).is_ok_and(|f| f == fp))
-            && owner.store.pending_source(&key)?.is_none();
+        let stable = !pending
+            && old
+                .as_ref()
+                .is_some_and(|s| fingerprint(&s.publication, &location).is_ok_and(|f| f == fp));
         Ok((
             owner,
             Change {
@@ -509,9 +482,10 @@ pub(super) fn write_at<T>(
             },
             fp,
             stable,
+            epoch,
         ))
     })();
-    let (mut owner, change, fp, stable) = match prepared {
+    let (mut owner, change, fp, stable, epoch) = match prepared {
         Ok(value) => value,
         Err(error) => {
             gap(root, Some(&key), &error.to_string());
@@ -519,12 +493,11 @@ pub(super) fn write_at<T>(
             return source(record);
         }
     };
-    let epoch = owner.store.stamp().ok().map(|s| s.epoch);
     if stable {
         witness(
             record,
             index::publishing::Witness {
-                epoch,
+                epoch: Some(epoch),
                 intent: None,
                 seq: None,
                 revision: change.before,
@@ -551,7 +524,7 @@ pub(super) fn write_at<T>(
             checked(after.verify())?;
             verify_file(&after, &filename, object)
         },
-        |reason| lost(&directory, epoch.as_deref(), Some(&key), reason),
+        |reason| lost(&directory, Some(&epoch), Some(&key), reason),
     )
     .map_err(|error| error.to_string())
 }

@@ -57,6 +57,12 @@ never replace the original source result or replay its I/O. A best-effort privat
 `coverage-lost.json` retains the earliest loss time. Missing epoch/high-water
 witnesses and a reverse locator sweep expose gaps even when that marker failed.
 The auxiliary locator table is a bounded bootstrap hint, never binding authority.
+It shares the owner's verified connection. Locator work runs only in autocommit
+mode with a zero busy timeout and releases its cursor before the next scan step.
+The native writer reads the epoch, current publication and any pending change in
+one snapshot. It releases that snapshot before canonical I/O. A changed binding
+still checks its revision when reserving an intent. See the
+[hook measurements](../../../docs/benchmarks/2026-12-28-hook-index.md).
 
 The cache lives in a private `process-index` child under the selected state root,
 scoped by native machine identity, state-directory object, UID, boot and (Linux)

@@ -16,6 +16,40 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_publisher_intervals_keep_whole_run_totals_and_discard_gap_identities(self):
+        trace = bench["PublisherTrace"]()
+        retry = b"1 retry_absorbed open publisher_busy 2100 -"
+        trace.record(retry)
+        trace.begin_group()
+        trace.record(b"2 gap prepare retry_exhausted 5 unused")
+        trace.record(b"1 gap prepare retry_exhausted invalid unused")
+        trace.record(b"1 gap prepare retry_exhausted 50123 private-nonce")
+        trace.record(retry)
+        group = trace.end_group()
+        trace.record(retry)
+        trace.begin_group()
+        self.assertEqual(trace.end_group(), {"counts": {}, "max_wait_us": 0, "total_wait_us": 0})
+        self.assertEqual(group, {
+            "counts": {"retry_absorbed/open/publisher_busy": 1, "gap/prepare/retry_exhausted": 1},
+            "max_wait_us": 50123, "total_wait_us": 52223,
+        })
+        self.assertEqual(trace.totals, {
+            "counts": {"retry_absorbed/open/publisher_busy": 3, "gap/prepare/retry_exhausted": 1},
+            "max_wait_us": 50123, "total_wait_us": 56423,
+        })
+
+    def test_publisher_intervals_bound_distinct_labels(self):
+        trace = bench["PublisherTrace"]()
+        trace.begin_group()
+        for i in range(40):
+            trace.record(f"1 gap prepare cause{i} 1 -".encode())
+        trace.record(b"1 gap prepare cause0 2 -")
+        group = trace.end_group()
+        self.assertEqual(group, trace.totals)
+        self.assertEqual(len(group["counts"]), 32)
+        self.assertEqual(group["counts"]["gap/prepare/cause0"], 2)
+        self.assertEqual(group["total_wait_us"], 42)
+
     def test_pressure_uses_interval_totals_for_some_stalls(self):
         sample = bench["pressure_sample"]
         delta = bench["pressure_percent"]
