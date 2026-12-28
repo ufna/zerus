@@ -29,6 +29,29 @@ def now():
     return time.time_ns() / 1e6
 
 
+def pressure_sample(root=Path("/proc/pressure")):
+    """Linux PSI 'some' counters, in microseconds across the whole host."""
+    totals = {}
+    for resource in ("cpu", "io", "memory"):
+        with (root / resource).open() as stream:
+            row = stream.readline(512).split()
+        if not row or row[0] != "some" or not row[-1].startswith("total="):
+            raise RuntimeError(f"Missing PSI some total for {resource}")
+        totals[resource] = int(row[-1].split("=")[1])
+    return time.monotonic_ns(), totals
+
+
+def pressure_percent(start, end):
+    elapsed_us = (end[0] - start[0]) / 1000
+    result = {}
+    for name, value in start[1].items():
+        delta = end[1][name] - value
+        if elapsed_us <= 0 or delta < 0:
+            raise RuntimeError("Host pressure counters moved backwards")
+        result[name + "_some_pct"] = round(delta * 100 / elapsed_us, 2)
+    return result
+
+
 @contextlib.contextmanager
 def process(fixture, argv, **env):
     child = subprocess.Popen(argv, env={**fixture.env, **env}, cwd=fixture.root,
@@ -649,7 +672,7 @@ def walk_observation(before, after, start_ms, delivery_ms):
                 finish_ms=finish - start_ms, overlap_ms=finish - max(start_ms, start))
 
 
-def count_tmux_clients(fixture, env):
+def count_tmux_clients(fixture, env, delay_ms=0):
     """Instrument only Watch's private tmux shim. Never record arguments or output."""
     calls = fixture.root / "watch-clients"
     calls.touch(mode=0o600)
@@ -657,7 +680,16 @@ def count_tmux_clients(fixture, env):
     shim = fixture.bin / "tmux-counted"
     original = (fixture.bin / "tmux").read_text()
     header, body = original.split("\n", 1)
-    shim.write_text(header + "\n" + """if [ -n "$ZERUS_BENCH_WATCH_CLIENTS" ]; then
+    # Only the combined Watch listing has both boundaries. Arming after
+    # warmup leaves the startup snapshot and the fixture's own tmux alone.
+    pause = ""
+    if delay_ms:
+        pause = """if [ "$1" = list-clients ] && [ "$5" = display-message ] && [ -f "$ZERUS_BENCH_WATCH_CLIENTS.pause" ]; then
+    mv "$ZERUS_BENCH_WATCH_CLIENTS.pause" "$ZERUS_BENCH_WATCH_CLIENTS.pending" &&
+        sleep %.3f && mv "$ZERUS_BENCH_WATCH_CLIENTS.pending" "$ZERUS_BENCH_WATCH_CLIENTS.seen"
+fi
+""" % (delay_ms / 1000)
+    shim.write_text(header + '\nif [ -n "$ZERUS_BENCH_WATCH_CLIENTS" ]; then\n' + pause + """
 case "$1" in
     display-message) if [ "$7" = capture-pane ]; then kind=b; else kind=o; fi ;;
     capture-pane) kind=s ;;
@@ -707,7 +739,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
     run = runs[next(reversed(runs))]["run_id"]
     focus_key = "run:" + run
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
-    calls = count_tmux_clients(fixture, env) if args.count_tmux else None
+    calls = count_tmux_clients(fixture, env, args.delay_first_list_ms) if args.count_tmux else None
     if args.stages:
         env["ZERUS_WATCH_PROFILE_RUN"] = run
     watch = watch_type(args.hgs, env, fixture.root, 120, private_log=True, max_frames=16)
@@ -764,6 +796,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             active_start = time.monotonic()
         late_rows = 0
         peers = dict.fromkeys(keys - {focus_key}, "idle") if args.background_ms else {}
+        pressure = pressure_sample() if args.host_pressure else None
+        group_pressure = None
 
         def count_late(frame):
             # The journal and final index checks can overlap another
@@ -857,7 +891,16 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         with trace as publishers, noise as writes, injector as gap, contextlib.ExitStack() as load:
             times = {}
             callback = after_group if args.verbose or args.stages or args.tool_exits else None
-            gate = wait_for_walk if args.during_walk or args.start_during_walk else None
+
+            def gate(i):
+                nonlocal group_pressure
+                if args.during_walk or args.start_during_walk:
+                    wait_for_walk(i)
+                if not i and args.delay_first_list_ms:
+                    calls.with_suffix(".pause").touch(mode=0o600, exist_ok=False)
+                if args.host_pressure and args.verbose:
+                    group_pressure = pressure_sample()
+
             foreground = runs
             journal = None
             if peers:
@@ -894,8 +937,13 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                         elif key not in pending:
                             raise RuntimeError("Activity regressed within a burst")
                 samples.append(now() - start)
+                if group_pressure:
+                    print("pressure", i, status, json.dumps(pressure_percent(group_pressure, pressure_sample())), flush=True)
+                if not i and args.delay_first_list_ms and not calls.with_suffix(".seen").exists():
+                    raise RuntimeError("The first group did not use the delayed Watch tmux listing")
                 if floor is not None:
                     floor.result()
+        host_pressure = pressure_percent(pressure, pressure_sample()) if pressure else None
         if stages:
             times.update({k: distribution([sample[k] for sample in stages]) for k in stages[0]})
         times.update({k: distribution(values) for k, values in deliveries.items()})
@@ -951,6 +999,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                               live=len(runs), index=index, extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
                               walk_work=work, replacements=replacements,
                               publishers=publishers, unrelated_writes=writes, background=load_stats,
+                              host_pressure=host_pressure, delay_first_list_ms=args.delay_first_list_ms,
                               hold_publisher_ms=args.hold_publisher_ms, hold_state_ms=args.hold_state_ms,
                               idle_before=args.idle_before,
                               cumulative_ms=elapsed_ms(report, before), late_rows=late_rows,
@@ -1223,6 +1272,10 @@ def main():
     parser.add_argument("--hook-locks", action="store_true", help="Time foreground hook state lock waits and holds.")
     parser.add_argument("--count-clones", action="store_true", help="Count copied rows and available clone and census reasons between certified cuts.")
     parser.add_argument("--count-tmux", action="store_true", help="Count Watch tmux clients during the active interval.")
+    parser.add_argument("--delay-first-list-ms", type=int, default=0,
+                        help="Delay Watch's first combined tmux listing after warmup by 1–1000 ms.")
+    parser.add_argument("--host-pressure", action="store_true",
+                        help="Report Linux host PSI during active Watch delivery and per group with --verbose.")
     parser.add_argument("--unrelated-write-ms", type=int, default=0,
                         help="Rewrite an unrelated fixture file during Watch updates every 1–1000 ms.")
     parser.add_argument("--trace-publishers", action="store_true", help="Count publisher retries and gaps.")
@@ -1239,6 +1292,11 @@ def main():
         parser.error("Expected positive events and nonnegative saved sessions")
     if args.count_tmux and not args.watch_only:
         parser.error("--count-tmux requires --watch-only")
+    if args.delay_first_list_ms and not (sys.platform in ("linux", "darwin") and args.count_tmux
+                                         and args.events >= 2 and 1 <= args.delay_first_list_ms <= 1000):
+        parser.error("--delay-first-list-ms requires Linux or macOS, --count-tmux, at least two groups and 1–1000 ms")
+    if args.host_pressure and (sys.platform != "linux" or not args.watch_only or args.paused_burst):
+        parser.error("--host-pressure requires Linux and --watch-only without --paused-burst")
     if args.unrelated_write_ms and (not args.watch_only or not 1 <= args.unrelated_write_ms <= 1000):
         parser.error("--unrelated-write-ms requires --watch-only and 1–1000 ms")
     if not 0 <= args.canonical_saved <= args.saved:

@@ -41,7 +41,7 @@ use zerus_watch_protocol::{self as protocol, reason, topic, Body, Control};
 /// How often sources are checked.
 const PULSE: Duration = Duration::from_millis(250);
 /// Independent of the number of screens that fit in a tmux command.
-/// Mixed rosters and early recovery must stay small.
+/// Mixed rosters and single-pulse recovery must stay small.
 const LIVE_SAMPLE_LIMIT: usize = 20;
 /// Coalesce listings and bulk changes after a pulse.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -577,8 +577,8 @@ struct ListingPace {
     spent: bool,
 }
 
-/// One small live batch may follow a slow successful read after a quiet
-/// pulse. Keep the original deadline until dispatch in case the batch grows.
+/// One live batch may follow a slow successful read after a quiet
+/// interval. Keep the original deadline until dispatch in case the batch grows.
 #[derive(Default)]
 struct RefreshRecovery {
     spent: bool,
@@ -1172,14 +1172,34 @@ impl<'a> Watch<'a> {
     fn refresh_deadline(&self) -> Option<Instant> {
         let due = self.refresh_due?;
         if self.recovery.requested && self.indexed && self.snapshot_sent && !self.pending
-            && !self.catalog_resync && self.listing_due.is_none() && self.probe_due.is_none()
+            && !self.catalog_resync && self.listing_due.is_none()
             && !self.stale_native && self.out.writer.backlog() <= DEFER_BYTES
-            && (self.stale.len() == 1 || self.live_subset.is_some())
-            && small_live_batch(&self.stale, &self.by_name, &self.rows)
+            && self.recoverable_batch()
         {
-            return Some(self.recovery.after.map_or(due, |at| due.min(at)));
+            // Larger batches share the same one-shot budget but must
+            // rest for two pulses after the slow read.
+            let extra = if self.stale.len() > LIVE_SAMPLE_LIMIT { PULSE } else { Duration::ZERO };
+            return Some(self.recovery.after.map_or(due, |at| due.min(at + extra)));
         }
         Some(due)
+    }
+
+    fn recoverable_batch(&self) -> bool {
+        if self.stale.len() <= LIVE_SAMPLE_LIMIT {
+            return self.probe_due.is_none() && self.pulse_batch();
+        }
+        if self.refresh_cost < LISTING_GAP || !self.pulse_batch() {
+            return false;
+        }
+        // A periodic check can join only if it covers exactly this
+        // batch. Keep the saved checks and terminal probe in read_refresh.
+        match (&self.probe_due, &self.live_subset) {
+            (None, _) => true,
+            (Some(Probe::Checked(rows, checks)), Some(catalog::LiveSubset::Checked(live, current))) => {
+                rows.len() == self.stale.len() && rows == live && Arc::ptr_eq(checks, current)
+            }
+            _ => false,
+        }
     }
 
     fn admission(&self, now: Instant) -> WatchAdmission {
@@ -2453,6 +2473,11 @@ impl<'a> Watch<'a> {
         let Some(names) = self.live_names(live) else { return };
         self.stale = names;
         self.schedule_refresh(now, PULSE);
+        // A slow read can leave even a new journal event waiting for
+        // several seconds while the publisher catches up. The full
+        // roster must still qualify at dispatch. Never move a walk.
+        self.recovery.requested = extended && self.recovery.after.is_some()
+            && self.stale.len() > LIVE_SAMPLE_LIMIT && self.refresh_cost >= LISTING_GAP;
     }
 
     fn pulse_batch(&self) -> bool {
@@ -2475,16 +2500,19 @@ impl<'a> Watch<'a> {
             self.schedule(now + DEBOUNCE, cause);
         } else if !names.is_empty() {
             self.stale.extend(names);
-            // A pulse already coalesced these events. Only accelerate a
-            // bounded set of unambiguous live rows, never a scan or probe.
+            // A pulse already coalesced these events. A periodic check
+            // can already be queued when the publication catches up.
             if self.refresh_due.is_none() && (self.listing_due.is_none() || self.publication_retry_until.is_some())
                 && !self.stale_native && self.probe_due.is_none()
                 && self.pulse_batch()
             {
                 self.schedule_refresh(now, PULSE);
-                self.recovery.requested = self.stale.len() <= LIVE_SAMPLE_LIMIT && self.recovery.after.is_some();
+                self.recovery.requested = self.recovery.after.is_some();
             } else {
                 self.schedule_refresh(now + DEBOUNCE, LISTING_GAP);
+                if self.stale.len() > LIVE_SAMPLE_LIMIT && matches!(self.probe_due, Some(Probe::Checked(..))) {
+                    self.recovery.requested = self.recovery.after.is_some();
+                }
             }
         }
         if self.probed_at.is_none_or(|at| now >= at + PROBE) {
@@ -4098,7 +4126,7 @@ mod tests {
     }
 
     #[test]
-    fn larger_live_pulses_require_a_settled_index_and_keep_cost_spacing() {
+    fn larger_live_pulses_require_a_settled_index_and_a_longer_stall_for_recovery() {
         let dir = tempfile::tempdir().unwrap();
         let config = test_config(dir.path());
         let writer = Writer::spawn(Sink::default(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
@@ -4175,6 +4203,109 @@ mod tests {
         assert_eq!(watch.stale.len(), limit);
         assert_eq!(watch.refresh_deadline(), Some(now + cost * 4));
         assert_eq!((watch.source_revision, watch.journal_max), (57, 86));
+
+        // A slow state writer by itself does not earn this exception.
+        // Only the work remaining after acquisition counts.
+        let names = std::mem::take(&mut watch.stale);
+        let end = now + Duration::from_secs(1);
+        for (blocked, early) in [(501, false), (500, true), (0, true)] {
+            watch.record_refresh_cost(now, end - now, Duration::from_millis(blocked));
+            watch.recovery.completed(end, watch.refresh_cost);
+            let regular = end + watch.refresh_cost * 3;
+            let expected = if early { end + LISTING_GAP } else { regular };
+            for provisional in [false, true] {
+                watch.refresh_due = None;
+                watch.stale.clear();
+                if provisional {
+                    watch.probe_live_subset(end, true);
+                } else {
+                    watch.finish_catalog_pulse(end, None, names.clone());
+                }
+                assert_eq!(watch.refresh_due, Some(regular));
+                assert_eq!(watch.refresh_deadline(), Some(expected));
+                // Invalidation or a roster change during the wait wins.
+                watch.listing_due = Some(regular);
+                assert_eq!(watch.refresh_deadline(), Some(regular));
+                watch.listing_due = None;
+                watch.by_name.insert("run-1".into(), vec![1, 2]);
+                assert_eq!(watch.refresh_deadline(), Some(regular));
+                watch.by_name.insert("run-1".into(), vec![1]);
+                watch.pending = true;
+                assert_eq!(watch.refresh_deadline(), Some(regular));
+                watch.pending = false;
+                assert_eq!(watch.refresh_deadline(), Some(expected));
+                assert!(!watch.recovery.spent);
+            }
+        }
+        assert_eq!((watch.source_revision, watch.journal_max), (57, 86));
+        let dispatch = watch.refresh_deadline().unwrap();
+        watch.recovery.dispatch(dispatch, watch.refreshed_at, watch.refresh_cost, true);
+        watch.record_refresh_cost(dispatch, LISTING_GAP, Duration::ZERO);
+        watch.recovery.completed(dispatch + LISTING_GAP, watch.refresh_cost);
+        watch.refresh_due = None;
+        watch.stale.clear();
+        watch.probe_live_subset(dispatch + LISTING_GAP, true);
+        assert_eq!(watch.refresh_deadline(), Some(dispatch + LISTING_GAP * 4));
+    }
+
+    #[test]
+    fn a_checked_probe_and_the_same_live_batch_can_recover_in_either_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(Sink::default(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
+        let (results, _received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
+        let now = Instant::now();
+        watch.indexed = true;
+        watch.listed = true;
+        watch.snapshot_sent = true;
+        watch.listing_due = None;
+        watch.full_observed_at = Some(now);
+        let live: Vec<_> = (0..32).collect();
+        for &i in &live {
+            let name = format!("run-{i}");
+            watch.by_name.insert(name.clone(), vec![i]);
+            Arc::make_mut(&mut watch.rows).push((name.clone(),
+                json!({"name":name, "tracked":true, "cwd_source":"tmux"})));
+        }
+        let checks = Arc::default();
+        watch.live_subset = Some(catalog::LiveSubset::Checked(live.clone(), Arc::clone(&checks)));
+        let names = watch.live_names(&live).unwrap();
+        let cost = Duration::from_millis(800);
+        let end = now + cost;
+        let regular = now + cost * 4;
+        watch.record_refresh_cost(now, cost, Duration::ZERO);
+        watch.recovery.completed(end, cost);
+        for probe_first in [true, false] {
+            watch.refresh_due = None;
+            watch.probe_due = None;
+            watch.recovery.requested = false;
+            watch.probed_at = Some(now);
+            watch.stale.clear();
+            if probe_first {
+                watch.probe(end);
+                assert_eq!(watch.refresh_deadline(), Some(regular));
+            }
+            watch.finish_catalog_pulse(end, None, names.clone());
+            if !probe_first {
+                watch.probe(end + PULSE);
+            }
+            // The probe's metadata must reach the writer first.
+            assert!(watch.pending);
+            assert_eq!(watch.refresh_deadline(), Some(regular));
+            watch.emit_catalog();
+            assert!(!watch.pending);
+            assert_eq!(watch.refresh_deadline(), Some(end + LISTING_GAP));
+            assert!(matches!(watch.probe_due, Some(Probe::Checked(..))));
+            assert_eq!(watch.refresh_due, Some(regular));
+            watch.stale.remove("run-0");
+            assert_eq!(watch.refresh_deadline(), Some(regular));
+            watch.stale = names.clone();
+            watch.probe_due = Some(Probe::Checked(live.clone(), Arc::default()));
+            assert_eq!(watch.refresh_deadline(), Some(regular));
+            watch.probe_due = Some(Probe::All);
+            assert_eq!(watch.refresh_deadline(), Some(regular));
+        }
     }
 
     #[test]
