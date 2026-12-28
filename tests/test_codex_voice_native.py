@@ -86,12 +86,15 @@ class VoiceTerminal(native.StartupFixture):
         self.hgs("voice", "codex-direct", "enable")
 
     def test_detached_ordered_send_recovers_overwritten_prompt_without_opening_terminal(self):
-        self.check_detached_recovery(full=False)
+        self.check_detached_recovery("marker")
 
     def test_detached_ordered_send_recovers_after_server_output_covers_composer(self):
-        self.check_detached_recovery(full=True)
+        self.check_detached_recovery("full")
 
-    def check_detached_recovery(self, *, full):
+    def test_detached_ordered_send_recovers_partial_rule_overwrite(self):
+        self.check_detached_recovery("rule")
+
+    def check_detached_recovery(self, damage_type):
         self.enable_direct_fixture()
         self.launch_with_hook_trust()
         self.deliver_first()
@@ -122,25 +125,32 @@ class VoiceTerminal(native.StartupFixture):
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertEqual(field("window_height"), height)
         self.assertIn("UNSENT_DRAFT", self.screen())
-        if not full:
+        if damage_type != "full":
             self.t("send-keys", "-t", self.name, "C-u")
             self.until("cleared draft", lambda: "› Ask Codex to do anything" in self.screen())
 
         # Emulate damage in tmux output only. No bytes go to Codex input.
         row = int(field("cursor_y")) + 1
-        if full:
+        width = int(field("pane_width"))
+        if damage_type == "full":
             # A resident server overwrote both sides of the cursor and the
             # model footer. Only the last shortcuts line survived.
-            width = int(field("pane_width"))
             noise = "synthetic server diagnostic ".ljust(width, "x")
             damage = "".join(f"\x1b[{i};1H{noise}" for i in range(row - 2, row + 2))
             damage += f"\x1b[{row + 2};1H\x1b[2Kend of diagnostic"
             damage += f"\x1b[{row + 3};1H\x1b[2K                 ? for shortcuts\x1b[{row};3H"
+            marker = "end of diagnostic"
+        elif damage_type == "rule":
+            # The server wrote from the cursor, leaving the prompt marker
+            # and most of the bottom border intact.
+            marker = "end of diagnostic"
+            damage = f"\x1b[{row - 1};1H{'─' * width}\x1b[{row};3H{'x' * (width - 2)}"
+            damage += f"\x1b[{row + 1};1H{marker.ljust(width, '─')}\x1b[{row};3H"
         else:
+            marker = "p/Ask Codex to do anything"
             damage = f"\x1b[{row};1Hp/"
         with open(field("pane_tty"), "wb", buffering=0) as pane:
             pane.write(damage.encode())
-        marker = "end of diagnostic" if full else "p/Ask Codex to do anything"
         self.until("overwritten composer", lambda: marker in self.screen())
         # An explicit size is protected even when the prompt is damaged.
         self.assertEqual(offer()["status"], "waiting_for_idle")
@@ -148,7 +158,7 @@ class VoiceTerminal(native.StartupFixture):
         self.t("set-option", "-w", "-u", "-t", self.name, "window-size")
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertFalse(any(row["texts"][-1:] == [text] for row in self.server.requests))
-        if full:
+        if damage_type == "full":
             # The overwritten screen concealed a real draft. A fresh check
             # must leave it untouched until the person clears it.
             self.until("uncovered draft", lambda: "UNSENT_DRAFT" in self.screen())

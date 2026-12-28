@@ -245,6 +245,11 @@ fn idle_reminder_ready(record: &Value) -> bool {
     record["activity"] == "idle" && record["phase"] == "idle"
 }
 
+fn codex_working_turn(record: &Value) -> bool {
+    record["activity"] == "busy"
+        && matches!(record["phase"].as_str(), Some("working" | "tool" | "compacting"))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SendMode {
     Ordinary,
@@ -273,10 +278,14 @@ enum TerminalOffer<'a> {
 
 impl SendMode {
     fn check_initial_send_gate(self, record: &Value, request: &str) -> std::result::Result<(), Gate> {
-        if matches!(self, Self::CodexOrderedTurn | Self::DesktopOutbox)
-            && record["agent"] == "codex" && idle_reminder_ready(record)
-            && !codex_tasks::multiple(record)
-        {
+        // An ordered turn can reach this gate while Codex is working. It
+        // needs the same recovery as the idle queue, before staging files.
+        let outbox = match self {
+            Self::CodexOrderedTurn => idle_reminder_ready(record) || codex_working_turn(record),
+            Self::DesktopOutbox => idle_reminder_ready(record),
+            _ => false,
+        };
+        if outbox && record["agent"] == "codex" && !codex_tasks::multiple(record) {
             let terminal = backend::current();
             return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
                 terminal.capture(pane, backend::Capture::Styled)
@@ -304,9 +313,7 @@ impl SendMode {
 
     fn idle_input_ready(self, record: &Value) -> bool {
         if matches!(self, Self::CodexQueue | Self::CodexOrderedTurn) {
-            let busy = record["activity"] == "busy"
-                && matches!(record["phase"].as_str(), Some("working" | "tool" | "compacting"));
-            return record["agent"] == "codex" && (busy || idle_reminder_ready(record))
+            return record["agent"] == "codex" && (codex_working_turn(record) || idle_reminder_ready(record))
                 && !codex_tasks::unresolved(record)
                 && codex_questions::outbox_questions_clear(record, read_marks::question_budget()) == Ok(true)
                 && input_queue::codex_waiting(record) == Ok(false);
@@ -1419,17 +1426,30 @@ fn codex_overwritten_marker(screen: &str, x: usize, y: usize) -> bool {
         && text.iter().map(|(ch, _)| ch).collect::<String>().trim_end() == "Ask Codex to do anything"
 }
 
-/// Older direct Codex servers shared stderr with the display client. A long
-/// diagnostic can wrap across the entire composer, leaving only the shortcuts
-/// footer intact. This shape can request a repaint, never permission to type.
+/// Older direct Codex servers shared stderr with the display client. A
+/// diagnostic can leave part of a rule intact, even after Codex repaints
+/// the placeholder. These shapes can request a repaint, never permission to type.
 fn codex_server_overwrite(screen: &str, x: usize, y: usize, columns: usize) -> bool {
     use unicode_width::UnicodeWidthStr;
     if x != 2 || y == 0 || columns <= x {
         return false;
     }
     let mut rows = screen.lines().skip(y - 1);
-    for _ in 0..3 {
-        let Some(row) = rows.next() else { return false; };
+    let (Some(above), Some(prompt), Some(below)) = (rows.next(), rows.next(), rows.next()) else {
+        return false;
+    };
+    let broken_rule = |row: &str| {
+        let plain = settle::plain(row);
+        plain.width() == columns && plain.ends_with("───")
+            && !plain.trim_end_matches('─').trim().is_empty()
+    };
+    if (codex_rule_width(above) == Some(columns) && broken_rule(below))
+        || (codex_rule_width(below) == Some(columns) && broken_rule(above))
+    {
+        return true;
+    }
+    // Longer output can cover both rules and the complete cursor row.
+    for row in [above, prompt, below] {
         let cells = styled_cells(row, &mut TerminalStyle::default());
         let plain: String = cells.iter().map(|(ch, _)| ch).collect();
         if plain.width() != columns || plain.trim().is_empty()
@@ -4666,6 +4686,23 @@ and then stop"));
         assert!(!candidate("› \x1b[2mPrivate draft\x1b[0m", 2));
         assert!(!candidate(&format!("{damaged}typed"), 2));
         assert!(!candidate("", 2));
+    }
+
+    #[test]
+    fn a_partial_codex_rule_needs_its_matching_intact_neighbor_for_redraw() {
+        let rule = "─".repeat(108);
+        let broken = format!("diagnostic{}", "─".repeat(98));
+        let placeholder = "› \x1b[2mAsk Codex to do anything\x1b[0m";
+        let candidate = |above: &str, prompt: &str, below: &str| {
+            let frame = format!("{above}\n{prompt}\n{below}\n  ← for agents · ? for shortcuts");
+            assert!(!composer_empty("codex", &frame, 2, 1));
+            codex_server_overwrite(&frame, 2, 1, 108)
+        };
+        assert!(candidate(&rule, placeholder, &broken));
+        assert!(candidate(&broken, "› diagnostic", &rule));
+        assert!(!candidate(&rule, "› draft", &rule));
+        assert!(!candidate(&rule, "› draft", "short───"));
+        assert!(!candidate("output", "› draft", &broken));
     }
 
     #[test]
