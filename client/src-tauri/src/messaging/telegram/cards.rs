@@ -1,7 +1,39 @@
 //! Inline keyboards act on the bot's own progress message. The opaque ticket
 //! alone never conveys authority to another participant, group or topic.
+use super::super::progress::{Press, Request};
 use super::*;
 use crate::messaging::collect::{Action, Card, Control};
+
+fn russian(user: &Value) -> bool {
+    user["language_code"]
+        .as_str()
+        .is_some_and(|s| s.split('-').next() == Some("ru"))
+}
+
+pub(super) fn progress(m: &Value, chat: Address, actor: i64) -> Option<Event> {
+    let cmd = m["text"].as_str()?.trim();
+    let (verb, bot) = cmd
+        .split_once('@')
+        .map_or((cmd, None), |(v, b)| (v, Some(b.to_owned())));
+    if verb != "/progress"
+        || bot.as_ref().is_some_and(|b| {
+            b.is_empty()
+                || b.len() > 64
+                || !b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+    {
+        return None;
+    }
+    Some(Event::Progress(Request {
+        chat,
+        actor,
+        date: m["date"].as_i64()?,
+        message: m["message_id"].as_i64().filter(|v| *v > 0)?,
+        bot,
+        russian: russian(&m["from"]),
+        press: None,
+    }))
+}
 
 pub(super) fn callback(query: &Value) -> Option<Event> {
     let message = &query["message"];
@@ -30,11 +62,42 @@ pub(super) fn callback(query: &Value) -> Option<Event> {
     } else {
         Address::Group(group)
     };
-    let (ticket, verb) = query["data"]
-        .as_str()?
-        .strip_prefix("z1:")?
-        .split_once(':')?;
+    let (prefix, data) = query["data"].as_str()?.split_once(':')?;
+    let (ticket, verb) = data.split_once(':')?;
     if ticket.len() != 32 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if prefix == "zp" {
+        if !message["chat"]["username"].is_null() && group < 0 || access::forward(message).is_some()
+        {
+            return None;
+        }
+        let (scope, choice) = match verb {
+            "on" => (false, Some(true)),
+            "off" => (false, Some(false)),
+            "reset" => (false, None),
+            "all-on" => (true, Some(true)),
+            "all-off" => (true, Some(false)),
+            "all-reset" => (true, None),
+            _ => return None,
+        };
+        return Some(Event::Progress(Request {
+            chat,
+            actor: query["from"]["id"].as_i64().filter(|v| *v > 0)?,
+            message: message["message_id"].as_i64().filter(|v| *v > 0)?,
+            date: 0,
+            bot: None,
+            russian: russian(&query["from"]),
+            press: Some(Press {
+                id: query["id"].as_str()?.to_owned(),
+                ticket: ticket.into(),
+                author: bot["id"].as_i64()?,
+                group: scope,
+                choice,
+            }),
+        }));
+    }
+    if prefix != "z1" {
         return None;
     }
     Some(Event::Control(Control {

@@ -692,6 +692,37 @@ it("shows the default collection timer and lets the owner require manual confirm
 });
 
 
+it("shows a Telegram group rule ahead of the project and restores it from the session", async () => {
+  const state = { ...linked, updates: false, update_group: false, update_project: "Studio" };
+  mock.mockResolvedValueOnce(state).mockResolvedValueOnce({ ...state, updates: true, update_override: true })
+    .mockResolvedValue(state);
+  mount(true);
+  await vi.waitFor(() => expect(button("Same as Telegram group")).toBeTruthy());
+  expect(progressSwitch().getAttribute("aria-checked")).toBe("false");
+  progressSwitch().click();
+  await vi.waitFor(() => expect(button("Use group rule")).toBeTruthy());
+  button("Use group rule").click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "updates", key: "binding", enabled: null }, target.selection);
+  await vi.waitFor(() => expect(progressSwitch().getAttribute("aria-checked")).toBe("false"));
+});
+
+it("changes and resets a Telegram group override by opaque key", async () => {
+  const group = { title: "Work", key: "opaque", enabled: false };
+  mock.mockResolvedValueOnce({ ...connected, group_rules: [group] })
+    .mockResolvedValueOnce({ ...connected, group_rules: [{ ...group, enabled: true }] })
+    .mockResolvedValue(connected);
+  mount();
+  const control = () => document.querySelector<HTMLButtonElement>('[aria-label="Progress updates in group Work"]');
+  await vi.waitFor(() => expect(control()).toBeTruthy());
+  expect(document.body.textContent).toContain("/progress");
+  control()!.click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "forum_updates", key: "opaque", enabled: true }, undefined);
+  await vi.waitFor(() => expect(control()!.getAttribute("aria-checked")).toBe("true"));
+  button("Use project settings").click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "forum_updates", key: "opaque", enabled: null }, undefined);
+  await vi.waitFor(() => expect(control()).toBeNull());
+});
+
 it("shows the effective project rule, session override, reset and sender summary", async () => {
   const inherited = { ...linked, scope: "session", updates: true, update_project: "Studio", trusted_count: 0 };
   mock.mockResolvedValueOnce(inherited).mockResolvedValueOnce({ ...inherited, updates: false, update_override: false })

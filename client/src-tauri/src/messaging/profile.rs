@@ -52,6 +52,8 @@ pub(super) struct Profile {
 // upload nor a user-customized profile is automatically overwritten on restart.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Step {
+    CheckMenu(usize),
+    AppendMenu(usize),
     Inspect(usize),
     Apply(usize),
     Preserve,
@@ -120,7 +122,12 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 return;
             }
             Ok(Step::Preserve) => Status::Custom,
-            Ok(Step::Synced) => Status::Synced,
+            Ok(Step::Synced) => {
+                self.store.progress_menu_checked = true;
+                Status::Synced
+            }
+            // A menu-only upgrade never invalidates the avatar or profile.
+            Err(_) if matches!(step, Step::CheckMenu(_) | Step::AppendMenu(_)) => return,
             Ok(next) => {
                 self.profile_step = Some(next);
                 return;

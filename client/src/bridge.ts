@@ -1360,6 +1360,7 @@ export type ChatCommand =
   | { op: "automatic"; key: string; project: string | null; enabled: boolean }
   | { op: "inherit_automatic"; key: string; project: string }
   | { op: "updates"; key: string; enabled: boolean | null }
+  | { op: "forum_updates"; key: string; enabled: boolean | null }
   | { op: "group_progress"; key: string; separate_messages: boolean }
   | { op: "update_defaults"; key: string; project: string | null; enabled: boolean | null }
   | { op: "export" | "private_topic"; key: string; updates?: boolean }
@@ -1374,6 +1375,8 @@ export interface ChatView {
   voice_options?: { key: string; provider: ChatSpeechProvider }[];
   updates?: boolean;
   update_override?: boolean;
+  update_group?: boolean;
+  group_rules?: { key: string; title: string; enabled: boolean }[];
   update_defaults?: { separate_messages?: boolean; enabled: boolean; projects: Record<string, boolean> };
   update_project?: string;
   trusted_count?: number;

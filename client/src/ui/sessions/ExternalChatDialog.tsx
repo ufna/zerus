@@ -30,7 +30,8 @@ export default function ExternalChatDialog(props: ChatTarget) {
     const moveLabel = () => isPrivate() ? tr("Move to “%1”", view()?.suggested?.title ?? "") : tr("Move to private topic");
     const updateChoice = () => initialUpdates() === undefined ? {} : { updates: initialUpdates() };
     const custom = () => (view()?.binding ? view()?.update_override : initialUpdates()) !== undefined;
-    const enabled = () => (view()?.binding ? undefined : initialUpdates()) ?? !!view()?.updates;
+    const groupRule = () => view()?.binding || (!privateChoice() && !view()?.pending) ? view()?.update_group : undefined;
+    const enabled = () => view()?.binding ? !!view()?.updates : initialUpdates() ?? groupRule() ?? !!view()?.updates;
     const needsAttention = () => view()?.paused || problem() || view()?.missed_notice;
     const hint = () => tr("Private topics show temporary previews. Group delivery follows Telegram settings in Zerus. Final replies use normal notifications.");
     function changeUpdates(value?: boolean) {
@@ -133,13 +134,13 @@ export default function ExternalChatDialog(props: ChatTarget) {
                 <div class="chat-rule">
                   <Show when={custom()} fallback={
                     <button class="chat-action" disabled={busy() || confirming() || !!view()?.pending} onClick={() => { showProgressOnOpen(provider); settings(); }}>
-                      <bdi>{view()?.update_project ? tr("As in project %1", view()!.update_project!) : tr("Same as all projects")}</bdi>
+                      <bdi>{groupRule() !== undefined ? tr("Same as Telegram group") : view()?.update_project ? tr("As in project %1", view()!.update_project!) : tr("Same as all projects")}</bdi>
                       <Icon name="chevron-right" size={13} />
                     </button>
                   }>
                     <span>{tr("Custom rule")}</span>
                     <button class="chat-action" disabled={busy() || confirming()} onClick={() => changeUpdates()}>
-                      <Icon name="rotate-ccw" size={13} />{view()?.update_project ? tr("Use project rule") : tr("Use global rule")}
+                      <Icon name="rotate-ccw" size={13} />{groupRule() !== undefined ? tr("Use group rule") : view()?.update_project ? tr("Use project rule") : tr("Use global rule")}
                     </button>
                   </Show>
                 </div>

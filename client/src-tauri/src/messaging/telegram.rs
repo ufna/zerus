@@ -360,7 +360,7 @@ fn token_bot_id(token: &str) -> Option<i64> {
     id.parse().ok()
 }
 
-fn decode(update: &Value) -> Option<Event> {
+pub(super) fn decode(update: &Value) -> Option<Event> {
     if !update["callback_query"].is_null() {
         return cards::callback(&update["callback_query"]);
     }
@@ -421,6 +421,16 @@ fn decode(update: &Value) -> Option<Event> {
                 let forum = chat["is_forum"] == true && candidate.large;
                 return Some(Event::PairChat(key, actor, candidate, forum));
             }
+            // General has no thread. Accept the owner menu there without
+            // turning General into a route for agent input.
+            if id < 0
+                && chat["is_forum"] == true
+                && m["is_topic_message"] != true
+                && forward.is_none()
+                && chat["username"].is_null()
+            {
+                return cards::progress(m, Address::Group(id), actor);
+            }
             let address = if kind == "private" {
                 Address::Private {
                     owner: actor,
@@ -438,6 +448,11 @@ fn decode(update: &Value) -> Option<Event> {
                 Address::Group(id)
             };
             if forward.is_none() && text.trim_start().starts_with('/') {
+                if address.private() || chat["username"].is_null() {
+                    if let Some(command) = cards::progress(m, address, actor) {
+                        return Some(command);
+                    }
+                }
                 if let Some(command) = cards::command(m, address, actor) {
                     return Some(command);
                 }

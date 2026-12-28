@@ -71,6 +71,7 @@ impl Activation {
 }
 
 pub fn start(
+    changed: impl Fn() + Send + Sync + 'static,
     dir: &Path,
     pump: crate::pump::Pump,
     actions: crate::actions::Actions,
@@ -80,7 +81,7 @@ pub fn start(
     let mut registry = Messaging::default();
     if !replay {
         let host = Host { pump, actions };
-        registry.register::<Telegram>(dir, &host, &settings);
+        registry.register::<Telegram>(Arc::new(changed), dir, &host, &settings);
     }
     registry
 }
@@ -174,7 +175,13 @@ impl Messaging {
             .map_err(|_| UNAVAILABLE)
     }
 
-    fn register<A: Messenger>(&mut self, dir: &Path, host: &Host, settings: &Settings) {
+    fn register<A: Messenger>(
+        &mut self,
+        changed: Arc<dyn Fn() + Send + Sync>,
+        dir: &Path,
+        host: &Host,
+        settings: &Settings,
+    ) {
         let key = format!("extensions/{}", A::ID);
         let path = dir.join(A::FILE);
         let (endpoint, rx) = Endpoint::new(A::ID);
@@ -202,7 +209,8 @@ impl Messaging {
                     }
                     activation.check()?;
                     let lock = claim(&path)?;
-                    let worker = Worker::<A>::new(path.clone(), host.clone(), activation)?;
+                    let mut worker = Worker::<A>::new(path.clone(), host.clone(), activation)?;
+                    worker.settings_changed = Some(changed.clone());
                     Ok((worker, lock))
                 });
             });

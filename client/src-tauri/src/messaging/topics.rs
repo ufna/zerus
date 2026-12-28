@@ -536,7 +536,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 .attach_existing(id, chat, updates, replace)
                 .map_err(Into::into);
         }
-        let enabled = self.resolve_updates(&id, updates);
+        let enabled = self.resolve_updates(&id, peer, updates);
         let page = self
             .host
             .read(&id, 0, enabled)

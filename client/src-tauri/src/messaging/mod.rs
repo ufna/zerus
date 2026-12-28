@@ -6,6 +6,7 @@ mod collect;
 mod delivery;
 mod inbox;
 mod profile;
+mod progress;
 mod reply_files;
 mod runtime;
 mod telegram;
@@ -56,6 +57,7 @@ enum Event {
     },
     Manage(access::Management),
     Control(collect::Control),
+    Progress(progress::Request),
     Message {
         album: Option<String>,
         photo: bool,
@@ -365,6 +367,12 @@ impl Default for UpdateDefaults {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default)]
+    progress_menu_checked: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    group_updates: std::collections::BTreeMap<i64, bool>,
+    #[serde(skip)]
+    progress_panels: VecDeque<progress::Panel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<profile::Profile>,
     #[serde(default)]
@@ -443,6 +451,7 @@ impl Store {
     }
 
     fn recover(&mut self) {
+        self.prune_group_updates();
         // The original per-session box defaulted to off. Preserve only
         // positive opt-ins, once, before introducing inherited settings.
         if self.update_defaults.is_none() {
@@ -606,6 +615,10 @@ pub enum Command {
         key: String,
         separate_messages: bool,
     },
+    ForumUpdates {
+        key: String,
+        enabled: Option<bool>,
+    },
     UpdateDefaults {
         key: String,
         project: Option<String>,
@@ -702,6 +715,10 @@ pub struct View {
     binding: Option<String>,
     updates: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    update_group: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    group_rules: Vec<progress::GroupRule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     update_defaults: Option<UpdateDefaults>,
     #[serde(skip_serializing_if = "Option::is_none")]
     update_override: Option<bool>,
@@ -754,6 +771,7 @@ struct Worker<A, H = Host> {
     launches: VecDeque<topics::Launch>,
     auto_error: Option<(Option<Selection>, &'static str)>,
     profile_step: Option<profile::Step>,
+    settings_changed: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl<A: Messenger> Worker<A> {
@@ -764,6 +782,8 @@ impl<A: Messenger> Worker<A> {
                 Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| STATE)?,
             };
         if store.cleanup.is_some() && store.account.is_some()
+            || store.group_updates.len() > LIMIT * 2
+            || store.group_updates.keys().any(|id| *id >= 0)
             || store.links.len() > LIMIT
             || store
                 .update_defaults
@@ -796,6 +816,7 @@ impl<A: Messenger> Worker<A> {
             launches: VecDeque::new(),
             auto_error: None,
             profile_step: None,
+            settings_changed: None,
         };
         worker.store.recover();
         worker.prune_access();
@@ -821,6 +842,13 @@ impl<A: Messenger> Worker<A> {
         self.api = Some(A::restore(token, &a.bot)?);
         if self.store.profile.is_none() {
             self.profile_step = Some(profile::Step::Inspect(0));
+        } else if !self.store.progress_menu_checked
+            && self
+                .store
+                .profile
+                .is_some_and(|p| p.status == profile::Status::Synced)
+        {
+            self.profile_step = Some(profile::Step::CheckMenu(0));
         }
         self.fault = None;
         Ok(())
@@ -838,18 +866,20 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         Ok(())
     }
 
-    fn resolve_updates(&self, id: &Identity, choice: Option<bool>) -> bool {
-        choice.unwrap_or_else(|| {
-            let project = self
-                .store
-                .update_defaults
-                .as_ref()
-                .filter(|d| !d.projects.is_empty())
-                .and_then(|_| self.host.project(id));
-            self.store
-                .inherited_updates(project.as_ref().map(|(id, _)| id.as_str()))
-                .0
-        })
+    fn resolve_updates(&self, id: &Identity, group: i64, choice: Option<bool>) -> bool {
+        choice
+            .or_else(|| self.store.group_updates.get(&group).copied())
+            .unwrap_or_else(|| {
+                let project = self
+                    .store
+                    .update_defaults
+                    .as_ref()
+                    .filter(|d| !d.projects.is_empty())
+                    .and_then(|_| self.host.project(id));
+                self.store
+                    .inherited_updates(project.as_ref().map(|(id, _)| id.as_str()))
+                    .0
+            })
     }
 
     fn attach(&mut self, id: Identity, chat: Chat, choice: Option<bool>) -> Result<()> {
@@ -882,7 +912,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             return Err(LINKED);
         }
         let api = self.api.as_ref().ok_or(LOCKED)?;
-        let show_updates = self.resolve_updates(&id, choice);
+        let show_updates = self.resolve_updates(&id, chat.id.group(), choice);
         let page = self.host.read(&id, 0, show_updates)?;
         if page.run != id.selection.run {
             return Err(STALE);
@@ -904,6 +934,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     ..
                 }) if actor == owner || chat.id.thread().is_some() => (group, message),
                 Some(Event::Manage(c)) if chat.id.thread().is_some() => (c.chat, c.message),
+                Some(Event::Progress(c)) if c.press.is_none() => (c.chat, c.message),
                 Some(Event::Control(c)) if c.callback.is_none() => (c.chat, c.message),
                 _ => continue,
             };
@@ -926,7 +957,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         if link.key != key {
             return Err(STALE);
         }
-        let enabled = self.resolve_updates(&link.id, choice);
+        let enabled = self.resolve_updates(&link.id, link.chat.id.group(), choice);
         let link = &mut self.store.links[i];
         if !enabled {
             link.stop_updates();
@@ -958,19 +989,23 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             }
             (None, None) => return Err(STALE),
         }
+        self.revoke_updates(|l| l.update_override.is_none());
+        self.persist()
+    }
+
+    fn revoke_updates(&mut self, affected: impl Fn(&Binding) -> bool) {
         // Revoke immediately, including partially sent progress. Enabling
         // takes a fresh baseline on the next normal poll, never a blocking
         // series of remote Activity reads on the settings path.
         for i in 0..self.store.links.len() {
             let link = &self.store.links[i];
-            if link.update_override.is_none()
+            if affected(link)
                 && link.cursor.updates_enabled()
-                && !self.resolve_updates(&link.id, None)
+                && !self.resolve_updates(&link.id, link.chat.id.group(), link.update_override)
             {
                 self.store.links[i].stop_updates();
             }
         }
-        self.persist()
     }
 
     fn save_link(
@@ -1022,6 +1057,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             return Err(STATE);
         }
         self.retire_collections();
+        self.store.prune_group_updates();
         let ok = serde_json::to_vec(&self.store).is_ok_and(|bytes| {
             bytes.len() <= MAX_STORE_BYTES && fsx::write_private_durable(&self.file, &bytes).is_ok()
         });
@@ -1067,6 +1103,11 @@ impl<A: Messenger> Worker<A> {
             .store
             .inherited_updates(project.as_ref().map(|(id, _)| id.as_str()));
         let update_override = link.and_then(|l| l.update_override);
+        let suggested = s.and_then(|s| self.suggestion(s, None).ok());
+        let update_group = link
+            .map(|l| l.chat.id.group())
+            .or_else(|| suggested.as_ref().map(|(f, _)| f.group))
+            .and_then(|id| self.store.group_updates.get(&id).copied());
         let mut v = View {
             profile: if s.is_none() && account.is_some() {
                 self.profile_view()
@@ -1087,16 +1128,22 @@ impl<A: Messenger> Worker<A> {
             } else {
                 Vec::new()
             },
-            suggested: s
-                .and_then(|s| self.suggestion(s, None).ok())
-                .map(|(f, _)| f.into()),
+            suggested: suggested.map(|(f, _)| f.into()),
             forum_project: None,
             bot: account.map(|a| a.bot.clone()),
             account: account.map(|a| a.key.clone()),
             chat: link.map(|l| l.chat.title.clone()),
             private_topic: link.is_some_and(|l| l.chat.id.private()),
             binding: link.map(|l| l.key.clone()),
-            updates: update_override.unwrap_or(inherited),
+            updates: update_override
+                .or_else(|| link.and(update_group))
+                .unwrap_or(inherited),
+            update_group,
+            group_rules: if s.is_none() {
+                self.store.group_rules()
+            } else {
+                Vec::new()
+            },
             update_defaults: (s.is_none() && account.is_some())
                 .then(|| defaults.cloned().unwrap_or_default()),
             update_override,
@@ -1464,6 +1511,20 @@ impl<A: Messenger> Worker<A> {
                 self.set_automatic(&key, Some(&project), None)?;
             }
             Command::Automatic { .. } | Command::InheritAutomatic { .. } => return Err(STALE),
+            Command::ForumUpdates { key, enabled } => {
+                if s.is_some() || account.is_none() {
+                    return Err(STALE);
+                }
+                let group = self
+                    .store
+                    .group_updates
+                    .keys()
+                    .find(|&&id| self.store.progress_group(id).is_some_and(|(k, _)| k == key))
+                    .copied()
+                    .ok_or(STALE)?;
+                self.change_group_updates(group, enabled);
+                self.persist()?;
+            }
             Command::GroupProgress {
                 key,
                 separate_messages,
