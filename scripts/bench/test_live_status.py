@@ -1,8 +1,10 @@
 import contextlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -14,6 +16,46 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_pressure_uses_interval_totals_for_some_stalls(self):
+        sample = bench["pressure_sample"]
+        delta = bench["pressure_percent"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("cpu", "io", "memory"):
+                (root / name).write_text("some avg10=98 total=1000\nfull avg10=8 total=20\n")
+            _, before = sample(root)
+            (root / "cpu").write_text("some avg10=92 total=126000\n")
+            _, after = sample(root)
+            self.assertEqual(delta((0, before), (500_000_000, after)),
+                             dict(cpu_some_pct=25, io_some_pct=0, memory_some_pct=0))
+            with self.assertRaises(RuntimeError):
+                delta((0, after), (1, before))
+            (root / "cpu").write_text("full avg10=8 total=20\n")
+            with self.assertRaises(RuntimeError):
+                sample(root)
+
+    @unittest.skipUnless(os.name == "posix", "private tmux shell shim")
+    def test_only_the_first_armed_watch_listing_consumes_the_delay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tmux = root / "tmux"
+            tmux.write_text("#!/bin/sh\nexit 0\n")
+            env = dict(os.environ)
+            env.pop("ZERUS_BENCH_WATCH_CLIENTS", None)
+            watch_env = env.copy()
+            calls = bench["count_tmux_clients"](mock.Mock(root=root, bin=root), watch_env, 1)
+            listing = [tmux, "list-clients", "-F", "format", ";", "display-message"]
+            subprocess.run(listing, env=watch_env, check=True)
+            calls.with_suffix(".pause").touch()
+            subprocess.run(listing, env=env, check=True)
+            subprocess.run([tmux, "list-clients"], env=watch_env, check=True)
+            self.assertTrue(calls.with_suffix(".pause").exists())
+            subprocess.run(listing, env=watch_env, check=True)
+            calls.with_suffix(".seen").unlink()
+            subprocess.run(listing, env=watch_env, check=True)
+            self.assertFalse(calls.with_suffix(".seen").exists())
+            self.assertEqual(calls.read_bytes(), b"oooo")
+
     def test_profile_boundary_ignores_complete_and_partial_output_after_the_ping(self):
         scale = runpy.run_path(str(Path(__file__).with_name("watch-scale.py")))
         prefix = b"ZERUS_WATCH_COUNTERS="

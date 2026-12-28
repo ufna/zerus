@@ -12993,10 +12993,10 @@ rows each name must also resolve to exactly one member of the indexed
 live set. This requires a delivered snapshot, no pending delta, resync
 or backpressure, and no untracked terminals. See the
 [burst measurements](benchmarks/2026-12-27-watch-batches.md).
-Pending scans, terminal probes, ambiguous identities and mixed batches keep
-the ordinary schedule. A lone retry after a failed index publication can
-still refresh a verified live batch. Even at the faster 250 ms cadence,
-row refreshes stay at least four times the previous cost apart. On Linux
+Pending scans, ambiguous identities and mixed batches keep the ordinary
+schedule. A lone retry after a failed index publication can still refresh
+a verified live batch. Even at the faster 250 ms cadence, the ordinary
+interval is at least four times the previous refresh cost. On Linux
 and macOS, if a successful live refresh blocked on another state writer,
 Watch shifts the pacing
 origin by that wait and multiplies only the remaining work. The minimum
@@ -13004,6 +13004,17 @@ spacing still applies from the shifted origin. Opening the lock, recovery
 and failed reads retain their full cost. See the
 [Linux contention measurements](benchmarks/2026-12-27-watch-queue.md)
 and [macOS timings](benchmarks/2026-12-20-mac-frames.md).
+
+After an unusually slow successful read, Watch can bring one live
+refresh forward. Up to 20 rows require at least 250 ms of work and
+250 ms of rest. For 21–128 indexed live rows both thresholds are
+500 ms. A periodic terminal check normally prevents this exception.
+For the larger batch it can run with the refresh when both cover
+exactly the same live set and retain the same saved-row checks. Watch
+revalidates eligibility at dispatch and keeps the original deadline
+as a fallback. A pending listing always rules out early recovery.
+The next exception requires a start after two ordinary intervals.
+See the [controlled delays and concurrent load](benchmarks/2026-12-28-refresh-pace.md).
 
 Concurrent hooks still serialize session changes under the state writer
 lock. On Linux and macOS, a queued PreToolUse, PostToolUse or Stop hook
@@ -13035,7 +13046,7 @@ the caller check before tracking, including at the end of the tool call.
 After an indexed walk of at least one second, an invalidated roster or
 publication race can use one early full
 retry. The next early retry requires a start after two normal intervals.
-Periodic checks and partial refreshes keep their regular spacing.
+This listing retry is independent of the live refresh exception above.
 
 On tmux a refresh can read plain screens for display in groups of up to
 20 rows after releasing the session lock. Each group starts when Watch
