@@ -36,6 +36,31 @@ fn start() -> Request {
     serde_json::from_value(json!({"op":"start","pin":pin(),"token":TOKEN})).unwrap()
 }
 
+fn follow() -> Request {
+    serde_json::from_value(json!({"op":"follow","pin":pin(),"token":TOKEN})).unwrap()
+}
+
+fn ready() -> Value {
+    let mut source = entry();
+    let session = format!("codex/example/service-{TOKEN}");
+    source["pending"] = Value::Null;
+    source["last"] = json!({"token":TOKEN,"start":true,"outcome":"accepted","session":session});
+    source["follow"] = json!({"state":"ready","target":{
+        "name":session,
+        "sessionId":"12345678-4000-4000-8000-0123456789ab",
+        "runId":"12345678-5000-4000-8000-0123456789ab",
+        "conversationId":"12345678-6000-4000-8000-0123456789ab"
+    }});
+    source
+}
+
+fn active() -> Value {
+    let mut item = ready();
+    item["target"] = item["follow"]["target"].take();
+    item["follow"] = json!({"state":"active"});
+    item
+}
+
 fn starter() -> Value {
     let mut source = entry();
     source["pending"] = json!({
@@ -68,6 +93,10 @@ fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
         json!({"op":"start","pin":pin(),"token":TOKEN,"start":starter()["pending"]["start"]}),
         json!({"op":"start","pin":pin(),"token":TOKEN,"confirmed":true}),
         json!({"op":"start","pin":pin(),"token":TOKEN,"folder":"/another"}),
+        json!({"op":"follow","pin":pin(),"token":TOKEN,"review":{}}),
+        json!({"op":"follow","pin":pin(),"token":TOKEN,"confirmed":true}),
+        json!({"op":"follow","pin":pin(),"token":TOKEN,"created":ready()["follow"]["target"]}),
+        json!({"op":"follow","pin":pin(),"token":TOKEN,"target":entry()["target"]}),
         json!({"op":"act","pin":pin(),"id":1.5}),
         json!({"op":"reject","pin":{"generation":TOKEN,"revision":4,"session":OTHER}}),
         json!({"op":"retire","pin":pin()}),
@@ -83,6 +112,8 @@ fn noncanonical_or_unbounded_identifiers_never_reach_the_cli() {
         json!({"op":"approve","pin":pin(),"token":uuid::Uuid::nil().to_string()}),
         json!({"op":"start","pin":pin(),"token":TOKEN.to_uppercase()}),
         json!({"op":"start","pin":{"generation":TOKEN,"revision":0},"token":TOKEN}),
+        json!({"op":"follow","pin":pin(),"token":TOKEN.to_uppercase()}),
+        json!({"op":"follow","pin":{"generation":TOKEN,"revision":0},"token":TOKEN}),
         json!({"op":"act","pin":pin(),"id":0}),
         json!({"op":"act","pin":{"generation":TOKEN,"revision":0},"id":7}),
         json!({"op":"reject","pin":{"generation":TOKEN,"revision":1_u64<<53}}),
@@ -148,10 +179,7 @@ fn only_the_freshly_displayed_proposal_is_submitted_once_even_if_its_receipt_is_
             }
         },
         |service, message| {
-            assert_eq!(
-                message.map(|proposal| proposal.text.as_str()),
-                Some(MESSAGE)
-            );
+            assert!(matches!(message, Review::Send(MESSAGE)));
             let body = dialog_body(service, message);
             for field in ["name", "sessionId", "runId", "conversationId"] {
                 assert!(body.contains(source["target"][field].as_str().unwrap()));
@@ -360,6 +388,181 @@ fn only_a_successful_start_receipt_can_name_a_session_and_sends_keep_their_shape
 }
 
 #[test]
+fn follow_reviews_both_exact_sessions_and_never_retries_an_unknown_result() {
+    for status in ["idle", "busy", "offline"] {
+        let mut source = ready();
+        source["status"] = json!(status);
+        let created = &source["follow"]["target"];
+        let mut calls = vec![];
+        let confirmed = std::cell::Cell::new(false);
+        let result = execute(
+            follow(),
+            |wire| {
+                let call = invocation(&wire)?;
+                assert_eq!(call.timeout, Duration::from_secs(12));
+                calls.push(wire);
+                if calls.len() == 1 {
+                    return list(&source);
+                }
+                assert!(confirmed.get());
+                if status == "offline" {
+                    Err("unknown")
+                } else {
+                    list(&active())
+                }
+            },
+            |entry, review| {
+                assert!(matches!(review, Review::Follow(_)));
+                let dialog = dialog_body(entry, review);
+                for target in [&source["target"], created] {
+                    for field in ["name", "sessionId", "runId", "conversationId"] {
+                        assert!(dialog.contains(target[field].as_str().unwrap()));
+                    }
+                }
+                for text in [
+                    "ember.review",
+                    &"f".repeat(64),
+                    "Only the new session’s status",
+                    "cannot send messages, control sessions or start more sessions",
+                    "Neither session will be stopped",
+                    "cannot be undone",
+                ] {
+                    assert!(dialog.contains(text), "{dialog}");
+                }
+                confirmed.set(true);
+                Ok(true)
+            },
+        );
+        assert_eq!(result.err(), (status == "offline").then_some("unknown"));
+        assert_eq!(
+            calls,
+            [
+                json!({"op":"list"}),
+                json!({"op":"follow","pin":pin(),"review":{
+                    "id":source["id"],"sha256":source["sha256"],"target":source["target"],
+                    "token":TOKEN,"created":created
+                }})
+            ]
+        );
+    }
+}
+
+#[test]
+fn stale_inactive_or_already_switched_follow_never_offers_confirmation() {
+    let mut waiting = ready();
+    waiting["follow"] = json!({"state":"waiting"});
+    let mut replaced = ready();
+    replaced["pin"]["revision"] = json!(5);
+    let mut no_follow = ready();
+    no_follow.as_object_mut().unwrap().remove("follow");
+    let old = serde_json::from_value(json!({"op":"follow","pin":pin(),"token":OTHER})).unwrap();
+    let mut requests = vec![
+        (follow(), waiting),
+        (follow(), active()),
+        (follow(), replaced),
+        (follow(), no_follow),
+        (follow(), starter()),
+        (start(), ready()),
+        (approval(), ready()),
+        (old, ready()),
+    ];
+    for status in ["waiting", "paused", "fault"] {
+        let mut item = ready();
+        item["status"] = json!(status);
+        requests.push((follow(), item));
+        let mut switched = active();
+        switched["status"] = json!(status);
+        requests.push((follow(), switched));
+    }
+    for (request, source) in requests {
+        let result = execute(
+            request,
+            |wire| {
+                assert_eq!(wire, json!({"op":"list"}));
+                list(&source)
+            },
+            |_, _| panic!("stale or crossed operation"),
+        );
+        assert_eq!(result.err(), Some("stale"), "{source}");
+    }
+}
+
+#[test]
+fn cancelled_follow_and_a_host_loss_during_review_do_not_switch_sessions() {
+    for accepted in [false, true] {
+        let allowed = std::cell::Cell::new(true);
+        let result = execute(
+            follow(),
+            |wire| {
+                assert_eq!(wire, json!({"op":"list"}));
+                list(&ready())
+            },
+            |_, review| {
+                guarded_confirmation(
+                    review,
+                    || allowed.get(),
+                    || {
+                        allowed.set(false);
+                        Ok(accepted)
+                    },
+                )
+            },
+        );
+        assert_eq!(
+            result.err(),
+            Some(if accepted { "stale" } else { "cancelled" })
+        );
+    }
+}
+
+#[test]
+fn follow_requires_one_exact_launch_receipt_and_distinct_live_identities() {
+    for (field, value) in [
+        ("/last", Value::Null),
+        ("/last/token", json!(OTHER)),
+        ("/last/session", json!("codex/example/elsewhere")),
+        ("/last/outcome", json!("unknown")),
+        ("/last/start", json!(false)),
+        ("/pending", entry()["pending"].clone()),
+        ("/admitted", json!(true)),
+        ("/target/name", json!("other/example/work")),
+        ("/follow", Value::Null),
+        ("/follow", json!({"state":"ready"})),
+        ("/follow", json!({"state":"active"})),
+        ("/follow", json!({"state":"other"})),
+        ("/follow/state", json!("waiting")),
+        ("/follow/target", json!(["name", TOKEN, TOKEN, TOKEN])),
+        ("/follow/target/name", json!("codex/example/another")),
+        (
+            "/follow/target/sessionId",
+            entry()["target"]["sessionId"].clone(),
+        ),
+        ("/follow/target/runId", entry()["target"]["runId"].clone()),
+        (
+            "/follow/target/conversationId",
+            entry()["target"]["conversationId"].clone(),
+        ),
+        ("/follow/target/sessionId", json!(TOKEN.to_uppercase())),
+        ("/follow/target/runId", json!("bad")),
+        (
+            "/follow/target/conversationId",
+            json!(uuid::Uuid::nil().to_string()),
+        ),
+    ] {
+        let mut item = ready();
+        *item.pointer_mut(field).unwrap() = value;
+        assert!(list(&item).is_err(), "{field}");
+    }
+    let mut item = active();
+    item["follow"]["target"] = ready()["follow"]["target"].clone();
+    assert!(list(&item).is_err());
+    let mut item = ready();
+    item["enabled"] = json!(false);
+    item["status"] = json!("fault");
+    assert!(list(&item).is_err());
+}
+
+#[test]
 fn a_replaced_disabled_unsettled_or_unavailable_proposal_never_offers_confirmation() {
     for (field, value) in [
         ("pin", json!({"generation":TOKEN,"revision":4})),
@@ -410,7 +613,7 @@ fn native_recovery_or_a_mode_change_can_veto_approval_but_never_prevent_revoke()
             },
             |_, message| {
                 guarded_confirmation(
-                    message.is_some(),
+                    message,
                     || allowed.get(),
                     || {
                         shown.set(true);
@@ -423,10 +626,16 @@ fn native_recovery_or_a_mode_change_can_veto_approval_but_never_prevent_revoke()
         assert_eq!(result.err(), Some("stale"));
         assert_eq!(shown.get(), ready);
     }
-    assert_eq!(guarded_confirmation(true, || true, || Ok(true)), Ok(true));
-    assert_eq!(guarded_confirmation(false, || false, || Ok(true)), Ok(true));
     assert_eq!(
-        guarded_confirmation(false, || false, || Ok(false)),
+        guarded_confirmation(Review::Send(MESSAGE), || true, || Ok(true)),
+        Ok(true)
+    );
+    assert_eq!(
+        guarded_confirmation(Review::Revoke, || false, || Ok(true)),
+        Ok(true)
+    );
+    assert_eq!(
+        guarded_confirmation(Review::Revoke, || false, || Ok(false)),
         Ok(false)
     );
 }
@@ -489,7 +698,7 @@ fn timers_cannot_starve_revoke_and_reinstalls_never_inherit_it() {
                 }
             },
             |_, message| {
-                assert!(message.is_none());
+                assert!(matches!(message, Review::Revoke));
                 Ok(true)
             },
         );

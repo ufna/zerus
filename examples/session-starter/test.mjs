@@ -6,7 +6,7 @@ assert.deepEqual(WebAssembly.Module.imports(module), []);
 assert.deepEqual(WebAssembly.Module.exports(module).map(({ name }) => name).sort(),
   ["memory", "zerus_step_v1"]);
 
-const [init, observe, wake, receipt, act] = [0, 1, 2, 3, 4];
+const [init, observe, wake, receipt, act, follow] = [0, 1, 2, 3, 4, 5];
 function step({ state }, event, value = 0, capacity = 8192) {
   const { memory, zerus_step_v1 } = new WebAssembly.Instance(module).exports;
   const bytes = Buffer.from(memory.buffer);
@@ -40,6 +40,7 @@ assert.equal(step(pending, init), null);
 for (const held of [first, step(idle, observe, 2), step(idle, observe, 3), pending]) {
   assert.deepEqual(held.page.actions, []);
   assert.equal(step(held, act, 1), null);
+  assert.equal(step(held, follow, 1), null);
   assert.equal(step(held, wake).state, held.state);
 }
 for (const [result, description] of [[1, "Accepted"], [2, "Refused"], [3, "Unknown"]]) {
@@ -48,6 +49,7 @@ for (const [result, description] of [[1, "Accepted"], [2, "Refused"], [3, "Unkno
   assert.equal(step(done, receipt, result), null);
   assert.equal(step(done, act, 1), null);
   const fresh = step(step(done, observe, 1), wake);
+  if (result !== 1) assert.equal(step(fresh, follow, 1), null);
   if (result === 2) {
     assert.deepEqual(fresh.page.actions, idle.page.actions);
     assert.deepEqual(step(fresh, act, 1), pending);
@@ -55,5 +57,24 @@ for (const [result, description] of [[1, "Accepted"], [2, "Refused"], [3, "Unkno
     assert.deepEqual(fresh.page.actions, []);
     assert.equal(step(fresh, act, 1), null);
   }
+}
+const accepted = step(pending, receipt, 1);
+assert.equal(step(accepted, follow, 0), null);
+assert.equal(step(accepted, follow, 4), null);
+assert.equal(step(accepted, observe, 1).page.rows[0].label, "Selected session");
+let following = accepted;
+for (const [status, description] of [[1, "Idle"], [2, "Busy"], [3, "Offline"], [1, "Idle"]]) {
+  following = step(following, follow, status);
+  assert.match(following.state, /^[0-9a-f]{2}$/);
+  for (const surface of [following.page, following.tab]) {
+    assert.deepEqual(surface.actions, []);
+    assert.deepEqual(Object.fromEntries(surface.rows.map(row => [row.label, row.value])), {
+      "Created session": description, "Read-only": "Following",
+    });
+  }
+  assert.equal(step(following, act, 1), null);
+  assert.equal(step(following, receipt, 2), null);
+  assert.equal(step(following, observe, 1), null);
+  assert.deepEqual(step(following, wake), following);
 }
 console.log("Session Starter guest checks passed.");

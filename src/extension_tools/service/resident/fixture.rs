@@ -120,3 +120,23 @@ fn confirmed_start() {
     let lease = store.lease(&s).unwrap();
     super::start::fixture(&mut store, &s, review, &lease, &program).unwrap();
 }
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_follow() {
+    let (target, token) = fixture();
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let super::Request::Follow { pin, review } =
+        serde_json::from_slice(&fs::read(home.join("resident-follow.json")).unwrap()).unwrap()
+    else {
+        panic!("expected follow");
+    };
+    assert_eq!(review.target, target);
+    assert_eq!(review.token, token);
+    let mut store = super::Store::open(&super::store::path(&home.join("state")))
+        .unwrap()
+        .unwrap();
+    let s = store.get(&pin).unwrap();
+    let _lease = store.lease(&s).unwrap();
+    super::follow::fixture(&mut store, &s, review).unwrap();
+}

@@ -91,17 +91,27 @@ pub(crate) fn started(id: &str, name: &str) -> Result<()> {
 /// The same launch evidence, with the already allocated session identity.
 /// Older readers ignore the optional extra field; no identity is allocated here.
 pub(crate) fn started_with_session(id: &str, name: &str, session: &str) -> Result<()> {
+    started_with_identity(id, name, session, None)
+}
+
+/// A later resume can inherit the same launch and session IDs. Record the
+/// first run separately for consumers that must refuse a replacement.
+pub(crate) fn started_with_allocation(id: &str, name: &str, allocation: &super::launch_identity::Allocation) -> Result<()> {
+    started_with_identity(id, name, allocation.session(), Some(allocation.run()))
+}
+
+fn started_with_identity(id: &str, name: &str, session: &str, run: Option<&str>) -> Result<()> {
     local_sessions()?;
-    if !valid(id) || !valid(session) {
+    if !valid(id) || !valid(session) || run.is_some_and(|r| !valid(r)) {
         return Err("Invalid launch/session identity".into());
     }
     let folder = folder();
     prune(&folder, SystemTime::now());
-    write_started_with_session(&folder, id, name, now(), Some(session))
+    write_started_with_session(&folder, id, name, now(), Some(session), run)
 }
 
 fn write_started(folder: &Path, id: &str, name: &str, at: f64) -> Result<()> {
-    write_started_with_session(folder, id, name, at, None)
+    write_started_with_session(folder, id, name, at, None, None)
 }
 fn write_started_with_session(
     folder: &Path,
@@ -109,11 +119,15 @@ fn write_started_with_session(
     name: &str,
     at: f64,
     session: Option<&str>,
+    run: Option<&str>,
 ) -> Result<()> {
     let mut value = json!({"launch_id":id,"name":name,"started_at":at,
         "unreported_diagnostic":zerus_client_core::creation::SUPERVISOR_REPORT_MISSING});
     if let Some(session) = session {
         value["session_id"] = json!(session);
+    }
+    if let Some(run) = run {
+        value["initial_run_id"] = json!(run);
     }
     atomic(&started_path(folder, id), &format!("{value}\n"))
 }
@@ -440,12 +454,13 @@ mod tests {
         let at = 1_800_000_000.0;
         write_started(dir.path(), ONE, "claude/example/one", at).unwrap();
         let before = Evidence::read_in(dir.path(), at).ended(&[]);
-        write_started_with_session(dir.path(), ONE, "claude/example/one", at, Some(TWO)).unwrap();
+        write_started_with_session(dir.path(), ONE, "claude/example/one", at, Some(TWO), Some(ONE)).unwrap();
         let after = Evidence::read_in(dir.path(), at).ended(&[]);
         assert_eq!(before, after);
         let value: Value =
             serde_json::from_str(&fs::read_to_string(started_path(dir.path(), ONE)).unwrap()).unwrap();
         assert_eq!(value["session_id"], TWO);
+        assert_eq!(value["initial_run_id"], ONE);
     }
     #[test]
     fn a_listing_reports_the_launches_that_none_of_its_sessions_carries() {

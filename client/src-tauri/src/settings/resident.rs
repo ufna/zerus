@@ -27,6 +27,7 @@ pub(crate) enum Request {
     Revoke { pin: Pin },
     Approve { pin: Pin, token: String },
     Start { pin: Pin, token: String },
+    Follow { pin: Pin, token: String },
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -59,6 +60,7 @@ struct Entry {
     sha256: String,
     pin: Pin,
     enabled: bool,
+    #[serde(deserialize_with = "object")]
     target: Target,
     status: String,
     page: Surface,
@@ -66,6 +68,23 @@ struct Entry {
     pending: Option<Proposal>,
     admitted: bool,
     last: Option<Receipt>,
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    follow: Option<Follow>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase", deny_unknown_fields)]
+enum Follow {
+    Waiting {},
+    Ready {
+        #[serde(deserialize_with = "object")]
+        target: Target,
+    },
+    Active {},
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -103,8 +122,8 @@ fn present_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     object(value).map(Some)
 }
 
-// Serde also accepts positional arrays for structs. Require named fields on
-// both parts of the launch authority and preserve duplicate-key rejection.
+// Serde also accepts positional arrays for structs. Require named fields for
+// trusted launch and follow details and preserve duplicate-key rejection.
 fn object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     value: D,
 ) -> std::result::Result<T, D::Error> {
@@ -237,6 +256,49 @@ fn session_name(name: &str) -> bool {
         && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+impl Target {
+    fn valid(&self) -> bool {
+        session_name(&self.name)
+            && uuid(&self.session_id)
+            && uuid(&self.run_id)
+            && uuid(&self.conversation_id)
+    }
+}
+
+impl Follow {
+    fn valid(&self, entry: &Entry) -> bool {
+        // A follow candidate belongs exclusively to the last successful
+        // launch. It cannot coexist with an offer for another effect.
+        let Some(last) = &entry.last else {
+            return false;
+        };
+        let Some(name) = &last.session else {
+            return false;
+        };
+        let source = &entry.target;
+        entry.enabled
+            && entry.pending.is_none()
+            && !entry.admitted
+            && source.name.starts_with("codex/")
+            && last.start == Some(true)
+            && last.outcome == "accepted"
+            && zerus_client_core::desktop::creation_launch::session_name(name)
+            && name.ends_with(&format!("/service-{}", last.token))
+            && match self {
+                Self::Waiting {} => name != &source.name,
+                Self::Ready { target } => {
+                    target.valid()
+                        && name == &target.name
+                        && target.name != source.name
+                        && target.session_id != source.session_id
+                        && target.run_id != source.run_id
+                        && target.conversation_id != source.conversation_id
+                }
+                Self::Active {} => name == &source.name,
+            }
+    }
+}
+
 impl Entry {
     fn valid(&self) -> bool {
         let target = &self.target;
@@ -248,10 +310,7 @@ impl Entry {
                 .sha256
                 .bytes()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-            && session_name(&target.name)
-            && uuid(&target.session_id)
-            && uuid(&target.run_id)
-            && uuid(&target.conversation_id)
+            && target.valid()
             && matches!(
                 self.status.as_str(),
                 "waiting" | "idle" | "busy" | "offline" | "paused" | "fault"
@@ -276,6 +335,7 @@ impl Entry {
                             && session_name(name)
                     })
             })
+            && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
             && [&self.page, &self.tab].into_iter().all(|s| {
                 label(&s.title, 80)
                     && s.rows.len() <= 12
@@ -304,10 +364,18 @@ fn reply(bytes: &[u8]) -> Result<Reply> {
     Ok(list)
 }
 
+#[derive(Clone, Copy)]
+enum Review<'a> {
+    Revoke,
+    Send(&'a str),
+    Start(&'a Start, &'a str),
+    Follow(&'a Target),
+}
+
 fn execute(
     request: Request,
     mut exchange: impl FnMut(Value) -> Result<Reply>,
-    confirm: impl FnOnce(&Entry, Option<&Proposal>) -> Result<bool>,
+    confirm: impl FnOnce(&Entry, Review<'_>) -> Result<bool>,
 ) -> Result<Reply> {
     let (pin, requested) = match request {
         Request::List {} => return exchange(json!({"op":"list"})),
@@ -324,6 +392,9 @@ fn execute(
         Request::Start { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "start")))
         }
+        Request::Follow { pin, token } if pin.valid() && uuid(&token) => {
+            (pin, Some((token, "follow")))
+        }
         _ => return Err("invalid"),
     };
 
@@ -334,7 +405,7 @@ fn execute(
         .find(|e| e.enabled && e.pin == pin)
         .ok_or("stale")?;
     let Some((token, op)) = requested else {
-        if !confirm(entry, None)? {
+        if !confirm(entry, Review::Revoke)? {
             return Err("cancelled");
         }
         // Revocation covers the installation. A timer may have advanced
@@ -355,6 +426,24 @@ fn execute(
             .ok_or("stale")?;
         return exchange(json!({"op":"revoke","pin":same.pin}));
     };
+    if op == "follow" {
+        // Only a validated Ready entry has both identities. The original
+        // session need not be idle: no action is sent to either session.
+        let Some(Follow::Ready { target: created }) = &entry.follow else {
+            return Err("stale");
+        };
+        let last = entry.last.as_ref().ok_or("stale")?;
+        if last.token != token || !matches!(entry.status.as_str(), "idle" | "busy" | "offline") {
+            return Err("stale");
+        }
+        if !confirm(entry, Review::Follow(created))? {
+            return Err("cancelled");
+        }
+        return exchange(json!({"op":"follow","pin":entry.pin,"review":{
+            "id":entry.id,"sha256":entry.sha256,"target":entry.target,
+            "token":last.token,"created":created
+        }}));
+    }
     let proposal = entry
         .pending
         .as_ref()
@@ -374,7 +463,11 @@ fn execute(
     {
         return Err("invalid");
     }
-    if !confirm(entry, Some(proposal))? {
+    let action = match &proposal.start {
+        Some(start) => Review::Start(start, &proposal.text),
+        None => Review::Send(&proposal.text),
+    };
+    if !confirm(entry, action)? {
         return Err("cancelled");
     }
     // The CLI rechecks every field against the live proposal before admission.
@@ -390,11 +483,9 @@ fn execute(
     exchange(json!({"op":op,"pin":entry.pin,"review":review}))
 }
 
-fn dialog_body(entry: &Entry, proposal: Option<&Proposal>) -> String {
+fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
     use crate::native_text::render;
-    let target = &entry.target;
-    let start = proposal.and_then(|p| p.start.as_ref());
-    let source = if start.is_some() {
+    let source = if matches!(review, Review::Start(..) | Review::Follow(_)) {
         text!("Source session")
     } else {
         text!("Session")
@@ -403,18 +494,31 @@ fn dialog_body(entry: &Entry, proposal: Option<&Proposal>) -> String {
         render(&text!("On this computer")),
         format!("{}: {}", render(&text!("Package")), entry.id),
         format!("SHA-256: {}", entry.sha256),
-        String::new(),
-        format!("{}: {}", render(&source), target.name),
-        format!("{}: {}", render(&text!("Session ID")), target.session_id),
-        format!("{}: {}", render(&text!("Run ID")), target.run_id),
-        format!(
-            "{}: {}",
-            render(&text!("Conversation")),
-            target.conversation_id
-        ),
     ];
-    if let Some(proposal) = proposal {
-        if let Some(start) = start {
+    let target_lines = |title: String, target: &Target| {
+        [
+            String::new(),
+            format!("{}: {}", title, target.name),
+            format!("{}: {}", render(&text!("Session ID")), target.session_id),
+            format!("{}: {}", render(&text!("Run ID")), target.run_id),
+            format!(
+                "{}: {}",
+                render(&text!("Conversation")),
+                target.conversation_id
+            ),
+        ]
+    };
+    lines.extend(target_lines(render(&source), &entry.target));
+    match review {
+        Review::Follow(created) => {
+            lines.extend(target_lines(render(&text!("New session")), created));
+            lines.extend([
+                String::new(),
+                render(&text!("Only the new session’s status will be shared. The extension cannot send messages, control sessions or start more sessions.")),
+                render(&text!("Neither session will be stopped. This change cannot be undone.")),
+            ]);
+        }
+        Review::Start(start, purpose) => {
             lines.extend([
                 String::new(),
                 format!("{}: {}", render(&text!("Working folder")), start.folder),
@@ -425,29 +529,33 @@ fn dialog_body(entry: &Entry, proposal: Option<&Proposal>) -> String {
                 render(&text!("Both sessions can change the same files. This does not grant the extension access to the new session.")),
                 String::new(),
                 render(&text!("Purpose from the extension")),
+                purpose.to_owned(),
             ]);
-        } else {
-            lines.extend([String::new(), render(&text!("Message"))]);
         }
-        lines.push(proposal.text.clone());
+        Review::Send(message) => {
+            lines.extend([String::new(), render(&text!("Message")), message.to_owned()]);
+        }
+        Review::Revoke => {}
     }
     // rfd's GTK backend passes secondary text to GTK as a format string.
     lines.join("\n").replace('%', "%%")
 }
 
-fn confirm(app: &tauri::AppHandle, entry: &Entry, proposal: Option<&Proposal>) -> Result<bool> {
+fn confirm(app: &tauri::AppHandle, entry: &Entry, review: Review<'_>) -> Result<bool> {
     use crate::native_text::render;
     let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
-    let (title, button) = match proposal {
-        Some(p) if p.start.is_some() => {
-            (text!("Start a new Codex session"), text!("Start session"))
-        }
-        Some(_) => (text!("Send message"), text!("Send")),
-        None => (text!("Revoke"), text!("Revoke")),
+    let (title, button) = match review {
+        Review::Follow(_) => (
+            text!("Switch status updates to the new session"),
+            text!("Switch session"),
+        ),
+        Review::Start(..) => (text!("Start a new Codex session"), text!("Start session")),
+        Review::Send(_) => (text!("Send message"), text!("Send")),
+        Review::Revoke => (text!("Revoke"), text!("Revoke")),
     };
     let accepted = app
         .dialog()
-        .message(dialog_body(entry, proposal))
+        .message(dialog_body(entry, review))
         .title(render(&title))
         .parent(&window)
         .kind(MessageDialogKind::Warning)
@@ -474,16 +582,17 @@ fn send_allowed(app: &tauri::AppHandle, program: &Path) -> bool {
 }
 
 fn guarded_confirmation(
-    sending: bool,
+    review: Review<'_>,
     allowed: impl Fn() -> bool,
     dialog: impl FnOnce() -> Result<bool>,
 ) -> Result<bool> {
     // Recovering, disconnected and read-only clients can still revoke access.
-    if sending && !allowed() {
+    let requires_host = !matches!(review, Review::Revoke);
+    if requires_host && !allowed() {
         return Err("stale");
     }
     let accepted = dialog()?;
-    if accepted && sending && !allowed() {
+    if accepted && requires_host && !allowed() {
         return Err("stale");
     }
     Ok(accepted)
@@ -532,7 +641,7 @@ fn invocation(request: &Value) -> Result<Invocation> {
 }
 
 fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Reply> {
-    let failure = if matches!(request["op"].as_str(), Some("approve" | "start")) {
+    let failure = if matches!(request["op"].as_str(), Some("approve" | "start" | "follow")) {
         "unknown"
     } else {
         UNAVAILABLE
@@ -591,11 +700,11 @@ pub(crate) async fn extension_resident(
         execute(
             request,
             |req| exchange(&program, &env, req),
-            |entry, proposal| {
+            |entry, review| {
                 guarded_confirmation(
-                    proposal.is_some(),
+                    review,
                     || send_allowed(&app, &program),
-                    || confirm(&app, entry, proposal),
+                    || confirm(&app, entry, review),
                 )
             },
         )

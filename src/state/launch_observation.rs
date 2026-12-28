@@ -70,6 +70,17 @@ pub(crate) fn observe_local_launch(
 ) -> LaunchObservation {
     team::observe(state, launch, deadline)
 }
+/// Require a matching original allocation in addition to launch identity.
+/// Consumers following durable sessions still use observe_local_launch.
+#[cfg(target_os = "linux")]
+pub(crate) fn observe_initial_launch(
+    state: &Path,
+    launch: &str,
+    deadline: Instant,
+) -> LaunchObservation {
+    team::observe_run(state, launch, deadline, true)
+}
+
 /// What a team member's durable handle, its session's own `session_id`,
 /// resolves to now (zerus-63rru.53). Unlike the launch's evidence, which is
 /// gone once the first run ends or after a week, the handle lasts as long

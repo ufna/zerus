@@ -469,3 +469,37 @@ fn a_session_started_fresh_is_named_apart_from_another_launch() {
     f.put(&format!("sessions/{}.json", id(2)), v);
     assert_eq!(f.handle(""), TeamSession::LaunchChanged);
 }
+
+#[test]
+fn the_initial_run_needs_its_own_allocation_even_when_a_resume_keeps_the_launch_id() {
+    let f = Fixture::new();
+    let read = || {
+        observe_run(
+            &f.state,
+            &id(1),
+            Instant::now() + Duration::from_secs(3),
+            true,
+        )
+    };
+    let path = format!("sessions/{}.json", id(2));
+    let mut row = f.value();
+    row["startup_kind"] = json!("new");
+    f.put(&path, row.clone());
+    f.start(true);
+    assert!(matches!(f.read(), TeamObservation::Record(_)));
+    assert!(matches!(read(), TeamObservation::Mismatch { .. }));
+    f.put(
+        &format!("launches/{}.json", id(1)),
+        json!({"launch_id":id(1),"session_id":id(2),
+        "initial_run_id":id(3),"name":"kimi/example/original","started_at":1.0}),
+    );
+    assert!(matches!(read(), TeamObservation::Record(_)));
+    row["startup_kind"] = json!("resume");
+    f.put(&path, row.clone());
+    assert!(matches!(read(), TeamObservation::Mismatch { .. }));
+    row["startup_kind"] = json!("new");
+    row["run_id"] = json!(id(4));
+    f.put(&path, row);
+    assert!(matches!(read(), TeamObservation::Mismatch { .. }));
+    assert!(matches!(f.read(), TeamObservation::Record(_)));
+}

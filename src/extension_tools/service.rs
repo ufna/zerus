@@ -131,6 +131,10 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
                 "intent":{"kind":"start","text":"Purpose for the reviewer only"},
                 "review":"Desktop confirmation for one blank local Codex in the source folder and account",
                 "result":"Receipt only. No initial message or access to the new session."},
+            "follow":{"grant":"session.follow.review/1","default":false,"requires":"session.start.review/1",
+                "review":"Desktop only. Replace the source with its last verified creation. Observe only.",
+                "event":{"kind":5,"value":{"1":"idle","2":"busy","3":"offline"}},
+                "result":"No message or start grants on the created session. Revoke stops observation."},
             "discovery":"hgs extension service --describe"
         });
         return super::author::print_output(&spec.to_string(), true);

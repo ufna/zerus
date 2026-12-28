@@ -94,6 +94,44 @@ or revoke repeats the launch. Revocation does not stop a created session.
 The guest gets only the existing receipt code (1 accepted, 2 refused,
 3 unknown). The author lab rejects start intents.
 
+## Follow the created conversation
+
+Add `"session.follow.review/1":true` at installation alongside
+`"session.start.review/1":true`. Discover the grant in
+`hgs extension resident --describe` under `follow`. Enable it only when the
+guest understands status event 5. The grant is off by default. Previous
+installations keep their single original target.
+
+The most recent accepted blank launch can offer a separate desktop
+confirmation. Check `follow.state` on a local list entry.
+
+| State | Meaning |
+| --- | --- |
+| Missing | No transfer is available. The installation may lack the grant, have a newer proposal, or have lost the original launch evidence. |
+| `waiting` | Zerus is waiting for the original process and conversation. The guest still receives only source observations. |
+| `ready` | The desktop can review `follow.target` and the current source. Closing the dialog leaves observation unchanged. |
+| `active` | `target` is now the created session. Observation of the original has ended. |
+
+Before offering a transfer the background service verifies the local
+launch marker, original allocated run and session IDs, directory, account
+and confirmed conversation. The wait shares the launch's five-minute
+window. A later resume can carry the original launch and session IDs, so
+those two fields alone cannot grant access. Older creation records without
+`initial_run_id` remain readable for existing workflows and cannot
+authorize a transfer. The host checks the launch and reservation again
+on review. Any newer proposal replaces the opportunity.
+
+A separate native confirmation switches this installation once. One
+revision change replaces the target, withdraws send and start permissions,
+cancels the old timer and removes old actions and rows. Guest private
+state survives. The next sample has a cursor gap. Subsequent status events
+use kind 5 with value 1 (idle), 2 (busy) or 3 (offline), including after
+restart. Timers, private actions and both views still work. Any new send
+or start intent is refused. No name, identifier, transcript or folder
+crosses the guest boundary. A different run or conversation under the
+same name is offline. Revoking the service ends observation and leaves
+both sessions running. To change the original scope, review a new installation.
+
 ## API for tools
 
 Send one JSON object per process on stdin, at most 8,192 bytes. Success
@@ -104,10 +142,11 @@ on timeout. Retain the exact selected generation when refreshing.
 
 * `install` requires all fields shown above. Observation is mandatory.
   Set `session.send.review/1` to false for an observation-only module.
-  The optional `session.start.review/1` defaults to false. Existing
+  The optional `session.start.review/1` and `session.follow.review/1`
+  default to false. Existing
   message intents without a kind retain their send semantics. If reverting
-  to a preview that predates this grant, revoke and retire start-enabled
-  installations first. Older readers reject unknown fields in active rows.
+  to a preview that predates a grant, revoke and retire installations
+  using that grant first, including transferred installations. Older readers reject unknown fields in active rows.
   Unknown fields and mismatched targets or digests fail closed.
 * `list` returns the ID, digest, target, pin, enabled flag, status, page,
   tab, outstanding proposal, admission flag and last receipt. Guest state
@@ -146,7 +185,8 @@ cursor. A new supervisor and settlement after a pending proposal force a
 fresh snapshot with a cursor gap. Intermediate changes between samples can
 be missed. The API cannot reconstruct session history. No application
 version comparison controls compatibility. The guest export is
-`zerus_step_v1`, with independently versioned grants for observation, sends and starts.
+`zerus_step_v1`, with independently versioned grants for observation, sends,
+starts and one-way transfer.
 
 The private `resident-services-v1` directory in the local state root holds
 the SQLite database and locks. Module, private state, timer and proposal
@@ -180,7 +220,9 @@ separately from the native dialog, including duplicate submission, target
 changes and waiting input. With that binary, the service trial also supplies
 test-only consent to create one isolated session and checks recovery after
 a background restart. It also reconstructs interrupted settlement with
-the original journal and with a lost reservation. It does not automate
+the original journal and with a lost reservation. The follow trial delays the
+provider's session start, verifies the separate confirmation, restarts the
+service and substitutes a different run under the same name. It does not automate
 a native user gesture. The opt-in load trial uses 20,000 saved sessions
 and one active fixture. Report CLI and catalog latency separately. This
 trial does not measure 20,000 simultaneous live agents.

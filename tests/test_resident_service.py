@@ -3,7 +3,7 @@
 Set HGS_TEST_BIN to the Linux CLI. Optionally point ZERUS_PULSE_WASM at a second
 author's observation-only guest and ZERUS_RESIDENT_CAPTURE at a new JSON file.
 Set ZERUS_RESIDENT_TEST_BIN to the matching Rust test binary to exercise a
-confirmed blank start in the private tmux fixture.
+confirmed blank start and a separate read-only handover in the private fixture.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -24,6 +24,7 @@ from test_resident_input import ResidentHarness, TEST_BIN
 HGS = test_pause.HGS
 STARTER = "example.starter"
 CONFIRMED_START = "extension_tools::service::resident::fixture::confirmed_start"
+CONFIRMED_FOLLOW = "extension_tools::service::resident::fixture::confirmed_follow"
 
 
 def digest(path):
@@ -89,6 +90,16 @@ class ResidentTrial(ResidentHarness):
     def starter_idle(self):
         return self.until(lambda entry, _: entry["status"] == "idle", STARTER)
 
+    def confirm(self, op, request):
+        test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW}[op]
+        (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
+        env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
+        result = subprocess.run([Path(TEST_BIN).resolve(), "--exact", test, "--ignored", "--nocapture"],
+                                stdin=subprocess.DEVNULL, env=env, cwd=self.root, capture_output=True,
+                                text=True, pass_fds=(self.custody.writer,), timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 passed", result.stdout)
+
     def propose_start(self, spec):
         idle = self.starter_idle()
         self.assertIsNone(idle["pending"])
@@ -120,6 +131,9 @@ class ResidentTrial(ResidentHarness):
         _, record, target, log, _, save = self.prepare()
         before = (self.root / "argv.jsonl").read_bytes()
         spec = self.starter_spec(target)
+        invalid = {"session.observe/1": True, "session.send.review/1": False,
+                   "session.start.review/1": False, "session.follow.review/1": True}
+        self.call("install", error="grant", **dict(spec, grants=invalid))
         # A message grant cannot stand in for permission to propose a start.
         self.call("install", **dict(spec, grants={"session.observe/1": True,
                                                 "session.send.review/1": True}))
@@ -200,14 +214,7 @@ class ResidentTrial(ResidentHarness):
                                                   (generation,)).fetchone()[0])
             (self.root / "resident-fixture.json").write_bytes(
                 encoded([target, review["token"], record["pid"]]))
-            (self.root / "resident-start.json").write_bytes(encoded(dict(op="start", **request)))
-            env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
-            result = subprocess.run([Path(TEST_BIN).resolve(), "--exact", CONFIRMED_START,
-                                     "--ignored", "--nocapture"], stdin=subprocess.DEVNULL,
-                                    env=env, cwd=self.root, capture_output=True, text=True,
-                                    pass_fds=(self.custody.writer,), timeout=30)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("1 passed", result.stdout)
+            self.confirm("start", request)
             # Source availability can be idle before the off-actor worker
             # has reconciled the newly admitted launch.
             accepted = self.until(lambda s, _: s["status"] == "idle" and s["last"] is not None, STARTER)
@@ -223,10 +230,19 @@ class ResidentTrial(ResidentHarness):
             self.assertNotEqual(str(uuid.UUID(new["launch_id"])), review["token"])
             for key in ("run_id", "session_id", "conversation_id"):
                 self.assertNotEqual(new[key], record[key])
+            self.assertIsNone(accepted.get("follow"))
+            self.assertEqual(accepted["target"], target)
+            created = dict(name=name, sessionId=new["session_id"], runId=new["run_id"],
+                           conversationId=new["conversation_id"])
+            denied = dict(id=STARTER, sha256=spec["sha256"], target=target,
+                          token=review["token"], created=created)
+            self.call("follow", pin=accepted["pin"], review=denied, error="review")
             self.call("start", **request, error="stale")
         with self.supervisor():
             settled = self.starter_idle()
             self.assertEqual(settled["last"], accepted["last"])
+            self.assertIsNone(settled.get("follow"))
+            self.assertEqual(settled["target"], target)
             self.assertIsNone(settled["pending"])
             self.assertEqual(settled["page"]["actions"], [])
             self.assertEqual(self.binding(name)["run_id"], new["run_id"])
@@ -268,6 +284,159 @@ class ResidentTrial(ResidentHarness):
         self.assertEqual([row["agent"] for row in launches], ["codex", "codex"])
         self.assertEqual(launches[0]["codex_home"], launches[1]["codex_home"])
         self.assertNotIn(review["text"], json.dumps(launches[1]["argv"]))
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_confirmed_follow_observes_only_the_created_run(self):
+        self.env["XDG_RUNTIME_DIR"] = str(self.root)
+        _, record, target, log, _, save_source = self.prepare()
+        (self.bin / "hgs").symlink_to(HGS)
+        spec = self.starter_spec(target)
+        spec["grants"]["session.follow.review/1"] = True
+        self.call("install", **spec)
+        # Delay only the second scripted Codex. Its process can be bound
+        # before it supplies an authoritative conversation ID.
+        gate = self.root / "hold-conversation"
+        gate.touch()
+        script = (self.bin / "codex").read_text()
+        self.assertIn("import tty\n", script)
+        self.script("codex", script.replace("import tty\n", """import tty
+deadline = time.monotonic() + 40
+while (home / "hold-conversation").exists():
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.05)
+""", 1))
+        with self.supervisor():
+            request = self.propose_start(spec)
+            token = request["review"]["token"]
+            (self.root / "resident-fixture.json").write_bytes(encoded([target, token, record["pid"]]))
+            try:
+                self.confirm("start", request)
+                waiting = self.until(lambda s, _: s.get("follow") == {"state": "waiting"}, STARTER)
+                self.assertEqual(waiting["target"], target)
+                self.assertEqual(waiting["last"]["outcome"], "accepted")
+                self.assertTrue(waiting["last"]["start"])
+                self.assertEqual(waiting["last"]["token"], token)
+                name = waiting["last"]["session"]
+                started = self.binding(name)
+                self.assertFalse(started.get("conversation_id"))
+            finally:
+                gate.unlink()
+            ready = self.until(lambda s, _: (s.get("follow") or {}).get("state") == "ready", STARTER)
+            new = self.binding(name)
+            created = dict(name=name, sessionId=started["session_id"], runId=started["run_id"],
+                           conversationId=new["conversation_id"])
+            self.assertTrue(created["conversationId"])
+            self.assertEqual(ready["follow"], {"state": "ready", "target": created})
+            self.assertEqual(ready["last"], waiting["last"])
+            self.assertEqual(ready["target"], target)
+            review = dict(id=STARTER, sha256=spec["sha256"], target=target, token=token, created=created)
+            self.call("follow", pin=waiting["pin"], review=review, error="stale")
+            for key in ("runId", "sessionId", "conversationId"):
+                altered = dict(review, created={**created, key: str(uuid.uuid4())})
+                self.call("follow", pin=ready["pin"], review=altered, error="review")
+            self.call("follow", pin=ready["pin"], review=review, error="consent")
+            self.assertEqual(self.call()[STARTER]["target"], target)
+            # The source still drives observations until explicit confirmation.
+            save_source(dict(record, phase="working", activity="busy"))
+            busy = self.until(lambda s, _: s["status"] == "busy", STARTER)
+            self.assertEqual(busy["follow"], ready["follow"])
+            self.assertEqual(busy["target"], target)
+            self.call("follow", pin=ready["pin"], review=review, error="stale")
+            self.confirm("follow", dict(pin=busy["pin"], review=review))
+            self.call("follow", pin=busy["pin"], review=review, error="stale")
+
+            def following(status):
+                entry = self.until(lambda s, _: s["status"] == status, STARTER)
+                self.assertEqual(entry["target"], created)
+                self.assertEqual(entry["follow"], {"state": "active"})
+                self.assertEqual(entry["last"], waiting["last"])
+                self.assertIsNone(entry["pending"])
+                for surface in (entry["page"], entry["tab"]):
+                    self.assertEqual(surface["actions"], [])
+                    self.assertEqual({row["label"]: row["value"] for row in surface["rows"]},
+                                     {"Created session": status.title(), "Read-only": "Following"})
+                return entry
+
+            active = following("idle")
+            self.call("act", pin=active["pin"], id=1, error="command")
+        # The source remains busy across restart. Only the exact created
+        # run may change either view, even when the session name survives.
+        with self.supervisor():
+            following("idle")
+            state = self.root / "state"
+            path = (state / "sessions" / (new["session_id"] + ".json") if new.get("layout") == "id"
+                    else state / (hashlib.sha256(name.encode()).hexdigest() + ".json"))
+            saved = json.loads(path.read_bytes())
+            self.assertEqual(saved["run_id"], created["runId"])
+
+            def publish(**changes):
+                staging = path.with_suffix(".tmp-fixture")
+                staging.write_bytes(encoded(dict(saved, **changes)))
+                staging.chmod(0o600)
+                staging.replace(path)
+
+            try:
+                publish(phase="working", activity="busy")
+                following("busy")
+                publish(run_id=str(uuid.uuid4()))
+                following("offline")
+            finally:
+                publish()
+                save_source(record)
+            idle = following("idle")
+            revoked = self.call("revoke", pin=idle["pin"])[STARTER]
+            self.assertFalse(revoked["enabled"])
+            self.call("follow", pin=revoked["pin"], review=review, error="revoked")
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 2)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_recovered_creation_cannot_authorize_a_resumed_process(self):
+        self.env["XDG_RUNTIME_DIR"] = str(self.root)
+        _, record, target, log, _, _ = self.prepare()
+        (self.bin / "hgs").symlink_to(HGS)
+        spec = self.starter_spec(target)
+        spec["grants"]["session.follow.review/1"] = True
+        self.call("install", **spec)
+        with self.supervisor():
+            request = self.propose_start(spec)
+            token = request["review"]["token"]
+            (self.root / "resident-fixture.json").write_bytes(encoded([target, token, record["pid"]]))
+            self.confirm("start", request)
+            ready = self.until(lambda s, _: (s.get("follow") or {}).get("state") == "ready", STARTER)
+        created = ready["follow"]["target"]
+        new = self.binding(created["name"])
+        state = self.root / "state"
+        marker = json.loads((state / "launches" / (new["launch_id"] + ".json")).read_bytes())
+        self.assertEqual(marker["initial_run_id"], created["runId"])
+        self.assertEqual(marker["session_id"], created["sessionId"])
+        path = (state / "sessions" / (created["sessionId"] + ".json") if new.get("layout") == "id"
+                else state / (hashlib.sha256(created["name"].encode()).hexdigest() + ".json"))
+        saved = json.loads(path.read_bytes())
+        staging = path.with_suffix(".tmp-fixture")
+
+        def publish(value):
+            staging.write_bytes(encoded(value))
+            staging.chmod(0o600)
+            staging.replace(path)
+
+        # A resume carries forward launch, session, name and conversation.
+        # The new process cannot receive an old offer after a service restart.
+        try:
+            publish(dict(saved, run_id=str(uuid.uuid4()), startup_kind="resume",
+                         expected_id=created["conversationId"]))
+            with self.supervisor():
+                current = self.starter_idle()
+                self.assertNotIn("follow", current)
+                self.assertEqual(current["target"], target)
+                self.assertEqual(current["last"], ready["last"])
+                self.call("follow", pin=current["pin"], review=dict(
+                    id=STARTER, sha256=spec["sha256"], target=target, token=token,
+                    created=created), error="review")
+        finally:
+            publish(saved)
         self.assertEqual(log.read_bytes(), b"")
 
     def test_trial(self):

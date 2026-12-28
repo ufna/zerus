@@ -2,9 +2,9 @@
 // The host chooses the folder, account and tag. This module has no imports.
 #include <stdint.h>
 
-enum Event { INIT, OBSERVE, WAKE, RECEIPT, ACTION };
+enum Event { INIT, OBSERVE, WAKE, RECEIPT, ACTION, FOLLOW };
 enum Status { UNSEEN, IDLE, BUSY, OFFLINE };
-enum Phase { READY, PENDING, ACCEPTED, REFUSED, UNKNOWN };
+enum Phase { READY, PENDING, ACCEPTED, REFUSED, UNKNOWN, FOLLOWING };
 
 static uint32_t le32(const uint8_t *p) {
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -24,7 +24,7 @@ int zerus_step_v1(const uint8_t *input, uint32_t length, char *out, uint32_t cap
             return 0;
         status = input[16] - '0';
         phase = input[17] - '0';
-        if (status > OFFLINE || phase > UNKNOWN)
+        if (status > OFFLINE || phase > FOLLOWING || (phase == FOLLOWING && status == UNSEEN))
             return 0;
     }
 
@@ -34,8 +34,15 @@ int zerus_step_v1(const uint8_t *input, uint32_t length, char *out, uint32_t cap
             return 0;
         break;
     case OBSERVE:
-        if (value < IDLE || value > OFFLINE)
+        if (phase == FOLLOWING || value < IDLE || value > OFFLINE)
             return 0;
+        status = value;
+        break;
+    case FOLLOW:
+        // Only the host can move observation to the confirmed new session.
+        if ((phase != ACCEPTED && phase != FOLLOWING) || value < IDLE || value > OFFLINE)
+            return 0;
+        phase = FOLLOWING;
         status = value;
         break;
     case WAKE:
@@ -57,16 +64,22 @@ int zerus_step_v1(const uint8_t *input, uint32_t length, char *out, uint32_t cap
 
     // Only fixed, JSON-safe strings and validated decimal digits enter the views.
     static const char *const statuses[] = {"Waiting", "Idle", "Busy", "Offline"};
-    static const char *const phases[] = {"Ready", "Awaiting review", "Accepted", "Refused", "Unknown"};
+    static const char *const phases[] = {"Ready", "Awaiting review", "Accepted",
+                                         "Refused", "Unknown", "Following"};
+    const int following = phase == FOLLOWING;
     const char state[] = {'0' + status, '0' + phase, 0};
     const char *const parts[] = {
         "{\"state\":\"", state, "\",\"wakeMs\":null,"
-        "\"page\":{\"title\":\"Session starter\",\"rows\":[{\"label\":\"Selected session\",\"value\":\"",
-        statuses[status], "\"},{\"label\":\"Blank Codex session\",\"value\":\"", phases[phase],
+        "\"page\":{\"title\":\"Session starter\",\"rows\":[{\"label\":\"",
+        following ? "Created session" : "Selected session",
+        "\",\"value\":\"", statuses[status], "\"},{\"label\":\"",
+        following ? "Read-only" : "Blank Codex session", "\",\"value\":\"", phases[phase],
         "\"}],\"actions\":[",
         can_prepare(status, phase) ? "{\"id\":1,\"label\":\"Prepare session\"}" : "",
-        "]},\"tab\":{\"title\":\"Session starter\",\"rows\":[{\"label\":\"Request\",\"value\":\"",
-        phases[phase], "\"}],\"actions\":[]},\"intent\":",
+        "]},\"tab\":{\"title\":\"Session starter\",\"rows\":[{\"label\":\"",
+        following ? "Read-only" : "Request", "\",\"value\":\"", phases[phase],
+        following ? "\"},{\"label\":\"Created session\",\"value\":\"" : "",
+        following ? statuses[status] : "", "\"}],\"actions\":[]},\"intent\":",
         event == ACTION ? "{\"kind\":\"start\",\"text\":\"Open a blank Codex session for a second opinion.\"}"
                         : "null",
         "}",

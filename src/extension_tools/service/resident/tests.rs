@@ -22,6 +22,7 @@ fn initial() -> Entry {
             observe: true,
             review: true,
             start: false,
+            follow: false,
         },
         enabled: true,
         epoch: "initial".into(),
@@ -33,6 +34,7 @@ fn initial() -> Entry {
         admitted: false,
         launch: None,
         last: None,
+        follow: None,
         fault: false,
     }
 }
@@ -212,4 +214,111 @@ fn a_start_requires_its_own_reservation_even_with_both_grants() {
     assert!(!record.enabled && !record.admitted && record.launch.is_none());
     let receipt = record.last.unwrap();
     assert!(receipt.start && receipt.outcome == Outcome::Unknown && receipt.session.is_none());
+}
+
+#[test]
+fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
+    let mut entry = initial();
+    let token = Uuid::new_v4();
+    let source = entry.target.clone();
+    entry.target = initial().target;
+    entry.target.name = format!("codex/project/service-{token}");
+    entry.last = Some(Receipt {
+        token,
+        outcome: Outcome::Accepted,
+        start: true,
+        session: Some(entry.target.name.clone()),
+    });
+    entry.grants.review = false;
+    entry.follow = Some(follow::Link::Active {
+        source: source.clone(),
+        launch: Uuid::new_v4(),
+    });
+    assert!(entry.validate().is_ok());
+    let view = entry.view(Some(&entry.epoch));
+    assert_eq!(view["follow"], json!({"state":"active"}));
+    assert!(!view.to_string().contains(&source.run_id));
+    for kind in [protocol::Kind::Send, protocol::Kind::Start] {
+        let mut output = entry.output.clone();
+        output.intent = Some(protocol::Intent {
+            kind,
+            text: "A new task".into(),
+        });
+        assert_eq!(entry.apply(output, true, true), Err("grant"));
+    }
+    let mut changed = entry.clone();
+    changed.target.run_id = source.run_id;
+    assert_eq!(changed.validate(), Err("store"));
+    let mut changed = entry.clone();
+    changed.grants.review = true;
+    assert_eq!(changed.validate(), Err("store"));
+    let mut changed = entry.clone();
+    changed.grants.start = true;
+    assert_eq!(changed.validate(), Err("store"));
+    changed = entry.clone();
+    changed.last = None;
+    assert_eq!(changed.validate(), Err("store"));
+    entry.enabled = false;
+    assert!(entry.validate().is_ok());
+    assert!(entry.view(None).get("follow").is_none());
+}
+
+#[test]
+fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
+    let mut entry = initial();
+    assert!(!json!(entry).to_string().contains("follow"));
+    entry.grants.follow = true;
+    assert_eq!(entry.validate(), Err("store"));
+    entry.grants.start = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = store::path(dir.path());
+    propose(&mut entry, "For a review").unwrap();
+    let offer = entry.pending.as_mut().unwrap();
+    let token = offer.token;
+    let name = format!(
+        "codex/{}/service-{token}",
+        crate::cli::launch_project(dir.path().to_str().unwrap(), None)
+    );
+    offer.start = Some(native::Start {
+        folder: dir.path().to_str().unwrap().into(),
+        account: "native-codex".into(),
+        tag: format!("service-{token}"),
+        directory: crate::state::live_checkout::DirectoryId::capture(dir.path())
+            .unwrap()
+            .unwrap(),
+    });
+    Store::install(&path, &entry, BYTES).unwrap();
+    let mut db = open(&path);
+    let mut admitted = entry.clone();
+    admitted.admitted = true;
+    admitted.launch = Some(serde_json::from_value(json!({"id":Uuid::new_v4(),"until":1})).unwrap());
+    db.save(&entry, &mut admitted).unwrap();
+    let mut target = initial().target;
+    target.name = name.clone();
+    target.conversation_id.clear();
+    let mut waiting = admitted.clone();
+    waiting.follow = follow::candidate(&admitted, &target).unwrap();
+    waiting.pending = None;
+    waiting.launch = None;
+    waiting.admitted = false;
+    waiting.last = Some(Receipt {
+        token,
+        start: true,
+        session: Some(name),
+        outcome: Outcome::Accepted,
+    });
+    assert!(waiting.validate().is_ok());
+    assert_eq!(waiting.view(None)["follow"], json!({"state":"waiting"}));
+    let mut corrupted = waiting.clone();
+    corrupted.last.as_mut().unwrap().token = Uuid::new_v4();
+    assert_eq!(corrupted.validate(), Err("store"));
+    let mut next = waiting.clone();
+    propose(&mut next, "Another proposal").unwrap();
+    assert!(next.follow.is_none());
+    assert!(next.validate().is_ok());
+    // An expired candidate never follows a later run by the same label.
+    assert!(follow::refresh(&db, &mut waiting, false).unwrap());
+    assert!(waiting.follow.is_none());
+    assert_eq!(waiting.target, entry.target);
+    assert!(waiting.validate().is_ok());
 }

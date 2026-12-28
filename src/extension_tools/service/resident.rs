@@ -16,6 +16,7 @@ mod background;
 mod consent;
 #[cfg(test)]
 mod fixture;
+mod follow;
 mod start;
 mod store;
 #[cfg(test)]
@@ -50,6 +51,12 @@ struct Grants {
         skip_serializing_if = "std::ops::Not::not"
     )]
     start: bool,
+    #[serde(
+        rename = "session.follow.review/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    follow: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -61,7 +68,7 @@ struct Offer {
     start: Option<native::Start>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Review {
     id: String,
@@ -111,6 +118,8 @@ struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launch: Option<start::Launch>,
     last: Option<Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow: Option<follow::Link>,
     fault: bool,
 }
 
@@ -136,6 +145,10 @@ enum Request {
     Start {
         pin: Pin,
         review: Review,
+    },
+    Follow {
+        pin: Pin,
+        review: follow::Review,
     },
     Reject {
         pin: Pin,
@@ -181,6 +194,8 @@ impl Entry {
             || !super::super::delivery::hex(&self.sha256, 64)
             || !valid_target(&self.target)
             || !self.grants.observe
+            || (self.grants.follow && !self.grants.start)
+            || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
             || self.pin.revision == 0
             || self.pin.revision > 9_007_199_254_740_991
@@ -195,7 +210,7 @@ impl Entry {
             || self.launch.is_some() != (self.admitted && self.starting())
             || self.last.as_ref().is_some_and(|r| {
                 r.token.is_nil()
-                    || (r.start && !self.grants.start)
+                    || (r.start && !self.grants.start && !self.following())
                     || (r.start && r.outcome == Outcome::Accepted) != r.session.is_some()
                     || r.session
                         .as_deref()
@@ -236,9 +251,19 @@ impl Entry {
                 _ => "waiting",
             }
         };
-        json!({"id":self.id,"sha256":self.sha256,"target":self.target,"pin":self.pin,
+        let mut view = json!({"id":self.id,"sha256":self.sha256,"target":self.target,"pin":self.pin,
             "enabled":self.enabled,"status":status,"page":self.output.page,"tab":self.output.tab,
-            "pending":self.pending,"admitted":self.admitted,"last":self.last})
+            "pending":self.pending,"admitted":self.admitted,"last":self.last});
+        if self.enabled {
+            if let Some(link) = &self.follow {
+                view["follow"] = link.view();
+            }
+        }
+        view
+    }
+
+    fn following(&self) -> bool {
+        matches!(self.follow, Some(follow::Link::Active { .. }))
     }
 
     fn starting(&self) -> bool {
@@ -260,6 +285,7 @@ impl Entry {
         self.pending = if let Some(intent) = output.intent.take() {
             if !valid_message(&intent.text)
                 || !allow_offer
+                || self.following()
                 || match intent.kind {
                     protocol::Kind::Send => !self.grants.review,
                     protocol::Kind::Start => !self.grants.start || !action || self.observed != 1,
@@ -281,6 +307,8 @@ impl Entry {
                 ),
                 protocol::Kind::Send => None,
             };
+            // The one handover slot belongs to the most recent receipt only.
+            self.follow = None;
             Some(Offer {
                 token,
                 start,
@@ -312,7 +340,7 @@ fn install(
     if !valid_target(&target) {
         return Err("target");
     }
-    if !grants.observe {
+    if !grants.observe || (grants.follow && !grants.start) {
         return Err("grant");
     }
     if native::observe(&target)? == 3 {
@@ -343,6 +371,7 @@ fn install(
         admitted: false,
         launch: None,
         last: None,
+        follow: None,
         fault: false,
     };
     if native::observe(&entry.target)? == 3 {
@@ -359,6 +388,10 @@ fn invoke(
     can_offer: bool,
 ) -> Result<()> {
     let module = store.module(original)?;
+    let event = match event {
+        Event::Status(status) if entry.following() => Event::FollowedStatus(status),
+        other => other,
+    };
     let action = matches!(event, Event::Act(_));
     let output = protocol::step(&module, &entry.output.state, entry.cursor, event)?;
     entry.apply(output, can_offer, action)
@@ -415,15 +448,20 @@ fn finish_with_session(
     s: &Entry,
     outcome: Outcome,
     disable: bool,
-    session: Option<String>,
+    created: Option<Target>,
 ) -> Result<()> {
     let token = s.pending.as_ref().ok_or("pending")?.token;
     let mut next = s.clone();
+    if !disable && s.grants.follow {
+        if let Some(target) = &created {
+            next.follow = follow::candidate(s, target)?;
+        }
+    }
     next.last = Some(Receipt {
         token,
         outcome,
         start: s.starting(),
-        session,
+        session: created.map(|t| t.name),
     });
     next.admitted = false;
     next.launch = None;
@@ -470,6 +508,7 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         Request::Act { pin, .. }
         | Request::Approve { pin, .. }
         | Request::Start { pin, .. }
+        | Request::Follow { pin, .. }
         | Request::Reject { pin }
         | Request::Revoke { pin }
         | Request::Retire { pin } => pin,
@@ -505,6 +544,7 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
     let lease = store.lease(&s)?;
     store.get(pin)?;
     match request {
+        Request::Follow { review, .. } => follow::approve(store, &s, review),
         Request::Start { review, .. } => start::approve(store, &s, review, &lease),
         Request::Approve { review, .. } => approve(store, &s, review),
         Request::Reject { .. } if !s.admitted => finish(store, &s, Outcome::Refused, false),
@@ -533,7 +573,10 @@ pub(super) fn request() -> Result<Value> {
         return Err("config");
     }
     let root = store::path(&config.state);
-    let approving = matches!(req, Request::Approve { .. } | Request::Start { .. });
+    let approving = matches!(
+        req,
+        Request::Approve { .. } | Request::Start { .. } | Request::Follow { .. }
+    );
     match req {
         Request::Install {
             id,

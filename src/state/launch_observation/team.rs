@@ -177,7 +177,12 @@ fn team_record(value: &Value) -> Checked<TeamRecord> {
         },
     })
 }
-fn selected_team(state: &Path, launch: &str, r: &mut Reads<'_>) -> Checked<TeamObservation> {
+fn selected_team(
+    state: &Path,
+    launch: &str,
+    r: &mut Reads<'_>,
+    initial: bool,
+) -> Checked<TeamObservation> {
     let start = r.read(
         &state.join("launches").join(format!("{launch}.json")),
         SMALL,
@@ -208,20 +213,31 @@ fn selected_team(state: &Path, launch: &str, r: &mut Reads<'_>) -> Checked<TeamO
         let (code, _) = completed_end(&end)?;
         return Ok(TeamObservation::Ended { code });
     }
+    let allocated_run = start.as_ref().and_then(|v| v["initial_run_id"].as_str());
     let Some(start) = original else {
         return Ok(TeamObservation::Absent { legacy: true });
+    };
+    let check_record = |value: &Value| {
+        if initial
+            && (start.session_id.is_none()
+                || !allocated_run.is_some_and(|id| canonical(id) && value["run_id"] == id)
+                || value["startup_kind"] != "new")
+        {
+            return Ok(mismatch("initial_run_id"));
+        }
+        record(value, &start)
     };
     let (label, agent) = (start.label, start.agent);
     if let Some(id) = start.session_id {
         if let Some(v) = r.by_id(state, id, agent)? {
-            return record(&v, &start);
+            return check_record(&v);
         }
     }
     let mut candidate = r.label(state, label)?;
     for _ in 0..3 {
         let Some(v) = &candidate else { break };
         if v["launch_id"] != launch || v["rename_shadow"] != true {
-            return record(v, &start);
+            return check_record(v);
         }
         let target = text(v, "rename_target")?.to_owned();
         candidate = r.label(state, &target)?;
@@ -250,7 +266,7 @@ fn selected_team(state: &Path, launch: &str, r: &mut Reads<'_>) -> Checked<TeamO
             }
         }
         if let Some(v) = found {
-            return record(&v, &start);
+            return check_record(&v);
         }
     }
     Ok(TeamObservation::Absent {
@@ -453,6 +469,15 @@ fn pinned_session_read(
     result.unwrap_or(TeamSession::Unavailable)
 }
 pub(super) fn observe(state: &Path, launch: &str, deadline: Instant) -> TeamObservation {
+    observe_run(state, launch, deadline, false)
+}
+
+pub(super) fn observe_run(
+    state: &Path,
+    launch: &str,
+    deadline: Instant,
+    initial: bool,
+) -> TeamObservation {
     if !canonical(launch) {
         return TeamObservation::Unavailable;
     }
@@ -464,8 +489,8 @@ pub(super) fn observe(state: &Path, launch: &str, deadline: Instant) -> TeamObse
         ..Counts::default()
     };
     let mut r = Reads::new(&mut counts);
-    let result =
-        selected_team(&state, launch, &mut r).and_then(|result| r.finish().map(|()| result));
+    let result = selected_team(&state, launch, &mut r, initial)
+        .and_then(|result| r.finish().map(|()| result));
     if Instant::now() >= deadline {
         return TeamObservation::Unavailable;
     }

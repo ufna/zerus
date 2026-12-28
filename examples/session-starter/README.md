@@ -3,7 +3,8 @@
 This independent Wasm example requests one blank Codex session in the
 selected session's folder, using its account. Zerus chooses the launch
 details and asks for confirmation in the desktop app. The purpose appears
-in the review. The new session receives no initial prompt.
+in the review. The new session receives no initial prompt. A separate,
+optional confirmation moves status observation to that new session.
 
 ## Build and check
 
@@ -40,6 +41,28 @@ Open **Services** and choose **Session starter**. While the selected session
 is idle, press **Prepare session**. Review the folder and account carefully.
 Both sessions will share that folder. Decline to leave the workspace unchanged.
 
+## Follow the new session
+
+The install command above keeps observation on the original session. To
+try the one-way switch, use the following grants when installing the module.
+Keep the start grant enabled. Zerus refuses the follow grant on its own.
+
+```json
+{
+  "session.observe/1": true,
+  "session.send.review/1": false,
+  "session.start.review/1": true,
+  "session.follow.review/1": true
+}
+```
+
+After confirming the launch, wait for the new session to establish its
+conversation. Zerus keeps observing the original session until you confirm
+the switch in the desktop app. The page and tab then show **Following**
+and the created session's **Idle**, **Busy** or **Offline** status.
+Observation is read-only. This installation cannot switch back, send a
+message or start another session. Revoke the service to end observation.
+
 ## How it works
 
 The guest stores two hex digits for the last observed status and the request
@@ -53,9 +76,18 @@ The host generates a token, a session tag and a directory identity for
 review. These values stay outside the guest. The module sets no timer and
 never repeats a request automatically. Receipt 1 means accepted, 2 refused,
 3 unknown. A refusal permits another button press after a fresh idle
-observation. Acceptance and uncertainty both end this installation's workflow.
+observation. Acceptance and uncertainty both end the launch workflow.
+
+With the follow grant, an accepted launch can expose `follow.state` as
+`waiting` until the host verifies the exact created session, run and
+conversation. At `ready`, the native review can use `follow.target`.
+After confirmation, `entry.target` becomes that target and `follow.state`
+becomes `active`. Identities stay in Zerus. The guest now receives event 5
+instead of event 1 for every observation, including after a restart. Both
+events use values 1 for idle, 2 for busy and 3 for offline. A different run
+under the same name is offline for this installation.
 
 The [integration tests](../../tests/test_resident_service.py) use a private
-tmux socket and scripted Codex. The optional confirmed-start test uses a
-Rust test binary to supply consent and checks the resulting session. The
-ordinary CLI test checks that it cannot approve the launch.
+tmux socket and scripted Codex. The optional tests use a Rust test binary
+to supply the two confirmations separately. They also verify that an
+ordinary CLI process cannot confirm either operation.

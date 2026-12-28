@@ -26,6 +26,8 @@
   .resident-body p, .resident-card > header > div > bdi, .resident-card details, .resident-status,
   .resident-view dt, .resident-review dt, .resident-view small { color: var(--z-color-text-2); font-size: var(--fs-xs); }
   .resident-status.ready { color: var(--z-color-status-ready); }
+  .resident-observation { display: flex; align-items: center; gap: 6px; }
+  .resident-observation svg { flex: none; }
   .resident-card, .resident-view, .resident-review {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
