@@ -1672,6 +1672,10 @@ fn revision_pages_hold_their_high_water_across_reader_reopen() {
         ));
         storage::atomic(&selected, &value.to_string()).unwrap();
     }
+    // The exact history length below assumes fixture writes cannot
+    // restart the cold scan between its 128-row pages.
+    #[cfg(target_os = "macos")]
+    settle_cold_fixture(root.path());
     assert!(repair_to_end(root.path()).complete);
     let reader = pages::Reader::open(root.path()).unwrap();
     let first = reader.revisions(0, None).unwrap();

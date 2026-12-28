@@ -16,6 +16,69 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_snapshot_trigger_waits_for_progress_in_a_new_copy_and_preserves_bindings(self):
+        start = bench["start_snapshot_copy"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            scale = runpy.run_path(str(Path(__file__).with_name("search-scale.py")))
+            scale["generate"](root, 41, 0, with_jobs=False)
+            state = root / "state"
+            files = {path: (path.stat().st_ino, path.read_bytes()) for path in state.glob("*.json")}
+            directory = state / "listing-metadata/certified"
+            directory.mkdir(parents=True)
+            with contextlib.closing(sqlite3.connect(directory / "index.sqlite3", isolation_level=None)) as db:
+                db.executescript("""
+                    CREATE TABLE meta(id, serial, ready);
+                    CREATE TABLE scan(id, generation, base, phase, after_key);
+                    INSERT INTO meta VALUES (1, 8, 1);
+                    INSERT INTO scan VALUES (1, 8, 7, 6, 'old');
+                """)
+                worker = object()
+                calls = []
+
+                def poll(check, children):
+                    self.assertEqual(children, [worker])
+                    self.assertIsNone(check())
+                    calls.append(check)
+                    if len(calls) == 1:
+                        db.execute("DELETE FROM scan")
+                        return check()
+                    db.execute("INSERT INTO scan VALUES (1, 8, 7, 6, 'old')")
+                    self.assertIsNone(check())
+                    db.execute("UPDATE scan SET generation=9, phase=5")
+                    self.assertIsNone(check())
+                    db.execute("UPDATE scan SET phase=6, after_key=''")
+                    self.assertIsNone(check())
+                    db.execute("UPDATE scan SET after_key='new'")
+                    return check()
+
+                with mock.patch.dict(start.__globals__, wait_for=poll):
+                    self.assertEqual(start(root, worker), 9)
+            self.assertEqual(len(files), 41)
+            self.assertEqual(sum(p.stat().st_ino != ino for p, (ino, _) in files.items()), 40)
+            for path, (_, data) in files.items():
+                self.assertEqual(path.read_bytes(), data)
+
+    def test_copy_trigger_precedes_each_ready_group_and_excludes_tool_starts(self):
+        transitions = bench["transitions"]
+        args = mock.Mock(events=4, tool_events=True, tool_exits=True, hook_locks=True, jitter=False,
+                         journal=True, hold_state_ms=0, hold_publisher_ms=0, verbose=False)
+        fixture = mock.Mock(root=Path("/fixture"))
+        journal = mock.Mock(times={})
+        worker = object()
+        order = []
+        fixture.t.side_effect = lambda *command: order.append(command[-2])
+
+        def copy(root, child):
+            self.assertEqual(root, fixture.root)
+            self.assertIs(child, worker)
+            order.append("copy")
+
+        with mock.patch.dict(transitions.__globals__, start_snapshot_copy=copy, binding_file=mock.Mock(),
+                             verify_tools=mock.Mock()):
+            list(transitions(args, fixture, {"agent": {"run_id": "run"}}, {}, journal=journal, copy_worker=worker))
+        self.assertEqual(order, ["bench-tool-start", "copy", "bench-tool-stop-locks"] * 2)
+
     def test_publisher_intervals_keep_whole_run_totals_and_discard_gap_identities(self):
         trace = bench["PublisherTrace"]()
         retry = b"1 retry_absorbed open publisher_busy 2100 -"

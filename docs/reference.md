@@ -13208,6 +13208,16 @@ invalidation ends this extra sampling opportunity.
 The normal terminal, identity and cost checks apply. The probe neither
 advances the revision cursor nor cancels a required listing.
 
+An indexed batch of 2–256 uniquely resolved names can include both
+live and saved rows. When the delivered catalog covers all saved rows
+and up to 128 live terminals, Watch queues a required replacement and
+samples the live set independently. It skips submitting saved names
+to the terminal reader. A publication wait can still allow live reads
+until dispatch. New activity cannot postpone that replacement.
+An ambiguous name, a conflicting check, backpressure or a catalog
+with untracked terminals keeps the ordinary refresh path. See the
+[mixed batch measurements](benchmarks/2026-12-28-copy-writers.md).
+
 A newer matching stamp for the same source can supersede an earlier
 mismatch for the purpose of collecting names to re-read. With a verified
 indexed live set, a mismatch on the first revision page can also be
@@ -13329,6 +13339,14 @@ finds the index writer lock busy, it gives queued state writers up to
 The [writer queue measurements](benchmarks/2026-12-28-mac-writer-queue.md)
 cover the effect on simultaneous completions. The wait does not change
 the hook publication deadline or the checks required for the next cut.
+
+Between unfinished steps the certified worker also gives a contending
+state writer up to 20 ms after releasing the index gate. Linux applies
+this to pages that copied snapshot rows. macOS applies it to steps
+that processed entries, including recovery scans. The probe never
+creates a state lock, keeps it while waiting for the index, or bypasses
+the next admission check. An uncontended probe returns immediately.
+See the [publisher measurements](benchmarks/2026-12-28-copy-writers.md).
 
 After a second without a publication, incomplete step or busy WAL and
 a complete empty step, the worker can skip opening the certified
