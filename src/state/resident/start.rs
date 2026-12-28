@@ -2,7 +2,7 @@
 //! the guest boundary. Directory identity is part of the reviewed proposal.
 use super::{status, storage, Target};
 use crate::state::{
-    launch_observation::{observe_local_launch, LaunchObservation},
+    launch_observation::{observe_initial_launch, observe_local_launch, LaunchObservation},
     live_checkout::{DirectoryId, Pin},
 };
 use serde::{Deserialize, Serialize};
@@ -69,10 +69,38 @@ impl Start {
 
     /// Some(Ok) proves an attributable creation. Some(Err) is a conflict
     /// or an ended launch. A transient absence may still settle later.
-    pub fn observed(&self, token: Uuid) -> Option<Result<String, ()>> {
-        let id = token.to_string();
+    pub fn observed(&self, launch: Uuid) -> Option<Result<Target, ()>> {
+        self.read(launch, false)
+    }
+
+    /// The original session launch can be accepted before provider startup.
+    /// Following its conversation additionally requires the allocated run
+    /// and established live native metadata for this exact conversation.
+    pub fn original(&self, launch: Uuid) -> Option<Result<Target, ()>> {
+        let target = match self.read(launch, true)? {
+            Ok(t) => t,
+            Err(()) => return Some(Err(())),
+        };
+        if !target.conversation_id.is_empty() {
+            let record = target.binding()?;
+            if !super::input::native_readiness::established(&record)
+                || super::live(&record).is_none()
+            {
+                return None;
+            }
+        }
+        Some(Ok(target))
+    }
+
+    fn read(&self, launch: Uuid, initial: bool) -> Option<Result<Target, ()>> {
+        let id = launch.to_string();
         let deadline = Instant::now() + Duration::from_millis(150);
-        match observe_local_launch(&storage::root(), &id, deadline) {
+        let observe = if initial {
+            observe_initial_launch
+        } else {
+            observe_local_launch
+        };
+        match observe(&storage::root(), &id, deadline) {
             LaunchObservation::Record(row) => {
                 if row.launch_id != id
                     || row.agent != "codex"
@@ -83,15 +111,21 @@ impl Start {
                 {
                     return Some(Err(()));
                 }
-                for field in [row.session_id, row.run_id] {
-                    if !Uuid::parse_str(&field).is_ok_and(|v| !v.is_nil() && v.to_string() == field)
+                for field in [row.session_id.as_str(), row.run_id.as_str()] {
+                    if !Uuid::parse_str(field).is_ok_and(|v| !v.is_nil() && v.to_string() == field)
                     {
                         return None;
                     }
                 }
-                Some(Ok(row.name))
+                Some(Ok(Target {
+                    name: row.name,
+                    session_id: row.session_id,
+                    run_id: row.run_id,
+                    conversation_id: row.conversation_id,
+                }))
             }
             LaunchObservation::Ended { .. } | LaunchObservation::Mismatch { .. } => Some(Err(())),
+            LaunchObservation::Absent { .. } if initial => Some(Err(())),
             LaunchObservation::Absent { .. } | LaunchObservation::Unavailable => None,
         }
     }

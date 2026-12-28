@@ -24,6 +24,13 @@ const pin = { generation: uuid(4), revision: 1 };
 const proposal = { token: uuid(5), text: "zerus://session?example" };
 const start = { folder: "/example/project", account: "example-account", tag: `service-${proposal.token}` };
 const launch = { token: proposal.token, text: "Review <img src=x> in another session", start };
+const created = { name: `codex/example/${start.tag}`, sessionId: uuid(6), runId: uuid(7), conversationId: uuid(8) };
+const launched = { token: launch.token, outcome: "accepted", start: true, session: created.name } as const;
+const ready = { last: launched, follow: { state: "ready", target: created } } as const;
+const active = {
+  last: launched, follow: { state: "active" }, target: created, pin: { ...pin, revision: 2 },
+} as const;
+const switchButton = () => button("Review and switch…");
 const item: Resident = {
   id: "fixture.steps", sha256: "6".repeat(64), pin, target, enabled: true, status: "idle",
   page: { title: "Steps", rows: [{ label: "State", value: "<img src=x>" }], actions: [{ id: 8, label: "Advance" }] },
@@ -322,6 +329,139 @@ it("refuses malformed launches instead of treating them as messages", () => {
   ]) expect(() => residentEntries({ entries: [{
     ...item, last: { token: launch.token, outcome: "accepted", ...patch },
   }] })).toThrow();
+});
+
+it("offers a separate review only for a host-confirmed conversation on a running service", async () => {
+  const native = setup().mockResolvedValue(reply({ last: launched }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(switchButton()).toBeUndefined();
+  native.mockResolvedValue(reply({ last: launched, follow: { state: "waiting" } }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Waiting for the new Codex session to start a conversation");
+  expect(screen.textContent).toContain(created.name);
+  expect(switchButton()).toBeUndefined();
+  for (const status of ["paused", "fault", "waiting", "idle", "busy", "offline"] as const) {
+    native.mockResolvedValue(reply({ ...ready, status }));
+    await residents.refresh();
+    const entry = residents.entries()[0];
+    const allowed = ["idle", "busy", "offline"].includes(status);
+    expect(residents.can(entry, entry.page, { op: "follow" })).toBe(allowed);
+    expect(switchButton()?.disabled === false).toBe(allowed);
+  }
+  const review = screen.querySelector("aside")!;
+  expect([...review.querySelectorAll("dd")].map(d => d.textContent)).toEqual([target.name, created.name]);
+  expect(review.textContent).toContain("cannot send messages, control sessions or start more sessions");
+  expect(review.textContent).toContain("Neither session will be stopped. This change cannot be undone.");
+  expect(review.querySelectorAll("button")).toHaveLength(1);
+  native.mockClear().mockRejectedValueOnce("cancelled");
+  switchButton()!.click();
+  await settle();
+  expect(native.mock.calls).toEqual([
+    ["extension_resident", { request: { op: "follow", pin, token: launched.token } }],
+    ["extension_resident", { request: { op: "list" } }],
+  ]);
+  expect(switchButton()?.disabled).toBe(false);
+  expect(screen.querySelector("[role=alert]")).toBeNull();
+});
+
+it("moves the tab to the exact new run once and keeps only private service actions and revocation", async () => {
+  const native = setup().mockResolvedValue(reply({ ...ready, status: "busy" }));
+  const [selected, select] = createSignal(row);
+  vi.spyOn(ui, "selected").mockImplementation(selected);
+  const tab = mount(ResidentTab);
+  await settle();
+  const visible = (s: Session) => workspaceTabs.find(t => t.id === "resident")!.entry(s).show;
+  const next = { ...row, ...created };
+  expect(visible(row)).toBe(true);
+  expect(visible(next)).toBe(false);
+  const original = residents.entries()[0];
+  native.mockClear().mockResolvedValue(reply({ ...active, status: "waiting" }));
+  const buttonBefore = switchButton()!;
+  buttonBefore.click();
+  buttonBefore.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "follow", pin, token: launched.token } });
+  expect(residents.can(original, original.tab, { op: "follow" })).toBe(false);
+  expect(visible(row)).toBe(false);
+  expect(tab.querySelector("article")).toBeNull();
+  expect(visible(next)).toBe(true);
+  expect(visible({ ...next, runId: row.runId })).toBe(false);
+  expect(visible({ ...next, conversationId: row.conversationId })).toBe(false);
+  select(next);
+  expect(tab.textContent).toContain("Read-only access to session status");
+  expect(tab.textContent).toContain("Last saved view");
+  expect(button("Hold")).toBeUndefined();
+  const waiting = residents.entries()[0];
+  expect(residents.can(waiting, waiting.tab, { op: "act", id: 9 })).toBe(false);
+  native.mockResolvedValue(reply(active));
+  await residents.refresh();
+  expect(button("Hold")?.disabled).toBe(false);
+  expect(switchButton()).toBeUndefined();
+  const current = residents.entries()[0];
+  for (const op of ["start", "approve", "reject", "follow"] as const)
+    expect(residents.can(current, current.tab, { op })).toBe(false);
+  mount(ResidentScreen);
+  await settle();
+  expect(button("Revoke access…")?.disabled).toBe(false);
+  native.mockResolvedValue(reply({ ...active, status: "fault" }));
+  await residents.refresh();
+  expect(button("Hold")).toBeUndefined();
+  expect(button("Revoke access…")?.disabled).toBe(false);
+  expect(tab.textContent).toContain("Service stopped");
+});
+
+it("discards a stale switch and never replays an uncertain confirmation", async () => {
+  vi.useFakeTimers();
+  const native = setup().mockResolvedValue(reply(ready));
+  const screen = mount(ResidentScreen);
+  await settle();
+  const updated = { ...ready, pin: { ...pin, revision: 7 } };
+  native.mockClear().mockResolvedValue(reply(updated));
+  void residents.refresh();
+  switchButton()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  native.mockClear().mockRejectedValueOnce("unknown");
+  switchButton()!.click();
+  await settle();
+  expect(switchButton()?.disabled).toBe(true);
+  expect(screen.querySelector("[role=alert]")?.textContent).toContain("The result is unknown");
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "follow", pin: updated.pin, token: launched.token },
+  });
+  native.mockResolvedValue(reply({ ...active, pin: { ...pin, revision: 8 } }));
+  button("Refresh")!.click();
+  await settle();
+  expect(native).toHaveBeenLastCalledWith("extension_resident", { request: { op: "list" } });
+  expect(switchButton()).toBeUndefined();
+  expect(screen.textContent).toContain("Read-only access to session status");
+});
+
+it("rejects malformed or contradictory observation switches", () => {
+  for (const follow of [
+    null, undefined, {}, { state: "unknown" }, { state: "waiting", target: created }, { state: "ready" },
+    { state: "active" }, { state: "ready", target: created, grant: true },
+    ...[
+      { name: "codex/another/session" }, { grant: true }, { runId: target.runId }, { sessionId: target.sessionId },
+      { conversationId: target.conversationId }, { runId: "invalid" }, { sessionId: undefined },
+      { conversationId: "00000000-0000-0000-0000-000000000000" },
+    ].map(patch => ({ state: "ready", target: { ...created, ...patch } })),
+  ]) expect(() => residentEntries({ entries: [{ ...item, ...ready, follow }] })).toThrow();
+  for (const project of ["too/many", "leading ", "with.dot", "with:colon"]) {
+    const name = `codex/${project}/${start.tag}`;
+    expect(() => residentEntries(reply({
+      last: { ...launched, session: name }, follow: { state: "ready", target: { ...created, name } },
+    }))).toThrow();
+  }
+  for (const patch of [
+    { last: null }, { last: { ...launched, token: uuid(9) } }, { last: { ...launched, start: false } },
+    { last: { ...launched, outcome: "refused" } }, { target: { ...target, name: "claude/example/one" } },
+    { target: created, follow: { state: "waiting" } }, { ...active, follow: { state: "active", target: created } },
+    { enabled: false, status: "fault" }, { pending: { ...proposal, token: uuid(9) } },
+    { ...active, pending: { ...proposal, token: uuid(9) }, admitted: true },
+  ]) expect(() => residentEntries({ entries: [{ ...item, ...ready, ...patch }] })).toThrow();
 });
 
 it("distinguishes a paused background service from waiting for the first observation", async () => {

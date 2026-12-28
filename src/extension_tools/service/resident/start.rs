@@ -17,6 +17,12 @@ pub(super) struct Launch {
 
 const WINDOW_MS: u64 = 300_000;
 
+impl Launch {
+    pub(super) fn waiting(&self, time: u64) -> bool {
+        (1..=WINDOW_MS).contains(&self.until.saturating_sub(time))
+    }
+}
+
 fn name(plan: &native::Start) -> String {
     format!(
         "codex/{}/{}",
@@ -169,12 +175,10 @@ pub(super) fn settle(store: &mut Store, s: &Entry, disable: bool) -> Result<()> 
     let launch = s.launch.as_ref().ok_or("store")?;
     let plan = pending.start.as_ref().ok_or("store")?;
     match plan.observed(launch.id) {
-        Some(Ok(actual)) if actual == name(plan) => {
+        Some(Ok(actual)) if actual.name == name(plan) => {
             finish_with_session(store, s, Outcome::Accepted, disable, Some(actual))
         }
-        None if !disable && (1..=WINDOW_MS).contains(&launch.until.saturating_sub(now()?)) => {
-            Ok(())
-        }
+        None if !disable && launch.waiting(now()?) => Ok(()),
         _ => finish(store, s, Outcome::Unknown, disable),
     }
 }

@@ -190,8 +190,12 @@ on an explicit action. The resident host binds the source run, account and
 live working directory, reserves a separate launch ID and uses the existing
 original-child runner and launch reader. Only the desktop can authorize a
 single blank session. Recovery observes that ID without another spawn.
-The guest receives no session handle. Selecting another folder, leasing a
-checkout and stopping a turn remain separate design and qualification work.
+A second [reviewed operation](resident-services.md#follow-the-created-conversation)
+can move the single observation to the exact original run of that creation.
+The guest receives a status event, never a session handle. The transfer
+removes both effect grants. No guest can request an arbitrary target.
+Selecting another folder, leasing a checkout, sending to the new run and
+stopping a turn remain separate design and qualification work.
 
 ### Operations to prove
 
@@ -207,6 +211,7 @@ clients demonstrate a shared need.
 | Trial | Observe a session | Explicit read scope, selected conversation and run, redacted state, cursor and gap signal. No transcript by default. |
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |
 | Linux trial | Start a session | `session.start.review/1` permits a reviewed blank local Codex in the source folder and account. The host shows the observed session name or an unresolved outcome. |
+| Linux trial | Follow a creation | `session.follow.review/1` requires a separate native decision, original launch allocation and confirmed conversation. One-way, status only. |
 | Later | Stop a turn | Separate confirmation for that run and turn. Record acknowledgement and observed exit separately. Never infer that its processes have exited. |
 | Later | Use a working folder | Explicit lease bound to verified checkout ownership and lifetime. Release does not imply removal. Keep drafts and existing worktree protections. |
 

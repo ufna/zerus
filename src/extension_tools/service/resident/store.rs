@@ -333,15 +333,24 @@ impl Store {
     }
 
     pub fn journal_state(&self, entry: &Entry) -> Result<Option<bool>> {
-        use rusqlite::OptionalExtension;
         let review = entry.review()?;
+        self.reservation(&entry.pin, &review, journal(entry, &review)?)
+    }
+
+    pub fn reservation(
+        &self,
+        pin: &Pin,
+        review: &super::Review,
+        expected: Vec<u8>,
+    ) -> Result<Option<bool>> {
+        use rusqlite::OptionalExtension;
         self.db
             .query_row(
                 "SELECT accepted FROM journal WHERE token=? AND generation=? AND review=?",
                 params![
                     review.token.to_string(),
-                    entry.pin.generation.to_string(),
-                    journal(entry, &review)?
+                    pin.generation.to_string(),
+                    expected
                 ],
                 |r| r.get(0),
             )

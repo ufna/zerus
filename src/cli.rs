@@ -5168,7 +5168,7 @@ pub(crate) fn launch(
                 // A session that ends before a listing shows it still ends
                 // its launch's placeholder (`state::launches`).
                 let evidence=match &allocation {
-                    Some(allocation)=>state::launches::started_with_session(id,&session,allocation.session()),
+                    Some(allocation)=>state::launches::started_with_allocation(id,&session,allocation),
                     None=>state::launches::started(id,&session),
                 };
                 if let Err(error) = evidence {

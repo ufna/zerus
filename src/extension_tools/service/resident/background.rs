@@ -119,8 +119,12 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
         }
         return Ok(SAMPLE);
     }
+    let changed = super::follow::refresh(store, &mut next, s.epoch != epoch)?;
     let time = now()?;
     let Some(event) = event(&mut next, epoch, status, time)? else {
+        if changed && !stop.load(Ordering::Acquire) {
+            store.save(&s, &mut next)?;
+        }
         return Ok(delay(&next, time));
     };
     let resumed = matches!(event, Event::Status(_)) && s.observed == status;

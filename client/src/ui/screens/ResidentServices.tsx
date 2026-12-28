@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, on, onCleanup } from "solid-js";
-import { residents, type ResidentChange, type Resident } from "../../extensions/resident";
+import { residents, residentViewIsCurrent, type ResidentChange, type Resident } from "../../extensions/resident";
 import { sessionResidents } from "../../extensions/residentWorkspace";
 import { tr } from "../../i18n";
 import { selected } from "../../store/ui";
@@ -31,6 +31,7 @@ function issue() {
 }
 
 function receipt(item: Resident) {
+  if (item.follow) return;
   if (item.last?.start) {
     switch (item.last.outcome) {
       case "accepted": return item.last.session ? tr("Codex session started.") : tr("Launch accepted. Check Sessions for the new Codex session.");
@@ -52,7 +53,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
   const view = props.tab ? item.tab : item.page;
   const start = item.pending?.start;
   const approval: ResidentChange = { op: start ? "start" : "approve" };
-  const historical = !item.enabled || item.status === "fault" || item.status === "paused";
+  const historical = !residentViewIsCurrent(item);
   let mounted = true;
   const can = (action: ResidentChange) => residents.can(item, view, action);
   const change = (action: ResidentChange) =>
@@ -68,6 +69,9 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
     </header>
     <Show when={item.status === "paused" && !residents.issue()}>
       <p class="resident-warning">{tr("Local services need the Zerus background service on Linux. Check Settings > Background service, then refresh.")}</p>
+    </Show>
+    <Show when={item.follow?.state === "active"}>
+      <p class="resident-observation"><Icon name="eye" size={15} />{tr("Read-only access to session status")}</p>
     </Show>
     <section class="resident-view" aria-label={tr("Service content")}>
       <Show when={historical}><small>{tr("Last saved view")}</small></Show>
@@ -87,6 +91,26 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
       <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>{message()}
         <Show when={item.last?.session}>{session => <> <bdi>{session()}</bdi></>}</Show>
       </p>
+    }</Show>
+    <Show when={item.follow?.state === "waiting"}>
+      <p>{tr("Waiting for the new Codex session to start a conversation.")} <bdi>{item.last?.session}</bdi></p>
+    </Show>
+    <Show when={item.follow?.state === "ready" && item.follow.target}>{next =>
+      <aside class="resident-review">
+        <h4>{tr("Switch status updates to the new session")}</h4>
+        <dl>
+          <div><dt>{tr("Source session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div>
+          <div><dt>{tr("New session")}</dt><dd><bdi>{next().name}</bdi></dd></div>
+        </dl>
+        <p>{tr("Only the new session’s status will be shared. The extension cannot send messages, control sessions or start more sessions.")}</p>
+        <p class="resident-warning">{tr("Neither session will be stopped. This change cannot be undone.")}</p>
+        <Show when={!historical && item.status !== "waiting"}>
+          <div class="resident-actions">
+            <button type="button" class="btn primary" disabled={!can({ op: "follow" })}
+              onClick={() => change({ op: "follow" })}>{tr("Review and switch…")}</button>
+          </div>
+        </Show>
+      </aside>
     }</Show>
     <Show when={item.pending}>{pending =>
       <aside class="resident-review">

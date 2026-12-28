@@ -59,6 +59,16 @@ pub(super) fn label(s: &str, limit: usize) -> bool {
 }
 
 impl Output {
+    /// The new target must not inherit rows or controls from an old snapshot.
+    pub fn clear_views(&mut self, id: &str) {
+        self.wake_ms = None;
+        for view in [&mut self.page, &mut self.tab] {
+            view.title = id.to_owned();
+            view.rows.clear();
+            view.actions.clear();
+        }
+    }
+
     pub fn offers(&self, id: u32) -> bool {
         self.page
             .actions
@@ -106,6 +116,7 @@ pub(super) enum Event {
     Wake,
     Receipt(u32),
     Act(u32),
+    FollowedStatus(u32),
 }
 
 pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Result<Output> {
@@ -115,6 +126,7 @@ pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Res
         Event::Wake => (2, 0),
         Event::Receipt(result) => (3, result),
         Event::Act(id) => (4, id),
+        Event::FollowedStatus(status) => (5, status),
     };
     let mut input = Vec::with_capacity(16 + state.len());
     for word in [state.len() as u32, kind, value, cursor] {

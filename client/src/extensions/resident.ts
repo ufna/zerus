@@ -7,22 +7,25 @@ import { serviceText, serviceViews, type Surface } from "./serviceViews";
 
 type Pin = { generation: string; revision: number };
 type Start = { folder: string; account: string; tag: string };
+type Target = { name: string; sessionId: string; runId: string; conversationId: string };
+type Follow = { state: "waiting" | "active" } | { state: "ready"; target: Target };
 export interface Resident {
   id: string;
   sha256: string;
   pin: Pin;
   enabled: boolean;
-  target: { name: string; sessionId: string; runId: string; conversationId: string };
+  target: Target;
   status: "waiting" | "paused" | "idle" | "busy" | "offline" | "fault";
   page: Surface;
   tab: Surface;
   pending: { text: string; token: string; start?: Start } | null;
   admitted: boolean;
   last: { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string } | null;
+  follow?: Follow;
 }
-export type ResidentChange = { op: "act"; id: number } | { op: "approve" | "start" | "reject" | "revoke" };
+export type ResidentChange = { op: "act"; id: number } | { op: "approve" | "start" | "follow" | "reject" | "revoke" };
 type Request = { op: "list" } | { op: "act"; pin: Pin; id: number } |
-  { op: "approve" | "start"; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
+  { op: "approve" | "start" | "follow"; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
 type Issue = "unavailable" | "unknown" | "stale" | "busy" | "invalid";
 
 const uuid = (id: unknown) => typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
@@ -34,6 +37,11 @@ function sessionName(value: unknown) {
   const name = serviceText(value, 256);
   if (name.includes("\\") || name.split("/").some(invalidPart)) throw Error("invalid");
   return name;
+}
+
+function exactTarget({ name, sessionId, runId, conversationId }: Target): Target {
+  if (!uuid(sessionId) || !uuid(runId) || !uuid(conversationId)) throw Error("invalid");
+  return { name: sessionName(name), sessionId, runId, conversationId };
 }
 
 // A malformed start must never fall back to a message. Keep only the fields
@@ -65,32 +73,58 @@ function receipt(last: Resident["last"]): Resident["last"] {
   return { token, outcome, start: true, session };
 }
 
+// Do not infer access from a launch receipt. Only the host can supply a
+// candidate, or report a completed switch after a separate confirmation.
+function followState({ follow, enabled, pending, admitted, target, last }: Resident): Follow {
+  if (!follow || typeof follow !== "object" || Array.isArray(follow) || !enabled || pending || admitted
+    || !last?.start || last.outcome !== "accepted" || !last.session?.endsWith(`/service-${last.token}`)
+    || !target.name.startsWith("codex/")) throw Error("invalid");
+  const parts = last.session.split("/");
+  if (parts.length > 3 || parts.some(part => part.trim() !== part || /[.:]/.test(part))) throw Error("invalid");
+  const { state } = follow;
+  if ((state === "active") !== (target.name === last.session)) throw Error("invalid");
+  if (state === "ready") {
+    const next = exactTarget(follow.target);
+    if (Object.keys(follow).length !== 2 || Object.keys(follow.target).length !== 4
+      || next.name !== last.session || next.sessionId === target.sessionId
+      || next.runId === target.runId || next.conversationId === target.conversationId) throw Error("invalid");
+    return { state, target: next };
+  }
+  if ((state !== "waiting" && state !== "active") || Object.keys(follow).length !== 1) throw Error("invalid");
+  return { state };
+}
+
 export function residentEntries(value: unknown): Resident[] {
   const { entries } = value as { entries: Resident[] };
   if (!Array.isArray(entries) || entries.length > 4) throw Error("invalid");
   const seen = new Set<string>();
-  return entries.map(({ id, sha256, enabled, pin, target, status, page, tab, pending, admitted, last }) => {
+  return entries.map(entry => {
+    const { id, sha256, enabled, pin, target, status, page, tab, pending, admitted, last } = entry;
     if (!validPackageId(id) || id.length > 80 || /^(review|studio|zerus)\./.test(id)
       || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)
       || typeof enabled !== "boolean" || !uuid(pin.generation) || seen.has(pin.generation)
       || !Number.isSafeInteger(pin.revision) || pin.revision < 1
-      || !uuid(target.sessionId) || !uuid(target.runId) || !uuid(target.conversationId)
       || !["waiting", "paused", "idle", "busy", "offline", "fault"].includes(status)
       || (!enabled && (status !== "fault" || pending !== null))
       || typeof admitted !== "boolean" || (admitted && !pending)
       || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))
       || (last !== null && (!uuid(last.token) || !["accepted", "refused", "unknown"].includes(last.outcome)))) throw Error("invalid");
     seen.add(pin.generation);
-    const { sessionId, runId, conversationId } = target;
     return {
       id, sha256, enabled, status, admitted,
       pin: { generation: pin.generation, revision: pin.revision },
-      target: { name: sessionName(target.name), sessionId, runId, conversationId },
+      target: exactTarget(target),
       ...serviceViews(page, tab),
       pending: proposal(pending, target.name),
       last: receipt(last),
+      ...("follow" in entry && { follow: followState(entry) }),
     };
   });
+}
+
+export function residentViewIsCurrent(item: Resident) {
+  return item.enabled && item.status !== "fault" && item.status !== "paused"
+    && !(item.follow?.state === "active" && item.status === "waiting");
 }
 
 // Never echo the proposal, target or guest labels as authority. Native code
@@ -99,7 +133,9 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   const { enabled, pin, pending, admitted, last, status } = item;
   if (!enabled) return;
   if (change.op === "revoke") return { op: "revoke", pin };
-  if (admitted || last?.outcome === "unknown" || status === "fault" || status === "paused") return;
+  if (admitted || last?.outcome === "unknown" || !residentViewIsCurrent(item)) return;
+  if (change.op === "follow" && item.follow?.state === "ready" && last?.start && !pending && status !== "waiting")
+    return { op: "follow", pin, token: last.token };
   if (change.op === "reject" && pending) return { op: "reject", pin };
   if (pending && status === "idle" && change.op === (pending.start ? "start" : "approve"))
     return { op: change.op, pin, token: pending.token };
