@@ -13137,6 +13137,14 @@ its own check. Initial and ordinary listing attempts retry opening the
 index after 20 ms and double the wait up to 100 ms within a 400 ms
 budget. See the [sustained load measurements](benchmarks/2026-12-28-watch-replacements.md).
 
+If a periodic check cannot verify a saved binding, Watch still requires
+a replacement listing. The same worker can finish a pending display
+read for independently verified live runs. The terminal structure,
+requested set and identities must match the delivered roster. New live
+events can still request samples while that replacement waits for its
+normal start time. These samples cannot certify saved rows, advance the
+listing cursor or postpone the walk. See the [saved check measurements](benchmarks/2026-12-29-saved-probe.md).
+
 On macOS a lone retry of a failed publication can check one fresh
 snapshot without sleeping between opens. This requires a delivered,
 uncongested catalog with a verified set of 1–128 live terminals and

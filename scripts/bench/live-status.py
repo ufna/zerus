@@ -791,6 +791,20 @@ def paused_burst(args, fixture, runs, watch, keys, baseline, before, drain):
                           counts=counts)), flush=True)
 
 
+def prepare_replacement(watch, root, before, check_catalog):
+    """Spend the early replacement opportunity before timing the next probe."""
+    previous = before["walk"]["start_us"]
+    (root / "state/favorites.json").write_text("{}")
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        time.sleep(.1)
+        report = watch.listing_counters("preflight", deadline, check_catalog=check_catalog)
+        walk = report["walk"]
+        if walk["start_us"] > previous and walk["accepted"]:
+            return report
+    raise RuntimeError("No replacement accepted before the timed groups")
+
+
 def watch_only(args, fixture, runs, accounting=None, worker=None):
     """Isolate catalog rebuilds from the extra stages of a desktop run."""
     watch_type = runpy.run_path(str(Path(__file__).with_name("watch-scale.py")))["Watch"]
@@ -830,12 +844,25 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             if worker:
                 worker_cpu[field] = round(process_cpu(worker) - worker_start, 3)
 
-        drain(1)
+        drain(.1 if args.after_replacement_ms else 1)
         if args.idle_before:
             idle_interval(args.idle_before, "idle", "idle_seconds")
         samples = []
+        offsets = []
+        def check_idle(frame):
+            check_late_delta(frame, keys, "idle", other_keys)
+
+        if args.after_replacement_ms:
+            initial = watch.listing_counters("initial", check_catalog=check_idle)
+            prepared = prepare_replacement(watch, fixture.root, initial, check_idle)
+            anchor = prepared["walk"]["start_us"] / 1000
+            remaining = anchor + args.after_replacement_ms - now()
+            if remaining > 0:
+                drain(min(remaining, args.after_replacement_ms) / 1000)
         baseline = index_position(fixture, runs, "idle", accounting)
-        before = previous = watch.listing_counters(1)
+        before = previous = watch.listing_counters(1, check_catalog=check_idle if args.after_replacement_ms else None)
+        if args.after_replacement_ms and before["walk"]["start_us"] != prepared["walk"]["start_us"]:
+            raise RuntimeError("Another walk displaced the prepared replacement")
         profile_start = watch.counter_end
         if args.paused_burst:
             return paused_burst(args, fixture, runs, watch, keys, baseline, before, drain)
@@ -1002,6 +1029,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                         elif key not in pending:
                             raise RuntimeError("Activity regressed within a burst")
                 samples.append(now() - start)
+                if args.after_replacement_ms and i < 2:
+                    offsets.append(round(start - anchor, 1))
                 if group_pressure:
                     print("pressure", i, status, json.dumps(pressure_percent(group_pressure, pressure_sample())), flush=True)
                 if not i and args.delay_first_list_ms and not calls.with_suffix(".seen").exists():
@@ -1067,6 +1096,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                               unrelated_writes=writes, background=load_stats,
                               host_pressure=host_pressure, copy_starts=len(samples) // 2 if args.during_copy else 0,
                               delay_first_list_ms=args.delay_first_list_ms,
+                              after_replacement_ms=args.after_replacement_ms, first_group_offsets_ms=offsets,
                               hold_publisher_ms=args.hold_publisher_ms, hold_state_ms=args.hold_state_ms,
                               idle_before=args.idle_before,
                               cumulative_ms=elapsed_ms(report, before), late_rows=late_rows,
@@ -1357,6 +1387,8 @@ def main():
                         help="Hold the fixture state lock after each group of tool starts, up to 1000 ms.")
     parser.add_argument("--idle-before", type=int, default=0,
                         help="Measure idle and active Watch CPU after startup. Supply the idle interval in seconds.")
+    parser.add_argument("--after-replacement-ms", type=int, default=0,
+                        help="Target the first group 1–5000 ms after a replacement starts, once it succeeds.")
     parser.add_argument("--idle-after", type=int, default=0,
                         help="Measure Watch CPU after the last group settles, in seconds.")
     args = parser.parse_args()
@@ -1398,6 +1430,11 @@ def main():
                                  and args.saved >= 1000 and not args.background_ms and args.events % 2 == 0):
         parser.error("--during-copy requires --tool-exits --count-clones, at least 1000 saved sessions, "
                      "even groups, no background traffic and --idle-after in Watch-only mode")
+    if args.after_replacement_ms and not (1 <= args.after_replacement_ms <= 5000 and args.watch_only
+                                         and args.during_copy and args.stages and 1 <= args.canonical_saved <= 32
+                                         and not (args.start_during_walk or args.during_walk or args.idle_before)):
+        parser.error("--after-replacement-ms requires 1–5000 ms, --watch-only --during-copy --stages, "
+                     "1–32 canonical saved rows and no other walk trigger or idle-before")
     if args.revision_gap and not (args.start_during_walk and args.events >= 2):
         parser.error("--revision-gap requires --start-during-walk and at least two groups")
     if args.paused_burst and not (sys.platform in ("linux", "darwin") and args.watch_only and args.tool_exits

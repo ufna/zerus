@@ -16,6 +16,24 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_preparation_waits_for_a_new_accepted_walk_and_keeps_checking_late_rows(self):
+        prepare = bench["prepare_replacement"]
+        current = {"walk": {"start_us": 11, "accepted": True}}
+        failed = {"walk": {"start_us": 12, "accepted": False}}
+        accepted = {"walk": {"start_us": 13, "accepted": True}}
+        watch, check = mock.Mock(), mock.Mock()
+        watch.listing_counters.side_effect = [current, failed, accepted]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bench["time"], "sleep"):
+            root = Path(tmp)
+            (root / "state").mkdir()
+            self.assertIs(prepare(watch, root, current, check), accepted)
+            self.assertEqual((root / "state/favorites.json").read_text(), "{}")
+            for call in watch.listing_counters.call_args_list:
+                self.assertIs(call.kwargs["check_catalog"], check)
+            with mock.patch.object(bench["time"], "monotonic", side_effect=[100, 141]):
+                with self.assertRaisesRegex(RuntimeError, "No replacement accepted"):
+                    prepare(watch, root, current, check)
+
     def test_snapshot_trigger_waits_for_progress_in_a_new_copy_and_preserves_bindings(self):
         start = bench["start_snapshot_copy"]
         with tempfile.TemporaryDirectory() as tmp:
