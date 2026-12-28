@@ -1296,7 +1296,9 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                     open(restored)
                 }
                 restoredChat = null
-                if (connections.isNotEmpty()) refresh()
+                val visit = pendingVisit
+                if (visit != null) openFromLink(visit)
+                else if (connections.isNotEmpty()) refresh()
                 launch { while(true) { delay(10_000);runCatching { watchScheduledSettings() } } }
                 launch { persistence!!.state.collectLatest { updateMessageState(it) } }
                 launch { messageRepository.error.collectLatest { failure ->
@@ -2818,6 +2820,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun clearError() { error = "" }
     fun preview() {
+        pendingVisit = null
         demo = true
         val previewMachines = linkedMapOf("demo" to Demo.computer.label,"demo-laptop" to "Preview laptop","demo-build" to "Preview build machine with a long display name")
         val project = ProjectSummary(ProjectKey("demo", "demo", "zerus"), "Zerus", "#67E8CB", listOf(
@@ -2921,7 +2924,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refresh(explicit: Boolean = false) {
-        val requestedView = catalogView
+        val requestedView = visitCatalogView(pendingVisit, storageReady, catalogView)
         if (demo) return
         val start = catalogGate.begin("catalog", explicit)
         catalogProgress = catalogGate.visible()
@@ -3036,7 +3039,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             watchHistoryHeads()
             selectedProject?.let { chosen -> selectedProject = projects.find { it.key == chosen.key } ?: chosen }
             sessionProjectScope?.let { chosen -> sessionProjectScope = projects.find { it.key == chosen.key } ?: chosen }
-            if (connections == originalConnections && catalogGate.owns(operation.id)) {
+            if (storageReady && requestedView == "sessions" && connections == originalConnections && catalogGate.owns(operation.id)) {
                 pendingVisit?.let { visit ->
                     pendingVisit = null
                     val destination = visit.resolve(newSessions, newMachines)
@@ -3054,7 +3057,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             if (catalogGate.finish(operation.id)) {
                 catalogRefresh=catalogRefresh.finish(operation.id,if(published) successfulConnections else emptySet(),System.currentTimeMillis()/1000.0)
                 catalogTimer?.cancel(); catalogProgress = false; catalogBusy = false
-                if (connections != originalConnections || catalogView != requestedView) refresh()
+                if (connections != originalConnections || visitCatalogView(pendingVisit, storageReady, catalogView) != requestedView) refresh()
             }
         }
         }
@@ -3543,12 +3546,18 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     }
     internal fun openFromLink(visit: SessionVisit) {
         pendingNotification = null
-        if (demo || connections.isEmpty()) {
-            error = "Connect this phone to the session's computer first."
-            return
-        }
         pendingVisit = visit
-        refresh()
+        // Cold VIEW intents arrive before the first private storage read.
+        // Startup resumes just the latest uncancelled visit after that read.
+        when (visit.start(storageReady, connections.isNotEmpty(), demo)) {
+            SessionVisit.Start.Wait -> return
+            SessionVisit.Start.Unpaired -> {
+                pendingVisit = null
+                error = "Connect this phone to the session's computer first."
+                return
+            }
+            SessionVisit.Start.Refresh -> refresh()
+        }
         viewModelScope.launch {
             delay(15000)
             if (pendingVisit === visit) {
