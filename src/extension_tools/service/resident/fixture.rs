@@ -98,3 +98,25 @@ fn confirmed_message() {
         _ => panic!("unknown resident fixture phase"),
     }
 }
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_start() {
+    let (target, token) = fixture();
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let super::Request::Start { pin, review } =
+        serde_json::from_slice(&fs::read(home.join("resident-start.json")).unwrap()).unwrap()
+    else {
+        panic!("expected start");
+    };
+    assert_eq!(review.target, target);
+    assert_eq!(review.token, token);
+    let program = PathBuf::from(env::var_os("HGS_TEST_BIN").unwrap());
+    assert!(program.is_absolute());
+    let mut store = super::Store::open(&super::store::path(&home.join("state")))
+        .unwrap()
+        .unwrap();
+    let s = store.get(&pin).unwrap();
+    let lease = store.lease(&s).unwrap();
+    super::start::fixture(&mut store, &s, review, &lease, &program).unwrap();
+}

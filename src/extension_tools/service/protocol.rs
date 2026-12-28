@@ -37,9 +37,19 @@ struct Action {
     label: String,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Kind {
+    #[default]
+    Send,
+    Start,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Intent {
+    #[serde(default)]
+    pub kind: Kind,
     pub text: String,
 }
 

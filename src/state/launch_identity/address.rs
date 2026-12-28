@@ -7,7 +7,7 @@ use repositories::directory::Directory;
 const DIR: &str = "session-addresses";
 const REPEAT: &str = "This launch has already been requested. Check its result in Sessions.";
 
-fn unused(launch: &str) -> Result<()> {
+pub(crate) fn unused(launch: &str) -> Result<()> {
     if !zerus_client_core::creation::canonical_uuid(launch) {
         return Err("Invalid launch ID".into());
     }

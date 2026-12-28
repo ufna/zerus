@@ -13,6 +13,8 @@ pub(super) use runtime::Runtime;
 mod recovery;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use child::adopt_custody;
+#[cfg(target_os = "linux")]
+pub(crate) use child::{run_guarded, Ended};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) use recovery::Recovery;
 mod ledger;

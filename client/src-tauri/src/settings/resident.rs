@@ -26,6 +26,7 @@ pub(crate) enum Request {
     Reject { pin: Pin },
     Revoke { pin: Pin },
     Approve { pin: Pin, token: String },
+    Start { pin: Pin, token: String },
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -81,6 +82,87 @@ struct Target {
 struct Proposal {
     text: String,
     token: String,
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    start: Option<Start>,
+}
+
+// Missing means a legacy send. A present null cannot change the operation.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
+}
+
+fn present_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    object(value).map(Some)
+}
+
+// Serde also accepts positional arrays for structs. Require named fields on
+// both parts of the launch authority and preserve duplicate-key rejection.
+fn object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<T, D::Error> {
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            map: M,
+        ) -> std::result::Result<T, M::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    value.deserialize_map(Object(std::marker::PhantomData))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    folder: String,
+    account: String,
+    tag: String,
+    // Keep the CLI's exact u64 values in native code. They cannot make a
+    // lossless round trip through JavaScript numbers.
+    #[serde(skip_serializing, deserialize_with = "object")]
+    directory: Directory,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Directory {
+    device: u64,
+    inode: u64,
+    #[serde(deserialize_with = "Option::deserialize")]
+    birth: Option<(i64, u32)>,
+}
+
+impl Start {
+    fn valid(&self, token: &str) -> bool {
+        label(&self.folder, 1024)
+            && self.folder.starts_with('/')
+            && (self.folder == "/"
+                || self.folder[1..]
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | "..")))
+            && label(&self.account, 128)
+            && !self.account.starts_with('-')
+            && self.tag == format!("service-{token}")
+            && self
+                .directory
+                .birth
+                .is_none_or(|(_, nanos)| nanos < 1_000_000_000)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -88,6 +170,18 @@ struct Proposal {
 struct Receipt {
     token: String,
     outcome: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    start: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    session: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -137,6 +231,12 @@ fn package_id(id: &str) -> bool {
         })
 }
 
+fn session_name(name: &str) -> bool {
+    label(name, 256)
+        && !name.contains('\\')
+        && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 impl Entry {
     fn valid(&self) -> bool {
         let target = &self.target;
@@ -148,12 +248,7 @@ impl Entry {
                 .sha256
                 .bytes()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-            && label(&target.name, 256)
-            && !target.name.contains('\\')
-            && target
-                .name
-                .split('/')
-                .all(|part| !matches!(part, "" | "." | ".."))
+            && session_name(&target.name)
             && uuid(&target.session_id)
             && uuid(&target.run_id)
             && uuid(&target.conversation_id)
@@ -163,12 +258,23 @@ impl Entry {
             )
             && (self.enabled || (self.status == "fault" && self.pending.is_none()))
             && (!self.admitted || self.pending.is_some())
-            && self
-                .pending
-                .as_ref()
-                .is_none_or(|p| uuid(&p.token) && label(&p.text, 512))
+            && self.pending.as_ref().is_none_or(|p| {
+                uuid(&p.token)
+                    && label(&p.text, 512)
+                    && p.start.as_ref().is_none_or(|start| {
+                        target.name.starts_with("codex/") && start.valid(&p.token)
+                    })
+            })
             && self.last.as_ref().is_none_or(|r| {
-                uuid(&r.token) && matches!(r.outcome.as_str(), "accepted" | "refused" | "unknown")
+                uuid(&r.token)
+                    && matches!(r.outcome.as_str(), "accepted" | "refused" | "unknown")
+                    && r.start != Some(false)
+                    && r.session.as_ref().is_none_or(|name| {
+                        r.start == Some(true)
+                            && r.outcome == "accepted"
+                            && name.starts_with("codex/")
+                            && session_name(name)
+                    })
             })
             && [&self.page, &self.tab].into_iter().all(|s| {
                 label(&s.title, 80)
@@ -201,9 +307,9 @@ fn reply(bytes: &[u8]) -> Result<Reply> {
 fn execute(
     request: Request,
     mut exchange: impl FnMut(Value) -> Result<Reply>,
-    confirm: impl FnOnce(&Entry, Option<&str>) -> Result<bool>,
+    confirm: impl FnOnce(&Entry, Option<&Proposal>) -> Result<bool>,
 ) -> Result<Reply> {
-    let (pin, token) = match request {
+    let (pin, requested) = match request {
         Request::List {} => return exchange(json!({"op":"list"})),
         Request::Act { pin, id } if pin.valid() && id != 0 => {
             return exchange(json!({"op":"act","pin":pin,"id":id}));
@@ -212,7 +318,12 @@ fn execute(
             return exchange(json!({"op":"reject","pin":pin}))
         }
         Request::Revoke { pin } if pin.valid() => (pin, None),
-        Request::Approve { pin, token } if pin.valid() && uuid(&token) => (pin, Some(token)),
+        Request::Approve { pin, token } if pin.valid() && uuid(&token) => {
+            (pin, Some((token, "approve")))
+        }
+        Request::Start { pin, token } if pin.valid() && uuid(&token) => {
+            (pin, Some((token, "start")))
+        }
         _ => return Err("invalid"),
     };
 
@@ -222,7 +333,7 @@ fn execute(
         .iter()
         .find(|e| e.enabled && e.pin == pin)
         .ok_or("stale")?;
-    let Some(token) = token else {
+    let Some((token, op)) = requested else {
         if !confirm(entry, None)? {
             return Err("cancelled");
         }
@@ -249,6 +360,7 @@ fn execute(
         .as_ref()
         .filter(|p| {
             p.token == token
+                && p.start.is_some() == (op == "start")
                 && entry.status == "idle"
                 && !entry.admitted
                 && entry
@@ -262,26 +374,37 @@ fn execute(
     {
         return Err("invalid");
     }
-    if !confirm(entry, Some(&proposal.text))? {
+    if !confirm(entry, Some(proposal))? {
         return Err("cancelled");
     }
     // The CLI rechecks every field against the live proposal before admission.
     // Never reconstruct this review from the renderer or retry on uncertainty.
-    exchange(json!({"op":"approve","pin":entry.pin,"review":{
+    let mut review = json!({
         "id":entry.id,"sha256":entry.sha256,"target":entry.target,
         "token":proposal.token,"text":proposal.text,
-    }}))
+    });
+    if let Some(start) = &proposal.start {
+        review["start"] = json!(start);
+        review["start"]["directory"] = json!(start.directory);
+    }
+    exchange(json!({"op":op,"pin":entry.pin,"review":review}))
 }
 
-fn dialog_body(entry: &Entry, message: Option<&str>) -> String {
+fn dialog_body(entry: &Entry, proposal: Option<&Proposal>) -> String {
     use crate::native_text::render;
     let target = &entry.target;
+    let start = proposal.and_then(|p| p.start.as_ref());
+    let source = if start.is_some() {
+        text!("Source session")
+    } else {
+        text!("Session")
+    };
     let mut lines = vec![
         render(&text!("On this computer")),
         format!("{}: {}", render(&text!("Package")), entry.id),
         format!("SHA-256: {}", entry.sha256),
         String::new(),
-        format!("{}: {}", render(&text!("Session")), target.name),
+        format!("{}: {}", render(&source), target.name),
         format!("{}: {}", render(&text!("Session ID")), target.session_id),
         format!("{}: {}", render(&text!("Run ID")), target.run_id),
         format!(
@@ -290,24 +413,41 @@ fn dialog_body(entry: &Entry, message: Option<&str>) -> String {
             target.conversation_id
         ),
     ];
-    if let Some(message) = message {
-        lines.extend([String::new(), render(&text!("Message")), message.to_owned()]);
+    if let Some(proposal) = proposal {
+        if let Some(start) = start {
+            lines.extend([
+                String::new(),
+                format!("{}: {}", render(&text!("Working folder")), start.folder),
+                format!("{}: {}", render(&text!("Account")), start.account),
+                format!("{}: {}", render(&text!("Session tag")), start.tag),
+                String::new(),
+                render(&text!("Codex will start an empty local session with default settings. The purpose below will not be sent.")),
+                render(&text!("Both sessions can change the same files. This does not grant the extension access to the new session.")),
+                String::new(),
+                render(&text!("Purpose from the extension")),
+            ]);
+        } else {
+            lines.extend([String::new(), render(&text!("Message"))]);
+        }
+        lines.push(proposal.text.clone());
     }
     // rfd's GTK backend passes secondary text to GTK as a format string.
     lines.join("\n").replace('%', "%%")
 }
 
-fn confirm(app: &tauri::AppHandle, entry: &Entry, message: Option<&str>) -> Result<bool> {
+fn confirm(app: &tauri::AppHandle, entry: &Entry, proposal: Option<&Proposal>) -> Result<bool> {
     use crate::native_text::render;
     let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
-    let (title, button) = if message.is_some() {
-        (text!("Send message"), text!("Send"))
-    } else {
-        (text!("Revoke"), text!("Revoke"))
+    let (title, button) = match proposal {
+        Some(p) if p.start.is_some() => {
+            (text!("Start a new Codex session"), text!("Start session"))
+        }
+        Some(_) => (text!("Send message"), text!("Send")),
+        None => (text!("Revoke"), text!("Revoke")),
     };
     let accepted = app
         .dialog()
-        .message(dialog_body(entry, message))
+        .message(dialog_body(entry, proposal))
         .title(render(&title))
         .parent(&window)
         .kind(MessageDialogKind::Warning)
@@ -386,13 +526,13 @@ fn invocation(request: &Value) -> Result<Invocation> {
     Ok(Invocation {
         args: vec!["extension".into(), "resident".into()],
         stdin: Some(bytes),
-        timeout: Duration::from_secs(12),
+        timeout: Duration::from_secs(if request["op"] == "start" { 100 } else { 12 }),
         request_id: None,
     })
 }
 
 fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Reply> {
-    let failure = if request["op"] == "approve" {
+    let failure = if matches!(request["op"].as_str(), Some("approve" | "start")) {
         "unknown"
     } else {
         UNAVAILABLE
@@ -451,11 +591,11 @@ pub(crate) async fn extension_resident(
         execute(
             request,
             |req| exchange(&program, &env, req),
-            |entry, message| {
+            |entry, proposal| {
                 guarded_confirmation(
-                    message.is_some(),
+                    proposal.is_some(),
                     || send_allowed(&app, &program),
-                    || confirm(&app, entry, message),
+                    || confirm(&app, entry, proposal),
                 )
             },
         )

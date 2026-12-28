@@ -16,6 +16,7 @@ mod background;
 mod consent;
 #[cfg(test)]
 mod fixture;
+mod start;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,12 @@ struct Grants {
     observe: bool,
     #[serde(rename = "session.send.review/1")]
     review: bool,
+    #[serde(
+        rename = "session.start.review/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    start: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -50,6 +57,8 @@ struct Grants {
 struct Offer {
     token: Uuid,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<native::Start>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -60,6 +69,8 @@ struct Review {
     target: Target,
     token: Uuid,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<native::Start>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -75,6 +86,10 @@ enum Outcome {
 struct Receipt {
     token: Uuid,
     outcome: Outcome,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    start: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -93,6 +108,8 @@ struct Entry {
     output: Output,
     pending: Option<Offer>,
     admitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch: Option<start::Launch>,
     last: Option<Receipt>,
     fault: bool,
 }
@@ -113,6 +130,10 @@ enum Request {
         id: u32,
     },
     Approve {
+        pin: Pin,
+        review: Review,
+    },
+    Start {
         pin: Pin,
         review: Review,
     },
@@ -168,11 +189,25 @@ impl Entry {
             || self.output.intent.is_some()
             || (self.admitted && self.pending.is_none())
             || (!self.enabled && (self.due.is_some() || self.pending.is_some()))
-            || self.last.as_ref().is_some_and(|last| last.token.is_nil())
+            || self.launch.as_ref().is_some_and(|l| {
+                l.id.is_nil() || self.pending.as_ref().is_some_and(|p| p.token == l.id)
+            })
+            || self.launch.is_some() != (self.admitted && self.starting())
+            || self.last.as_ref().is_some_and(|r| {
+                r.token.is_nil()
+                    || (r.start && !self.grants.start)
+                    || (r.start && r.outcome == Outcome::Accepted) != r.session.is_some()
+                    || r.session
+                        .as_deref()
+                        .is_some_and(|name| !start::session(name, r.token))
+            })
             || self.pending.as_ref().is_some_and(|p| {
                 p.token.is_nil()
                     || !valid_message(&p.text)
-                    || !self.grants.review
+                    || match &p.start {
+                        None => !self.grants.review,
+                        Some(plan) => !self.grants.start || !start::valid(plan, p.token),
+                    }
                     || self.cursor == 0
                     || self.due.is_some()
                     || self
@@ -206,21 +241,29 @@ impl Entry {
             "pending":self.pending,"admitted":self.admitted,"last":self.last})
     }
 
+    fn starting(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.start.is_some())
+    }
+
     fn review(&self) -> Result<Review> {
         Ok(Review {
             id: self.id.clone(),
             sha256: self.sha256.clone(),
             target: self.target.clone(),
+            start: self.pending.as_ref().ok_or("pending")?.start.clone(),
             token: self.pending.as_ref().ok_or("pending")?.token,
             text: self.pending.as_ref().ok_or("pending")?.text.clone(),
         })
     }
 
-    fn apply(&mut self, mut output: Output, allow_offer: bool) -> Result<()> {
+    fn apply(&mut self, mut output: Output, allow_offer: bool, action: bool) -> Result<()> {
         self.pending = if let Some(intent) = output.intent.take() {
             if !valid_message(&intent.text)
                 || !allow_offer
-                || !self.grants.review
+                || match intent.kind {
+                    protocol::Kind::Send => !self.grants.review,
+                    protocol::Kind::Start => !self.grants.start || !action || self.observed != 1,
+                }
                 || self.cursor == 0
                 || self
                     .last
@@ -229,8 +272,18 @@ impl Entry {
             {
                 return Err("grant");
             }
+            let token = Uuid::new_v4();
+            let start = match intent.kind {
+                protocol::Kind::Start => Some(
+                    native::Start::prepare(&self.target, token)
+                        .filter(|p| start::valid(p, token))
+                        .ok_or("target")?,
+                ),
+                protocol::Kind::Send => None,
+            };
             Some(Offer {
-                token: Uuid::new_v4(),
+                token,
+                start,
                 text: intent.text,
             })
         } else {
@@ -288,6 +341,7 @@ fn install(
         output,
         pending: None,
         admitted: false,
+        launch: None,
         last: None,
         fault: false,
     };
@@ -305,14 +359,16 @@ fn invoke(
     can_offer: bool,
 ) -> Result<()> {
     let module = store.module(original)?;
+    let action = matches!(event, Event::Act(_));
     let output = protocol::step(&module, &entry.output.state, entry.cursor, event)?;
-    entry.apply(output, can_offer)
+    entry.apply(output, can_offer, action)
 }
 
 fn approve(store: &mut Store, s: &Entry, review: Review) -> Result<()> {
     if s.admitted
         || s.fault
         || !s.enabled
+        || review.start.is_some()
         || !s.grants.review
         || !store.running(s)
         || s.observed != 1
@@ -351,10 +407,26 @@ fn approve(store: &mut Store, s: &Entry, review: Review) -> Result<()> {
 }
 
 fn finish(store: &mut Store, s: &Entry, outcome: Outcome, disable: bool) -> Result<()> {
+    finish_with_session(store, s, outcome, disable, None)
+}
+
+fn finish_with_session(
+    store: &mut Store,
+    s: &Entry,
+    outcome: Outcome,
+    disable: bool,
+    session: Option<String>,
+) -> Result<()> {
     let token = s.pending.as_ref().ok_or("pending")?.token;
     let mut next = s.clone();
-    next.last = Some(Receipt { token, outcome });
+    next.last = Some(Receipt {
+        token,
+        outcome,
+        start: s.starting(),
+        session,
+    });
     next.admitted = false;
+    next.launch = None;
     // Status changes during a review invalidate its pin but are not delivered
     // to the guest. Always follow settlement with a fresh, gapped snapshot.
     next.epoch.clear();
@@ -387,6 +459,9 @@ fn outcome(store: &Store, s: &Entry) -> Result<Outcome> {
 }
 
 fn settle(store: &mut Store, s: &Entry) -> Result<()> {
+    if s.starting() {
+        return start::settle(store, s, false);
+    }
     finish(store, s, outcome(store, s)?, false)
 }
 
@@ -394,6 +469,7 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
     let pin = match &request {
         Request::Act { pin, .. }
         | Request::Approve { pin, .. }
+        | Request::Start { pin, .. }
         | Request::Reject { pin }
         | Request::Revoke { pin }
         | Request::Retire { pin } => pin,
@@ -412,6 +488,10 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
     if let Request::Revoke { .. } = request {
         if s.admitted {
             let _lease = store.lease(&s)?;
+            store.get(pin)?;
+            if s.starting() {
+                return start::settle(store, &s, true);
+            }
             return finish(store, &s, outcome(store, &s)?, true);
         }
         // Invalidate even a currently executing worker. Its compare-and-set
@@ -422,9 +502,10 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         next.pending = None;
         return store.save(&s, &mut next);
     }
-    let _lease = store.lease(&s)?;
+    let lease = store.lease(&s)?;
     store.get(pin)?;
     match request {
+        Request::Start { review, .. } => start::approve(store, &s, review, &lease),
         Request::Approve { review, .. } => approve(store, &s, review),
         Request::Reject { .. } if !s.admitted => finish(store, &s, Outcome::Refused, false),
         Request::Act { id, .. } if s.pending.is_none() && !s.fault && s.output.offers(id) => {
@@ -452,7 +533,7 @@ pub(super) fn request() -> Result<Value> {
         return Err("config");
     }
     let root = store::path(&config.state);
-    let approving = matches!(req, Request::Approve { .. });
+    let approving = matches!(req, Request::Approve { .. } | Request::Start { .. });
     match req {
         Request::Install {
             id,

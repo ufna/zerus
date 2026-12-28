@@ -112,7 +112,7 @@ fn verified(module: &[u8], sha256: &str) -> Result<()> {
 
 pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
     if matches!(args,[flag] if flag=="--help"||flag=="-h") {
-        return super::author::print_output("hgs extension resident --describe\nhgs extension resident < request.json\nLocal session service preview. See docs/resident-services.md. Review messages only in the desktop app.",true);
+        return super::author::print_output("hgs extension resident --describe\nhgs extension resident < request.json\nLocal session service preview. See docs/resident-services.md. Review messages and session starts only in the desktop app.",true);
     }
     const SUPPORTED: bool = cfg!(all(
         target_os = "linux",
@@ -127,6 +127,10 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
             "install":{"op":"install","id":"shift.desk","module":"shift.wasm","sha256":"<sha256>",
                 "target":{"name":"<local session>","sessionId":"<uuid>","runId":"<uuid>","conversationId":"<uuid>"},
                 "grants":{"session.observe/1":true,"session.send.review/1":true}},
+            "start":{"grant":"session.start.review/1","default":false,"event":"act while idle",
+                "intent":{"kind":"start","text":"Purpose for the reviewer only"},
+                "review":"Desktop confirmation for one blank local Codex in the source folder and account",
+                "result":"Receipt only. No initial message or access to the new session."},
             "discovery":"hgs extension service --describe"
         });
         return super::author::print_output(&spec.to_string(), true);

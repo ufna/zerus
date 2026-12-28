@@ -6,6 +6,7 @@ import { packages, validPackageId } from "./packages";
 import { serviceText, serviceViews, type Surface } from "./serviceViews";
 
 type Pin = { generation: string; revision: number };
+type Start = { folder: string; account: string; tag: string };
 export interface Resident {
   id: string;
   sha256: string;
@@ -15,17 +16,54 @@ export interface Resident {
   status: "waiting" | "paused" | "idle" | "busy" | "offline" | "fault";
   page: Surface;
   tab: Surface;
-  pending: { text: string; token: string } | null;
+  pending: { text: string; token: string; start?: Start } | null;
   admitted: boolean;
-  last: { outcome: "accepted" | "refused" | "unknown"; token: string } | null;
+  last: { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string } | null;
 }
-export type ResidentChange = { op: "act"; id: number } | { op: "approve" | "reject" | "revoke" };
+export type ResidentChange = { op: "act"; id: number } | { op: "approve" | "start" | "reject" | "revoke" };
 type Request = { op: "list" } | { op: "act"; pin: Pin; id: number } |
-  { op: "approve"; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
+  { op: "approve" | "start"; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
 type Issue = "unavailable" | "unknown" | "stale" | "busy" | "invalid";
 
 const uuid = (id: unknown) => typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
   && id !== "00000000-0000-0000-0000-000000000000";
+
+const invalidPart = (part: string) => !part || part === "." || part === "..";
+
+function sessionName(value: unknown) {
+  const name = serviceText(value, 256);
+  if (name.includes("\\") || name.split("/").some(invalidPart)) throw Error("invalid");
+  return name;
+}
+
+// A malformed start must never fall back to a message. Keep only the fields
+// the person can review. The native host owns the exact directory identity.
+function proposal(pending: Resident["pending"], source: string): Resident["pending"] {
+  if (!pending) return null;
+  const { token } = pending;
+  const text = serviceText(pending.text, 512);
+  if (!("start" in pending)) return { token, text };
+  const start = pending.start;
+  if (!source.startsWith("codex/") || !start || typeof start !== "object"
+    || Array.isArray(start) || start.tag !== `service-${token}`)
+    throw Error("invalid");
+  const folder = serviceText(start.folder, 1024);
+  const account = serviceText(start.account, 128);
+  if (!folder.startsWith("/") || (folder !== "/" && folder.slice(1).split("/").some(invalidPart))
+    || account.startsWith("-")) throw Error("invalid");
+  return { token, text, start: { folder, account, tag: start.tag } };
+}
+
+function receipt(last: Resident["last"]): Resident["last"] {
+  if (!last) return null;
+  const { token, outcome } = last;
+  if (!("start" in last) && !("session" in last)) return { token, outcome };
+  if (last.start !== true) throw Error("invalid");
+  if (!("session" in last)) return { token, outcome, start: true };
+  const session = sessionName(last.session);
+  if (outcome !== "accepted" || !session.startsWith("codex/")) throw Error("invalid");
+  return { token, outcome, start: true, session };
+}
 
 export function residentEntries(value: unknown): Resident[] {
   const { entries } = value as { entries: Resident[] };
@@ -36,7 +74,6 @@ export function residentEntries(value: unknown): Resident[] {
       || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)
       || typeof enabled !== "boolean" || !uuid(pin.generation) || seen.has(pin.generation)
       || !Number.isSafeInteger(pin.revision) || pin.revision < 1
-      || typeof target.name !== "string" || target.name.includes("\\") || target.name.split("/").some(part => !part || part === "." || part === "..")
       || !uuid(target.sessionId) || !uuid(target.runId) || !uuid(target.conversationId)
       || !["waiting", "paused", "idle", "busy", "offline", "fault"].includes(status)
       || (!enabled && (status !== "fault" || pending !== null))
@@ -48,10 +85,10 @@ export function residentEntries(value: unknown): Resident[] {
     return {
       id, sha256, enabled, status, admitted,
       pin: { generation: pin.generation, revision: pin.revision },
-      target: { name: serviceText(target.name, 256), sessionId, runId, conversationId },
+      target: { name: sessionName(target.name), sessionId, runId, conversationId },
       ...serviceViews(page, tab),
-      pending: pending && { text: serviceText(pending.text, 512), token: pending.token },
-      last: last && { outcome: last.outcome, token: last.token },
+      pending: proposal(pending, target.name),
+      last: receipt(last),
     };
   });
 }
@@ -64,7 +101,8 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   if (change.op === "revoke") return { op: "revoke", pin };
   if (admitted || last?.outcome === "unknown" || status === "fault" || status === "paused") return;
   if (change.op === "reject" && pending) return { op: "reject", pin };
-  if (change.op === "approve" && pending && status === "idle") return { op: "approve", pin, token: pending.token };
+  if (pending && status === "idle" && change.op === (pending.start ? "start" : "approve"))
+    return { op: change.op, pin, token: pending.token };
   if (change.op === "act" && !pending && view.actions.some(a => a.id === change.id))
     return { op: "act", pin, id: change.id };
 }

@@ -95,8 +95,8 @@ A distinct extension principal checks the approved text and destination
 under the installation lease. Only the installed desktop can confirm a
 proposal. The ordinary input writer checks the exact run, readiness and
 queue again. An uncertain original cannot be resent. No guest operation
-routes through CLI commands, a person's authority, or an owner-approved
-question route. The guest cannot read the fleet, run a native helper,
+can supply a CLI command or use person-only task actions or an
+owner-approved question route. The guest cannot read the fleet, run a native helper,
 or access the bundled Tasks or Teams modules.
 
 [The service trial](../tests/test_resident_service.py) uses a scripted
@@ -184,9 +184,14 @@ that names a session ID cannot resolve to a different session through a
 reused label. After a lost reply the service only observes that launch ID.
 It never acquires another spawn permit from the journal.
 
-This tests two internal consumers. External packages still lack authority
-to launch, stop a turn or lease a working folder. Each needs a scoped grant,
-independent qualification and native review before release.
+The [Session Starter guest](../examples/session-starter) exercises a narrow
+creation grant without linking either product. It supplies a purpose only
+on an explicit action. The resident host binds the source run, account and
+live working directory, reserves a separate launch ID and uses the existing
+original-child runner and launch reader. Only the desktop can authorize a
+single blank session. Recovery observes that ID without another spawn.
+The guest receives no session handle. Selecting another folder, leasing a
+checkout and stopping a turn remain separate design and qualification work.
 
 ### Operations to prove
 
@@ -201,7 +206,7 @@ clients demonstrate a shared need.
 | --- | --- | --- |
 | Trial | Observe a session | Explicit read scope, selected conversation and run, redacted state, cursor and gap signal. No transcript by default. |
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |
-| Later | Start a session | Separate creation grant and confirmation of account, folder and launch options. Pin launch ID, return the actual session reference or an unresolved launch. |
+| Linux trial | Start a session | `session.start.review/1` permits a reviewed blank local Codex in the source folder and account. The host shows the observed session name or an unresolved outcome. |
 | Later | Stop a turn | Separate confirmation for that run and turn. Record acknowledgement and observed exit separately. Never infer that its processes have exited. |
 | Later | Use a working folder | Explicit lease bound to verified checkout ownership and lifetime. Release does not imply removal. Keep drafts and existing worktree protections. |
 
