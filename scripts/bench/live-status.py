@@ -371,7 +371,7 @@ def background_load(fixture, runs, journal, interval_ms):
         raise RuntimeError("Missing background tool cycles")
 
 
-def transitions(args, fixture, names, times, after_group=None, before_group=None, journal=None):
+def transitions(args, fixture, names, times, after_group=None, before_group=None, journal=None, copy_worker=None):
     tool_paths = [(binding_file(fixture.root / "state", name, row), row["run_id"])
                   for name, row in names.items()] if args.tool_events else []
     if args.journal and journal is None:
@@ -391,6 +391,10 @@ def transitions(args, fixture, names, times, after_group=None, before_group=None
                 command.append(";")
             command.extend(["send-keys", "-t", "=" + name + ":", action, "Enter"])
         stall = i == 2 and args.hold_publisher_ms
+        if copy_worker is not None and activity == "idle":
+            generation = start_snapshot_copy(fixture.root, copy_worker)
+            if args.verbose:
+                print("copy", i, generation, flush=True)
         if before_group:
             before_group(i)
         with contextlib.ExitStack() as locks:
@@ -434,7 +438,7 @@ def index_position(fixture, runs, activity, accounting=None, stamps=None):
                               [binding["session_id"] for binding in runs.values()]).fetchall()
             if len(rows) == len(runs) and {row[2:4] for row in rows} == {
                     (binding["run_id"], activity) for binding in runs.values()}:
-                # All peers can be idle in an older cut while their last
+                # All runs can be idle in an older cut while their last
                 # start/finish cycle is still waiting for publication.
                 if stamps and any(not row[6] or json.loads(row[6]) != stamps[row[2]] for row in rows):
                     return
@@ -447,6 +451,31 @@ def index_position(fixture, runs, activity, accounting=None, stamps=None):
                 return generation, revision, accounting(cut)
 
         return wait_for(published, [])
+
+
+def start_snapshot_copy(root, worker):
+    """Replace 40 synthetic records unchanged, exceeding the 32-key point limit."""
+    state = root / "state"
+    path = state / "listing-metadata/certified/index.sqlite3"
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        # Never overlap a previous copy. Each poll finishes its read before
+        # sleeping, and the connection closes before dispatching real hooks.
+        prior = wait_for(lambda: db.execute(
+            "SELECT serial FROM meta WHERE id=1 AND ready=1 AND NOT EXISTS(SELECT 1 FROM scan)"
+        ).fetchone(), [worker])[0]
+        with tempfile.TemporaryDirectory(dir=root) as staged:
+            for n in range(40):
+                name = f"codex/project-{n%100:03}/session-{n:05}"
+                source = state / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+                copy = Path(staged) / source.name
+                copy.write_bytes(source.read_bytes())
+                copy.chmod(0o600)
+            for copy in sorted(Path(staged).iterdir()):
+                os.replace(copy, state / copy.name)
+        return wait_for(lambda: db.execute(
+            "SELECT generation FROM scan WHERE id=1 AND generation>? AND base>0 AND phase=6 AND after_key<>''",
+            (prior,),
+        ).fetchone(), [worker])[0]
 
 
 def accounting_delta(before, after):
@@ -816,7 +845,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             calls.write_bytes(b"")
         if args.stages and "last_refresh" not in before:
             raise RuntimeError("This Watch build does not report refresh stages")
-        if (args.during_walk or args.start_during_walk) and "walk" not in before:
+        if (args.during_walk or args.start_during_walk or args.during_copy) and "walk" not in before:
             raise RuntimeError("This Watch build does not report walk dispatch")
         if args.idle_before or args.idle_after:
             active = process_cpu(watch.process)
@@ -944,7 +973,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                 others = {name: binding for name, binding in runs.items() if name != focus}
                 journal = HookJournal(fixture.root / "state/events.sqlite3", foreground, True)
                 load_stats = load.enter_context(background_load(fixture, others, journal, args.background_ms))
-            for i, activity, status, start in transitions(args, fixture, foreground, times, callback, gate, journal):
+            for i, activity, status, start in transitions(args, fixture, foreground, times, callback, gate, journal,
+                                                          copy_worker=worker if args.during_copy else None):
                 # Large rosters can deliver their first delta only after the
                 # walk, when the old cursor is already gone. Raise the floor
                 # as soon as the first group publishes, off the delivery path.
@@ -995,7 +1025,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             cpu["tmux_clients"] = dict(grouped=clients.count(b"b"), single=clients.count(b"s"),
                                        other=clients.count(b"o"))
         stamps = None
-        if peers:
+        if peers or args.during_copy:
             paths = [(binding_file(fixture.root / "state", k, v), v["run_id"]) for k, v in runs.items()]
             verify_tools(paths, "idle", args.events)
             stamps = {run_id: binding_stamp(path.stat()) for path, run_id in paths}
@@ -1021,7 +1051,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             if "walk" in settled:
                 cpu["last_walk_accepted"] = settled["walk"]["accepted"]
                 cpu["after_retries"] = final["publication_retries"] - counters["publication_retries"]
-                if args.start_during_walk and not cpu["last_walk_accepted"]:
+                if (args.start_during_walk or args.during_copy) and not cpu["last_walk_accepted"]:
                     raise RuntimeError("No accepted replacement by the end of the quiet interval")
                 if args.revision_gap and not any(final[k].get("revision_gap", 0) > before["counts"][k].get("revision_gap", 0)
                                                      for k in ("scheduled", "coalesced")):
@@ -1035,7 +1065,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                               walk_work=work, replacements=replacements,
                               publishers=publishers.totals if publishers else None,
                               unrelated_writes=writes, background=load_stats,
-                              host_pressure=host_pressure, delay_first_list_ms=args.delay_first_list_ms,
+                              host_pressure=host_pressure, copy_starts=len(samples) // 2 if args.during_copy else 0,
+                              delay_first_list_ms=args.delay_first_list_ms,
                               hold_publisher_ms=args.hold_publisher_ms, hold_state_ms=args.hold_state_ms,
                               idle_before=args.idle_before,
                               cumulative_ms=elapsed_ms(report, before), late_rows=late_rows,
@@ -1113,7 +1144,7 @@ def frame_times(event, seq, expected, status, start, catalog):
     return sample
 
 
-def measure(args, fixture, runs, db, service, reports, accounting):
+def measure(args, fixture, runs, db, service, reports, accounting, worker):
     # Keep one fixed badge for frame timing. Check every other live key
     # independently in the service, even when it is outside the viewport.
     name = next(reversed(runs))
@@ -1198,7 +1229,8 @@ def measure(args, fixture, runs, db, service, reports, accounting):
             peers = {k: v for k, v in runs.items() if k != name}
             journal = HookJournal(state / "events.sqlite3", foreground, True)
             load_stats = active.enter_context(background_load(fixture, peers, journal, args.background_ms))
-        for i, activity, status, start in transitions(args, fixture, foreground, times, finish, journal=journal):
+        for i, activity, status, start in transitions(args, fixture, foreground, times, finish, journal=journal,
+                                                      copy_worker=worker if args.during_copy else None):
             def recorded():
                 with binding_path.open("rb") as stream:
                     record = json.load(stream)
@@ -1241,7 +1273,7 @@ def measure(args, fixture, runs, db, service, reports, accounting):
             samples.append(sample)
         active.close()
         stamps = None
-        if args.background_ms:
+        if args.background_ms or args.during_copy:
             wait_for(lambda: complete("idle"), children)
             paths = [(binding_file(state, k, v), v["run_id"]) for k, v in runs.items()]
             verify_tools(paths, "idle", args.events)
@@ -1252,6 +1284,7 @@ def measure(args, fixture, runs, db, service, reports, accounting):
         print(json.dumps(dict(platform=sys.platform, gui=bool(gui), jitter=args.jitter, live=len(keys), saved=args.saved,
                               other_terminals=args.other_terminals, canonical_saved=args.canonical_saved,
                               events=len(samples), background=load_stats,
+                              copy_starts=len(samples) // 2 if args.during_copy else 0,
                               tool_events=args.tool_events, tool_exits=args.tool_exits, hook_locks=args.hook_locks,
                               selected=args.select, batch_samples=sum("decode" in sample for sample in samples),
                               history_events=args.history_events,
@@ -1260,7 +1293,7 @@ def measure(args, fixture, runs, db, service, reports, accounting):
                               ms=times)), flush=True)
 
 
-def desktop(args, fixture, runs, accounting=None):
+def desktop(args, fixture, runs, accounting=None, worker=None):
     profile = {"ZERUS_DESKTOP_LIVE_PROFILE": runs[next(reversed(runs))]["run_id"]} if args.stages else {}
     with process(fixture, [args.hgs, "desktop", "serve", "--background"], **profile) as (service, reports):
         def ready():
@@ -1269,7 +1302,7 @@ def desktop(args, fixture, runs, accounting=None):
         wait_for(ready, [service])
         path = fixture.root / "state/desktop/state.sqlite3"
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            measure(args, fixture, runs, db, service, reports, accounting)
+            measure(args, fixture, runs, db, service, reports, accounting, worker)
 
 
 def main():
@@ -1298,6 +1331,8 @@ def main():
     walks.add_argument("--paused-burst", action="store_true",
                        help="Pause only the private Watch child until the final group publishes.")
     walks.add_argument("--during-walk", action="store_true", help="Start each group during an indexed replacement walk.")
+    walks.add_argument("--during-copy", action="store_true",
+                       help="Dispatch each Ready group after observing a new snapshot copy in the private worker.")
     walks.add_argument("--start-during-walk", action="store_true",
                        help="Start a burst during one replacement and check recovery after idle.")
     parser.add_argument("--revision-gap", action="store_true",
@@ -1359,6 +1394,10 @@ def main():
         parser.error("--during-walk requires --watch-only --stages --journal")
     if args.start_during_walk and not (args.watch_only and args.stages and args.journal and args.idle_after):
         parser.error("--start-during-walk requires --watch-only --stages --journal --idle-after")
+    if args.during_copy and not (args.tool_exits and args.count_clones and (not args.watch_only or args.idle_after)
+                                 and args.saved >= 1000 and not args.background_ms and args.events % 2 == 0):
+        parser.error("--during-copy requires --tool-exits --count-clones, at least 1000 saved sessions, "
+                     "even groups, no background traffic and --idle-after in Watch-only mode")
     if args.revision_gap and not (args.start_during_walk and args.events >= 2):
         parser.error("--revision-gap requires --start-during-walk and at least two groups")
     if args.paused_burst and not (sys.platform in ("linux", "darwin") and args.watch_only and args.tool_exits
@@ -1460,7 +1499,7 @@ def main():
 
                 if args.watch_only:
                     return watch_only(args, fixture, runs, counters, worker)
-                return desktop(args, fixture, runs, counters)
+                return desktop(args, fixture, runs, counters, worker)
         fixture.hgs("listing-index", "enable", "--json")
         if args.watch_only:
             return watch_only(args, fixture, runs)

@@ -613,7 +613,7 @@ impl ListingPace {
         let urgent = indexed && !self.spent && self.cost >= Duration::from_secs(1)
             && matches!(cause, "global_inputs" | "point_interval" | "point_slot" | "point_pending"
                 | "revision_tombstone" | "revision_gap" | "row_refresh_unavailable"
-                | "publication_pending");
+                | "publication_pending" | "mixed_saved");
         let gap = if urgent { LISTING_GAP } else { self.interval() };
         at.max(started + gap)
     }
@@ -2495,10 +2495,40 @@ impl<'a> Watch<'a> {
         })
     }
 
+    // A terminal read of a mixed batch will fail on the saved names.
+    // Only Complete and Checked rosters classify every non-live slot
+    // as saved. Never split ambiguous names or displace another check.
+    fn schedule_mixed_batch(&mut self, now: Instant, names: &BTreeSet<String>) -> bool {
+        if !(2..=256).contains(&names.len()) || !self.listed || self.refresh_due.is_some()
+            || !self.stale.is_empty() || self.stale_native || self.probe_due.is_some()
+            || (self.listing_due.is_some() && !self.publication_walk_only && self.publication_retry_until.is_none())
+        {
+            return false;
+        }
+        let Some(live) = self.settled_live_subset() else { return false };
+        let mut active = 0;
+        for name in names {
+            let Some([index]) = self.by_name.get(name).map(Vec::as_slice) else { return false };
+            if live.binary_search(index).is_ok() {
+                active += 1;
+            }
+        }
+        if active == 0 || active == names.len() {
+            return false;
+        }
+        // Require the replacement even if the live read succeeds.
+        // Keep sampling through a publication wait without allowing
+        // new activity to postpone this replacement.
+        self.schedule(now + DEBOUNCE, "mixed_saved");
+        self.publication_walk_only = true;
+        self.probe_live_subset(now, true);
+        true
+    }
+
     fn finish_catalog_pulse(&mut self, now: Instant, whole: Option<&'static str>, names: BTreeSet<String>) {
         if let Some(cause) = whole {
             self.schedule(now + DEBOUNCE, cause);
-        } else if !names.is_empty() {
+        } else if !names.is_empty() && (self.applied_cut.is_none() || !self.schedule_mixed_batch(now, &names)) {
             self.stale.extend(names);
             // A pulse already coalesced these events. A periodic check
             // can already be queued when the publication catches up.

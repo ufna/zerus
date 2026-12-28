@@ -13,14 +13,46 @@ const COVERAGE_LEASE: &str = "certified-worker.lock";
 const ATTEMPT: &str = "certified-attempt.json";
 const CENSUS_BURST: Duration = Duration::from_millis(12);
 
-// A hook already holding the state lock can be waiting behind the
-// certified worker at writer.lock. After losing that gate, let a burst
-// of state writers finish before competing for it again. Never wait
-// inside the gate or take a snapshot from this scheduling hint.
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-fn yield_to_writers(root: &Path) {
-    let until = Instant::now() + Duration::from_millis(160);
+// The worker can retake the gate ahead of a publisher retrying at
+// 2 ms intervals under the state lock. On Linux this happens during
+// snapshot copies. On macOS recovery scans can also monopolize the
+// gate. Keep the longer macOS pause when the worker itself lost it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn writer_turn(stats: &repair::Stats) -> Option<Duration> {
+    #[cfg(any(target_os = "macos", test))]
+    if stats.publisher_busy {
+        return Some(Duration::from_millis(160));
+    }
+    let productive = if cfg!(target_os = "macos") { stats.entries != 0 } else { stats.cloned_rows != 0 };
+    (productive && !stats.done).then_some(Duration::from_millis(20))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn yield_to_writers(root: &Path, stats: &repair::Stats) {
+    let Some(budget) = writer_turn(stats) else { return };
+    // The step has released its writer gate. Never take a snapshot or
+    // change the next admission decision based on this scheduling hint.
+    let until = Instant::now() + budget;
     drop(storage::existing_lock_until(&root.join(".lock"), until));
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn only_unfinished_work_that_competes_with_publishers_offers_a_short_turn() {
+    let mut step = repair::Stats::default();
+    assert_eq!(writer_turn(&step), None);
+    let short = Duration::from_millis(20);
+    step.entries = 128;
+    step.rows = 128;
+    assert_eq!(writer_turn(&step), cfg!(target_os = "macos").then_some(short));
+    step.cloned_rows = 128;
+    assert_eq!(writer_turn(&step), Some(short));
+    step.done = true;
+    assert_eq!(writer_turn(&step), None);
+    step.complete = true;
+    assert_eq!(writer_turn(&step), None);
+    let busy = repair::Stats { publisher_busy: true, ..Default::default() };
+    assert_eq!(writer_turn(&busy), Some(Duration::from_millis(160)));
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
@@ -29,16 +61,21 @@ fn writer_yield_is_bounded_and_neither_creates_nor_keeps_the_state_lock() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let path = root.join(".lock");
-    yield_to_writers(&root);
+    let busy = repair::Stats { publisher_busy: true, ..Default::default() };
+    yield_to_writers(&root, &busy);
     assert!(!path.exists());
     let writer = storage::lock_until(&path, Instant::now()).unwrap().unwrap();
+    let copy = repair::Stats { entries: 1, cloned_rows: 1, ..Default::default() };
     let start = Instant::now();
-    yield_to_writers(&root);
+    yield_to_writers(&root, &copy);
+    assert!(start.elapsed() >= writer_turn(&copy).unwrap());
+    let start = Instant::now();
+    yield_to_writers(&root, &busy);
     let elapsed = start.elapsed();
     assert!(elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2), "{elapsed:?}");
     assert!(storage::existing_lock_until(&path, Instant::now()).unwrap().is_none());
     drop(writer);
-    yield_to_writers(&root);
+    yield_to_writers(&root, &busy);
     assert!(storage::existing_lock_until(&path, Instant::now()).unwrap().is_some());
 }
 
@@ -295,10 +332,8 @@ pub(in crate::state) fn entry() -> Result<i32> {
             empty_cache = false;
             match repair::background_with_hint(&root.path, index, &mut work, skip_seeds) {
                 Ok(stats) => {
-                    #[cfg(target_os = "macos")]
-                    if stats.publisher_busy {
-                        yield_to_writers(&root.path);
-                    }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    yield_to_writers(&root.path, &stats);
                     #[cfg(target_os = "macos")]
                     if !stats.complete || stats.published_cut.is_some() || stats.wal_busy {
                         active = Instant::now();

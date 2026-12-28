@@ -141,6 +141,62 @@ fn live_admission_requires_a_lone_retry_and_recent_activity_on_a_delivered_roste
 }
 
 #[test]
+fn mixed_updates_sample_only_live_rows_and_keep_the_required_replacement() {
+    held_walk_with(33, |watch, _| {
+        let start = watch.listed_at.unwrap();
+        let now = start + Duration::from_secs(2);
+        let name = |i: usize| watch.rows[i].1["name"].as_str().unwrap().to_owned();
+        let names = BTreeSet::from([name(1), name(32)]);
+        let expected = (0..32).map(name).collect::<BTreeSet<_>>();
+        watch.catalog_job = None;
+        watch.live_subset = Some(catalog::LiveSubset::Checked((0..32).collect(), Default::default()));
+        watch.listing_pace.cost = Duration::from_secs(1);
+        watch.listing_pace.spent = true;
+        watch.schedule(now, "publication_pending");
+        watch.publication_retry_until = Some(now + FULL);
+        let due = watch.listing_due.unwrap();
+        assert!(due > now);
+        assert!(watch.schedule_mixed_batch(now, &names));
+        assert_eq!(watch.stale, expected);
+        assert_eq!(watch.refresh_deadline(), Some(now));
+        assert_eq!(watch.publication_retry_until, None);
+        assert_eq!(watch.live_retry_policy(Some("revision_unready")), (true, Duration::ZERO));
+        watch.defer_live_retry(due - PULSE);
+        assert_eq!(watch.listing_due, Some(due));
+        assert_eq!((watch.source_revision, watch.journal_max), (51, 72));
+        watch.schedule(now, "global_inputs");
+        assert_eq!(watch.live_retry_policy(Some("revision_unready")), (false, Duration::ZERO));
+    });
+}
+
+#[test]
+fn mixed_updates_require_unambiguous_coverage_and_no_conflicting_work() {
+    held_walk_with(4, |watch, _| {
+        let now = Instant::now();
+        let names: Vec<_> = watch.rows.iter().map(|(_, r)| r["name"].as_str().unwrap().to_owned()).collect();
+        let pair = |i: usize, j: usize| BTreeSet::from([names[i].clone(), names[j].clone()]);
+        let mixed = pair(0, 3);
+        watch.catalog_job = None;
+        watch.live_subset = Some(catalog::LiveSubset::Mixed(vec![0, 1]));
+        assert!(!watch.schedule_mixed_batch(now, &mixed));
+        watch.live_subset = Some(catalog::LiveSubset::Complete(vec![0, 1]));
+        assert!(!watch.schedule_mixed_batch(now, &pair(0, 1)));
+        assert!(!watch.schedule_mixed_batch(now, &pair(2, 3)));
+        watch.by_name.get_mut(&names[3]).unwrap().push(2);
+        assert!(!watch.schedule_mixed_batch(now, &mixed));
+        watch.by_name.get_mut(&names[3]).unwrap().pop();
+        watch.probe_due = Some(Probe::All);
+        assert!(!watch.schedule_mixed_batch(now, &mixed));
+        watch.probe_due = None;
+        assert_eq!(watch.listing_due, None);
+        watch.schedule(now, "revision_tombstone");
+        assert!(!watch.schedule_mixed_batch(now, &mixed));
+        assert!(watch.stale.is_empty());
+        assert!(!watch.publication_walk_only);
+    });
+}
+
+#[test]
 fn pending_saved_publication_allows_live_reads_without_delaying_the_walk() {
     held_walk_with(32, |watch, _| {
         let start = watch.listed_at.unwrap();
