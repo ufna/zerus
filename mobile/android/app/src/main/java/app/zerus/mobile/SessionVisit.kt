@@ -15,6 +15,14 @@ internal class SessionVisit private constructor(private val session: String, pri
         }
     }
 
+    enum class Start { Wait, Unpaired, Refresh }
+
+    fun start(ready: Boolean, paired: Boolean, demo: Boolean): Start = when {
+        !ready -> Start.Wait
+        demo || !paired -> Start.Unpaired
+        else -> Start.Refresh
+    }
+
     fun resolve(sessions: List<Session>, machines: List<Machine>): Session? =
         sessions.asSequence().filter { item ->
             val t = item.target
@@ -28,3 +36,8 @@ internal class SessionVisit private constructor(private val session: String, pri
             digest.take(16).joinToString("") { "%02x".format(it) } == fingerprint
         }.singleOrNull()
 }
+
+// A machines or accounts request already in flight cannot resolve a session.
+// The catalog gate rechecks this value when it releases that request.
+internal fun visitCatalogView(visit: SessionVisit?, ready: Boolean, tab: String): String =
+    if (visit != null && ready) "sessions" else tab

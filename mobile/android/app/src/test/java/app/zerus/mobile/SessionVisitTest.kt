@@ -22,6 +22,22 @@ class SessionVisitTest {
         for (t in listOf(target.copy(conversation="cleared"),target.copy(sessionId="other"),target.copy(agentId="child"),target.copy(archiveId="archived")))
             assertNull(link.resolve(listOf(row.copy(target=t)),listOf(machine)))
     }
+    @Test fun coldStartWaitsForPrivateStorageBeforeCheckingPairing() {
+        val link = SessionVisit.parse(url)!!
+        assertEquals(SessionVisit.Start.Wait, link.start(ready=false, paired=false, demo=false))
+        assertEquals(SessionVisit.Start.Wait, link.start(ready=false, paired=true, demo=false))
+        assertEquals(SessionVisit.Start.Refresh, link.start(ready=true, paired=true, demo=false))
+        assertEquals(SessionVisit.Start.Unpaired, link.start(ready=true, paired=false, demo=false))
+        assertEquals(SessionVisit.Start.Unpaired, link.start(ready=true, paired=true, demo=true))
+    }
+    @Test fun aVisitRequestsSessionsAfterAnyOtherTabFinishes() {
+        val link = SessionVisit.parse(url)!!
+        for (tab in listOf("accounts", "machines", "projects", "all")) {
+            assertEquals(tab, visitCatalogView(link, false, tab))
+            assertEquals("sessions", visitCatalogView(link, true, tab))
+            assertEquals(tab, visitCatalogView(null, true, tab))
+        }
+    }
     @Test fun rejectsExtraDirectives() {
         for (suffix in listOf("?send=x","#fragment","/run","\n")) assertNull(SessionVisit.parse(url+suffix))
     }
