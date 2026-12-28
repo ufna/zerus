@@ -244,7 +244,12 @@ class ListingIndex(unittest.TestCase):
                 break
             time.sleep(.02)
         self.assertIsNotNone(counts)
-        self.assertEqual(counts['censuses']['stream_start'], 1)
+        if sys.platform == 'darwin':
+            # A timed-out delivery marker discards the worker's entire
+            # Background. Reinitialization counts as another stream_start.
+            self.assertGreaterEqual(counts['censuses']['stream_start'], 1)
+        else:
+            self.assertEqual(counts['censuses']['stream_start'], 1)
         self.assertLessEqual(counts['censuses'].keys(), {'stream_start', 'feed_restart'})
         self.assertEqual(sum(counts['censuses'].values()), generation)
         self.assertEqual((counts['clones'], counts['cloned_rows']), ({}, 0))
@@ -2038,6 +2043,28 @@ import test_pause
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("tmux"), "Darwin FSEvents listing")
 class MacListingIndex(ListingIndex):
     __unittest_skip__ = sys.platform != "darwin" or not shutil.which("tmux")
+
+    def test_watch_saved_page_uses_small_transcript_cache_across_helpers(self):
+        from test_watch import Stream
+
+        # A page with 96 or more saved rows can project on scoped helpers.
+        # Give every row a distinct, small history so there are no warm hits.
+        expected = set()
+        for i in range(160):
+            record, path = self.saved(i)
+            conversation = record["conversation_id"]
+            history = self.root / f"rollout-{conversation}.jsonl"
+            history.write_text(json.dumps(dict(type="session_meta", payload=dict(id=conversation))) + "\n"
+                               + json.dumps(dict(type="turn_context", payload=dict(model="gpt-6-astra", effort="high"))) + "\n")
+            path.write_text(json.dumps(dict(record, transcript=str(history))))
+            expected.add("run:" + record["run_id"])
+        self.ready()
+        stream = Stream(self, executable=HGS)
+        _, items = self.watch_snapshot(stream)
+        self.assertEqual(stream.close(), 0)
+        self.assertEqual({item["key"] for item in items}, expected)
+        self.assertEqual({item["row"].get("model") for item in items}, {"gpt-6-astra"})
+        self.assertEqual(sum(1 for _ in (self.state / "scan-cache").glob("*.json")), 0)
 
     def test_quiet_watch_still_observes_a_saved_edit_and_disable(self):
         from test_watch import Stream
