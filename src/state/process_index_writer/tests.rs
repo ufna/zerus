@@ -740,10 +740,11 @@ fn matching_binding_with_a_stale_revision_witness_still_reports_a_gap() {
 fn identity_verification_keeps_the_live_owner_lock() {
     let root = Root::new();
     let owner = Owner::open(root.path()).unwrap();
-    owner.auxiliary.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let db = Connection::open(cache_path(root.path()).unwrap()).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
     owner.verify().unwrap();
     assert!(crate::sqlite_file::foreign_lock_refused(
         &cache_path(root.path()).unwrap()
     ));
-    owner.auxiliary.execute_batch("ROLLBACK").unwrap();
+    db.execute_batch("ROLLBACK").unwrap();
 }

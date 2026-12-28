@@ -58,6 +58,132 @@ fn fixture() -> (TempDir, Store) {
     let db = Connection::open(tmp.path().join("index.sqlite3")).unwrap();
     (tmp, Store::create(db, scope()).unwrap())
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn native_locations_use_the_store_without_retaining_a_cursor_or_rewriting_stable_rows() {
+    let (tmp, mut store) = fixture();
+    store.init_native_locations().unwrap();
+    let original = store.stamp().unwrap();
+    for i in 1..=129 {
+        store
+            .note_native_location(&source(i), "root/test.json")
+            .unwrap();
+    }
+    let changes = store.db.total_changes();
+    store
+        .note_native_location(&source(1), "root/test.json")
+        .unwrap();
+    assert_eq!(store.db.total_changes(), changes);
+    let first = store.native_locations_after("").unwrap();
+    assert_eq!(first.len(), 128);
+    let after = &first.last().unwrap().0;
+    let peer = Connection::open(tmp.path().join("index.sqlite3")).unwrap();
+    peer.busy_timeout(Duration::ZERO).unwrap();
+    peer.execute_batch("BEGIN EXCLUSIVE; ROLLBACK").unwrap();
+    store
+        .note_native_location(&source(129), "bindings/moved.json")
+        .unwrap();
+    assert_eq!(
+        store.native_locations_after(after).unwrap(),
+        vec![(
+            source(129).encoded().unwrap(),
+            Some("bindings/moved.json".into())
+        )]
+    );
+    assert_eq!(store.stamp().unwrap(), original);
+    publish(&mut store, &change(1, 0));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn failed_location_write_restores_store_timeout_and_cannot_join_an_intent() {
+    let (tmp, mut store) = fixture();
+    store.init_native_locations().unwrap();
+    let peer = Connection::open(tmp.path().join("index.sqlite3")).unwrap();
+    peer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(
+        store
+            .note_native_location(&source(1), "root/test.json")
+            .is_err()
+    );
+    assert!(store.db.is_autocommit());
+    let timeout: u64 = store
+        .db
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(Duration::from_millis(timeout), STORE_WAIT);
+    peer.execute_batch("ROLLBACK").unwrap();
+    store.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(
+        store
+            .note_native_location(&source(2), "root/other.json")
+            .is_err()
+    );
+    assert!(!store.db.is_autocommit());
+    store.db.execute_batch("COMMIT").unwrap();
+    assert!(store.native_locations_after("").unwrap().is_empty());
+    publish(&mut store, &change(1, 0));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn native_write_base_checks_pending_changes_and_epoch_then_releases_the_snapshot() {
+    let (tmp, mut store) = fixture();
+    let key = source(1);
+    let epoch = store.stamp().unwrap().epoch;
+    assert_eq!(
+        store.native_write_base(&key).unwrap(),
+        (None, false, epoch.clone())
+    );
+    let ticket = store.reserve(&change(1, 0)).unwrap();
+    assert_eq!(
+        store.native_write_base(&key).unwrap(),
+        (None, true, epoch.clone())
+    );
+    store.settle(&ticket).unwrap();
+    let saved = store.current_source(&key).unwrap();
+    assert!(saved.is_some());
+    let _other = store.reserve(&change(2, 0)).unwrap();
+    assert_eq!(
+        store.native_write_base(&key).unwrap(),
+        (saved.clone(), false, epoch.clone())
+    );
+    let _ticket = store.reserve(&change(1, 1)).unwrap();
+    assert_eq!(store.native_write_base(&key).unwrap(), (saved, true, epoch));
+    let peer = Connection::open(tmp.path().join("index.sqlite3")).unwrap();
+    peer.busy_timeout(Duration::ZERO).unwrap();
+    peer.execute_batch("BEGIN EXCLUSIVE; ROLLBACK").unwrap();
+    peer.execute("UPDATE process_changes SET body='{' WHERE settled=0", [])
+        .unwrap();
+    assert!(store.native_write_base(&key).is_err());
+    assert!(store.db.is_autocommit());
+    peer.execute(
+        "UPDATE process_meta SET epoch=?1",
+        [uuid::Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    assert!(store.native_write_base(&source(3)).is_err());
+    assert!(store.db.is_autocommit());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn malformed_locator_table_cannot_trigger_an_unindexed_lookup() {
+    let (_tmp, store) = fixture();
+    store
+        .db
+        .execute_batch("CREATE TABLE process_native_locations(source TEXT, location TEXT)")
+        .unwrap();
+    store.init_native_locations().unwrap();
+    assert!(
+        store
+            .note_native_location(&source(1), "root/test.json")
+            .is_err()
+    );
+    assert!(store.native_locations_after("").is_err());
+}
+
 fn publish(store: &mut Store, change: &Change) -> Ticket {
     let t = store.reserve(change).unwrap();
     store.settle(&t).unwrap();

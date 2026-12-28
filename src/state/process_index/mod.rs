@@ -6,6 +6,8 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod locations;
 mod model;
 pub(crate) mod pins;
 pub(crate) mod publishing;
@@ -15,6 +17,8 @@ pub(crate) use model::*;
 use schema::{ANCHOR, CHANGES, EDGES};
 #[cfg(test)]
 mod tests;
+const STORE_WAIT: Duration = Duration::from_millis(25);
+
 pub(crate) struct Store {
     db: Connection,
     scope: Scope,
@@ -154,7 +158,7 @@ impl Store {
             objects == 0,
             "Existing process index is never initialized/reset"
         );
-        db.busy_timeout(Duration::from_millis(25))?;
+        db.busy_timeout(STORE_WAIT)?;
         db.execute_batch("PRAGMA page_size=4096;")?;
         let page_size: u64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
         ensure!(page_size == 4096, "Unexpected process-index page size");
@@ -174,24 +178,21 @@ impl Store {
         Self::open(db, scope)
     }
     /// Existing data only; no DDL, path discovery, repairs or schema migration.
-    pub(crate) fn open(db: Connection, scope: Scope) -> Result<Self> {
+    pub(crate) fn open(mut db: Connection, scope: Scope) -> Result<Self> {
         scope.validate()?;
         ensure!(
             db.is_autocommit(),
             "Process index requires its own connection"
         );
-        db.busy_timeout(Duration::from_millis(25))?;
-        let (version,saved):(i64,Option<String>)=db.query_row("SELECT schema,CASE WHEN length(CAST(scope AS BLOB))<=4096 THEN scope ELSE NULL END FROM process_meta WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        ensure!(version == 1, "Unsupported process-index schema");
-        let saved: Scope = serde_json::from_str(&bounded(saved)?)?;
-        ensure!(
-            scope == saved,
-            "Process index belongs to another machine/configuration/boot"
-        );
-        let epoch = stamp(&db, &scope)?.epoch;
-        db.prepare(ANCHOR)?;
-        db.prepare(EDGES)?;
-        db.prepare(CHANGES)?;
+        db.busy_timeout(STORE_WAIT)?;
+        // Validate schema, scope, epoch and access paths against one
+        // snapshot. Release the read lock before returning to the owner.
+        let tx = db.transaction()?;
+        let epoch = stamp(&tx, &scope)?.epoch;
+        tx.prepare(ANCHOR)?;
+        tx.prepare(EDGES)?;
+        tx.prepare(CHANGES)?;
+        tx.commit()?;
         Ok(Self {
             db,
             scope,
@@ -411,6 +412,10 @@ impl Store {
             "Process-index epoch changed"
         );
         self.work.source_reads += 1;
+        self.read_snapshot(src)
+    }
+
+    fn read_snapshot(&self, src: &Source) -> Result<Option<Snapshot>> {
         source(&self.db, &src.encoded()?)?
             .map(|(revision, _, body)| {
                 let publication: Publication = serde_json::from_str(&body)?;
@@ -428,6 +433,10 @@ impl Store {
             verify(&self.db, &self.scope)? == self.epoch,
             "Process-index epoch changed"
         );
+        self.read_pending(src)
+    }
+
+    fn read_pending(&self, src: &Source) -> Result<Option<ChangeRow>> {
         let row: Option<(u64, Option<String>)> = self.db.query_row(
             "SELECT seq,CASE WHEN length(CAST(body AS BLOB))<=16384 THEN body ELSE NULL END FROM process_changes INDEXED BY process_pending_source WHERE source=?1 AND settled=0 LIMIT 1",
             [src.encoded()?], |r| Ok((r.get(0)?, r.get(1)?)),

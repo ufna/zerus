@@ -24,7 +24,6 @@ struct Files {
     epoch: String,
     folders: VecDeque<Folder>,
     pending: Option<(Arc<Directory>, String)>,
-    auxiliary: Rc<Connection>,
     gaps: usize,
     last_gap: Option<(Option<Source>, String)>,
 }
@@ -77,10 +76,6 @@ fn source_path(root: &Arc<Directory>, locator: &str) -> anyhow::Result<(Arc<Dire
     };
     Ok((directory, parts[1].into()))
 }
-fn note_location(db: &Connection, source: &Source, location: &str) -> anyhow::Result<()> {
-    db.execute("INSERT INTO process_native_locations VALUES(?1,?2) ON CONFLICT(source) DO UPDATE SET location=excluded.location",params![serde_json::to_string(source)?,location])?;
-    Ok(())
-}
 impl Files {
     fn new(owner: &Owner) -> anyhow::Result<Self> {
         let mut folders = VecDeque::new();
@@ -106,7 +101,6 @@ impl Files {
             epoch: owner.store.stamp()?.epoch,
             folders,
             pending: None,
-            auxiliary: owner.auxiliary.clone(),
             gaps: 0,
             last_gap: None,
         })
@@ -135,7 +129,7 @@ impl Files {
             kind: Kind::Native,
             key: pin.session.clone(),
         };
-        note_location(&self.auxiliary, &source, location)?;
+        store.note_native_location(&source, location)?;
         if let Some(pending) = store.pending_source(&source)? {
             let witness = &record[WITNESS]["witness"];
             let publication =
@@ -351,22 +345,7 @@ impl Background {
     }
     fn sweep(&mut self, until: Instant) -> anyhow::Result<Stats> {
         let mut stats = Stats::default();
-        let mut query=self.owner.auxiliary.prepare("SELECT substr(source,1,513),CASE WHEN length(CAST(location AS BLOB))<=256 THEN location ELSE NULL END FROM process_native_locations INDEXED BY sqlite_autoindex_process_native_locations_1 WHERE source>?1 ORDER BY source LIMIT 128")?;
-        let input = query.query_map([&self.after], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?;
-        let mut rows = Vec::new();
-        let mut bytes = 0;
-        for row in input {
-            let row = row?;
-            let size = row.0.len() + row.1.as_ref().map_or(0, String::len);
-            if bytes + size > index::PAGE_BYTES {
-                break;
-            }
-            bytes += size;
-            rows.push(row);
-        }
-        drop(query);
+        let rows = self.owner.store.native_locations_after(&self.after)?;
         if rows.is_empty() {
             self.phase = 2;
             return Ok(stats);
