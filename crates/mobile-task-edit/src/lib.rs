@@ -24,7 +24,7 @@ use zerus_mobile_endpoint::{
 use zerus_replica::{
     mobile_edit::{
         wire::{Command, Frame},
-        Baseline, Receipt,
+        Baseline, Edit, Receipt,
     },
     phone::WireUpdate,
     Inventory, ProjectStore,
@@ -303,6 +303,20 @@ fn perform(
                 frame.body.clone()
             };
             let manifest = frame.manifest(&body)?;
+            // A team key can arrive after qualification without changing the
+            // target. Only the Tasks writer can release the team's live node.
+            if manifest
+                .edits
+                .iter()
+                .any(|edit| matches!(edit, Edit::Target { .. }))
+                && (current.team()?.is_some()
+                    || current.team_invalid()
+                    || current.team_review_link()?.is_some())
+            {
+                return Err(fail(
+                    "Change this team task's target in Zerus on the computer. Your draft was kept.",
+                ));
+            }
             let mut candidate = manifest
                 .candidate(
                     &current,

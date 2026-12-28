@@ -262,7 +262,7 @@ pub(super) fn execute(config: &Config, action: &str, args: &[String]) -> Result<
     // The catalog and the project's lock within that budget too (#1519
     // review, zerus-9gzdp): a held lock refuses as busy, never waits on.
     let (machines, projects) = super::entry_until(config, deadline)?;
-    if super::teams::actor(config, &machines, args, false, false)? != Actor::Person {
+    if super::assignments::actor(config, &machines, args, false, false)? != Actor::Person {
         return Err(fail(
             "task start plans are for the person's explicit desktop Start",
         ));
@@ -272,7 +272,7 @@ pub(super) fn execute(config: &Config, action: &str, args: &[String]) -> Result<
     let mut task = store.find(&r.task).map_err(fail)?;
     super::attempts::pause_at(body["id"].as_str().unwrap_or_default(), "start_read");
     {
-        super::teams::guard(
+        super::assignments::guard(
             config,
             &machines,
             &mut task,
@@ -488,7 +488,7 @@ pub(super) fn execute(config: &Config, action: &str, args: &[String]) -> Result<
                 };
                 super::attempts::pause_at(&plan.id, "start_managed");
                 if let Err(error) =
-                    super::teams::guard(config, &machines, task, "send", args, &mut *admitted, None)
+                    super::assignments::guard(config, &machines, task, "send", args, &mut *admitted, None)
                 {
                     return refuse("not_sendable", error.message);
                 }
@@ -600,7 +600,7 @@ pub(super) fn execute(config: &Config, action: &str, args: &[String]) -> Result<
         task = store.load(&uuid).map_err(fail)?;
         super::attempts::pause_at(&plan.id, "start_legacy");
         {
-            super::teams::guard(
+            super::assignments::guard(
                 config,
                 &machines,
                 &mut task,

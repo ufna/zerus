@@ -197,6 +197,7 @@ pub(crate) fn send(
     }
     let tasks =
         ProjectStore::open(&caller.state.join("replica"), &task.project).map_err(replica_storage)?;
+    let mut writer = Meeting::new(&tasks, &task.uuid);
     let mut document = load(&tasks, &task.uuid)?;
     foreign(caller, &document)?;
     let mut store = Store::open(caller.state)?;
@@ -284,7 +285,7 @@ pub(crate) fn send(
                 .ok_or_else(|| Problem::new(code::NOT_FOUND, "Team not found."))?;
         }
     }
-    tasks.save(&mut document).map_err(replica_storage)?;
+    writer.commit(&mut document).map_err(replica_storage)?;
     let add = request(
         &store,
         team,
@@ -333,7 +334,7 @@ pub(crate) fn send(
                     restored = true;
                 }
                 if restored {
-                    tasks.save(&mut document).map_err(replica_storage)?;
+                    writer.commit(&mut document).map_err(replica_storage)?;
                 }
             }
             Ok(Intake {
@@ -436,6 +437,7 @@ pub(crate) fn send_reviewed(
     }
     let tasks = ProjectStore::open(&caller.state.join("replica"), &task.project)
         .map_err(replica_storage)?;
+    let mut writer = Meeting::new(&tasks, &task.uuid);
     let mut doc = load(&tasks, &task.uuid)?;
     foreign(caller, &doc)?;
     let mut store = Store::open(caller.state)?;
@@ -512,7 +514,7 @@ pub(crate) fn send_reviewed(
         doc.set_team_named(Some(&key), &header.name, &caller.actor, now())
             .map_err(storage)?;
         doc.link_team_review(&link_id).map_err(storage)?;
-        tasks.save(&mut doc).map_err(replica_storage)?;
+        writer.commit(&mut doc).map_err(replica_storage)?;
     }
     match ops::apply(&mut store, &who, &add, now()) {
         Ok(reply) => {
@@ -530,7 +532,7 @@ pub(crate) fn send_reviewed(
             if link.is_none() && error.code != code::STORAGE_FAILED {
                 doc.set_team_named(None, &header.name, &caller.actor, now())
                     .map_err(storage)?;
-                tasks.save(&mut doc).map_err(replica_storage)?;
+                writer.commit(&mut doc).map_err(replica_storage)?;
             }
             Err(error)
         }

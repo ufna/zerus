@@ -1,6 +1,7 @@
 //! Native Person actions and inert, bounded preparation data.
 mod birth;
 mod intake;
+pub(crate) use intake::{Binding as IntakeBinding, Reserved as IntakeReservation};
 pub(crate) mod kernel;
 #[cfg(all(test, unix))]
 mod contract;

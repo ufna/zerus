@@ -1,9 +1,11 @@
 //! Canonical Team/Task rows use the product producers. Validated models the
 //! separately admitted native child; these are not physical gesture evidence.
 use super::*;
+use crate::tasks::intake::fixture::{load, projects};
 use crate::teams::ops::tests::{self as producers, Harness, TEAM};
 use std::sync::atomic::{AtomicBool, Ordering};
-use zerus_replica::{Actor, Position, Stage, Target};
+use std::time::Duration;
+use zerus_replica::{Actor, Position, ProjectStore, Stage, Target};
 
 fn sample() -> (Harness, Config, Scope) {
     let h = Harness::new();
@@ -153,6 +155,31 @@ fn native_intake_reviews_show_project_task_and_team_names_from_the_bound_documen
 }
 
 #[test]
+fn native_intake_binding_cannot_prepare_another_card_in_the_same_project() {
+    let (h, config, scope) = sample();
+    let (reference, revision) = document(&config);
+    let (other, other_revision) = document(&config);
+    let (prepared, intent) = prepare_fixture(&config, &scope, existing(&reference, &revision));
+    let mut writer = Transaction::existing(&config, &other.project, &other.uuid).unwrap();
+    let refusal = writer
+        .prepare_existing(Binding {
+            store: &h.store,
+            state: &config.state,
+            machine: &intent.machine,
+            request: &prepared.request,
+        })
+        .unwrap_err();
+    assert_eq!(refusal.code, "person_gesture_required");
+    let untouched = writer.document().unwrap();
+    assert_eq!(untouched.revision(), other_revision);
+    assert!(untouched.team().unwrap().is_none());
+    assert_eq!(
+        load(writer.project(), &other.uuid).unwrap().revision(),
+        other_revision
+    );
+}
+
+#[test]
 fn native_intake_unknown_after_document_save_never_resumes_or_admits_a_second_uuid() {
     let (h, config, scope) = sample();
     let (reference, revision) = document(&config);
@@ -161,7 +188,7 @@ fn native_intake_unknown_after_document_save_never_resumes_or_admits_a_second_uu
         *hook.borrow_mut() = Some(Box::new(|custody| {
             assert!(
                 ProjectStore::open_within(
-                    custody.project.dir().parent().unwrap(),
+                    custody.writer.project().dir().parent().unwrap(),
                     "example-project",
                     Duration::ZERO
                 )
@@ -174,6 +201,7 @@ fn native_intake_unknown_after_document_save_never_resumes_or_admits_a_second_uu
     });
     let answer = run(&config, &scope, prepared.clone(), &intent);
     assert_eq!(answer["reply"]["code"], "team_person_action_unknown");
+    assert!(answer["reply"].get("task").is_none());
     let saved = ledger::original(h.store.db.as_ref().unwrap(), &intent).unwrap();
     assert!(saved.result.is_none());
     assert!(h.store.queue(TEAM, 200, None).unwrap().rows.is_empty());
@@ -219,8 +247,8 @@ fn native_intake_reservation_precedes_every_new_task_write() {
     let state = config.state.clone();
     AFTER_RESERVE.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |custody| {
-            assert!(custody.document.is_none());
-            crate::tasks::native_team::absent(&custody.project, &draft.request_id)?;
+            assert!(custody.writer.document().is_none());
+            crate::tasks::native_team::absent(custody.writer.project(), &draft.request_id)?;
             let store = Store::person_evidence(&state)?;
             assert!(
                 ledger::original(store.db.as_ref().unwrap(), &custody.intent)?
@@ -280,6 +308,65 @@ fn native_intake_expiry_after_document_save_restores_binding_and_records_only_th
             .unwrap()
             .result,
         Some(result["reply"].clone())
+    );
+}
+
+#[test]
+fn native_intake_late_refusal_keeps_the_existing_card_and_reports_its_restored_revision() {
+    let (h, config, scope) = sample();
+    let (reference, _) = document(&config);
+    let target = Target::Session(zerus_replica::SessionKey {
+        machine: h.store.team(TEAM).unwrap().unwrap().home,
+        session: "codex/native-control".into(),
+        session_id: "run_id:native-control".into(),
+    });
+    let revision = {
+        let project = projects(&config, &reference.project).unwrap();
+        let mut doc = load(&project, &reference.uuid).unwrap();
+        doc.set_target(&target, &Actor::Person, 2).unwrap();
+        project.save(&mut doc).unwrap();
+        doc.revision()
+    };
+    let (prepared, intent) = prepare_fixture(&config, &scope, existing(&reference, &revision));
+    let expired = Arc::new(AtomicBool::new(false));
+    let flip = expired.clone();
+    AFTER_SAVE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |custody| {
+            let saved = custody.writer.document().unwrap();
+            assert!(saved.team().unwrap().is_some());
+            assert_eq!(saved.view().unwrap().target, Target::Any);
+            flip.store(true, Ordering::Release);
+            Ok(())
+        }))
+    });
+    let result = execute(
+        &config,
+        scope,
+        Arc::new(AtomicBool::new(false)),
+        Validated::fixture_clock(&json!({"op":"team_person_action","intent":intent}), expired),
+        prepared,
+    )
+    .unwrap();
+    let reply = &result["reply"];
+    assert_eq!(reply["code"], "person_gesture_required");
+    assert_eq!(reply["task_exists"], true);
+    assert_eq!(reply["team"]["queued"], false);
+    let project = projects(&config, &reference.project).unwrap();
+    let restored = load(&project, &reference.uuid).unwrap();
+    assert!(restored.team().unwrap().is_none());
+    let view = restored.view().unwrap();
+    assert_eq!(view.text, "Existing native control");
+    assert_eq!(view.target, target);
+    assert_ne!(restored.revision(), revision);
+    assert_eq!(reply["task"]["uuid"], reference.uuid);
+    assert_eq!(reply["task"]["revision"], restored.revision());
+    assert!(h.store.queue(TEAM, 200, None).unwrap().rows.is_empty());
+    assert_eq!(
+        ledger::original(h.store.db.as_ref().unwrap(), &intent)
+            .unwrap()
+            .result
+            .as_ref(),
+        Some(reply)
     );
 }
 
@@ -395,6 +482,7 @@ fn native_intake_read_draft_freezes_the_task_clock_and_changed_documents_only_re
     .unwrap();
     assert_eq!(reply["reply"]["code"], code::STALE_REVISION);
     assert_eq!(reply["reply"]["team"]["queued"], false);
+    assert_eq!(reply["reply"]["task"]["revision"], before);
     assert_eq!(
         ledger::original(h.store.db.as_ref().unwrap(), &intent)
             .unwrap()
@@ -411,6 +499,49 @@ fn native_intake_read_draft_freezes_the_task_clock_and_changed_documents_only_re
 }
 
 #[test]
+fn native_intake_expiry_before_save_records_the_existing_revision_in_both_receipts() {
+    let (h, config, scope) = sample();
+    let (reference, revision) = document(&config);
+    let (prepared, intent) = prepare_fixture(&config, &scope, existing(&reference, &revision));
+    let expired = Arc::new(AtomicBool::new(false));
+    let flip = expired.clone();
+    let original = revision.clone();
+    BEFORE_SAVE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |custody| {
+            let draft = custody.writer.document().unwrap();
+            assert!(draft.team().unwrap().is_some());
+            assert_ne!(draft.revision(), original);
+            flip.store(true, Ordering::Release);
+            Ok(())
+        }))
+    });
+    let result = execute(
+        &config,
+        scope,
+        Arc::new(AtomicBool::new(false)),
+        Validated::fixture_clock(&json!({"op":"team_person_action","intent":intent}), expired),
+        prepared,
+    )
+    .unwrap();
+    let reply = &result["reply"];
+    assert_eq!(reply["code"], "person_gesture_required");
+    assert_eq!(reply["task_exists"], true);
+    assert_eq!(reply["team"]["queued"], false);
+    let project = projects(&config, &reference.project).unwrap();
+    let on_disk = load(&project, &reference.uuid).unwrap();
+    assert!(on_disk.team().unwrap().is_none());
+    assert_eq!(on_disk.revision(), revision);
+    assert_eq!(reply["task"]["revision"], on_disk.revision());
+    let settled = ledger::original(h.store.db.as_ref().unwrap(), &intent)
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(settled["task"]["revision"], on_disk.revision());
+    assert_eq!(&settled, reply);
+    assert!(h.store.queue(TEAM, 200, None).unwrap().rows.is_empty());
+}
+
+#[test]
 fn native_intake_expiry_before_first_save_never_creates_a_task_during_refusal_cleanup() {
     let (h, config, scope) = sample();
     let (prepared, intent) = prepare_fixture(&config, &scope, new());
@@ -418,7 +549,7 @@ fn native_intake_expiry_before_first_save_never_creates_a_task_during_refusal_cl
     let flip = expired.clone();
     BEFORE_SAVE.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |custody| {
-            assert!(!custody.saved);
+            assert!(custody.writer.persisted().is_none());
             flip.store(true, Ordering::Release);
             Ok(())
         }))
@@ -448,7 +579,7 @@ fn native_intake_final_consumption_refusal_never_reports_the_uncommitted_success
         *hook.borrow_mut() = Some(Box::new(move |custody| {
             assert!(
                 ProjectStore::open_within(
-                    custody.project.dir().parent().unwrap(),
+                    custody.writer.project().dir().parent().unwrap(),
                     "example-project",
                     Duration::ZERO
                 )
@@ -562,4 +693,43 @@ fn native_intake_project_resolution_never_waits_for_the_catalog_writer_or_writes
         .unwrap();
     assert_eq!(name, "example");
     assert_eq!(std::fs::read(catalog).unwrap(), before);
+}
+
+#[test]
+fn native_intake_without_policy_offers_neither_review_nor_reservation() {
+    let (h, config, scope) = sample();
+    let (prepared, intent) = prepare_fixture(&config, &scope, new());
+    let replica = config.state.join("replica");
+    let existed = replica.exists();
+    crate::tasks::without_assignment_policy(|| {
+        let error = review(&config, &scope, new(), false).unwrap_err();
+        assert_eq!(error.code, code::TEAMS_INACTIVE);
+        let error = execute(
+            &config,
+            scope.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Validated::fixture(&json!({"op":"team_person_action","intent":intent})),
+            prepared,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, code::TEAMS_INACTIVE);
+        assert_eq!(replica.exists(), existed);
+    });
+    let (task, revision) = document(&config);
+    crate::tasks::without_assignment_policy(|| {
+        let error = review(&config, &scope, existing(&task, &revision), false).unwrap_err();
+        assert_eq!(error.code, code::TEAMS_INACTIVE);
+    });
+    let count: u64 = h
+        .store
+        .db
+        .as_ref()
+        .unwrap()
+        .query_row("SELECT count(*) FROM person_action_originals", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    let project = projects(&config, &task.project).unwrap();
+    assert_eq!(load(&project, &task.uuid).unwrap().revision(), revision);
 }

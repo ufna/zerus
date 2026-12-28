@@ -294,6 +294,11 @@ impl TaskDoc {
         &self.uuid
     }
 
+    /// Match the stored project without projecting the task or its history.
+    pub fn belongs_to(&self, project: &str) -> bool {
+        string(&self.meta(), "project").as_deref() == Some(project)
+    }
+
     /// Imports another replica's changes, restoring the execution schema when
     /// a merged lower value replaced it.
     pub fn import(&mut self, bytes: &[u8]) -> Result<()> {

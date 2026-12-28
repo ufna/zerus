@@ -131,7 +131,7 @@ fn isolated(fixture: &str) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            &format!("tasks::team_deliver::tests::{fixture}"),
+            &format!("tasks::linked::team_deliver::tests::{fixture}"),
             "--ignored",
             "--test-threads=1",
         ])

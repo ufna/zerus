@@ -34,7 +34,7 @@ fn send(
 fn guard(caller: &Caller<'_>, doc: &TaskDoc, action: &str) -> Result<()> {
     let project = doc.view().unwrap().project;
     let store = ProjectStore::open(&caller.state.join("replica"), &project).unwrap();
-    let mut meeting = Meeting::Projects(&store);
+    let mut meeting = Meeting::new(&store, doc.uuid());
     super::guard(caller, &mut meeting, doc, action)
 }
 

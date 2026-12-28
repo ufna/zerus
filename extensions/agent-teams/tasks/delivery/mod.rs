@@ -556,6 +556,17 @@ fn refusal(error: &Error) -> bool {
     matches!(error.code, RULE | PROJECT_LIMIT_CODE)
 }
 
+pub(super) fn command(config: &Config, args: &[String]) -> Result<i32> {
+    match args[0].as_str() {
+        "team-planned" => planned::dispatch(config, &args[1..]),
+        "team-stage" => stage::dispatch(config, &args[1..]),
+        "team-done" | "team-clear" | "team-cancel" =>
+            completion::dispatch(config, &args[0], &args[1..]),
+        "team-deliver" => dispatch(config, &args[1..]),
+        _ => Err(fail(USAGE)),
+    }
+}
+
 pub(super) fn dispatch(config: &Config, args: &[String]) -> Result<i32> {
     match execute(config, args, &Native) {
         Ok(reply) => {
@@ -933,7 +944,7 @@ fn run(
                 Ok(_permit_lock) => {
                     // An error once saving starts can leave a durable attempt.
                     // Let the fence turn it into Uncertain; never a refusal.
-                    admitted.save(task)?;
+                    assignments::Meeting::new(&mut *admitted, &reference.uuid).commit(task)?;
                     #[cfg(test)]
                     if std::env::var_os("HGS_TEST_TEAM_DELIVERY_SAVE_ERROR").is_some() {
                         anyhow::bail!("fixture error after the durable task save");

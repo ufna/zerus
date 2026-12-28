@@ -42,7 +42,7 @@ fn cli_entry() {
         std::fs::write(path, record.to_string()).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap());
         child
-            .args(["--exact", "tasks::teams::tests::cli_entry", "--nocapture"])
+            .args(["--exact", "tasks::linked::teams::tests::cli_entry", "--nocapture"])
             .env_remove("HGS_TEAM_UNMARKED_CHILD")
             .env_remove("HGS_TEAM_BIND_SELF");
         match std::env::var("HGS_TEAM_REMOVE_MARKER").as_deref() {
@@ -70,7 +70,15 @@ fn cli_entry() {
     }
     let args: Vec<String> =
         serde_json::from_str(&std::env::var("HGS_TEAMS_TEST_ARGS").unwrap()).unwrap();
-    let result = if args[0] == "prove-team-fixture" {
+    let result = if args[0] == "without-policy" {
+        without_assignment_policy(|| {
+            if args[1].starts_with("team-") {
+                crate::tasks::dispatch(&config, &args[1..], false).map(|_| json!({}))
+            } else {
+                execute(&config, &args[1..])
+            }
+        })
+    } else if args[0] == "prove-team-fixture" {
         match crate::teams::caller::caller(&config) {
             crate::teams::caller::Caller::Refused(problem) => {
                 Err(fail(format!("{}: {}", problem.code, problem.message)))
@@ -126,7 +134,7 @@ import os,sys,subprocess
 from pathlib import Path
 path=Path(sys.argv[1])
 try:
-    result=subprocess.run([sys.argv[2],'--exact','tasks::teams::tests::cli_entry','--nocapture'],input=(path/'input').read_bytes(),capture_output=True,timeout=60)
+    result=subprocess.run([sys.argv[2],'--exact','tasks::linked::teams::tests::cli_entry','--nocapture'],input=(path/'input').read_bytes(),capture_output=True,timeout=60)
     (path/'stdout').write_bytes(result.stdout)
     (path/'stderr').write_bytes(result.stderr)
     (path/'status.tmp').write_text(str(result.returncode))
@@ -1968,4 +1976,117 @@ fn ordinary_task_send_cannot_forward_for_a_hosted_agent_without_markers() {
         out["error"],
         "--agent is for commands another computer forwards; an agent acts as its own session"
     );
+}
+
+#[test]
+fn no_assignment_policy_keeps_ordinary_tasks_writable_and_refuses_all_team_commands() {
+    let f = Fixture::new();
+    let run = |args: &[&str], text| {
+        let mut command = vec!["without-policy"];
+        command.extend_from_slice(args);
+        f.run(&command, text, None)
+    };
+    let task = run(&["add", "--project", "example", "--json"], "Plain");
+    assert_eq!(task["ok"], true, "{task}");
+    let reference = format!("example/{}", task["value"]["task"]["id"].as_str().unwrap());
+    for (args, text) in [
+        (vec!["rename", &reference, "--json"], "Renamed"),
+        (vec!["stage", &reference, "backlog", "--json"], ""),
+        (vec!["target", &reference, "any", "--json"], ""),
+    ] {
+        let result = run(&args, text);
+        assert_eq!(result["ok"], true, "{result}");
+    }
+    let plain = f.document(&task["value"]["task"]);
+    assert_eq!(plain.title(), "Renamed");
+    assert_eq!(plain.stage().unwrap(), Stage::Backlog);
+    let revision = plain.revision();
+    for args in [
+        vec!["add", "--project", "example", "--team", TEAM],
+        vec!["target", &reference, "team", TEAM],
+        vec!["team-planned"],
+        vec!["team-stage"],
+        vec!["team-done", &reference],
+        vec!["team-clear", &reference],
+        vec!["team-cancel", &reference],
+        vec!["team-deliver", &reference],
+    ] {
+        let out = run(&args, "Rejected");
+        assert_missing_policy(&out);
+    }
+    assert_eq!(f.document(&task["value"]["task"]).revision(), revision);
+    let store = ProjectStore::open(&f.h.temp.path().join("replica"), "example-project").unwrap();
+    assert_eq!(store.uuids().unwrap().len(), 1);
+}
+
+fn assert_missing_policy(out: &Value) {
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["error"].as_str().unwrap().contains("team_policy_unavailable"), "{out}");
+}
+
+#[test]
+fn no_assignment_policy_preserves_live_dormant_foreign_and_malformed_keys() {
+    let f = Fixture::new();
+    let task = f.add();
+    let reference = format!("example/{}", task["id"].as_str().unwrap());
+    for case in ["live", "dormant", "foreign", "invalid"] {
+        if case == "dormant" {
+            std::fs::remove_file(f.h.temp.path().join("teams/preview")).unwrap();
+        }
+        if case == "foreign" || case == "invalid" {
+            let store = ProjectStore::open(&f.h.temp.path().join("replica"), "example-project").unwrap();
+            let mut doc = store.load(task["uuid"].as_str().unwrap()).unwrap();
+            if case == "foreign" {
+                doc.set_team(Some(&zerus_replica::TaskTeam {
+                    home: uuid::Uuid::new_v4().to_string(), team: TEAM.into(),
+                }), &Actor::Person, now()).unwrap();
+            } else {
+                doc.set_raw_team_for_test("invalid");
+            }
+            store.save(&mut doc).unwrap();
+        }
+        let revision = f.document(&task).revision();
+        let read = f.run(&["without-policy", "get", &reference, "--json"], "", None);
+        assert_eq!(read["ok"], true, "{read}");
+        for args in [
+            vec!["without-policy", "rename", &reference, "--json"],
+            vec!["without-policy", "target", &reference, "any", "--json"],
+            vec!["without-policy", "stage", &reference, "backlog", "--json"],
+        ] {
+            assert_missing_policy(&f.run(&args, "Rejected", None));
+            assert_eq!(f.document(&task).revision(), revision, "{case}");
+        }
+    }
+}
+
+#[test]
+fn offline_cancel_rechecks_a_team_key_restored_during_reach() {
+    let mut f = Fixture::new();
+    let member = f.bind("m1");
+    let task = f.add();
+    let reference = format!("example/{}", task["id"].as_str().unwrap());
+    {
+        let store = ProjectStore::open(&f.h.temp.path().join("replica"), "example-project").unwrap();
+        let mut doc = store.load(task["uuid"].as_str().unwrap()).unwrap();
+        doc.set_team(None, &Actor::Person, now()).unwrap();
+        doc.record_send(&SessionKey {
+            machine: uuid::Uuid::new_v4().to_string(),
+            session_id: uuid::Uuid::new_v4().to_string(),
+            session: "codex/offline".into(),
+        }, "remote-dispatch", &Actor::Person, now()).unwrap();
+        store.save(&mut doc).unwrap();
+    }
+    let pause = f.h.temp.path().join("reach-pause");
+    std::fs::create_dir(&pause).unwrap();
+    let (child, reply) = f.paused_command(&["cancel", &reference, "--json"], "", &member, &pause, "cancel_reach");
+    let ready = restore_marker_while_paused(&child, &f, &task, &pause);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let out: Value = serde_json::from_slice(&std::fs::read(reply).unwrap()).unwrap();
+    assert!(ready, "{out}");
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["error"].as_str().unwrap().contains("not_allowed"), "{out}");
+    let document = f.document(&task);
+    assert_eq!(document.stage().unwrap(), Stage::Active);
+    assert_eq!(document.team().unwrap().unwrap().team, TEAM);
 }

@@ -66,7 +66,8 @@ impl Runtime {
         let Ok(tasks) = ProjectStore::open(&store.state().join("replica"), &task.project) else {
             return Ok(None);
         };
-        let Ok(mut document) = tasks.load(&task.uuid) else {
+        let mut writer = crate::tasks::assignments::Meeting::new(&tasks, &task.uuid);
+        let Ok(mut document) = writer.load() else {
             return Ok(None);
         };
         let view = document.view().map_err(crate::teams::store::storage)?;
@@ -87,7 +88,7 @@ impl Runtime {
         document
             .clear_team_silent()
             .map_err(crate::teams::store::storage)?;
-        tasks.save(&mut document).map_err(crate::teams::store::storage)?;
+        writer.commit(&mut document).map_err(crate::teams::store::storage)?;
         Ok(Some(()))
     }
     /// A standing team does not retain a retry row for each completed task.

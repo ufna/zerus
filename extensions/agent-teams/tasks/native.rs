@@ -13,7 +13,7 @@ pub(crate) fn project_name(config: &Config, id: &str) -> NativeResult<String> {
 /// Called only after the native original has a durable Unknown reservation.
 /// Placement, identity and creation fingerprints are the ordinary producer's.
 /// An existing object is never adopted, even if its visible title matches.
-pub(crate) fn new_document(
+pub(super) fn new_document(
     store: &ProjectStore,
     project_name: &str,
     id: &str,

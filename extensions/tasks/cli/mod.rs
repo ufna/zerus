@@ -63,28 +63,12 @@ mod history;
 mod quick_review;
 pub(crate) mod technical_review;
 mod index;
-// Trusted integration for existing Team keys. Keep it inside the same
-// project transaction until the Tasks writer can take policy as an input.
-#[path = "../../agent-teams/tasks/policy/mod.rs"]
-mod teams;
+pub(crate) mod assignments;
+#[path = "../../../src/task_integrations.rs"]
+mod linked;
+pub(crate) use linked::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::caller::ancestry as person;
-#[path = "../../agent-teams/tasks/delivery/mod.rs"]
-mod team_deliver;
-#[cfg(all(test, unix))]
-pub(crate) use team_deliver::planned::write as create_planned_task_for_test;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use team_deliver::{PROJECT_LIMIT, TERMINAL_WAITING};
-#[cfg(all(test, unix))]
-pub(crate) use team_deliver::{blocked_handout, waiting_handout, Blocked, RealHandout};
-#[cfg(test)]
-#[allow(unused_imports)] // The Teams actor's isolated CLI fixture supplies native input.
-pub(crate) use team_deliver::FIXTURE_NATIVE_INPUT;
-#[cfg(all(test, unix))]
-pub(crate) use team_deliver::fixture_delivery;
-
-#[path = "../../agent-teams/tasks/native.rs"]
-pub(crate) mod native_team;
 
 pub(crate) fn mobile_digests(config: &Config) -> Result<Value> {
     phone::digests(config)
@@ -93,12 +77,6 @@ pub(crate) fn mobile_digests(config: &Config) -> Result<Value> {
 /// A send that pasted the prompt but could not record it: its outcome is
 /// uncertain, and the phone's receipt says so.
 const SENT_UNRECORDED: &str = "the prompt was sent, but the task could not record it";
-
-// The Teams actor's measurement of a removed reviewer's stage (zerus-63rru.77).
-#[cfg(all(test, unix))]
-pub(crate) use team_deliver::{
-    fence_delivery_cycle, removed_stage_cancel, with_legacy_cancel, RealCancel,
-};
 
 /// Whether a failed send may have pasted its prompt: it was sent but not
 /// recorded, or its delivery is uncertain (the paste began, Enter or the
@@ -731,17 +709,8 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     if dry {
         return Err(fail("task commands do not support --dry-run"));
     }
-    if args.first().is_some_and(|action| action == "team-planned") {
-        return team_deliver::planned::dispatch(config, &args[1..]);
-    }
-    if args.first().is_some_and(|action| action == "team-stage") {
-        return team_deliver::stage::dispatch(config, &args[1..]);
-    }
-    if args.first().is_some_and(|action| matches!(action.as_str(), "team-done" | "team-clear" | "team-cancel")) {
-        return team_deliver::completion::dispatch(config, &args[0], &args[1..]);
-    }
-    if args.first().is_some_and(|action| action == "team-deliver") {
-        return team_deliver::dispatch(config, &args[1..]);
+    if args.first().is_some_and(|action| action.starts_with("team-")) {
+        return assignments::dispatch(config, args);
     }
     if args.first().is_some_and(|action| matches!(action.as_str(), "control" | "begin-attempt")) {
         return controls::dispatch(config, args);
@@ -1405,11 +1374,11 @@ fn creation_args(args: &[String]) -> Result<(Option<&str>, Vec<String>)> {
 fn add(config: &Config, args: &[String], review: Option<&ReviewAssignment>) -> Result<Value> {
     let (title, options) = creation_args(args)?;
     let args = options.as_slice();
-    let team = teams::add(config, args)?;
+    let team = assignments::add(config, args)?;
     let content = stdin_content(args)?;
     let text = content.text;
     let machines = machines(config)?;
-    let author = teams::actor(config, &machines, args, false, team.is_some())?;
+    let author = assignments::actor(config, &machines, args, false, team.is_some())?;
     if review.is_some() && team.is_some() {
         return Err(fail("use the team's review policy for a team task"));
     }
@@ -1418,7 +1387,7 @@ fn add(config: &Config, args: &[String], review: Option<&ReviewAssignment>) -> R
     }
     if title.is_none() { agent_text(&text, "add", &author)?; }
     let (id, name) = project_arg(config, args, &author)?;
-    if let Some(team) = &team { teams::destination(config, &machines, &id, team, args)?; }
+    if let Some(team) = &team { assignments::destination(config, &machines, &id, team, args)?; }
     let stage = if flag(args, "--backlog") {
         Stage::Backlog
     } else {
@@ -1490,7 +1459,7 @@ fn add(config: &Config, args: &[String], review: Option<&ReviewAssignment>) -> R
     let (store, task, team_reply) = if let Some(team) = &team {
         let uuid = task.uuid().to_owned();
         drop(store);
-        let team_reply = teams::send(config, &machines, &id, &uuid, team, args)?;
+        let team_reply = assignments::send(config, &machines, &id, &uuid, team, args)?;
         let store = self::store(config, &id)?;
         let task = store.load(&uuid).map_err(fail)?;
         (store, task, team_reply)
@@ -1499,7 +1468,7 @@ fn add(config: &Config, args: &[String], review: Option<&ReviewAssignment>) -> R
     let mut out = team_reply;
     out["task"] = view(&task, &name, true, &machines)?;
     if created && flag(args, "--start") { reports::started(&mut out, &task, &name)?; }
-    Ok(teams::annotate(with_answer(&author, "add", out, at, "")))
+    Ok(assignments::annotate(with_answer(&author, "add", out, at, "")))
 }
 
 /// A separate command lets older readers refuse rather than ignore a new
@@ -1579,7 +1548,7 @@ fn change_guarded(
     } else {
         None
     };
-    let team = teams::target(config, action, args)?;
+    let team = assignments::target(config, action, args)?;
     let content = if action == "edit" || (action == "comment" && flag(args, "--content-json")) {
         Some(stdin_content(args)?)
     } else {
@@ -1607,7 +1576,7 @@ fn change_guarded(
         (machines(config)?, None)
     };
     let here = machines.here.as_str();
-    let mut who = teams::actor(
+    let mut who = assignments::actor(
         config,
         &machines,
         args,
@@ -1692,7 +1661,7 @@ fn change_guarded(
         store = store_until(config, project_id, migration_deadline)?;
         task = store.load(&uuid).map_err(fail)?;
     }
-    if let Some(actor) = teams::actor_for_marked_task(
+    if let Some(actor) = assignments::actor_for_marked_task(
         config,
         &machines,
         args,
@@ -1730,7 +1699,7 @@ fn change_guarded(
     {
         None
     } else {
-        teams::guard(
+        assignments::guard(
             config,
             &machines,
             &mut task,
@@ -1752,11 +1721,11 @@ fn change_guarded(
     if let Some(team) = &team {
         let uuid = task.uuid().to_owned();
         drop(store);
-        let mut reply = teams::send(config, &machines, project_id, &uuid, team, args)?;
+        let mut reply = assignments::send(config, &machines, project_id, &uuid, team, args)?;
         let store = self::store(config, project_id)?;
         let task = store.load(&uuid).map_err(fail)?;
         reply["task"] = view(&task, project_name, true, &machines)?;
-        return Ok(teams::annotate(with_answer(&who, action, reply, 0, "")));
+        return Ok(assignments::annotate(with_answer(&who, action, reply, 0, "")));
     }
     // Explicit worker registration inspects the native roster once, after the
     // team guard under the project lock. Normal task listings never query providers for every row.
@@ -1856,6 +1825,10 @@ fn change_guarded(
         }
         let uuid = task.uuid().to_owned();
         drop(store);
+        #[cfg(test)]
+        if action == "cancel" {
+            attempts::pause_at(&uuid, "cancel_reach");
+        }
         let out = match reach(config, &machines, project_id, session) {
             // That computer words its own refusals (see `forwarded`).
             Ok(alias) => forwarded(
@@ -1916,7 +1889,7 @@ fn change_guarded(
                     attempts::pause_at(&frozen.id, "legacy_reload");
                     let store = self::store(config, project_id)?;
                     let mut task = store.load(&uuid).map_err(fail)?;
-                    person = teams::guard(
+                    person = assignments::guard(
                         config,
                         &machines,
                         &mut task,
@@ -2093,7 +2066,7 @@ fn change_guarded(
                 )?)
             };
             task.set_target(&target, &who, now()).map_err(fail)?;
-            teams::clear(config, here, &mut task, &who)?;
+            assignments::clear(config, here, &mut task, &who)?;
         }
         "send" | "handoff" => {
             let (session, pin) = session.expect("a send has its session");
@@ -2341,7 +2314,15 @@ fn cancel_here(
     let store = store(config, &project.0)?;
     let mut task = find(&store, uuid)?;
     if let Some(guard) = guard { guard.check(&task)?; }
-    let extra = cancel(&store, machines, &mut task, &project.1, cancellation::reason(args, guard)?, who, Some(reason), held)?;
+    // Reach released the writer. A team may have claimed this task while
+    // we were waiting for the peer. Keep any earlier person proof pinned.
+    if assignments::actor_for_marked_task(config, machines, args, true, &task)?
+        .is_some_and(|current| &current != who)
+    {
+        return Err(fail("The calling session changed during cancellation."));
+    }
+    let fresh = assignments::guard(config, machines, &mut task, "cancel", args, &store, held)?;
+    let extra = cancel(&store, machines, &mut task, &project.1, cancellation::reason(args, guard)?, who, Some(reason), fresh.as_ref().or(held))?;
     store.save(&mut task).map_err(fail)?;
     let mut out = json!({"task": view(&task, &project.1, guard.is_none(), machines)?});
     out["cancel_message"] = extra["cancel_message"].clone();
