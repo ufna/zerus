@@ -2799,9 +2799,13 @@ the profile alone.
 Use **Settings → Integrations → Telegram → Bot profile → Sync profile…**
 to choose a photo. The first ten choices include **Shadow**, the default
 for new bots. **More photos** shows five blade designs. If the current photo
-is no longer available, the picker suggests **Shadow**. Only confirming
+is no longer available, the picker suggests **Shadow**. Confirming
 **Sync profile** replaces the public photo, descriptions and menus.
-This keeps groups and access rules intact.
+This keeps groups and access rules intact. On upgrade, Zerus can append
+`/progress` to an unchanged command list that it installed earlier.
+It checks each language and scope separately, skips custom lists and leaves
+the photo and descriptions alone. The command works even if it is missing
+from the menu.
 Zerus leaves later edits in Telegram alone. An interrupted sync can leave
 some fields updated. Check Telegram before starting another sync.
 
@@ -3037,6 +3041,19 @@ In **Settings → Integrations → Telegram → Progress updates**, set **All
 projects** (off by default) or choose a project. A project can have its own
 rule even if it uses the shared group. Up to 64 project rules can be saved.
 Changing the destination or auto-export does not change this preference.
+
+The bot owner can send `/progress` in a linked group, forum topic or
+private session topic. In a forum, use **Enable here** or **Disable here**
+for just that topic, or the group buttons for all current and future topics.
+Send `/progress` in General for the group controls alone. The bot edits
+one silent menu. Buttons expire after ten minutes or a restart. If a menu
+is stale, send the command again. Guest managers cannot change these settings.
+
+A chat rule takes priority over its Telegram group, then the Zerus project,
+then **All projects**. A group shared across several projects has one rule.
+Reset a topic to inherit again, or reset the group to use the project rules.
+Group overrides also appear under **Progress updates** in Zerus.
+Changing the rule leaves final replies and the group delivery mode intact.
 
 **External Chat** shows the effective rule for one session. Click the rule
 to open settings, or toggle the switch to override it for this session.

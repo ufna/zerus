@@ -1300,3 +1300,44 @@ fn links_survive_plain_rich_silent_and_edited_messages_and_card_controls() {
     api.post_files(chat, &[file], part).unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn command_upgrade_extends_stock_menus_only_and_never_touches_branding() {
+    use crate::messaging::profile::{Avatar, Step};
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let stock = json!([
+            {"command":"collect","description":"Collect several messages for one task"},
+            {"command":"send","description":"Send the collected messages now"},
+            {"command":"cancel","description":"Discard the collected messages"}
+        ]);
+        let request = |method: &str, result: Value| -> Value {
+            let bytes = exchange(
+                &listener,
+                &format!("POST /bot1:fixture/{method}"),
+                200,
+                json!({"ok":true,"result":result}).to_string().as_bytes(),
+            );
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let custom = json!([{"command":"start","description":"My bot"}]);
+        let first = request("getMyCommands", custom.clone());
+        assert_eq!(first["scope"]["type"], "all_private_chats");
+        let second = request("getMyCommands", stock.clone());
+        assert_eq!(second["scope"]["type"], "all_group_chats");
+        let write = request("setMyCommands", json!(true));
+        assert_eq!(write["language_code"], "");
+        assert_eq!(write["scope"], second["scope"]);
+        assert_eq!(write["commands"][3]["command"], "progress");
+        assert_eq!(write["commands"][0], stock[0]);
+        for result in [json!([]), custom] {
+            assert_eq!(request("getMyCommands", result)["language_code"], "ru");
+        }
+    });
+    let mut step = Step::CheckMenu(0);
+    for _ in 0..5 {
+        step = api.profile_step(step, Avatar::Shadow).unwrap();
+    }
+    assert_eq!(step, Step::Synced);
+    server.join().unwrap();
+}

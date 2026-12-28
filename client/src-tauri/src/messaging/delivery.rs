@@ -43,6 +43,19 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 self.pin_access(i)?;
             }
             match update.event {
+                Some(Event::Progress(request)) => {
+                    // One local transaction commits both the choice and the
+                    // polling offset before Telegram sees any acknowledgement.
+                    self.store.offset = update.id + 1;
+                    self.store.last_update = now;
+                    if !self.progress_request(request, now)? {
+                        dirty = true;
+                        continue;
+                    }
+                    dirty = false;
+                    drained &= updates.peek().is_none();
+                    break;
+                }
                 Some(Event::Menu(request)) => {
                     if let Some(role) = self.menu_role(&request, now)? {
                         // A private command never enters Activity. A lost
@@ -608,7 +621,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             return Ok(true);
         }
         let link = &self.store.links[i];
-        let enabled = self.resolve_updates(&link.id, link.update_override);
+        let enabled = self.resolve_updates(&link.id, link.chat.id.group(), link.update_override);
         let private = link.chat.id.private();
         let inline = !private
             && self

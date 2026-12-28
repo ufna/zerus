@@ -3,6 +3,7 @@
 mod collection;
 mod inline;
 mod private_topics;
+mod progress_menu;
 mod trusted;
 use super::*;
 use serde_json::json;
@@ -534,6 +535,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
             input_next: 0,
             auto_error: None,
             profile_step: None,
+            settings_changed: None,
             launches: VecDeque::new(),
         },
     )
@@ -566,6 +568,7 @@ fn msg(id: i64, actor: i64, chat: i64) -> Incoming {
 
 fn registry(dir: &Path, settings: &Settings, replay: bool) -> Messaging {
     start(
+        || {},
         dir,
         crate::pump::Pump::default(),
         crate::actions::Actions::new(dir.join("marks")),

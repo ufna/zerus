@@ -911,7 +911,12 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                     app.state::<settings::Store>().0.clone(),
                 ));
                 app.state::<actions::Actions>().set_termination_pump(pump.clone());
+                let chat_app = app.handle().clone();
                 app.manage(messaging::start(
+                    move || {
+                        use tauri::Emitter;
+                        let _ = chat_app.emit("external-chat-export", ());
+                    },
                     &dir,
                     pump.clone(),
                     app.state::<actions::Actions>().inner().clone(),

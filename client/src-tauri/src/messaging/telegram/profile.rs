@@ -13,7 +13,8 @@ pub(super) fn parse(m: &Value, actor: i64) -> Option<Request> {
     let (verb, bot) = cmd
         .split_once('@')
         .map_or((cmd, None), |(v, b)| (v, Some(b.to_owned())));
-    if !matches!(verb, "/start" | "/help")
+    let root_progress = verb == "/progress" && m["is_topic_message"] != true;
+    if !(matches!(verb, "/start" | "/help") || root_progress)
         || bot.as_ref().is_some_and(|b| {
             b.len() > 64
                 || b.is_empty()
@@ -29,7 +30,7 @@ pub(super) fn parse(m: &Value, actor: i64) -> Option<Request> {
         russian: m["from"]["language_code"]
             .as_str()
             .is_some_and(|l| l.split('-').next() == Some("ru")),
-        help: verb == "/help",
+        help: verb == "/help" || root_progress,
     })
 }
 
@@ -71,8 +72,8 @@ pub(in crate::messaging) fn menu_body(req: &Request, role: Role, links: &[Bindin
         if role == Role::Manager {
             lines.push(t(text!("Where you manage guests, reply to a person's message with /allow or /revoke. You and the bot must both be Telegram group administrators.")));
         }
-        if role == Role::Owner && req.help {
-            lines.push(t(text!("In Zerus, open Settings → Telegram to choose groups, sync the bot profile or change progress updates.")));
+        if role == Role::Owner {
+            lines.push(t(text!("Send /progress in a connected chat or topic to change progress updates. Send it in General to manage the whole group.")));
         }
         keys.push(json!([{"text":t(text!("Zerus guide")),"url":"https://github.com/ufna/zerus/blob/main/docs/reference.md#telegram-and-external-chat"},{"text":"zerus.dev","url":"https://zerus.dev/"}]));
     }
@@ -130,13 +131,15 @@ fn field_request(index: usize, write: bool) -> (&'static str, Value) {
                 args["commands"] = if private {
                     json!([
                         {"command":"start","description":t(text!("Open the Zerus bot menu"))},
-                        {"command":"help","description":t(text!("Learn how to use Zerus in Telegram"))}
+                        {"command":"help","description":t(text!("Learn how to use Zerus in Telegram"))},
+                        {"command":"progress","description":t(text!("Manage progress updates in a linked topic"))}
                     ])
                 } else {
                     json!([
                         {"command":"collect","description":t(text!("Collect several messages for one task"))},
                         {"command":"send","description":t(text!("Send the collected messages now"))},
-                        {"command":"cancel","description":t(text!("Discard the collected messages"))}
+                        {"command":"cancel","description":t(text!("Discard the collected messages"))},
+                        {"command":"progress","description":t(text!("Manage progress updates here or for the group"))}
                     ])
                 };
                 "setMyCommands"
@@ -216,6 +219,31 @@ impl Telegram {
 
     pub(super) fn apply_profile(&self, step: Step, avatar: Avatar) -> Result<Step> {
         match step {
+            // Only extend the previous exact stock command list. Never
+            // replace a custom scope or reapply an avatar during an upgrade.
+            Step::CheckMenu(i) | Step::AppendMenu(i) if i < 2 * LANGUAGES.len() => {
+                let field = (i / 2) * FIELDS.len() + 2 + i % 2;
+                let next = if i + 1 == 2 * LANGUAGES.len() {
+                    Step::Synced
+                } else {
+                    Step::CheckMenu(i + 1)
+                };
+                let (_, mut desired) = field_request(field, true);
+                if matches!(step, Step::CheckMenu(_)) {
+                    let (method, args) = field_request(field, false);
+                    let current = self.call(method, args)?;
+                    desired["commands"].as_array_mut().ok_or(UNAVAILABLE)?.pop();
+                    return Ok(if current == desired["commands"] {
+                        Step::AppendMenu(i)
+                    } else {
+                        next
+                    });
+                }
+                if self.call("setMyCommands", desired)? != true {
+                    return Err(UNAVAILABLE);
+                }
+                Ok(next)
+            }
             // Existing installations may already have their own branding.
             // Every field we would overwrite must be verifiably empty.
             Step::Inspect(0) => {
@@ -380,9 +408,9 @@ mod tests {
                     .map(|v| v["command"].as_str().unwrap())
                     .collect();
                 if body["scope"]["type"] == "all_private_chats" {
-                    assert_eq!(names, ["start", "help"]);
+                    assert_eq!(names, ["start", "help", "progress"]);
                 } else {
-                    assert_eq!(names, ["collect", "send", "cancel"]);
+                    assert_eq!(names, ["collect", "send", "cancel", "progress"]);
                 }
                 for item in items {
                     let description = item["description"].as_str().unwrap();

@@ -297,6 +297,25 @@ function ProgressRules(props: { chat: Chat }) {
         ]}
         onChange={value => run({ op: "group_progress", key: view()!.account!, separate_messages: value === "separate" })} />
     </Row>
+    <p class="dlg-detail">{tr("Send /progress in Telegram to change one chat or the whole group. A chat rule takes priority over its group, and a group rule takes priority over project settings.")}</p>
+    <For each={view()?.group_rules}>{rule =>
+      <div class="tg-rule">
+        <Icon name="message-square" size={17} />
+        <bdi>{rule.title}</bdi>
+        <div class="chat-rule">
+          <span>{tr("Group rule")}</span>
+          <button class="chat-action" disabled={busy()} aria-label={tr("Reset group rule for %1", rule.title)}
+            onClick={() => run({ op: "forum_updates", key: rule.key, enabled: null })}>
+            <Icon name="rotate-ccw" size={14} />{tr("Use project settings")}
+          </button>
+        </div>
+        <button class="chat-toggle" role="switch" aria-label={tr("Progress updates in group %1", rule.title)}
+          aria-checked={rule.enabled} disabled={busy()}
+          onClick={() => run({ op: "forum_updates", key: rule.key, enabled: !rule.enabled })}>
+          <span class="switch" classList={{ on: rule.enabled }} aria-hidden="true" />
+        </button>
+      </div>
+    }</For>
     <Rule project={null} />
     <For each={ids()}>{id => <Rule project={id} />}</For>
     <Show when={available().length}>
