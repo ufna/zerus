@@ -421,6 +421,11 @@ pub struct Admitted<'a> {
 }
 
 impl Admitted<'_> {
+    /// The project this admission can write, without acquiring another turn.
+    pub fn project_id(&self) -> &str {
+        self.store.project_id()
+    }
+
     /// `ProjectStore::load`, inside this admission.
     pub fn load(&mut self, uuid: &str) -> Result<TaskDoc> {
         self.store.load_admitted(uuid)

@@ -3,6 +3,11 @@ use super::*;
 use crate::teams::tasks::{self as bridge, Caller};
 use zerus_team_plan::{model::TaskRef, Problem};
 
+pub(super) static POLICY: assignments::Policy = assignments::Policy {
+    add, target, destination, send, annotate, actor, actor_for_marked_task, guard, clear,
+    abandon_admission, dispatch: team_deliver::command,
+};
+
 fn problem(error: Problem) -> Error {
     fail(format!("{}: {}", error.code, error.message))
 }
@@ -82,11 +87,7 @@ pub(super) fn actor(
     machines: &Machines,
     args: &[String],
     forwardable: bool,
-    names_team: bool,
 ) -> Result<Actor> {
-    if !names_team {
-        return super::actor(&machines.here, args, forwardable);
-    }
     caller(config, machines, args, forwardable)
         .and_then(intake_actor)
         .map_err(problem)
@@ -272,16 +273,16 @@ pub(super) fn annotate(mut out: Value) -> Value {
 /// right before it commits. Only the policy's agent refusal is replaced this
 /// way; every other error stands. `held` is the request an earlier guard of
 /// the same command used: a later guard admits only that same request.
-pub(super) fn guard<'a, 'b: 'a>(
+pub(super) fn guard(
     config: &Config,
     machines: &Machines,
     task: &mut TaskDoc,
     action: &str,
     args: &[String],
-    meeting: impl Into<bridge::Meeting<'a, 'b>>,
+    mut meeting: bridge::Meeting<'_, '_>,
     held: Option<&crate::caller::PersonRequest>,
 ) -> Result<Option<crate::caller::PersonRequest>> {
-    let meeting = &mut meeting.into();
+    let meeting = &mut meeting;
     let action = match action {
         "send" | "handoff" | "stage" | "target" | "start" | "worker" | "reopen" | "cancel"
         | "cancel-execution" | "move" | "edit" | "rename" => action,
@@ -330,21 +331,10 @@ pub(super) fn abandon_admission(
     config: &Config,
     here: &str,
     task: &TaskDoc,
-) -> Result<Option<crate::teams::store::actor_reads::Admission>> {
-    bridge::abandon_admission(&config.state, here, task).map_err(problem)
-}
-
-// Take the writer's existing lock evidence. No release and reacquire gap.
-impl<'a, 'b> From<&'a ProjectStore> for bridge::Meeting<'a, 'b> {
-    fn from(store: &'a ProjectStore) -> Self {
-        Self::Projects(store)
-    }
-}
-
-impl<'a, 'b> From<&'a mut zerus_replica::Admitted<'b>> for bridge::Meeting<'a, 'b> {
-    fn from(admitted: &'a mut zerus_replica::Admitted<'b>) -> Self {
-        Self::Admitted(admitted)
-    }
+) -> Result<Option<assignments::Lease>> {
+    bridge::abandon_admission(&config.state, here, task)
+        .map(|guard| guard.map(assignments::Lease::hold))
+        .map_err(problem)
 }
 
 pub(super) fn clear(config: &Config, here: &str, task: &mut TaskDoc, who: &Actor) -> Result<()> {

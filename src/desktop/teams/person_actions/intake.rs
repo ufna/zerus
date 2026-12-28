@@ -8,6 +8,7 @@ use super::{
 use crate::{
     config::Config,
     desktop::ui_authority::Validated,
+    tasks::intake::Transaction,
     teams::{
         ops,
         store::{self, person_actions as ledger, Store},
@@ -19,10 +20,9 @@ use serde_json::{json, Value};
 use std::{
     path::Path,
     sync::{atomic::AtomicBool, Arc},
-    time::{Duration, Instant},
 };
 use zerus_client_core::desktop::{creation_clone::Scope, team_person_actions as wire};
-use zerus_replica::{ProjectStore, TaskDoc};
+use zerus_replica::TaskDoc;
 use zerus_team_plan::{model::TaskRef, problem::code, Problem};
 type Result<T> = std::result::Result<T, Problem>;
 
@@ -32,33 +32,38 @@ fn task(request: &ops::Request) -> Result<&TaskRef> {
         _ => Err(required()),
     }
 }
-fn projects(config: &Config, project: &str) -> Result<ProjectStore> {
-    ProjectStore::open_within(
-        &config.state.join("replica"),
-        project,
-        Duration::from_millis(300),
-    )
-    .map_err(store::storage)?
-    .ok_or_else(|| {
-        Problem::new(
-            code::STORE_BUSY,
-            "The task project is busy. Nothing was sent.",
-        )
-    })
+
+/// Scoped to the native review or execution. Only this integration can
+/// prepare a binding on the locked task. Preparing never grants a save.
+pub(crate) struct Binding<'a> {
+    store: &'a Store,
+    state: &'a Path,
+    machine: &'a str,
+    request: &'a ops::Request,
 }
-fn load(project: &ProjectStore, id: &str) -> Result<TaskDoc> {
-    let document = project
-        .admit_until(Instant::now() + Duration::from_secs(5))
-        .ok_or_else(|| Problem::new(code::STORE_BUSY, "The exact task could not be read."))?
-        .load_complete(id)
-        .map_err(store::storage)?;
-    if document.view().map_err(store::storage)?.project != project.project_id() {
-        return Err(Problem::new(
-            code::INVALID_STATE,
-            "The task document belongs to another project. Nothing was adopted.",
-        ));
+impl Binding<'_> {
+    pub(crate) fn prepare(self, project: &str, document: &mut TaskDoc) -> Result<native::Previous> {
+        let reference = task(self.request)?;
+        if project != reference.project || document.uuid() != reference.uuid {
+            return Err(required());
+        }
+        native::prepare(self.store, self.state, self.machine, self.request, document)
     }
-    Ok(document)
+}
+
+/// Only execute constructs this borrow, after committing the original's
+/// reservation. A ledger row alone cannot resume a document write.
+pub(crate) struct Reserved<'a> {
+    original: &'a original::Evidence,
+    task: &'a TaskRef,
+}
+impl Reserved<'_> {
+    pub(crate) fn current(&self, project: &str, id: &str) -> Result<()> {
+        if project != self.task.project || id != self.task.uuid {
+            return Err(required());
+        }
+        self.original.current()
+    }
 }
 
 fn check_document(plan: &wire::Plan, document: &TaskDoc) -> Result<()> {
@@ -77,11 +82,15 @@ fn check_document(plan: &wire::Plan, document: &TaskDoc) -> Result<()> {
 /// Read preparation never reserves a UUID, stages a plan or invokes a writer.
 /// New-card preparation does not create a project/task store.
 pub(super) fn review(
-    config: &Config, scope: &Scope, draft: wire::TaskDraft, with_labels: bool,
+    config: &Config,
+    scope: &Scope,
+    draft: wire::TaskDraft,
+    with_labels: bool,
 ) -> Result<Value> {
     if !draft.valid() {
         return Err(required());
     }
+    crate::tasks::intake::available()?;
     let mut draft = draft;
     let project = match &draft.action {
         wire::Action::NewTask { project, .. } | wire::Action::Intake { project, .. } => project,
@@ -97,8 +106,8 @@ pub(super) fn review(
         ..
     } = &mut draft.action
     {
-        let project = projects(config, project)?;
-        let document = load(&project, task)?;
+        let writer = Transaction::existing(config, project, task)?;
+        let document = writer.document().ok_or_else(required)?;
         if revision.is_empty() {
             *revision = document.revision();
         }
@@ -108,7 +117,7 @@ pub(super) fn review(
                 "The task changed. Read it again before confirming.",
             ));
         }
-        Some((project, document))
+        Some(writer)
     } else {
         None
     };
@@ -149,7 +158,9 @@ pub(super) fn review(
             ));
             if with_labels {
                 (labels.role, labels.pipeline) = super::super::confirmation_labels::placement(
-                    &team, role.as_deref(), pipeline.as_deref(),
+                    &team,
+                    role.as_deref(),
+                    pipeline.as_deref(),
                 );
             }
             // A routed new task names its role and pipeline; an unrouted one
@@ -162,9 +173,15 @@ pub(super) fn review(
             }
         }
         wire::Action::Intake { role, pipeline, .. } => {
-            let (_, document) = held.as_mut().ok_or_else(required)?;
-            check_document(&plan, document)?;
-            native::prepare(&store, &config.state, &machine, &prepared.request, document)?;
+            let writer = held.as_mut().ok_or_else(required)?;
+            check_document(&plan, writer.document().ok_or_else(required)?)?;
+            writer.prepare_existing(Binding {
+                store: &store,
+                state: &config.state,
+                machine: &machine,
+                request: &prepared.request,
+            })?;
+            let document = writer.document().ok_or_else(required)?;
             let view = document.view().map_err(store::storage)?;
             if with_labels {
                 // Like the task board, use the first line for legacy tasks
@@ -180,7 +197,9 @@ pub(super) fn review(
                     stage: false,
                 });
                 (labels.role, labels.pipeline) = super::super::confirmation_labels::placement(
-                    &team, role.as_deref(), pipeline.as_deref(),
+                    &team,
+                    role.as_deref(),
+                    pipeline.as_deref(),
                 );
             }
             details.push(("Title".into(), json!(view.title).to_string()));
@@ -220,38 +239,24 @@ pub(super) fn review(
 }
 
 struct Custody {
-    project: ProjectStore,
+    writer: Transaction,
     state: std::path::PathBuf,
     observation_pending: Option<Problem>,
-    document: Option<TaskDoc>,
-    existing: bool,
-    saved: bool,
-    previous: Option<native::Previous>,
     intent: wire::Intent,
     request: ops::Request,
     settlement: Option<(u32, ops::TaskObservation)>,
     now: i64,
 }
 impl Custody {
-    fn restore(&mut self) -> Result<()> {
-        if !self.saved {
-            return Ok(());
-        }
-        if let (Some(document), Some(previous)) = (&mut self.document, &self.previous) {
-            if native::restore(document, previous, self.now)? {
-                self.project.save(document).map_err(store::storage)?
-            }
-        }
-        Ok(())
-    }
     fn reply(&self, result: &Result<ops::Reply>) -> Value {
         let reference = task(&self.request).expect("checked intake operation");
-        let exists = self.existing || self.saved;
+        let persisted = self.writer.persisted();
+        let exists = persisted.is_some();
         let mut reply = json!({"ok":exists,"request_id":self.request.request_id,"actor":prepared::actor(),"task_exists":exists,"team":{"id":self.request.team,"queued":result.is_ok(),"node":result.as_ref().ok().and_then(|r|r.node)}});
-        if let Some(document) = self.document.as_ref().filter(|_| exists) {
+        if let Some(document) = persisted {
             // Keep the private original result bounded independently of task
             // descriptions, attachments, retained attempts and histories.
-            reply["task"] = json!({"uuid":reference.uuid,"project":reference.project,"title":document.view().map(|v|v.title).unwrap_or_default(),"revision":document.revision()});
+            reply["task"] = json!({"uuid":reference.uuid,"project":reference.project,"title":document.title,"revision":document.revision});
         }
         if let Some(problem) = &self.observation_pending {
             reply["observation_pending"] = json!(problem);
@@ -265,7 +270,9 @@ impl Custody {
     }
     fn finish(&mut self, db: &Connection, result: &Result<ops::Reply>) -> Result<()> {
         if result.is_err() {
-            self.restore()?
+            let reference = task(&self.request)?;
+            self.writer
+                .compensate(&reference.project, &reference.uuid, self.now)?;
         }
         let reply = self.reply(result);
         ledger::settle(db, &self.intent, &reply)?;
@@ -331,7 +338,7 @@ impl Evidence<'_> {
         if let Ok(reply) = result {
             let node = reply.node.ok_or_else(required)?;
             let custody = &mut *self.0.custody;
-            let document = custody.document.as_ref().ok_or_else(required)?;
+            let document = custody.writer.document().ok_or_else(required)?;
             if let Some(observation) = native::saved_observation(
                 db,
                 &custody.request.team,
@@ -372,6 +379,7 @@ pub(super) fn execute(
     authority: Validated,
     prepared: Arc<Prepared>,
 ) -> Result<Value> {
+    crate::tasks::intake::available()?;
     let request = prepared.request.clone();
     let reference = task(&request)?.clone();
     let intent = authority
@@ -382,55 +390,46 @@ pub(super) fn execute(
         original::Admission::new(authority, prepared.clone(), config.clone(), scope, stopped);
     admission.preflight(&prepared::actor(), &request)?;
     let project_name = crate::tasks::native_team::project_name(config, &reference.project)?;
-    let project = projects(config, &reference.project)?;
-    let mut document = match &prepared.plan.action {
+    let mut writer = match &prepared.plan.action {
         wire::Action::NewTask { .. } => {
-            crate::tasks::native_team::absent(&project, &reference.uuid)?;
-            None
+            Transaction::vacant(config, &reference.project, &reference.uuid)?
         }
         wire::Action::Intake { .. } => {
-            let document = load(&project, &reference.uuid)?;
-            Some(document)
+            Transaction::existing(config, &reference.project, &reference.uuid)?
         }
         _ => return Err(required()),
     };
     let mut store = Store::open(&config.state)?;
     // Measure canonical bodies before the ordinary intake readers decode them.
     prepared.facts(store.db.as_ref().ok_or_else(required)?)?;
-    let mut refusal = document
-        .as_ref()
+    let mut refusal = writer
+        .document()
         .and_then(|document| check_document(&prepared.plan, document).err());
     if refusal.is_none() {
         refusal = native::check(&store, &config.state, &intent.machine, &request).err();
     }
     let settlement = if refusal.is_none() {
-        document
-            .as_ref()
+        writer
+            .document()
             .map(|document| native::settlement(&store, &request.team, document))
             .transpose()?
             .flatten()
     } else {
         None
     };
-    let previous = if refusal.is_none() {
-        document
-            .as_mut()
-            .map(|document| {
-                native::prepare(&store, &config.state, &intent.machine, &request, document)
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    if refusal.is_none() && writer.document().is_some() {
+        writer.prepare_existing(Binding {
+            store: &store,
+            state: &config.state,
+            machine: &intent.machine,
+            request: &request,
+        })?;
+    }
     let held_state = store.state().to_owned();
     let mut custody = Custody {
-        project,
+        writer,
         state: held_state.clone(),
         observation_pending: None,
-        existing: document.is_some(),
-        saved: false,
-        document,
-        previous,
         intent: intent.clone(),
         request: request.clone(),
         settlement,
@@ -482,33 +481,29 @@ pub(super) fn execute(
     let result = (|| -> Result<ops::Reply> {
         #[cfg(all(test, unix))]
         test_point(&AFTER_RESERVE, &custody)?;
+        let reserved = Reserved {
+            original: &original,
+            task: &reference,
+        };
         original.current()?;
         if let wire::Action::NewTask { title, backlog, .. } = &prepared.plan.action {
-            let mut document = crate::tasks::native_team::new_document(
-                &custody.project,
+            custody.writer.create(
+                &reserved,
                 &project_name,
-                &reference.uuid,
                 title,
                 *backlog,
                 custody.now,
+                Binding {
+                    store: &store,
+                    state: &config.state,
+                    machine: &intent.machine,
+                    request: &request,
+                },
             )?;
-            custody.previous = Some(native::prepare(
-                &store,
-                &config.state,
-                &intent.machine,
-                &request,
-                &mut document,
-            )?);
-            custody.document = Some(document);
         }
         #[cfg(all(test, unix))]
         test_point(&BEFORE_SAVE, &custody)?;
-        original.current()?;
-        custody
-            .project
-            .save(custody.document.as_mut().ok_or_else(required)?)
-            .map_err(store::storage)?;
-        custody.saved = true;
+        custody.writer.commit_reserved(reserved)?;
         #[cfg(all(test, unix))]
         test_point(&AFTER_SAVE, &custody)?;
         let now = custody.now;

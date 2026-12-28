@@ -107,17 +107,14 @@ fn project(state: &Path, task: &TaskRef, wait: Option<std::time::Duration>) -> R
     }
 }
 fn load(store: &ProjectStore, uuid: &str) -> Result<TaskDoc> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    store
-        .admit_until(deadline)
+    crate::tasks::assignments::load_complete(store, uuid)
+        .map_err(replica_storage)?
         .ok_or_else(|| {
             Problem::new(
                 code::STORE_BUSY,
                 "The task store is busy. Nothing was written; try again.",
             )
-        })?
-        .load_complete(uuid)
-        .map_err(replica_storage)
+        })
 }
 /// The document retains the highest claim across stage changes. A conflicted
 /// projection has no current identity that the team can safely act on. A
@@ -203,31 +200,7 @@ fn record(store: &mut Store, team: &str, node: u32, document: &TaskDoc) -> Resul
     )?;
     Ok(())
 }
-/// The writer a guard meeting clears through (zerus-63rru.97 F2): the
-/// caller's already-open project store, or the attempt admission's own
-/// writer. A meeting never opens a second `ProjectStore` under the caller's
-/// project file lock, which would wait on itself.
-pub(crate) enum Meeting<'a, 'b> {
-    Projects(&'a ProjectStore),
-    Admitted(&'a mut zerus_replica::Admitted<'b>),
-}
-
-impl Meeting<'_, '_> {
-    fn load(&mut self, uuid: &str) -> Result<TaskDoc> {
-        match self {
-            Meeting::Projects(store) => store.load(uuid),
-            Meeting::Admitted(admitted) => admitted.load(uuid),
-        }
-        .map_err(replica_storage)
-    }
-    fn save(&mut self, task: &mut TaskDoc) -> Result<()> {
-        match self {
-            Meeting::Projects(store) => store.save(task),
-            Meeting::Admitted(admitted) => admitted.save(task),
-        }
-        .map_err(replica_storage)
-    }
-}
+pub(crate) use crate::tasks::assignments::Meeting;
 
 /// The returned key (zerus-63rru.97): an older replica document merged
 /// after the stop sweep brought the key back. Meeting it here clears it
@@ -257,7 +230,7 @@ pub(crate) fn clear_returned_key(
         // Bound again to a live team after the stop: the key is live again.
         return Ok(false);
     }
-    let mut document = match meeting.load(&task.uuid) {
+    let mut document = match meeting.load().map_err(replica_storage) {
         Ok(document) => document,
         Err(error) if error.code == code::STORE_BUSY => return Err(error),
         Err(_) => return Ok(false),
@@ -266,13 +239,13 @@ pub(crate) fn clear_returned_key(
     let Some(key) = view.team else {
         return Ok(false);
     };
-    if key.team != team || key.home != machine {
+    if document.uuid() != task.uuid || view.project != task.project || key.team != team || key.home != machine {
         // The key is another team's, or its home is another computer, or
         // the document changed under the caller: not this meeting's key.
         return Ok(false);
     }
     document.clear_team_silent().map_err(storage)?;
-    meeting.save(&mut document)?;
+    meeting.commit(&mut document).map_err(replica_storage)?;
     Ok(true)
 }
 
@@ -402,7 +375,7 @@ pub(crate) fn retarget(
 }
 
 /// Package 10 clears the marker only if this exact team still owns it.
-#[allow(dead_code)] // Called by package 10 after terminal-team reconciliation.
+#[cfg(test)]
 pub(crate) fn clear_team_key(
     state: &Path,
     task: &TaskRef,
@@ -437,7 +410,7 @@ pub(crate) fn clear_team_key(
         ));
     }
     clear(state, &mut document, actor)?;
-    tasks.save(&mut document).map_err(replica_storage)?;
+    Meeting::new(&tasks, &task.uuid).commit(&mut document).map_err(replica_storage)?;
     Ok(true)
 }
 #[cfg(test)]

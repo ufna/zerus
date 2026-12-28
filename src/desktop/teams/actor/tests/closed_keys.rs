@@ -146,7 +146,7 @@ fn agent(machine: &str) -> TaskActor {
 /// before any caller reopens, so these direct controls never nest handles.
 fn clear_at(h: &Harness, reference: &TaskRef, team: &str, machine: &str) -> bool {
     let projects = ProjectStore::open(&h.temp.path().join("replica"), &reference.project).unwrap();
-    let mut meeting = Meeting::Projects(&projects);
+    let mut meeting = Meeting::new(&projects, &reference.uuid);
     crate::teams::tasks::clear_returned_key(&h.store, &mut meeting, reference, team, machine)
         .unwrap()
 }
@@ -164,7 +164,7 @@ fn guard_at(
         machine,
         actor: agent(machine),
     };
-    let mut meeting = Meeting::Projects(&projects);
+    let mut meeting = Meeting::new(&projects, doc.uuid());
     crate::teams::tasks::guard(&caller, &mut meeting, &doc, action)
 }
 
@@ -464,7 +464,7 @@ fn an_older_merged_document_returns_the_key_and_the_guard_clears_it() {
             machine: &home,
             actor: agent(&home),
         };
-        let mut meeting = Meeting::Projects(&projects);
+        let mut meeting = Meeting::new(&projects, doc.uuid());
         crate::teams::tasks::guard(&caller, &mut meeting, &doc, "rename")
     };
     assert!(result.is_ok(), "{result:?}");
@@ -484,7 +484,7 @@ fn review97_guard_meeting_clears_a_returned_local_key() {
             machine: &home,
             actor: agent(&home),
         };
-        let mut meeting = Meeting::Projects(&projects);
+        let mut meeting = Meeting::new(&projects, doc.uuid());
         crate::teams::tasks::guard(&caller, &mut meeting, &doc, "rename")
     };
     result.unwrap();
@@ -509,7 +509,7 @@ fn review97_guard_under_the_callers_project_lock_is_bounded() {
             machine: &home_in,
             actor: agent(&home_in),
         };
-        let mut meeting = Meeting::Projects(&projects);
+        let mut meeting = Meeting::new(&projects, doc.uuid());
         let result = crate::teams::tasks::guard(&caller, &mut meeting, &doc, "rename");
         let key = projects.load(&uuid_in).unwrap().team().unwrap();
         drop(projects);

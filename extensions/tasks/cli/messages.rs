@@ -27,7 +27,7 @@ pub(super) fn execute(config: &Config, args: &[String], reviewed: bool) -> Resul
     } else {
         (machines(config)?, None)
     };
-    let mut who = super::teams::actor(config, &machines, args, true, false)?;
+    let mut who = super::assignments::actor(config, &machines, args, true, false)?;
     let r = super::reference_by(
         config,
         args,
@@ -40,7 +40,7 @@ pub(super) fn execute(config: &Config, args: &[String], reviewed: bool) -> Resul
         store(config, &r.project.0)?
     };
     let mut task = store.find(&r.task).map_err(fail)?;
-    if let Some(actor) = super::teams::actor_for_marked_task(config, &machines, args, true, &task)? { who = actor; }
+    if let Some(actor) = super::assignments::actor_for_marked_task(config, &machines, args, true, &task)? { who = actor; }
     if let Some(guard) = review {
         let current = task.view().map_err(fail)?;
         let known = task.attempt(id).map_err(fail)?.is_some() || current.log.iter().any(|entry| {
@@ -58,7 +58,7 @@ pub(super) fn execute(config: &Config, args: &[String], reviewed: bool) -> Resul
     // The person's request a live team's reopen needs (zerus-46l1q), kept
     // and checked again before its commit.
     let mut person = {
-        super::teams::guard(
+        super::assignments::guard(
             config,
             &machines,
             &mut task,
@@ -207,7 +207,7 @@ pub(super) fn execute(config: &Config, args: &[String], reviewed: bool) -> Resul
             if let Some(guard) = review {
                 guard.check(&task, &r.project.0)?;
             }
-            person = super::teams::guard(
+            person = super::assignments::guard(
                 config,
                 &machines,
                 &mut task,

@@ -101,7 +101,7 @@ pub(crate) fn write(
                     return Err(rule("The task has a different or invalid team key."));
                 }
                 doc.clear_team_silent().map_err(fail)?;
-                admitted.save(&mut doc).map_err(fail)?;
+                assignments::Meeting::new(&mut admitted, id).commit(&mut doc).map_err(fail)?;
             } else if doc.team_invalid() {
                 return Err(rule("The task has an invalid team key."));
             }
@@ -199,8 +199,8 @@ pub(crate) fn write(
             expected.created_ms,
         )
         .map_err(fail)?;
-        tasks
-            .save(&mut doc)
+        assignments::Meeting::new(&tasks, id)
+            .commit(&mut doc)
             .map_err(|e| fail(format!("{UNCONFIRMED_WRITE} {e}")))?;
         #[cfg(test)]
         pause(config, "publication_saved");

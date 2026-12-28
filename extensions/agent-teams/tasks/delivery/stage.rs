@@ -204,8 +204,8 @@ fn create(config: &Config, body: &Input) -> Result<Value> {
         now(),
     )
     .map_err(fail)?;
-    tasks
-        .save(&mut doc)
+    assignments::Meeting::new(&tasks, &body.id)
+        .commit(&mut doc)
         .map_err(|e| fail(format!("{UNCONFIRMED_WRITE} {e}")))?;
     #[cfg(test)]
     if std::env::var_os("HGS_TEST_TEAM_STAGE_AFTER_SAVE").is_some() {

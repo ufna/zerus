@@ -74,7 +74,7 @@ pub(super) fn execute(config: &Config, args: &[String]) -> Result<Value> {
     // Project writer first, then the same team writer fence through save.
     // A terminal-team check without this retained fence races Resume.
     let _team_admission =
-        teams::abandon_admission(config, &machines.here, &task)?;
+        assignments::abandon_admission(config, &machines.here, &task)?;
     let before = task.revision();
     attempts::pause_at(&request.attempt, "cancel_attempt");
     // Checked again and held through the save that commits it (review D3).

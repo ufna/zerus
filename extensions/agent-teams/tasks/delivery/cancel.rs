@@ -231,8 +231,8 @@ pub(super) fn write(
             "Task has no cancellable execution or releasable stage.",
         ));
     }
-    admitted
-        .save(&mut doc)
+    assignments::Meeting::new(&mut admitted, &reference.uuid)
+        .commit(&mut doc)
         .map_err(|e| fail(format!("{UNCONFIRMED_WRITE} {e}")))?;
     if active {
         let settings = admitted.project().map_err(fail)?.settings();
@@ -240,8 +240,8 @@ pub(super) fn write(
         super::super::cancel_notice(&machines, &mut doc, &r.project.1, &who, &settings, None)
             .map_err(|e| fail(format!("{UNCONFIRMED_WRITE} {}", e.message)))?;
         if doc.revision() != before {
-            admitted
-                .save(&mut doc)
+            assignments::Meeting::new(&mut admitted, &reference.uuid)
+                .commit(&mut doc)
                 .map_err(|e| fail(format!("{UNCONFIRMED_WRITE} {e}")))?;
         }
     }

@@ -548,7 +548,7 @@ impl Fixture {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args([
             "--exact",
-            "tasks::team_deliver::tests::processes::entry",
+            "tasks::linked::team_deliver::tests::processes::entry",
             "--nocapture",
         ])
         .env_clear()
@@ -1694,7 +1694,7 @@ fn a_dialog_refusals_answer_carries_the_typed_name_only_when_known() {
         "member": "m1"
     }))
     .unwrap();
-    let known = crate::tasks::team_deliver::delivered_test_answer(
+    let known = crate::tasks::linked::team_deliver::delivered_test_answer(
         &body,
         crate::tasks::attempts::Delivered::NotAdmitted {
             reason: "Claude is waiting for a usage-limit choice. Choose an option in Activity or Terminal before sending a message.".into(),
@@ -1705,7 +1705,7 @@ fn a_dialog_refusals_answer_carries_the_typed_name_only_when_known() {
     assert_eq!(known["cause"], "terminal_waiting");
     assert_eq!(known["dialog"], "claude_usage_limit");
     assert_eq!(known["state"], "refused");
-    let unknown = crate::tasks::team_deliver::delivered_test_answer(
+    let unknown = crate::tasks::linked::team_deliver::delivered_test_answer(
         &body,
         crate::tasks::attempts::Delivered::NotAdmitted {
             reason: "The member's terminal holds input".into(),
@@ -2092,5 +2092,5 @@ fn a_busy_store_prints_not_started_through_dispatch() {
     assert_eq!((exit, &error), (0, &None), "{stdout}");
     let reply: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(reply["state"], "not_started", "{reply}");
-    assert_eq!(reply["cause"], crate::tasks::team_deliver::TASK_STORE_BUSY, "{reply}");
+    assert_eq!(reply["cause"], crate::tasks::linked::team_deliver::TASK_STORE_BUSY, "{reply}");
 }

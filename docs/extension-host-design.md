@@ -21,15 +21,45 @@ library. These surfaces do not establish a public plugin ABI. The two
 independent Rust libraries are ordinary build dependencies. No external
 native code loads into the desktop.
 
+### Who can change a task
+
+The [composition root](../src/task_integrations.rs) registers the trusted
+[Teams adapter](../extensions/agent-teams/tasks/policy/mod.rs) with the
+[Tasks writer](../extensions/tasks/cli/assignments.rs). Both are still
+compiled in the same private scope. The assignment interface is internal
+to the bundled products. Independent providers own their own records and
+cannot request access to a project writer.
+
+* Tasks checks the exact document on load and again after any gap in writer
+  ownership. An ordinary task needs no Teams caller proof. A stored team key,
+  malformed marker or retained review link requires a registered policy for
+  changes. An absent policy refuses team intake and service commands. The
+  preview switch leaves the adapter registered, preserving the existing
+  rules for dormant local tasks and foreign keys.
+* Teams decides who can act, proves the queue binding and retains any
+  admission through the write. Tasks binds each assignment write to one
+  project and UUID on the existing project store or attempt admission.
+  Returned keys use that same writer. Never acquire a second project lock.
+* The [native adapter](../extensions/agent-teams/tasks/intake.rs) keeps the
+  original confirmation and the inverse of its binding. A successful
+  reservation is required before creating or saving a task. A known refusal
+  can restore a saved binding. A receipt describes only a persisted revision.
+  An uncertain commit never authorizes another delivery.
+* The mobile endpoint rechecks for an assignment on the admitted document
+  before applying a target change. It keeps the entire draft if release
+  requires the desktop. Offline cancellation rechecks caller and ownership
+  after the remote attempt, before the local save.
+
+The [mixed-writer test](../tests/test_task_cutover_boundary.py) starts from
+a schema 1 document and emulates an older peer's advertised capabilities.
+It verifies the pending copies, the original preparation after restart,
+the seal on both computers and a late report after reassignment. The
+[policy tests](../extensions/agent-teams/tasks/policy/tests.rs) omit the
+registration only in isolated test commands. Removing the bundled code
+from the build remains a separate release test.
+
 ### Remaining static edges
 
-* The [Team policy](../extensions/agent-teams/tasks/policy/mod.rs) and
-  [delivery code](../extensions/agent-teams/tasks/delivery/mod.rs) still compile
-  inside the Tasks module. Both borrow the project lock or admitted writer.
-  Team intake also writes TaskDoc directly. Keep authorization through the
-  commit. Do not copy records or perform a separate check before acquiring
-  the writer. A missing policy must refuse protected changes. Turning off
-  preview does not erase existing Team keys.
 * The host still knows the task topic and frames, desktop message and start
   controls, idle technical-review worker, Advisor reservations and hook
   delivery. Tasks should own technical review, Advisor policy and the

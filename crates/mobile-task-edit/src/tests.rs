@@ -155,12 +155,83 @@ impl Fixture {
             body,
         }
     }
+    fn with_target(&self, receipt: &Receipt) -> Frame {
+        let mut frame = self.apply(receipt);
+        let mut body: Value = serde_json::from_slice(&frame.body).unwrap();
+        body["edits"].as_array_mut().unwrap().push(json!({
+            "kind": "target",
+            "expected": receipt.baseline.target,
+            "target": {"kind": "session", "session": {
+                "machine": MACHINE, "session": "codex/example", "session_id": "launch_id:next"
+            }}
+        }));
+        frame.body = serde_json::to_vec(&body).unwrap();
+        frame
+    }
+    fn mark_team(&self, home: Option<&str>) {
+        let store = ProjectStore::open(&self.scope.replica_root, "project-1").unwrap();
+        let mut task = store.load(self.task.uuid()).unwrap();
+        if let Some(home) = home {
+            let team = zerus_replica::TaskTeam {
+                team: "55555555-5555-4555-8555-555555555555".into(),
+                home: home.into(),
+            };
+            task.set_team(Some(&team), &Actor::Person, 2).unwrap();
+        } else {
+            task.set_raw_team_for_test("invalid");
+        }
+        store.save(&mut task).unwrap();
+        assert_eq!(task.schema(), zerus_replica::TASK_SCHEMA);
+    }
     fn current(&self) -> TaskDoc {
         ProjectStore::open(&self.scope.replica_root, "project-1")
             .unwrap()
             .load(self.task.uuid())
             .unwrap()
     }
+}
+
+#[test]
+fn a_team_key_arriving_after_qualification_refuses_the_entire_retarget() {
+    let foreign = "66666666-6666-4666-8666-666666666666";
+    for home in [Some(MACHINE), Some(foreign), None] {
+        let f = Fixture::new();
+        let receipt = f.qualify();
+        let envelope = f.envelope(EDIT, &f.with_target(&receipt));
+        f.mark_team(home);
+        let before = f.current().revision();
+        let answer = execute(&f.scope, &envelope, 900).unwrap();
+        assert_eq!(answer["state"], "refused", "{answer}");
+        assert!(answer["error"].as_str().unwrap().contains("draft was kept"));
+        assert_eq!(execute(&f.scope, &envelope, 900).unwrap(), answer);
+        assert_eq!(f.current().revision(), before);
+    }
+}
+
+#[test]
+fn mobile_edits_still_allow_ordinary_targets_and_team_content() {
+    let f = Fixture::new();
+    let request = f.envelope(EDIT, &f.with_target(&f.qualify()));
+    assert_eq!(
+        execute(&f.scope, &request, 900).unwrap()["state"],
+        "completed"
+    );
+    let Target::Session(key) = f.current().view().unwrap().target else {
+        panic!("expected a session target");
+    };
+    assert_eq!(key.session_id, "launch_id:next");
+
+    let f = Fixture::new();
+    f.mark_team(Some(MACHINE));
+    let team = f.current().team().unwrap().unwrap();
+    let request = f.envelope(EDIT, &f.apply(&f.qualify()));
+    assert_eq!(
+        execute(&f.scope, &request, 900).unwrap()["state"],
+        "completed"
+    );
+    let view = f.current().view().unwrap();
+    assert_eq!(view.team, Some(team));
+    assert_eq!(view.text, "Reviewed requirement");
 }
 
 #[test]

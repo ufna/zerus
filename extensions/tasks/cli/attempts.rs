@@ -486,7 +486,7 @@ pub(super) fn send(
         };
         // Under the final admission, only the same person's request the
         // command was admitted with (zerus-46l1q, review S2-1).
-        let person = match super::teams::guard(
+        let person = match super::assignments::guard(
             config,
             machines,
             task,
@@ -774,7 +774,7 @@ pub(super) fn reopen(
             }
         }
         let person =
-            match super::teams::guard(config, machines, task, "reopen", args, &mut *admitted, held) {
+            match super::assignments::guard(config, machines, task, "reopen", args, &mut *admitted, held) {
                 Ok(person) => person,
                 Err(error) => return refuse("not_sendable", error.message),
             };

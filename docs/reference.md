@@ -6775,6 +6775,12 @@ REF any` to clear the key. When a key is cleared or replaced on another
 computer, the home service releases the node at its next observation; that
 sync and observation window is accepted.
 
+If the Agent Teams integration itself is unavailable, you can still read
+marked tasks and edit ordinary tasks. Protected changes wait for the
+integration. On a phone, a draft that changes the target of a team task
+stays pending as a whole. Change the target on the computer so Zerus can
+release the team assignment, then check the draft again.
+
 An accepted team result is the team's only while its task still shows the
 execution the node took in. If the task comes back In review under the
 person's own ended run, with conflicting attempts, or Done with conflicting

@@ -292,8 +292,8 @@ fn write(config: &Config, action: &str, args: &[String], body: &Input) -> Result
     } else {
         doc.finish_team_accepted(&who, now()).map_err(replica)?;
     }
-    admitted
-        .save(&mut doc)
+    assignments::Meeting::new(&mut admitted, &reference.uuid)
+        .commit(&mut doc)
         .map_err(|e| fail(format!("{UNCONFIRMED_WRITE} {e}")))?;
     #[cfg(test)]
     if std::env::var_os("HGS_TEST_TEAM_COMPLETION_AFTER_SAVE").is_some() {
