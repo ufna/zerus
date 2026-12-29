@@ -227,7 +227,7 @@ pub(crate) fn observe(target: &Target) -> Result<u32, &'static str> {
 /// Opaque to every other state module. The host already reserved this exact
 /// request under the installation lease and holds that lease through input.
 pub(super) struct Approved<'a> {
-    _permit: &'a Admission,
+    permit: &'a Admission,
     target: &'a Target,
     request: Vec<u8>,
 }
@@ -240,8 +240,22 @@ impl Approved<'_> {
         &self.request
     }
     pub(super) fn idle(&self, record: &Value) -> bool {
-        self.target.exact(record) && status(record) == Some(1)
+        if !self.target.exact(record) || status(record) != Some(1) {
+            return false;
+        }
+        observations_match(self.permit.observers())
     }
+}
+
+fn observations_match(observers: &[(Target, u8)]) -> bool {
+    // This runs again under the writer lock. Bound the total extra
+    // sampling work and refuse on lost context, even for a busy peer.
+    let deadline = Instant::now() + Duration::from_millis(50);
+    observers.iter().all(|(target, expected)| {
+        matches!(expected, 1 | 2)
+            && observe(target) == Ok(u32::from(*expected))
+            && Instant::now() < deadline
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -258,7 +272,7 @@ pub(crate) fn submit(
 ) -> Result<(), SendFailure> {
     let request = target.request(token, text).ok_or(SendFailure::NotOffered)?;
     let approved = Approved {
-        _permit: permit,
+        permit,
         target,
         request,
     };
@@ -357,6 +371,9 @@ mod tests {
             let record = pinned(&target, child.id());
             write(&label, &record);
             assert_eq!(observe(&target), Ok(1));
+            let expected = [(target.clone(), 1)];
+            assert!(observations_match(&expected));
+            assert!(!observations_match(&[(target.clone(), 2)]));
             for (key, value) in [
                 ("active_tools", json!({"a":{}})),
                 ("phase", json!("approval")),
@@ -369,11 +386,18 @@ mod tests {
                 busy[key] = value;
                 write(&label, &busy);
                 assert_eq!(observe(&target), Ok(2), "{key}");
+                assert!(!observations_match(&expected), "{key}");
+                assert!(observations_match(&[(target.clone(), 2)]));
             }
             write(&label, &record);
             let mut other = target.clone();
             other.run_id = Uuid::new_v4().to_string();
             assert_eq!(observe(&other), Ok(3));
+            assert!(!observations_match(&[(other.clone(), 3)]));
+            assert!(!observations_match(&[
+                (target.clone(), 1),
+                (other.clone(), 1)
+            ]));
             other.run_id = Uuid::nil().to_string();
             assert_eq!(observe(&other), Err("target"));
             fs::create_dir(id.parent().unwrap()).unwrap();

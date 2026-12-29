@@ -45,13 +45,6 @@ pub(super) struct Candidate {
     ready: bool,
 }
 
-fn distinct(source: &Target, child: &Target) -> bool {
-    source.name != child.name
-        && source.session_id != child.session_id
-        && source.run_id != child.run_id
-        && source.conversation_id != child.conversation_id
-}
-
 pub(super) fn candidate(s: &Entry, created: &Target) -> Result<Option<Link>> {
     // At a startup prompt the original creation is already attributable but
     // the provider may not yet have established a conversation.
@@ -302,6 +295,7 @@ fn transfer(
     next.turn = None;
     next.spent_turn = None;
     next.grants = Grants {
+        watch: None,
         observe: true,
         review: false,
         start: false,

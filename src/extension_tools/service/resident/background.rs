@@ -109,7 +109,15 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
         return Ok(SAMPLE);
     }
     let mut next = s.clone();
+    next.observations = super::watch::sample(&s.grants);
+    let set_changed = next.observations != s.observations;
     if let Some(offer) = &s.pending {
+        // A combined snapshot cannot be trusted across an observation gap.
+        // An admitted send was already handled above and is never replayed.
+        if s.grants.watch.is_some() && (set_changed || s.observed != status || s.epoch != epoch) {
+            super::finish(store, &s, super::Outcome::Refused, false)?;
+            return Ok(SAMPLE);
+        }
         if offer.interrupt.is_some() && super::interrupt::sample(&s, status) != offer.interrupt {
             // An unadmitted request is never retargeted to a newer turn.
             super::finish(store, &s, super::Outcome::Refused, false)?;
@@ -132,13 +140,13 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
         next.epoch.clear();
     }
     let time = now()?;
-    let Some(event) = event(&mut next, epoch, status, time)? else {
+    let Some(event) = event(&mut next, epoch, status, time, set_changed)? else {
         if changed && !stop.load(Ordering::Acquire) {
             store.save(&s, &mut next)?;
         }
         return Ok(delay(&next, time));
     };
-    let resumed = matches!(event, Event::Status(_)) && s.observed == status;
+    let resumed = matches!(event, Event::Status(_)) && s.observed == status && !set_changed;
     if invoke(store, &s, &mut next, event, true).is_err() {
         // An invalid result or unavailable confinement must not produce an
         // unbounded retry loop. Leave the last valid view and private bytes.
@@ -157,8 +165,14 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
     Ok(delay(&next, now()?))
 }
 
-fn event(s: &mut Entry, epoch: &str, status: u32, time: u64) -> Result<Option<Event>> {
-    if s.epoch != epoch || s.observed != status {
+fn event(
+    s: &mut Entry,
+    epoch: &str,
+    status: u32,
+    time: u64,
+    set_changed: bool,
+) -> Result<Option<Event>> {
+    if s.epoch != epoch || s.observed != status || set_changed {
         // After a restart the exact intervening transitions are unknown.
         // Leave a cursor gap and project a fresh snapshot first.
         let skip = s.cursor != 0 && s.epoch != epoch;

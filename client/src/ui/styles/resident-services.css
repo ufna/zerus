@@ -28,6 +28,10 @@
   .resident-status.ready { color: var(--z-color-status-ready); }
   .resident-observation { display: flex; align-items: center; gap: 6px; }
   .resident-observation svg { flex: none; }
+  .resident-watch { display: grid; gap: 6px; }
+  .resident-watch dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+  .resident-watch dd { margin: 0; }
+  .resident-watch bdi, .resident-card > header bdi { white-space: pre-wrap; user-select: text; }
   .resident-card, .resident-view, .resident-review {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

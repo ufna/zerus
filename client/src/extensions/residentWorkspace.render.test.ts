@@ -51,6 +51,15 @@ const item: Resident = {
   pending: null, admitted: false, last: null,
 };
 const reply = (patch: Partial<Resident> = {}) => ({ entries: [{ ...item, ...patch }] });
+const watch = (index: number, status: Resident["status"] = "idle") => ({
+  target: {
+    name: `codex/example/watch-${index}`,
+    sessionId: uuid(1).replace("1234-", `234${index}-`),
+    runId: uuid(2).replace("1234-", `234${index}-`),
+    conversationId: uuid(3).replace("1234-", `234${index}-`),
+  },
+  status,
+});
 const cleanup: (() => void)[] = [];
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label);
@@ -73,6 +82,90 @@ afterEach(async () => {
   ui.setPage("sessions");
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it("keeps status-only sessions on the primary tab and sends no renderer-selected identities", async () => {
+  const rows = [watch(2, "busy"), watch(1), watch(3)];
+  const native = setup().mockResolvedValue(reply({ watch: rows, pending: proposal }));
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  const tab = mount(ResidentTab);
+  await settle();
+  const visible = (s: Session) => workspaceTabs.find(t => t.id === "resident")!.entry(s).show;
+  expect(visible(row)).toBe(true);
+  for (const extra of rows) expect(visible({ ...row, ...extra.target })).toBe(false);
+  expect(tab.querySelector("header + .resident-watch")?.textContent).toContain("Status only");
+  expect([...tab.querySelectorAll(".resident-watch dt")].map(dt => dt.textContent)).toEqual(rows.map(r => r.target.name));
+  expect([...tab.querySelectorAll(".resident-watch dd")].map(dd => dd.textContent)).toEqual(["Session busy", "Ready", "Ready"]);
+  expect(tab.querySelector(".resident-review dt")?.textContent).toBe("Recipient");
+  expect(tab.querySelector(".resident-review dd")?.textContent).toBe(target.name);
+  expect(button("Review and send…")?.disabled).toBe(false);
+  native.mockClear();
+  button("Review and send…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "approve", pin, token: proposal.token },
+  });
+});
+
+it("blocks stale and offline sends while preserving rejection and revocation", async () => {
+  const native = setup().mockResolvedValue(reply({ watch: [watch(1)], pending: proposal }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  const old = residents.entries()[0];
+  native.mockClear().mockResolvedValue(reply({ watch: [watch(1, "offline")], pending: proposal }));
+  void residents.refresh();
+  button("Review and send…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  expect(residents.can(old, old.page, { op: "approve" })).toBe(false);
+  expect(screen.textContent).toContain("Sending is unavailable while an observed session is offline.");
+  expect(button("Review and send…")?.disabled).toBe(true);
+  expect(button("Reject")?.disabled).toBe(false);
+  expect(button("Revoke access…")?.disabled).toBe(false);
+  for (const status of ["paused", "waiting", "fault"] as const) {
+    native.mockResolvedValue(reply({ status, watch: [watch(1, status)], pending: proposal }));
+    await residents.refresh();
+    const current = residents.entries()[0];
+    expect(residents.can(current, current.page, { op: "approve" })).toBe(false);
+    expect(residents.can(current, current.page, { op: "revoke" })).toBe(true);
+  }
+});
+
+it("distinguishes the recipient from read-only observations in Russian", async () => {
+  const catalog = (await import("../i18n.ru.json")).default;
+  vi.spyOn(i18n, "tr").mockImplementation((source, ...args) => i18n.translateWithCatalog(catalog, "ru", source, ...args));
+  setup().mockResolvedValue(reply({ watch: [watch(2, "busy")], pending: proposal }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(screen.textContent).toContain("Основная сессия");
+  expect(screen.querySelector(".resident-watch")?.textContent).toContain("Только просмотр статуса");
+  expect(screen.querySelector(".resident-watch dd")?.textContent).toBe("Сессия занята");
+  expect(screen.querySelector(".resident-review dt")?.textContent).toBe("Получатель");
+  expect(screen.querySelector(".resident-review dd")?.textContent).toBe(target.name);
+});
+
+it("rejects malformed, ambiguous or mixed status observations as a whole", () => {
+  const first = watch(1);
+  const second = watch(2);
+  const check = (watch: unknown, patch: object = {}) => residentEntries({ entries: [{ ...item, watch, ...patch }] });
+  for (const invalid of [
+    null, undefined, [], [first, second, watch(3), watch(4)], [[first.target, "idle"]],
+    [{ ...first, target: Object.values(first.target) }], [{ ...first, session: true }],
+    [{ ...first, target: { ...first.target, computer: "remote" } }],
+    [{ ...first, target: { ...first.target, name: "claude/project/one" } }],
+    [watch(1, "waiting")], [watch(1, "paused")], [watch(1, "fault")], [{ ...first, status: "lost" }],
+  ]) expect(() => check(invalid)).toThrow();
+  for (const key of ["name", "sessionId", "runId", "conversationId"] as const) {
+    for (const other of [target, first.target]) {
+      expect(() => check([first, { ...second, target: { ...second.target, [key]: other[key] } }])).toThrow();
+    }
+  }
+  for (const patch of [
+    { status: "waiting" }, { status: "paused" }, { status: "fault" },
+    { target: { ...target, name: "claude/project/one" } },
+    { pending: interruption }, { pending: separate }, { pending: launch },
+    { last: launched }, { last: interrupted }, ready, active, { worktree },
+  ]) expect(() => check([first], patch)).toThrow();
 });
 
 it("discovers once, avoids empty rail entries and polls only an open, visible surface with enabled services", async () => {

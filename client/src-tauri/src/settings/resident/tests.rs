@@ -28,6 +28,102 @@ fn list(item: &Value) -> Result<Reply> {
     reply(&serde_json::to_vec(&json!({"entries":[item]})).unwrap())
 }
 
+fn observation(index: usize) -> Value {
+    let id = |kind| format!("12345678-{kind}00{index}-4000-8000-0123456789ab");
+    json!({"status":"idle","target":{
+        "name":format!("codex/example/watch-{index}"),
+        "sessionId":id(1), "runId":id(2), "conversationId":id(3)
+    }})
+}
+
+#[test]
+fn watch_is_a_bounded_set_of_distinct_named_local_sessions_with_no_other_effects() {
+    let mut item = entry();
+    for bad in [
+        Value::Null,
+        json!([]),
+        json!([
+            observation(1),
+            observation(2),
+            observation(3),
+            observation(4)
+        ]),
+        json!([[observation(1)["target"], "idle"]]),
+        json!([{"target":["codex/example/other",TOKEN,OTHER,pin()["generation"]],"status":"idle"}]),
+        json!([{"target":observation(1)["target"],"status":"waiting"}]),
+        json!([{"target":observation(1)["target"],"status":"idle","send":true}]),
+    ] {
+        item["watch"] = bad;
+        assert!(list(&item).is_err());
+    }
+    item["watch"] = json!([observation(1), observation(2), observation(3)]);
+    assert!(list(&item).is_ok());
+    for key in ["name", "sessionId", "runId", "conversationId"] {
+        for overlap in [&item["target"], &item["watch"][0]["target"]] {
+            let mut bad = item.clone();
+            bad["watch"][1]["target"][key] = overlap[key].clone();
+            assert!(list(&bad).is_err());
+        }
+    }
+    for mut bad in [working(), starter(), worktree_starter(), ready(), active()] {
+        bad["watch"] = item["watch"].clone();
+        assert!(list(&bad).is_err());
+    }
+    for status in ["waiting", "fault", "paused"] {
+        let mut stale = item.clone();
+        stale["status"] = json!(status);
+        assert!(list(&stale).is_err());
+        for row in stale["watch"].as_array_mut().unwrap() {
+            row["status"] = json!(status);
+        }
+        assert!(list(&stale).is_ok());
+    }
+}
+
+#[test]
+fn watch_review_keeps_the_primary_recipient_and_binds_the_read_only_sessions_in_order() {
+    let mut source = entry();
+    source["watch"] = json!([observation(2), observation(1)]);
+    source["watch"][1]["status"] = json!("busy");
+    let mut calls = vec![];
+    execute(
+        approval(),
+        |wire| {
+            calls.push(wire);
+            list(&source)
+        },
+        |service, review| {
+            assert!(matches!(review, Review::Send(MESSAGE)));
+            let body = dialog_body(service, review);
+            let recipient = body.find("codex/example/work").unwrap();
+            let first = body.find("codex/example/watch-2").unwrap();
+            let second = body.find("codex/example/watch-1").unwrap();
+            assert!(recipient < first && first < second);
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["review"]["target"], source["target"]);
+    assert_eq!(
+        calls[1]["review"]["watch"],
+        json!([observation(2)["target"], observation(1)["target"]])
+    );
+    source["watch"][0]["status"] = json!("offline");
+    assert_eq!(
+        execute(
+            approval(),
+            |wire| {
+                assert_eq!(wire, json!({"op":"list"}));
+                list(&source)
+            },
+            |_, _| panic!("unavailable observation")
+        )
+        .err(),
+        Some("stale")
+    );
+}
+
 fn approval() -> Request {
     serde_json::from_value(json!({"op":"approve","pin":pin(),"token":TOKEN})).unwrap()
 }

@@ -1,4 +1,4 @@
-//! A local service sees only a status number, an event and its own bytes.
+//! A local service sees only status codes, an event and its own bytes.
 //! It cannot reach session APIs, choose a recipient, or confirm an effect.
 use super::{
     now,
@@ -22,12 +22,34 @@ mod start;
 mod store;
 #[cfg(test)]
 mod tests;
+mod watch;
 pub(crate) use background::Worker;
 use store::Store;
 
 /// Only the original helper with a confirmed and durably reserved proposal
 /// can enter the native extension writer.
-pub(crate) struct Admission(());
+pub(crate) struct Admission(Vec<(Target, u8)>);
+
+impl Admission {
+    // Keep the sampled context with the original writer, including while
+    // it waits for the state lock. No observer is a fallback destination.
+    fn for_entry(entry: &Entry) -> Self {
+        Self(
+            entry
+                .grants
+                .watch
+                .iter()
+                .flatten()
+                .cloned()
+                .zip(entry.observations.iter().copied())
+                .collect(),
+        )
+    }
+
+    pub(crate) fn observers(&self) -> &[(Target, u8)] {
+        &self.0
+    }
+}
 
 const CAPACITY: usize = 4;
 const MAX_REQUEST: u64 = 8192;
@@ -76,11 +98,21 @@ struct Grants {
         skip_serializing_if = "std::ops::Not::not"
     )]
     interrupt: bool,
+    #[serde(
+        rename = "session.observe.set/1",
+        default,
+        deserialize_with = "watch::targets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    watch: Option<Vec<Target>>,
 }
 
 impl Grants {
     fn valid(&self) -> bool {
         self.observe
+            && self.watch.as_ref().is_none_or(|targets| {
+                !self.start && !self.interrupt && (1..=watch::MAX_EXTRA).contains(&targets.len())
+            })
             && (!(self.follow || self.worktree) || self.start)
             && (!self.message || self.follow)
     }
@@ -132,6 +164,12 @@ struct Review {
     start: Option<native::Start>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     interrupt: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "watch::targets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    watch: Option<Vec<Target>>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -169,6 +207,8 @@ struct Entry {
     epoch: String,
     cursor: u32,
     observed: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    observations: Vec<u8>,
     due: Option<u64>,
     output: Output,
     pending: Option<Offer>,
@@ -246,6 +286,13 @@ fn valid_target(target: &Target) -> bool {
         && uuid(&target.conversation_id)
 }
 
+fn distinct(left: &Target, right: &Target) -> bool {
+    left.name != right.name
+        && left.session_id != right.session_id
+        && left.run_id != right.run_id
+        && left.conversation_id != right.conversation_id
+}
+
 fn valid_message(text: &str) -> bool {
     protocol::label(text, 512)
         && text.trim() == text
@@ -263,6 +310,7 @@ impl Entry {
             || !super::super::delivery::hex(&self.sha256, 64)
             || !valid_target(&self.target)
             || !self.grants.valid()
+            || !watch::valid(self)
             || !interrupt::valid(self)
             || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
@@ -323,24 +371,33 @@ impl Entry {
         Ok(())
     }
 
-    fn view(&self, active: Option<&str>) -> Value {
-        let status = if !self.enabled || self.fault {
+    fn status(&self, active: Option<&str>, observed: u32) -> &'static str {
+        if !self.enabled || self.fault {
             "fault"
         } else if active.is_none() {
             "paused"
         } else if active != Some(&self.epoch) {
             "waiting"
         } else {
-            match self.observed {
+            match observed {
                 1 => "idle",
                 2 => "busy",
                 3 => "offline",
                 _ => "waiting",
             }
-        };
+        }
+    }
+
+    fn view(&self, active: Option<&str>) -> Value {
+        let status = self.status(active, self.observed);
         let mut view = json!({"id":self.id,"sha256":self.sha256,"target":self.target,"pin":self.pin,
             "enabled":self.enabled,"status":status,"page":self.output.page,"tab":self.output.tab,
             "pending":self.pending,"admitted":self.admitted,"last":self.last});
+        if let Some(targets) = &self.grants.watch {
+            view["watch"] = Value::Array(targets.iter().zip(&self.observations).map(|(target, &code)| {
+                json!({"target":target, "status":self.status(active, u32::from(code))})
+            }).collect());
+        }
         if let Some(link) = &self.follow {
             // After a message settles, the worktree receipt lives here.
             if self.enabled || link.has_creation_receipt() {
@@ -377,6 +434,7 @@ impl Entry {
             token: offer.token,
             text: offer.text.clone(),
             interrupt: offer.interrupt.clone(),
+            watch: self.grants.watch.clone(),
         })
     }
 
@@ -388,6 +446,7 @@ impl Entry {
                 || match intent.kind {
                     protocol::Kind::Send => {
                         !self.send_allowed()
+                            || (self.grants.watch.is_some() && (!action || !watch::available(self)))
                             || (self.following() && (!action || self.observed != 1))
                     }
                     protocol::Kind::Start => !self.grants.start || !action || self.observed != 1,
@@ -462,10 +521,10 @@ fn install(
     if !valid_target(&target) {
         return Err("target");
     }
-    if !grants.valid() {
+    if !grants.valid() || !watch::scope(&target, &grants) {
         return Err("grant");
     }
-    if native::observe(&target)? == 3 {
+    if native::observe(&target)? == 3 || watch::sample(&grants).contains(&3) {
         return Err("target");
     }
     let bytes = super::module_bytes(module, &sha256)?;
@@ -482,6 +541,7 @@ fn install(
             revision: 1,
         },
         target,
+        observations: vec![0; grants.watch.as_ref().map_or(0, Vec::len)],
         grants,
         enabled: true,
         epoch: String::new(),
@@ -498,7 +558,7 @@ fn install(
         spent_turn: None,
         fault: false,
     };
-    if native::observe(&entry.target)? == 3 {
+    if native::observe(&entry.target)? == 3 || watch::sample(&entry.grants).contains(&3) {
         return Err("target");
     }
     Store::install(root, &entry, &bytes)
@@ -513,6 +573,11 @@ fn invoke(
 ) -> Result<()> {
     let module = store.module(original)?;
     let event = match event {
+        Event::Status(status) if entry.grants.watch.is_some() => {
+            let mut statuses = vec![status as u8];
+            statuses.extend(&entry.observations);
+            Event::Snapshot(statuses)
+        }
         Event::Status(status) if entry.following() => Event::FollowedStatus(status),
         Event::Status(2) if entry.turn.is_some() => Event::Interruptible,
         other => other,
@@ -535,6 +600,7 @@ fn check_send(store: &Store, s: &Entry, review: &Review) -> Result<()> {
         || review.start.is_some()
         || review.interrupt.is_some()
         || !s.send_allowed()
+        || (s.grants.watch.is_some() && !watch::available(s))
         || !store.running(s)
         || s.observed != 1
         || s.review()? != *review
@@ -552,7 +618,12 @@ fn send_with_confirmation(
     reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
 ) -> Result<()> {
     check_send(store, s, &review)?;
-    if native::observe(&s.target)? != 1 {
+    if native::observe(&s.target)? != 1 || watch::sample(&s.grants) != s.observations {
+        // A mismatch observed by the approval helper consumes a set
+        // proposal even if both runs recover before the next periodic poll.
+        if s.grants.watch.is_some() {
+            return finish(store, s, Outcome::Refused, false);
+        }
         return Err("target");
     }
     deliver(store, s, review, confirm, reconcile)
@@ -577,9 +648,13 @@ fn deliver(
     if confirm().is_err() || !store.running(&next) {
         return Err("unknown");
     }
+    if !watch::current(store, &next) {
+        return finish(store, &next, Outcome::Refused, false).map_err(|_| "unknown");
+    }
+    let permit = Admission::for_entry(s);
     let sent = match &review.interrupt {
-        Some(turn) => native::interrupt(&Admission(()), &s.target, review.token, turn),
-        None => native::submit(&Admission(()), &s.target, review.token, &review.text),
+        Some(turn) => native::interrupt(&permit, &s.target, review.token, turn),
+        None => native::submit(&permit, &s.target, review.token, &review.text),
     };
     match sent {
         Ok(()) => store.accept(&next).map_err(|_| "unknown")?,
@@ -736,8 +811,14 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         Request::Interrupt { review, .. } => interrupt::approve(store, &s, review),
         Request::Reject { .. } if !s.admitted => finish(store, &s, Outcome::Refused, false),
         Request::Act { id, .. } if s.pending.is_none() && !s.fault && s.output.offers(id) => {
+            if !watch::current(store, &s) {
+                return Err("stale");
+            }
             let mut next = s.clone();
             invoke(store, &s, &mut next, Event::Act(id), true)?;
+            if !watch::current(store, &s) {
+                return Err("stale");
+            }
             store.save(&s, &mut next)
         }
         _ => Err("command"),
