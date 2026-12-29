@@ -2237,6 +2237,7 @@
   "Last attempt failed. %1": "Последняя попытка не удалась. %1",
   "Last checked at %1": "Последняя проверка в %1",
   "Last completed model step": "Последний завершённый шаг модели",
+  "Last known Git status": "Последнее известное состояние Git",
   "Last message accepted for delivery.": "Последнее сообщение принято к отправке.",
   "Last message declined.": "Последнее сообщение отклонено.",
   "Last observation": "Последний замер",

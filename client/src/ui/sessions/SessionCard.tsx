@@ -377,7 +377,7 @@ function gitDetails(s: Session, { fresh, verified }: ReturnType<typeof gitFreshn
   const g = s.git!;
   const ref = verified ? tr("verified upstream") : tr("last known upstream; remote unverified");
   return [
-    tr("Git status (current checkout)"),
+    g.lastKnown ? tr("Last known Git status") : tr("Git status (current checkout)"),
     g.root || s.gitRoot || s.cwdPath || s.cwd,
     s.branch ? tr("Branch: %1", s.branch) : "",
     g.upstream ? tr("Upstream: %1", g.upstream) : "",
@@ -390,6 +390,19 @@ function gitDetails(s: Session, { fresh, verified }: ReturnType<typeof gitFreshn
   ].filter(Boolean).join("\n");
 }
 
+// Keep ordinary count changes steady under the pointer, but never hold a
+// claim of verified publication over a disconnect or an expired observation.
+export function gitTitle(text: () => string, git: () => Git | undefined) {
+  const tip = steadyTitle(text);
+  const status = createMemo(() => {
+    const g = git();
+    if (!g || g.lastKnown) return g ? "previous" : "missing";
+    return gitFreshness(g, Math.max(now() * 1000, Date.now())).verified ? "verified" : "unknown";
+  });
+  createEffect(on(status, tip.leave, { defer: true }));
+  return { ...tip, title: createMemo(tip.title) };
+}
+
 /** Keep file and publication indicators independent. A missing observation
  * for a known checkout must not look like a verified, clean branch. */
 function CompactGitMarks(props: { session: Session }) {
@@ -399,7 +412,7 @@ function CompactGitMarks(props: { session: Session }) {
     return g ? gitFreshness(g, Math.max(now() * 1000, Date.now())) : { fresh: false, verified: false };
   }, undefined, { equals: (a, b) => a?.fresh === b.fresh && a.verified === b.verified });
   const details = createMemo(() => git() ? gitDetails(props.session, freshness()) : tr("Git status is unavailable or out of date."));
-  const tip = steadyTitle(details);
+  const tip = gitTitle(details, git);
   const local = () => !!(git()?.changed || git()?.conflicts);
   const remote = () => !freshness().verified ? "git-unknown" : git()?.ahead ? "git-push" : undefined;
   return (
@@ -423,9 +436,9 @@ export function GitMarks(props: { session: Session }) {
   const marks = createMemo(() => props.session.git ? gitMarks(props.session.git, at()) : [], [], {
     equals: (a, b) => a.length === b.length && a.every((m, i) => m.icon === b[i].icon && m.count === b[i].count && m.tone === b[i].tone),
   });
-  const tip = steadyTitle(() => (props.session.git ? gitTooltip(props.session, at()) : ""));
+  const tip = gitTitle(() => (props.session.git ? gitTooltip(props.session, at()) : ""), () => props.session.git);
   return (
-    <span class="gmarks" title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave}>
+    <span class="gmarks" role="img" aria-label={tip.title()} title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave}>
       <Index each={marks()}>{(mark) => (
         <span class={`gmark t-${mark().tone}${mark().count ? " counted" : ""}`}>
           <Icon name={mark().icon} size={16} />

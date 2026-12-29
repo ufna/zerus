@@ -10,7 +10,6 @@ import { ResizeHandle } from "../components/ResizeHandle";
 import { sessionTitle } from "../../store/rename";
 import { TextInput } from "../lib/TextField";
 import { ListingIssues } from "./ListingIssues";
-import { steadyTitle } from "../lib/steady-title";
 import { demandWriter, windowLimit } from "./catalog-demand";
 import { advisorBinding, catalogDemand, inspectSession, sessionListPreview, windowVisibility } from "../../bridge";
 import { openSession } from "../../store/desk";
@@ -28,7 +27,7 @@ import { tr, trNoop } from "../../i18n";
 import { listRows, hasParents, listedSessionIgnoringCollapse, membersByGroup, listParts, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
 import { parentBadgeText,
   SessionCard, ChildCard, CompactCard, ContainerCard, teamSummary, AgentBadge, AdvisorMark, StatusBadge, badgeKind, statusCaption, stripCaption,
-  emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
+  emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTitle, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
 } from "./SessionCard";
 import { agentKind, catalog, computerConnected, computerFresh, computerOffline, sessionRowId } from "../../store/catalog";
 import { desktopService, serviceRepairAvailable } from "../../store/desktopService";
@@ -1376,7 +1375,13 @@ function StripTile(props: { row: Extract<Row, { type: "card" }>; list: RowSource
   const kind = () => badgeKind(s());
   const frame = () => (emphasis(s()) === "draft" ? "draft" : kind() === "muted-attention" || kind() === "muted-unread" ? "muted" : kind() === "unread" ? "attention" : kind());
   // A tooltip: no live seconds, and it holds still under the pointer (zerus-5ryrx).
-  const tip = steadyTitle(() => [`${s().name}: ${statusCaption(s(), false)}`, props.row.agentTeamName ? tr("Team: %1", props.row.agentTeamName) : "", props.row.agentTeamRole, s().summary, `${folderOf(s())}${s().branch ? ` / ${s().branch}` : ""} on ${s().machine}`, s().git ? gitTooltip(s(), now() * 1000) : "", optionalCount() ? `${optionalCount()} optional question(s) waiting` : ""].filter(Boolean).join("\n"));
+  const tip = gitTitle(() => [
+    `${s().name}: ${statusCaption(s(), false)}`,
+    props.row.agentTeamName ? tr("Team: %1", props.row.agentTeamName) : "", props.row.agentTeamRole, s().summary,
+    `${folderOf(s())}${s().branch ? ` / ${s().branch}` : ""} on ${s().machine}`,
+    s().git ? gitTooltip(s(), Math.max(now() * 1000, Date.now())) : "",
+    optionalCount() ? `${optionalCount()} optional question(s) waiting` : "",
+  ].filter(Boolean).join("\n"), () => s().git);
   return (
     <div class="strip-tile" classList={{ selected: selectedKey() === s().key, "context-target": visibleMenu()?.sessionKey === s().key, dragged: dragItem()?.id === s().key }} data-frame={frame()} title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave} onClick={() => selectSession(s().key)}
       draggable={POINTER_DRAG ? undefined : "true"} onDragStart={(e) => startDrag(e, { kind: "session", id: s().key })}
