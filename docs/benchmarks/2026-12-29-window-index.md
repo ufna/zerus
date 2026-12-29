@@ -149,3 +149,18 @@ missing-key census. The slowest had three additional stream starts
 and 21.73 s to the current index. These are contention measurements.
 Readiness begins after the fixture's initial desktop snapshot and
 excludes that warmup, which itself can take over a minute.
+
+The Mac locked again during the 10,000-row opening probes. Both reached
+the desktop service but timed out without a verified frame. Exclude these
+attempts from frame comparisons.
+
+During native test failures the system event daemon occupied about one
+core with over 5 GB resident. A separate C probe opened a private stream
+with file events, watch-root and no-defer flags, 5 ms latency and a serial
+dispatch queue. It renamed a new empty marker, flushed the stream and
+waited for a callback, five times with 70 ms gaps. Stream startup took
+191 ms. The writes took 0.4–0.6 ms and the callbacks arrived after
+1,217, 260, 241, 301 and 291 ms. This reproduces late notification
+without running Zerus inside the probe. It does not identify the source
+of system load. Check the native stream independently before attributing
+future outliers to the window or changing the writer deadline.
