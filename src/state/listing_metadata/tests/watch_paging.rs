@@ -1865,6 +1865,36 @@ fn writer_timeout_on_a_superseded_walk_retries_without_publishing_an_error() {
 }
 
 #[test]
+fn replacement_retries_a_transient_writer_but_still_reports_a_stuck_one() {
+    for transient in [true, false] {
+        let mut fixture = Fixture::new(ROWS);
+        let (first, _) = fixture.publish(0);
+        let mut stream = fixture.stream("canonical-writer,writer-timeout");
+        let (previous, keys) = stream.snapshot(&fixture.names);
+        fixture.write_gate("armed", "");
+        let removed = fixture.remove_first_source();
+        let added = fixture.add(ROWS);
+        fixture.publish(first);
+        fixture.held("canonical-writer", &mut stream);
+        let writer = fs::File::open(fixture.state.join(".lock")).unwrap();
+        fs2::FileExt::lock_exclusive(&writer).unwrap();
+        fixture.write_gate("canonical-writer-release", "");
+        fixture.held("writer-timeout", &mut stream);
+        stream.ping();
+        stream.quiescent_through_pong();
+        if transient {
+            drop(writer);
+            fixture.write_gate("writer-timeout-release", "");
+            stream.replacement_delta(previous, &added, &keys[&removed]);
+        } else {
+            fixture.write_gate("writer-timeout-release", "");
+            stream.listing_failure("waiting for the canonical writer");
+            drop(writer);
+        }
+    }
+}
+
+#[test]
 fn an_enabled_index_still_reports_a_held_canonical_writer() {
     let mut fixture = Fixture::new(ROWS);
     fixture.publish(0);

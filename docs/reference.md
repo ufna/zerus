@@ -13047,6 +13047,35 @@ rows each name must also resolve to exactly one member of the indexed
 live set. This requires a delivered snapshot, no pending delta, resync
 or backpressure, and no untracked terminals. See the
 [burst measurements](benchmarks/2026-12-27-watch-batches.md).
+
+On an indexed stream with a delivered catalog, a newly confirmed
+terminal launch can appear before the next full listing. A session
+UUID in the journal only suggests a lookup. Watch uses the session ID
+index without a fallback scan and checks the live binding, terminal
+pane and original launch receipt. It reads at most 512 KiB per
+candidate binding and 4 KiB per receipt. Name, launch, session and initial
+run must agree. Rows with a parent link, a reused name or identity,
+an unconfirmed conversation or a missing receipt wait for the full
+listing. This does not change the launch or action protocols.
+
+Watch sends at most 20 such additions between accepted listings.
+If a journal hint arrives before its proof, Watch can check it again
+on the next pulse. A delivered identity needs no second lookup.
+It keeps the required full listing and its normal pacing. During a
+replacement the same live read slot can check the latest 128 journal
+entries past the normal cursor without advancing it. These hints use
+the 10 ms SQLite busy timeout. If that listing missed
+a delivered launch or disagrees about its identity, Watch keeps the
+displayed row and retries with sampling closed. A subsequent listing
+can confirm that the session exited. See the [launch measurements](benchmarks/2026-12-29-session-start.md).
+
+On an indexed replacement, a launch can outlast the 250 ms wait for
+the state writer. If the original cut still passes its check, the
+listing worker can wait up to 500 ms more for that lock. A release
+discards the interrupted walk and schedules a fresh observation on
+the same stream. A still-held writer on an unchanged cut remains a
+listing error. This extra wait does not apply to the first snapshot.
+
 Pending scans, ambiguous identities and mixed batches keep the ordinary
 schedule. A lone retry after a failed index publication can still refresh
 a verified live batch. Even at the faster 250 ms cadence, the ordinary

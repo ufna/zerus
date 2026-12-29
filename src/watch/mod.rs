@@ -12,6 +12,7 @@ mod activity;
 mod catalog;
 mod dashboard;
 mod git;
+mod launches;
 mod live_walk;
 mod live_profile;
 mod processes;
@@ -97,6 +98,7 @@ enum Input {
     Metrics(Option<Value>),
     Listed(Box<anyhow::Result<Listing>>, u32),
     WalkRows(live_walk::Sample),
+    Launched(launches::Sample),
     Scanned(Box<anyhow::Result<LegacyScan>>),
     #[cfg(target_os = "linux")]
     Progress(Option<Box<crate::state::SavedProgress>>),
@@ -221,6 +223,7 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             }
             Ok(Input::Scanned(result)) => watch.finish_scan(*result),
             Ok(Input::Listed(result, pages)) => watch.settle_listing(*result, pages),
+            Ok(Input::Launched(sample)) => watch.finish_launches(sample),
             Ok(Input::WalkRows(sample)) => watch.finish_walk_rows(sample),
             Ok(Input::Refreshed(result, requests)) => watch.finish_refresh(result, requests),
             Ok(Input::Metrics(result)) => watch.finish_metrics(result),
@@ -655,6 +658,7 @@ struct Listing {
     structure: Option<u64>,
     live_subset: Option<catalog::LiveSubset>,
     by_name: BTreeMap<String, Vec<usize>>,
+    launches: launches::Roster,
     parents: bool,
 }
 
@@ -709,6 +713,7 @@ impl Listing {
                 by_name.entry(name.to_owned()).or_default().push(index);
             }
         }
+        let launches = launches::Roster::from_rows(indexed, &rows);
         let live_subset = catalog::live_subset(&rows, &slots, &by_name, saved_checks);
         let parents = rows.iter().any(|(_, row)| row["parent"].is_object());
         let digests: Vec<_> = rows.iter().zip(&packed).map(|((_, row), body)| {
@@ -732,7 +737,7 @@ impl Listing {
                 "sent_ms": confirmed.elapsed().as_millis(),
             }));
         }
-        Ok(Self { staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, parents, workspaces: Default::default() })
+        Ok(Self { staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, launches, parents, workspaces: Default::default() })
     }
 }
 
@@ -741,6 +746,7 @@ enum CatalogJob {
     #[cfg(target_os = "linux")]
     Progress,
     Scan,
+    Launch,
     List,
     Refresh,
 }
@@ -916,6 +922,7 @@ struct Watch<'a> {
     probe_due: Option<Probe>,
     live_subset: Option<catalog::LiveSubset>,
     by_name: BTreeMap<String, Vec<usize>>,
+    launches: launches::Roster,
     parents: bool,
     listed_at: Option<Instant>,
     listing_pace: ListingPace,
@@ -1024,6 +1031,7 @@ impl<'a> Watch<'a> {
             probe_due: None,
             live_subset: None,
             by_name: BTreeMap::new(),
+            launches: Default::default(),
             parents: false,
             listed_at: None,
             listing_pace: ListingPace::default(),
@@ -1328,7 +1336,7 @@ impl<'a> Watch<'a> {
             return;
         }
         match result {
-            Ok(Listing { staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, parents, workspaces }) => {
+            Ok(Listing { staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, launches, parents, workspaces }) => {
                 if self.indexed && !staged.is_empty() {
                     self.snapshot_page = Some((staged.len(), pages));
                     self.sent = staged;
@@ -1344,6 +1352,7 @@ impl<'a> Watch<'a> {
                 self.structure = structure;
                 self.live_subset = live_subset;
                 self.by_name = by_name;
+                self.launches = launches;
                 self.parents = parents;
                 self.slots = slots;
                 self.digests = digests;
@@ -2278,7 +2287,11 @@ impl<'a> Watch<'a> {
         if !self.listed && self.listing_due.is_some() {
             return;
         }
+        let candidates = self.launches.next(&journal);
         self.check_publication(now, journal);
+        if !candidates.is_empty() {
+            self.start_launches(candidates);
+        }
     }
 
     fn check_publication(&mut self, now: Instant, journal: Journal) {
@@ -3957,6 +3970,7 @@ mod tests {
                 #[cfg(target_os = "linux")]
                 Input::Progress(_) => unreachable!(),
                 Input::Listed(..)
+                | Input::Launched(..)
                 | Input::WalkRows(_)
                 | Input::Scanned(_)
                 | Input::WarmFolder(..)

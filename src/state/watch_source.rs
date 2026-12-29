@@ -118,6 +118,19 @@ pub(crate) fn poll_bounds(db: &Connection) -> rusqlite::Result<(i64, i64)> {
     journal_hint(db, journal_bounds)
 }
 
+/// A slow walk can outlast many writes. Only sample its newest events and
+/// never transfer an oversized name or use the longer Activity timeout.
+pub(crate) fn launch_hints(db: &Connection, after: i64) -> rusqlite::Result<BTreeSet<String>> {
+    journal_hint(db, |db| {
+        let mut query = db.prepare(
+            "SELECT CASE WHEN length(CAST(name AS BLOB))=44 THEN name END
+             FROM events WHERE seq>?1 ORDER BY seq DESC LIMIT 128",
+        )?;
+        let names = query.query_map([after], |row| row.get::<_, Option<String>>(0))?;
+        Ok(names.filter_map(|name| name.ok().flatten()).collect())
+    })
+}
+
 // MIN and MAX in one aggregate scan every retained event on each change.
 // Seek both ends of the integer primary key in the same read snapshot.
 const JOURNAL_BOUNDS: &str = "SELECT
@@ -296,15 +309,19 @@ pub(crate) fn structure_now() -> Result<u64> {
 /// sessions under their listed names (one started, ended or was renamed), or
 /// a wanted session does not run its saved binding in its pane.
 pub(crate) fn rows(wanted: &BTreeSet<String>) -> Result<Option<(Vec<Value>, u64, Duration)>> {
-    terminal_rows(wanted, true)
+    terminal_rows(wanted, true, read)
 }
 
 /// A full listing still owns approval and completion reconciliation.
 pub(crate) fn display_rows(wanted: &BTreeSet<String>) -> Result<Option<(Vec<Value>, u64, Duration)>> {
-    terminal_rows(wanted, false)
+    terminal_rows(wanted, false, read)
 }
 
-fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(Vec<Value>, u64, Duration)>> {
+fn terminal_rows(
+    wanted: &BTreeSet<String>,
+    reconcile: bool,
+    read_binding: fn(&str) -> Result<Value>,
+) -> Result<Option<(Vec<Value>, u64, Duration)>> {
     local_sessions()?;
     if !root().exists() {
         return Ok(None);
@@ -319,7 +336,7 @@ fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(V
         let (snapshot, names) = live_sessions()?;
         let mut records = Vec::with_capacity(wanted.len());
         for name in wanted {
-            match read(name) {
+            match read_binding(name) {
                 Ok(record) if record["rename_shadow"] != true => records.push(record),
                 _ => return Ok(None),
             }
@@ -576,9 +593,97 @@ pub(crate) fn binding_identity(path: &Path) -> Option<(String, String)> {
     Some((value.name, journal))
 }
 
+/// A journal UUID is only a hint. Refuse ambiguous routes, a different
+/// live pane, and any resume that inherited the launch ID.
+pub(crate) fn launched_rows(ids: &[uuid::Uuid]) -> Option<(Vec<Value>, u64)> {
+    let mut names = BTreeMap::new();
+    for id in ids {
+        let Some((name, session_index::Kind::Record | session_index::Kind::IdRecord)) =
+            session_index::indexed(&id.to_string()) else { continue };
+        if names.insert(name, *id).is_some() {
+            return None;
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let (rows, shape, _) = terminal_rows(&names.keys().cloned().collect(), false, |name| {
+        storage::read_bounded(name, 512 << 10)
+    }).ok()??;
+    let folder = launches::folder_in(&root());
+    let mut confirmed = Vec::new();
+    for row in rows {
+        let id = names.remove(string(&row, "name"))?;
+        if original_launch(&folder, id, &row) {
+            confirmed.push(row);
+        }
+    }
+    Some((confirmed, shape))
+}
+
+fn original_launch(folder: &Path, id: uuid::Uuid, row: &Value) -> bool {
+    let launch = string(row, "launch_id");
+    let run = string(row, "run_id");
+    let valid = |s: &str| uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s);
+    if id.is_nil() || id.to_string() != string(row, "session_id")
+        || !valid(launch) || !valid(run) || string(row, "conversation_id").is_empty()
+    {
+        return false;
+    }
+    let path = folder.join(format!("{launch}.json"));
+    let Ok(Some(bytes)) = labels::read_file(&path, 4096) else { return false };
+    let Ok(receipt) = serde_json::from_slice::<Value>(&bytes) else { return false };
+    receipt["initial_run_id"] == row["run_id"] && receipt["launch_id"] == row["launch_id"]
+        && receipt["session_id"] == row["session_id"] && receipt["name"] == row["name"]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_hints_are_a_bounded_tail_and_never_advance_the_normal_cursor() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE events(seq INTEGER PRIMARY KEY, name TEXT)").unwrap();
+        let old = format!("session:{}", uuid::Uuid::new_v4());
+        let new = format!("session:{}", uuid::Uuid::new_v4());
+        db.execute("INSERT INTO events VALUES(1,?1)", [&old]).unwrap();
+        db.execute_batch("WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<128)
+                          INSERT INTO events SELECT i, 'other' FROM n").unwrap();
+        db.execute("INSERT INTO events VALUES(129,?1)", [&new]).unwrap();
+        db.execute("INSERT INTO events VALUES(130,?1)", [format!("{new}extra")]).unwrap();
+        assert_eq!(launch_hints(&db, 0).unwrap(), BTreeSet::from([new.clone()]));
+        assert!(launch_hints(&db, 129).unwrap().is_empty());
+        let all = changed_names(&db, 0, 130).unwrap();
+        assert!(all.contains(&old) && all.contains(&new));
+    }
+
+    #[test]
+    fn early_display_needs_the_original_launch_session_run_and_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = uuid::Uuid::new_v4();
+        let id = uuid::Uuid::new_v4();
+        let run = uuid::Uuid::new_v4();
+        let file = dir.path().join(format!("{launch}.json"));
+        let row = json!({"name":"codex/example/new","session_id":id.to_string(),
+            "run_id":run.to_string(),"conversation_id":"active","launch_id":launch.to_string()});
+        let check = |row: &Value| original_launch(dir.path(), id, row);
+        assert!(!check(&row));
+        for record in [b"{".to_vec(), vec![b' '; 4097]] {
+            std::fs::write(&file, record).unwrap();
+            assert!(!check(&row));
+        }
+        let receipt = json!({"initial_run_id":row["run_id"],"session_id":row["session_id"],
+            "name":row["name"],"launch_id":row["launch_id"]});
+        std::fs::write(&file, receipt.to_string()).unwrap();
+        assert!(check(&row));
+        assert!(!original_launch(dir.path(), uuid::Uuid::new_v4(), &row));
+        for field in ["name", "launch_id", "session_id", "run_id", "conversation_id"] {
+            let mut other = row.clone();
+            other[field] = if field == "conversation_id" { Value::Null } else { json!(uuid::Uuid::new_v4().to_string()) };
+            assert!(!check(&other), "{field}");
+        }
+    }
 
     #[test]
     fn screen_groups_and_renewals_keep_absolute_rows_and_skip_ineligible_panes() {

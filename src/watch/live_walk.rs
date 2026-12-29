@@ -22,6 +22,8 @@ pub(super) struct Progress {
     // A read can outlive its walk. Keep the slot occupied until it returns.
     reading: Option<Instant>,
     exposed: BTreeSet<String>,
+    launches: BTreeSet<String>,
+    launch_version: Option<i64>,
 }
 
 impl Progress {
@@ -32,6 +34,13 @@ impl Progress {
             _ => Window::Open,
         };
         self.exposed.clear();
+        self.launches.clear();
+        self.launch_version = None;
+    }
+
+    pub(super) fn track_launch(&mut self, key: &str) {
+        self.launches.insert(key.to_owned());
+        self.exposed.insert(key.to_owned());
     }
 }
 
@@ -153,17 +162,38 @@ impl Watch<'_> {
         {
             return;
         }
-        let (Some(live), Some(shape), Some(walk)) =
-            (self.live_read_targets(), self.structure, self.listed_at)
-        else {
-            return;
-        };
+        let Some(walk) = self.listed_at else { return };
         // One sample covers activity already consumed before dispatch. Later
         // samples need a new hint. Never move the ordinary journal cursor.
         let version = self
             .journal
             .as_ref()
             .and_then(|db| source::data_version(db).ok());
+        // A launch may have started after the worker sampled terminals.
+        // Look only at a bounded tail beyond the ordinary journal cursor.
+        // Leave that cursor and the existing live sample request untouched.
+        let mut hints = Journal::Unchanged;
+        if version.is_some()
+            && version != self.data_version
+            && version != self.walk_live.launch_version
+        {
+            if let Some(names) = self
+                .journal
+                .as_ref()
+                .and_then(|db| source::launch_hints(db, self.journal_max).ok())
+            {
+                self.walk_live.launch_version = version;
+                hints = Journal::Names(names);
+            }
+        }
+        let ids = self.launches.next(&hints);
+        if !ids.is_empty() && self.spawn_launches(ids, Some(walk)) {
+            self.walk_live.reading = Some(walk);
+            return;
+        }
+        let (Some(live), Some(shape)) = (self.live_read_targets(), self.structure) else {
+            return;
+        };
         if matches!(self.walk_live.window, Window::Sampled(old) if version.is_none() || old == version)
         {
             return;
@@ -188,6 +218,12 @@ impl Watch<'_> {
                 counters.walk_reads += 1;
             }
         }
+    }
+
+    pub(super) fn take_walk_launch(&mut self, walk: Instant) -> bool {
+        self.walk_live.reading.take() == Some(walk)
+            && self.listed_at == Some(walk)
+            && self.walk_rows_ready()
     }
 
     pub(super) fn finish_walk_rows(&mut self, sample: Sample) {
@@ -276,6 +312,22 @@ impl Watch<'_> {
         self.follow_catalog(&removed);
     }
 
+    fn reject_stale_launches(&mut self, listing: &Listing) -> bool {
+        let launches = std::mem::take(&mut self.walk_live.launches);
+        let stale = launches.iter().any(|key| {
+            let Some(slot) = listing.slots.get(key) else {
+                return true;
+            };
+            let old = &self.rows[self.slots[key].index].1;
+            let row = &listing.rows[slot.index].1;
+            !same_run(key, old, row) || old["launch_id"] != row["launch_id"]
+        });
+        if stale {
+            self.walk_live.window = Window::Retry;
+        }
+        stale
+    }
+
     pub(super) fn settle_listing(&mut self, result: anyhow::Result<Listing>, pages: u32) {
         self.walk_live.window = match self.walk_live.window {
             Window::Confirming if result.is_err() => Window::Retry,
@@ -285,6 +337,11 @@ impl Watch<'_> {
         let Ok(mut listing) = result else {
             return self.finish_listing(result, pages);
         };
+        // A walk that began before a confirmed launch must not remove it.
+        // Retry with sampling closed so a real exit can still be published.
+        if self.reject_stale_launches(&listing) {
+            return self.finish_listing(Err(crate::state::WatchCut::retry_listing()), pages);
+        }
         let conflicts = listing.conflicts(&exposed, &self.slots, &self.digests);
         if conflicts.is_empty() {
             return self.finish_listing(Ok(listing), pages);

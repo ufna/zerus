@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Compare a real detached launch, its first desktop row and the certified snapshot."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import sqlite3
+import sys
+import tempfile
+import time
+import uuid
+
+HERE = Path(__file__).resolve().parent
+live = runpy.run_path(str(HERE / "live-status.py"))
+scale = runpy.run_path(str(HERE / "watch-scale.py"))
+
+
+def heartbeat(state):
+    marker = state / "listing-metadata/.hgs-display-barrier"
+    before = marker.stat().st_mtime_ns if sys.platform == "darwin" else None
+    temp = state / ".tmp-presence"
+    temp.write_text(json.dumps(dict(idle_seconds=500, locked=True, written_at=time.time())))
+    temp.replace(state / "desktop-presence.json")
+    if before is not None:
+        live["wait_for"](lambda: marker.stat().st_mtime_ns != before, [], timeout=10)
+    time.sleep(.24)
+
+
+def launch(fixture, tag, token):
+    fixture.hgs("codex", "p", "--new", "-n", tag, "-d", "--launch-id", token)
+    return time.monotonic()
+
+
+def catalog_row(db, key):
+    return db.execute("""SELECT g.rows, r.json, s.generation FROM desktop_catalog_sources s
+        JOIN desktop_catalog_generations g ON g.id=s.visible
+        LEFT JOIN desktop_catalog_rows r ON r.generation=g.id AND r.key=?
+        WHERE s.computer='' AND s.complete=1""", (key,)).fetchone()
+
+
+def source(db):
+    row = db.execute("SELECT generation, complete FROM desktop_catalog_sources WHERE computer=''").fetchone()
+    return row or (None, False)
+
+
+def frame_times(event, wall):
+    """Only attach batch timing when the WebKit probe matched the exact row."""
+    result = {"frame": round(event["first"] - wall, 1), "applied": round(event["applied"] - wall, 1)}
+    if batch := event.get("batch"):
+        for key in ("received", "decoded", "applying"):
+            result[key] = round(batch[key] - wall, 1)
+    return result
+
+
+def window(args, fixture, tag, count):
+    if not args.gui:
+        return nullcontext((None, None))
+    return live["process"](fixture, [args.gui], ZERUS_CLIENT_HGS=str(args.hgs),
+                           ZERUS_CLIENT_DESKTOP_SERVICE="1", ZERUS_CLIENT_PERF="live-status",
+                           ZERUS_CLIENT_PERF_LABEL=f"{tag}:{count}:select")
+
+
+def check_visible(db, seen):
+    """Keep earlier launches visible while slower walks replace the catalog."""
+    if not seen:
+        return
+    placeholders = ",".join("?" for _ in seen)
+    rows = db.execute(f"""SELECT r.key, json_extract(r.json, '$.name')
+        FROM desktop_catalog_sources s JOIN desktop_catalog_rows r ON r.generation=s.visible
+        WHERE s.computer='' AND r.key IN ({placeholders})""", tuple(seen))
+    if dict(rows) != seen:
+        raise RuntimeError("A delivered launch disappeared or changed identity")
+
+
+def trial(args, fixture, db, index, children, count, seen, race):
+    state = fixture.root / "state"
+    tag = "latency-" + secrets.token_hex(6)
+    name = "codex/p/" + tag
+    token = str(uuid.uuid4())
+    receipt = state / "launches" / (token + ".json")
+    held = state / "held-receipt.json"
+    saved = None
+    result = {"heartbeat": race}
+    with window(args, fixture, tag, count) as (gui, messages), ThreadPoolExecutor(1) as pool:
+        if gui:
+            live["wait_for"](lambda: not messages.empty() and messages.get_nowait().get("started"), [gui], 30)
+            time.sleep(2)
+        if race:
+            heartbeat(state)
+        result["load"] = round(os.getloadavg()[0], 1)
+        result["generation"], complete = source(db)
+        result["complete_at_start"] = bool(complete)
+        pressure = live["pressure_sample"]() if sys.platform == "linux" else None
+        start = time.monotonic()
+        wall = live["now"]()
+        task = pool.submit(launch, fixture, tag, token)
+        next_check = start
+
+        def elapsed(at=None):
+            return round(1000 * ((at if at is not None else time.monotonic()) - start), 1)
+
+        def observe():
+            nonlocal next_check, saved
+            if time.monotonic() >= next_check:
+                check_visible(db, seen)
+                generation, complete = source(db)
+                if not complete:
+                    result.setdefault("incomplete", elapsed())
+                if generation is not None and generation != result["generation"]:
+                    result.setdefault("reconnected", elapsed())
+                next_check = time.monotonic() + .1
+            if task.done():
+                result["cli"] = elapsed(task.result())
+            # Fault injection in the private fixture only. Delay the proof
+            # without a second journal event or changing the binding.
+            if saved is not None and held.exists() and "idle" in result and elapsed() - result["idle"] >= args.hold_receipt_ms:
+                held.rename(receipt)
+                result["released"] = elapsed()
+            if held.exists():
+                record = saved
+            elif not receipt.is_file():
+                return
+            else:
+                record = json.loads(receipt.read_bytes())
+            if not record.get("initial_run_id"):
+                return
+            if (record["name"], record["launch_id"]) != (name, token):
+                raise RuntimeError("Wrong launch receipt")
+            run = record["initial_run_id"]
+            result.setdefault("receipt", elapsed())
+            if args.hold_receipt_ms and saved is None and task.done():
+                saved = record
+                receipt.rename(held)
+            key = "run:" + run
+            row = catalog_row(db, key)
+            if row and row[1]:
+                session = json.loads(row[1])
+                if session["name"] != name or session["run_id"] != run:
+                    raise RuntimeError("Unexpected desktop identity")
+                seen[key] = name
+                result.setdefault("desktop", elapsed())
+                result.setdefault("delivered_generation", row[2])
+                if row[0] == count and session.get("activity") == "idle":
+                    result.setdefault("desktop_idle", elapsed())
+            if gui:
+                while not messages.empty():
+                    event = messages.get_nowait()
+                    if event.get("timeout"):
+                        raise RuntimeError(event)
+                    if "frame" in event:
+                        if event["status"] == "missing":
+                            raise RuntimeError("Launched session was removed")
+                        if not event.get("selected") or event["rows"] != count or event["first"] < wall:
+                            raise RuntimeError("Unexpected window row")
+                        if "frame" not in result:
+                            result.update(frame_times(event, wall))
+            try:
+                path = live["binding_file"](state, name, record | {"run_id": run})
+            except RuntimeError:
+                return
+            result.setdefault("binding", elapsed())
+            binding = json.loads(path.read_bytes())
+            if binding.get("activity") != "idle" or not binding.get("conversation_id"):
+                return
+            result.setdefault("idle", elapsed())
+            stamp = live["binding_stamp"](path.stat())
+            if not live["certified"](index, path.relative_to(state).as_posix(), run, "idle", stamp):
+                return
+            result.setdefault("index", elapsed())
+            return ("cli" in result and "desktop_idle" in result and (not gui or "frame" in result)
+                    and (not args.hold_receipt_ms or "released" in result))
+
+        try:
+            live["wait_for"](observe, children + ([gui] if gui else []), 90)
+        except Exception:
+            print("Incomplete", result, file=sys.stderr, flush=True)
+            raise
+        if pressure:
+            result.update(live["pressure_percent"](pressure, live["pressure_sample"]()))
+        return result
+
+
+def run(args, fixture):
+    root = fixture.root
+    state = root / "state"
+    anchor = fixture.start("codex", "anchor")
+    binding = fixture.binding(anchor)
+    scale["generator"](HERE.parents[1]).generate(root, args.saved, 0, with_jobs=False, distinct_transcripts=True)
+    scale["disable_worker"](args.hgs, fixture.env, root)
+    metadata = state / "listing-metadata"
+    (metadata / "enabled").unlink(missing_ok=True)
+    (metadata / "disabled").unlink()
+    env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
+    with scale["counted_worker"](args.hgs, env, root, 120, prepared=True) as (worker, log), \
+         live["process"](fixture, [args.hgs, "desktop", "serve", "--background"]) as (service, _):
+        children = [worker, service]
+        live["wait_for"](lambda: json.loads(fixture.hgs("desktop", "status", "--json"))["running"], children)
+        paths = [state / "desktop/state.sqlite3", metadata / "certified/index.sqlite3"]
+        live["wait_for"](lambda: all(p.is_file() for p in paths), children)
+        with closing(sqlite3.connect(paths[0].as_uri() + "?mode=ro", uri=True)) as db, \
+             closing(sqlite3.connect(paths[1].as_uri() + "?mode=ro", uri=True)) as index:
+            def warm():
+                row = catalog_row(db, "run:" + binding["run_id"])
+                return row and row[0] == args.saved + 1 and row[1]
+            live["wait_for"](warm, children, 180)
+            live["index_position"](fixture, {anchor: binding}, "idle")
+            time.sleep(1)
+
+            def work():
+                report = scale["last_counter"](log, scale["WORKER_ACCOUNTING"])
+                return {k: report[k] for k in ("censuses", "clones", "cloned_rows")}
+
+            seen = {}
+            for i in range(args.rounds):
+                before = work()
+                result = trial(args, fixture, db, index, children, args.saved + 2 + i, seen, i % 2 == 1)
+                for _ in range(7):
+                    time.sleep(.1)
+                    check_visible(db, seen)
+                result["work"] = scale["counter_delta"](before, work())
+                print(json.dumps(result), flush=True)
+            for _ in range(10 * args.settle):
+                time.sleep(.1)
+                check_visible(db, seen)
+            if len(seen) != args.rounds:
+                raise RuntimeError("Missing or repeated launch key")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hgs", type=Path, required=True)
+    parser.add_argument("--gui", type=Path)
+    parser.add_argument("--saved", type=int, default=8)
+    parser.add_argument("--rounds", type=int, default=6)
+    parser.add_argument("--settle", type=int, default=10, help="Seconds to check the final roster after all launches")
+    parser.add_argument("--hold-receipt-ms", type=int, default=0,
+                        help="Withhold the fixture receipt until this long after the idle binding appears")
+    args = parser.parse_args()
+    if not 0 <= args.settle <= 120:
+        parser.error("Use 0–120 seconds of final observation")
+    if not 0 <= args.hold_receipt_ms <= 2000:
+        parser.error("Use 0–2000 ms of receipt delay")
+    if not 0 <= args.saved <= 100000 or not 1 <= args.rounds <= 20:
+        parser.error("Use 0–100000 saved rows and 1–20 launches")
+    args.hgs = args.hgs.resolve(strict=True)
+    if args.gui:
+        args.gui = args.gui.resolve(strict=True)
+    tempfile.tempdir = "/private/tmp" if sys.platform == "darwin" else "/tmp"
+    with live["private_fixture"](args.hgs, args.gui) as fixture:
+        run(args, fixture)
+
+
+if __name__ == "__main__":
+    main()
