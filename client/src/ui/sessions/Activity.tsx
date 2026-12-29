@@ -33,7 +33,7 @@ import { VoiceFeed, createVoiceFeed, voiceInsertion } from "./voice-draft";
 import { voiceControls } from "./VoiceMessage";
 import { recordingBlob } from "./voice-playback";
 import { mediaTime, RecordingStrip, TranscriptButton, Waveform } from "./RecordingStrip";
-import { splitRecordings } from "./composed-message";
+import { forMessageCopy, splitRecordings } from "./composed-message";
 import { cardTarget, createOpen, readCards, rowScope } from "./attachment-card";
 import { createStore, reconcile } from "solid-js/store";
 import { Icon } from "../lib/icons";
@@ -703,7 +703,8 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
             get transcript() { return clip().transcript; },
           }}/>;
         }
-        return <RecordingStrip clip={clip()} target={cardTarget(clip().file, props.scope)} />;
+        return <RecordingStrip clip={clip()} target={cardTarget(clip().file, props.scope)}
+          showCaption={composed()?.clips.length === 1} />;
       }}</For>
       <Show when={it().outbox}>{(queued) => <OutboxActions item={queued()} />}</Show>
       <Show when={it().local?.actions.length}><LocalActions local={it().local!} /></Show>
@@ -827,7 +828,8 @@ function Item(props: {
       <span class="grow" />
       <Show when={!it.excerpt && it.body}><button type="button" class="icon-btn small act-copy"
         aria-label={tr("Copy as Markdown")} title={tr("Copy as Markdown")}
-        onClick={() => copyText(it.body ?? "", ownMessage() ? "" : tr("The reply is on the clipboard"))}><Icon name="copy" size={12} /></button></Show>
+        onClick={() => copyText(forMessageCopy(it).body ?? "", ownMessage() ? "" : tr("The reply is on the clipboard"))}>
+        <Icon name="copy" size={12} /></button></Show>
     </header>
   );
   return (
