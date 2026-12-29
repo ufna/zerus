@@ -161,12 +161,22 @@ enum PointResult {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 enum MembershipCheck {
     Unverified,
-    Verified { cut: coverage::Cut, recorded: String, observed: String },
+    Verified {
+        cut: coverage::Cut,
+        recorded: String,
+        observed: String,
+        #[cfg(target_os = "macos")]
+        idle: Option<IdlePublication>,
+    },
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl MembershipCheck {
     fn read(root: &Path, cut: &coverage::Cut, recorded: &str, observed: &str) -> anyhow::Result<Self> {
+        // A scheduling hint only. A writer racing the pinned check must
+        // also interrupt any later wait for the membership marker.
+        #[cfg(target_os = "macos")]
+        let idle = IdlePublication::observe(root, Instant::now());
         let reader = Store::read_watch_index(root, Some(cut.database))?;
         if reader.active_cut()?.as_ref() != Some(cut) || !reader.covers(cut)
             || !recorded_membership_matches(&reader, recorded, observed, Membership::Worker)?
@@ -175,11 +185,13 @@ impl MembershipCheck {
         }
         Ok(Self::Verified {
             cut: cut.clone(), recorded: recorded.to_owned(), observed: observed.to_owned(),
+            #[cfg(target_os = "macos")]
+            idle,
         })
     }
 
     fn matches(&self, active: Option<&coverage::Cut>, before: &str, now: &str) -> bool {
-        matches!(self, Self::Verified { cut, recorded, observed }
+        matches!(self, Self::Verified { cut, recorded, observed, .. }
             if active == Some(cut) && recorded == before && observed == now)
     }
 }
@@ -575,7 +587,7 @@ pub(super) fn directories_match_without_rename(
     recorded_membership_matches(store, pinned, &current, Membership::IgnoreRename)
 }
 
-fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
+pub(super) fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
     let mut stamps = Vec::new();
     for folder in storage::BINDING_DIRS.into_iter().chain(CONTROL_DIRS) {
         let mut parent = checked(Directory::open_listing(&root.path))?;
@@ -2078,15 +2090,15 @@ impl Background {
                 point_stats.continuing = true;
                 batch.entries = 0;
                 #[cfg(target_os = "macos")]
-                if missing_keys && !batch.caught_up
-                    && matches!(membership, Some(MembershipCheck::Verified { .. }))
+                if let (true, Some(MembershipCheck::Verified { idle, .. })) =
+                    (missing_keys && !batch.caught_up, &membership)
                 {
                     // The marker for a pinned roster can outlive the first
                     // drain. Keep the check for the single redrain, still
                     // subject to the same cut, stamps and coverage below.
                     drop(store);
+                    changes.wait_for_membership_marker(idle.as_ref());
                     self.membership = membership;
-                    changes.wait_for_membership_marker();
                 } else if batch.keys.len() > 1 {
                     // A second wave of hooks can still be writing. Let
                     // them reserve their bindings before the next drain.
@@ -2161,6 +2173,16 @@ impl Background {
                         ..Stats::default()
                     });
                 }
+            }
+            // The marker can precede a legacy addition that invalidated
+            // the pinned roster. Without a key a clone would simply copy
+            // every old row and attach the new directory stamp to it.
+            #[cfg(target_os = "macos")]
+            if idle_cut && self.storage == store::Index::Certified
+                && clone_reason == CloneReason::Membership
+            {
+                batch.restart = true;
+                return self.control_step(&store, batch, CensusReason::MissingKeys);
             }
             Some(batch)
         } else {
@@ -2445,6 +2467,12 @@ impl Background {
                             continue;
                         }
                         if !caught_up || directories(&store)? != dirs || gap_stamp(&store)? != gap {
+                            break;
+                        }
+                        #[cfg(target_os = "macos")]
+                        if store.index == store::Index::Certified
+                            && self.changes.as_mut().is_some_and(|feed| !feed.covers_directories(&dirs))
+                        {
                             break;
                         }
                         let writes: i64 =

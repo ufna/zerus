@@ -13381,11 +13381,25 @@ generation, revision and both sets of directory stamps can update the
 directory witness. Gap and coverage checks still run with the gate held.
 New native keys and controls follow the ordinary update or restart path.
 If the macOS marker is late on the first empty drain, the worker can
-carry that verified roster check to its single retry. Outside the writer
-gate it waits for an event until 160 ms from the marker, leaving the
-usual 40 ms for the retry. A second incomplete empty drain still requires
-a census. See the [50,000-row collision tests](benchmarks/2026-12-26-watch-follow-up.md)
-and [cache replacement trials](benchmarks/2026-12-28-live-recheck.md#unrelated-cache-replacements).
+carry that verified roster check to its single retry. It releases the
+writer gate and waits up to 160 ms from the marker. With unchanged
+publication inputs it can keep waiting in 160 ms intervals until 1.8 s
+from the original marker. A binding event, a relevant control change,
+loss, a half-full queue or the marker wakes the worker. A missing or
+changed publication input prevents further waiting. The retry keeps
+its 40 ms budget. A second incomplete empty drain still requires a
+census and the two-second delivery timeout remains in force. See the
+[50,000-row collision tests](benchmarks/2026-12-26-watch-follow-up.md),
+[cache replacement trials](benchmarks/2026-12-28-live-recheck.md#unrelated-cache-replacements)
+and [presence heartbeat trials](benchmarks/2026-12-29-mac-membership.md).
+
+On macOS, if the roster check fails or its inputs no longer match and
+there is no binding key to repair, the certified worker starts a census.
+Copying the old rows alone cannot account for an unseen addition. Each
+native marker records the directory stamps just before it is sent.
+A pending census or clone can publish only after delivery through a
+marker matching its final directories. A later directory change leaves
+the scan pending for another bounded drain.
 
 On macOS before taking the gate the worker can spend up to 60 ms collecting
 further keys through FSEvents markers. The stream requests immediate

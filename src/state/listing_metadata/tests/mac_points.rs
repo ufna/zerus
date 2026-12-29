@@ -190,6 +190,42 @@ fn duplicate_delivery_after_a_live_commit_preserves_the_published_cut() {
 }
 
 #[test]
+fn presence_check_cannot_hide_a_legacy_addition_before_native_delivery() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let file = path(&root);
+    let mut row = record();
+    row.as_object_mut().unwrap().remove("shell_jobs");
+    write_at(&root, &file, &row, |publication| {
+        storage::atomic_observed(&file, &row.to_string(), publication)
+    }).unwrap();
+    let mut work = None;
+    let original = publish(&root, &mut work);
+    fs::write(root.join("desktop-presence.json"), b"{}").unwrap();
+    let check = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+    assert!(check.continuing && !check.complete && check.published_cut.is_none());
+
+    // The pinned check has run. The worker has not drained another
+    // event or updated its directory witness since this legacy write.
+    let name = "codex/example/two";
+    row["name"] = json!(name);
+    for field in ["session_id", "run_id", "conversation_id"] {
+        row[field] = json!(uuid::Uuid::new_v4().to_string());
+    }
+    row["journal_name"] = json!(format!("session:{}", string(&row, "session_id")));
+    let added = root.join(format!("{}.json", storage::label_key(name)));
+    storage::atomic(&added, &row.to_string()).unwrap();
+    let reader = pages::Reader::open_index(&root, store::Index::Certified).unwrap();
+    let revision = reader.revision().unwrap();
+    assert!(!reader.revisions(revision, None).unwrap().fresh);
+    drop(reader);
+    let current = publish(&root, &mut work);
+    assert!(current.generation > original.generation);
+    let page = pages::Reader::open_index(&root, store::Index::Certified).unwrap().page(None).unwrap();
+    assert!(page.fresh && page.rows.len() == 2);
+}
+
+#[test]
 fn idle_membership_releases_the_writer_and_rechecks_late_bindings() {
     for (misses, replace) in [(0, false), (0, true), (1, false), (1, true), (2, false)] {
         let dir = fixture();
