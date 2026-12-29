@@ -18,6 +18,8 @@ mod consent;
 mod fixture;
 mod follow;
 mod interrupt;
+mod reply;
+pub(super) use reply::respond;
 mod start;
 mod store;
 #[cfg(test)]
@@ -28,7 +30,7 @@ use store::Store;
 
 /// Only the original helper with a confirmed and durably reserved proposal
 /// can enter the native extension writer.
-pub(crate) struct Admission(Vec<(Target, u8)>);
+pub(crate) struct Admission(Vec<(Target, u8)>, Option<String>);
 
 impl Admission {
     // Keep the sampled context with the original writer, including while
@@ -43,7 +45,12 @@ impl Admission {
                 .cloned()
                 .zip(entry.observations.iter().copied())
                 .collect(),
+            entry.reply_launch().map(str::to_owned),
         )
+    }
+
+    pub(crate) fn reply_launch(&self) -> Option<&str> {
+        self.1.as_deref()
     }
 
     pub(crate) fn observers(&self) -> &[(Target, u8)] {
@@ -68,6 +75,12 @@ struct Grants {
     observe: bool,
     #[serde(rename = "session.send.review/1")]
     review: bool,
+    #[serde(
+        rename = "session.reply/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    reply: bool,
     #[serde(
         rename = "session.start.review/1",
         default,
@@ -110,6 +123,7 @@ struct Grants {
 impl Grants {
     fn valid(&self) -> bool {
         self.observe
+            && (!self.reply || (self.review && !self.start && !self.interrupt))
             && self.watch.as_ref().is_none_or(|targets| {
                 !self.start && !self.interrupt && (1..=watch::MAX_EXTRA).contains(&targets.len())
             })
@@ -155,6 +169,8 @@ struct Offer {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Review {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reply: bool,
     id: String,
     sha256: String,
     target: Target,
@@ -216,6 +232,10 @@ struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launch: Option<start::Launch>,
     last: Option<Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response: Option<reply::Response>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_binding: Option<reply::Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow: Option<follow::Link>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,6 +324,10 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Entry {
+    fn reply_launch(&self) -> Option<&str> {
+        self.reply_binding.as_ref().map(|b| b.launch.as_str())
+    }
+
     fn validate(&self) -> Result<()> {
         self.output.validate().map_err(|_| "store")?;
         if !valid_id(&self.id)
@@ -311,6 +335,7 @@ impl Entry {
             || !valid_target(&self.target)
             || !self.grants.valid()
             || !watch::valid(self)
+            || !reply::valid(self)
             || !interrupt::valid(self)
             || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
@@ -393,6 +418,12 @@ impl Entry {
         let mut view = json!({"id":self.id,"sha256":self.sha256,"target":self.target,"pin":self.pin,
             "enabled":self.enabled,"status":status,"page":self.output.page,"tab":self.output.tab,
             "pending":self.pending,"admitted":self.admitted,"last":self.last});
+        if self.grants.reply {
+            view["reply"] = json!(true);
+            if let Some(response) = &self.response {
+                view["replyCode"] = json!(response.code);
+            }
+        }
         if let Some(targets) = &self.grants.watch {
             view["watch"] = Value::Array(targets.iter().zip(&self.observations).map(|(target, &code)| {
                 json!({"target":target, "status":self.status(active, u32::from(code))})
@@ -426,7 +457,12 @@ impl Entry {
 
     fn review(&self) -> Result<Review> {
         let offer = self.pending.as_ref().ok_or("pending")?;
-        Ok(Review {
+        Ok(self.review_for(offer))
+    }
+
+    fn review_for(&self, offer: &Offer) -> Review {
+        Review {
+            reply: self.grants.reply,
             id: self.id.clone(),
             sha256: self.sha256.clone(),
             target: self.target.clone(),
@@ -435,7 +471,7 @@ impl Entry {
             text: offer.text.clone(),
             interrupt: offer.interrupt.clone(),
             watch: self.grants.watch.clone(),
-        })
+        }
     }
 
     fn apply(&mut self, mut output: Output, allow_offer: bool, action: bool) -> Result<()> {
@@ -446,7 +482,8 @@ impl Entry {
                 || match intent.kind {
                     protocol::Kind::Send => {
                         !self.send_allowed()
-                            || (self.grants.watch.is_some() && (!action || !watch::available(self)))
+                            || ((self.grants.watch.is_some() || self.grants.reply)
+                                && (!action || !watch::available(self)))
                             || (self.following() && (!action || self.observed != 1))
                     }
                     protocol::Kind::Start => !self.grants.start || !action || self.observed != 1,
@@ -489,11 +526,17 @@ impl Entry {
             if !self.following() {
                 self.follow = None;
             }
+            let mut text = intent.text;
+            if self.grants.reply {
+                text = reply::prompt(text, token)?;
+                let launch = native::reply_launch(&self.target).ok_or("target")?;
+                self.reply_binding = Some(reply::Binding::new(launch, &text));
+            }
             Some(Offer {
                 token,
                 start,
                 interrupt,
-                text: intent.text,
+                text,
             })
         } else {
             None
@@ -521,7 +564,10 @@ fn install(
     if !valid_target(&target) {
         return Err("target");
     }
-    if !grants.valid() || !watch::scope(&target, &grants) {
+    if !grants.valid()
+        || !watch::scope(&target, &grants)
+        || (grants.reply && !target.name.starts_with("codex/"))
+    {
         return Err("grant");
     }
     if native::observe(&target)? == 3 || watch::sample(&grants).contains(&3) {
@@ -553,6 +599,8 @@ fn install(
         admitted: false,
         launch: None,
         last: None,
+        response: None,
+        reply_binding: None,
         follow: None,
         turn: None,
         spent_turn: None,
@@ -618,10 +666,13 @@ fn send_with_confirmation(
     reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
 ) -> Result<()> {
     check_send(store, s, &review)?;
-    if native::observe(&s.target)? != 1 || watch::sample(&s.grants) != s.observations {
+    if native::observe(&s.target)? != 1
+        || watch::sample(&s.grants) != s.observations
+        || (s.grants.reply && native::reply_launch(&s.target).as_deref() != s.reply_launch())
+    {
         // A mismatch observed by the approval helper consumes a set
         // proposal even if both runs recover before the next periodic poll.
-        if s.grants.watch.is_some() {
+        if s.grants.watch.is_some() || s.grants.reply {
             return finish(store, s, Outcome::Refused, false);
         }
         return Err("target");
@@ -699,6 +750,10 @@ fn finish_with_session(
         next.spent_turn.clone_from(&interrupt);
         next.turn = None;
     }
+    next.response = None;
+    if outcome != Outcome::Accepted || disable {
+        next.reply_binding = None;
+    }
     next.last = Some(Receipt {
         token,
         outcome,
@@ -760,7 +815,13 @@ fn settle(store: &mut Store, s: &Entry) -> Result<()> {
     if s.starting() {
         return start::settle(store, s, false);
     }
-    finish(store, s, outcome(store, s)?, false)
+    let result = outcome(store, s)?;
+    // Recovery may have proved submission from the native receipt alone.
+    // Persist that proof before making a reply eligible after restart.
+    if s.grants.reply && result == Outcome::Accepted {
+        store.accept(s)?;
+    }
+    finish(store, s, result, false)
 }
 
 fn update(store: &mut Store, request: Request) -> Result<()> {
@@ -800,6 +861,7 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         next.enabled = false;
         next.due = None;
         next.pending = None;
+        next.reply_binding = None;
         return store.save(&s, &mut next);
     }
     let lease = store.lease(&s)?;

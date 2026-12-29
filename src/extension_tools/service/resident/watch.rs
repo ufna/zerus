@@ -65,7 +65,7 @@ pub(super) fn available(s: &Entry) -> bool {
 }
 
 pub(super) fn current(store: &Store, s: &Entry) -> bool {
-    s.grants.watch.is_none()
+    (s.grants.watch.is_none() && !s.grants.reply)
         || (s.cursor != 0
             && store.running(s)
             && native::observe(&s.target) == Ok(s.observed)

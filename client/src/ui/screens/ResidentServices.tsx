@@ -47,7 +47,14 @@ function receipt(item: Resident) {
     }
   }
   switch (item.last?.outcome) {
-    case "accepted": return tr("Last message accepted for delivery.");
+    case "accepted":
+      if (item.replyCode !== undefined) return item.pending
+        ? tr("The recipient returned code %1 for the previous message.", item.replyCode)
+        : tr("The recipient returned code %1.", item.replyCode);
+      if (item.reply && item.enabled && !item.pending && !residents.issue()
+        && (item.status === "idle" || item.status === "busy"))
+        return tr("Waiting for the recipient to reply.");
+      return tr("Last message accepted for delivery.");
     case "refused": return tr("Last message declined.");
     case "unknown": return tr("Delivery unknown. Further sends are blocked. Check the session.");
   }
@@ -186,10 +193,13 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
           <Show when={active}>
             <dl><div><dt>{tr("New session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
           </Show>
-          <Show when={item.watch}>
+          <Show when={item.watch || item.reply}>
             <dl><div><dt>{tr("Recipient")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
           </Show>
           <bdi>{pending().text}</bdi>
+          <Show when={item.reply}>
+            <p>{tr("The recipient can return one numeric code to this extension. No conversation text is shared.")}</p>
+          </Show>
           <Show when={active && !item.admitted}>
             <p>{tr("After you send or reject this message, the extension can only read session status.")}</p>
           </Show>

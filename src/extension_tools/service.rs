@@ -112,7 +112,7 @@ fn verified(module: &[u8], sha256: &str) -> Result<()> {
 
 pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
     if matches!(args,[flag] if flag=="--help"||flag=="-h") {
-        return super::author::print_output("hgs extension resident --describe\nhgs extension resident < request.json\nLocal session service preview. See docs/resident-services.md. Review messages and session starts only in the desktop app.",true);
+        return super::author::print_output("hgs extension resident --describe\nhgs extension resident < request.json\nhgs extension resident reply REQUEST_UUID CODE\nOnly the original local recipient can reply. Use the reviewed request UUID and an integer from 1 to 65535.\nLocal session service preview. See docs/resident-services.md. Review messages and session starts only in the desktop app.",true);
     }
     const SUPPORTED: bool = cfg!(all(
         target_os = "linux",
@@ -123,6 +123,11 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
             "apiVersion":1,"kind":"resident","supported":SUPPORTED,"guest":"zerus_step_v1",
             "scope":"one local Codex recipient, optionally with read-only local runs","maxServices":4,"grantReview":"native desktop only",
             "operations":["install","list","act","reject","revoke","retire"],
+            "reply":{"grant":"session.reply/1","default":false,"requires":["session.send.review/1","session.observe/1"],
+                "command":"hgs extension resident reply REQUEST_UUID CODE","event":{"kind":8,"value":"Integer from 1 to 65535. No tail."},
+                "review":"Only on explicit action. Reserve 400 bytes for guest text. The host appends the exact reply command with a CODE placeholder before confirmation.",
+                "scope":"Current submitted request only. Run inside the selected local Codex session. Codes belong to the guest. Identical retries are idempotent while current.",
+                "success":{"accepted":true},"incompatible":["session.start.review/1","session.interrupt.review/1"]},
             "requestBytes":8192,"responseBytes":163840,
             "install":{"op":"install","id":"shift.desk","module":"shift.wasm","sha256":"<sha256>",
                 "target":{"name":"<local session>","sessionId":"<uuid>","runId":"<uuid>","conversationId":"<uuid>"},
@@ -160,12 +165,18 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
         });
         return super::author::print_output(&spec.to_string(), true);
     }
-    if !args.is_empty() {
+    let response = matches!(args, [cmd, _, _] if cmd=="reply");
+    if !args.is_empty() && !response {
         return ExitCode::from(2);
     }
     #[cfg(target_os = "linux")]
     if SUPPORTED {
-        let reply = resident::request().and_then(|v| {
+        let reply = if response {
+            resident::respond(&args[1], &args[2]).map(|()| json!({"accepted":true}))
+        } else {
+            resident::request()
+        }
+        .and_then(|v| {
             let text = v.to_string();
             if text.len() >= 160 * 1024 {
                 Err("size")

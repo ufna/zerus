@@ -120,6 +120,7 @@ pub(super) enum Event {
     FollowedStatus(u32),
     Interruptible,
     Snapshot(Vec<u8>),
+    Reply(std::num::NonZeroU16),
 }
 
 fn frame(state: &str, cursor: u32, event: Event) -> Vec<u8> {
@@ -132,6 +133,7 @@ fn frame(state: &str, cursor: u32, event: Event) -> Vec<u8> {
         Event::Act(id) => (4, id),
         Event::FollowedStatus(status) => (5, status),
         Event::Interruptible => (6, 2),
+        Event::Reply(code) => (8, u32::from(code.get())),
         Event::Snapshot(statuses) => {
             tail = statuses;
             (7, tail.len() as u32)
@@ -168,6 +170,11 @@ mod tests {
             b"\x02\0\0\0\x07\0\0\0\x03\0\0\0\x04\0\0\0ab\x02\x01\x03"
         );
         assert_eq!(frame("ab", 4, Event::Act(7)).len(), legacy.len());
+        let reply = frame("ab", 4, Event::Reply(std::num::NonZeroU16::MAX));
+        assert_eq!(reply.len(), legacy.len());
+        assert_eq!(reply[4..8], 8u32.to_le_bytes());
+        assert_eq!(reply[8..12], 65535u32.to_le_bytes());
+        assert_eq!(reply[12..], legacy[12..]);
     }
 
     #[test]

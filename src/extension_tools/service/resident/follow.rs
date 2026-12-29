@@ -295,6 +295,7 @@ fn transfer(
     next.turn = None;
     next.spent_turn = None;
     next.grants = Grants {
+        reply: false,
         watch: None,
         observe: true,
         review: false,

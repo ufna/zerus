@@ -1380,3 +1380,51 @@ fn only_native_profile_paths_and_a_fixed_search_path_reach_the_child() {
     }
     assert!(environment(|_| None).is_err());
 }
+
+#[test]
+fn the_reply_grant_and_exact_request_command_are_reviewed_together() {
+    let mut source = entry();
+    source["reply"] = json!(true);
+    let text = format!("{MESSAGE} Reply using hgs extension resident reply {TOKEN} CODE");
+    source["pending"]["text"] = json!(text);
+    let mut sent = vec![];
+    execute(approval(), |wire| {
+        sent.push(wire);
+        list(&source)
+    }, |service, review| {
+        let body = dialog_body(service, review);
+        assert!(body.ends_with(&text.replace('%', "%%")));
+        assert!(body.contains(&crate::native_text::render(&text!("The recipient can return one numeric code to this extension. No conversation text is shared."))));
+        Ok(true)
+    }).unwrap();
+    assert_eq!(sent[1]["review"]["reply"], true);
+    assert_eq!(sent[1]["review"]["text"], text);
+    for invalid in [Value::Null, json!(false), json!(1)] {
+        let mut bad = source.clone();
+        bad["reply"] = invalid;
+        assert!(list(&bad).is_err());
+    }
+    source["pending"]["text"] = json!(text.replace(TOKEN, "other"));
+    assert!(list(&source).is_err());
+    source["pending"] = Value::Null;
+    source["replyCode"] = json!(2);
+    assert!(list(&source).is_err());
+    source["last"] = json!({"token":TOKEN,"outcome":"accepted"});
+    for code in [1, 65535] {
+        source["replyCode"] = json!(code);
+        assert_eq!(
+            serde_json::to_value(list(&source).unwrap()).unwrap()["entries"][0]["replyCode"],
+            code
+        );
+    }
+    for bad in [Value::Null, json!(0), json!(65536), json!("1")] {
+        source["replyCode"] = bad;
+        assert!(list(&source).is_err());
+    }
+    source["replyCode"] = json!(1);
+    source["last"]["outcome"] = json!("unknown");
+    assert!(list(&source).is_err());
+    source["last"]["outcome"] = json!("accepted");
+    source.as_object_mut().unwrap().remove("reply");
+    assert!(list(&source).is_err());
+}

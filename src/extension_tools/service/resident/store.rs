@@ -59,6 +59,9 @@ fn connect(root: &Path) -> Result<Store> {
 fn journal(entry: &Entry, review: &super::Review) -> Result<Vec<u8>> {
     match &entry.launch {
         Some(launch) => serde_json::to_vec(&(review, launch)),
+        None if entry.grants.reply => {
+            serde_json::to_vec(&(review, entry.reply_launch().ok_or("store")?))
+        }
         None => serde_json::to_vec(review),
     }
     .map_err(|_| "store")
@@ -333,6 +336,37 @@ impl Store {
         self.reservation(&entry.pin, &review, journal(entry, &review)?)
     }
 
+    // The request UUID indexes a single admitted original. Its bytes, ordered
+    // observation scope and installation generation all have to agree.
+    pub fn accepted_message(&self, entry: &Entry, token: uuid::Uuid) -> Result<String> {
+        let bytes: Vec<u8> = self
+            .db
+            .query_row(
+                "SELECT review FROM journal WHERE token=? AND generation=? AND accepted=1
+                 AND length(review)<=8192",
+                params![token.to_string(), entry.pin.generation.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(|_| "reply")?;
+        let (review, _): (super::Review, String) =
+            serde_json::from_slice(&bytes).map_err(|_| "reply")?;
+        let offer = super::Offer {
+            token,
+            text: review.text,
+            start: None,
+            interrupt: None,
+        };
+        if !entry
+            .reply_binding
+            .as_ref()
+            .is_some_and(|b| b.agrees(&offer.text))
+            || journal(entry, &entry.review_for(&offer))? != bytes
+        {
+            return Err("reply");
+        }
+        Ok(offer.text)
+    }
+
     pub fn reservation(
         &self,
         pin: &Pin,
@@ -342,7 +376,7 @@ impl Store {
         use rusqlite::OptionalExtension;
         self.db
             .query_row(
-                "SELECT accepted FROM journal WHERE token=? AND generation=? AND review=?",
+                "SELECT accepted FROM journal WHERE token=? AND generation=? AND review=? AND accepted IN (0,1)",
                 params![
                     review.token.to_string(),
                     pin.generation.to_string(),

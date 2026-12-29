@@ -3,9 +3,11 @@
 //! CLI writer holding a native Admission can pin a route and enter input.
 
 mod interrupt;
+mod reply;
 mod start;
 mod worktree;
 pub(crate) use interrupt::{interrupt, interrupt_turn, interrupted, valid_turn};
+pub(crate) use reply::{reply_launch, reply_origin};
 pub(crate) use start::Start;
 
 use super::{
@@ -243,6 +245,13 @@ impl Approved<'_> {
         if !self.target.exact(record) || status(record) != Some(1) {
             return false;
         }
+        if self
+            .permit
+            .reply_launch()
+            .is_some_and(|launch| !reply::reply_launch_matches(record, launch))
+        {
+            return false;
+        }
         observations_match(self.permit.observers())
     }
 }
@@ -355,6 +364,32 @@ mod tests {
         });
         capture_test_spawn_pin(&mut record, pid);
         record
+    }
+
+    #[test]
+    fn reply_pin_excludes_a_new_child_in_the_same_run() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_state_root(root.path(), || {
+            let target = target();
+            let path = storage::label_record_path(&target.name);
+            let mut first = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+            let mut record = pinned(&target, first.id());
+            write(&path, &record);
+            let pin = reply_launch(&target).unwrap();
+            assert_eq!(pin.len(), 64);
+            assert!(reply::reply_launch_matches(&record, &pin));
+            assert!(!reply_origin(&target, &pin)); // The supervisor cannot answer.
+            record["conversation_id"] = json!(Uuid::new_v4().to_string());
+            assert!(!reply::reply_launch_matches(&record, &pin));
+            assert!(first.wait().unwrap().success());
+            assert!(reply_launch(&target).is_none());
+            let mut next = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+            let replacement = pinned(&target, next.id());
+            write(&path, &replacement);
+            assert_ne!(reply_launch(&target).unwrap(), pin);
+            assert!(!reply::reply_launch_matches(&replacement, &pin));
+            assert!(next.wait().unwrap().success());
+        });
     }
 
     #[test]

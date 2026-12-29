@@ -227,14 +227,19 @@ approved message. A terminal receipt proves submission only. The operator
 still inspects the work and records the outcome. A CLI action alone gives
 no proof of which session produced a result.
 
-The next test is a return path from the original recipient to the guest.
-Bind one bounded result to the installation generation, original request
-and verified run and conversation. Test duplicate, late and foreign reports,
-reassignment, restart and unknown delivery. Only the guest can decide what
-the result means or whether to advance an attempt. Demonstrate a review
-and a revision cycle with an unchanged host before adding remote execution
-or another workflow-specific permission. Keep the existing trial grants
-compatible while testing which operations a second independent guest can reuse.
+[Review loop](../examples/review-loop) replaces the operator's verdict with
+one numeric reply from the original recipient. A journal entry binds the
+reviewed request, installation generation, digest and original process
+launch. The host commits the code with the resulting guest state. Only
+the guest knows which codes mean approval or a request for changes. The
+operator still relays feedback to the producer, checks the revised work
+and confirms the next message.
+
+The remaining local test is a round trip between two independently pinned
+recipients. The guest must request a revision from one and a second check
+from the other, while retaining explicit native review and refusing late
+reports. Test a second workflow on the same host before adding remote
+execution. Keep role names, attempt counters and routing policy in guests.
 
 ### Operations to prove
 
@@ -249,7 +254,7 @@ clients demonstrate a shared need.
 | --- | --- | --- |
 | Trial | Observe a session | Explicit read scope, selected conversation and run, redacted state, cursor and gap signal. No transcript by default. |
 | Linux trial | Observe a set | `session.observe.set/1` adds up to three explicitly selected runs. Only the primary can receive a reviewed message. |
-| Next | Receive a result | Prove its origin and correlation with one admitted request. Preserve the outcome across restart without applying a duplicate to the next request. |
+| Linux trial | Receive a result | [`session.reply/1`](resident-services.md#receive-one-reply-to-a-reviewed-message) binds one code to a submitted request and the original local agent process tree. |
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |
 | Linux trial | Start a session | `session.start.review/1` permits a reviewed blank local Codex in the source folder and account. The host shows the observed session name or an unresolved outcome. |
 | Linux trial | Separate checkout | `session.worktree.review/1` requires start and binds every proposal to the source commit and generated sibling. Revocation keeps both folder and branch. |

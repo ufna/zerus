@@ -87,6 +87,53 @@ ordinary `target` and add `session.observe.set/1` to `grants` alongside
   Before downgrading, revoke and retire services that use this grant.
   An older reader can refuse the entire list on an unfamiliar record.
 
+## Receive one reply to a reviewed message
+
+The [Review loop example](../examples/review-loop) uses a reply from the
+selected recipient for each of two possible review rounds. The host
+transports a number. Only the guest assigns meaning to it.
+
+1. Discover `reply` in `hgs extension resident --describe`. Add
+   `"session.reply/1":true` alongside `session.observe/1` and
+   `session.send.review/1`, both true. An observation set is optional.
+   The reply grant excludes start, follow, worktree and interrupt.
+   Without the grant, the message and guest protocol stay unchanged.
+2. From an explicit action with an idle primary, propose a normal send
+   with at most 400 bytes of text. Explain the codes in the message.
+   Zerus appends ` Reply using hgs extension resident reply REQUEST_UUID CODE`
+   with the real UUID and a literal CODE placeholder. The native dialog
+   covers the exact text, one recipient and permission to return a code.
+3. Only after the message is submitted, run that command from the
+   original local Codex process tree. Keep the exact lowercase UUID.
+   Replace CODE with an ASCII decimal integer from 1 to 65535 without
+   sign or leading zeros. Success returns `{"accepted":true}`. Failure
+   exits nonzero. The UUID locates a request. Knowing the UUID and copying
+   the session environment alone cannot authorize a reply.
+4. On event 8 the value is the code. There is no tail. The guest may
+   update state, views and its timer. It cannot emit an intent in this
+   event. Be ready for a reply immediately after the submission receipt,
+   even before a new status sample. A fresh snapshot follows the reply.
+   A busy or idle observation and a Stop event carry no decision.
+
+The CLI and desktop expose `reply:true` and, after success, `replyCode`
+for the last submitted message. The code, new private state and views
+commit together. The original sender may repeat the same command after
+an uncertain acknowledgement while the request is current. An identical
+reply succeeds without invoking the guest again. A different code, a new
+pending proposal, an unknown delivery, changed launch, revocation or
+reinstallation closes the old route. Never repeat the original message to
+recover a reply. On `busy` or `stale`, retry only the exact reply. A new
+response requires the background service. Wait for it on `paused`.
+
+The host checks the accepted journal row, installation generation, module
+digest, ordered scope, exact target and the original agent and supervisor
+process identities. It rechecks the local process ancestry after evaluating
+the guest. A process launched by the agent can speak for that agent.
+This proves neither model authorship nor the quality of the work. The
+guest receives no transcript or free-form answer through this channel.
+As with other preview grants, revoke and retire these installations before
+reverting to an older reader.
+
 ## Propose a blank session
 
 Build [Session Starter](../examples/session-starter/README.md) independently.
@@ -371,7 +418,15 @@ ZERUS_RESIDENT_LOAD=relay python3 -B tests/test_resident_load.py -v
 cargo test --locked --bin hgs --no-run
 python3 -B tests/test_resident_input.py -v
 python3 -B tests/test_resident_service.py -v
+# Also set HGS_CODEX_TEST_BIN to the verified official Codex executable.
+python3 -B tests/test_resident_origin_native.py -v
 ```
+
+The Linux origin test launches official Codex with a keyless loopback
+provider. A separate process with copied session markers must fail the
+same origin check that succeeds through the recipient's native shell tool.
+This tests provenance in isolation. The two-round Review loop test uses
+scripted Codex and a real Wasm module to exercise the full reply path.
 
 The terminal fixture requires that test executable. It checks the writer
 separately from the native dialog, including duplicate submission, target
