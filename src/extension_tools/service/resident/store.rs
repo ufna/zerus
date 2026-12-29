@@ -328,10 +328,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn accepted(&self, entry: &Entry) -> Result<bool> {
-        self.journal_state(entry)?.ok_or("store")
-    }
-
     pub fn journal_state(&self, entry: &Entry) -> Result<Option<bool>> {
         let review = entry.review()?;
         self.reservation(&entry.pin, &review, journal(entry, &review)?)

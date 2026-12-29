@@ -9,7 +9,9 @@ type Pin = { generation: string; revision: number };
 type Worktree = { folder: string; branch: string };
 type Start = { folder: string; account: string; tag: string; worktree?: Worktree & { base: string } };
 type Target = { name: string; sessionId: string; runId: string; conversationId: string };
-type Follow = { state: "waiting" | "active" } | { state: "ready"; target: Target };
+type Receipt = { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string; worktree?: Worktree };
+type Follow = { state: "waiting"; message?: true } | { state: "ready"; target: Target; message?: true }
+  | { state: "active"; message?: true; creation?: Receipt };
 export interface Resident {
   id: string;
   sha256: string;
@@ -21,7 +23,7 @@ export interface Resident {
   tab: Surface;
   pending: { text: string; token: string; start?: Start } | null;
   admitted: boolean;
-  last: { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string; worktree?: Worktree } | null;
+  last: Receipt | null;
   follow?: Follow;
 }
 export type ResidentChange = { op: "act"; id: number } | { op: "approve" | "start" | "follow" | "reject" | "revoke" };
@@ -87,8 +89,9 @@ function proposal(pending: Resident["pending"], source: string): Resident["pendi
 }
 
 function receipt(last: Resident["last"]): Resident["last"] {
-  if (!last) return null;
+  if (last === null) return null;
   const { token, outcome } = last;
+  if (!uuid(token) || !["accepted", "refused", "unknown"].includes(outcome)) throw Error("invalid");
   if (!("start" in last) && !("session" in last) && !("worktree" in last)) return { token, outcome };
   if (last.start !== true) throw Error("invalid");
   const result: NonNullable<Resident["last"]> = { token, outcome, start: true };
@@ -107,22 +110,35 @@ function receipt(last: Resident["last"]): Resident["last"] {
 // Do not infer access from a launch receipt. Only the host can supply a
 // candidate, or report a completed switch after a separate confirmation.
 function followState({ follow, enabled, pending, admitted, target, last }: Resident): Follow {
-  if (!follow || typeof follow !== "object" || Array.isArray(follow) || !enabled || pending || admitted
-    || !last?.start || last.outcome !== "accepted" || !last.session?.endsWith(`/service-${last.token}`)
-    || !target.name.startsWith("codex/")) throw Error("invalid");
-  const parts = last.session.split("/");
+  if (!follow || typeof follow !== "object" || Array.isArray(follow) || !last
+    || (!enabled && !("creation" in follow))
+    || !target.name.startsWith("codex/") || ("message" in follow && follow.message !== true)) throw Error("invalid");
+  const { state, message } = follow;
+  const grant = message ? { message } : {};
+  const fields = Object.keys(follow).length - (message ? 1 : 0);
+  let launch = last;
+  if ("creation" in follow) {
+    if (state !== "active" || !message || fields !== 2 || !follow.creation || pending || admitted
+      || last.start || last.token === follow.creation.token) throw Error("invalid");
+    const creation = receipt(follow.creation);
+    if (!creation || Object.keys(creation).length !== Object.keys(follow.creation).length) throw Error("invalid");
+    launch = creation;
+  } else if ((pending || admitted) && (state !== "active" || !message || pending?.start)) throw Error("invalid");
+  if (launch.start !== true || launch.outcome !== "accepted"
+    || !launch.session?.endsWith(`/service-${launch.token}`)) throw Error("invalid");
+  const parts = launch.session.split("/");
   if (parts.length > 3 || parts.some(part => part.trim() !== part || /[.:]/.test(part))) throw Error("invalid");
-  const { state } = follow;
-  if ((state === "active") !== (target.name === last.session)) throw Error("invalid");
+  if ((state === "active") !== (target.name === launch.session)) throw Error("invalid");
   if (state === "ready") {
     const next = exactTarget(follow.target);
-    if (Object.keys(follow).length !== 2 || Object.keys(follow.target).length !== 4
-      || next.name !== last.session || next.sessionId === target.sessionId
+    if (fields !== 2 || Object.keys(follow.target).length !== 4
+      || next.name !== launch.session || next.sessionId === target.sessionId
       || next.runId === target.runId || next.conversationId === target.conversationId) throw Error("invalid");
-    return { state, target: next };
+    return { state, target: next, ...grant };
   }
-  if ((state !== "waiting" && state !== "active") || Object.keys(follow).length !== 1) throw Error("invalid");
-  return { state };
+  if (state === "active" && "creation" in follow) return { state, message: true, creation: launch };
+  if ((state !== "waiting" && state !== "active") || fields !== 1) throw Error("invalid");
+  return { state, ...grant };
 }
 
 export function residentEntries(value: unknown): Resident[] {
@@ -138,8 +154,7 @@ export function residentEntries(value: unknown): Resident[] {
       || !["waiting", "paused", "idle", "busy", "offline", "fault"].includes(status)
       || (!enabled && (status !== "fault" || pending !== null))
       || typeof admitted !== "boolean" || (admitted && !pending)
-      || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))
-      || (last !== null && (!uuid(last.token) || !["accepted", "refused", "unknown"].includes(last.outcome)))) throw Error("invalid");
+      || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))) throw Error("invalid");
     seen.add(pin.generation);
     return {
       id, sha256, enabled, status, admitted,

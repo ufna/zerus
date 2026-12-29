@@ -1,5 +1,5 @@
-//! Linux integration fixture called by tests/test_resident_input.py. Only the
-//! test binary can exercise the writer without the real desktop confirmation.
+//! Linux integration fixtures for the resident input and service trials. Only
+//! the test binary can exercise the writer without real desktop confirmation.
 use super::{native, Admission, Target};
 use std::env;
 use std::fs;
@@ -52,7 +52,19 @@ fn fixture() -> (Target, Uuid) {
     let (target, token, pid): (Target, Uuid, u32) =
         serde_json::from_slice(&fs::read(home.join("resident-fixture.json")).unwrap()).unwrap();
     assert_eq!(target.name, NAME);
-    let agent = bin.join("codex");
+    assert_eq!(scripted_pid(&home, &target), pid);
+    (target, token)
+}
+
+fn scripted_pid(home: &Path, target: &Target) -> u32 {
+    use sha2::{Digest, Sha256};
+    let state = home.join("state");
+    let slot = state.join(format!("{:x}.json", Sha256::digest(target.name.as_bytes())));
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(slot).unwrap()).unwrap();
+    assert_eq!(record["name"], target.name);
+    assert_eq!(record["session_id"], target.session_id);
+    let pid = u32::try_from(record["pid"].as_u64().unwrap()).unwrap();
+    let agent = home.join(".local/bin/codex");
     let argv = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
     assert!(argv
         .split(|&v| v == 0)
@@ -60,13 +72,7 @@ fn fixture() -> (Target, Uuid) {
     assert!(fs::read_to_string(agent)
         .unwrap()
         .contains("resident-input-log"));
-    use sha2::{Digest, Sha256};
-    let slot = state.join(format!("{:x}.json", Sha256::digest(NAME.as_bytes())));
-    let record: serde_json::Value = serde_json::from_slice(&fs::read(slot).unwrap()).unwrap();
-    assert_eq!(record["pid"], pid);
-    assert_eq!(record["name"], NAME);
-    assert_eq!(record["session_id"], target.session_id);
-    (target, token)
+    pid
 }
 
 #[test]
@@ -146,4 +152,51 @@ fn confirmed_follow() {
     let s = store.get(&pin).unwrap();
     let _lease = store.lease(&s).unwrap();
     super::follow::fixture(&mut store, &s, review).unwrap();
+}
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_review_message() {
+    let (_, start_token) = fixture();
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let super::Request::Approve { pin, review } =
+        serde_json::from_slice(&fs::read(home.join("resident-approve.json")).unwrap()).unwrap()
+    else {
+        panic!("expected message approval");
+    };
+    let folder = format!("project with spaces-work-{:.8}", start_token.to_string());
+    assert_eq!(
+        review.target.name,
+        format!("codex/{folder}/service-{start_token}")
+    );
+    assert_eq!(review.id, "example.review");
+    assert_eq!(
+        review.text,
+        "Review the latest commit for regressions and report your findings here."
+    );
+    let mut store = super::Store::open(&super::store::path(&home.join("state")))
+        .unwrap()
+        .unwrap();
+    let s = store.get(&pin).unwrap();
+    let _lease = store.lease(&s).unwrap();
+    assert!(s.following());
+    assert_eq!(s.last.as_ref().unwrap().token, start_token);
+    assert_eq!(s.target, review.target);
+    let pid = scripted_pid(&home, &s.target);
+    assert_eq!(
+        fs::read_link(format!("/proc/{pid}/cwd")).unwrap(),
+        home.join(folder)
+    );
+    // Drop confirmation either immediately after durable admission or after
+    // physical delivery. The production supervisor settles without a replay.
+    let interrupt = env::var("RESIDENT_FIXTURE_LOST_CONFIRMATION").as_deref() == Ok("1");
+    let checked = std::cell::Cell::new(false);
+    let confirm = || {
+        if checked.replace(true) && interrupt {
+            return Err("consent");
+        }
+        Ok(())
+    };
+    let result = super::send_with_confirmation(&mut store, &s, review, confirm, |_, _| Ok(()));
+    assert_eq!(result, if interrupt { Err("unknown") } else { Ok(()) });
 }

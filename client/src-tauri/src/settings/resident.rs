@@ -81,12 +81,48 @@ struct Entry {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase", deny_unknown_fields)]
 enum Follow {
-    Waiting {},
+    Waiting {
+        #[serde(
+            default,
+            deserialize_with = "only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        message: bool,
+    },
     Ready {
         #[serde(deserialize_with = "object")]
         target: Target,
+        #[serde(
+            default,
+            deserialize_with = "only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        message: bool,
     },
-    Active {},
+    Active {
+        #[serde(
+            default,
+            deserialize_with = "only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        message: bool,
+        #[serde(
+            default,
+            deserialize_with = "present_object",
+            skip_serializing_if = "Option::is_none"
+        )]
+        creation: Option<Receipt>,
+    },
+}
+
+// Omission preserves observation-only access. No other spelling can change
+// the scope of a native confirmation.
+fn only_true<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<bool, D::Error> {
+    if bool::deserialize(value)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("expected true"))
+    }
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -342,28 +378,92 @@ impl Target {
     }
 }
 
+impl Receipt {
+    fn valid(&self) -> bool {
+        uuid(&self.token)
+            && matches!(self.outcome.as_str(), "accepted" | "refused" | "unknown")
+            && self.start != Some(false)
+            && self.session.as_ref().is_none_or(|name| {
+                self.start == Some(true)
+                    && self.outcome == "accepted"
+                    && name.starts_with("codex/")
+                    && session_name(name)
+            })
+            && self.worktree.as_ref().is_none_or(|tree| {
+                self.start == Some(true)
+                    && matches!(
+                        (self.outcome.as_str(), &self.session),
+                        ("accepted", Some(_)) | ("unknown", None)
+                    )
+                    && worktree_source(&tree.folder, &tree.branch, &self.token).is_some()
+            })
+    }
+}
+
 impl Follow {
     fn valid(&self, entry: &Entry) -> bool {
-        // A follow candidate belongs exclusively to the last successful
-        // launch. It cannot coexist with an offer for another effect.
         let Some(last) = &entry.last else {
             return false;
         };
-        let Some(name) = &last.session else {
+        // Only a switched installation with the separate message grant can
+        // have a proposal. Settlement moves the original launch receipt to
+        // creation and consumes that opportunity, even after a refusal.
+        let launch = match self {
+            Self::Active {
+                message: true,
+                creation: None,
+            } => {
+                if entry
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.start.is_some() || p.token == last.token)
+                {
+                    return false;
+                }
+                last
+            }
+            Self::Active {
+                message: true,
+                creation: Some(created),
+            } => {
+                if entry.pending.is_some()
+                    || entry.admitted
+                    || !created.valid()
+                    || last.start.is_some()
+                    || last.token == created.token
+                {
+                    return false;
+                }
+                created
+            }
+            Self::Active {
+                creation: Some(_), ..
+            } => return false,
+            _ if entry.pending.is_some() || entry.admitted => return false,
+            _ => last,
+        };
+        let Some(name) = &launch.session else {
             return false;
         };
         let source = &entry.target;
-        entry.enabled
-            && entry.pending.is_none()
-            && !entry.admitted
+        // A disabled service can retain a spent grant's launch receipt as
+        // history. It cannot advertise an active or pending permission.
+        (entry.enabled
+            || matches!(
+                self,
+                Self::Active {
+                    creation: Some(_),
+                    ..
+                }
+            ))
             && source.name.starts_with("codex/")
-            && last.start == Some(true)
-            && last.outcome == "accepted"
+            && launch.start == Some(true)
+            && launch.outcome == "accepted"
             && zerus_client_core::desktop::creation_launch::session_name(name)
-            && name.ends_with(&format!("/service-{}", last.token))
+            && name.ends_with(&format!("/service-{}", launch.token))
             && match self {
-                Self::Waiting {} => name != &source.name,
-                Self::Ready { target } => {
+                Self::Waiting { .. } => name != &source.name,
+                Self::Ready { target, .. } => {
                     target.valid()
                         && name == &target.name
                         && target.name != source.name
@@ -371,7 +471,7 @@ impl Follow {
                         && target.run_id != source.run_id
                         && target.conversation_id != source.conversation_id
                 }
-                Self::Active {} => name == &source.name,
+                Self::Active { .. } => name == &source.name,
             }
     }
 }
@@ -401,25 +501,7 @@ impl Entry {
                         target.name.starts_with("codex/") && start.valid(&p.token)
                     })
             })
-            && self.last.as_ref().is_none_or(|r| {
-                uuid(&r.token)
-                    && matches!(r.outcome.as_str(), "accepted" | "refused" | "unknown")
-                    && r.start != Some(false)
-                    && r.session.as_ref().is_none_or(|name| {
-                        r.start == Some(true)
-                            && r.outcome == "accepted"
-                            && name.starts_with("codex/")
-                            && session_name(name)
-                    })
-                    && r.worktree.as_ref().is_none_or(|tree| {
-                        r.start == Some(true)
-                            && matches!(
-                                (r.outcome.as_str(), &r.session),
-                                ("accepted", Some(_)) | ("unknown", None)
-                            )
-                            && worktree_source(&tree.folder, &tree.branch, &r.token).is_some()
-                    })
-            })
+            && self.last.as_ref().is_none_or(Receipt::valid)
             && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
             && [&self.page, &self.tab].into_iter().all(|s| {
                 label(&s.title, 80)
@@ -514,7 +596,11 @@ fn execute(
     if op == "follow" {
         // Only a validated Ready entry has both identities. The original
         // session need not be idle: no action is sent to either session.
-        let Some(Follow::Ready { target: created }) = &entry.follow else {
+        let Some(Follow::Ready {
+            target: created,
+            message,
+        }) = &entry.follow
+        else {
             return Err("stale");
         };
         let last = entry.last.as_ref().ok_or("stale")?;
@@ -524,10 +610,14 @@ fn execute(
         if !confirm(entry, Review::Follow(created))? {
             return Err("cancelled");
         }
-        return exchange(json!({"op":"follow","pin":entry.pin,"review":{
+        let mut review = json!({
             "id":entry.id,"sha256":entry.sha256,"target":entry.target,
             "token":last.token,"created":created
-        }}));
+        });
+        if *message {
+            review["message"] = json!(true);
+        }
+        return exchange(json!({"op":"follow","pin":entry.pin,"review":review}));
     }
     let proposal = entry
         .pending
@@ -598,7 +688,11 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
             lines.extend(target_lines(render(&text!("New session")), created));
             lines.extend([
                 String::new(),
-                render(&text!("Only the new session’s status will be shared. The extension cannot send messages, control sessions or start more sessions.")),
+                if matches!(entry.follow, Some(Follow::Ready { message: true, .. })) {
+                    render(&text!("The extension will see only the new session’s status. It can propose one message to that session. Sending requires your separate approval. It cannot start more sessions."))
+                } else {
+                    render(&text!("Only the new session’s status will be shared. The extension cannot send messages, control sessions or start more sessions."))
+                },
                 render(&text!("Neither session will be stopped. This change cannot be undone.")),
             ]);
         }

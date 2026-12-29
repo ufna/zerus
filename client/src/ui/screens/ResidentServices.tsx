@@ -31,7 +31,7 @@ function issue() {
 }
 
 function receipt(item: Resident) {
-  if (item.follow) return;
+  if (item.follow && item.last?.start) return;
   if (item.last?.start) {
     switch (item.last.outcome) {
       case "accepted": return item.last.session ? tr("Codex session started.") : tr("Launch accepted. Check Sessions for the new Codex session.");
@@ -62,6 +62,8 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
   const item = props.item;
   const view = props.tab ? item.tab : item.page;
   const start = item.pending?.start;
+  const active = item.follow?.state === "active" ? item.follow : undefined;
+  const launch = active?.creation ?? item.last;
   const approval: ResidentChange = { op: start ? "start" : "approve" };
   const historical = !residentViewIsCurrent(item);
   let mounted = true;
@@ -80,8 +82,10 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
     <Show when={item.status === "paused" && !residents.issue()}>
       <p class="resident-warning">{tr("Local services need the Zerus background service on Linux. Check Settings > Background service, then refresh.")}</p>
     </Show>
-    <Show when={item.follow?.state === "active"}>
-      <p class="resident-observation"><Icon name="eye" size={15} />{tr("Read-only access to session status")}</p>
+    <Show when={item.enabled && active && !item.pending}>
+      <p class="resident-observation"><Icon name="eye" size={15} />{active?.message && !active.creation
+        ? tr("The extension can see session status and propose one message for your approval.")
+        : tr("Read-only access to session status")}</p>
     </Show>
     <section class="resident-view" aria-label={tr("Service content")}>
       <Show when={historical}><small>{tr("Last saved view")}</small></Show>
@@ -102,9 +106,11 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
         <Show when={item.last?.session}>{session => <> <bdi>{session()}</bdi></>}</Show>
       </p>
     }</Show>
-    <Show when={item.last?.worktree}>{tree => <>
+    <Show when={launch?.worktree}>{tree => <>
       <dl class="resident-worktree"><WorktreeFields {...tree()} /></dl>
-      <p>{item.last?.outcome === "unknown"
+      <p>{!item.enabled && launch?.outcome === "accepted"
+        ? tr("Revoking access did not remove the worktree or branch.")
+        : launch?.outcome === "unknown"
         ? tr("The folder and branch may still exist. Revoking access will not remove them.")
         : tr("Revoking access keeps the worktree and branch.")}</p>
     </>}</Show>
@@ -118,7 +124,9 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
           <div><dt>{tr("Source session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div>
           <div><dt>{tr("New session")}</dt><dd><bdi>{next().name}</bdi></dd></div>
         </dl>
-        <p>{tr("Only the new session’s status will be shared. The extension cannot send messages, control sessions or start more sessions.")}</p>
+        <p>{item.follow?.message
+          ? tr("The extension will see only the new session’s status. It can propose one message to that session. Sending requires your separate approval. It cannot start more sessions.")
+          : tr("Only the new session’s status will be shared. The extension cannot send messages, control sessions or start more sessions.")}</p>
         <p class="resident-warning">{tr("Neither session will be stopped. This change cannot be undone.")}</p>
         <Show when={!historical && item.status !== "waiting"}>
           <div class="resident-actions">
@@ -132,7 +140,13 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
       <aside class="resident-review">
         <Show when={start} fallback={<>
           <h4>{item.admitted ? tr("Awaiting receipt") : tr("Proposed message")}</h4>
+          <Show when={active}>
+            <dl><div><dt>{tr("New session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
+          </Show>
           <bdi>{pending().text}</bdi>
+          <Show when={active && !item.admitted}>
+            <p>{tr("After you send or reject this message, the extension can only read session status.")}</p>
+          </Show>
         </>}>{details => <>
           <h4>{item.admitted ? tr("Checking launch status…") : details().worktree
             ? tr("Start Codex in a new worktree") : tr("Start a new Codex session")}</h4>

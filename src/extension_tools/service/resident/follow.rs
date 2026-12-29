@@ -1,5 +1,6 @@
 //! One-way handover to the observed launch's exact first run. The module
-//! cannot name a target, authorize the switch or carry an effect grant across.
+//! cannot name a target or carry source authority across. A separately
+//! reviewed handover may include a single message proposal for the new run.
 use super::*;
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -10,13 +11,29 @@ pub(super) struct Review {
     pub target: Target,
     pub token: Uuid,
     created: Target,
+    #[serde(default)]
+    message: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 pub(super) enum Link {
     Candidate(Box<Candidate>),
-    Active { source: Target, launch: Uuid },
+    Active {
+        source: Target,
+        launch: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Message>,
+    },
+}
+
+// Before settlement the launch receipt is still Entry.last. Preserve that
+// evidence when the one message receipt takes its place, including refusal.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Message {
+    Available,
+    Spent(Box<Receipt>),
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -54,26 +71,60 @@ pub(super) fn candidate(s: &Entry, created: &Target) -> Result<Option<Link>> {
 }
 
 impl Link {
+    pub fn has_creation_receipt(&self) -> bool {
+        matches!(
+            self,
+            Self::Active {
+                message: Some(Message::Spent(_)),
+                ..
+            }
+        )
+    }
+
     pub fn valid(&self, s: &Entry) -> bool {
         let Some(last) = &s.last else { return false };
-        if !last.start || last.outcome != Outcome::Accepted || s.pending.is_some() {
-            return false;
-        }
         match self {
-            Self::Active { source, launch } => {
+            Self::Active {
+                source,
+                launch,
+                message,
+            } => {
+                let creation = match message {
+                    Some(Message::Spent(receipt)) => {
+                        if last.start || s.pending.is_some() || receipt.token == last.token {
+                            return false;
+                        }
+                        receipt.as_ref()
+                    }
+                    None if s.pending.is_some() => return false,
+                    _ => last,
+                };
                 !launch.is_nil()
                     && *launch != last.token
+                    && *launch != creation.token
+                    && !creation.token.is_nil()
                     && valid_target(source)
                     && distinct(source, &s.target)
-                    && last.session.as_ref() == Some(&s.target.name)
+                    && creation.start
+                    && creation.outcome == Outcome::Accepted
+                    && creation.session.as_ref() == Some(&s.target.name)
+                    && start::session(&s.target.name, creation.token)
+                    && creation
+                        .worktree
+                        .as_ref()
+                        .is_none_or(|w| w.valid(creation.token))
                     && !s.grants.start
                     && !s.grants.review
                     && !s.grants.follow
+                    && !s.grants.message
                     && !s.grants.worktree
             }
             Self::Candidate(c) => {
                 let r = &c.review;
                 s.grants.follow
+                    && last.start
+                    && last.outcome == Outcome::Accepted
+                    && s.pending.is_none()
                     && s.grants.start
                     && c.launch.valid(last.token, s.grants.worktree)
                     && r.id == s.id
@@ -96,14 +147,27 @@ impl Link {
         }
     }
 
-    pub fn view(&self) -> Value {
-        match self {
+    pub fn view(&self, grants: &Grants) -> Value {
+        let mut view = match self {
             Self::Active { .. } => json!({"state":"active"}),
             Self::Candidate(c) if !c.ready => {
                 json!({"state":"waiting"})
             }
             Self::Candidate(c) => json!({"state":"ready","target":c.created}),
+        };
+        if let Self::Active {
+            message: Some(message),
+            ..
+        } = self
+        {
+            view["message"] = json!(true);
+            if let Message::Spent(creation) = message {
+                view["creation"] = json!(creation);
+            }
+        } else if grants.message {
+            view["message"] = json!(true);
         }
+        view
     }
 }
 
@@ -183,6 +247,7 @@ fn check<'a>(store: &Store, s: &'a Entry, review: &Review) -> Result<&'a Candida
         || s.admitted
         || s.observed == 0
         || !store.running(s)
+        || review.message != s.grants.message
         || !c.matches(review)
     {
         return Err("review");
@@ -222,12 +287,13 @@ fn transfer(
         return Err("target");
     }
 
-    // One compare-and-set binds the new target, drops every effect grant
-    // and removes the old view. Never expose a previous action in the new tab.
+    // Drop all source rights and controls. The reviewed one-shot opportunity
+    // lives only on the active link and never enables general sends.
     let mut next = s.clone();
     next.follow = Some(Link::Active {
         source: s.target.clone(),
         launch: c.launch.id,
+        message: review.message.then_some(Message::Available),
     });
     next.target = review.created;
     next.grants = Grants {
@@ -235,6 +301,7 @@ fn transfer(
         review: false,
         start: false,
         follow: false,
+        message: false,
         worktree: false,
     };
     next.output.clear_views(&s.id);
