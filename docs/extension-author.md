@@ -29,6 +29,10 @@ do not install packages, grant permissions or send messages.
 | [Offline metric](executable-extensions.md) | `hgs extension run --describe` | Calculate a result in WebAssembly from two counts supplied for one invocation. The module has no session access. |
 | [Local service preview](resident-services.md) | `hgs extension resident --describe` | Run a WebAssembly service with private state, timers, a page and a session tab. It can observe up to four selected local Codex runs. Each proposed session effect requires native desktop confirmation. |
 
+To experiment with a scheduler in a source checkout, try the
+[offline trust trial](extension-provider-lab.md). It uses synthetic sessions
+and has no installation or publication step.
+
 For code, check `supported` on the intended computer. Stop if the command
 is missing or the value is not `true`. Only data packages follow the
 catalog submission steps below. Metrics and services use separate local

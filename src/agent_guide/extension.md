@@ -45,7 +45,9 @@ Keep the ID and API floors. Set version to 1.1.0 and append
   hgs extension review first.json next.json
   hgs extension submit next.json --previous first.json > proposal.json
 
-Check update.permissionsAdded and handoff.grants. Submit prepares a local
-proposal. Omit --previous on a first release. On exit 1 or 2 read stderr
+In review output check update.permissionsAdded and handoff.grants.
+Submit prepares a local proposal. In proposal.json read
+review.update.permissionsAdded and review.handoff.grants.
+Omit --previous on a first release. On exit 1 or 2 read stderr
 JSON. On 3 read stdout and stop. Keep keys out of chat.
 See hgs guide extension-submit and hgs guide extension-delivery.
