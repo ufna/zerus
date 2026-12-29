@@ -1,3 +1,4 @@
+import { widgetTab } from "./widgets";
 import { sharedWorkspaces } from "./workspaceShared";
 import { taskWorkspace } from "./taskWorkspace";
 import { featureSupported } from "./registry";
@@ -6,7 +7,7 @@ import { featureSupported } from "./registry";
 // contribute session tabs, keeping unrelated discovery stores out of this path.
 export const sessionOnlyWorkspaces = [taskWorkspace].filter(item => featureSupported(item.id));
 const tabWorkspaces = [...sessionOnlyWorkspaces, ...sharedWorkspaces];
-export const workspaceTabs = tabWorkspaces.flatMap(item => [...item.tabs]);
+export const workspaceTabs = [...tabWorkspaces.flatMap(item => [...item.tabs]), widgetTab];
 export const workspaceInspectorTabs = tabWorkspaces.flatMap(item => "inspector" in item ? [item.inspector] : []);
 
 export function mountSessionWorkspaces() {

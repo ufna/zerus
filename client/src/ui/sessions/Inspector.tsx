@@ -7,7 +7,7 @@ import { newSessionFromWorktree } from "./newsession-view";
 import { KeepWarmRow } from "./KeepWarmRow";
 import { catalogStatus, catalogRoots } from "./worktree-dialogs";
 import { openWorktreeReview, worktreeReviewDialog } from "../../store/worktreeCleanup";
-import { catalog, computerFresh, computerOffline, orderedRows, sessionRowId } from "../../store/catalog";
+import { catalog, computerOffline, orderedRows, sessionRowId } from "../../store/catalog";
 import { groupOf, grouping, INBOX } from "../../store/organization";
 import { detailsFromInspection, sessionIdentity, snapshotOf, terminal as hasTerminal } from "./actions-ui";
 import { workspaceInspectorTabs } from "../../extensions/workspaceTabs";
@@ -30,8 +30,9 @@ import { openFilterAccounts } from "../../store/accountFilters";
 import { sessionUsageView } from "./session-usage-ui";
 import { planOrder, type PlanPart } from "../../extensions/layouts";
 import { useInspectorPackages } from "../../extensions/inspectorPackages";
-import { ACTIVITY_WINDOW_LIMIT, activityBreakdown, activityHistogram } from "../../extensions/activityBreakdown";
-import { messageRole } from "./transcript";
+import { activityBreakdown } from "../../extensions/activityBreakdown";
+import { WidgetInspector } from "./SessionWidgets";
+import { usePanelWindow } from "./widgetSession";
 import { PackageActivity } from "./PackageActivity";
 import { PackageGroups } from "./PackageGroups";
 import { PackageProgress, PackageSubagents } from "./SessionPackageCards";
@@ -45,7 +46,6 @@ import "../styles/inspector.css";
 import { InspectorQueue } from "./InspectorQueue";
 import { claudeLoopRows } from "./claude-loops";
 import { useNow } from "../../store/latest";
-import { activity } from "../../store/session";
 import { terminal } from "../../store/terminal";
 
 const labels: Partial<Record<InspectorTab, string>> = { plan: trNoop("Plan & agents"), details: trNoop("Details"), worktrees: trNoop("Worktrees") };
@@ -109,55 +109,14 @@ function PlanAgents() {
   const sources = useInspectorPackages();
   const online = () => !!s() && !computerOffline(s()!.computer);
   const workingCount = createMemo(() => s() ? workingChildren(s()!, online()) : 0);
-  const inspection = () => activity.target()?.id === s()?.key ? activity.currentSummary() : undefined;
-  // The host can keep a previous transcript visible across reconnects and
-  // resumes. Only the current parent observation can back package counters.
-  const observed = (field: "task_lists" | "subagents" | "events") => {
-    const row = s();
-    if (!row?.runId || !row.conversationId || row.archiveId || subagentOpen() || !computerFresh(row.computer)) return;
-    const state = inspection();
-    if (state?.run_id !== row.runId || state.conversation_id !== row.conversationId ||
-        (row.sessionId && state.session_id !== row.sessionId) || state.stream_truncated === true ||
-        (Array.isArray(state.stream_truncated) && state.stream_truncated.includes(field))) return;
-    return { row, state };
-  };
-  // A state or catalog update alone need not scan the same event window
-  // again. The active follow is stable until the host changes the source.
-  const historyScope = createMemo(() => {
-    if (!sources()["package-activity"].length && !sources()["package-groups"].length) return;
-    const data = observed("events");
-    if (!data || data.row.state === "archived" || data.row.status === "offline") return;
-    const target = activity.target();
-    if (target?.runId === data.row.runId && target?.conversationId === data.row.conversationId) return target;
-  });
+  const { inspection, observed, historyScope, histogram } = usePanelWindow(() =>
+    !!sources()["package-activity"].length || !!sources()["package-groups"].length);
   const retainedSelection = createMemo(() => {
     const row = s();
     if (!historyScope() || row?.computer !== "" || !row.name || !row.sessionId || !row.runId || !row.conversationId) return;
     return { name: row.name, session_id: row.sessionId, run_id: row.runId, conversation_id: row.conversationId };
   });
   const remoteActivity = () => !!historyScope() && !!s()?.computer;
-  const liveScope = createMemo(() => {
-    const scope = historyScope();
-    if (scope && activity.loaded() && !activity.hasNewerNative()) return scope;
-  });
-  const histogram = createMemo(() => {
-    const scope = liveScope();
-    if (!scope) return;
-    const events = activity.events();
-    // Keep a verified empty selection distinct from a missing observation.
-    // A rate with no tool outcomes is unavailable, even when every loaded
-    // entry was excluded. Never seek older events to obtain a denominator.
-    return activityHistogram(events.length, index => {
-      const event = events[index];
-      if (!event || event.inherited_from !== undefined ||
-          (event.run_id !== undefined && event.run_id !== scope.runId) ||
-          (event.conversation_id !== undefined && event.conversation_id !== scope.conversationId)) return;
-      // Some providers carry their final reply on Stop. Use the same
-      // distinction as Activity without passing a message to the processor.
-      if (event.type === "Stop" && messageRole(event) === "assistant") return "AgentMessage";
-      return event.type;
-    }) ?? { total: 0, byKind: new Map<string, number>(), truncated: events.length > ACTIVITY_WINDOW_LIMIT };
-  });
   const progress = () => {
     const data = observed("task_lists");
     if (!data) return;
@@ -219,6 +178,7 @@ function PlanAgents() {
   return <div class="insp-body">
     <InspectorQueue />
     <For each={planOrder()}>{part => parts[part]()}</For>
+    <WidgetInspector />
   </div>;
 }
 // A deferred external result is operational state. It stays visible even

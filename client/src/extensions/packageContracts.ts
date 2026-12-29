@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { TOOL_FAILURE_RATE_MINOR } from "./activityRules";
+import { LEGACY_OUTCOME_DISPLAY, TOOL_FAILURE_RATE_MINOR } from "./legacyToolOutcomes";
 import { projectionPermission, validMinor, validPackageSlot, type PackageManifest } from "./packages";
 
 export type SlotContract = {
@@ -45,7 +45,7 @@ export function requiredMinor(manifest: PackageManifest, slot: SlotContract): nu
     if (contribution.slot !== slot.slot) continue;
     const query = slot.queries.find(item => item.query === contribution.query);
     if (query) required = Math.max(required, query.since);
-    if (contribution.query === "activity.groups/1" && contribution.rules.display === "percentage")
+    if (contribution.query === "activity.groups/1" && contribution.rules.display === LEGACY_OUTCOME_DISPLAY)
       required = Math.max(required, TOOL_FAILURE_RATE_MINOR);
     if (contribution.query === "board.tasks/1" && contribution.workflow)
       required = Math.max(required, contribution.engine ? 2 : 1);

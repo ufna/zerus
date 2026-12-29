@@ -2,7 +2,8 @@
 //! cross-item uniqueness, byte and integer limits and API compatibility.
 use serde_json::{json, Value};
 use zerus_extension_contract::{
-    board, slot_contracts, Engine, Workflow, ACTIVITY_KINDS, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
+    board, slot_contracts, Engine, Widget, Workflow, ACTIVITY_KINDS, MAX_CONTRIBUTIONS,
+    MAX_ID_BYTES,
 };
 
 fn object(properties: Value, required: &[&str]) -> Value {
@@ -10,6 +11,38 @@ fn object(properties: Value, required: &[&str]) -> Value {
         "type":"object", "additionalProperties":false,
         "properties":properties, "required":required
     })
+}
+
+fn widget() -> Value {
+    let text = json!({
+        "type":"string","minLength":1,"maxLength":Widget::MAX_TEXT_CHARS,
+        "not":{"pattern":r"^\s|\s$|[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]"}
+    });
+    let kinds = json!({"type":"array","minItems":1,"maxItems":Widget::MAX_KINDS,
+        "uniqueItems":true,"items":{"enum":ACTIVITY_KINDS}});
+    let row = object(
+        json!({"label":text,"count":kinds,"of":kinds}),
+        &["label", "count"],
+    );
+    let view = object(
+        json!({
+            "name":text,
+            "rows":{"type":"array","minItems":1,"maxItems":Widget::MAX_ROWS,
+                "uniqueItems":true,"items":row,
+                "description":"Use unique labels. For a percentage, include every count kind in of. Omit of for raw counts."}
+        }),
+        &["name", "rows"],
+    );
+    object(
+        json!({
+            "title":text,
+            "placements":{"type":"array","minItems":1,"maxItems":Widget::PLACEMENTS.len(),
+                "uniqueItems":true,"items":{"enum":Widget::PLACEMENTS}},
+            "views":{"type":"array","minItems":1,"maxItems":Widget::MAX_VIEWS,
+                "uniqueItems":true,"items":view,"description":"Use a distinct name per view."}
+        }),
+        &["title", "placements", "views"],
+    )
 }
 
 pub fn manifest(draft: bool) -> Value {
@@ -38,6 +71,9 @@ pub fn manifest(draft: bool) -> Value {
             if query.query == "activity.groups/1" {
                 props["rules"] = json!({"$ref":"#/definitions/rules"});
                 required.push("rules");
+            } else if query.query == Widget::QUERY {
+                props["widget"] = json!({"$ref":"#/definitions/widget"});
+                required.push("widget");
             } else if query.query == board::WORKSPACE {
                 props["workflow"] = json!({"$ref":"#/definitions/workflow"});
                 if !draft {
@@ -93,7 +129,7 @@ pub fn manifest(draft: bool) -> Value {
     );
     rules["if"] = json!({"properties":{"display":{"const":"percentage"}}});
     rules["then"] = json!({"properties":{"groups":{
-        "description":"Inspector 1.3. Show failed tool outcomes as a share of all tool outcomes.",
+        "description":"Legacy inspector 1.3 tool failure percentage. Use activity.counts/1 for custom shares.",
         "minItems":2, "maxItems":2,
         "allOf":[
             {"contains":{"properties":{"kinds":{"const":["PostToolUse"]}}}},
@@ -151,7 +187,7 @@ pub fn manifest(draft: bool) -> Value {
     } else {
         json!("Zerus extension manifest v1")
     };
-    schema["definitions"] = json!({"rules":rules,"workflow":workflow});
+    schema["definitions"] = json!({"rules":rules,"workflow":workflow,"widget":widget()});
     if !draft {
         engine["description"] = json!("Legacy planner. Read-only for existing manifests.");
         engine["deprecated"] = json!(true);

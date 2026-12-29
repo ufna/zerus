@@ -3,7 +3,7 @@ import { sessionFileExternal } from "../../../bridge";
 import type { CatalogPackage } from "../../../extensions/extensionCatalog";
 import { matchesExample, reviewListing, type PackageOrigin, type packageImpact } from "../../../extensions/packageImpact";
 import type { PackagePreview } from "../../../extensions/packages";
-import { packageFeature, packageSlotName } from "./PackageCompatibility";
+import { packageFeature, packageSlotName, widgetLocations } from "./PackageCompatibility";
 import { tr } from "../../../i18n";
 import { Icon } from "../../lib/icons";
 import "../../styles/package-impact.css";
@@ -80,9 +80,10 @@ export function PackagePreviewPanel(props: { item: PackagePreview }) {
   return <section class="pkg-placement">
     <For each={props.item.manifest.contributes}>{part =>
       <div>
-        <span>{part.slot === "overview.metric/1" ? tr("Overview") :
+        <span>{part.slot === "session.widget/1" ? widgetLocations(part.widget) :
+          part.slot === "overview.metric/1" ? tr("Overview") :
           part.slot === "sessions.view/1" ? tr("Sessions") : packageSlotName(part.slot)}</span>
-        <strong>{packageFeature(part.slot, part.query)}</strong>
+        <strong>{part.slot === "session.widget/1" ? <bdi>{part.widget.title}</bdi> : packageFeature(part.slot, part.query)}</strong>
       </div>
     }</For>
   </section>;

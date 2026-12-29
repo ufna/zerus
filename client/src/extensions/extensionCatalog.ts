@@ -9,6 +9,15 @@ import studio from "./examples/profiles/studio.json";
 import kitText from "./examples/profiles/studio-kit.json?raw";
 import { packages, type PackageManifest, type PackagePreview } from "./packages";
 import { matchesPackage, packageReference, type ProfilePackage } from "./profilePackages";
+import { widgetFields } from "./widgetContract";
+
+// Widget examples only fill the import editor. They have no listing or
+// trusted metadata and go through the same review as a pasted package.
+const widgetFiles = import.meta.glob<PackageManifest>("./examples/*-widget.json", { eager: true, import: "default" });
+export const widgetExamples = Object.values(widgetFiles).flatMap(manifest => {
+  const widget = manifest.contributes.find(c => c.slot === "session.widget/1")?.widget;
+  return widget ? [{ manifest, widget }] : [];
+});
 
 type Listing = { id: string; title: string; description: string };
 export type CatalogPackage = Listing & {
@@ -81,6 +90,7 @@ export function catalogFields(entry: CatalogEntry): string[] {
     fields.push(manifest.version, ...manifest.permissions, ...manifest.requires.features);
     for (const c of manifest.contributes) {
       fields.push(c.id, c.query);
+      if (c.slot === "session.widget/1") fields.push(...widgetFields(c.widget));
       if (c.query === "activity.groups/1") {
         for (const group of c.rules.groups) fields.push(group.id, ...group.kinds);
       }

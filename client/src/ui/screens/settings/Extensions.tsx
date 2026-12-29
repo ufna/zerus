@@ -9,7 +9,8 @@ import { tr, trNoop } from "../../../i18n";
 import { settingNeedsRetry, settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
-import { catalogFields, extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
+import { catalogFields, extensionCatalog, widgetExamples, type CatalogPackage } from "../../../extensions/extensionCatalog";
+import { widgetFields } from "../../../extensions/widgetContract";
 import { reviewListing } from "../../../extensions/packageImpact";
 import { featureDetails } from "../../../extensions/featureDetails";
 import { activityDisplayNames } from "../../../extensions/inspectorSlots";
@@ -25,7 +26,7 @@ import { ProviderAdapters, providerRequirements, providerSummary } from "./Provi
 import { LocalPackages } from "./ExtensionPackages";
 import { ExtensionCatalog, LinkedCatalogPackage } from "./ExtensionCatalog";
 import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
-import { BuiltinVersions, PackageCompatibility } from "./PackageCompatibility";
+import { BuiltinVersions, PackageCompatibility, widgetLocations } from "./PackageCompatibility";
 import { ExtensionPublishers } from "./ExtensionPublishers";
 import { ExtensionSources } from "./ExtensionSources";
 import { ExtensionDiagnostics } from "./ExtensionDiagnostics";
@@ -257,6 +258,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         if (c.slot === "workspace.page/1") return [c.id, names(trNoop("Workspace pages")), names(trNoop("Local task board")),
           ...(c.workflow ? [names(trNoop("Workflow for new tasks")), c.workflow.api, ...c.workflow.stages.map(s => s.id)] : [])];
         if (c.slot === "session.tab/1") return [c.id, names(trNoop("Session tabs")), names(trNoop("Linked board tasks"))];
+        if (c.slot === "session.widget/1") return [c.id, names(trNoop("Session widgets")), names(trNoop("Activity counts")),
+          widgetLocations(c.widget), ...widgetFields(c.widget)];
         const fields = [c.id, inspectorLabel(c.query)];
         if (c.query === "activity.groups/1") {
           fields.push(names(activityDisplayNames[c.rules.display]), c.rules.display,
@@ -270,7 +273,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   // The host's saved comparison and import example remain discoverable
   // even when the last package requesting this card has been removed.
   const activityTools = () => matches(names(trNoop("Saved Activity snapshot")), names(trNoop("Activity example")),
-    names(trNoop("Activity breakdown")), names(trNoop("Activity groups")), names(trNoop("Groups example")));
+    names(trNoop("Activity breakdown")), names(trNoop("Activity groups")), names(trNoop("Groups example"))) ||
+    widgetExamples.some(({ manifest, widget }) => matches(names(trNoop("Session widgets")), names(trNoop("Package examples")),
+      manifest.id, widget.title));
   const local = createMemo(() => {
     const id = exactId();
     return packages.snapshot()?.packages.filter(item =>

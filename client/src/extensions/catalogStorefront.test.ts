@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { acceptsOffer, allOffers, offerState, storefrontFields } from "./catalogStorefront";
 import board from "../../../crates/extension-contract/examples/board.json";
+import messageMix from "./examples/message-mix-widget.json";
 import { packageReference } from "./profilePackages";
 import { extensionCatalog, type CatalogPackage } from "./extensionCatalog";
 import { MAX_INSTALLED_PACKAGES, type InstalledPackage } from "./packages";
@@ -20,6 +21,16 @@ it("finds a provider by either board surface and its render grants", () => {
   for (const type of ["workspace.page/1", "session.tab/1"])
     expect(acceptsOffer(offer, { ...allOffers, type }, undefined)).toBe(true);
   expect(acceptsOffer(offer, { ...allOffers, type: "teams.phase/1" }, undefined)).toBe(false);
+});
+
+it("filters widget listings by their own surface and describes the limited Activity grant", () => {
+  const item = { manifest: messageMix as InstalledPackage["manifest"], digest: "a".repeat(64) };
+  const offer = { text: JSON.stringify(messageMix), reference: packageReference(item), item };
+  expect(storefrontFields(offer)).toEqual(expect.arrayContaining([
+    "Session widgets", "Show counts and percentages from the selected session’s loaded Activity",
+  ]));
+  expect(acceptsOffer(offer, { ...allOffers, type: "session.widget/1" }, undefined)).toBe(true);
+  expect(acceptsOffer(offer, { ...allOffers, type: "session.tab/1" }, undefined)).toBe(false);
 });
 
 it("distinguishes a missing inventory from a package available to install", () => {

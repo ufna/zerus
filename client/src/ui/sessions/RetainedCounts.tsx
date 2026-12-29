@@ -1,23 +1,8 @@
-import { createMemo, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type { Report } from "../../extensions/retainedActivity";
 import type { ActivityBreakdown } from "../../extensions/activityBreakdown";
-import { activityDisplayNames } from "../../extensions/inspectorSlots";
-import { tr, uiLanguage } from "../../i18n";
-
-export function ToolOutcomes(props: { successful: number; failed: number }) {
-  const percent = createMemo(() => new Intl.NumberFormat(uiLanguage(), {
-    style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1,
-  }));
-  const rate = () => {
-    const total = props.successful + props.failed;
-    return total ? percent().format(Math.round(props.failed * 1000 / total) / 1000) : tr("No data");
-  };
-  return <dl class="ipkg-counts ipkg-outcomes tabular">
-    <div><dt>{tr(activityDisplayNames.percentage)}</dt><dd>{rate()}</dd></div>
-    <div><dt>{tr("Successful tool calls")}</dt><dd>{props.successful}</dd></div>
-    <div><dt>{tr("Failed tool calls")}</dt><dd>{props.failed}</dd></div>
-  </dl>;
-}
+import { LegacyToolOutcomes } from "../../extensions/legacyToolOutcomesView";
+import { tr } from "../../i18n";
 
 export function ActivityCounts(props: { value: Omit<ActivityBreakdown, "truncated">; saved?: boolean }) {
   return <dl class="ipkg-counts ipkg-activity-counts tabular" classList={{ "ipkg-saved": props.saved }}>
@@ -30,10 +15,9 @@ export function ActivityCounts(props: { value: Omit<ActivityBreakdown, "truncate
 
 export function RetainedCounts(props: { totals: Report; kind: "breakdown" | "groups" }) {
   return <>
-    <Show when={props.kind === "groups" && props.totals.outcomes}>{outcomes => <>
-      <ToolOutcomes successful={outcomes().successful} failed={outcomes().failed} />
-      <div class="ipkg-window">{tr("Other eligible events excluded from the rate: %1", props.totals.ungrouped ?? 0)}</div>
-    </>}</Show>
+    <Show when={props.kind === "groups" && props.totals.outcomes}>{outcomes =>
+      <LegacyToolOutcomes value={outcomes()} ungrouped={props.totals.ungrouped ?? 0} />
+    }</Show>
     <Show when={props.kind === "groups" && !props.totals.outcomes && props.totals.groups}>{groups =>
       <dl class="ipkg-groups tabular">
         <For each={Object.entries(groups())}>{([key, count]) =>

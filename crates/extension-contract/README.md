@@ -1,7 +1,8 @@
 # Check a Zerus extension offline
 
-A schema 1 package is a single UTF-8 JSON file. It selects views already
-implemented in Zerus. The desktop computes the values and draws the controls.
+A schema 1 package is a single UTF-8 JSON file. It selects built-in views
+or defines a widget using Activity counts. The desktop computes the values
+and draws the controls.
 Packages receive no session rows, messages or credentials and cannot run code.
 
 With an installed CLI, start with the [author guide](../../docs/extension-author.md).
@@ -89,6 +90,7 @@ must turn on Agent Teams preview separately.
 | `session.inspector/1` | `session.subagents/1` | `session.subagents.render/1` |
 | `session.inspector/1` | `activity.breakdown/1` | `activity.breakdown.render/1` |
 | `session.inspector/1` | `activity.groups/1` | `activity.groups.render/1` |
+| `session.widget/1` | `activity.counts/1` | `activity.counts.render/1` |
 | `workspace.page/1` | `board.tasks/1` | `board.tasks.render/1` |
 | `session.tab/1` | `board.assigned/1` | `board.assigned.render/1` |
 
@@ -180,7 +182,7 @@ change the limit or access the snapshot.
 
 Older desktops reject unknown features when reading the local package list.
 Before switching to an older build, remove packages that require unsupported
-queries or fields such as `workflow` or `engine` in either their current or
+queries or fields such as `widget`, `workflow` or `engine` in either their current or
 their rollback version.
 The desktop also validates disabled packages.
 
@@ -202,7 +204,7 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 `--contracts` prints a JSON array with each `slot`, its supported `minor`
 and its `queries`. Each query lists the first minor that supports it
 (`since`) and its exact `permission`. Overview metrics, the Background view,
-phase progress and session tabs currently support 1.0.
+phase progress, session widgets and session tabs currently support 1.0.
 Workspace pages support 1.2. A plain board still requires only 1.0.
 Adding a workflow raises the workspace requirement to 1.1. Legacy planner
 packages retain their 1.2 requirement. The optional session tab still requires only 1.0.
@@ -234,6 +236,44 @@ before this field was introduced **cannot load the installed package list**
 if even one current or rollback manifest includes it, including disabled
 packages. Remove affected packages before returning to such a build.
 
+### Build a session widget from Activity counts
+
+The [widget example](examples/widget.json) shows a tool failure rate in
+one view and message counts in another. Try the synthetic data locally.
+
+```sh
+hgs extension dev crates/extension-contract/examples/widget.json
+hgs extension draft crates/extension-contract/examples/widget.json > draft.json
+hgs extension compose draft.json > widget.json
+hgs extension review widget.json
+```
+
+The same editable draft is available as `examples.widget` in
+`hgs extension describe`. The `activity.counts/1` query requires `widget`.
+Omit this field for every other query. The contribution ID names the local
+command that cycles through views in declaration order. The command cannot
+invoke external code.
+
+* In `placements`, list `inspector`, `tab` or both once each. The inspector
+  shows the first row of the current view. The tab shows every row.
+* Give the widget a `title` and 1–4 `views` with distinct `name` values.
+  Each view has 1–4 `rows` with distinct `label` values. Use 1–64 Unicode
+  scalar values for each text. Omit leading and trailing whitespace,
+  controls, U+200B–200F, U+2028–202E, U+2060–206F and U+FEFF.
+* Each row sums the loaded Activity counts for the kinds in `count`.
+  To show a percentage, add `of` with every kind in `count` and any
+  additional kinds for the denominator. Each list must contain 1–8 distinct
+  [event kinds](../../client/src/extensions/activity-kinds.json). Different
+  rows may use the same kind.
+* In the synthetic preview, the first row counts one failed tool outcome
+  out of three, so `percent` is 33.3. A zero denominator gives `null`.
+  Omit `of` for a raw count. The widget uses the selected session's loaded
+  Activity window and has no access to the retained journal.
+
+For separate packages that can run together, try
+[Tool outcomes](../../client/src/extensions/examples/tool-outcomes-widget.json)
+and [Message mix](../../client/src/extensions/examples/message-mix-widget.json).
+
 ### Group Activity by event kind
 
 The [grouped Activity example](../../client/src/extensions/examples/activity-groups.json)
@@ -259,7 +299,7 @@ the new fingerprint. This card shares the fixed breakdown's pass over the
 most recent 256 loaded Activity entries, excluding inherited rows. Rules
 cannot read content, open the journal or change the comparison snapshot.
 
-Both Activity queries also support a separate **Retained Activity** report
+The breakdown and groups queries also support a **Retained Activity** report
 started by the person on the owning computer. The host applies the same
 rules to bounded pages and counts ungrouped events separately. No new
 manifest fields or permissions are needed. To test a manifest without
@@ -267,7 +307,7 @@ installing it, use the [local CLI](../../docs/analytics.md#count-retained-events
 
 ### Show the percentage of tool outcomes that failed
 
-The [tool outcomes example](examples/tool-outcomes.json) uses the same
+The [legacy tool outcomes example](examples/tool-outcomes.json) uses the same
 `activity.groups.render/1` permission. Set `rules.display` to `percentage`
 and declare exactly two groups, one for `PostToolUse` and one for
 `PostToolUseFailure`. Each group has a single kind. Zerus labels the
@@ -326,6 +366,18 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d \
   crates/extension-contract/examples/tool-outcomes.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 d73450bc814edc896b3ef7bbb7bb4e02c68272961b46828c34e4172c2dda3ce3 \
+  crates/extension-contract/examples/widget.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 f89bd2bedf7072005a3d4c17c26a0836611debcd2dfa7a7a0a5404a8b985a7bc \
+  client/src/extensions/examples/tool-outcomes-widget.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 946638568efb016dcc8e61b1ce0265799399d12b1070b8146c46dca1d86573b3 \
+  client/src/extensions/examples/message-mix-widget.json
 
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224 \

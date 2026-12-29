@@ -15,6 +15,7 @@ function Measurements() {
       if (c.slot === "overview.metric/1") metrics.add(c.query);
       else if (c.slot === "sessions.view/1") views++;
       else if (c.slot === "session.inspector/1") cards.add(c.query);
+      else if (c.slot === "session.widget/1" && c.widget.placements.includes("inspector")) cards.add(c.query);
     }
     return { enabled: enabled.length, metrics: metrics.size, views, cards: cards.size };
   });

@@ -6,7 +6,7 @@ export const MAX_PROFILE_PACKAGES = 16;
 export const PROFILE_PACKAGE_PERMISSIONS: readonly string[] = Object.freeze([
   "overview.attention.read/1", "overview.active.read/1", "overview.all.read/1", "overview.offline.read/1",
   "sessions.view.render/1", "session.progress.render/1", "session.subagents.render/1",
-  "activity.breakdown.render/1", "activity.groups.render/1", "teams.progress.render/1",
+  "activity.breakdown.render/1", "activity.groups.render/1", "activity.counts.render/1", "teams.progress.render/1",
   "board.tasks.render/1", "board.assigned.render/1",
 ]);
 

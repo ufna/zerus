@@ -12,8 +12,7 @@ import supplement from "./i18n.next-ru.json";
 const DYNAMIC_FILES: Record<string, string> = {
   "./ui/screens/settings/ActivityRuleEditor.tsx": "closed activity display labels and explanation registered in inspectorSlots",
   "./ui/screens/settings/PackageCompatibility.tsx": "host-owned activity display label from inspectorSlots",
-  "./ui/sessions/PackageGroups.tsx": "host-owned activity display label and explanation from inspectorSlots",
-  "./ui/sessions/RetainedCounts.tsx": "host-owned tool failure rate label registered in inspectorSlots",
+  "./extensions/legacyToolOutcomesView.tsx": "closed legacy activity display label and explanation from legacyToolOutcomesLabels",
   "./extensions/officialCatalog.ts": "only first-party Kiln copy matching exact trNoop strings",
   "./extensions/extensionCatalog.ts": "closed catalog search labels registered with trNoop",
   "./ui/screens/settings/ExtensionCatalog.tsx": "only shipped titles and descriptions registered with trNoop in extensionCatalog.ts",

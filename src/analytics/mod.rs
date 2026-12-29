@@ -171,9 +171,18 @@ pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i3
         return Err(bad("usage: hgs [@host] analytics --json"));
     }
     let mut bytes = Vec::new();
-    io::stdin().take(4097).read_to_end(&mut bytes)?;
-    if bytes.len() > 4096 {
-        return Err(bad("Analytics request exceeds 4 KiB"));
+    let limit = if activity {
+        zerus_extension_contract::ACTIVITY_REQUEST_BYTES
+    } else {
+        4096
+    };
+    io::stdin().take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(bad(if activity {
+            "Activity summary request too large"
+        } else {
+            "Analytics request exceeds 4 KiB"
+        }));
     }
     if activity {
         let input = crate::state::without_bom(&bytes);

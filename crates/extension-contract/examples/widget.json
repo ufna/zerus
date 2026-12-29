@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "ember.activity",
+  "version": "1.0.0",
+  "requires": {
+    "extensions": 1,
+    "features": ["session.widget/1", "activity.counts/1"]
+  },
+  "contributes": [
+    {
+      "id": "cycle",
+      "slot": "session.widget/1",
+      "query": "activity.counts/1",
+      "scope": "selection",
+      "widget": {
+        "title": "Session activity",
+        "placements": ["inspector", "tab"],
+        "views": [
+          {
+            "name": "Tools",
+            "rows": [
+              {"label": "Failure rate", "count": ["PostToolUseFailure"], "of": ["PostToolUse", "PostToolUseFailure"]},
+              {"label": "Succeeded", "count": ["PostToolUse"]},
+              {"label": "Failed", "count": ["PostToolUseFailure"]}
+            ]
+          },
+          {
+            "name": "Conversation",
+            "rows": [
+              {"label": "Messages", "count": ["UserPromptSubmit", "AgentMessage"]},
+              {"label": "Prompts", "count": ["UserPromptSubmit"]},
+              {"label": "Replies", "count": ["AgentMessage"]}
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "permissions": ["activity.counts.render/1"]
+}

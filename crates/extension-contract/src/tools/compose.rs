@@ -3,8 +3,8 @@ use super::{contribution_issue, issue, parse, Result, MINIMUM_HINT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zerus_extension_contract::{
-    requirements, slot_contracts, ActivityRules, Contribution, Manifest, Workflow, MAX_BYTES,
-    MAX_CONTRIBUTIONS,
+    requirements, slot_contracts, ActivityRules, Contribution, Manifest, Widget, Workflow,
+    MAX_BYTES, MAX_CONTRIBUTIONS,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -26,6 +26,8 @@ struct Item {
     rules: Option<ActivityRules>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workflow: Option<Workflow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    widget: Option<Widget>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,6 +79,9 @@ fn malformed(value: &Value) -> Value {
             if super::malformed_workflow(item) {
                 return issue("invalid", &format!("{path}.workflow"), super::WORKFLOW_HINT);
             }
+            if super::malformed_widget(item) {
+                return issue("invalid", &format!("{path}.widget"), super::WIDGET_HINT);
+            }
             if item.get("engine").is_some() {
                 return issue(
                     "incompatible",
@@ -85,7 +90,7 @@ fn malformed(value: &Value) -> Value {
                 );
             }
             if serde_json::from_value::<Item>(item.clone()).is_err() {
-                return issue("invalid", &path, "Use id, query and only the rules or workflow supported by that query. Compose derives slot and scope.");
+                return issue("invalid", &path, "Use id, query and only the rules, workflow or widget supported by that query. Compose derives slot and scope.");
             }
         }
         if let Some(minimum) = value.get("minimum") {
@@ -147,6 +152,7 @@ pub(super) fn compose(text: &str) -> Result<Manifest> {
             query: item.query,
             rules: item.rules,
             workflow: item.workflow,
+            widget: item.widget,
             engine: None,
             slot: row.slot.into(),
             scope: "selection".into(),
@@ -189,6 +195,7 @@ pub(super) fn draft(manifest: &Manifest) -> Value {
             query: item.query.clone(),
             rules: item.rules.clone(),
             workflow: item.workflow.clone(),
+            widget: item.widget.clone(),
         })
         .collect::<Vec<_>>();
     let mut output = json!({"id":manifest.id(),"version":source["version"],"contributes":items});

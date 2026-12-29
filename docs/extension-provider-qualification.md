@@ -1,5 +1,11 @@
 # Can an independent provider run a team?
 
+The [session widget test](extension-host-design.md#test-a-host-change-with-two-independent-modules)
+covers selection, display and local view changes for data packages.
+An external process still needs its own replaceable views, durable
+commands and native effect admission. None of the live execution criteria
+below can be satisfied by a counter or a simulation alone.
+
 **Open qualification test.** The [host design](extension-host-design.md)
 owns the delivery plan. This map uses the [WhiteWh comparison](team-extension-design.md#why-a-second-engine-needs-its-own-records)
 as a source of requirements. The links describe one revision of the fork.

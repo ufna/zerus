@@ -20,6 +20,7 @@ const PERMISSIONS: &[&str] = &[
     "session.subagents.render/1",
     "activity.breakdown.render/1",
     "activity.groups.render/1",
+    "activity.counts.render/1",
     "teams.progress.render/1",
 ];
 

@@ -5,7 +5,7 @@ use super::{
 };
 use serde_json::{json, Value};
 use zerus_extension_contract::{
-    board, ActivityGroup, ActivityRules, Workflow, BOARD_WORKFLOW_SINCE, MAX_CATALOG_BYTES,
+    board, ActivityGroup, ActivityRules, Widget, Workflow, BOARD_WORKFLOW_SINCE, MAX_CATALOG_BYTES,
     MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS, TOOL_PERCENTAGE_SINCE,
 };
 
@@ -120,6 +120,10 @@ fn query_usage(query: &str) -> Result<(&'static str, &'static str)> {
             "selectedSession",
             "Groups events in the selected session's bounded, already loaded Activity window. No fixed time range is guaranteed.",
         ),
+        Widget::QUERY => (
+            "selectedSession",
+            "Shows counts and shares from the selected session's bounded, already loaded Activity window. The package receives no events or session data.",
+        ),
         _ => return Err(super::usage()),
     })
 }
@@ -138,18 +142,22 @@ pub(super) fn describe() -> Result<Value> {
         })
         .collect(),
     };
+    let sample_widget = super::parse(include_str!("../../examples/widget.json"))?.manifest;
+    let widget = sample_widget.contributions()[0].widget.as_ref();
     let mut queries = Vec::new();
     for slot in slot_contracts() {
         for entry in slot.queries {
             let grouped = entry.query == "activity.groups/1";
-            let (label, sample) = synthetic_sample(entry.query, grouped.then_some(&rules))?;
+            let counts = entry.query == Widget::QUERY;
+            let (label, sample) = synthetic_sample(entry.query, grouped.then_some(&rules), widget)?;
             let (coverage, data_use) = query_usage(entry.query)?;
             queries.push(json!({
                 "slot":slot.slot,"supported":slot.minor,"query":entry.query,
                 "permission":entry.permission,"since":entry.since,"label":label,
                 "coverage":coverage,"dataUse":data_use,
                 "exampleSince":if grouped {TOOL_PERCENTAGE_SINCE} else {entry.since},
-                "rules":if grouped {"required"} else {"forbidden"}, "syntheticExample":sample
+                "rules":if grouped {"required"} else {"forbidden"},
+                "widget":if counts {"required"} else {"forbidden"}, "syntheticExample":sample
             }));
         }
     }
@@ -171,7 +179,7 @@ pub(super) fn describe() -> Result<Value> {
         "ember.workflow".as_ref(),
         "workflow".as_ref(),
     )?);
-    Ok(json!({
+    let mut report = json!({
         "apiVersion":VERSION, "manifestSchema":1, "extensions":1,
         "queries":queries, "limits":limits,
         "draft":{
@@ -183,11 +191,11 @@ pub(super) fn describe() -> Result<Value> {
         "activity":{
             "kinds":ACTIVITY_KINDS,"display":["counts","bars","percentage"],
             "groups":"Unique label per group. Use each event kind only once across all groups.",
-            "percentage":{"since":TOOL_PERCENTAGE_SINCE,"numerator":"PostToolUseFailure",
+            "percentage":{"legacy":true,"since":TOOL_PERCENTAGE_SINCE,"numerator":"PostToolUseFailure",
                 "denominator":["PostToolUse","PostToolUseFailure"],"empty":null,
                 "groups":"Exactly two single-kind groups, one per outcome."}
         },
-        "examples":{"first":first,"update":update,"board":board,"workflow":workflow},
+        "examples":{"first":first,"update":update,"board":board,"workflow":workflow,"widget":super::compose::draft(&sample_widget)},
         "workflow":{
             "start":["compose DRAFT","review NEW","check NEW"],
             "update":["draft OLD","compose DRAFT","review OLD NEW","check NEW"],
@@ -277,7 +285,19 @@ pub(super) fn describe() -> Result<Value> {
             "unsupported":"Stop and propose a new API using template. Do not invent a query or grant.",
             "human":"Authoring is offline. The owner can delegate signing, publication, installation and activation through hgs. External helpers may use a network."
         }
-    }))
+    });
+    report["widget"] = json!({
+        "query":Widget::QUERY, "placements":Widget::PLACEMENTS,
+        "layout":"Choose one or both placements once each. The inspector shows the first row and the tab shows all rows. The contribution ID is a local command that cycles views in order.",
+        "text":"Use trimmed, nonblank Unicode for title, view name and row label. Exclude controls, U+200B–200F, U+2028–202E, U+2060–206F and U+FEFF.",
+        "maxTextChars":Widget::MAX_TEXT_CHARS,"maxViews":Widget::MAX_VIEWS,
+        "maxRowsPerView":Widget::MAX_ROWS,"maxKindsPerList":Widget::MAX_KINDS,
+        "views":"Use distinct names and distinct row labels within each view. All arrays must be nonempty.",
+        "count":"Sum a list of distinct activity.kinds. Kinds may recur in different rows.",
+        "of":"Optional list of distinct activity.kinds containing every count kind. Show count as a percentage of the total of this list. A zero denominator gives null percent.",
+        "example":"examples.widget"
+    });
+    Ok(report)
 }
 
 /// Build both parts from the same validated snapshot, even for stdin.

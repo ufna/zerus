@@ -1,14 +1,14 @@
 import { createMemo, For, Show } from "solid-js";
 import { ACTIVITY_WINDOW_LIMIT, type ActivityHistogram } from "../../extensions/activityBreakdown";
-import { TOOL_FAILURE_RATE_MINOR, validActivityRules } from "../../extensions/activityRules";
-import { toolFailureExplanation } from "../../extensions/inspectorSlots";
+import { validActivityRules } from "../../extensions/activityRules";
 import { planCards } from "../../extensions/layouts";
+import { LEGACY_OUTCOME_DISPLAY, windowOutcomes } from "../../extensions/legacyToolOutcomes";
+import { LegacyToolOutcomeRules, LegacyToolOutcomes } from "../../extensions/legacyToolOutcomesView";
 import { activePackages } from "../../extensions/packages";
 import { tr } from "../../i18n";
 import { Dropdown } from "../lib/Dropdown";
 import { InspectorCard } from "./InspectorCard";
 import { activitySource, RetainedActivity, type HistoryInput } from "./RetainedActivity";
-import { ToolOutcomes } from "./RetainedCounts";
 import { counters, Sources, type CardInput } from "./SessionPackageCards";
 
 // Each package defines its own partition. Never merge equally named groups
@@ -26,10 +26,10 @@ export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput
     return [];
   }));
   const { current, choose, history } = activitySource(props, choices, "groups");
-  const rate = () => current()?.rules.display === "percentage";
-  const live = () => (counts()?.total || rate()) ? counts() : undefined;
+  const legacy = () => current()?.rules.display === LEGACY_OUTCOME_DISPLAY;
+  const live = () => (counts()?.total || legacy()) ? counts() : undefined;
   const available = () => live() || history() || props.remote ||
-    (counts() && choices().some(c => c.rules.display === "percentage"));
+    (counts() && choices().some(c => c.rules.display === LEGACY_OUTCOME_DISPLAY));
 
   const groupCount = (kinds: string[]) => kinds.reduce((n, kind) => n + (counts()?.byKind.get(kind) ?? 0), 0);
   const matched = createMemo(() => current()?.rules.groups.reduce((n, group) => n + groupCount(group.kinds), 0));
@@ -43,7 +43,7 @@ export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput
       </Show>
       <Show when={live()} fallback={<span class="ipkg-window">{tr("No events to count in the current window.")}</span>}>
         {histogram => <>
-          <Show when={rate()} fallback={<dl class="ipkg-groups tabular">
+          <Show when={legacy()} fallback={<dl class="ipkg-groups tabular">
             <For each={source().rules.groups}>{group => {
               const count = createMemo(() => groupCount(group.kinds));
               return <div>
@@ -57,8 +57,7 @@ export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput
               </div>;
             }}</For>
           </dl>}>
-            <ToolOutcomes successful={histogram().byKind.get("PostToolUse") ?? 0}
-              failed={histogram().byKind.get("PostToolUseFailure") ?? 0} />
+            <LegacyToolOutcomes value={windowOutcomes(histogram().byKind)} />
           </Show>
           <div class="ipkg-window">{tr("Matched %1 of %2 events in this window", matched() ?? 0, histogram().total)}
             <Show when={histogram().truncated}> <span class="warn">{tr("Last %1 entries only", ACTIVITY_WINDOW_LIMIT)}</span></Show>
@@ -70,8 +69,9 @@ export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput
         <For each={source().rules.groups}>{group =>
           <div><bdi>{group.id}</bdi><code>{group.kinds.join(", ")}</code></div>
         }</For>
-        <p>{rate() ? tr(toolFailureExplanation) : tr("Only selected kinds appear in groups. Bars use all counted events as the scale.")}</p>
-        <Show when={rate()}><p>{tr("Tool failure rate requires Inspector API 1.%1 or later.", TOOL_FAILURE_RATE_MINOR)}</p></Show>
+        <Show when={legacy()} fallback={<p>{tr("Only selected kinds appear in groups. Bars use all counted events as the scale.")}</p>}>
+          <LegacyToolOutcomeRules />
+        </Show>
       </details>
       <RetainedActivity source={history()} remote={props.remote} kind="groups" />
     </InspectorCard>

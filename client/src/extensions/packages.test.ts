@@ -3,6 +3,8 @@ import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import activity from "./examples/activity.json";
 import grouped from "./examples/activity-groups.json";
+import messageMix from "./examples/message-mix-widget.json";
+import outcomes from "./examples/tool-outcomes-widget.json";
 import { activityKinds } from "./activityRules";
 import sample from "./examples/fleet-review.json";
 import background from "./examples/background.json";
@@ -458,7 +460,47 @@ it("accepts the inspector example with both grants and rejects mismatched IPC pr
   expect(port.change).not.toHaveBeenCalled();
 });
 
-it("admits Activity counts only for the selected-session inspector and preserves the native grant decision", async () => {
+it("admits widgets only with a valid local command, selection scope and matching declarations", async () => {
+  const { port, store, mount } = setup();
+  const inspect = (manifest: unknown) => {
+    port.preview.mockResolvedValueOnce({ ...preview, manifest: manifest as PackageManifest });
+    return store.preview(JSON.stringify(manifest));
+  };
+  for (const manifest of [messageMix, outcomes]) {
+    await expect(inspect(manifest)).resolves.toStrictEqual({ ...preview, manifest });
+  }
+  const [part] = messageMix.contributes;
+  const { widget, ...missing } = part;
+  const mixed = {
+    ...messageMix, contributes: [part, ...activity.contributes],
+    requires: { extensions: 1, features: [part.slot, activity.contributes[0].slot, part.query, activity.contributes[0].query] },
+    permissions: [...messageMix.permissions, ...activity.permissions],
+  };
+  await expect(inspect(mixed)).resolves.toStrictEqual({ ...preview, manifest: mixed });
+  const invalid = { ...messageMix, contributes: [missing] };
+  for (const bad of [invalid,
+    { ...mixed, permissions: [...mixed.permissions].reverse() },
+    { ...mixed, contributes: [part, { ...activity.contributes[0], id: part.id }] },
+    ...[{ widget: null }, { widget: { ...widget, title: "" } }, { slot: "session.inspector/1" },
+      { query: "activity.groups/1" }, { id: "local.cmd" }, { scope: "other" }, { command: "toggle" },
+      { workflow: null }, { engine: null }, { rules: grouped.contributes[0].rules }]
+      .map(patch => ({ ...messageMix, contributes: [{ ...part, ...patch }] })),
+    { ...activity, contributes: [{ ...activity.contributes[0], widget }] },
+    { ...grouped, contributes: [{ ...grouped.contributes[0], widget: null }] },
+    { ...messageMix, contributes: [part, { ...part, id: "again" }] },
+    { ...messageMix, permissions: grouped.permissions },
+    { ...messageMix, permissions: [...messageMix.permissions, ...grouped.permissions] },
+    { ...messageMix, requires: activity.requires },
+  ]) await expect(inspect(bad)).rejects.toBe("storage");
+  const previous = { ...preview, manifest: invalid as PackageManifest };
+  port.list.mockResolvedValue({ revision: 1, packages: [{ ...item, manifest: messageMix as PackageManifest, previous }] });
+  mount();
+  await vi.waitFor(() => expect(store.failed()).toBe(true));
+  expect(store.snapshot()).toBeUndefined();
+  expect(port.change).not.toHaveBeenCalled();
+});
+
+it("admits Activity breakdown only for the selected-session inspector and preserves the native grant decision", async () => {
   const { port, store } = setup();
   const input = JSON.stringify(activity);
   const manifest = activity as PackageManifest;

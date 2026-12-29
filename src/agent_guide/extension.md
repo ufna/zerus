@@ -15,6 +15,11 @@ respects Sessions filters. Inspector uses the selected session. Teams needs
 one live phase with Agent Teams preview on. Dev uses synthetic data.
 Validate returns grants, slot APIs and digest.
 
+For a counter or a ratio, start from describe.examples.widget. Read the
+widget limits. Choose Activity kinds, labels, placements and views in the
+draft. The command cycles views locally. Test with dev and compose below.
+No client change or stored history access is needed.
+
 Choose the runtime before drafting. Discovery grants no access.
   hgs extension board --describe
   hgs extension run --describe

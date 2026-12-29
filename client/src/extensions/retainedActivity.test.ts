@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createRoot, createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import outcomes from "../../../crates/extension-contract/examples/tool-outcomes.json";
 import groups from "./examples/activity-groups.json";
 import activity from "./examples/activity.json";
 import inspector from "./examples/inspector.json";
@@ -161,6 +162,34 @@ it("does not offer retained reads outside the desktop app", async () => {
   await report.read();
   expect(invoke).not.toHaveBeenCalled();
   expect(report.error()).toBeUndefined();
+});
+
+it("keeps the fixed percentage display behind the original activity groups grant", async () => {
+  const { report, invoke, update, choose } = setup();
+  const manifest = outcomes as PackageManifest;
+  choose(manifest.id);
+  for (const permissions of [[], ["activity.breakdown.render/1"]]) {
+    update({ revision: 4, packages: [{ ...installed, manifest: { ...manifest, permissions } }] });
+    expect(report.available()).toBe(false);
+    await report.read();
+  }
+  expect(invoke).not.toHaveBeenCalled();
+  update({ revision: 5, packages: [{ ...installed, manifest }] });
+  expect(report.available()).toBe(true);
+  const page = { ...last, groups: { successes: 2, failures: 1 } };
+  invoke.mockResolvedValueOnce(page);
+  await report.read();
+  expect(report.totals()?.outcomes).toEqual({ successful: 2, failed: 1 });
+
+  const counts = structuredClone(manifest);
+  const contribution = counts.contributes[0];
+  if (contribution.query !== "activity.groups/1") throw Error("Expected grouping rules");
+  contribution.rules.display = "counts";
+  update({ revision: 6, packages: [{ ...installed, manifest: counts }] });
+  invoke.mockResolvedValueOnce(page);
+  await report.read();
+  expect(report.totals()?.groups).toEqual(page.groups);
+  expect(report.totals()?.outcomes).toBeUndefined();
 });
 
 it("invalidates old answers across identity changes, package changes, reset and disposal", async () => {
