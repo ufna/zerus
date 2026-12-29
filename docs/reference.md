@@ -1069,10 +1069,11 @@ run by a proven agent passes that agent's link to the peer as
 `--parent-link`, hex-encoded JSON, only when the peer's `hgs --help` lists
 `launch-parent-v1`; an older peer launches without it. The peer accepts only a
 well-formed launch link naming another computer, records it with the
-`forwarded` source and uses it only when no local agent owns the launch. It
-cannot verify a parent on another computer, so its listing always shows a
-forwarded parent as `missing`, even when its IDs match a session there, and the
-child is never supervised. A cycle check stops at a forwarded parent.
+`forwarded` source and uses it only when no local agent owns the launch.
+The receiving computer cannot monitor a remote parent's process. Its listing
+shows a forwarded parent as `missing` even if those IDs match a local session.
+A cycle check stops there. A separate one-use launch check can establish the
+child's initial Swarm project. It grants no supervision or permission authority.
 
 `hgs [@host] parent SESSION --json` reads JSON stdin with
 `expected_run_id`, `expected_conversation_id` and `action`: `read`, `adopt`,
@@ -5414,8 +5415,20 @@ for Claude, Codex, Kimi, DeepSeek and OpenCode alike. The parent's project wins
 over folder inference, so a session tree stays together. A parent whose project
 no longer exists gives the child an explicit Inbox membership. A parent in Inbox,
 without a membership or with an unresolved project choice leaves the child to
-folder inference, as does a claimed, adopted or forwarded parent. The membership
-is first attempted after the child's binding is saved, retrying a busy
+folder inference, as does a claimed or adopted parent.
+
+On Linux and macOS, a new child launched with `hgs @peer` also inherits its
+parent's project across computers in the same Swarm. Both computers must
+support `child-project-v1` and have verified peer bindings. The origin proves
+the launcher and resolves one active project by its session ID. The receiving
+CLI checks the exact launch with the origin over its configured SSH route
+before taking session locks. The project must exist on the receiving computer.
+Its copy of the parent's membership may still be syncing, but a conflicting
+choice or explicit unassignment prevents inheritance. An older peer, an
+unreachable origin or a forwarded link alone leaves the child to folder
+inference. Startup confirmations have their own policy and proof.
+
+The membership is first attempted after the child's binding is saved, retrying a busy
 catalog for up to 3 seconds without holding the session state or provider
 binding locks. Creation also durably records an initial-placement intent,
 including the session ID, run and original parent link. If that first attempt

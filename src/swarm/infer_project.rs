@@ -2,6 +2,7 @@
 //! membership (including a tombstone), infer by a path prefix, or create Git data.
 use super::{
     catalog::{Catalog, Key, Operation},
+    remote_project::RemoteProject,
     store::{LockedStore, Store},
 };
 use crate::config::Config;
@@ -74,7 +75,7 @@ pub(crate) fn inherit_fork_project(
 
 #[derive(Clone, Copy)]
 pub(crate) enum CreatedFrom<'a> {
-    Directory(&'a Path, &'a Value),
+    Directory(&'a Path, &'a Value, Option<&'a RemoteProject>),
     Fork {
         name: &'a str,
         archive: Option<&'a str>,
@@ -99,7 +100,7 @@ pub(crate) fn place_created_id(
         Some(id),
         run,
         conversation,
-        |store, _, end| {
+        |store, binding, end| {
             let data = &mut store.data;
             let Some(primary) = data.id_memberships.as_ref() else {
                 return Ok(());
@@ -109,7 +110,10 @@ pub(crate) fn place_created_id(
                 return Ok(());
             }
             let project = match source {
-                CreatedFrom::Directory(directory, parent) => {
+                CreatedFrom::Directory(directory, parent, remote) => {
+                    if remote.is_some() && binding["parent"] != *parent {
+                        return Ok(());
+                    }
                     let inherited = placing_parent(parent)
                         && parent["machine"].as_str() == Some(actor.as_str());
                     let project = inherited
@@ -123,6 +127,7 @@ pub(crate) fn place_created_id(
                         })
                         .flatten();
                     project
+                        .or_else(|| remote.and_then(|p| p.destination(data, parent)))
                         .filter(|project| project_alive(data, project))
                         .or_else(|| {
                             infer_directory(data, directory, end, |path| {
@@ -361,7 +366,7 @@ fn write_membership(store: &mut LockedStore, name: &str, project: &str) -> anyho
 
 /// A parent link that places a new child (zerus-d5twt): one this computer
 /// proved from its own process ancestry (`launch`). A claimed, adopted or
-/// forwarded link stays presentation only and leaves folder inference alone.
+/// forwarded link alone cannot choose a project.
 pub(crate) fn placing_parent(link: &Value) -> bool {
     crate::state::parent_link::valid(link) && link["source"] == "launch"
 }
@@ -386,6 +391,7 @@ pub(crate) fn place_child_session(
     run_id: &str,
     conversation: &Value,
     parent: &Value,
+    remote: Option<&RemoteProject>,
 ) {
     if !config.dir.join("swarm/catalog.json").is_file() {
         return;
@@ -393,11 +399,31 @@ pub(crate) fn place_child_session(
     let end = Instant::now() + Duration::from_secs(3);
     loop {
         let attempt =
-            crate::state::with_pinned_session_binding(name, run_id, conversation, end, |_| {
+            crate::state::with_pinned_session_binding(name, run_id, conversation, end, |binding| {
+                if binding["parent"] != *parent {
+                    return Ok(true);
+                }
                 let Ok(mut store) = LockedStore::try_load_scoped(config) else {
                     return Ok(false);
                 };
-                let project = match from_parent(&store.data, name, parent) {
+                // A failed pending-queue write must not disable the first attempt.
+                let remote = remote.filter(|project| project.matches(parent));
+                let actor = &store.data.node_id;
+                let remote_id = if remote.is_some() {
+                    let Some(primary) = store.data.id_memberships.as_ref() else {
+                        return Ok(false);
+                    };
+                    let Some(id) = binding["session_id"].as_str() else {
+                        return Ok(true);
+                    };
+                    if primary.resolve(&store.data.catalog, actor, id)?.is_some() {
+                        return Ok(true);
+                    }
+                    Some(id)
+                } else {
+                    None
+                };
+                let project = match initial_parent(&store.data, Some(name), parent, remote) {
                     Parent::Project(project) => Some(project),
                     Parent::Keep => None,
                     Parent::Folder => infer(&store.data, name, directory, end, |directory| {
@@ -405,6 +431,14 @@ pub(crate) fn place_child_session(
                     }),
                 };
                 if let Some(project) = project.filter(|_| Instant::now() < end) {
+                    if let Some(id) = remote_id {
+                        store
+                            .data
+                            .id_memberships
+                            .as_mut()
+                            .expect("checked primary evidence")
+                            .set(&store.data.catalog, actor, actor, id, json!(project))?;
+                    }
                     write_membership(&mut store, name, &project)?;
                 }
                 anyhow::Ok(true)
@@ -442,21 +476,20 @@ pub(super) fn complete_pending(
         store.data.id_memberships.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Initial placement membership evidence is unavailable")
         })?;
-    if primary.resolve(&store.data.catalog, &actor, id)?.is_some()
-        || store.data.catalog.heads().contains_key(&Key::Session {
-            machine: store.data.catalog.machine(&actor),
-            session: name.into(),
-        })
-    {
+    if primary.resolve(&store.data.catalog, &actor, id)?.is_some() {
         return Ok(true);
     }
+    // A terminal created by ID can share a label with an unrelated session.
+    // As in place_created_id, neither read nor write that label's membership.
+    let remote: Option<RemoteProject> = serde_json::from_value(intent["remote_project"].clone())?;
+    let by_id = intent["id_layout"] == true && intent["backend"].is_null() && remote.is_some();
+    let label = (!by_id).then_some(name);
     let mut incomplete = false;
-    let project = match from_parent(&store.data, name, &intent["parent"]) {
+    let project = match initial_parent(&store.data, label, &intent["parent"], remote.as_ref()) {
         Parent::Project(project) => Some(project),
         Parent::Keep => return Ok(true),
-        Parent::Folder => infer(
+        Parent::Folder => infer_directory(
             &store.data,
-            name,
             Path::new(
                 intent["directory"]
                     .as_str()
@@ -482,7 +515,11 @@ pub(super) fn complete_pending(
             .as_mut()
             .expect("checked primary evidence")
             .set(&store.data.catalog, &actor, &actor, id, json!(project))?;
-        write_membership(&mut store, name, &project)?;
+        if by_id {
+            store.save_catalog_only()?;
+        } else {
+            write_membership(&mut store, name, &project)?;
+        }
     } else if incomplete {
         return Ok(false);
     }
@@ -499,6 +536,21 @@ enum Parent {
     /// Write nothing: an existing membership or no initialized catalog.
     Keep,
 }
+fn initial_parent(
+    store: &Store,
+    label: Option<&str>,
+    link: &Value,
+    remote: Option<&RemoteProject>,
+) -> Parent {
+    let choice = label.map_or(Parent::Folder, |name| from_parent(store, name, link));
+    if choice != Parent::Folder {
+        return choice;
+    }
+    remote
+        .and_then(|p| p.destination(store, link))
+        .map_or(Parent::Folder, Parent::Project)
+}
+
 fn from_parent(store: &Store, name: &str, link: &Value) -> Parent {
     if !store.imported {
         return Parent::Keep;
@@ -666,7 +718,7 @@ fn project_from_heads(versions: &[&Operation]) -> Option<String> {
     }
 }
 
-fn project_alive(store: &Store, project: &str) -> bool {
+pub(super) fn project_alive(store: &Store, project: &str) -> bool {
     let key = Key::project(project, "alive");
     store
         .catalog

@@ -2,6 +2,7 @@
 //! the catalog owner drains a bounded pending-only queue, never a session scan.
 use super::*;
 use crate::config::Config;
+use crate::swarm::remote_project::RemoteProject;
 use repositories::directory::Directory;
 use std::{
     fs,
@@ -16,8 +17,13 @@ const BYTES: u64 = 64 << 10;
 /// Called under the launch's existing writer, before its first binding write.
 /// Grouping is optional: a storage failure warns once, cleans up this attempt,
 /// and leaves the ordinary launch and its first placement attempt unchanged.
-pub(crate) fn prepare(record: &mut Value, directory: &Path) {
-    if let Err(error) = prepare_inner(record, directory) {
+pub(crate) fn prepare(
+    record: &mut Value,
+    directory: &Path,
+    remote: Option<&RemoteProject>,
+    by_id: bool,
+) {
+    if let Err(error) = prepare_inner(record, directory, remote, by_id) {
         if let Some(record) = record.as_object_mut() {
             record.remove(FIELD);
         }
@@ -25,7 +31,12 @@ pub(crate) fn prepare(record: &mut Value, directory: &Path) {
     }
 }
 
-fn prepare_inner(record: &mut Value, directory: &Path) -> Result<()> {
+fn prepare_inner(
+    record: &mut Value,
+    directory: &Path,
+    remote: Option<&RemoteProject>,
+    by_id: bool,
+) -> Result<()> {
     let config = Config::load().map_err(|error| error.message)?;
     if !config.dir.join("swarm/catalog.json").is_file() {
         return Ok(());
@@ -33,10 +44,13 @@ fn prepare_inner(record: &mut Value, directory: &Path) -> Result<()> {
     ensure_session_id(record);
     let catalog = crate::platform::canonical(&config.dir).map_err(|e| e.to_string())?;
     let parent = record.get("parent").cloned().unwrap_or(Value::Null);
-    let intent = json!({"schema":1,"session_id":record["session_id"],"run_id":record["run_id"],
+    let mut intent = json!({"schema":1,"session_id":record["session_id"],"run_id":record["run_id"],
         "name":record["name"],"backend":record.get("backend").cloned().unwrap_or(Value::Null),
-        "id_layout":storage::in_id_layout(record),"catalog":catalog,"directory":directory,
+        "id_layout":by_id || storage::in_id_layout(record),"catalog":catalog,"directory":directory,
         "parent":parent,"nonce":uuid::Uuid::new_v4().to_string()});
+    if let Some(project) = remote.filter(|project| project.matches(&parent)) {
+        intent["remote_project"] = json!(project);
+    }
     let name = filename(&intent).ok_or("Invalid new placement identity")?;
     let root = Directory::open(&absolute_root()?)?;
     let queue = root.ensure_child(QUEUE)?;

@@ -4,11 +4,10 @@
 //! A child's record carries `parent`: the machine and durable session ID of
 //! the live tracked agent that launched or adopted it, proven by native process
 //! ancestry exactly as `hgs self` proves its caller. The child's computer is
-//! the link's only writer. The link is presentation and attention routing
-//! only: grouping can change only with a separate, verified desktop project choice.
+//! the link's only writer. A forwarded link alone is for display. A separate
+//! one-use origin proof can place a new child in its parent's Swarm project.
 //! The explicit Kimi Compact-only exception separately proves the caller of
-//! the exact recorded launch parent. Only a new child's initial placement
-//! follows a parent this computer proved (zerus-d5twt).
+//! the exact recorded launch parent.
 use super::*;
 use std::{fs, io::Read};
 use std::time::{Duration, Instant};
@@ -188,7 +187,9 @@ pub(crate) fn accept_forwarded(hex: &str) -> std::result::Result<(), String> {
     if local.as_deref() == Some(string(&link, "machine")) {
         return Err("A link for a parent on this computer comes from this computer's own proof".into());
     }
-    // A one-use launch proof never becomes part of a durable parent link.
+    // Placement evidence is consumed separately by the receiving CLI.
+    // Neither it nor a startup proof belongs in the durable parent link.
+    if let Some(fields) = link.as_object_mut() { fields.remove("placement"); }
     if let Some(_id) = link.as_object_mut().and_then(|o| o.remove("startup")) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(id) = _id.as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()) {

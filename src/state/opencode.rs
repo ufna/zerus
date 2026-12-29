@@ -497,6 +497,7 @@ fn create_session(
         _ => reconcile_creation(get, post, acknowledged),
     }
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn launch(
     name: &str,
     cwd: &str,
@@ -505,6 +506,7 @@ pub(crate) fn launch(
     effort: Option<&str>,
     dry: bool,
     new_only: bool,
+    remote: Option<&crate::swarm::remote_project::RemoteProject>,
 ) -> Result<()> {
     if dry {
         println!("Create native OpenCode session {name} in {cwd}");
@@ -591,13 +593,13 @@ pub(crate) fn launch(
     // Persist the chosen native ID and exact body before the first creation
     // attempt so one launch never has two identities.
     record["creation_body"] = body;
-    placement::prepare(&mut record, &cwd);
+    placement::prepare(&mut record, &cwd, remote, false);
     save(&mut record)?;
     // A child its proven parent launched starts in the parent's project,
     // written after the state and bindings locks are released (zerus-d5twt).
     let child = record
         .get("parent")
-        .filter(|link| crate::swarm::placing_parent(link))
+        .filter(|link| crate::swarm::placing_parent(link) || remote.is_some_and(|p| p.matches(link)))
         .map(|link| {
             (
                 link.clone(),
@@ -610,7 +612,7 @@ pub(crate) fn launch(
         drop(_guard);
         drop(_writer);
         if let Ok(config) = crate::config::Config::load() {
-            crate::swarm::place_child_session(&config, name, &cwd, &run, &conversation, &parent);
+            crate::swarm::place_child_session(&config, name, &cwd, &run, &conversation, &parent, remote);
         }
     } else if let Ok(config) = crate::config::Config::load() {
         crate::swarm::infer_new_session(&config, name, &cwd);
