@@ -42,8 +42,9 @@ The Services button appears in the sidebar with installed services. The
 session tab matches the local name, session UUID, run and conversation.
 The native app renders the guest's labels as text. It owns effect review,
 outcome status and revocation. Guest UI actions carry a number from the
-current view. A guest cannot name a second destination, collect transcripts,
-issue commands or draw its own confirmation.
+current view. A guest can choose a separately granted recipient slot.
+It cannot supply a session identity, collect transcripts, issue commands
+or draw its own confirmation.
 
 Shift Desk prepares a brief when idle. **Pause** on its page suspends the
 guest workflow. **Resume** on its session tab resumes it. Review the
@@ -68,7 +69,8 @@ ordinary `target` and add `session.observe.set/1` to `grants` alongside
   Supply the same four fields as `target`. Each field must be distinct
   across all runs. The installation fixes the order. The extra runs are
   read-only. This mode excludes start, worktree, follow, follow message
-  and interrupt. Omit the set for the original single-run protocol.
+  and interrupt. Omit both the set and the secondary grant for the
+  original single-run protocol.
 * Snapshot event 7 replaces status event 1. Its value is the total run
   count N, from 2 to 4. After the 16-byte header and the private state,
   read N bytes in order, primary first (1 idle, 2 busy, 3 offline). The
@@ -76,8 +78,8 @@ ordinary `target` and add `session.observe.set/1` to `grants` alongside
   on each snapshot. Other frames are unchanged. The guest receives no
   names, IDs, transcripts, commits or task data from these observations.
 * The desktop and CLI show the primary plus an ordered `watch` list of
-  `{target,status}` pairs. With sends enabled only a page action may
-  propose a message, only to the idle primary. All peers must be online.
+  `{target,status}` pairs. Without the secondary grant, only an explicit
+  action may propose a send to the idle primary. All peers must be online.
   The guest decides whether a busy peer is acceptable. Native review binds
   the ordered set and the single recipient. A detected status change or
   supervisor restart before admission invalidates the proposal. Once
@@ -133,6 +135,46 @@ This proves neither model authorship nor the quality of the work. The
 guest receives no transcript or free-form answer through this channel.
 As with other preview grants, revoke and retire these installations before
 reverting to an older reader.
+
+## Choose between two recipients
+
+[Revision desk](../examples/revision-desk) asks the first participant for
+a review, the second for changes and the first for a final check. The
+module decides which action to offer after each answer. It never sees the
+review comments. Share feedback with the producer separately.
+
+1. Discover `secondary` in `hgs extension resident --describe`. Keep the
+   primary `target`. In addition to the three grants above, set
+   `session.send.secondary.review/1` to a second complete target object.
+   The names, session IDs, run IDs and conversation IDs must be distinct.
+   The host pins both agent and supervisor launches at installation.
+   Replacing either process requires a fresh installation. An optional
+   `session.observe.set/1` may contain at most two other, read-only runs.
+2. Expect snapshot event 7 even without an observation set. The first
+   two bytes after state are the primary and secondary statuses, followed
+   by the read-only statuses in install order. Both recipients must be
+   idle to send. A read-only session can be busy, but must be online.
+3. Emit a send intent only from an explicit action. Include
+   `"recipient":"primary"` or `"recipient":"secondary"`. The selector is
+   mandatory with this grant and forbidden without it. A name, index,
+   missing field or unknown slot never redirects a send. For example,
+   an intent can be
+   `{"kind":"send","recipient":"secondary","text":"Check capacity. Use 1 for full or 2 for available."}`.
+4. The primary owns the tab. The CLI list shows the second run as
+   `secondary: {target,status}` separately from `watch`. Read the selector
+   on each of `pending` and `last` independently. A visible `replyCode`
+   belongs to `last`, even while a new message awaits confirmation.
+   A pending proposal closes the previous response route.
+5. The native dialog identifies the single destination for this message.
+   The other participant cannot answer it. The writer rechecks the
+   selected process, the counterpart and any read-only peers. Recovery
+   checks the terminal receipt of the recorded destination. Each new
+   request needs a new action and confirmation, including a return to the
+   first recipient. No automatic replay or forwarding is available.
+
+This grant cannot be combined with start, follow, worktree or interrupt.
+Retire installations using it before downgrading. Older binaries may
+refuse a registry containing unknown fields.
 
 ## Propose a blank session
 
@@ -342,11 +384,12 @@ on timeout. Retain the exact selected generation when refreshing.
 
 * `install` requires all fields shown above. Observation is mandatory.
   Set `session.send.review/1` to false for an observation-only module.
-  The optional `session.start.review/1`, `session.worktree.review/1`,
+  The optional `session.reply/1`, `session.start.review/1`, `session.worktree.review/1`,
   `session.follow.review/1`, `session.follow.message.review/1` and
   `session.interrupt.review/1` default to
   false. Placement and follow require start. The one-message grant requires
-  follow. Use a JSON object for grants. Positional arrays are refused.
+  follow. Omit unneeded target-valued grants. Use a JSON object for
+  grants. Positional arrays are refused.
   Existing message intents without a kind retain their send semantics. If reverting
   to a preview that predates a grant, revoke and retire installations
   using that grant first, including transferred installations. Older readers reject unknown fields in active rows.
@@ -389,8 +432,8 @@ fresh snapshot with a cursor gap. Intermediate changes between samples can
 be missed. The API cannot reconstruct session history. No application
 version comparison controls compatibility. The guest export is
 `zerus_step_v1`, with independently versioned grants for observation, sends,
-turn interruption, starts, worktree placement, one-way transfer and a single reviewed message
-after transfer.
+replies, a second recipient, turn interruption, starts, worktree placement,
+one-way transfer and a single reviewed message after transfer.
 
 The private `resident-services-v1` directory in the local state root holds
 the SQLite database and locks. Module, private state, timer and proposal

@@ -13,7 +13,8 @@ const liveStatuses = ["idle", "busy", "offline"] as const;
 const statuses = [...liveStatuses, "waiting", "paused", "fault"] as const;
 type Status = typeof statuses[number];
 type Observation = { target: Target; status: Status };
-type Receipt = { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string; worktree?: Worktree; interrupt?: string };
+type Recipient = "primary" | "secondary";
+type Receipt = { outcome: "accepted" | "refused" | "unknown"; token: string; recipient?: Recipient; start?: true; session?: string; worktree?: Worktree; interrupt?: string };
 type Follow = { state: "waiting"; message?: true } | { state: "ready"; target: Target; message?: true }
   | { state: "active"; message?: true; creation?: Receipt };
 export interface Resident {
@@ -23,12 +24,13 @@ export interface Resident {
   enabled: boolean;
   target: Target;
   status: Status;
+  secondary?: Observation;
   watch?: Observation[];
   reply?: true;
   replyCode?: number;
   page: Surface;
   tab: Surface;
-  pending: { text: string; token: string; start?: Start; interrupt?: string } | null;
+  pending: { text: string; token: string; recipient?: Recipient; start?: Start; interrupt?: string } | null;
   admitted: boolean;
   last: Receipt | null;
   follow?: Follow;
@@ -58,9 +60,21 @@ function exactTarget({ name, sessionId, runId, conversationId }: Target): Target
 // Both observation sets and replies require an ordinary message recipient.
 // Validate the original shapes before projecting away any extra fields.
 function checkMessageScope({ target, pending, last, ...entry }: Resident) {
+  const fields = "secondary" in entry ? 3 : 2;
   if (["follow", "start", "interrupt", "worktree"].some(key => key in entry)
-    || (pending && Object.keys(pending).length !== 2) || (last && Object.keys(last).length !== 2)
+    || ("secondary" in entry && entry.reply !== true)
+    || (pending && Object.keys(pending).length !== fields) || (last && Object.keys(last).length !== fields)
     || Object.keys(target).length !== 4 || !target.name.startsWith("codex/")) throw Error("invalid");
+}
+
+// Never infer a dual-scope recipient from position, message text or an earlier request.
+function recipientFields(message: { recipient?: Recipient }, dual: boolean) {
+  if ("recipient" in message) {
+    if (!dual || (message.recipient !== "primary" && message.recipient !== "secondary")) throw Error("invalid");
+    return { recipient: message.recipient };
+  }
+  if (dual) throw Error("invalid");
+  return {};
 }
 
 function replyState(entry: Resident) {
@@ -78,14 +92,14 @@ function replyState(entry: Resident) {
   return { reply: true, replyCode } as const;
 }
 
-// Only the primary session can receive messages. The extra rows are one
-// ordered snapshot of local status observations, never independent routes.
-function observations({ watch, target, status }: Resident): Observation[] {
-  if (!Array.isArray(watch) || watch.length < 1 || watch.length > 3) throw Error("invalid");
+// Validate one status snapshot across both eligible recipients and read-only
+// observations. A watch row is never eligible for delivery.
+function observations(entry: Resident): Pick<Resident, "secondary" | "watch"> {
+  const { watch, target, status } = entry;
   const seen = [target];
   const live = (state: Status) => liveStatuses.some(value => value === state);
-  return watch.map(row => {
-    if (Array.isArray(row) || Object.keys(row).length !== 2 || Object.keys(row.target).length !== 4
+  function observation(row?: Observation): Observation {
+    if (!row || Array.isArray(row) || Object.keys(row).length !== 2 || Object.keys(row.target).length !== 4
       || (live(status) ? !live(row.status) : row.status !== status)) throw Error("invalid");
     const next = exactTarget(row.target);
     if (!next.name.startsWith("codex/") || seen.some(other => other.name === next.name
@@ -93,7 +107,14 @@ function observations({ watch, target, status }: Resident): Observation[] {
       || other.conversationId === next.conversationId)) throw Error("invalid");
     seen.push(next);
     return { target: next, status: row.status };
-  });
+  }
+  const result: Pick<Resident, "secondary" | "watch"> = {};
+  if ("secondary" in entry) result.secondary = observation(entry.secondary);
+  if ("watch" in entry) {
+    if (!Array.isArray(watch) || watch.length < 1 || watch.length + seen.length > 4) throw Error("invalid");
+    result.watch = watch.map(observation);
+  }
+  return result;
 }
 
 function folderPath(value: unknown) {
@@ -123,16 +144,17 @@ function turnMarker(value: unknown) {
 
 // A malformed action must never fall back to a message. Keep only the fields
 // the person can review. The native host owns the exact directory identity.
-function proposal(pending: Resident["pending"], source: string): Resident["pending"] {
+function proposal(pending: Resident["pending"], source: string, dual: boolean): Resident["pending"] {
   if (pending === null) return null;
   if (Array.isArray(pending)) throw Error("invalid");
   const { token } = pending;
   const text = serviceText(pending.text, 512);
+  const recipient = recipientFields(pending, dual);
   if ("interrupt" in pending) {
     if (Object.keys(pending).length !== 3) throw Error("invalid");
     return { token, text, interrupt: turnMarker(pending.interrupt) };
   }
-  if (!("start" in pending)) return { token, text };
+  if (!("start" in pending)) return { token, text, ...recipient };
   const start = pending.start;
   if (!source.startsWith("codex/") || !start || typeof start !== "object"
     || Array.isArray(start) || start.tag !== `service-${token}`)
@@ -150,15 +172,16 @@ function proposal(pending: Resident["pending"], source: string): Resident["pendi
   return { token, text, start: plan };
 }
 
-function receipt(last: Resident["last"]): Resident["last"] {
+function receipt(last: Resident["last"], dual = false): Resident["last"] {
   if (last === null) return null;
   const { token, outcome } = last;
   if (Array.isArray(last) || !uuid(token) || !["accepted", "refused", "unknown"].includes(outcome)) throw Error("invalid");
+  const recipient = recipientFields(last, dual);
   if ("interrupt" in last) {
     if (Object.keys(last).length !== 3) throw Error("invalid");
     return { token, outcome, interrupt: turnMarker(last.interrupt) };
   }
-  if (!("start" in last) && !("session" in last) && !("worktree" in last)) return { token, outcome };
+  if (!("start" in last) && !("session" in last) && !("worktree" in last)) return { token, outcome, ...recipient };
   if (last.start !== true) throw Error("invalid");
   const result: NonNullable<Resident["last"]> = { token, outcome, start: true };
   if ("session" in last) {
@@ -222,17 +245,19 @@ export function residentEntries(value: unknown): Resident[] {
       || typeof admitted !== "boolean" || (admitted && !pending)
       || ((pending?.interrupt || last?.interrupt) && ("follow" in entry || !target.name.startsWith("codex/")))
       || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))) throw Error("invalid");
-    if ("watch" in entry || "reply" in entry) checkMessageScope(entry);
+    const dual = "secondary" in entry;
+    if ("recipient" in entry) throw Error("invalid");
+    if (dual || "watch" in entry || "reply" in entry) checkMessageScope(entry);
     seen.add(pin.generation);
     return {
       id, sha256, enabled, status, admitted,
       pin: { generation: pin.generation, revision: pin.revision },
       target: exactTarget(target),
       ...serviceViews(page, tab),
-      pending: proposal(pending, target.name),
-      last: receipt(last),
+      pending: proposal(pending, target.name, dual),
+      last: receipt(last, dual),
       ...("follow" in entry && { follow: followState(entry) }),
-      ...("watch" in entry && { watch: observations(entry) }),
+      ...observations(entry),
       ...(("reply" in entry || "replyCode" in entry) && replyState(entry)),
     };
   });
@@ -255,7 +280,8 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   if (change.op === "reject" && pending) return { op: "reject", pin };
   if (pending?.interrupt) return status === "busy" && change.op === "interrupt"
     ? { op: "interrupt", pin, token: pending.token } : undefined;
-  if (pending && status === "idle" && !item.watch?.some(row => row.status === "offline")
+  if (pending && status === "idle" && (!item.secondary || item.secondary.status === "idle")
+    && !item.watch?.some(row => row.status !== "idle" && row.status !== "busy")
     && change.op === (pending.start ? "start" : "approve"))
     return { op: change.op, pin, token: pending.token };
   if (change.op === "act" && !pending && view.actions.some(a => a.id === change.id))

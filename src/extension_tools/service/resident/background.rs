@@ -104,19 +104,19 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
         settle(store, &s)?;
         return Ok(SAMPLE);
     }
-    let status = native::observe(&s.target).unwrap_or(3);
+    let status = s.primary_status();
     if stop.load(Ordering::Acquire) {
         return Ok(SAMPLE);
     }
     let mut next = s.clone();
-    next.observations = super::watch::sample(&s.grants);
+    next.observations = s.sample_others();
     let set_changed = next.observations != s.observations;
     if let Some(offer) = &s.pending {
         // A combined snapshot cannot be trusted across an observation gap.
         // An admitted send was already handled above and is never replayed.
         if ((s.grants.watch.is_some() || s.grants.reply)
             && (set_changed || s.observed != status || s.epoch != epoch))
-            || (s.grants.reply && native::reply_launch(&s.target).as_deref() != s.reply_launch())
+            || !s.current_launch()
         {
             super::finish(store, &s, super::Outcome::Refused, false)?;
             return Ok(SAMPLE);

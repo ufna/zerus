@@ -64,6 +64,9 @@ const watch = (index: number, status: Resident["status"] = "idle") => ({
   },
   status,
 });
+const pair = { reply: true, secondary: watch(1) } as const;
+const askSecond = { ...ask, recipient: "secondary" } as const;
+const sentFirst = { ...sent, recipient: "primary" } as const;
 const cleanup: (() => void)[] = [];
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label);
@@ -178,6 +181,116 @@ it("requires a matching message token, recipient, reply grant and accepted recei
   ]) expect(() => parse({ reply: true, pending: { ...ask, text } })).toThrow();
   const valid = { reply: true, last: sent, replyCode: 1, pending: { ...ask, text: "ж".repeat(200) + replySuffix } };
   expect(parse(valid)).toMatchObject(valid);
+});
+
+it("separates the possible recipients, observers, previous reply and exact next recipient on one tab", async () => {
+  const observers = [watch(2, "busy"), watch(3)];
+  const service = { ...pair, watch: observers, pending: askSecond, last: sentFirst, replyCode: 23 };
+  const native = setup().mockResolvedValue(reply(service));
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  const tab = mount(ResidentTab);
+  await settle();
+  const visible = (s: Session) => workspaceTabs.find(t => t.id === "resident")!.entry(s).show;
+  expect(visible(row)).toBe(true);
+  for (const extra of [pair.secondary, ...observers]) expect(visible({ ...row, ...extra.target })).toBe(false);
+  const [recipients, readOnly] = tab.querySelectorAll(".resident-watch");
+  expect(recipients.querySelector("p")?.textContent).toBe("Possible recipients");
+  expect([...recipients.querySelectorAll("dt bdi")].map(b => b.textContent)).toEqual([target.name, pair.secondary.target.name]);
+  expect(readOnly.querySelector("p")?.textContent).toBe("Status only");
+  expect([...readOnly.querySelectorAll("dt")].map(d => d.textContent)).toEqual(observers.map(o => o.target.name));
+  const last = tab.querySelector(".resident-card > p")!;
+  expect(last.querySelector("bdi")?.textContent).toBe(target.name);
+  expect(last.textContent).toContain("The recipient returned code 23 for the previous message.");
+  expect(tab.querySelector(".resident-review dd")?.textContent).toBe(pair.secondary.target.name);
+  expect(tab.querySelector(".resident-review")?.textContent).toContain(disclosure);
+  expect(button("Review and send…")?.disabled).toBe(false);
+  native.mockClear().mockResolvedValue(reply({ ...service, admitted: true }));
+  button("Review and send…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "approve", pin, token: ask.token },
+  });
+  expect(tab.querySelector(".resident-review dd")?.textContent).toBe(pair.secondary.target.name);
+  expect(tab.querySelector(".resident-card > p bdi")?.textContent).toBe(target.name);
+  expect(button("Review and send…")).toBeUndefined();
+});
+
+it("requires both recipients ready and every observer online, including on a late click", async () => {
+  const service = { ...pair, pending: askSecond };
+  const native = setup().mockResolvedValue(reply(service));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(screen.querySelectorAll(".resident-watch")).toHaveLength(1);
+  expect(button("Review and send…")?.disabled).toBe(false);
+  native.mockClear().mockResolvedValue(reply({ ...pair, pending: { ...ask, recipient: "primary" }, pin: { ...pin, revision: 2 } }));
+  void residents.refresh();
+  button("Review and send…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  expect(screen.querySelector(".resident-review dd")?.textContent).toBe(target.name);
+  for (const patch of [
+    { status: "offline" }, { status: "busy" }, { secondary: watch(1, "offline") }, { secondary: watch(1, "busy") },
+    { watch: [watch(2, "offline")] },
+  ] as const) {
+    native.mockResolvedValue({ entries: [{ ...item, ...service, ...patch }] });
+    await residents.refresh();
+    expect(button("Review and send…")?.disabled).toBe(true);
+    expect(button("Reject")?.disabled).toBe(false);
+    expect(button("Revoke access…")?.disabled).toBe(false);
+    expect(screen.querySelector(".resident-review")?.textContent).toContain("watch" in patch
+      ? "Sending is unavailable while an observed session is offline."
+      : "Sending is available when both sessions are ready.");
+  }
+});
+
+it("uses the last recipient's status for replies and names both directions in Russian", async () => {
+  const catalog = (await import("../i18n.ru.json")).default;
+  vi.spyOn(i18n, "tr").mockImplementation((source, ...args) => i18n.translateWithCatalog(catalog, "ru", source, ...args));
+  const service = { ...pair, last: { ...sent, recipient: "secondary" } } as const;
+  const native = setup().mockResolvedValue(reply({ ...service, status: "offline", secondary: watch(1, "busy") }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(screen.textContent).toContain("Возможные получатели");
+  expect(screen.textContent).toContain("Вторая сессия");
+  expect(screen.textContent).toContain("Ждём ответа от получателя.");
+  expect(screen.querySelector(".resident-card > p bdi")?.textContent).toBe(pair.secondary.target.name);
+  native.mockResolvedValue(reply({ ...service, secondary: watch(1, "offline") }));
+  await residents.refresh();
+  expect(screen.textContent).not.toContain("Ждём ответа от получателя.");
+  native.mockResolvedValue(reply({ ...service, replyCode: 42, pending: { ...ask, recipient: "primary" } }));
+  await residents.refresh();
+  expect(screen.querySelector(".resident-card > p")?.textContent).toContain("Последний получатель");
+  expect(screen.querySelector(".resident-card > p bdi")?.textContent).toBe(pair.secondary.target.name);
+  expect(screen.querySelector(".resident-card > p")?.textContent).toContain("код 42");
+  expect(screen.querySelector(".resident-review dd")?.textContent).toBe(target.name);
+});
+
+it("requires exact, distinct secondary scope and per-message recipients only for dual services", () => {
+  const parse = (patch: object) => residentEntries({ entries: [{ ...item, ...patch }] })[0];
+  for (const invalid of [
+    { secondary: pair.secondary }, { ...pair, reply: false }, { ...pair, watch: [] },
+    { ...pair, watch: [watch(2), watch(3), watch(4)] }, { ...pair, recipient: "primary" },
+    { ...pair, last: sent }, { ...pair, pending: ask }, { ...pair, pending: askSecond, last: sent },
+    { ...pair, pending: ask, last: sentFirst }, { ...pair, pending: launch }, { ...pair, last: interrupted },
+    { ...pair, pending: { ...askSecond, start } }, { ...pair, ...ready }, { ...pair, worktree },
+    { ...pair, target: { ...target, name: "claude/example/one" } },
+    { pending: askSecond }, { last: sentFirst }, { reply: true, pending: askSecond }, { reply: true, last: sentFirst },
+    { pending: { ...ask, recipient: undefined } }, { last: { ...sent, recipient: null } },
+  ]) expect(() => parse(invalid)).toThrow();
+  for (const recipient of [null, undefined, "watch", "Primary", 1, true, {}]) {
+    expect(() => parse({ ...pair, pending: { ...ask, recipient } })).toThrow();
+    expect(() => parse({ ...pair, last: { ...sent, recipient } })).toThrow();
+  }
+  for (const secondary of [
+    null, undefined, [], {}, watch(1, "waiting"), { ...watch(1), recipient: "secondary" },
+    { ...watch(1), target: { ...watch(1).target, name: "claude/example/two" } },
+    { ...watch(1), target: { ...watch(1).target, computer: "remote" } },
+  ]) expect(() => parse({ reply: true, secondary })).toThrow();
+  for (const key of ["name", "sessionId", "runId", "conversationId"] as const) {
+    const shared = { [key]: pair.secondary.target[key] };
+    expect(() => parse({ ...pair, target: { ...target, ...shared } })).toThrow();
+    expect(() => parse({ ...pair, watch: [{ ...watch(2), target: { ...watch(2).target, ...shared } }] })).toThrow();
+  }
 });
 
 it("keeps status-only sessions on the primary tab and sends no renderer-selected identities", async () => {

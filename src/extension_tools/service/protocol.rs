@@ -52,6 +52,30 @@ pub(super) struct Intent {
     #[serde(default)]
     pub kind: Kind,
     pub text: String,
+    #[serde(
+        default,
+        deserialize_with = "recipient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recipient: Option<Recipient>,
+}
+
+/// A guest can name a slot, never a session or an index into a watch list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Recipient {
+    Primary,
+    Secondary,
+}
+
+pub(super) fn recipient<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<Recipient>, D::Error> {
+    match String::deserialize(input)?.as_str() {
+        "primary" => Ok(Some(Recipient::Primary)),
+        "secondary" => Ok(Some(Recipient::Secondary)),
+        _ => Err(serde::de::Error::custom("invalid recipient")),
+    }
 }
 
 pub(super) fn label(s: &str, limit: usize) -> bool {

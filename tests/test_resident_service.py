@@ -36,6 +36,15 @@ REVIEW_TEXT = "Review the latest commit for regressions and report your findings
 RELAY = "example.relay-desk"
 RELAY_TEXT = "Review the handoff in the latest commit and report any required changes here."
 LOOP = "example.review-loop"
+DESK = "example.revision-desk"
+SECONDARY = "session.send.secondary.review/1"
+DESK_REQUESTS = {
+    1: ("primary", "Request review", "Review the latest commit. Use code 1 to approve or 2 to request changes."),
+    2: ("secondary", "Request changes",
+        "Revise the latest commit using the feedback I shared. Use code 1 when ready or 2 if blocked."),
+    3: ("primary", "Request another review",
+        "Review the revised commit. Use code 1 to approve or 2 to request changes."),
+}
 WATCH = "session.observe.set/1"
 TURN = "example.turn-control"
 TURN_STARTED = 1793000000.5
@@ -136,7 +145,7 @@ class ResidentTrial(ResidentHarness):
     def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False):
         test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW,
                 "interrupt": CONFIRMED_INTERRUPT}[op]
-        if op == "approve" and request["review"]["id"] in (RELAY, LOOP):
+        if op == "approve" and request["review"]["id"] in (RELAY, LOOP, DESK):
             test = CONFIRMED_RELAY
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
         env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
@@ -851,7 +860,7 @@ while (home / "hold-conversation").exists():
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 
-    def relay_pair(self, *, loop=False):
+    def relay_pair(self, service=RELAY):
         self.env["XDG_RUNTIME_DIR"] = str(self.root)
         _, reviewer, target, log, _, _ = self.prepare()
         # The reviewer already holds its own log open. The producer gets a
@@ -865,15 +874,18 @@ while (home / "hold-conversation").exists():
         watched = dict(name=name, sessionId=producer["session_id"], runId=producer["run_id"],
                        conversationId=producer["conversation_id"])
         self.assertNotEqual(producer["pid"], reviewer["pid"])
-        example = "review-loop" if loop else "relay-desk"
+        example = {RELAY: "relay-desk", LOOP: "review-loop", DESK: "revision-desk"}[service]
         module = self.root / f"{example}.wasm"
         subprocess.run(["sh", test_pause.REPO / "examples" / example / "build.sh", module],
                        check=True, env=self.env, cwd=self.root, timeout=20)
-        spec = dict(id=LOOP if loop else RELAY, module=str(module), sha256=digest(module), target=target,
-                    grants={"session.observe/1": True, "session.send.review/1": True,
-                            WATCH: [watched]})
-        if loop:
-            spec["grants"]["session.reply/1"] = True
+        grants = {"session.observe/1": True, "session.send.review/1": True}
+        if service in (LOOP, DESK):
+            grants["session.reply/1"] = True
+        if service == DESK:
+            grants[SECONDARY] = watched
+        else:
+            grants[WATCH] = [watched]
+        spec = dict(id=service, module=str(module), sha256=digest(module), target=target, grants=grants)
         return spec, reviewer, producer, log, other
 
     def relay_sample(self, spec, status="idle"):
@@ -1041,15 +1053,19 @@ while (home / "hold-conversation").exists():
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 
-    def install_loop(self):
+    def scripted_pair(self, service):
         prefix, marker, _ = test_resident_input.SCRIPT.partition("        while data := os.read(")
         self.assertTrue(marker)
         script = prefix + LOOP_READER.replace("__HGS__", repr(str(HGS)))
         with patch.object(test_resident_input, "SCRIPT", script):
-            spec, reviewer, producer, log, other = self.relay_pair(loop=True)
+            spec, reviewer, producer, log, other = self.relay_pair(service)
         for record in (reviewer, producer):
             self.wait((self.root / (record["conversation_id"] + ".reply")).is_socket)
         receipt_locator.settle(HGS, self.env)
+        return spec, reviewer, producer, log, other
+
+    def install_loop(self):
+        spec, reviewer, producer, log, other = self.scripted_pair(LOOP)
         self.call("install", **spec)
         return spec, reviewer, producer, log, other
 
@@ -1104,16 +1120,27 @@ while (home / "hold-conversation").exists():
         self.call("approve", pin=entry["pin"], review=review, error="review")
         return entry, dict(review, reply=True)
 
-    def loop_send(self, reviewer, pending, review, *, lose=False):
+    def loop_send(self, reviewer, pending, review, *, lose=False, destination=None):
         token = review["token"]
         (self.root / "resident-fixture.json").write_bytes(
             encoded([review["target"], token, reviewer["pid"]]))
         self.confirm("approve", dict(pin=pending["pin"], review=review), lose_confirmation=lose)
         outcome = "unknown" if lose else "accepted"
-        self.until(lambda s, _: s["last"] == dict(token=token, outcome=outcome), LOOP)
+        expected = dict(token=token, outcome=outcome)
+        if review["id"] == DESK:
+            expected["recipient"] = review["recipient"]
+        self.until(lambda s, _: s["last"] == expected, review["id"])
         if not lose:
+            recipient = destination or reviewer
+            if review["id"] == DESK:
+                receipt = json.loads((self.root / "state/input_receipts" / f"{token}.json").read_bytes())
+                for key, value in dict(origin="extension", status="submitted", request_id=token,
+                                       name=recipient["name"], text=review["text"], run_id=recipient["run_id"],
+                                       extension_session_id=recipient["session_id"],
+                                       conversation_id=recipient["conversation_id"]).items():
+                    self.assertEqual(receipt[key], value, key)
             for event in ("UserPromptSubmit", "Stop"):
-                self.send_event(reviewer["name"], event, transcript_path=reviewer["transcript"],
+                self.send_event(recipient["name"], event, transcript_path=recipient["transcript"],
                                 cwd=str(self.project))
         return token
 
@@ -1213,6 +1240,158 @@ while (home / "hold-conversation").exists():
             self.assertIsNone(after.get("replyCode"))
         self.assertEqual(log.read_bytes(), b"")
         self.assertEqual(other.read_bytes(), b"")
+
+    def desk_sample(self, spec, first, revision="Not requested", second="Not requested",
+                    *, action=None, statuses=("idle", "idle")):
+        entry = self.until(lambda s, _: (s["status"], s["secondary"]["status"]) == statuses, DESK)
+        self.assertEqual(entry["target"], spec["target"])
+        self.assertEqual(entry["secondary"], dict(target=spec["grants"][SECONDARY], status=statuses[1]))
+        self.assertNotIn("watch", entry)
+        self.assertTrue(entry["reply"])
+        self.assertIsNone(entry["pending"])
+        self.assertEqual(entry["page"], dict(title="Revision desk", rows=[
+            dict(label="Reviewer", value=statuses[0].title()),
+            dict(label="Producer", value=statuses[1].title()),
+            dict(label="First review", value=first), dict(label="Revision", value=revision),
+            dict(label="Second review", value=second)],
+            actions=[dict(id=action, label=DESK_REQUESTS[action][1])] if action else []))
+        self.assertEqual(entry["tab"], dict(entry["page"], actions=[]))
+        return entry
+
+    def desk_offer(self, spec, ready, action):
+        recipient, _, prompt = DESK_REQUESTS[action]
+        pending = self.call("act", pin=ready["pin"], id=action)[DESK]
+        token = str(uuid.UUID(pending["pending"]["token"]))
+        text = f"{prompt} Reply using hgs extension resident reply {token} CODE"
+        self.assertEqual(pending["pending"], dict(recipient=recipient, token=token, text=text))
+        self.assertFalse(pending["admitted"])
+        self.assertEqual(pending["page"]["rows"][action + 1]["value"], "Awaiting confirmation")
+        self.assertEqual(pending["page"]["actions"], [])
+        secondary = spec["grants"][SECONDARY]
+        review = dict(id=DESK, sha256=spec["sha256"], target=spec["target"],
+                      secondary=secondary, reply=True, **pending["pending"])
+        opposite = "primary" if recipient == "secondary" else "secondary"
+        for change in (dict(recipient=opposite), dict(secondary=dict(secondary, runId=str(uuid.uuid4()))),
+                       dict(target=secondary, secondary=spec["target"]), dict(reply=False)):
+            self.call("approve", pin=pending["pin"], review=dict(review, **change), error="review")
+        for missing in ("recipient", "secondary"):
+            self.call("approve", pin=pending["pin"], error="review",
+                      review={k: v for k, v in review.items() if k != missing})
+        self.call("approve", pin=pending["pin"], review=review, error="consent")
+        return pending, review
+
+    def test_revision_desk_refuses_a_replaced_peer_or_stale_route(self):
+        spec, _, producer, log, other = self.scripted_pair(DESK)
+        secondary = spec["grants"][SECONDARY]
+        for change, error in (({SECONDARY: spec["target"]}, "grant"), ({WATCH: [secondary]}, "grant"),
+                              ({"session.reply/1": False}, "grant"), ({"session.send.review/1": False}, "grant"),
+                              ({SECONDARY: dict(secondary, runId=str(uuid.uuid4()))}, "target"),
+                              ({SECONDARY: list(secondary.values())}, "input"), ({SECONDARY: None}, "input")):
+            self.call("install", error=error, **dict(spec, grants={**spec["grants"], **change}))
+        self.assertEqual(self.call(), {})
+        self.call("install", **spec)
+        with self.supervisor():
+            with self.changed_binding(producer, activity="busy", phase="working"):
+                busy = self.desk_sample(spec, "Not requested", statuses=("idle", "busy"))
+                self.call("act", pin=busy["pin"], id=1, error="command")
+            ready = self.desk_sample(spec, "Not requested", action=1)
+            pending, review = self.desk_offer(spec, ready, 1)
+            with self.changed_binding(producer, run_id=str(uuid.uuid4())):
+                refused = self.desk_sample(spec, "Refused", statuses=("idle", "offline"))
+                self.assertEqual(refused["last"], dict(token=review["token"], outcome="refused",
+                                                       recipient="primary"))
+            self.desk_sample(spec, "Refused")
+            self.call("approve", pin=pending["pin"], review=review, error="stale")
+        self.assertEqual(log.read_bytes(), b"")
+        self.assertEqual(other.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_revision_desk_routes_each_message_and_reply_to_the_original_session(self):
+        spec, reviewer, producer, log, other = self.scripted_pair(DESK)
+        self.call("install", **spec)
+        with self.supervisor():
+            ready = self.desk_sample(spec, "Not requested", action=1)
+            review_pending, review = self.desk_offer(spec, ready, 1)
+            self.agent_reply(reviewer, review["token"], 2)
+            first = self.loop_send(reviewer, review_pending, review)
+            review_sent = self.desk_sample(spec, "Awaiting reply")
+            self.agent_reply(producer, first, 2)
+            self.agent_reply(reviewer, first, 2, error=None)
+            changes = self.desk_sample(spec, "Changes requested", action=2)
+            self.assertEqual(changes["replyCode"], 2)
+            self.assertEqual(other.read_bytes(), b"")
+            revision_pending, revision = self.desk_offer(spec, changes, 2)
+            self.agent_reply(reviewer, first, 2)
+            self.agent_reply(producer, revision["token"], 1)
+            generation = revision_pending["pin"]["generation"]
+            state = self.root / "state/resident-services-v1/services.sqlite3"
+            with closing(sqlite3.connect(state)) as db:
+                body = json.loads(db.execute("SELECT body FROM services WHERE generation=?",
+                                             (generation,)).fetchone()[0])
+                self.assertEqual(body["pending"], revision_pending["pending"])
+            middle = self.loop_send(reviewer, revision_pending, revision, destination=producer)
+            self.assertNotEqual(first, middle)
+        # Reconstruct a crash after the secondary terminal write but before
+        # its acknowledgement. Keep the actual reservation and terminal
+        # receipt. Only the exact secondary receipt proves this submission.
+        with closing(sqlite3.connect(state)) as db:
+            body["admitted"] = True
+            body["pin"]["revision"] += 1
+            self.assertEqual(db.execute("UPDATE services SET body=? WHERE generation=?",
+                                        (encoded(body), generation)).rowcount, 1)
+            self.assertEqual(db.execute("UPDATE journal SET accepted=0 WHERE token=? AND accepted=1",
+                                        (middle,)).rowcount, 1)
+            db.commit()
+        # A new supervisor must recover the secondary destination, even
+        # though the original primary is still live and knows both tokens.
+        with self.supervisor():
+            revision_sent = self.desk_sample(spec, "Changes requested", "Awaiting reply")
+            self.assertIsNone(revision_sent.get("replyCode"))
+            self.assertEqual(revision_sent["last"], dict(token=middle, recipient="secondary", outcome="accepted"))
+            self.agent_reply(reviewer, first, 2)
+            self.agent_reply(reviewer, middle, 1)
+            # Changing even the other endpoint must not let an answer
+            # advance the workflow for a replacement reviewer.
+            with self.changed_binding(reviewer, run_id=str(uuid.uuid4())):
+                self.agent_reply(producer, middle, 1)
+            for key in ("run_id", "conversation_id"):
+                with self.changed_binding(producer, **{key: str(uuid.uuid4())}):
+                    self.agent_reply(producer, middle, 1)
+            self.desk_sample(spec, "Changes requested", "Awaiting reply")
+            self.agent_reply(producer, middle, 1, error=None)
+            revised = self.desk_sample(spec, "Changes requested", "Ready", action=3)
+            self.assertEqual(revised["replyCode"], 1)
+        with self.supervisor():
+            self.agent_reply(producer, middle, 1, error=None)
+            self.agent_reply(producer, middle, 2)
+            self.agent_reply(reviewer, middle, 1)
+            same = self.desk_sample(spec, "Changes requested", "Ready", action=3)
+            self.assertEqual(same["page"], revised["page"])
+            final_pending, final = self.desk_offer(spec, same, 3)
+            last = self.loop_send(reviewer, final_pending, final)
+            self.assertEqual(len({first, middle, last}), 3)
+            final_sent = self.desk_sample(spec, "Changes requested", "Ready", "Awaiting reply")
+            self.assertIsNone(final_sent.get("replyCode"))
+            self.agent_reply(producer, middle, 1)
+            self.agent_reply(producer, last, 1)
+            self.agent_reply(reviewer, first, 1)
+            self.agent_reply(reviewer, last, 1, error=None)
+            approved = self.desk_sample(spec, "Changes requested", "Ready", "Approved")
+            self.assertEqual(approved["replyCode"], 1)
+            self.assertEqual(approved["last"], dict(token=last, recipient="primary", outcome="accepted"))
+
+        def terminal_bytes(request):
+            return b"\x1b[200~" + request["text"].encode() + b"\x1b[201~\r"
+
+        self.assertEqual(log.read_bytes(), terminal_bytes(review) + terminal_bytes(final))
+        self.assertEqual(other.read_bytes(), terminal_bytes(revision))
+        capture = os.environ.get("ZERUS_DESK_CAPTURE")
+        if capture:
+            stages = dict(ready=ready, reviewPending=review_pending, reviewSent=review_sent, changes=changes,
+                          revisionPending=revision_pending, revisionSent=revision_sent, revised=revised,
+                          finalPending=final_pending, finalSent=final_sent, approved=approved)
+            with open(capture, "x") as f:
+                json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 
     def interrupt_source(self, *, grant=True):
         self.env["XDG_RUNTIME_DIR"] = str(self.root)

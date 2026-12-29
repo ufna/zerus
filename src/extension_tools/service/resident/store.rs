@@ -59,6 +59,7 @@ fn connect(root: &Path) -> Result<Store> {
 fn journal(entry: &Entry, review: &super::Review) -> Result<Vec<u8>> {
     match &entry.launch {
         Some(launch) => serde_json::to_vec(&(review, launch)),
+        None if entry.pair.is_some() => serde_json::to_vec(&(review, &entry.pair)),
         None if entry.grants.reply => {
             serde_json::to_vec(&(review, entry.reply_launch().ok_or("store")?))
         }
@@ -348,9 +349,10 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| "reply")?;
-        let (review, _): (super::Review, String) =
+        let (review, _): (super::Review, serde::de::IgnoredAny) =
             serde_json::from_slice(&bytes).map_err(|_| "reply")?;
         let offer = super::Offer {
+            recipient: entry.slot(),
             token,
             text: review.text,
             start: None,

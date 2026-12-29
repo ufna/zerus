@@ -235,11 +235,20 @@ the guest knows which codes mean approval or a request for changes. The
 operator still relays feedback to the producer, checks the revised work
 and confirms the next message.
 
-The remaining local test is a round trip between two independently pinned
-recipients. The guest must request a revision from one and a second check
-from the other, while retaining explicit native review and refusing late
-reports. Test a second workflow on the same host before adding remote
-execution. Keep role names, attempt counters and routing policy in guests.
+[Revision desk](../examples/revision-desk) tests two separately granted
+local recipients. The installation pins both original agent processes and
+supervisors. Each action selects a slot and needs its own native decision.
+A read-only observer can never fill either slot. The guest uses three
+requests for review, revision and a final check. The host knows only
+which slot can answer the current request. The operator still shares
+the comments and checks the actual revision.
+
+Before adding remote execution, repeat a different workflow against
+the same host and test an explicit handoff of the work itself. Identify
+the exact artifact that a person wants to share and bind it to one
+recipient. A status sample, message receipt or numeric reply cannot prove
+which revision was reviewed. Keep role names, retry limits, task state and
+the choice of next participant in guests.
 
 ### Operations to prove
 
@@ -253,7 +262,8 @@ clients demonstrate a shared need.
 | Order | Request | Admission and evidence |
 | --- | --- | --- |
 | Trial | Observe a session | Explicit read scope, selected conversation and run, redacted state, cursor and gap signal. No transcript by default. |
-| Linux trial | Observe a set | `session.observe.set/1` adds up to three explicitly selected runs. Only the primary can receive a reviewed message. |
+| Linux trial | Observe a set | `session.observe.set/1` adds up to three read-only runs within a total of four. It never grants delivery. |
+| Linux trial | Select one destination | [`session.send.secondary.review/1`](resident-services.md#choose-between-two-recipients) adds a separate second recipient. Both launches must remain current. |
 | Linux trial | Receive a result | [`session.reply/1`](resident-services.md#receive-one-reply-to-a-reviewed-message) binds one code to a submitted request and the original local agent process tree. |
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |
 | Linux trial | Start a session | `session.start.review/1` permits a reviewed blank local Codex in the source folder and account. The host shows the observed session name or an unresolved outcome. |

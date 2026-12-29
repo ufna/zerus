@@ -88,6 +88,12 @@ struct Entry {
     status: String,
     #[serde(
         default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    secondary: Option<Observation>,
+    #[serde(
+        default,
         deserialize_with = "present_watch",
         skip_serializing_if = "Option::is_none"
     )]
@@ -184,6 +190,25 @@ struct Observation {
     status: String,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Recipient {
+    Primary,
+    Secondary,
+}
+
+// Only a string can select a destination. In particular, do not accept a
+// tagged JSON object, an index or a null standing in for a missing selector.
+fn recipient<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<Recipient>, D::Error> {
+    match String::deserialize(value)?.as_str() {
+        "primary" => Ok(Some(Recipient::Primary)),
+        "secondary" => Ok(Some(Recipient::Secondary)),
+        _ => Err(serde::de::Error::custom("invalid recipient")),
+    }
+}
+
 fn present_watch<'de, D: serde::Deserializer<'de>>(
     value: D,
 ) -> std::result::Result<Option<Vec<Observation>>, D::Error> {
@@ -202,6 +227,12 @@ fn present_watch<'de, D: serde::Deserializer<'de>>(
 struct Proposal {
     text: String,
     token: String,
+    #[serde(
+        default,
+        deserialize_with = "recipient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    recipient: Option<Recipient>,
     #[serde(
         default,
         deserialize_with = "present_object",
@@ -377,6 +408,12 @@ struct Receipt {
     outcome: String,
     #[serde(
         default,
+        deserialize_with = "recipient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    recipient: Option<Recipient>,
+    #[serde(
+        default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
@@ -538,6 +575,7 @@ impl Follow {
                 if entry.pending.is_some()
                     || entry.admitted
                     || !created.valid()
+                    || created.recipient.is_some()
                     || last.start.is_some()
                     || last.token == created.token
                 {
@@ -587,8 +625,20 @@ impl Follow {
 
 impl Entry {
     fn valid_reply(&self) -> bool {
+        let dual = self.secondary.is_some();
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.recipient.is_some() != dual)
+            || self
+                .last
+                .as_ref()
+                .is_some_and(|r| r.recipient.is_some() != dual)
+        {
+            return false;
+        }
         let Some(granted) = self.reply else {
-            return self.reply_code.is_none();
+            return !dual && self.reply_code.is_none();
         };
         granted
             && self.follow.is_none()
@@ -615,8 +665,16 @@ impl Entry {
         self.watch.iter().flatten().map(|item| &item.target)
     }
 
-    fn valid_watch(&self, watch: &[Observation]) -> bool {
+    fn secondary_target(&self) -> Option<&Target> {
+        self.secondary.as_ref().map(|item| &item.target)
+    }
+
+    fn valid_scope(&self) -> bool {
+        if self.secondary.is_none() && self.watch.is_none() {
+            return true;
+        }
         if self.follow.is_some()
+            || (self.secondary.is_some() && self.watch.as_ref().is_some_and(|w| w.len() > 2))
             || self
                 .pending
                 .as_ref()
@@ -628,9 +686,10 @@ impl Entry {
         {
             return false;
         }
+        let mut others = self.secondary.iter().chain(self.watch.iter().flatten());
         let mut seen = Vec::<&Target>::new();
         std::iter::once(&self.target)
-            .chain(self.watch_targets())
+            .chain(others.clone().map(|item| &item.target))
             .all(|target| {
                 if !target.name.starts_with("codex/")
                     || !target.valid()
@@ -646,7 +705,7 @@ impl Entry {
                 seen.push(target);
                 true
             })
-            && watch.iter().all(|item| match self.status.as_str() {
+            && others.all(|item| match self.status.as_str() {
                 "waiting" | "paused" | "fault" => item.status == self.status,
                 _ => matches!(item.status.as_str(), "idle" | "busy" | "offline"),
             })
@@ -689,10 +748,7 @@ impl Entry {
             })
             && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
             && self.valid_reply()
-            && self
-                .watch
-                .as_ref()
-                .is_none_or(|watch| self.valid_watch(watch))
+            && self.valid_scope()
             && [&self.page, &self.tab].into_iter().all(|s| {
                 label(&s.title, 80)
                     && s.rows.len() <= 12
@@ -787,6 +843,7 @@ fn execute(
                     && e.id == entry.id
                     && e.sha256 == entry.sha256
                     && e.target == entry.target
+                    && e.secondary_target() == entry.secondary_target()
                     && e.reply == entry.reply
                     && e.watch_targets().eq(entry.watch_targets())
             })
@@ -845,10 +902,14 @@ fn execute(
         ("start", "idle", Some(start), None) => Review::Start(start, &proposal.text),
         ("approve", "idle", None, None)
             if entry
-                .watch
-                .iter()
-                .flatten()
-                .all(|item| matches!(item.status.as_str(), "idle" | "busy")) =>
+                .secondary
+                .as_ref()
+                .is_none_or(|item| item.status == "idle")
+                && entry
+                    .watch
+                    .iter()
+                    .flatten()
+                    .all(|item| matches!(item.status.as_str(), "idle" | "busy")) =>
         {
             Review::Send(&proposal.text)
         }
@@ -873,6 +934,10 @@ fn execute(
     }
     if let Some(marker) = &proposal.interrupt {
         review["interrupt"] = json!(marker);
+    }
+    if let Some(target) = entry.secondary_target() {
+        review["secondary"] = json!(target);
+        review["recipient"] = json!(proposal.recipient.ok_or("stale")?);
     }
     if entry.watch.is_some() {
         review["watch"] = json!(entry.watch_targets().collect::<Vec<_>>());
@@ -911,7 +976,25 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
             ),
         ]
     };
-    lines.extend(target_lines(render(&source), &entry.target));
+    // Display the actual destination first. Preserve primary/secondary
+    // order on the wire, where the CLI rechecks both identities and the slot.
+    let sending = matches!(review, Review::Send(_));
+    let (selected, other) = match (
+        entry.secondary_target(),
+        entry.pending.as_ref().and_then(|p| p.recipient),
+    ) {
+        (Some(second), Some(Recipient::Secondary)) if sending => (second, Some(&entry.target)),
+        (second, _) => (&entry.target, second),
+    };
+    lines.extend(target_lines(render(&source), selected));
+    if let Some(other) = other {
+        let label = if sending {
+            text!("Other session (no message)")
+        } else {
+            text!("Second session")
+        };
+        lines.extend(target_lines(render(&label), other));
+    }
     if entry.watch.is_some() {
         lines.extend([String::new(), render(&text!("Status only"))]);
         lines.extend(entry.watch_targets().map(|target| target.name.clone()));

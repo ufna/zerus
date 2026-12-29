@@ -118,9 +118,11 @@ pub(super) fn locate(
             // settlement. Only this admitted original can become eligible.
             if entry.admitted
                 && pending.token == token
-                && entry
-                    .reply_launch()
-                    .is_some_and(|pin| origin(&entry.target, pin))
+                && entry.reply_launch().is_some_and(|pin| {
+                    entry
+                        .destination(pending.recipient)
+                        .is_ok_and(|t| origin(t, pin))
+                })
             {
                 return Err("busy");
             }
@@ -150,7 +152,10 @@ fn apply(
     store.get(&entry.pin)?;
     let message = store.accepted_message(&entry, token)?;
     let launch = entry.reply_launch().ok_or("reply")?;
-    if !matches(&message, token) || !origin(&entry.target, launch) {
+    let destination = entry.destination(entry.slot())?;
+    let authenticated =
+        || origin(destination, launch) && (entry.pair.is_none() || entry.current_launch());
+    if !matches(&message, token) || !authenticated() {
         return Err("reply");
     }
     if let Some(previous) = &entry.response {
@@ -170,7 +175,7 @@ fn apply(
     if store.active().ok_or("paused")? != epoch {
         return Err("stale");
     }
-    if !origin(&entry.target, launch) {
+    if !authenticated() {
         return Err("reply");
     }
     // A concurrent revoke invalidates the old body. Private state, views

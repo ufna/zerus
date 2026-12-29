@@ -1,8 +1,8 @@
 //! A local service sees only status codes, an event and its own bytes.
-//! It cannot reach session APIs, choose a recipient, or confirm an effect.
+//! It cannot reach session APIs, supply a session identity, or confirm an effect.
 use super::{
     now,
-    protocol::{self, Event, Output, Result},
+    protocol::{self, Event, Output, Recipient, Result},
     verified,
 };
 use crate::state::resident::{self as native, Target};
@@ -30,30 +30,35 @@ use store::Store;
 
 /// Only the original helper with a confirmed and durably reserved proposal
 /// can enter the native extension writer.
-pub(crate) struct Admission(Vec<(Target, u8)>, Option<String>);
+pub(crate) struct Admission(Vec<(Target, u8, Option<String>)>, Option<String>);
 
 impl Admission {
     // Keep the sampled context with the original writer, including while
     // it waits for the state lock. No observer is a fallback destination.
     fn for_entry(entry: &Entry) -> Self {
-        Self(
+        let mut context = Vec::new();
+        if let (Some(pair), Some(secondary)) = (&entry.pair, &entry.grants.secondary) {
+            // The chosen run is checked by the writer. Check its counterpart
+            // under the same lock, even on a secondary-to-primary handoff.
+            if entry.slot() == Some(Recipient::Secondary) {
+                context.push((entry.target.clone(), 1, Some(pair.primary.clone())));
+            } else {
+                context.push((secondary.clone(), 1, Some(pair.secondary.clone())));
+            }
+        }
+        context.extend(
             entry
-                .grants
-                .watch
-                .iter()
-                .flatten()
-                .cloned()
-                .zip(entry.observations.iter().copied())
-                .collect(),
-            entry.reply_launch().map(str::to_owned),
-        )
+                .observers()
+                .map(|(target, status)| (target.clone(), status, None)),
+        );
+        Self(context, entry.reply_launch().map(str::to_owned))
     }
 
     pub(crate) fn reply_launch(&self) -> Option<&str> {
         self.1.as_deref()
     }
 
-    pub(crate) fn observers(&self) -> &[(Target, u8)] {
+    pub(crate) fn observers(&self) -> &[(Target, u8, Option<String>)] {
         &self.0
     }
 }
@@ -81,6 +86,13 @@ struct Grants {
         skip_serializing_if = "std::ops::Not::not"
     )]
     reply: bool,
+    #[serde(
+        rename = "session.send.secondary.review/1",
+        default,
+        deserialize_with = "watch::secondary",
+        skip_serializing_if = "Option::is_none"
+    )]
+    secondary: Option<Target>,
     #[serde(
         rename = "session.start.review/1",
         default,
@@ -123,9 +135,13 @@ struct Grants {
 impl Grants {
     fn valid(&self) -> bool {
         self.observe
+            && (self.secondary.is_none() || self.reply)
             && (!self.reply || (self.review && !self.start && !self.interrupt))
             && self.watch.as_ref().is_none_or(|targets| {
-                !self.start && !self.interrupt && (1..=watch::MAX_EXTRA).contains(&targets.len())
+                !self.start
+                    && !self.interrupt
+                    && !targets.is_empty()
+                    && targets.len() + usize::from(self.secondary.is_some()) <= watch::MAX_EXTRA
             })
             && (!(self.follow || self.worktree) || self.start)
             && (!self.message || self.follow)
@@ -158,6 +174,12 @@ fn named<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Offer {
+    #[serde(
+        default,
+        deserialize_with = "protocol::recipient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    recipient: Option<Recipient>,
     token: Uuid,
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,6 +191,18 @@ struct Offer {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Review {
+    #[serde(
+        default,
+        deserialize_with = "protocol::recipient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    recipient: Option<Recipient>,
+    #[serde(
+        default,
+        deserialize_with = "watch::secondary",
+        skip_serializing_if = "Option::is_none"
+    )]
+    secondary: Option<Target>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reply: bool,
     id: String,
@@ -199,6 +233,12 @@ enum Outcome {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
+    #[serde(
+        default,
+        deserialize_with = "protocol::recipient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    recipient: Option<Recipient>,
     token: Uuid,
     outcome: Outcome,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -219,6 +259,8 @@ struct Entry {
     pin: Pin,
     target: Target,
     grants: Grants,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pair: Option<watch::Pair>,
     enabled: bool,
     epoch: String,
     cursor: u32,
@@ -263,6 +305,7 @@ enum Request {
     },
     Approve {
         pin: Pin,
+        #[serde(deserialize_with = "named")]
         review: Review,
     },
     Interrupt {
@@ -424,8 +467,11 @@ impl Entry {
                 view["replyCode"] = json!(response.code);
             }
         }
-        if let Some(targets) = &self.grants.watch {
-            view["watch"] = Value::Array(targets.iter().zip(&self.observations).map(|(target, &code)| {
+        if let Some(secondary) = &self.grants.secondary {
+            view["secondary"] = json!({"target":secondary,"status":self.status(active,u32::from(self.observations[0]))});
+        }
+        if self.grants.watch.is_some() {
+            view["watch"] = Value::Array(self.observers().map(|(target, code)| {
                 json!({"target":target, "status":self.status(active, u32::from(code))})
             }).collect());
         }
@@ -462,6 +508,8 @@ impl Entry {
 
     fn review_for(&self, offer: &Offer) -> Review {
         Review {
+            recipient: offer.recipient,
+            secondary: self.grants.secondary.clone(),
             reply: self.grants.reply,
             id: self.id.clone(),
             sha256: self.sha256.clone(),
@@ -479,6 +527,7 @@ impl Entry {
             if !valid_message(&intent.text)
                 || !allow_offer
                 || self.pending.is_some()
+                || intent.recipient.is_some() != self.grants.secondary.is_some()
                 || match intent.kind {
                     protocol::Kind::Send => {
                         !self.send_allowed()
@@ -529,10 +578,12 @@ impl Entry {
             let mut text = intent.text;
             if self.grants.reply {
                 text = reply::prompt(text, token)?;
-                let launch = native::reply_launch(&self.target).ok_or("target")?;
+                let launch =
+                    native::reply_launch(self.destination(intent.recipient)?).ok_or("target")?;
                 self.reply_binding = Some(reply::Binding::new(launch, &text));
             }
             Some(Offer {
+                recipient: intent.recipient,
                 token,
                 start,
                 interrupt,
@@ -570,7 +621,10 @@ fn install(
     {
         return Err("grant");
     }
-    if native::observe(&target)? == 3 || watch::sample(&grants).contains(&3) {
+    let pair = watch::Pair::capture(&target, &grants)?;
+    if native::observe(&target)? == 3
+        || watch::extras(&grants).any(|t| !matches!(native::observe(t), Ok(1 | 2)))
+    {
         return Err("target");
     }
     let bytes = super::module_bytes(module, &sha256)?;
@@ -587,7 +641,8 @@ fn install(
             revision: 1,
         },
         target,
-        observations: vec![0; grants.watch.as_ref().map_or(0, Vec::len)],
+        observations: vec![0; watch::extras(&grants).count()],
+        pair,
         grants,
         enabled: true,
         epoch: String::new(),
@@ -606,7 +661,7 @@ fn install(
         spent_turn: None,
         fault: false,
     };
-    if native::observe(&entry.target)? == 3 || watch::sample(&entry.grants).contains(&3) {
+    if entry.primary_status() == 3 || entry.sample_others().contains(&3) {
         return Err("target");
     }
     Store::install(root, &entry, &bytes)
@@ -621,7 +676,7 @@ fn invoke(
 ) -> Result<()> {
     let module = store.module(original)?;
     let event = match event {
-        Event::Status(status) if entry.grants.watch.is_some() => {
+        Event::Status(status) if !entry.observations.is_empty() => {
             let mut statuses = vec![status as u8];
             statuses.extend(&entry.observations);
             Event::Snapshot(statuses)
@@ -648,7 +703,7 @@ fn check_send(store: &Store, s: &Entry, review: &Review) -> Result<()> {
         || review.start.is_some()
         || review.interrupt.is_some()
         || !s.send_allowed()
-        || (s.grants.watch.is_some() && !watch::available(s))
+        || (!s.observations.is_empty() && !watch::available(s))
         || !store.running(s)
         || s.observed != 1
         || s.review()? != *review
@@ -666,10 +721,7 @@ fn send_with_confirmation(
     reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
 ) -> Result<()> {
     check_send(store, s, &review)?;
-    if native::observe(&s.target)? != 1
-        || watch::sample(&s.grants) != s.observations
-        || (s.grants.reply && native::reply_launch(&s.target).as_deref() != s.reply_launch())
-    {
+    if s.primary_status() != 1 || s.sample_others() != s.observations || !s.current_launch() {
         // A mismatch observed by the approval helper consumes a set
         // proposal even if both runs recover before the next periodic poll.
         if s.grants.watch.is_some() || s.grants.reply {
@@ -705,7 +757,12 @@ fn deliver(
     let permit = Admission::for_entry(s);
     let sent = match &review.interrupt {
         Some(turn) => native::interrupt(&permit, &s.target, review.token, turn),
-        None => native::submit(&permit, &s.target, review.token, &review.text),
+        None => native::submit(
+            &permit,
+            s.destination(review.recipient)?,
+            review.token,
+            &review.text,
+        ),
     };
     match sent {
         Ok(()) => store.accept(&next).map_err(|_| "unknown")?,
@@ -755,6 +812,7 @@ fn finish_with_session(
         next.reply_binding = None;
     }
     next.last = Some(Receipt {
+        recipient: s.slot(),
         token,
         outcome,
         interrupt,
@@ -800,7 +858,7 @@ fn outcome(store: &Store, s: &Entry) -> Result<Outcome> {
         Some(false)
             if match &p.interrupt {
                 Some(turn) => native::interrupted(&s.target, p.token, turn),
-                None => native::submitted(&s.target, p.token, &p.text),
+                None => native::submitted(s.destination(p.recipient)?, p.token, &p.text),
             } =>
         {
             Ok(Outcome::Accepted)

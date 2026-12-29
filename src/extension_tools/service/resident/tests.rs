@@ -18,7 +18,9 @@ fn initial() -> Entry {
             run_id: Uuid::new_v4().to_string(),
             conversation_id: Uuid::new_v4().to_string(),
         },
+        pair: None,
         grants: Grants {
+            secondary: None,
             reply: false,
             watch: None,
             observe: true,
@@ -56,6 +58,7 @@ fn open(path: &Path) -> Store {
 fn propose(entry: &mut Entry, message: &str) -> Result<()> {
     let mut output = entry.output.clone();
     output.intent = Some(protocol::Intent {
+        recipient: None,
         kind: protocol::Kind::Send,
         text: message.into(),
     });
@@ -142,6 +145,7 @@ fn valid_text_needs_a_current_grant_and_a_known_previous_result() {
     assert_eq!(propose(&mut s, "Review"), Err("grant"));
     s.grants.review = true;
     s.last = Some(Receipt {
+        recipient: None,
         interrupt: None,
         worktree: None,
         start: false,
@@ -236,6 +240,7 @@ fn followed(message: Option<follow::Message>) -> Entry {
     entry.target = initial().target;
     entry.target.name = format!("codex/project/service-{token}");
     entry.last = Some(Receipt {
+        recipient: None,
         interrupt: None,
         worktree: None,
         token,
@@ -269,6 +274,7 @@ fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
     ] {
         let mut output = entry.output.clone();
         output.intent = Some(protocol::Intent {
+            recipient: None,
             kind,
             text: "A new task".into(),
         });
@@ -298,6 +304,7 @@ fn interrupt_proposal() -> Entry {
     let turn = "1793000000.5".to_owned();
     entry.turn = Some(turn.clone());
     entry.pending = Some(Offer {
+        recipient: None,
         token: Uuid::new_v4(),
         text: "Change direction".into(),
         start: None,
@@ -312,6 +319,7 @@ fn session_activity_alone_cannot_authorize_an_interrupt() {
     let mut entry = initial();
     let mut output = entry.output.clone();
     output.intent = Some(protocol::Intent {
+        recipient: None,
         kind: protocol::Kind::Interrupt,
         text: "Change direction".into(),
     });
@@ -401,6 +409,7 @@ fn a_message_for_the_new_run_needs_named_rights_and_an_explicit_idle_action() {
     let mut child = followed(Some(follow::Message::Available));
     let mut output = child.output.clone();
     output.intent = Some(protocol::Intent {
+        recipient: None,
         kind: protocol::Kind::Send,
         text: "Review".into(),
     });
@@ -449,6 +458,10 @@ fn every_message_outcome_consumes_the_opportunity_and_preserves_launch_evidence(
             json!({"state":"active","message":true,"creation":creation})
         );
         assert_eq!(reply["last"], json!({"outcome":result,"token":token}));
+        let mut malformed = json!(entry);
+        malformed["follow"]["active"]["message"]["spent"]["recipient"] = json!("primary");
+        let invalid: Entry = serde_json::from_value(malformed).unwrap();
+        assert_eq!(invalid.validate(), Err("store"));
         assert!(entry.following() && !entry.send_allowed());
         assert_eq!(propose(&mut entry, "Again"), Err("grant"));
         entry.last.as_mut().unwrap().token =
@@ -497,6 +510,7 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
     waiting.launch = None;
     waiting.admitted = false;
     waiting.last = Some(Receipt {
+        recipient: None,
         interrupt: None,
         worktree: None,
         token,
@@ -506,6 +520,15 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
     });
     assert!(waiting.validate().is_ok());
     assert_eq!(waiting.view(None)["follow"], json!({"state":"waiting"}));
+    for (field, value) in [
+        ("recipient", json!("primary")),
+        ("secondary", json!(target)),
+    ] {
+        let mut malformed = json!(waiting);
+        malformed["follow"]["candidate"]["review"][field] = value;
+        let invalid: Entry = serde_json::from_value(malformed).unwrap();
+        assert_eq!(invalid.validate(), Err("store"));
+    }
     let mut corrupted = waiting.clone();
     corrupted.last.as_mut().unwrap().token = Uuid::new_v4();
     assert_eq!(corrupted.validate(), Err("store"));
@@ -612,7 +635,7 @@ fn observation_grant_is_ordered_named_and_distinct_from_the_recipient() {
     let peers = parsed.watch.unwrap();
     assert_eq!(
         Admission::for_entry(&entry).observers(),
-        &[(peers[0].clone(), 2), (peers[1].clone(), 1)]
+        &[(peers[0].clone(), 2, None), (peers[1].clone(), 1, None)]
     );
     assert!(Admission::for_entry(&initial()).observers().is_empty());
     let mut bad = raw.clone();
@@ -670,6 +693,7 @@ fn a_status_set_cannot_route_messages_or_generate_them_without_an_action() {
     assert_eq!(entry.view(Some("other"))["watch"][0]["status"], "waiting");
     let mut offer = entry.output.clone();
     offer.intent = Some(protocol::Intent {
+        recipient: None,
         kind: protocol::Kind::Send,
         text: "Review".into(),
     });
@@ -728,6 +752,7 @@ fn replies_need_a_reviewed_message_and_its_original_accepted_journal_row() {
     }
     let mut output = entry.output.clone();
     output.intent = Some(protocol::Intent {
+        recipient: None,
         kind: protocol::Kind::Send,
         text: "Review".into(),
     });
@@ -736,6 +761,7 @@ fn replies_need_a_reviewed_message_and_its_original_accepted_journal_row() {
     let token = Uuid::new_v4();
     let text = reply::prompt("Review".into(), token).unwrap();
     entry.pending = Some(Offer {
+        recipient: None,
         token,
         text: text.clone(),
         start: None,
@@ -792,3 +818,5 @@ fn replies_need_a_reviewed_message_and_its_original_accepted_journal_row() {
         assert!(store.accepted_message(&other, token).is_err());
     }
 }
+
+mod recipients;
