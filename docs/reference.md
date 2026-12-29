@@ -3327,8 +3327,13 @@ Its input is an object containing `request_id` (the read transport UUID),
 label, not a route to its current holder; this command never follows a rename.
 The request's machine and durable session binding must match the original.
 The native digest is the unchanged producer digest: SHA-256 of the exact stdin
-bytes for terminal sends, or of the compact JSON `[original_name, request]` for
-DeepSeek and OpenCode. It is distinct from a phone's canonical intent digest.
+bytes at terminal admission, or of the compact JSON `[original_name, request]`
+for DeepSeek and OpenCode. A proven agent caller can cause the CLI to wrap
+the text in its sender envelope and serialize the request again before
+terminal admission. In that case hashing the initial shell input will miss
+the receipt. The envelope alone authenticates no sender. Verify the pinned
+wait, producer run and delivery request as well. This digest is distinct
+from a phone's canonical intent digest.
 OpenCode proof requires the original provider-valid `msg_` message ID; missing,
 malformed or unsupported native IDs remain unknown and are never exposed as delivery evidence.
 

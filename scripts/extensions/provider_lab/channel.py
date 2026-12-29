@@ -3,6 +3,7 @@
 from hashlib import sha256
 import importlib.util
 import json
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -18,6 +19,8 @@ if __name__ != "__main__":
         from lab import EFFECTS
 
 MAX_BYTES = 4096
+VIEW_BYTES = 65536
+METHODS = ("view", "command", "outcome", "migrate")
 MAX_CALLS = 4
 SECONDS = 5
 
@@ -37,14 +40,14 @@ def _reject_float(_):
     raise ProtocolError("integer values only")
 
 
-def _send(pipe, payload):
+def _send(pipe, payload, limit=MAX_BYTES):
     raw = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
-    if len(raw) > MAX_BYTES:
+    if len(raw) > limit:
         raise ProtocolError("frame size")
     pipe.sendall(len(raw).to_bytes(4, "big") + raw)
 
 
-def _receive(pipe, deadline=None):
+def _receive(pipe, deadline=None, limit=MAX_BYTES):
     def exact(n):
         data = bytearray()
         while len(data) < n:
@@ -60,7 +63,7 @@ def _receive(pipe, deadline=None):
         return data
 
     n = int.from_bytes(exact(4), "big")
-    if not 0 < n <= MAX_BYTES:
+    if not 0 < n <= limit:
         raise ProtocolError("frame size")
     try:
         msg = json.loads(exact(n).decode(), object_pairs_hook=_unique,
@@ -73,13 +76,31 @@ def _receive(pipe, deadline=None):
 
 
 def _serve():
+    if os.name == "posix":
+        import fcntl
+        # Held until process exit, including if the supervising process dies.
+        state = os.open(".", os.O_RDONLY)
+        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
     # Only the child loads the staged module. No package metadata on this wire.
     spec = importlib.util.spec_from_file_location("fixture", Path(__file__).with_name("fixture.py"))
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
     with socket.socket(fileno=0) as pipe:
         while True:
-            token = _receive(pipe)["step"]
+            frame = _receive(pipe)
+            token = frame["step"]
+            if "method" in frame:
+                # UI and lifecycle calls run without a host operation port.
+                method = frame["method"]
+                if method not in METHODS:
+                    raise ProtocolError("method")
+                version = getattr(fixture, "API", {}).get(method)
+                if type(version) is not int or version != 1 or not callable(getattr(fixture, method, None)):
+                    _send(pipe, {"step": token, "unsupported": method})
+                    continue
+                report = getattr(fixture, method)(Path("checkpoint"), frame["event"])
+                _send(pipe, {"step": token, "done": report}, VIEW_BYTES)
+                continue
 
             def call(request):
                 _send(pipe, {"step": token, "call": request})
@@ -131,14 +152,14 @@ def _step(pipe, dispatch, effects):
 class Worker:
     """One child per installation. The parent chooses the grant before spawn."""
 
-    def __init__(self, host, root, generation, fixture, isolate):
+    def __init__(self, host, root, generation, fixture, isolate, *, state_dir=None):
         with fixture.open("rb") as source:
             program = source.read(65537)
         grant = host.active(generation)
         if not grant or len(program) > 65536 or sha256(program).hexdigest() != grant["digest"]:
             raise ProtocolError("unapproved fixture")
         self.generation = generation
-        state = root.resolve() / generation
+        state = root.resolve() / generation if state_dir is None else state_dir
         state.mkdir(mode=0o700, exist_ok=True)
         if state.is_symlink() or not state.is_dir():
             raise ProtocolError("state directory")
@@ -163,6 +184,26 @@ class Worker:
             if not host.active(self.generation):
                 raise ProtocolError("inactive installation")
             return _step(self.pipe, host.connect(self.generation), effects)
+        except BaseException:
+            self.close()
+            raise
+
+    def invoke(self, host, method, event):
+        """One pure protocol round trip. A callback frame is never dispatched."""
+        try:
+            if method not in METHODS or not host.active(self.generation):
+                raise ProtocolError("inactive or invalid method")
+            token = secrets.token_hex(16)
+            deadline = time.monotonic() + SECONDS
+            self.pipe.settimeout(SECONDS)
+            _send(self.pipe, {"step": token, "method": method, "event": event})
+            frame = _receive(self.pipe, deadline, VIEW_BYTES)
+            if frame == {"step": token, "unsupported": method}:
+                raise ProtocolError(f"unsupported {method}/1")
+            if (set(frame) != {"step", "done"} or frame["step"] != token
+                    or type(frame["done"]) is not dict or not host.active(self.generation)):
+                raise ProtocolError("invalid or expired response")
+            return frame["done"]
         except BaseException:
             self.close()
             raise

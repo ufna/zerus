@@ -26,7 +26,7 @@ export type MenuEntry =
   | { separator: true }
   | { heading: string };
 
-export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "account-priority" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "boards" | "services" | "settings";
+export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "account-priority" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "boards" | "services" | "providers" | "settings";
 export type NativeStateFilter = "all" | "attention" | "active" | "paused" | "archived";
 export type StateFilter = NativeStateFilter | "background";
 // Package views live in this window. Startup and the native priority hint

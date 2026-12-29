@@ -19,7 +19,9 @@ def digest(path):
 
 
 def host_hashes():
-    return {Path(m.__file__).name: digest(m.__file__) for m in (lab, channel)}
+    base = Path(__file__).parent
+    return {f.name: digest(f) for f in sorted(base.glob("*.py"))
+            if not f.name.startswith("test_") and f.stem not in ("cedar", "tide", "trial")}
 
 
 def require(ok, message):

@@ -1,0 +1,187 @@
+"""Host-rendered local views and single-use commands for trusted trial modules."""
+
+import hashlib
+import json
+import re
+import time
+
+if __package__:
+    from .channel import ProtocolError
+    from .lab import opaque, valid_id
+else:
+    from channel import ProtocolError
+    from lab import opaque, valid_id
+
+
+def _check(value):
+    if not value:
+        raise ProtocolError("invalid view protocol")
+
+
+def _text(value, label=True):
+    _check(isinstance(value, str))
+    if label:
+        _check(1 <= len(value) <= 96 and value.strip() == value)
+    else:
+        _check(len(value) <= 256)
+    _check(not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200b-\u200f"
+                         r"\u2028-\u202e\u2060-\u206f\ufeff]", value))
+
+
+def validate(view):
+    _check(type(view) is dict)
+    fields = {"revision", "title", "rows", "actions"}
+    _check(set(view) in (fields, fields | {"graph"}))
+    _check(type(view["revision"]) is int and 0 < view["revision"] < 2**53)
+    _text(view["title"])
+    rows, actions = view["rows"], view["actions"]
+    _check(type(rows) is list and len(rows) <= 12)
+    for row in rows:
+        _check(type(row) is dict and set(row) == {"label", "value"})
+        _text(row["label"])
+        _text(row["value"], False)
+    _check(type(actions) is list and len(actions) <= 8)
+    ids = set()
+    for item in actions:
+        _check(type(item) is dict and set(item) in ({"id", "label"}, {"id", "label", "input"}))
+        _check(valid_id(item["id"]) and item["id"] not in ids)
+        ids.add(item["id"])
+        _text(item["label"])
+        if "input" in item:
+            _text(item["input"])
+    if "graph" in view:
+        nodes = view["graph"]
+        _check(type(nodes) is list and 1 <= len(nodes) <= 12)
+        graph = {}
+        for node in nodes:
+            _check(type(node) is dict and set(node) == {"id", "label", "after"})
+            _text(node["label"])
+            _check(valid_id(node["id"]) and node["id"] not in graph)
+            deps = node["after"]
+            _check(type(deps) is list and len(deps) < len(nodes) and all(map(valid_id, deps)))
+            _check(len(set(deps)) == len(deps))
+            graph[node["id"]] = set(deps)
+        while graph:
+            ready = {node for node, deps in graph.items() if not deps}
+            _check(ready)
+            graph = {node: deps - ready for node, deps in graph.items() if node not in ready}
+    return hashlib.sha256(json.dumps(view, sort_keys=True).encode()).hexdigest()
+
+
+def _token(key):
+    _check(isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key))
+
+
+class Views:
+    """One serialized gateway. Retain 64 offers and 256 command receipts."""
+
+    def __init__(self, sdk, project, providers):
+        _check(1 <= len(providers) <= 4 and len(set(providers)) == len(providers))
+        for name in providers:
+            _check(len(name) <= 64 and re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+", name))
+        self.sdk, self.project, self.names = sdk, project, tuple(providers)
+        self.db = sdk.host.db
+        self.db.execute("""CREATE TABLE IF NOT EXISTS view_tickets(
+            token TEXT PRIMARY KEY, activation TEXT, surface TEXT, selection TEXT,
+            digest TEXT, expires INTEGER, status TEXT)""")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS command_in_flight "
+                        "ON view_tickets(activation) WHERE status='unknown'")
+
+    def _pending(self, activation):
+        return self.sdk.host.row("SELECT surface,selection,token FROM view_tickets WHERE "
+                                 "activation=? AND status='unknown'", activation)
+
+    def _prune(self):
+        # Never evict an undecided receipt or a currently actionable offer.
+        self.db.execute("DELETE FROM view_tickets WHERE rowid IN (SELECT rowid FROM "
+                        "view_tickets WHERE status IS NOT NULL AND status!='unknown' "
+                        "ORDER BY rowid DESC LIMIT -1 OFFSET 256)")
+
+    def _active(self, name):
+        token = self.sdk.current(name, self.project)
+        if token and self.sdk.active(token):
+            return token
+        return None
+
+    def request(self, req):
+        _check(type(req) is dict)
+        if req == {"op": "list"}:
+            return {"providers": [name for name in self.names if self._active(name)]}
+        base = {"op", "provider", "surface", "selection"}
+        _check(base <= set(req) and req["provider"] in self.names)
+        activation = self._active(req["provider"])
+        surface, selection = req["surface"], req["selection"]
+        if surface == "tab":
+            _token(selection)
+        else:
+            _check(surface == "page" and selection is None)
+        context = {"surface": surface, "selection": selection}
+        if req["op"] == "view":
+            _check(activation and set(req) == base)
+            view = self.sdk.invoke(activation, "view", context)
+            digest = validate(view)
+            token = opaque()
+            with self.db:
+                self.db.execute("UPDATE view_tickets SET status='stale' WHERE status IS NULL AND "
+                                "activation=? AND surface=?", (activation, surface))
+                self.db.execute("INSERT INTO view_tickets VALUES(?,?,?,?,?,?,NULL)",
+                                (token, activation, surface, selection, digest, int(time.time()) + 600))
+                self.db.execute("UPDATE view_tickets SET status='stale' WHERE rowid IN (SELECT rowid FROM "
+                                "view_tickets WHERE status IS NULL ORDER BY rowid DESC LIMIT -1 OFFSET 64)")
+                self._prune()
+            response = {"view": view, "token": token}
+            pending = self._pending(activation)
+            if pending:
+                response["unresolved"] = dict(pending)
+            return response
+        _check("token" in req)
+        key = req["token"]
+        _token(key)
+        ticket = self.sdk.host.row("SELECT * FROM view_tickets WHERE token=? AND activation=? "
+                                   "AND surface=? AND selection IS ?", key, activation, surface, selection)
+        if req["op"] == "outcome":
+            _check(set(req) == base | {"token"})
+            if not ticket:
+                return {"status": "unknown"}
+            if ticket["status"] is None:
+                # Outcome raced or preceded admission. Retire this exact offer so
+                # no delayed command can run after we return a definitive answer.
+                with self.db:
+                    changed = self.db.execute("UPDATE view_tickets SET status='stale' "
+                                              "WHERE token=? AND status IS NULL", (key,))
+                    self._prune()
+                return {"status": "stale" if changed.rowcount else "unknown"}
+            if ticket["status"] != "unknown":
+                return {"status": ticket["status"]}
+            return self._finish(key, self.sdk.invoke(activation, "outcome", {"request": key}))
+        fields = base | {"token", "id"}
+        _check(req["op"] == "command" and set(req) in (fields, fields | {"value"}))
+        if not ticket or ticket["status"] or ticket["expires"] <= time.time() or self._pending(activation):
+            return {"status": "stale"}
+        view = self.sdk.invoke(activation, "view", context)
+        if validate(view) != ticket["digest"]:
+            return {"status": "stale"}
+        item = next((a for a in view["actions"] if a["id"] == req["id"]), None)
+        _check(item and ("input" in item) == ("value" in req))
+        event = dict(context, revision=view["revision"], request=key, id=item["id"])
+        if "value" in req:
+            _text(req["value"])
+            event["value"] = req["value"]
+        with self.db:
+            # Never grant a second execution, even after losing the first response.
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.sdk.active(activation) or self._pending(activation) or not self.db.execute(
+                    "DELETE FROM view_tickets WHERE token=? AND status IS NULL AND expires>?",
+                    (key, int(time.time()))).rowcount:
+                return {"status": "stale"}
+            self.db.execute("INSERT INTO view_tickets VALUES(?,?,?,?,?,?,'unknown')", tuple(ticket)[:-1])
+        return self._finish(key, self.sdk.invoke(activation, "command", event))
+
+    def _finish(self, key, report):
+        _check(set(report) == {"status"} and report["status"] in
+               ("applied", "refused", "stale", "unknown"))
+        with self.db:
+            self.db.execute("UPDATE view_tickets SET status=? WHERE token=? AND status='unknown'",
+                            (report["status"], key))
+            self._prune()
+        return report
