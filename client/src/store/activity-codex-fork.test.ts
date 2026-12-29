@@ -43,7 +43,26 @@ it.skipIf(!hgs).each([240, 620])("pages %i native parent replies in desktop Acti
     },
   });
   try {
-    writeFileSync(join(sessions, `rollout-${parent}.jsonl`), source + JSON.stringify(reply(count)) + "\n", { mode: 0o600 });
+    // A Windows control console cannot inspect a local session until its
+    // host is staged. Keep both the staged CLI and its marker in this fixture.
+    if (process.platform === "win32") {
+      Object.assign(env, { APPDATA: join(root, "roaming"), LOCALAPPDATA: join(root, "local") });
+      run(["session-host", "install", "--json"]);
+    }
+    const parentFile = join(sessions, `rollout-${parent}.jsonl`);
+    writeFileSync(parentFile, source + JSON.stringify(reply(count)) + "\n", { mode: 0o600, flag: "wx" });
+    if (process.platform === "win32") {
+      // Elevated OpenSSH can create Node's fixture as Administrators. Only
+      // the new synthetic parent needs the owner of a native user rollout.
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+        $ErrorActionPreference = 'Stop'
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl = Get-Acl -LiteralPath $env:FIXTURE_PARENT
+        if ($acl.GetOwner($user.GetType()) -ne $user) {
+          $acl.SetOwner($user)
+          Set-Acl -LiteralPath $env:FIXTURE_PARENT -AclObject $acl
+        }`], { env: { ...env, FIXTURE_PARENT: parentFile }, timeout: 10000 });
+    }
     const base = { thread_id: parent, end_byte_offset: Buffer.byteLength(source), end_ordinal_exclusive: count + 1 };
     writeFileSync(child, log(conversationId, [], base), { mode: 0o600 });
     writeFileSync(join(state, createHash("sha256").update(name).digest("hex") + ".json"),

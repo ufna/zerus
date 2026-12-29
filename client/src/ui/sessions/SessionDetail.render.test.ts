@@ -71,6 +71,7 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
 import * as bridge from "../../bridge";
+import { platform } from "../../store/shortcuts";
 import { App } from "../../App";
 import { receive, activity, processesTarget } from "../../store/session";
 import { processes, processViewKey } from "../../store/processes";
@@ -2044,7 +2045,9 @@ function expectEmpty() {
 
 it("opens a shell's actual folder and copies its launch ID from the untracked header and Details", async () => {
   const name = "sh/sample/tools", key = "name:" + name;
-  const cwd = "/srv/sample/very-long-folder-name-without-whitespace/tools";
+  const cwd = platform === "windows"
+    ? "C:\\sample\\very-long-folder-name-without-whitespace\\tools"
+    : "/srv/sample/very-long-folder-name-without-whitespace/tools";
   const row: ViewRow = { name, project: "sample", title: "Tools", agent: "sh", tracked: false, state: "running",
     status: "untracked", caption: "Not tracked", launch_id: uuid(4321), created: 42, cwd };
   const calls: Array<[string, Record<string, unknown> | undefined]> = [];

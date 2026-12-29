@@ -31,19 +31,19 @@ pub(crate) use team_deliver::{
 };
 
 pub(super) fn policy() -> Option<&'static assignments::Policy> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     if OMIT.with(std::cell::Cell::get) {
         return None;
     }
     Some(&teams::POLICY)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     static OMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn without_assignment_policy<T>(exercise: impl FnOnce() -> T) -> T {
     struct Reset(bool);
     impl Drop for Reset {

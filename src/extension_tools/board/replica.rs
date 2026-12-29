@@ -4,7 +4,6 @@ use super::{issue, Request, Result, PAGE_SIZE};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::fs;
 use zerus_extension_contract::board::{process::Process, Action};
 
 fn storage<E>(_: E) -> Value {
@@ -191,6 +190,7 @@ fn open(name: &str, create: bool) -> Result<Connection> {
     }
     #[cfg(unix)]
     {
+        use std::fs;
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         if create {
             fs::DirBuilder::new()

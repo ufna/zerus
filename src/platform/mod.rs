@@ -33,6 +33,16 @@ pub use windows::*;
 #[cfg(windows)]
 pub(crate) mod windows_rename;
 
+/// Match the CLI's file ownership before creating private storage fixtures.
+/// A Windows OpenSSH test process may otherwise create files owned by the
+/// Administrators group. The tests still run the normal ownership checks.
+#[cfg(test)]
+pub(crate) fn user_tempdir() -> tempfile::TempDir {
+    #[cfg(windows)]
+    own_new_files().unwrap();
+    tempfile::tempdir().unwrap()
+}
+
 /// Start a child of the desktop service (a remote watch, a probe, maintenance).
 /// The service has no console on Windows, so its children start without a
 /// console window there; on Unix they take their turn as other children do.

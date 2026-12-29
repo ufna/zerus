@@ -1486,7 +1486,7 @@ mod tests {
 
     #[test]
     fn a_frontend_binding_is_read_only_in_its_exact_bounded_form() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let images = private_images(dir.path());
         let path = images.join(FRONTEND_BINDING);
         assert_eq!(read_frontend(&images), None);
@@ -1617,7 +1617,7 @@ mod tests {
 
     #[test]
     fn only_a_binder_records_the_app_after_staging_and_any_install_unbinds_first() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let layout = Layout::new(
             &dir.path().join("home").to_string_lossy(),
             &dir.path().join("config"),
@@ -1687,7 +1687,7 @@ mod tests {
 
     #[test]
     fn a_refused_commit_publishes_nothing_and_leaves_no_candidate() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let images = private_images(dir.path());
         let layout = Layout::new(
             &dir.path().join("home").to_string_lossy(),
