@@ -85,7 +85,8 @@ host-rendered views are available in a development entry only.
 The [resident preview](resident-services.md) runs the same guest in the Linux
 background service. The CLI and desktop can install and display a module
 without a host rebuild. One local Codex run supplies a sampled idle, busy or
-offline projection. A restart or review gap produces a fresh snapshot. Each
+offline projection. An optional ordered set adds up to three read-only runs.
+A restart or review gap produces a fresh snapshot. Each
 installation has one current view and at most one proposal. The worker
 coalesces samples and waits for an invocation to finish before admitting
 another. The registry, state, timer, pending review and admission journal
@@ -103,7 +104,7 @@ or access the bundled Tasks or Teams modules.
 Codex with a real desktop background runtime. It can run a second, unrelated
 observer on the same CLI. The terminal fixture and the native dialog tests
 exercise separate boundaries. The [load trial](../tests/test_resident_load.py)
-uses 20,000 saved sessions and one live fixture. Full product replacement,
+uses 20,000 saved sessions and one or two live fixtures. Full product replacement,
 a public installation channel and operational testing on macOS remain open.
 
 Use short Wasm invocations supervised by the native background service.
@@ -217,6 +218,24 @@ turn. The guest receives neither a process handle nor a terminal command.
 The host retains the exact turn marker and submission receipt. Independent
 folder leases still need qualification.
 
+### Test cooperation before expanding control
+
+[Relay desk](../examples/relay-desk) tests two local runs with one possible
+message recipient. The guest owns the roles, handoff, retry policy and
+review decision. The host samples statuses and checks the scope and the
+approved message. A terminal receipt proves submission only. The operator
+still inspects the work and records the outcome. A CLI action alone gives
+no proof of which session produced a result.
+
+The next test is a return path from the original recipient to the guest.
+Bind one bounded result to the installation generation, original request
+and verified run and conversation. Test duplicate, late and foreign reports,
+reassignment, restart and unknown delivery. Only the guest can decide what
+the result means or whether to advance an attempt. Demonstrate a review
+and a revision cycle with an unchanged host before adding remote execution
+or another workflow-specific permission. Keep the existing trial grants
+compatible while testing which operations a second independent guest can reuse.
+
 ### Operations to prove
 
 These constraints apply to future live permissions. Scope every grant
@@ -229,6 +248,8 @@ clients demonstrate a shared need.
 | Order | Request | Admission and evidence |
 | --- | --- | --- |
 | Trial | Observe a session | Explicit read scope, selected conversation and run, redacted state, cursor and gap signal. No transcript by default. |
+| Linux trial | Observe a set | `session.observe.set/1` adds up to three explicitly selected runs. Only the primary can receive a reviewed message. |
+| Next | Receive a result | Prove its origin and correlation with one admitted request. Preserve the outcome across restart without applying a duplicate to the next request. |
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |
 | Linux trial | Start a session | `session.start.review/1` permits a reviewed blank local Codex in the source folder and account. The host shows the observed session name or an unresolved outcome. |
 | Linux trial | Separate checkout | `session.worktree.review/1` requires start and binds every proposal to the source commit and generated sibling. Revocation keeps both folder and branch. |

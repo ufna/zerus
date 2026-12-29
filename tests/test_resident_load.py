@@ -1,6 +1,7 @@
 """Opt-in Linux desktop latency trial. Use a disposable synthetic catalog only.
 
 ZERUS_RESIDENT_LOAD=1 HGS_TEST_BIN=/path/to/hgs python3 -B tests/test_resident_load.py
+Set ZERUS_RESIDENT_LOAD=relay for two sessions and change the observer only.
 Requires tmux and clang with a wasm32 backend. No frontend or live accounts.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +43,7 @@ def distribution(values):
     })
 
 
-@unittest.skipUnless(os.environ.get("ZERUS_RESIDENT_LOAD") == "1"
+@unittest.skipUnless(os.environ.get("ZERUS_RESIDENT_LOAD") in ("1", "relay")
                      and sys.platform.startswith("linux") and test_pause.TMUX
                      and shutil.which("clang") and os.environ.get("HGS_TEST_BIN"),
                      "requires explicit Linux resident load trial")
@@ -74,7 +75,7 @@ class ResidentLoad(ResidentHarness):
             JOIN desktop_catalog_generations g ON g.id=s.visible
             JOIN desktop_catalog_rows r ON r.generation=g.id AND r.key=?
             WHERE s.computer='' AND s.complete=1""", (self.key,)).fetchone()
-        return row == (activity, SAVED + 1)
+        return row == (activity, SAVED + len(self.logs))
 
     def ping_series(self):
         # Include process startup, the real actor exchange and response parsing.
@@ -102,10 +103,16 @@ class ResidentLoad(ResidentHarness):
 
     def tab(self, activity):
         def updated():
-            entry = self.call()["shift.desk"]
+            entry = self.call()[self.spec["id"]]
             self.assertNotEqual(entry["status"], "fault")
             self.assertIsNone(entry["pending"])
-            if entry["status"] == activity and entry["tab"]["rows"][0]["value"] == activity.title():
+            if self.relay:
+                # The supervisor discovers a new registry asynchronously.
+                # Require the primary to be idle in every measured sample.
+                if (entry["status"] == "idle" and entry["watch"][0]["status"] == activity
+                        and entry["tab"]["rows"][1]["value"] == activity.title()):
+                    return entry["pin"]
+            elif entry["status"] == activity and entry["tab"]["rows"][0]["value"] == activity.title():
                 return entry["pin"]
             time.sleep(.08)
         return self.wait_for(updated)
@@ -131,14 +138,24 @@ class ResidentLoad(ResidentHarness):
                     and k not in ("DISPLAY", "WAYLAND_DISPLAY", "DEEPSEEK_HOME")}
         self.env.update(XDG_RUNTIME_DIR=str(self.root), TMPDIR=str(self.root),
                         ZERUS_CLIENT_HEADLESS="1", DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(self.root / "no-bus"))
-        name, self.record, target, log, _, _ = self.prepare()
+        self.relay = os.environ["ZERUS_RESIDENT_LOAD"] == "relay"
+        if self.relay:
+            self.spec, _, self.record, *self.logs = test_resident_service.ResidentTrial.relay_pair(self)
+            target, = self.spec["grants"][test_resident_service.WATCH]
+            name = target["name"]
+        else:
+            name, self.record, target, log, _, _ = self.prepare()
+            self.logs = [log]
+            shift = self.root / "shift.wasm"
+            subprocess.run(["sh", test_pause.REPO / "examples/shift-service/build.sh", shift],
+                           env=self.env, cwd=self.root, check=True, timeout=30)
+            self.spec = dict(id="shift.desk", module=str(shift),
+                             sha256=test_resident_service.digest(shift), target=target,
+                             grants={"session.observe/1": True, "session.send.review/1": False})
         self.key = "run:" + target["runId"]
         self.hook_env = dict(self.env, HGS_SESSION=name, HGS_RUN_ID=target["runId"], HGS_TEST_BIN=str(HGS))
         self.native_hook_socket = hook_caller_fixtures.scripted_path(self.root, target["runId"])
         self.assertTrue(self.native_hook_socket.is_socket())
-        shift = self.root / "shift.wasm"
-        subprocess.run(["sh", test_pause.REPO / "examples/shift-service/build.sh", shift],
-                       env=self.env, cwd=self.root, check=True, timeout=30)
         runpy.run_path(str(BENCH / "search-scale.py"))["generate"](
             self.root, SAVED, 0, with_jobs=False, distinct_transcripts=True)
         process = runpy.run_path(str(BENCH / "live-status.py"))["process"]
@@ -147,32 +164,33 @@ class ResidentLoad(ResidentHarness):
             path = self.root / "state/desktop/state.sqlite3"
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as self.db:
                 self.wait_for(lambda: self.visible("idle"), 180)
-                print("Verified 20,001 catalog rows", flush=True)
+                print(f"Verified {SAVED + len(self.logs):,} catalog rows", flush=True)
                 self.assertEqual(self.call(), {})
                 self.transition("busy")
                 self.transition("idle")
                 before = self.measure(TRANSITIONS // 2)
                 self.transition("busy")
-                self.call("install", id="shift.desk", module=str(shift),
-                          sha256=test_resident_service.digest(shift), target=target,
-                          grants={"session.observe/1": True, "session.send.review/1": False})
+                self.call("install", **self.spec)
                 # Pause the guest's send workflow only. Its Wasm status handler
                 # must still commit a new view on every measured transition.
                 pin = self.tab("busy")
-                self.call("act", pin=pin, id=1)
+                if not self.relay:
+                    self.call("act", pin=pin, id=1)
                 self.transition("idle")
                 active = self.measure(TRANSITIONS, self.tab("idle"))
-                disabled = self.call("revoke", pin=active[2])["shift.desk"]
+                disabled = self.call("revoke", pin=active[2])[self.spec["id"]]
                 self.assertEqual(self.call("retire", pin=disabled["pin"]), {})
                 after = self.measure(TRANSITIONS // 2)
-                self.assertEqual(log.read_bytes(), b"")
+                for log in self.logs:
+                    self.assertEqual(log.read_bytes(), b"")
                 metrics = {
                     "desktop_status_ms": 0,
                     "hook_to_visible_ms": 1,
                 }
                 self.assertEqual(host, test_resident_service.digest(HGS))
-                report = dict(saved=SAVED, live=1, wasm_transitions=len(active[1]), host_sha256=host,
-                              sample_interval_ms=round(INTERVAL * 1000), shift_sha256=test_resident_service.digest(shift))
+                report = dict(saved=SAVED, live=len(self.logs), wasm_transitions=len(active[1]), host_sha256=host,
+                              sample_interval_ms=round(INTERVAL * 1000))
+                report["relay_sha256" if self.relay else "shift_sha256"] = self.spec["sha256"]
                 for key, index in metrics.items():
                     report[key] = dict(before=distribution(before[index]), after=distribution(after[index]),
                                        baseline=distribution(before[index] + after[index]),

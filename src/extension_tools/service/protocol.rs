@@ -119,9 +119,11 @@ pub(super) enum Event {
     Act(u32),
     FollowedStatus(u32),
     Interruptible,
+    Snapshot(Vec<u8>),
 }
 
-pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Result<Output> {
+fn frame(state: &str, cursor: u32, event: Event) -> Vec<u8> {
+    let mut tail = Vec::new();
     let (kind, value) = match event {
         Event::Init => (0, 0),
         Event::Status(status) => (1, status),
@@ -130,12 +132,22 @@ pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Res
         Event::Act(id) => (4, id),
         Event::FollowedStatus(status) => (5, status),
         Event::Interruptible => (6, 2),
+        Event::Snapshot(statuses) => {
+            tail = statuses;
+            (7, tail.len() as u32)
+        }
     };
-    let mut input = Vec::with_capacity(16 + state.len());
+    let mut input = Vec::with_capacity(16 + state.len() + tail.len());
     for word in [state.len() as u32, kind, value, cursor] {
         input.extend(word.to_le_bytes());
     }
     input.extend(state.as_bytes());
+    input.extend(tail);
+    input
+}
+
+pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Result<Output> {
+    let input = frame(state, cursor, event);
     let bytes = sandbox::invoke(module, &input)?;
     let output: Output = serde_json::from_slice(&bytes).map_err(|_| "output")?;
     output.validate()?;
@@ -146,6 +158,18 @@ pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Res
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_a_set_snapshot_extends_the_state_frame() {
+        let legacy = frame("ab", 4, Event::Status(2));
+        assert_eq!(&legacy, b"\x02\0\0\0\x01\0\0\0\x02\0\0\0\x04\0\0\0ab");
+        let snapshot = frame("ab", 4, Event::Snapshot(vec![2, 1, 3]));
+        assert_eq!(
+            &snapshot,
+            b"\x02\0\0\0\x07\0\0\0\x03\0\0\0\x04\0\0\0ab\x02\x01\x03"
+        );
+        assert_eq!(frame("ab", 4, Event::Act(7)).len(), legacy.len());
+    }
+
     #[test]
     fn only_bounded_descriptions_can_cross_the_boundary() {
         let view = json!({"title":"Ready","rows":[],"actions":[{"id":7,"label":"Run"}]});

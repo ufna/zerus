@@ -7,10 +7,10 @@ import { pageHidden } from "../../store/visibility";
 import { Icon } from "../lib/icons";
 import "../styles/resident-services.css";
 
-function status(item: Resident) {
+function status(item: Resident, state = item.status) {
   if (residents.issue()) return tr("Status unknown");
   if (!item.enabled) return tr("Disabled");
-  switch (item.status) {
+  switch (state) {
     case "idle": return tr("Ready");
     case "busy": return tr("Session busy");
     case "waiting": return tr("Waiting for session");
@@ -91,10 +91,24 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
     <header>
       <div>
         <h3><bdi>{item.id}</bdi></h3>
+        <Show when={item.watch}><span class="resident-status">{tr("Primary session")} </span></Show>
         <bdi>{item.target.name}</bdi>
       </div>
       <span class="resident-status" classList={{ ready: !residents.issue() && item.enabled && item.status === "idle" }}>{status(item)}</span>
     </header>
+    <Show when={item.watch}>{rows =>
+      <section class="resident-watch">
+        <p class="resident-observation"><Icon name="eye" size={15} />{tr("Status only")}</p>
+        <dl><For each={rows()}>{row =>
+          <div>
+            <dt><bdi>{row.target.name}</bdi></dt>
+            <dd class="resident-status" classList={{ ready: !residents.issue() && item.enabled && row.status === "idle" }}>
+              {status(item, row.status)}
+            </dd>
+          </div>
+        }</For></dl>
+      </section>
+    }</Show>
     <Show when={item.status === "paused" && !residents.issue()}>
       <p class="resident-warning">{tr("Local services need the Zerus background service on Linux. Check Settings > Background service, then refresh.")}</p>
     </Show>
@@ -172,6 +186,9 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
           <Show when={active}>
             <dl><div><dt>{tr("New session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
           </Show>
+          <Show when={item.watch}>
+            <dl><div><dt>{tr("Recipient")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
+          </Show>
           <bdi>{pending().text}</bdi>
           <Show when={active && !item.admitted}>
             <p>{tr("After you send or reject this message, the extension can only read session status.")}</p>
@@ -202,6 +219,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
         <Show when={!historical && !item.admitted && item.last?.outcome !== "unknown"}>
           <Show when={!interrupt && (!start || item.status !== "idle")}>
             <p>{start ? tr("A new session can start when the current session is ready.")
+              : item.watch?.some(row => row.status === "offline") ? tr("Sending is unavailable while an observed session is offline.")
               : item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
               : tr("Sending is available when the session is ready.")}</p>
           </Show>

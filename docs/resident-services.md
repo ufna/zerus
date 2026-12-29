@@ -1,7 +1,7 @@
 # Resident services v1
 
 A local preview for x86-64 and arm64 Linux. One independent WebAssembly
-service can observe one selected local Codex run, save private state, set a
+service can observe up to four selected local Codex runs, save private state, set a
 timer, render two views and propose a message, a blank local Codex
 session or an interruption of the current turn. The installed desktop asks
 for confirmation of each effect. The [author lab](extension-service-lab.md)
@@ -51,6 +51,41 @@ proposal in Zerus. Closing the native dialog leaves it pending. **Decline**
 delivers a refusal to the module. Shift Desk then offers one explicit
 retry. Its task graph, stage runs and retry limit are entirely in
 [shift.c](../examples/shift-service/shift.c).
+
+## Observe a set of sessions
+
+Use the [Relay desk walkthrough](../examples/relay-desk) to coordinate
+two local sessions. The guest assigns roles, records the handoff, tracks
+two possible delivery attempts and offers two final decisions. A person
+checks the work and reads the review. An action can also come from a CLI
+caller. Neither a submitted message nor an idle session proves completion.
+
+Check `observationSet` in `hgs extension resident --describe`. Keep the
+ordinary `target` and add `session.observe.set/1` to `grants` alongside
+`session.observe/1: true` and the required `session.send.review/1` boolean.
+
+* The value is an ordered array of one to three additional target objects.
+  Supply the same four fields as `target`. Each field must be distinct
+  across all runs. The installation fixes the order. The extra runs are
+  read-only. This mode excludes start, worktree, follow, follow message
+  and interrupt. Omit the set for the original single-run protocol.
+* Snapshot event 7 replaces status event 1. Its value is the total run
+  count N, from 2 to 4. After the 16-byte header and the private state,
+  read N bytes in order, primary first (1 idle, 2 busy, 3 offline). The
+  header's state length excludes those bytes. Replace the whole projection
+  on each snapshot. Other frames are unchanged. The guest receives no
+  names, IDs, transcripts, commits or task data from these observations.
+* The desktop and CLI show the primary plus an ordered `watch` list of
+  `{target,status}` pairs. With sends enabled only a page action may
+  propose a message, only to the idle primary. All peers must be online.
+  The guest decides whether a busy peer is acceptable. Native review binds
+  the ordered set and the single recipient. A detected status change or
+  supervisor restart before admission invalidates the proposal. Once
+  admitted, the original writer checks the sampled context again before
+  input. Lost confirmation can leave an unknown outcome. Never replay it.
+* Samples are sequential. A change between checks can go unnoticed.
+  Before downgrading, revoke and retire services that use this grant.
+  An older reader can refuse the entire list on an unfamiliar record.
 
 ## Propose a blank session
 
@@ -331,6 +366,7 @@ cargo build --locked --bin hgs
 export HGS_TEST_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/hgs"
 python3 -B tests/test_resident_service.py -v
 ZERUS_RESIDENT_LOAD=1 python3 -B tests/test_resident_load.py -v
+ZERUS_RESIDENT_LOAD=relay python3 -B tests/test_resident_load.py -v
 # Set ZERUS_RESIDENT_TEST_BIN to the test executable printed by this command.
 cargo test --locked --bin hgs --no-run
 python3 -B tests/test_resident_input.py -v
@@ -356,5 +392,7 @@ across restart, queued input, a surviving background job and one Escape
 independently of the later idle observation. Lost approval after admission
 settles as unknown without replay.
 The opt-in load trial uses 20,000 saved sessions
-and one active fixture. Report CLI and catalog latency separately. This
+and one active fixture. In `relay` mode it changes only the second of two
+live fixtures, checks the guest tab after each sampled transition and
+requires both input logs to stay empty. Report CLI and catalog latency separately. This
 trial does not measure 20,000 simultaneous live agents.

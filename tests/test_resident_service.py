@@ -6,6 +6,7 @@ Set ZERUS_RESIDENT_TEST_BIN to the matching Rust test binary for blank starts,
 handovers and separately reviewed messages. ZERUS_REVIEW_CAPTURE optionally
 names a new JSON file for the approved review's five CLI snapshots.
 ZERUS_INTERRUPT_CAPTURE records the interruption trial in a new JSON file.
+ZERUS_RELAY_CAPTURE records the two-session handoff trial in a new JSON file.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -30,12 +31,16 @@ HGS = test_pause.HGS
 STARTER = "example.starter"
 REVIEW = "example.review"
 REVIEW_TEXT = "Review the latest commit for regressions and report your findings here."
+RELAY = "example.relay-desk"
+RELAY_TEXT = "Review the handoff in the latest commit and report any required changes here."
+WATCH = "session.observe.set/1"
 TURN = "example.turn-control"
 TURN_STARTED = 1793000000.5
 TURN_REASON = "Interrupt the current turn to revise the request."
 CONFIRMED_START = "extension_tools::service::resident::fixture::confirmed_start"
 CONFIRMED_FOLLOW = "extension_tools::service::resident::fixture::confirmed_follow"
 CONFIRMED_REVIEW = "extension_tools::service::resident::fixture::confirmed_review_message"
+CONFIRMED_RELAY = "extension_tools::service::resident::fixture::confirmed_relay_message"
 CONFIRMED_INTERRUPT = "extension_tools::service::resident::fixture::confirmed_interrupt"
 
 
@@ -106,6 +111,8 @@ class ResidentTrial(ResidentHarness):
     def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False):
         test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW,
                 "interrupt": CONFIRMED_INTERRUPT}[op]
+        if op == "approve" and request["review"]["id"] == RELAY:
+            test = CONFIRMED_RELAY
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
         env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
         env.pop("RESIDENT_FIXTURE_EXPECT_TARGET", None)
@@ -816,6 +823,193 @@ while (home / "hold-conversation").exists():
         capture = os.environ.get("ZERUS_REVIEW_CAPTURE")
         if outcome == "accepted" and capture:
             stages = dict(ready=ready, active=active, pending=pending, settled=settled, restored=restored)
+            with open(capture, "x") as f:
+                json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
+
+    def relay_pair(self):
+        self.env["XDG_RUNTIME_DIR"] = str(self.root)
+        _, reviewer, target, log, _, _ = self.prepare()
+        # The reviewer already holds its own log open. The producer gets a
+        # different terminal and log so a misdirected message fails the trial.
+        other = self.root / "producer-resident-input-log"
+        script = (self.bin / "codex").read_text()
+        self.script("codex", script.replace("resident-input-log", other.name))
+        name = self.start("codex", "producer-fixture")
+        self.wait(other.is_file)
+        producer = self.binding(name)
+        watched = dict(name=name, sessionId=producer["session_id"], runId=producer["run_id"],
+                       conversationId=producer["conversation_id"])
+        self.assertNotEqual(producer["pid"], reviewer["pid"])
+        module = self.root / "relay.wasm"
+        subprocess.run(["sh", test_pause.REPO / "examples/relay-desk/build.sh", module],
+                       check=True, env=self.env, cwd=self.root, timeout=20)
+        spec = dict(id=RELAY, module=str(module), sha256=digest(module), target=target,
+                    grants={"session.observe/1": True, "session.send.review/1": True,
+                            WATCH: [watched]})
+        return spec, reviewer, producer, log, other
+
+    def relay_sample(self, spec, status="idle"):
+        watched, = spec["grants"][WATCH]
+        watch = [dict(target=watched, status=status)]
+        entry = self.until(lambda s, _: s["status"] == "idle" and s["watch"] == watch, RELAY)
+        self.assertEqual(entry["target"], spec["target"])
+        self.assertEqual(entry["page"]["rows"][:2], [dict(label="Reviewer", value="Idle"),
+                                                     dict(label="Producer", value=status.title())])
+        self.assertEqual(entry["tab"], dict(entry["page"], actions=[]))
+        return entry
+
+    def handoff(self, spec, ready):
+        self.assertIsNone(ready["pending"])
+        self.assertEqual(ready["page"]["actions"], [dict(id=1, label="Accept handoff")])
+        entry = self.call("act", pin=ready["pin"], id=1)[RELAY]
+        token = str(uuid.UUID(entry["pending"]["token"]))
+        self.assertEqual(entry["pending"], dict(token=token, text=RELAY_TEXT))
+        self.assertFalse(entry["admitted"])
+        self.assertEqual(entry["page"]["actions"], [])
+        self.assertEqual(entry["tab"], dict(entry["page"], actions=[]))
+        self.assertIn(dict(label="Handoff", value="Accepted"), entry["page"]["rows"])
+        review = dict(id=RELAY, sha256=spec["sha256"], target=spec["target"],
+                      watch=spec["grants"][WATCH], **entry["pending"])
+        return entry, review
+
+    def test_relay_requires_distinct_targets_and_fresh_observations(self):
+        spec, _, producer, log, other = self.relay_pair()
+        watched, = spec["grants"][WATCH]
+        replacement = dict(watched, runId=str(uuid.uuid4()))
+        extra = [dict(name=f"codex/p/extra-{n}", sessionId=str(uuid.uuid4()),
+                      runId=str(uuid.uuid4()), conversationId=str(uuid.uuid4())) for n in range(3)]
+        for targets in ([], [spec["target"]], [watched, watched], [watched, *extra]):
+            grants = {**spec["grants"], WATCH: targets}
+            self.call("install", error="grant", **dict(spec, grants=grants))
+        for permission in ("start", "follow", "interrupt"):
+            grants = {**spec["grants"], f"session.{permission}.review/1": True}
+            self.call("install", error="grant", **dict(spec, grants=grants))
+        for targets, error in ((None, "input"), ([list(watched.values())], "input"),
+                               ([replacement], "target")):
+            grants = {**spec["grants"], WATCH: targets}
+            self.call("install", error=error, **dict(spec, grants=grants))
+        self.assertEqual(self.call(), {})
+        self.call("install", **spec)
+        with self.supervisor():
+            initial = self.relay_sample(spec)
+            with self.changed_binding(producer, run_id=replacement["runId"]):
+                offline = self.relay_sample(spec, "offline")
+                self.assertEqual(offline["page"]["actions"], [])
+                self.call("act", pin=offline["pin"], id=1, error="command")
+            fresh = self.relay_sample(spec)
+            self.call("act", pin=initial["pin"], id=1, error="stale")
+            first, review = self.handoff(spec, fresh)
+            for change in (dict(watch=[replacement]), dict(target=watched), dict(text="Changed")):
+                self.call("approve", pin=first["pin"], review=dict(review, **change), error="review")
+            self.call("approve", pin=first["pin"], review={k: v for k, v in review.items() if k != "watch"},
+                      error="review")
+            self.call("approve", pin=first["pin"], review=review, error="consent")
+            with self.changed_binding(producer, activity="busy", phase="working"):
+                busy = self.relay_sample(spec, "busy")
+                self.assertIsNone(busy["pending"])
+                self.assertEqual(busy["last"], dict(token=review["token"], outcome="refused"))
+                self.call("approve", pin=first["pin"], review=review, error="stale")
+            second, retry = self.handoff(spec, self.relay_sample(spec))
+            self.assertNotEqual(retry["token"], review["token"])
+            self.call("approve", pin=second["pin"], review=review, error="review")
+        # A gap in observation voids even an offer with two idle sessions.
+        with self.supervisor():
+            final = self.relay_sample(spec)
+            self.assertIsNone(final["pending"])
+            self.assertEqual(final["last"], dict(token=retry["token"], outcome="refused"))
+            self.assertEqual(final["page"]["actions"], [])
+            self.assertEqual([row["value"] for row in final["page"]["rows"][3:5]], ["Refused"] * 2)
+            self.call("approve", pin=second["pin"], review=retry, error="stale")
+        self.assertEqual(log.read_bytes(), b"")
+        self.assertEqual(other.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_relay_lost_confirmation_never_retries(self):
+        spec, reviewer, _, log, other = self.relay_pair()
+        receipt_locator.settle(HGS, self.env)
+        self.call("install", **spec)
+        with self.supervisor():
+            pending, review = self.handoff(spec, self.relay_sample(spec))
+            token = review["token"]
+            (self.root / "resident-fixture.json").write_bytes(
+                encoded([spec["target"], token, reviewer["pid"]]))
+            self.confirm("approve", dict(pin=pending["pin"], review=review), lose_confirmation=True)
+        with self.supervisor():
+            restored = self.relay_sample(spec)
+            self.assertEqual(restored["last"], dict(token=token, outcome="unknown"))
+            self.assertIsNone(restored["pending"])
+            self.assertEqual(restored["page"]["rows"][3], dict(label="Attempt 1", value="Unknown"))
+            self.assertEqual(restored["page"]["actions"], [])
+            self.call("approve", pin=pending["pin"], review=review, error="stale")
+            self.call("act", pin=restored["pin"], id=1, error="command")
+        self.assertFalse((self.root / "state/input_receipts" / f"{token}.json").exists())
+        self.assertEqual(log.read_bytes(), b"")
+        self.assertEqual(other.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_relay_pass_requires_explicit_decision_after_restart(self):
+        self.trial_relay(2, "Passed")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_relay_request_changes_after_restart(self):
+        self.trial_relay(3, "Changes requested")
+
+    def trial_relay(self, action, decision):
+        spec, reviewer, producer, log, other = self.relay_pair()
+        receipt_locator.settle(HGS, self.env)
+        self.call("install", **spec)
+        with self.supervisor():
+            with self.changed_binding(producer, activity="busy", phase="working"):
+                working = self.relay_sample(spec, "busy")
+                self.assertEqual(working["page"]["actions"], [])
+                self.call("act", pin=working["pin"], id=1, error="command")
+            ready = self.relay_sample(spec)
+            pending, review = self.handoff(spec, ready)
+            token = review["token"]
+            self.assertEqual(pending["page"]["rows"][3], dict(label="Attempt 1", value="Awaiting review"))
+            self.assertEqual(log.read_bytes(), b"")
+            self.assertEqual(other.read_bytes(), b"")
+            (self.root / "resident-fixture.json").write_bytes(
+                encoded([spec["target"], token, reviewer["pid"]]))
+            self.confirm("approve", dict(pin=pending["pin"], review=review))
+            self.wait(lambda: b"\r" in log.read_bytes())
+            expected = b"\x1b[200~" + RELAY_TEXT.encode() + b"\x1b[201~\r"
+            self.assertEqual(log.read_bytes(), expected)
+            receipt = json.loads((self.root / "state/input_receipts" / f"{token}.json").read_bytes())
+            for key, value in dict(origin="extension", status="submitted", request_id=token,
+                                   name=reviewer["name"], text=RELAY_TEXT, run_id=reviewer["run_id"],
+                                   extension_session_id=reviewer["session_id"],
+                                   conversation_id=reviewer["conversation_id"]).items():
+                self.assertEqual(receipt[key], value, key)
+            self.until(lambda s, _: s["last"] == dict(token=token, outcome="accepted"), RELAY)
+        # Let the scripted reviewer acknowledge the submitted input and finish
+        # while supervision is down. Neither event constitutes a decision.
+        for event in ("UserPromptSubmit", "Stop"):
+            self.send_event(reviewer["name"], event, transcript_path=reviewer["transcript"],
+                            cwd=str(self.project))
+        with self.supervisor():
+            submitted = self.relay_sample(spec)
+            self.assertIsNone(submitted["pending"])
+            self.assertEqual(submitted["last"], dict(token=token, outcome="accepted"))
+            self.assertEqual([row["value"] for row in submitted["page"]["rows"][3:]],
+                             ["Submitted", "None", "Waiting"])
+            self.assertEqual(submitted["page"]["actions"], [dict(id=2, label="Pass review"),
+                                                           dict(id=3, label="Request changes")])
+            self.call("approve", pin=pending["pin"], review=review, error="stale")
+            self.call("act", pin=submitted["pin"], id=1, error="command")
+            done = self.call("act", pin=submitted["pin"], id=action)[RELAY]
+            self.assertEqual(done["page"]["rows"][-1], dict(label="Decision", value=decision))
+            self.assertEqual(done["page"]["actions"], [])
+            self.assertEqual(done["page"], done["tab"])
+            self.assertEqual(done["last"], submitted["last"])
+            self.assertIsNone(done["pending"])
+            self.call("act", pin=submitted["pin"], id=action, error="stale")
+            self.call("act", pin=done["pin"], id=1, error="command")
+        self.assertEqual(log.read_bytes(), expected)
+        self.assertEqual(other.read_bytes(), b"")
+        capture = os.environ.get("ZERUS_RELAY_CAPTURE")
+        if action == 2 and capture:
+            stages = dict(working=working, ready=ready, pending=pending, submitted=submitted, done=done)
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 

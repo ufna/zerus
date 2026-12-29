@@ -86,6 +86,12 @@ struct Entry {
     #[serde(deserialize_with = "object")]
     target: Target,
     status: String,
+    #[serde(
+        default,
+        deserialize_with = "present_watch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    watch: Option<Vec<Observation>>,
     page: Surface,
     tab: Surface,
     #[serde(deserialize_with = "nullable_object")]
@@ -155,6 +161,27 @@ struct Target {
     session_id: String,
     run_id: String,
     conversation_id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    #[serde(deserialize_with = "object")]
+    target: Target,
+    status: String,
+}
+
+fn present_watch<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<Vec<Observation>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Named(#[serde(deserialize_with = "object")] Observation);
+    let rows = Vec::<Named>::deserialize(value)?;
+    if !(1..=3).contains(&rows.len()) {
+        return Err(serde::de::Error::custom("invalid observation count"));
+    }
+    Ok(Some(rows.into_iter().map(|row| row.0).collect()))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -546,6 +573,47 @@ impl Follow {
 }
 
 impl Entry {
+    fn watch_targets(&self) -> impl Iterator<Item = &Target> {
+        self.watch.iter().flatten().map(|item| &item.target)
+    }
+
+    fn valid_watch(&self, watch: &[Observation]) -> bool {
+        if self.follow.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.start.is_some() || p.interrupt.is_some())
+            || self
+                .last
+                .as_ref()
+                .is_some_and(|r| r.start.is_some() || r.interrupt.is_some())
+        {
+            return false;
+        }
+        let mut seen = Vec::<&Target>::new();
+        std::iter::once(&self.target)
+            .chain(self.watch_targets())
+            .all(|target| {
+                if !target.name.starts_with("codex/")
+                    || !target.valid()
+                    || seen.iter().any(|other| {
+                        target.name == other.name
+                            || target.session_id == other.session_id
+                            || target.run_id == other.run_id
+                            || target.conversation_id == other.conversation_id
+                    })
+                {
+                    return false;
+                }
+                seen.push(target);
+                true
+            })
+            && watch.iter().all(|item| match self.status.as_str() {
+                "waiting" | "paused" | "fault" => item.status == self.status,
+                _ => matches!(item.status.as_str(), "idle" | "busy" | "offline"),
+            })
+    }
+
     fn valid(&self) -> bool {
         let target = &self.target;
         let mut actions = std::collections::BTreeSet::new();
@@ -582,6 +650,10 @@ impl Entry {
                         || (self.follow.is_none() && target.name.starts_with("codex/")))
             })
             && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
+            && self
+                .watch
+                .as_ref()
+                .is_none_or(|watch| self.valid_watch(watch))
             && [&self.page, &self.tab].into_iter().all(|s| {
                 label(&s.title, 80)
                     && s.rows.len() <= 12
@@ -676,6 +748,7 @@ fn execute(
                     && e.id == entry.id
                     && e.sha256 == entry.sha256
                     && e.target == entry.target
+                    && e.watch_targets().eq(entry.watch_targets())
             })
             .ok_or("stale")?;
         return exchange(json!({"op":"revoke","pin":same.pin}));
@@ -730,7 +803,15 @@ fn execute(
         proposal.interrupt.as_deref(),
     ) {
         ("start", "idle", Some(start), None) => Review::Start(start, &proposal.text),
-        ("approve", "idle", None, None) => Review::Send(&proposal.text),
+        ("approve", "idle", None, None)
+            if entry
+                .watch
+                .iter()
+                .flatten()
+                .all(|item| matches!(item.status.as_str(), "idle" | "busy")) =>
+        {
+            Review::Send(&proposal.text)
+        }
         ("interrupt", "busy", None, Some(marker)) => Review::Interrupt {
             marker,
             since: turn_time(marker).ok_or("invalid")?,
@@ -753,6 +834,9 @@ fn execute(
     if let Some(marker) = &proposal.interrupt {
         review["interrupt"] = json!(marker);
     }
+    if entry.watch.is_some() {
+        review["watch"] = json!(entry.watch_targets().collect::<Vec<_>>());
+    }
     exchange(json!({"op":op,"pin":entry.pin,"review":review}))
 }
 
@@ -760,6 +844,8 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
     use crate::native_text::render;
     let source = if matches!(review, Review::Start(..) | Review::Follow(_)) {
         text!("Source session")
+    } else if entry.watch.is_some() && matches!(review, Review::Send(_)) {
+        text!("Recipient")
     } else {
         text!("Session")
     };
@@ -782,6 +868,10 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
         ]
     };
     lines.extend(target_lines(render(&source), &entry.target));
+    if entry.watch.is_some() {
+        lines.extend([String::new(), render(&text!("Status only"))]);
+        lines.extend(entry.watch_targets().map(|target| target.name.clone()));
+    }
     match review {
         Review::Follow(created) => {
             lines.extend(target_lines(render(&text!("New session")), created));

@@ -9,6 +9,10 @@ type Pin = { generation: string; revision: number };
 type Worktree = { folder: string; branch: string };
 type Start = { folder: string; account: string; tag: string; worktree?: Worktree & { base: string } };
 type Target = { name: string; sessionId: string; runId: string; conversationId: string };
+const liveStatuses = ["idle", "busy", "offline"] as const;
+const statuses = [...liveStatuses, "waiting", "paused", "fault"] as const;
+type Status = typeof statuses[number];
+type Observation = { target: Target; status: Status };
 type Receipt = { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string; worktree?: Worktree; interrupt?: string };
 type Follow = { state: "waiting"; message?: true } | { state: "ready"; target: Target; message?: true }
   | { state: "active"; message?: true; creation?: Receipt };
@@ -18,7 +22,8 @@ export interface Resident {
   pin: Pin;
   enabled: boolean;
   target: Target;
-  status: "waiting" | "paused" | "idle" | "busy" | "offline" | "fault";
+  status: Status;
+  watch?: Observation[];
   page: Surface;
   tab: Surface;
   pending: { text: string; token: string; start?: Start; interrupt?: string } | null;
@@ -46,6 +51,27 @@ function sessionName(value: unknown) {
 function exactTarget({ name, sessionId, runId, conversationId }: Target): Target {
   if (!uuid(sessionId) || !uuid(runId) || !uuid(conversationId)) throw Error("invalid");
   return { name: sessionName(name), sessionId, runId, conversationId };
+}
+
+// Only the primary session can receive messages. The extra rows are one
+// ordered snapshot of local status observations, never independent routes.
+function observations({ watch, target, status, pending, last, ...entry }: Resident): Observation[] {
+  if (!Array.isArray(watch) || watch.length < 1 || watch.length > 3
+    || ["follow", "start", "interrupt", "worktree"].some(key => key in entry)
+    || (pending && Object.keys(pending).length !== 2) || (last && Object.keys(last).length !== 2)
+    || Object.keys(target).length !== 4 || !target.name.startsWith("codex/")) throw Error("invalid");
+  const seen = [target];
+  const live = (state: Status) => liveStatuses.some(value => value === state);
+  return watch.map(row => {
+    if (Array.isArray(row) || Object.keys(row).length !== 2 || Object.keys(row.target).length !== 4
+      || (live(status) ? !live(row.status) : row.status !== status)) throw Error("invalid");
+    const next = exactTarget(row.target);
+    if (!next.name.startsWith("codex/") || seen.some(other => other.name === next.name
+      || other.sessionId === next.sessionId || other.runId === next.runId
+      || other.conversationId === next.conversationId)) throw Error("invalid");
+    seen.push(next);
+    return { target: next, status: row.status };
+  });
 }
 
 function folderPath(value: unknown) {
@@ -169,7 +195,7 @@ export function residentEntries(value: unknown): Resident[] {
       || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)
       || typeof enabled !== "boolean" || !uuid(pin.generation) || seen.has(pin.generation)
       || !Number.isSafeInteger(pin.revision) || pin.revision < 1
-      || !["waiting", "paused", "idle", "busy", "offline", "fault"].includes(status)
+      || !statuses.includes(status)
       || (!enabled && (status !== "fault" || pending !== null))
       || typeof admitted !== "boolean" || (admitted && !pending)
       || ((pending?.interrupt || last?.interrupt) && ("follow" in entry || !target.name.startsWith("codex/")))
@@ -183,6 +209,7 @@ export function residentEntries(value: unknown): Resident[] {
       pending: proposal(pending, target.name),
       last: receipt(last),
       ...("follow" in entry && { follow: followState(entry) }),
+      ...("watch" in entry && { watch: observations(entry) }),
     };
   });
 }
@@ -204,7 +231,8 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   if (change.op === "reject" && pending) return { op: "reject", pin };
   if (pending?.interrupt) return status === "busy" && change.op === "interrupt"
     ? { op: "interrupt", pin, token: pending.token } : undefined;
-  if (pending && status === "idle" && change.op === (pending.start ? "start" : "approve"))
+  if (pending && status === "idle" && !item.watch?.some(row => row.status === "offline")
+    && change.op === (pending.start ? "start" : "approve"))
     return { op: change.op, pin, token: pending.token };
   if (change.op === "act" && !pending && view.actions.some(a => a.id === change.id))
     return { op: "act", pin, id: change.id };

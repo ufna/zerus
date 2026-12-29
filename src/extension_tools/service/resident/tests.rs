@@ -19,6 +19,7 @@ fn initial() -> Entry {
             conversation_id: Uuid::new_v4().to_string(),
         },
         grants: Grants {
+            watch: None,
             observe: true,
             review: true,
             start: false,
@@ -31,6 +32,7 @@ fn initial() -> Entry {
         epoch: "initial".into(),
         cursor: 1,
         observed: 1,
+        observations: vec![],
         due: None,
         output: serde_json::from_value(json!({"state":"01","page":view,"tab":view})).unwrap(),
         pending: None,
@@ -584,4 +586,122 @@ fn old_installations_keep_shared_folder_placement_and_unchanged_bytes() {
     let decoded: start::Launch = serde_json::from_value(launch.clone()).unwrap();
     assert!(decoded.worktree.is_none());
     assert_eq!(serde_json::to_value(decoded).unwrap(), launch);
+}
+
+fn watching() -> Entry {
+    let mut entry = initial();
+    let mut b = initial().target;
+    b.name = "codex/fixture/second".into();
+    let mut c = initial().target;
+    c.name = "codex/fixture/third".into();
+    entry.grants.watch = Some(vec![b, c]);
+    entry.observations = vec![2, 1];
+    entry
+}
+
+#[test]
+fn observation_grant_is_ordered_named_and_distinct_from_the_recipient() {
+    let mut entry = watching();
+    entry.validate().unwrap();
+    let raw = json!(entry.grants);
+    let parsed: Grants = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(parsed.watch, entry.grants.watch);
+    let peers = parsed.watch.unwrap();
+    assert_eq!(
+        Admission::for_entry(&entry).observers(),
+        &[(peers[0].clone(), 2), (peers[1].clone(), 1)]
+    );
+    assert!(Admission::for_entry(&initial()).observers().is_empty());
+    let mut bad = raw.clone();
+    for invalid in [
+        Value::Null,
+        json!(true),
+        json!([null]),
+        json!([["name", "session", "run", "conversation"]]),
+    ] {
+        bad["session.observe.set/1"] = invalid;
+        assert!(serde_json::from_value::<Grants>(bad.clone()).is_err());
+    }
+    for key in ["name", "sessionId", "runId", "conversationId"] {
+        for other in [&entry.target, &entry.grants.watch.as_ref().unwrap()[0]] {
+            let mut duplicate = raw.clone();
+            duplicate["session.observe.set/1"][1][key] = json!(other)[key].clone();
+            let grant: Grants = serde_json::from_value(duplicate).unwrap();
+            assert!(!watch::scope(&entry.target, &grant));
+        }
+    }
+    for i in [0, 4] {
+        let mut grant = entry.grants.clone();
+        grant.watch = Some(vec![entry.target.clone(); i]);
+        assert!(!grant.valid());
+    }
+    for key in [
+        "session.start.review/1",
+        "session.follow.review/1",
+        "session.interrupt.review/1",
+        "session.follow.message.review/1",
+        "session.worktree.review/1",
+    ] {
+        let mut bad = raw.clone();
+        bad[key] = json!(true);
+        assert!(!serde_json::from_value::<Grants>(bad).unwrap().valid());
+    }
+    for sample in [vec![2], vec![0, 1], vec![1, 4], vec![2, 1, 1]] {
+        entry.observations = sample;
+        assert_eq!(entry.validate(), Err("store"));
+    }
+    let old = initial();
+    assert!(json!(&old.grants).get("session.observe.set/1").is_none());
+    assert!(json!(&old).get("observations").is_none());
+    assert!(old.view(Some("initial")).get("watch").is_none());
+}
+
+#[test]
+fn a_status_set_cannot_route_messages_or_generate_them_without_an_action() {
+    let mut entry = watching();
+    let live = entry.view(Some("initial"));
+    assert_eq!(live["watch"][0]["status"], "busy");
+    assert_eq!(live["watch"][1]["status"], "idle");
+    assert_eq!(live["target"], json!(entry.target));
+    assert_eq!(entry.view(None)["watch"][0]["status"], "paused");
+    assert_eq!(entry.view(Some("other"))["watch"][0]["status"], "waiting");
+    let mut offer = entry.output.clone();
+    offer.intent = Some(protocol::Intent {
+        kind: protocol::Kind::Send,
+        text: "Review".into(),
+    });
+    assert_eq!(entry.apply(offer.clone(), true, false), Err("grant"));
+    entry.observations[0] = 3;
+    assert_eq!(entry.apply(offer.clone(), true, true), Err("grant"));
+    entry.observations[0] = 2;
+    entry.grants.review = false;
+    assert_eq!(entry.apply(offer.clone(), true, true), Err("grant"));
+    entry.grants.review = true;
+    // The guest may legitimately send to the idle primary while observing busy work.
+    entry.apply(offer, true, true).unwrap();
+    let review = entry.review().unwrap();
+    assert_eq!(review.target, entry.target);
+    assert_eq!(review.watch, entry.grants.watch);
+    let dir = tempfile::tempdir().unwrap();
+    let path = store::path(dir.path());
+    Store::install(&path, &entry, BYTES).unwrap();
+    let mut db = open(&path);
+    let mut admitted = entry.clone();
+    admitted.admitted = true;
+    db.save(&entry, &mut admitted).unwrap();
+    assert_eq!(db.journal_state(&admitted), Ok(Some(false)));
+    let mut different = admitted.clone();
+    different.grants.watch.as_mut().unwrap().reverse();
+    assert_eq!(db.journal_state(&different), Ok(None));
+    different.grants.watch = None;
+    different.observations.clear();
+    assert_eq!(db.journal_state(&different), Ok(None));
+    assert!(different.review().unwrap() != review);
+    assert_eq!(
+        update(&mut db, Request::Revoke { pin: admitted.pin }),
+        Ok(())
+    );
+    let entry = db.list().unwrap().remove(0);
+    assert!(!entry.enabled);
+    assert_eq!(entry.view(None)["watch"][0]["status"], "fault");
 }

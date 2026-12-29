@@ -82,7 +82,7 @@ fn confirmed_message() {
     match env::var("RESIDENT_FIXTURE_PHASE").unwrap().as_str() {
         "refuse" => {
             assert_eq!(
-                native::submit(&Admission(()), &target, token, TEXT),
+                native::submit(&Admission(Vec::new()), &target, token, TEXT),
                 Err(native::SendFailure::NotOffered)
             );
             assert!(!native::submitted(&target, token, TEXT));
@@ -90,7 +90,7 @@ fn confirmed_message() {
         "send" => {
             assert_eq!(native::observe(&target), Ok(1));
             assert!(!native::submitted(&target, token, TEXT));
-            native::submit(&Admission(()), &target, token, TEXT).unwrap();
+            native::submit(&Admission(Vec::new()), &target, token, TEXT).unwrap();
             assert!(native::submitted(&target, token, TEXT));
         }
         "recover" => {
@@ -99,7 +99,7 @@ fn confirmed_message() {
             assert!(!native::submitted(&target, Uuid::new_v4(), TEXT));
             // An accidental second entry with the very same UUID must
             // still produce no additional keys.
-            let _ = native::submit(&Admission(()), &target, token, TEXT);
+            let _ = native::submit(&Admission(Vec::new()), &target, token, TEXT);
         }
         _ => panic!("unknown resident fixture phase"),
     }
@@ -183,7 +183,7 @@ fn confirmed_interrupt() {
         // executable cannot run the guest to settle an immediate refusal.
         assert!(s.review().unwrap() == review);
         assert_eq!(
-            native::interrupt(&Admission(()), &target, token, "1793000000.5"),
+            native::interrupt(&Admission(Vec::new()), &target, token, "1793000000.5"),
             Err(native::SendFailure::NotOffered)
         );
         return;
@@ -235,6 +235,38 @@ fn confirmed_review_message() {
         fs::read_link(format!("/proc/{pid}/cwd")).unwrap(),
         home.join(folder)
     );
+    confirm_delivery(&mut store, &s, review);
+}
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_relay_message() {
+    let (target, token) = fixture();
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let super::Request::Approve { pin, review } =
+        serde_json::from_slice(&fs::read(home.join("resident-approve.json")).unwrap()).unwrap()
+    else {
+        panic!("expected relay approval");
+    };
+    assert_eq!(review.target, target);
+    assert_eq!(review.token, token);
+    assert_eq!(review.id, "example.relay-desk");
+    assert_eq!(
+        review.text,
+        "Review the handoff in the latest commit and report any required changes here."
+    );
+    let mut store = super::Store::open(&super::store::path(&home.join("state")))
+        .unwrap()
+        .unwrap();
+    let s = store.get(&pin).unwrap();
+    let _lease = store.lease(&s).unwrap();
+    assert!(!s.following());
+    assert_eq!(s.target, target);
+    assert!(s.review().unwrap() == review);
+    confirm_delivery(&mut store, &s, review);
+}
+
+fn confirm_delivery(store: &mut super::Store, s: &super::Entry, review: super::Review) {
     // Drop confirmation either immediately after durable admission or after
     // physical delivery. The production supervisor settles without a replay.
     let interrupt = env::var("RESIDENT_FIXTURE_LOST_CONFIRMATION").as_deref() == Ok("1");
@@ -245,6 +277,6 @@ fn confirmed_review_message() {
         }
         Ok(())
     };
-    let result = super::send_with_confirmation(&mut store, &s, review, confirm, |_, _| Ok(()));
+    let result = super::send_with_confirmation(store, s, review, confirm, |_, _| Ok(()));
     assert_eq!(result, if interrupt { Err("unknown") } else { Ok(()) });
 }
