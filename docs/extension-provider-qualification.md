@@ -19,7 +19,10 @@ They establish no runtime compatibility. Zerus still selects its
 
 ## Contract v0 hypotheses
 
-These are design questions. No new API, standing permission or native
+The [offline trust trial](extension-provider-lab.md) exercises two different
+schedulers with one decision per installation, a shared synthetic authority,
+and explicit results. Remote execution and the full qualification below
+remain open. No new live API, standing permission or native
 executable is authorized here. A process running with the user's OS rights
 could act outside the host. A private channel alone cannot confine it.
 

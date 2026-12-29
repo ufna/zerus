@@ -368,6 +368,8 @@ fn an_agent_can_build_from_the_embedded_guide_without_an_account() {
     let guide = text(&["guide", "extension"]);
     assert!(guide.contains("all computers"));
     assert!(guide.contains("sdk.starters"));
+    assert!(guide.contains("review.update.permissionsAdded"));
+    assert!(guide.contains("review.handoff.grants"));
     assert!(!guide.contains("sdk.board.engine"));
     for topic in ["board", "run", "service", "resident"] {
         assert!(guide.contains(&format!("hgs extension {topic} --describe")));

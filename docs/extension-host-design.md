@@ -9,9 +9,10 @@ Keep the current resident grants stable while testing the
 [operation map](extension-provider-qualification.md). Additional recipient
 slots or workflow-specific permissions would leave basic composition
 unproven. In particular a resident cannot combine starting an agent and
-receiving a reply. Prove a provider-owned scheduler with opaque targets,
-durable results and revocation in a simulator before expanding live access.
-The test imposes no new rights on installed services.
+receiving a reply. The [offline trust trial](extension-provider-lab.md)
+exercises opaque targets, durable results, revocation and two independent
+providers. It adds no rights to installed services. Prove isolation,
+identity, recovery and the remote protocol before expanding live access.
 
 ## Ownership today
 
