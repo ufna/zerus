@@ -34,7 +34,7 @@ impl Binding {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Response {
-    token: Uuid,
+    pub(super) token: Uuid,
     pub(super) code: NonZeroU16,
 }
 
@@ -172,7 +172,9 @@ fn apply(
     let mut next = entry.clone();
     // Never submit an effect from a reply. Clear the sampling epoch so
     // the next action waits for a new snapshot, including after a crash.
-    invoke(store, &entry, &mut next, Event::Reply(code), false)?;
+    if !super::compare::hold(&mut next, code)? {
+        invoke(store, &entry, &mut next, Event::Reply(code), false)?;
+    }
     next.epoch.clear();
     next.response = Some(Response { token, code });
     if store.active().ok_or("paused")? != epoch {
@@ -183,7 +185,7 @@ fn apply(
     }
     // A concurrent revoke invalidates the old body. Private state, views
     // and the deduplication marker become visible in the same commit.
-    store.save(&entry, &mut next)
+    store.save_reply(&entry, &mut next, token)
 }
 
 #[cfg(test)]

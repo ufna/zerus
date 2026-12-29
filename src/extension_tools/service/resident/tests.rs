@@ -21,6 +21,7 @@ fn initial() -> Entry {
         pair: None,
         grants: Grants {
             snapshot: false,
+            compare: false,
             secondary: None,
             reply: false,
             watch: None,
@@ -59,6 +60,7 @@ pub(super) fn open(path: &Path) -> Store {
 fn propose(entry: &mut Entry, message: &str) -> Result<()> {
     let mut output = entry.output.clone();
     output.intent = Some(protocol::Intent {
+        compare: None,
         recipient: None,
         kind: protocol::Kind::Send,
         text: message.into(),
@@ -147,6 +149,8 @@ fn valid_text_needs_a_current_grant_and_a_known_previous_result() {
     s.grants.review = true;
     s.last = Some(Receipt {
         snapshot_sha256: None,
+        compare: None,
+        comparison: None,
         recipient: None,
         interrupt: None,
         worktree: None,
@@ -243,6 +247,8 @@ fn followed(message: Option<follow::Message>) -> Entry {
     entry.target.name = format!("codex/project/service-{token}");
     entry.last = Some(Receipt {
         snapshot_sha256: None,
+        compare: None,
+        comparison: None,
         recipient: None,
         interrupt: None,
         worktree: None,
@@ -277,6 +283,7 @@ fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
     ] {
         let mut output = entry.output.clone();
         output.intent = Some(protocol::Intent {
+            compare: None,
             recipient: None,
             kind,
             text: "A new task".into(),
@@ -307,6 +314,7 @@ fn interrupt_proposal() -> Entry {
     let turn = "1793000000.5".to_owned();
     entry.turn = Some(turn.clone());
     entry.pending = Some(Offer {
+        compare: None,
         recipient: None,
         token: Uuid::new_v4(),
         text: "Change direction".into(),
@@ -322,6 +330,7 @@ fn session_activity_alone_cannot_authorize_an_interrupt() {
     let mut entry = initial();
     let mut output = entry.output.clone();
     output.intent = Some(protocol::Intent {
+        compare: None,
         recipient: None,
         kind: protocol::Kind::Interrupt,
         text: "Change direction".into(),
@@ -412,6 +421,7 @@ fn a_message_for_the_new_run_needs_named_rights_and_an_explicit_idle_action() {
     let mut child = followed(Some(follow::Message::Available));
     let mut output = child.output.clone();
     output.intent = Some(protocol::Intent {
+        compare: None,
         recipient: None,
         kind: protocol::Kind::Send,
         text: "Review".into(),
@@ -514,6 +524,8 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
     waiting.admitted = false;
     waiting.last = Some(Receipt {
         snapshot_sha256: None,
+        compare: None,
+        comparison: None,
         recipient: None,
         interrupt: None,
         worktree: None,
@@ -697,6 +709,7 @@ fn a_status_set_cannot_route_messages_or_generate_them_without_an_action() {
     assert_eq!(entry.view(Some("other"))["watch"][0]["status"], "waiting");
     let mut offer = entry.output.clone();
     offer.intent = Some(protocol::Intent {
+        compare: None,
         recipient: None,
         kind: protocol::Kind::Send,
         text: "Review".into(),
@@ -756,6 +769,7 @@ fn replies_need_a_reviewed_message_and_its_original_accepted_journal_row() {
     }
     let mut output = entry.output.clone();
     output.intent = Some(protocol::Intent {
+        compare: None,
         recipient: None,
         kind: protocol::Kind::Send,
         text: "Review".into(),
@@ -765,6 +779,7 @@ fn replies_need_a_reviewed_message_and_its_original_accepted_journal_row() {
     let token = Uuid::new_v4();
     let text = reply::prompt("Review".into(), token).unwrap();
     entry.pending = Some(Offer {
+        compare: None,
         recipient: None,
         token,
         text: text.clone(),

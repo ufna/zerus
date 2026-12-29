@@ -218,6 +218,138 @@ it("separates the possible recipients, observers, previous reply and exact next 
 
 const snapshotButton = () => button("Send with text file…");
 const snapshotSha256 = "ab".repeat(32);
+const compareService = { ...pair, snapshot: true, compare: true } as const;
+const compareButton = () => button("Compare file…");
+const held = { ...sentFirst, snapshotSha256, compare: 1, comparison: "held" } as const;
+
+it("accepts only a granted comparison code with a consistent sent copy and reply disposition", () => {
+  const parse = (patch: object) => residentEntries({ entries: [{ ...item, ...patch }] })[0];
+  const pending = { ...askSecond, compare: 65535 };
+  for (const fields of [
+    { pending }, { pending: askSecond }, { last: sentFirst, replyCode: 1 },
+    { last: held }, { last: { ...held, comparison: "waiting" } },
+    { last: { ...held, comparison: "matched" }, replyCode: 1 },
+    { last: { ...held, comparison: "skipped" }, replyCode: 2, pending },
+    { last: { ...held, comparison: "changed" }, pending },
+  ]) expect(parse({ ...compareService, ...fields })).toMatchObject({ ...compareService, ...fields });
+  for (const compare of [null, undefined, false, 1, "true"]) {
+    expect(() => parse({ ...compareService, compare })).toThrow();
+  }
+  for (const compare of [null, undefined, false, true, 0, -1, 1.5, 65536, "1"]) {
+    expect(() => parse({ ...compareService, pending: { ...pending, compare } })).toThrow();
+    expect(() => parse({ ...compareService, last: { ...held, compare } })).toThrow();
+  }
+  for (const invalid of [
+    { compare: true }, { ...pair, compare: true }, { ...pair, snapshot: true, last: held },
+    { ...pair, snapshot: true, pending }, { pending: { ...ask, compare: 1 } },
+    { last: { ...sent, snapshotSha256, compare: 1, comparison: "held" } },
+  ]) expect(() => parse(invalid)).toThrow();
+  for (const invalid of [
+    { comparison: "held" }, { pending: { ...pending, comparison: "held" } },
+    { pending: { ...pending, sample: [1] } }, { last: { ...held, path: "/example" } },
+    { last: { ...held, outcome: "refused" } }, { last: { ...sentFirst, comparison: "held", compare: 1 } },
+    { last: { ...sentFirst, snapshotSha256, compare: 1 } }, { last: { ...held, comparison: "other" } },
+    { last: held, pending }, { last: { ...held, comparison: "waiting" }, pending },
+    { last: held, replyCode: 1 }, { last: { ...held, comparison: "waiting" }, replyCode: 2 },
+    { last: { ...held, comparison: "matched" } }, { last: { ...held, comparison: "matched" }, replyCode: 2 },
+    { last: { ...held, comparison: "changed" }, replyCode: 1 }, { last: { ...held, comparison: "skipped" } },
+    { last: { ...held, comparison: "skipped" }, replyCode: 1 },
+  ]) expect(() => parse({ ...compareService, ...invalid })).toThrow();
+});
+
+it("requires a file for the flagged send and unlocks only comparison for a held reply", async () => {
+  const pending = { ...askSecond, compare: 23 };
+  const native = setup().mockResolvedValue(reply({ ...compareService, pending }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(screen.textContent).toContain("Reply code 23 requires a matching file");
+  expect(button("Review and send…")).toBeUndefined();
+  expect(residents.can(residents.entries()[0], residents.entries()[0].page, { op: "approve" })).toBe(false);
+  expect(button("Reject")?.disabled).toBe(false);
+  const last = { ...held, token: ask.token, recipient: "secondary", compare: 23 } as const;
+  native.mockClear().mockResolvedValue(reply({ ...compareService, last: { ...last, comparison: "waiting" } }));
+  snapshotButton()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "snapshot", pin, token: ask.token },
+  });
+  expect(screen.textContent).toContain("Code 23 requires a file comparison.");
+  expect(compareButton()).toBeUndefined();
+  expect(button("Advance")).toBeUndefined();
+  native.mockResolvedValue(reply({ ...compareService, last, secondary: watch(1, "offline") }));
+  await residents.refresh();
+  expect(screen.querySelector(".resident-review dd")?.textContent).toBe(pair.secondary.target.name);
+  expect(screen.querySelector("details code")?.textContent).toBe(snapshotSha256);
+  expect(screen.textContent).toContain("Reply received, comparison pending");
+  expect(screen.textContent).not.toContain("returned code");
+  expect(button("Advance")).toBeUndefined();
+  expect(residents.can(residents.entries()[0], residents.entries()[0].page, { op: "act", id: 8 })).toBe(false);
+  expect(compareButton()?.disabled).toBe(false);
+  native.mockClear().mockResolvedValue(reply({ ...compareService, last: { ...last, comparison: "changed" } }));
+  compareButton()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "compare", pin, token: last.token },
+  });
+  expect(screen.textContent).toContain("The selected file differed from the sent text.");
+  expect(screen.textContent).not.toContain("returned code");
+  expect(compareButton()).toBeUndefined();
+  expect(button("Advance")?.disabled).toBe(false);
+});
+
+it("keeps the tab bound to the exact held receipt through cancellation, read failure and late clicks", async () => {
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  const service = { ...compareService, last: held };
+  const native = setup().mockResolvedValue(reply(service));
+  const tab = mount(ResidentTab);
+  await settle();
+  expect(button("Hold")).toBeUndefined();
+  for (const reason of ["document", "cancelled"]) {
+    native.mockClear().mockRejectedValueOnce(reason);
+    compareButton()!.click();
+    await settle();
+    expect(native.mock.calls.map(call => call[1])).toEqual([
+      { request: { op: "compare", pin, token: held.token } }, { request: { op: "list" } },
+    ]);
+    expect(tab.querySelector("[role=alert]")?.textContent?.includes("file changed") ?? false).toBe(reason === "document");
+    expect(compareButton()?.disabled).toBe(false);
+  }
+  native.mockClear().mockResolvedValue(reply({ ...service, last: { ...held, comparison: "matched" }, replyCode: 1 }));
+  void residents.refresh();
+  compareButton()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  expect(compareButton()).toBeUndefined();
+  expect(tab.textContent).toContain("The selected file matched the sent text. The extension received code 1.");
+  expect(tab.querySelector("details code")?.textContent).toBe(snapshotSha256);
+  native.mockResolvedValue(reply({ ...service, last: { ...held, comparison: "skipped" }, replyCode: 2 }));
+  await residents.refresh();
+  expect(tab.textContent).toContain("The recipient returned code 2. No comparison was needed.");
+});
+
+it("blocks comparisons when paused or revoked and never retries after an unknown result", async () => {
+  vi.useFakeTimers();
+  const service = { ...compareService, last: held };
+  const native = setup().mockResolvedValue(reply(service));
+  const screen = mount(ResidentScreen);
+  await settle();
+  for (const status of ["paused", "fault", "waiting"] as const) {
+    native.mockResolvedValue(reply({ ...service, status, secondary: watch(1, status), enabled: status !== "fault" }));
+    await residents.refresh();
+    expect(!!compareButton()).toBe(status === "waiting");
+    if (status === "fault") {
+      expect(screen.textContent).toContain("Zerus received the reply without sharing it with the extension.");
+      expect(screen.textContent).not.toContain("comparison pending");
+    }
+  }
+  native.mockClear().mockRejectedValueOnce("unknown");
+  compareButton()!.click();
+  await settle();
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(native).toHaveBeenCalledTimes(1);
+  expect(screen.querySelector("[role=alert]")?.textContent).toContain("The result is unknown");
+  expect(compareButton()?.disabled).toBe(true);
+});
 
 it("allows only a granted message snapshot and a digest on an accepted delivery", () => {
   const parse = (patch: object) => residentEntries({ entries: [{ ...item, ...patch }] })[0];

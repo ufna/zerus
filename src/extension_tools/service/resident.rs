@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod background;
+mod compare;
 mod consent;
 #[cfg(test)]
 mod fixture;
@@ -98,6 +99,12 @@ struct Grants {
     )]
     snapshot: bool,
     #[serde(
+        rename = "session.reply.compare/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    compare: bool,
+    #[serde(
         rename = "session.send.secondary.review/1",
         default,
         deserialize_with = "watch::secondary",
@@ -146,6 +153,7 @@ struct Grants {
 impl Grants {
     fn valid(&self) -> bool {
         self.observe
+            && (!self.compare || self.snapshot)
             && ((!self.snapshot && self.secondary.is_none()) || self.reply)
             && (!self.reply || (self.review && !self.start && !self.interrupt))
             && self.watch.as_ref().is_none_or(|targets| {
@@ -187,6 +195,12 @@ fn named<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 struct Offer {
     #[serde(
         default,
+        deserialize_with = "protocol::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    compare: Option<std::num::NonZeroU16>,
+    #[serde(
+        default,
         deserialize_with = "protocol::recipient",
         skip_serializing_if = "Option::is_none"
     )]
@@ -202,6 +216,12 @@ struct Offer {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Review {
+    #[serde(
+        default,
+        deserialize_with = "protocol::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    compare: Option<std::num::NonZeroU16>,
     #[serde(
         default,
         deserialize_with = "protocol::recipient",
@@ -245,11 +265,23 @@ enum Outcome {
 #[serde(deny_unknown_fields)]
 struct Receipt {
     #[serde(
+        default,
+        deserialize_with = "protocol::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    compare: Option<std::num::NonZeroU16>,
+    #[serde(
         rename = "snapshotSha256",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     snapshot_sha256: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "protocol::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    comparison: Option<compare::Disposition>,
     #[serde(
         default,
         deserialize_with = "protocol::recipient",
@@ -319,6 +351,12 @@ enum Request {
     Act {
         pin: Pin,
         id: u32,
+    },
+    Compare {
+        #[serde(deserialize_with = "named")]
+        pin: Pin,
+        token: Uuid,
+        sample: Vec<u8>,
     },
     Snapshot {
         #[serde(deserialize_with = "named")]
@@ -405,6 +443,7 @@ impl Entry {
             || !watch::valid(self)
             || !reply::valid(self)
             || !snapshot::valid(self)
+            || !compare::valid(self)
             || !interrupt::valid(self)
             || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
@@ -492,7 +531,10 @@ impl Entry {
             if self.grants.snapshot {
                 view["snapshot"] = json!(true);
             }
-            if let Some(response) = &self.response {
+            if self.grants.compare {
+                view["compare"] = json!(true);
+            }
+            if let Some(response) = self.response.as_ref().filter(|_| compare::released(self)) {
                 view["replyCode"] = json!(response.code);
             }
         }
@@ -537,6 +579,7 @@ impl Entry {
 
     fn review_for(&self, offer: &Offer) -> Review {
         Review {
+            compare: offer.compare,
             recipient: offer.recipient,
             secondary: self.grants.secondary.clone(),
             reply: self.grants.reply,
@@ -556,6 +599,9 @@ impl Entry {
             if !valid_message(&intent.text)
                 || !allow_offer
                 || self.pending.is_some()
+                || compare::unresolved(self)
+                || (intent.compare.is_some()
+                    && (!self.grants.compare || intent.kind != protocol::Kind::Send))
                 || intent.recipient.is_some() != self.grants.secondary.is_some()
                 || match intent.kind {
                     protocol::Kind::Send => {
@@ -612,6 +658,7 @@ impl Entry {
                 self.reply_binding = Some(reply::Binding::new(launch, &text));
             }
             Some(Offer {
+                compare: intent.compare,
                 recipient: intent.recipient,
                 token,
                 start,
@@ -721,6 +768,9 @@ fn invoke(
 
 fn approve(store: &mut Store, s: &Entry, review: Review) -> Result<()> {
     check_send(store, s, &review)?;
+    if review.compare.is_some() {
+        return Err("review");
+    }
     let proof = consent::Desktop::capture()?;
     send_with_confirmation(store, s, review, || proof.current(), settle)
 }
@@ -761,6 +811,9 @@ fn send_checked(
     reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
 ) -> Result<()> {
     check_send(store, s, &review)?;
+    if review.compare.is_some() && snapshot.is_none() {
+        return Err("review");
+    }
     if s.primary_status() != 1 || s.sample_others() != s.observations || !s.current_launch() {
         // A mismatch observed by the approval helper consumes a set
         // proposal even if both runs recover before the next periodic poll.
@@ -857,7 +910,14 @@ fn finish_with_session(
     if outcome != Outcome::Accepted || disable {
         next.reply_binding = None;
     }
+    let compare = s
+        .pending
+        .as_ref()
+        .and_then(|p| p.compare)
+        .filter(|_| outcome == Outcome::Accepted);
     next.last = Some(Receipt {
+        compare,
+        comparison: compare.map(|_| compare::Disposition::Waiting),
         snapshot_sha256: s
             .snapshot()
             .map(|proof| proof.document.clone())
@@ -941,6 +1001,7 @@ fn settle(store: &mut Store, s: &Entry) -> Result<()> {
 fn update(store: &mut Store, request: Request) -> Result<()> {
     let pin = match &request {
         Request::Act { pin, .. }
+        | Request::Compare { pin, .. }
         | Request::Snapshot { pin, .. }
         | Request::Approve { pin, .. }
         | Request::Interrupt { pin, .. }
@@ -985,12 +1046,18 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         Request::Follow { review, .. } => follow::approve(store, &s, review),
         Request::Start { review, .. } => start::approve(store, &s, review, &lease),
         Request::Approve { review, .. } => approve(store, &s, review),
+        Request::Compare { token, sample, .. } => compare::submit(store, &s, token, &sample),
         Request::Snapshot {
             review, document, ..
         } => snapshot::approve(store, &s, review, document),
         Request::Interrupt { review, .. } => interrupt::approve(store, &s, review),
         Request::Reject { .. } if !s.admitted => finish(store, &s, Outcome::Refused, false),
-        Request::Act { id, .. } if s.pending.is_none() && !s.fault && s.output.offers(id) => {
+        Request::Act { id, .. }
+            if s.pending.is_none()
+                && !s.fault
+                && !compare::unresolved(&s)
+                && s.output.offers(id) =>
+        {
             if !watch::current(store, &s) {
                 return Err("stale");
             }
@@ -1024,6 +1091,7 @@ pub(super) fn request() -> Result<Value> {
     let approving = matches!(
         req,
         Request::Approve { .. }
+            | Request::Compare { .. }
             | Request::Snapshot { .. }
             | Request::Start { .. }
             | Request::Follow { .. }

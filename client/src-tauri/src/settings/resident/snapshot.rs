@@ -1,45 +1,55 @@
-//! A single reviewed text copy. Keep the path private to the native picker
-//! and never consult it to reconstruct an interrupted submission.
+//! A single reviewed text copy or a bounded comparison. Keep the path private
+//! to the native picker and never reopen it to reconstruct an interrupted action.
 use super::{Result, UNAVAILABLE};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use zerus_client_core::send::snapshot::Document;
+use zerus_client_core::send::snapshot::{Document, MAX_BYTES};
 
 pub(super) struct Selection {
     path: PathBuf,
     version: Version,
-    pub(super) document: Document,
+    sample: Vec<u8>,
 }
 
-// Device, inode and last metadata change (including content writes).
-type Version = (u64, u64, i64, i64);
+// Device, inode, length and last metadata change (including content writes).
+type Version = (u64, u64, u64, i64, i64);
 
 impl Selection {
     pub(super) fn read(path: PathBuf) -> Result<Self> {
-        let (version, document) = read(&path).ok_or("document")?;
+        let (version, sample) = read(&path).ok_or("document")?;
         Ok(Self {
             path,
             version,
-            document,
+            sample,
         })
     }
 
-    pub(super) fn recheck(self) -> Result<Document> {
+    // Only the send path needs a valid text document. An empty, binary or
+    // larger file is still evidence that the selected bytes differ.
+    pub(super) fn document(&self) -> Result<Document> {
+        Document::new(String::from_utf8(self.sample.clone()).map_err(|_| "document")?)
+            .ok_or("document")
+    }
+
+    pub(super) fn matches(&self, digest: &str) -> bool {
+        self.sample.len() <= MAX_BYTES && format!("{:x}", Sha256::digest(&self.sample)) == digest
+    }
+
+    pub(super) fn recheck(self) -> Result<Vec<u8>> {
         let (current, reread) = read(&self.path).ok_or("document")?;
-        if current != self.version || reread.text != self.document.text {
+        if current != self.version || reread != self.sample {
             return Err("document");
         }
-        // Only send the captured bytes even if the source changes again.
-        Ok(self.document)
+        Ok(self.sample)
     }
 }
 
 #[cfg(target_os = "linux")]
-fn read(path: &Path) -> Option<(Version, Document)> {
+fn read(path: &Path) -> Option<(Version, Vec<u8>)> {
     use std::fs::{File, Metadata};
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
-    use zerus_client_core::send::snapshot::MAX_BYTES;
 
     if !path.is_absolute() {
         return None;
@@ -66,38 +76,41 @@ fn read(path: &Path) -> Option<(Version, Document)> {
     }
     // SAFETY: openat2 returned a new descriptor owned only by this handle.
     let pinned = unsafe { File::from_raw_fd(fd as libc::c_int) };
-    let stamp = |m: &Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec());
+    let stamp = |m: &Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
     let before = pinned.metadata().ok()?;
-    if !before.is_file() || !(1..=MAX_BYTES as u64).contains(&before.len()) {
+    if !before.is_file() {
         return None;
     }
     let input = File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd())).ok()?;
-    let mut text = String::new();
-    (&input)
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .ok()?;
+    // One byte beyond the limit distinguishes an exact match from a file
+    // that starts with the entire sent copy. Never read a large file in full.
+    let limit = MAX_BYTES as u64 + 1;
+    let mut sample = Vec::new();
+    (&input).take(limit).read_to_end(&mut sample).ok()?;
     let after = input.metadata().ok()?;
-    if stamp(&before) != stamp(&after) || text.len() as u64 != before.len() {
+    if stamp(&before) != stamp(&after) || sample.len() as u64 != before.len().min(limit) {
         return None;
     }
-    Some((stamp(&before), Document::new(text)?))
+    Some((stamp(&before), sample))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn read(_: &Path) -> Option<(Version, Document)> {
+fn read(_: &Path) -> Option<(Version, Vec<u8>)> {
     None
 }
 
-pub(super) fn pick(app: &tauri::AppHandle) -> Result<Selection> {
+pub(super) fn pick(app: &tauri::AppHandle, comparing: bool) -> Result<Selection> {
     use tauri_plugin_dialog::DialogExt;
     let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
+    let title = if comparing {
+        zerus_client_core::text!("Choose a file to compare")
+    } else {
+        zerus_client_core::text!("Choose a text file")
+    };
     let file = app
         .dialog()
         .file()
-        .set_title(crate::native_text::render(&zerus_client_core::text!(
-            "Choose a text file"
-        )))
+        .set_title(crate::native_text::render(&title))
         .set_parent(&window)
         .blocking_pick_file()
         .ok_or("cancelled")?;
@@ -205,13 +218,18 @@ pub(super) fn confirm(
     details: String,
 ) -> Result<bool> {
     let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
+    let mut message = format!(
+        "{}: {}",
+        entry.id,
+        entry.pending.as_ref().ok_or("stale")?.text
+    );
+    if let Some(note) = entry.comparison_note() {
+        message.push('\n');
+        message.push_str(&note);
+    }
     let preview = Preview {
         recipient: entry.review_targets(true).0.name.clone(),
-        message: format!(
-            "{}: {}",
-            entry.id,
-            entry.pending.as_ref().ok_or("stale")?.text
-        ),
+        message,
         contents: doc.text.clone(),
         digest: doc.sha256.clone(),
         details,

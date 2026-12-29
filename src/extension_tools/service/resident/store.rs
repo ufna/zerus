@@ -83,6 +83,57 @@ fn encode(entry: &Entry) -> Result<Vec<u8>> {
     serde_json::to_vec(entry).map_err(|_| "store")
 }
 
+// At most one row per accepted journal token. Keep the original value
+// private even after another request replaces the visible receipt. A stale
+// body cannot consume a comparison twice or replace its authenticated code.
+fn record_comparison(db: &Connection, old: &Entry, next: &Entry, token: uuid::Uuid) -> Result<()> {
+    use super::compare::Disposition::*;
+    let generation = old.pin.generation.to_string();
+    let code = next.response.as_ref().ok_or("reply")?.code.get();
+    let token = token.to_string();
+    let status = |s: &Entry| s.last.as_ref().and_then(|r| r.comparison);
+    let n = match (status(old), status(next)) {
+        (Some(Waiting), Some(step @ (Held | Skipped))) => {
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS compared_replies(
+                token TEXT PRIMARY KEY, generation TEXT NOT NULL, code INTEGER NOT NULL,
+                disposition TEXT NOT NULL
+            ) STRICT;",
+            )
+            .map_err(|_| "store")?;
+            db.execute(
+                "INSERT INTO compared_replies(token,generation,code,disposition) VALUES(?,?,?,?)",
+                params![
+                    token,
+                    generation,
+                    code,
+                    if step == Held { "held" } else { "skipped" }
+                ],
+            )
+        }
+        (Some(Held), Some(step @ (Matched | Changed))) => db.execute(
+            "UPDATE compared_replies SET disposition=?
+                WHERE token=? AND generation=? AND code=? AND disposition='held'",
+            params![
+                if step == Matched {
+                    "matched"
+                } else {
+                    "changed"
+                },
+                token,
+                generation,
+                code
+            ],
+        ),
+        _ => return Err("reply"),
+    }
+    .map_err(|_| "store")?;
+    if n != 1 {
+        return Err("reply");
+    }
+    Ok(())
+}
+
 fn load(db: &Connection, s: &Entry) -> Result<Vec<u8>> {
     let (body, module): (Vec<u8>, Vec<u8>) = db
         .query_row(
@@ -286,12 +337,36 @@ impl Store {
     }
 
     pub fn save(&mut self, old: &Entry, next: &mut Entry) -> Result<()> {
+        self.save_checked(old, next, None)
+    }
+
+    pub fn save_reply(&mut self, old: &Entry, next: &mut Entry, token: uuid::Uuid) -> Result<()> {
+        self.save_checked(old, next, Some(token))
+    }
+
+    fn save_checked(
+        &mut self,
+        old: &Entry,
+        next: &mut Entry,
+        reply: Option<uuid::Uuid>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "busy")?;
         if next.enabled {
             load(&tx, old)?;
+        }
+        if let Some(token) = reply {
+            // Validate the same accepted bytes again inside the final transaction.
+            Self::accepted(&tx, old, token)?;
+            if next
+                .last
+                .as_ref()
+                .is_some_and(|last| last.compare.is_some())
+            {
+                record_comparison(&tx, old, next, token)?;
+            }
         }
         if !old.admitted && next.admitted {
             let review = next.review()?;
@@ -350,8 +425,11 @@ impl Store {
     // The request UUID indexes a single admitted original. Its bytes, ordered
     // observation scope and installation generation all have to agree.
     pub fn accepted_message(&self, entry: &Entry, token: uuid::Uuid) -> Result<String> {
-        let bytes: Vec<u8> = self
-            .db
+        Self::accepted(&self.db, entry, token)
+    }
+
+    fn accepted(db: &Connection, entry: &Entry, token: uuid::Uuid) -> Result<String> {
+        let bytes: Vec<u8> = db
             .query_row(
                 "SELECT review FROM journal WHERE token=? AND generation=? AND accepted=1
                  AND length(review)<=8192",
@@ -362,6 +440,10 @@ impl Store {
         let (review, _): (super::Review, serde::de::IgnoredAny) =
             serde_json::from_slice(&bytes).map_err(|_| "reply")?;
         let offer = super::Offer {
+            compare: match &entry.pending {
+                Some(offer) => offer.compare,
+                None => entry.last.as_ref().and_then(|last| last.compare),
+            },
             recipient: entry.slot(),
             token,
             text: review.text,

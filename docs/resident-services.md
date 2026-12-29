@@ -117,9 +117,10 @@ transports a number. Only the guest assigns meaning to it.
    even before a new status sample. A fresh snapshot follows the reply.
    A busy or idle observation and a Stop event carry no decision.
 
-The CLI and desktop expose `reply:true` and, after success, `replyCode`
-for the last submitted message. The code, new private state and views
-commit together. The original sender may repeat the same command after
+The CLI and desktop expose `reply:true` and, after release, `replyCode`
+for the last submitted message. Normally the code, new private state and
+views commit together. A [comparison](#compare-a-reply-with-the-sent-copy)
+can delay or replace that event. The original sender may repeat the same command after
 an uncertain acknowledgement while the request is current. An identical
 reply succeeds without invoking the guest again. A different code, a new
 pending proposal, an unknown delivery, changed launch, revocation or
@@ -218,6 +219,63 @@ only its ordinary delivery outcome and numeric reply. It cannot browse
 files, read the selected bytes or tell whether the person added a copy.
 A receipt identifies what Zerus submitted. It cannot establish that the
 recipient followed the instructions or reviewed a particular Git commit.
+
+## Compare a reply with the sent copy
+
+Use this when a reply would authorize a decision about particular text.
+For example, the reviewer received a copy with a total of 60. The producer
+then changed the total to 61. The reviewer can still answer, but the
+extension must ask for a new review if the selected result has changed.
+
+1. Discover `compare` in `hgs extension resident --describe`. In addition
+   to all [text snapshot](#send-a-text-snapshot) grants, opt in with
+   `"session.reply.compare/1":true`. Retire these installations before
+   downgrading. Older readers can refuse unknown fields.
+2. On an explicit action, name one integer from 1 to 65535 in the send
+   intent. Only the guest assigns meaning to that number.
+
+   ```json
+   {"kind":"send","recipient":"primary","compare":1,"text":"Review the included text. Use code 1 to approve this copy or 2 to request changes."}
+   ```
+
+   Omit `recipient` for a single target. The person must select a text
+   file to send. Omitting `compare` preserves ordinary send and reply
+   behavior, including the option to send without a file.
+3. Use `pending.compare` before delivery. After submission, use
+   `last.compare`, `last.snapshotSha256`, `last.token` and `last.comparison`.
+   A successful reply command acknowledges durable receipt. The module
+   may still be waiting for a comparison.
+
+| Comparison | What the extension receives |
+|---|---|
+| `waiting` | No reply yet. |
+| `held` | The designated code arrived. No reply event or visible `replyCode` yet. |
+| `skipped` | Another code arrived. Ordinary event 8 carries it immediately. |
+| `matched` | The selected bytes matched. Event 8 carries the original code once. |
+| `changed` | The selected bytes differed. Event 9 has value 0, no tail and no code. |
+
+While waiting or held, no new action can replace the request. With the
+service running and the original launches still present, choose **Compare
+file…** and select the result again. Check the recipient, sent digest and
+comparison before confirming. Cancel if you picked the wrong file.
+The host reads at most 1,025 bytes. An empty, binary or larger regular
+file differs. A link, read error or change during confirmation leaves
+the reply unresolved. The local desktop and CLI handle these bytes in
+memory. Neither the guest nor either session receives this selection.
+
+The host commits the disposition, deduplication record, guest state
+and views together. Both events forbid effects. After a difference,
+[Revision desk](../examples/revision-desk) offers another request with a
+new token and fresh confirmation. On uncertainty, reload the latest
+receipt before acting. Reopening the dialog is safe only while still held.
+The original reply value and disposition remain private in a bounded
+local record for each compared response, even after the visible receipt
+changes. Revocation prevents release.
+
+An exact match concerns just the two selected copies. Selecting an old
+copy can match even when a different file has moved on. A subsequent edit
+does not inherit the decision. There is no folder access, continuous
+monitoring, proof of human inspection or permission to apply a change.
 
 ## Propose a blank session
 
@@ -513,6 +571,9 @@ provider. A separate process with copied session markers must fail the
 same origin check that succeeds through the recipient's native shell tool.
 This tests provenance in isolation. The two-round Review loop test uses
 scripted Codex and a real Wasm module to exercise the full reply path.
+The Revision desk trial uses separate folders. It changes the producer's
+file between delivery and reply, restarts the supervisor with the code
+held, confirms a difference and then reviews the new bytes separately.
 
 The terminal fixture requires that test executable. It checks the writer
 separately from the native dialog, including duplicate submission, target

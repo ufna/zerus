@@ -2,10 +2,10 @@
 // The host supplies two ordered statuses and verifies each recipient and reply.
 #include <stdint.h>
 
-enum Event { INIT = 0, RECEIPT = 3, ACTION = 4, SNAPSHOT = 7, REPLY = 8 };
+enum Event { INIT = 0, RECEIPT = 3, ACTION = 4, SNAPSHOT = 7, REPLY = 8, CHANGED = 9 };
 enum Status { WAITING, IDLE, BUSY, OFFLINE };
 enum Stage { FIRST, REVISION, SECOND };
-enum Progress { NEW, PENDING, SUBMITTED, APPROVED, CHANGES, REFUSED, UNKNOWN, UNSUPPORTED };
+enum Progress { NEW, PENDING, SUBMITTED, APPROVED, CHANGES, REFUSED, UNKNOWN, UNSUPPORTED, STALE };
 
 typedef struct {
     uint32_t reviewer, producer;
@@ -23,16 +23,18 @@ static int restore(Desk *desk, const uint8_t *state) {
     desk->progress = state[5] - '0';
     // Past outcomes are implicit. Only a request for changes reaches REVISION,
     // and only the producer's ready reply reaches SECOND.
-    return state[0] == '0' && state[1] == '1' &&
+    // An approval in format 01 did not require a comparison.
+    return state[0] == '0' && state[1] == '2' &&
            desk->reviewer <= OFFLINE && desk->producer <= OFFLINE &&
            (desk->reviewer == WAITING) == (desk->producer == WAITING) &&
-           desk->stage <= SECOND && desk->progress <= UNSUPPORTED &&
+           desk->stage <= SECOND && desk->progress <= STALE &&
            !(desk->stage == FIRST && desk->progress == CHANGES) &&
-           !(desk->stage == REVISION && desk->progress == APPROVED);
+           !(desk->stage == REVISION && (desk->progress == APPROVED || desk->progress == STALE));
 }
 
 static int ready(const Desk *desk) {
-    return desk->reviewer == IDLE && desk->producer == IDLE && desk->progress == NEW;
+    return desk->reviewer == IDLE && desk->producer == IDLE &&
+           (desk->progress == NEW || desk->progress == STALE);
 }
 
 static int advance(Desk *desk, uint32_t event, uint32_t value, const uint8_t *tail) {
@@ -51,6 +53,12 @@ static int advance(Desk *desk, uint32_t event, uint32_t value, const uint8_t *ta
         if (desk->progress != PENDING || value < 1 || value > 3)
             return 0;
         desk->progress = value == 1 ? SUBMITTED : value == 2 ? REFUSED : UNKNOWN;
+        break;
+    case CHANGED:
+        if (desk->progress != SUBMITTED || desk->stage == REVISION || value)
+            return 0;
+        // A new copy needs its own request and confirmation at the same stage.
+        desk->progress = STALE;
         break;
     case REPLY:
         if (desk->progress != SUBMITTED || !value || value > 65535)
@@ -93,8 +101,8 @@ static void row(Output *out, const char *label, const char *value) {
 
 static void view(Output *out, const Desk *desk, int page) {
     static const char *const statuses[] = {"Waiting", "Idle", "Busy", "Offline"};
-    static const char *const results[] = {"Not requested", "Awaiting confirmation", "Awaiting reply",
-        "Approved", "Changes requested", "Refused", "Unknown", "Unsupported reply"};
+    static const char *const results[] = {"Not requested", "Awaiting confirmation", "Awaiting result",
+        "Approved for sent copy", "Changes requested", "Refused", "Unknown", "Unsupported reply", "Changed"};
     static const char *const actions[] = {
         "{\"id\":1,\"label\":\"Request review\"}",
         "{\"id\":2,\"label\":\"Request changes\"}",
@@ -107,7 +115,8 @@ static void view(Output *out, const Desk *desk, int page) {
     append(out, ",");
     row(out, "First review", desk->stage == FIRST ? results[desk->progress] : "Changes requested");
     append(out, ",");
-    const char *revision = desk->progress == CHANGES ? "Blocked" : results[desk->progress];
+    const char *revision = desk->progress == CHANGES ? "Blocked" :
+                           desk->progress == SUBMITTED ? "Awaiting reply" : results[desk->progress];
     row(out, "Revision", desk->stage == FIRST ? results[NEW] : desk->stage == SECOND ? "Ready" : revision);
     append(out, ",");
     row(out, "Second review", desk->stage == SECOND ? results[desk->progress] : results[NEW]);
@@ -131,7 +140,7 @@ int zerus_step_v1(const uint8_t *input, uint32_t length, char *out, uint32_t cap
     }
 
     Output output = {out, 0, capacity};
-    const char state[] = {'0', '1', '0' + desk.reviewer, '0' + desk.producer,
+    const char state[] = {'0', '2', '0' + desk.reviewer, '0' + desk.producer,
                           '0' + desk.stage, '0' + desk.progress, 0};
     append(&output, "{\"state\":\"");
     append(&output, state);
@@ -143,12 +152,12 @@ int zerus_step_v1(const uint8_t *input, uint32_t length, char *out, uint32_t cap
     if (event != ACTION) {
         append(&output, "null");
     } else if (desk.stage == REVISION) {
-        append(&output, "{\"kind\":\"send\",\"recipient\":\"secondary\",\"text\":\"Revise the latest commit "
+        append(&output, "{\"kind\":\"send\",\"recipient\":\"secondary\",\"text\":\"Revise the text "
                         "using the feedback I shared. Use code 1 when ready or 2 if blocked.\"}");
     } else {
-        append(&output, "{\"kind\":\"send\",\"recipient\":\"primary\",\"text\":\"Review the ");
-        append(&output, desk.stage == FIRST ? "latest" : "revised");
-        append(&output, " commit. Use code 1 to approve or 2 to request changes.\"}");
+        append(&output, "{\"kind\":\"send\",\"recipient\":\"primary\",\"compare\":1,"
+                        "\"text\":\"Review only the included text. "
+                        "Use code 1 to approve this copy or 2 to request changes.\"}");
     }
     append(&output, "}");
     return output.length <= capacity ? (int)output.length : 0;
