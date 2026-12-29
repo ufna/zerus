@@ -8,6 +8,9 @@ No network, shell, credentials, subprocesses, symlinks or external files.
 Workers can be replaced at every call. Return a JSON object in five seconds.
 Activation, migrations and calls are serialized. Code must be trusted.
 This is a developer experiment. Agent operations here use fixture identities.
+For managed Codex and Claude workers the trusted operator can bridge
+[native results](provider-results.md) into receipts. Keep owner keys and
+worker identity outside the guest. The process API has no native send grant.
 
 ## Scheduling
 

@@ -23,6 +23,15 @@ They establish no runtime compatibility. Zerus still selects its
 | Design [graphs](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/client/src/ui/teams/TeamDesigner.tsx#L26-L64), participant tabs and a separate [Session Workflow](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/client/src/ui/sessions/WorkflowTab.tsx#L1-L36) | A [resident page and primary session tab](../client/src/extensions/residentWorkspace.ts) show bounded rows and actions. | Host-rendered navigation, paged lists, forms and graph edits with revision checks. Scope tab actions to the selected conversation. |
 | Choose [build brokers](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/broker.rs#L1-L27), [test runners](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/test_runners.rs#L1-L12) and [merge order](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/merge_queue.rs#L1-L10) | [Reviewed board builds](extension-boards.md#run-a-reviewed-build) handle one manifest recipe. [Revision desk](../examples/revision-desk/git-review.md) uses the operator's Git access. | Independently authorize execution, artifact access and publication. Bind jobs to immutable inputs and verified runner identities. A report receipt proves neither inspection nor artifact correctness. |
 
+## Installed result channel
+
+The [owner inbox](provider-results.md) accepts an integer directly from
+the original local Claude or Codex worker. A trusted operator registers
+the generation, work digest and worker. Results survive loss of the
+provider or its terminal. The worker needs no waiting agent. On another
+computer the operator must contact that owner separately. This isolates
+result intake from the authority to launch, deliver or interrupt.
+
 ## Contract v0 hypotheses
 
 The [offline trust trial](extension-provider-lab.md) exercises two different
