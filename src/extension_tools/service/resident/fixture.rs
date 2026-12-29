@@ -255,6 +255,49 @@ fn totals(total: u8) -> String {
     format!("North 18\nSouth 42\nTotal {total}\n")
 }
 
+// The private Git trial permits just this two-file packet. Only the repository
+// identity and Git object IDs vary between runs. Check the original bytes too,
+// so extra fields, duplicate keys and alternate encodings cannot pass.
+fn git_packet(sample: &[u8]) -> bool {
+    let Ok(packet) = serde_json::from_slice::<serde_json::Value>(sample) else {
+        return false;
+    };
+    for (field, len) in [("repo", 64), ("base", 40), ("commit", 40), ("tree", 40)] {
+        if !packet[field]
+            .as_str()
+            .is_some_and(|id| crate::extension_tools::delivery::hex(id, len))
+        {
+            return false;
+        }
+    }
+    let expected = format!(
+        r#"{{
+  "changes": [
+    {{
+      "path": "heading.txt",
+      "before": "Seats\n",
+      "after": "Seats by region\n"
+    }},
+    {{
+      "path": "seats.txt",
+      "before": "North 18\nSouth 42\nTotal 60\n",
+      "after": "North 18\nSouth 43\nTotal 61\n"
+    }}
+  ],
+  "message": "Update the seat report\n",
+  "ref": "refs/heads/main",
+  "base": {},
+  "commit": {},
+  "tree": {},
+  "repo": {},
+  "v": 1
+}}
+"#,
+        packet["base"], packet["commit"], packet["tree"], packet["repo"]
+    );
+    sample == expected.as_bytes()
+}
+
 #[test]
 #[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
 fn confirmed_compare() {
@@ -266,9 +309,12 @@ fn confirmed_compare() {
         panic!("expected comparison")
     };
     assert_eq!(token, key);
-    assert!([60, 61]
-        .iter()
-        .any(|total| sample == totals(*total).as_bytes()));
+    assert!(
+        [60, 61]
+            .iter()
+            .any(|total| sample == totals(*total).as_bytes())
+            || git_packet(&sample)
+    );
     let mut store = super::Store::open(&super::store::path(&home.join("state")))
         .unwrap()
         .unwrap();
@@ -366,9 +412,12 @@ fn confirm_relay(op: &str) {
         ).unwrap()
         } else {
             assert!(desk);
-            assert!([59, 60, 61]
-                .iter()
-                .any(|total| document.text == totals(*total)));
+            assert!(
+                [59, 60, 61]
+                    .iter()
+                    .any(|total| document.text == totals(*total))
+                    || git_packet(document.text.as_bytes())
+            );
             zerus_client_core::send::snapshot::Document::new(document.text.clone()).unwrap()
         };
         assert_eq!(document.text, expected.text);

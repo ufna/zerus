@@ -122,7 +122,10 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
         let spec = json!({
             "apiVersion":1,"kind":"resident","supported":SUPPORTED,"guest":"zerus_step_v1",
             "scope":"One local Codex run, an optional second recipient and optional read-only runs, up to four total.","maxServices":4,"grantReview":"native desktop only",
-            "operations":["install","list","act","reject","revoke","retire"],
+            "operations":["install","list","act","reject","revoke","retire","verify-match"],
+            "verifyMatch":{"readOnly":true,"request":{"op":"verify-match","generation":"UUID","token":"UUID","sha256":"sent snapshot SHA-256"},
+                "scope":"Point-in-time check of the current matched reply and original delivery. No file contents, authorization or reservation.",
+                "returns":["apiVersion","id","moduleSha256","generation","token","snapshotSha256","recipient","target","replyCode","matched"]},
             "reply":{"grant":"session.reply/1","default":false,"requires":["session.send.review/1","session.observe/1"],
                 "command":"hgs extension resident reply REQUEST_UUID CODE","event":{"kind":8,"value":"Integer from 1 to 65535. No tail."},
                 "review":"Only on explicit action. Reserve 400 bytes for guest text. The host appends the exact reply command with a CODE placeholder before confirmation.",

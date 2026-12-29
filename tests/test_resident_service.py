@@ -12,6 +12,7 @@ ZERUS_DESK_CAPTURE and ZERUS_SNAPSHOT_CAPTURE record desk workflows without
 and with a feedback snapshot for the producer. ZERUS_COMPARE_CAPTURE records
 the changed-copy trial with a new review after the first comparison. A sibling
 <capture-stem>-export.json records what the consumer read from the saved copy.
+ZERUS_TREE_CAPTURE records the Git packet, review stages and companion results.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -281,11 +282,14 @@ class ResidentTrial(ResidentHarness):
     def git(self, *args, cwd=None):
         return test_pause.GitContext.git(self, *args, cwd=cwd or self.project)
 
-    def worktree_source(self, *, repository=True, reftable=False, service=STARTER):
+    def isolate_git(self):
         self.env = {k: v for k, v in self.env.items() if not k.startswith("GIT_")}
         self.env.update(XDG_RUNTIME_DIR=str(self.root), GIT_CONFIG_NOSYSTEM="1",
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
                         GIT_CEILING_DIRECTORIES=str(self.root))
+
+    def worktree_source(self, *, repository=True, reftable=False, service=STARTER):
+        self.isolate_git()
         if repository:
             options = []
             if reftable:
@@ -1471,6 +1475,23 @@ while (home / "hold-conversation").exists():
         self.assertEqual(list((self.root / "export").iterdir()), [])
         self.assertEqual(self.call()[DESK], entry)
 
+    def check_journal_refusals(self, state, token, refused):
+        # A visible match alone cannot replace the private comparison or
+        # accepted message. Restore each row before damaging the next one.
+        with closing(sqlite3.connect(state)) as db:
+            def replace(query, old, new):
+                with db:
+                    self.assertEqual(db.execute(query, (new, token, old)).rowcount, 1)
+
+            for query, valid, invalid in (
+                    ("UPDATE compared_replies SET disposition=? WHERE token=? AND disposition=?", "matched", "changed"),
+                    ("UPDATE journal SET accepted=? WHERE token=? AND accepted=?", 1, 0)):
+                replace(query, valid, invalid)
+                try:
+                    refused()
+                finally:
+                    replace(query, invalid, valid)
+
     def check_matching_copy(self, approved, folder, state, source):
         directory = self.root / "export"
         token = approved["last"]["token"]
@@ -1493,22 +1514,12 @@ while (home / "hold-conversation").exists():
         wrong_copy = dict(self.export_request(approved, folder), sha256=FIXED["sha256"])
         self.confirm("export", wrong_copy, export_error="review")
         self.assertEqual(list(directory.iterdir()), [])
-        # A visible match alone cannot replace the private comparison,
-        # accepted message or actual terminal submission.
-        with closing(sqlite3.connect(state)) as db:
-            def replace(query, old, new):
-                with db:
-                    self.assertEqual(db.execute(query, (new, token, old)).rowcount, 1)
 
-            for query, valid, invalid in (
-                    ("UPDATE compared_replies SET disposition=? WHERE token=? AND disposition=?", "matched", "changed"),
-                    ("UPDATE journal SET accepted=? WHERE token=? AND accepted=?", 1, 0)):
-                replace(query, valid, invalid)
-                try:
-                    save(error="receipt")
-                    self.assertEqual(list(directory.iterdir()), [])
-                finally:
-                    replace(query, invalid, valid)
+        def refused():
+            save(error="receipt")
+            self.assertEqual(list(directory.iterdir()), [])
+
+        self.check_journal_refusals(state, token, refused)
         receipt = self.root / "state/input_receipts" / f"{token}.json"
         original = receipt.read_bytes()
         altered = original.replace(b"Total 61", b"Total 62")
@@ -1772,6 +1783,143 @@ print(int(amount))
                 report = Path(capture)
                 with report.with_name(f"{report.stem}-export.json").open("x") as f:
                     json.dump(exported, f)
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_revision_desk_prepares_the_matched_git_commit(self):
+        self.isolate_git()
+        (self.bin / "hgs").symlink_to(HGS)
+        # Neither scripted session works in the operator's Git repository.
+        repo = self.root / "report with spaces"
+        repo.mkdir()
+
+        def git(*args):
+            return self.git(*args, cwd=repo)
+
+        ref = "refs/heads/main"
+        heading, seats = repo / "heading.txt", repo / "seats.txt"
+        git("init", "--object-format=sha1", "-b", "main")
+        heading.write_text("Seats\n")
+        seats.write_text(FIXED["text"])
+        git("add", "heading.txt", "seats.txt")
+        git("commit", "-m", "Original report")
+        base = git("rev-parse", ref)
+        git("switch", "-c", "candidate")
+        heading.write_text("Seats by region\n")
+        updated = "North 18\nSouth 43\nTotal 61\n"
+        seats.write_text(updated)
+        git("commit", "-am", "Update the seat report")
+        candidate = git("rev-parse", "HEAD")
+        tree = git("rev-parse", "HEAD^{tree}")
+        sibling = git("commit-tree", tree, "-p", base, "-m", "Different message")
+        git("switch", "main")
+        heading.write_text("Local staged heading\n")
+        git("add", "heading.txt")
+        seats.write_text("Local draft\n")
+
+        def checkout():
+            return (git("symbolic-ref", "HEAD"), git("rev-parse", ref), git("ls-files", "--stage"),
+                    heading.read_bytes(), seats.read_bytes())
+
+        original = checkout()
+        companion = test_pause.REPO / "examples/revision-desk/git_review.py"
+
+        def run(*args, refuse=False):
+            result = subprocess.run([sys.executable, "-B", "-I", companion, *args], cwd=repo, env=self.env,
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 1 if refuse else 0, (args, result.stderr, result.stdout))
+            if refuse:
+                self.assertEqual(result.stdout, b"")
+            return result.stdout
+
+        raw = run("packet", ref, candidate)
+        packet = json.loads(raw)
+        self.assertEqual((packet["base"], packet["commit"], packet["tree"]), (base, candidate, tree))
+        snapshot = document(raw.decode("utf-8"))
+        spec, reviewer, _, log, other = self.scripted_pair(DESK)
+        self.call("install", **spec)
+        with self.supervisor():
+            ready = self.desk_sample(spec, "Not requested", action=1)
+            pending, review = self.desk_offer(spec, ready, 1)
+            # Retain exactly the request and document chosen before submission.
+            token = pending["pending"]["token"]
+            module = pending["sha256"]
+            generation = pending["pin"]["generation"]
+            sha256 = snapshot["sha256"]
+            result_ref = f"refs/revision-desk/{token}"
+
+            def verify(op, *, commit=candidate, request=token, expected=sha256,
+                       installed=module, instance=generation, refuse=False):
+                args = [op, ref, commit, "--module-sha256", installed, "--generation", instance,
+                        "--token", request]
+                if op == "prepare":
+                    args += ["--expect-sha256", expected]
+                output = run(*args, refuse=refuse)
+                if not refuse:
+                    return json.loads(output)
+
+            self.loop_send(reviewer, pending, review, snapshot=snapshot)
+            sent = self.desk_sample(spec, "Awaiting result")
+            self.agent_reply(reviewer, token, 1, error=None)
+            held = self.desk_sample(spec, "Awaiting result")
+            self.assertEqual(held["last"], dict(sent["last"], comparison="held"))
+            self.assertNotIn("replyCode", held)
+            verify("check", refuse=True)
+            verify("prepare", refuse=True)
+            self.compare_review(held, raw)
+            approved = self.desk_sample(spec, "Approved for sent copy")
+            self.assertEqual(approved["replyCode"], 1)
+            self.assertEqual(approved["last"], dict(held["last"], comparison="matched"))
+
+            def refused():
+                self.assertEqual(self.call()[DESK], approved)
+                verify("check", refuse=True)
+
+            state = self.root / "state/resident-services-v1/services.sqlite3"
+            self.check_journal_refusals(state, token, refused)
+            receipt = self.root / "state/input_receipts" / f"{token}.json"
+            hidden = receipt.rename(self.root / "missing-receipt.json")
+            try:
+                refused()
+            finally:
+                hidden.rename(receipt)
+
+            verify("check", request=str(uuid.uuid4()), refuse=True)
+            verify("check", instance=str(uuid.uuid4()), refuse=True)
+            verify("check", installed="0" * 64, refuse=True)
+            # The other direct child has the same tree and a different message.
+            changed = run("packet", ref, sibling)
+            verify("check", commit=sibling, refuse=True)
+            verify("prepare", commit=sibling, expected=hashlib.sha256(changed).hexdigest(), refuse=True)
+            verify("prepare", expected="0" * 64, refuse=True)
+            checked = verify("check")
+            self.assertEqual((checked["status"], checked["resultRef"]), ("checked", result_ref))
+            self.assertEqual(git("for-each-ref", "refs/revision-desk"), "")
+            self.assertEqual(checkout(), original)
+
+            # Another writer claims the name after the operator's check.
+            git("update-ref", result_ref, base, "")
+            verify("prepare", refuse=True)
+            self.assertEqual(git("rev-parse", result_ref), base)
+            git("update-ref", "-d", result_ref, base)
+            prepared = verify("prepare")
+            self.assertEqual((prepared["status"], prepared["resultRef"]), ("prepared", result_ref))
+            self.assertEqual(git("rev-parse", result_ref), candidate)
+            self.assertEqual(git("show", result_ref + ":seats.txt"), updated.strip())
+            self.assertEqual(git("show", result_ref + ":heading.txt"), "Seats by region")
+            self.assertFalse(self.call("revoke", pin=approved["pin"])[DESK]["enabled"])
+            verify("check", refuse=True)
+
+        self.assertEqual(checkout(), original)
+        self.assertEqual(git("rev-parse", result_ref), candidate)
+        message = snapshot_message(review["text"], snapshot)
+        self.assertEqual(log.read_bytes(), b"\x1b[200~" + message.encode() + b"\x1b[201~\r")
+        self.assertEqual(other.read_bytes(), b"")
+        capture = os.environ.get("ZERUS_TREE_CAPTURE")
+        if capture:
+            stages = dict(pending=pending, held=held, approved=approved)
+            report = {key: dict(entries=[value]) for key, value in stages.items()}
+            with open(capture, "x") as f:
+                json.dump(dict(report, packet=packet, check=checked, prepare=prepared), f)
 
     def interrupt_source(self, *, grant=True):
         self.env["XDG_RUNTIME_DIR"] = str(self.root)

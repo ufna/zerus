@@ -310,6 +310,42 @@ mode 0600, syncs it, serializes the final no-replace link with revocation,
 then syncs the directory. Earlier revocation blocks the link. Later
 revocation leaves the person's file alone.
 
+## Check a match from an independent tool
+
+Use `list` to display a service. To act on a match outside Zerus, make
+a fresh read of the evidence. A list can still show a historical match
+after a private receipt has disappeared.
+
+1. Check `supported` and `verifyMatch.readOnly` in
+   `hgs extension resident --describe`. Retain the trusted module digest,
+   installation generation, recipient identity and request token when
+   selecting the request. Recompute the digest of the bytes you will use.
+2. Send these fields on stdin. The sample uses shell variables containing
+   the original UUIDs and the lower-case SHA-256.
+
+   ```sh
+   jq -n --arg generation "$GENERATION" --arg token "$TOKEN" --arg sha256 "$SHA256" \
+     '{op:"verify-match",generation:$generation,token:$token,sha256:$sha256}' |
+     hgs extension resident
+   ```
+
+3. Expect one JSON object with `apiVersion: 1`, `matched: true`, `id`,
+   `moduleSha256`, `generation`, `token`, `snapshotSha256`, `recipient`,
+   `target` and `replyCode`. Check the original pins and the recipient
+   before interpreting the code. A single-recipient service returns
+   `null` for the slot. The target still identifies the actual session.
+   On failure or an unexpected response, stop. Never fall back to
+   `list` or to an old success.
+
+The CLI checks the enabled installation, module bytes, latest accepted
+request, code, comparison journal and canonical text in the original
+terminal receipt. Pending work, a paused supervisor, damage or a stale
+generation blocks verification. The tool receives no file contents.
+The query sends nothing and never invokes the guest. It reports a
+point-in-time observation. It neither reserves the installation nor
+authorizes a later write. Revocation can happen as soon as the read
+finishes. See the [small Git review example](../examples/revision-desk/git-review.md).
+
 ## Propose a blank session
 
 Build [Session Starter](../examples/session-starter/README.md) independently.
@@ -510,7 +546,8 @@ original local Codex run. A switch permanently removes it.
 
 ## API for tools
 
-Send one JSON object per process on stdin, at most 8,192 bytes. Success
+Send one JSON object per process on stdin, at most 8,192 bytes. Except for
+the [verify-match response](#check-a-match-from-an-independent-tool), success
 returns `{"entries":[...]}` on stdout, capped at 163,840 bytes including
 the newline. Failure exits nonzero. Read the short error code from stderr.
 Treat missing or malformed replies as uncertain. Never repeat an effect
