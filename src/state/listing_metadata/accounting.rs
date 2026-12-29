@@ -68,6 +68,31 @@ pub(super) enum Started {
     Census(CensusReason),
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub(super) struct Recheck {
+    pub keys: u64,
+    pub roster: bool,
+    pub redrain: bool,
+    pub admission: bool,
+    pub matched: bool,
+    pub expired: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PageCounter {
+    Keys,
+    Initial,
+    Redrain,
+    Roster,
+    Admission,
+    Matched,
+    Expired,
+    Rejected,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Accounting {
     worker_started_at: f64,
@@ -76,6 +101,9 @@ pub(super) struct Accounting {
     censuses: BTreeMap<CensusReason, u64>,
     #[serde(default)]
     feed_restarts: BTreeMap<FeedRestart, u64>,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    rechecks: BTreeMap<PageCounter, u64>,
 }
 
 impl Accounting {
@@ -86,10 +114,38 @@ impl Accounting {
             clones: BTreeMap::new(),
             censuses: BTreeMap::new(),
             feed_restarts: BTreeMap::new(),
+            #[cfg(target_os = "macos")]
+            rechecks: BTreeMap::new(),
         }
     }
 
     pub(super) fn record(&mut self, stats: &repair::Stats) {
+        #[cfg(target_os = "macos")]
+        if let Some(page) = &stats.recheck {
+            use PageCounter::*;
+            let mut add = |key, n| {
+                let count = self.rechecks.entry(key).or_default();
+                *count = count.saturating_add(n);
+            };
+            add(Keys, page.keys);
+            add(if page.redrain { Redrain } else { Initial }, 1);
+            if page.roster {
+                add(Roster, 1);
+            }
+            if page.admission {
+                add(Admission, 1);
+            }
+            add(
+                if page.matched {
+                    Matched
+                } else if page.expired {
+                    Expired
+                } else {
+                    Rejected
+                },
+                1,
+            );
+        }
         self.cloned_rows = self.cloned_rows.saturating_add(stats.cloned_rows as u64);
         if let Some(reason) = stats.feed_restart {
             let count = self.feed_restarts.entry(reason).or_default();

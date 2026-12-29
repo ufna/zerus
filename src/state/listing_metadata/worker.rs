@@ -282,6 +282,8 @@ pub(in crate::state) fn entry() -> Result<i32> {
         let mut dirty = false;
         let mut last_status = Instant::now();
         let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
+        #[cfg(target_os = "macos")]
+        let mut rechecked = false;
         if profile {
             accounting.profile(None);
         }
@@ -345,6 +347,12 @@ pub(in crate::state) fn entry() -> Result<i32> {
                             && stats.seed_bytes <= 512 << 10,
                         "Metadata worker step exceeded its bound"
                     );
+                    #[cfg(target_os = "macos")]
+                    if stats.recheck.is_some() {
+                        dirty = true;
+                        rechecked = true;
+                    }
+                    accounting.record(&stats);
                     if stats.continuing {
                         // Resume a native drain or recheck membership
                         // under the gate before reporting a new state.
@@ -352,7 +360,15 @@ pub(in crate::state) fn entry() -> Result<i32> {
                         continue;
                     }
                     dirty |= stats.started.is_some() || stats.feed_restart.is_some() || stats.cloned_rows != 0;
-                    accounting.record(&stats);
+                    // Matching late pages can return to idle without a new
+                    // publication. Emit one sample at completion, never per key.
+                    #[cfg(target_os = "macos")]
+                    if stats.complete && rechecked {
+                        if profile && stats.published_cut.is_none() {
+                            accounting.profile(work.as_ref().and_then(repair::Background::retained_cut));
+                        }
+                        rechecked = false;
+                    }
                     if profile && stats.published_cut.is_some() {
                         accounting.profile(stats.published_cut.as_ref());
                     }

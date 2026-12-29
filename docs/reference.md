@@ -11611,6 +11611,12 @@ the previous worker. Readiness always comes from a separate live check.
 - `cloned_rows` counts rows actually copied across committed slices.
   A restart can abandon a partial copy. A census can reuse source versions
   without copying a generation.
+- On macOS, `rechecks` counts pages of potentially repeated binding events.
+  `initial` and `redrain` split attempts by pass. `roster` counts those with a
+  pending membership check and `admission` counts those first eligible at
+  writer admission. These two subsets can overlap. `keys` sums distinct keys
+  within each page. Each attempt ends in `matched`, `expired` (unsuccessful at
+  the deadline) or `rejected`. A match by itself never certifies delivery.
 
 The worker counts a start when the first slice commits. Reopening a busy
 writer, continuing a drain or resuming a slice does not add another start.
@@ -13422,8 +13428,14 @@ delivery marker still reach the consumer. See the
 [tool completion measurements](benchmarks/2026-12-21-mac-writers.md) and
 [Activity and catalog measurements](benchmarks/2026-12-29-activity-discovery.md).
 
-On macOS a first page of more than 32 distinct bindings can include
+On macOS a page of more than 32 distinct bindings can include
 [late events for an unchanged catalog](benchmarks/2026-12-29-mac-feed.md).
+The worker also checks pages that reach this size during writer admission
+or the second drain. A smaller page qualifies only on the last drain for
+a verified roster with delivery still pending. See the
+[paired delivery probe](benchmarks/2026-12-30-mac-event-latency.md).
+Already charged input, a staged certificate or a failed comparison
+precludes another comparison for the same page.
 The certified worker checks a single directory on a pinned reader outside
 the writer gate. It allows one slice of up to 256 hints, 16 MiB of input,
 512 KiB of projected data and 160 ms checked between records. It compares
