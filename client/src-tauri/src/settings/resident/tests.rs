@@ -211,6 +211,8 @@ fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
         json!({"op":"approve","pin":pin(),"token":TOKEN,"confirmed":true}),
         json!({"op":"approve","pin":pin(),"token":TOKEN,"text":"Changed"}),
         json!({"op":"approve","pin":pin(),"token":TOKEN,"target":entry()["target"]}),
+        json!({"op":"approve","pin":pin(),"token":TOKEN,"recipient":"primary"}),
+        json!({"op":"approve","pin":pin(),"token":TOKEN,"secondary":observation(1)["target"]}),
         json!({"op":"interrupt","pin":pin(),"token":TOKEN,"interrupt":TURN}),
         json!({"op":"interrupt","pin":pin(),"token":TOKEN,"target":entry()["target"]}),
         json!({"op":"interrupt","pin":pin(),"token":TOKEN,"text":"Changed"}),
@@ -1399,6 +1401,8 @@ fn the_reply_grant_and_exact_request_command_are_reviewed_together() {
     }).unwrap();
     assert_eq!(sent[1]["review"]["reply"], true);
     assert_eq!(sent[1]["review"]["text"], text);
+    assert!(sent[1]["review"].get("secondary").is_none());
+    assert!(sent[1]["review"].get("recipient").is_none());
     for invalid in [Value::Null, json!(false), json!(1)] {
         let mut bad = source.clone();
         bad["reply"] = invalid;
@@ -1427,4 +1431,200 @@ fn the_reply_grant_and_exact_request_command_are_reviewed_together() {
     source["last"]["outcome"] = json!("accepted");
     source.as_object_mut().unwrap().remove("reply");
     assert!(list(&source).is_err());
+}
+
+fn dual(recipient: &str) -> Value {
+    let mut source = entry();
+    source["reply"] = json!(true);
+    source["secondary"] = observation(1);
+    source["pending"]["recipient"] = json!(recipient);
+    source["pending"]["text"] = json!(format!(
+        "{MESSAGE} Reply using hgs extension resident reply {TOKEN} CODE"
+    ));
+    source
+}
+
+#[test]
+fn dual_review_displays_the_chosen_recipient_first_and_preserves_wire_order() {
+    use crate::native_text::render;
+    for role in ["primary", "secondary"] {
+        let mut source = dual(role);
+        let mut expected = json!({
+            "id":source["id"], "sha256":source["sha256"], "reply":true,
+            "target":source["target"], "secondary":source["secondary"]["target"],
+            "text":source["pending"]["text"], "token":TOKEN, "recipient":role
+        });
+        if role == "secondary" {
+            source["watch"] = json!([observation(3), observation(2)]);
+            source["watch"][1]["status"] = json!("busy");
+            expected["watch"] = json!([observation(3)["target"], observation(2)["target"]]);
+            source["last"] = json!({"token":OTHER,"outcome":"accepted","recipient":"primary"});
+            source["replyCode"] = json!(1);
+        }
+        assert_eq!(json!(list(&source).unwrap())["entries"][0], source);
+        let mut calls = vec![];
+        execute(
+            approval(),
+            |wire| {
+                calls.push(wire);
+                list(&source)
+            },
+            |service, review| {
+                assert!(matches!(review, Review::Send(_)));
+                let body = dialog_body(service, review);
+                let (to, context) = if role == "primary" {
+                    (&expected["target"], &expected["secondary"])
+                } else {
+                    (&expected["secondary"], &expected["target"])
+                };
+                let (first, rest) = body
+                    .split_once(&render(&text!("Other session (no message)")))
+                    .unwrap();
+                assert!(first.contains(&render(&text!("Recipient"))));
+                for key in ["name", "sessionId", "runId", "conversationId"] {
+                    assert!(first.contains(to[key].as_str().unwrap()));
+                    assert!(!first.contains(context[key].as_str().unwrap()));
+                    assert!(rest.contains(context[key].as_str().unwrap()));
+                }
+                if role == "secondary" {
+                    let (_, observers) = rest.split_once(&render(&text!("Status only"))).unwrap();
+                    assert!(observers.contains("watch-3"));
+                    assert!(observers.contains("watch-2"));
+                    assert!(!observers.contains(context["name"].as_str().unwrap()));
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                json!({"op":"list"}),
+                json!({"op":"approve","pin":pin(),"review":expected})
+            ]
+        );
+    }
+}
+
+#[test]
+fn dual_requires_two_idle_sessions_and_all_observers_online_before_confirmation() {
+    for role in ["primary", "secondary"] {
+        for (path, status) in [
+            ("/status", "busy"),
+            ("/status", "offline"),
+            ("/secondary/status", "busy"),
+            ("/secondary/status", "offline"),
+            ("/watch/0/status", "offline"),
+        ] {
+            let mut item = dual(role);
+            item["watch"] = json!([observation(2)]);
+            *item.pointer_mut(path).unwrap() = json!(status);
+            let result = execute(
+                approval(),
+                |wire| {
+                    assert_eq!(wire, json!({"op":"list"}));
+                    list(&item)
+                },
+                |_, _| panic!("unavailable recipient or observer"),
+            );
+            assert_eq!(result.err(), Some("stale"));
+        }
+    }
+}
+
+#[test]
+fn recipient_is_mandatory_only_for_dual_proposals_and_receipts() {
+    let mut source = dual("secondary");
+    source["last"] = json!({"token":OTHER,"outcome":"accepted","recipient":"primary"});
+    for key in ["last", "pending"] {
+        let mut bad = source.clone();
+        bad[key].as_object_mut().unwrap().remove("recipient");
+        assert!(list(&bad).is_err());
+        for wrong in [
+            Value::Null,
+            json!(1),
+            json!("Primary"),
+            json!("watch"),
+            json!({"primary":null}),
+        ] {
+            bad[key]["recipient"] = wrong;
+            assert!(list(&bad).is_err());
+        }
+        let mut single = source.clone();
+        single.as_object_mut().unwrap().remove("secondary");
+        single[key].as_object_mut().unwrap().remove("recipient");
+        assert!(list(&single).is_err());
+    }
+    for key in ["reply", "secondary"] {
+        let mut bad = source.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(list(&bad).is_err());
+    }
+    let mut single = active();
+    single["follow"]["message"] = json!(true);
+    single["follow"]["creation"] = single["last"].take();
+    single["last"] = json!({"token":OTHER,"outcome":"accepted"});
+    assert!(list(&single).is_ok());
+    single["follow"]["creation"]["recipient"] = json!("primary");
+    assert!(list(&single).is_err());
+}
+
+#[test]
+fn secondary_is_distinct_from_the_primary_and_every_read_only_observation() {
+    let mut item = dual("primary");
+    item["watch"] = json!([observation(2), observation(3)]);
+    for other in [&item["target"], &item["watch"][1]["target"]] {
+        for key in ["name", "sessionId", "runId", "conversationId"] {
+            let mut bad = item.clone();
+            bad["secondary"]["target"][key] = other[key].clone();
+            assert!(list(&bad).is_err());
+        }
+    }
+    for wrong in [
+        Value::Null,
+        json!([observation(1)["target"], "idle"]),
+        json!({"target":observation(1)["target"],"status":"waiting"}),
+        json!({"target":observation(1)["target"],"status":"idle","send":true}),
+    ] {
+        let mut bad = item.clone();
+        bad["secondary"] = wrong;
+        assert!(list(&bad).is_err());
+    }
+    for path in [
+        "/target/name",
+        "/secondary/target/name",
+        "/watch/0/target/name",
+    ] {
+        let mut bad = item.clone();
+        *bad.pointer_mut(path).unwrap() = json!("claude/example/work");
+        assert!(list(&bad).is_err());
+    }
+    item["watch"] = json!([observation(2), observation(3), observation(4)]);
+    assert!(list(&item).is_err());
+}
+
+#[test]
+fn changing_the_second_destination_during_revocation_invalidates_consent() {
+    let source = dual("secondary");
+    let mut current = source.clone();
+    current["pin"]["revision"] = json!(5);
+    current["secondary"]["target"]["runId"] = json!(OTHER);
+    let mut reads = 0;
+    let result = execute(
+        serde_json::from_value(json!({"op":"revoke","pin":pin()})).unwrap(),
+        |wire| {
+            assert_eq!(wire, json!({"op":"list"}));
+            reads += 1;
+            list(if reads == 1 { &source } else { &current })
+        },
+        |service, review| {
+            let body = dialog_body(service, review);
+            assert!(body.contains(&crate::native_text::render(&text!("Second session"))));
+            assert!(body.contains("codex/example/watch-1"));
+            assert!(body.contains("codex/example/work"));
+            Ok(true)
+        },
+    );
+    assert_eq!(result.err(), Some("stale"));
+    assert_eq!(reads, 2);
 }

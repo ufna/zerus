@@ -220,10 +220,19 @@ fn status(record: &Value) -> Option<u32> {
 }
 
 pub(crate) fn observe(target: &Target) -> Result<u32, &'static str> {
+    observe_pinned(target, None)
+}
+
+pub(crate) fn observe_pinned(target: &Target, pin: Option<&str>) -> Result<u32, &'static str> {
     if !target.valid() {
         return Err("target");
     }
-    Ok(target.binding().as_ref().and_then(status).unwrap_or(3))
+    Ok(target
+        .binding()
+        .as_ref()
+        .filter(|record| pin.is_none_or(|launch| reply::reply_launch_matches(record, launch)))
+        .and_then(status)
+        .unwrap_or(3))
 }
 
 /// Opaque to every other state module. The host already reserved this exact
@@ -256,13 +265,13 @@ impl Approved<'_> {
     }
 }
 
-fn observations_match(observers: &[(Target, u8)]) -> bool {
+fn observations_match(observers: &[(Target, u8, Option<String>)]) -> bool {
     // This runs again under the writer lock. Bound the total extra
     // sampling work and refuse on lost context, even for a busy peer.
     let deadline = Instant::now() + Duration::from_millis(50);
-    observers.iter().all(|(target, expected)| {
+    observers.iter().all(|(target, expected, launch)| {
         matches!(expected, 1 | 2)
-            && observe(target) == Ok(u32::from(*expected))
+            && observe_pinned(target, launch.as_deref()) == Ok(u32::from(*expected))
             && Instant::now() < deadline
     })
 }
@@ -406,9 +415,16 @@ mod tests {
             let record = pinned(&target, child.id());
             write(&label, &record);
             assert_eq!(observe(&target), Ok(1));
-            let expected = [(target.clone(), 1)];
+            let expected = [(target.clone(), 1, None)];
             assert!(observations_match(&expected));
-            assert!(!observations_match(&[(target.clone(), 2)]));
+            let original = reply_launch(&target).unwrap();
+            assert!(observations_match(&[(target.clone(), 1, Some(original))]));
+            assert!(!observations_match(&[(
+                target.clone(),
+                1,
+                Some("ff".repeat(32))
+            )]));
+            assert!(!observations_match(&[(target.clone(), 2, None)]));
             for (key, value) in [
                 ("active_tools", json!({"a":{}})),
                 ("phase", json!("approval")),
@@ -422,16 +438,16 @@ mod tests {
                 write(&label, &busy);
                 assert_eq!(observe(&target), Ok(2), "{key}");
                 assert!(!observations_match(&expected), "{key}");
-                assert!(observations_match(&[(target.clone(), 2)]));
+                assert!(observations_match(&[(target.clone(), 2, None)]));
             }
             write(&label, &record);
             let mut other = target.clone();
             other.run_id = Uuid::new_v4().to_string();
             assert_eq!(observe(&other), Ok(3));
-            assert!(!observations_match(&[(other.clone(), 3)]));
+            assert!(!observations_match(&[(other.clone(), 3, None)]));
             assert!(!observations_match(&[
-                (target.clone(), 1),
-                (other.clone(), 1)
+                (target.clone(), 1, None),
+                (other.clone(), 1, None)
             ]));
             other.run_id = Uuid::nil().to_string();
             assert_eq!(observe(&other), Err("target"));

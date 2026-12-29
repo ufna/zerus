@@ -46,18 +46,39 @@ function receipt(item: Resident) {
       case "unknown": return tr("Zerus could not confirm the launch. Further actions are blocked. Check Sessions for the new Codex session.");
     }
   }
+  const recipient = item.last?.recipient === "secondary" ? item.secondary! : item;
   switch (item.last?.outcome) {
     case "accepted":
       if (item.replyCode !== undefined) return item.pending
         ? tr("The recipient returned code %1 for the previous message.", item.replyCode)
         : tr("The recipient returned code %1.", item.replyCode);
       if (item.reply && item.enabled && !item.pending && !residents.issue()
-        && (item.status === "idle" || item.status === "busy"))
+        && (recipient.status === "idle" || recipient.status === "busy"))
         return tr("Waiting for the recipient to reply.");
       return tr("Last message accepted for delivery.");
     case "refused": return tr("Last message declined.");
     case "unknown": return tr("Delivery unknown. Further sends are blocked. Check the session.");
   }
+}
+
+function SessionRows(props: { item: Resident; rows: Pick<Resident, "target" | "status">[]; recipients?: boolean }) {
+  return <section class="resident-watch">
+    <p class="resident-observation">
+      <Icon name={props.recipients ? "send" : "eye"} size={15} />
+      {props.recipients ? tr("Possible recipients") : tr("Status only")}
+    </p>
+    <dl><For each={props.rows}>{(row, index) =>
+      <div>
+        <dt>
+          <Show when={props.recipients}><span class="resident-status">{index() ? tr("Second session") : tr("Primary session")} </span></Show>
+          <bdi>{row.target.name}</bdi>
+        </dt>
+        <dd class="resident-status" classList={{ ready: !residents.issue() && props.item.enabled && row.status === "idle" }}>
+          {status(props.item, row.status)}
+        </dd>
+      </div>
+    }</For></dl>
+  </section>;
 }
 
 function turnStart(marker: string) {
@@ -85,6 +106,8 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
   const view = props.tab ? item.tab : item.page;
   const start = item.pending?.start;
   const interrupt = item.pending?.interrupt;
+  const recipient = item.pending?.recipient === "secondary" ? item.secondary! : item;
+  const lastRecipient = item.last?.recipient === "secondary" ? item.secondary! : item;
   const active = item.follow?.state === "active" ? item.follow : undefined;
   const launch = active?.creation ?? item.last;
   const approval: ResidentChange = { op: interrupt ? "interrupt" : start ? "start" : "approve" };
@@ -98,24 +121,17 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
     <header>
       <div>
         <h3><bdi>{item.id}</bdi></h3>
-        <Show when={item.watch}><span class="resident-status">{tr("Primary session")} </span></Show>
-        <bdi>{item.target.name}</bdi>
+        <Show when={!item.secondary}>
+          <Show when={item.watch}><span class="resident-status">{tr("Primary session")} </span></Show>
+          <bdi>{item.target.name}</bdi>
+        </Show>
       </div>
-      <span class="resident-status" classList={{ ready: !residents.issue() && item.enabled && item.status === "idle" }}>{status(item)}</span>
+      <Show when={!item.secondary}>
+        <span class="resident-status" classList={{ ready: !residents.issue() && item.enabled && item.status === "idle" }}>{status(item)}</span>
+      </Show>
     </header>
-    <Show when={item.watch}>{rows =>
-      <section class="resident-watch">
-        <p class="resident-observation"><Icon name="eye" size={15} />{tr("Status only")}</p>
-        <dl><For each={rows()}>{row =>
-          <div>
-            <dt><bdi>{row.target.name}</bdi></dt>
-            <dd class="resident-status" classList={{ ready: !residents.issue() && item.enabled && row.status === "idle" }}>
-              {status(item, row.status)}
-            </dd>
-          </div>
-        }</For></dl>
-      </section>
-    }</Show>
+    <Show when={item.secondary}>{second => <SessionRows item={item} rows={[item, second()]} recipients />}</Show>
+    <Show when={item.watch}>{rows => <SessionRows item={item} rows={rows()} />}</Show>
     <Show when={item.status === "paused" && !residents.issue()}>
       <p class="resident-warning">{tr("Local services need the Zerus background service on Linux. Check Settings > Background service, then refresh.")}</p>
     </Show>
@@ -139,7 +155,11 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
       </Show>
     </section>
     <Show when={receipt(item)}>{message =>
-      <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>{message()}
+      <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>
+        <Show when={item.last?.recipient}>
+          {tr("Last recipient")} <bdi>{lastRecipient.target.name}</bdi><br />
+        </Show>
+        {message()}
         <Show when={item.last?.session}>{session => <> <bdi>{session()}</bdi></>}</Show>
         <Show when={item.last?.interrupt}>{marker => <> {tr("Turn started")} <bdi>{turnStart(marker())}</bdi></>}</Show>
       </p>
@@ -194,7 +214,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
             <dl><div><dt>{tr("New session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
           </Show>
           <Show when={item.watch || item.reply}>
-            <dl><div><dt>{tr("Recipient")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
+            <dl><div><dt>{tr("Recipient")}</dt><dd><bdi>{recipient.target.name}</bdi></dd></div></dl>
           </Show>
           <bdi>{pending().text}</bdi>
           <Show when={item.reply}>
@@ -230,6 +250,8 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
           <Show when={!interrupt && (!start || item.status !== "idle")}>
             <p>{start ? tr("A new session can start when the current session is ready.")
               : item.watch?.some(row => row.status === "offline") ? tr("Sending is unavailable while an observed session is offline.")
+              : item.secondary && (item.status !== "idle" || item.secondary.status !== "idle")
+              ? tr("Sending is available when both sessions are ready.")
               : item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
               : tr("Sending is available when the session is ready.")}</p>
           </Show>

@@ -99,6 +99,7 @@ impl Link {
                     && valid_target(source)
                     && distinct(source, &s.target)
                     && creation.start
+                    && creation.recipient.is_none()
                     && creation.interrupt.is_none()
                     && creation.outcome == Outcome::Accepted
                     && creation.session.as_ref() == Some(&s.target.name)
@@ -125,6 +126,10 @@ impl Link {
                     && r.id == s.id
                     && r.sha256 == s.sha256
                     && r.target == s.target
+                    && r.secondary.is_none()
+                    && r.recipient.is_none()
+                    && !r.reply
+                    && r.watch.is_none()
                     && r.token == last.token
                     && r.interrupt.is_none()
                     && valid_message(&r.text)
@@ -295,6 +300,7 @@ fn transfer(
     next.turn = None;
     next.spent_turn = None;
     next.grants = Grants {
+        secondary: None,
         reply: false,
         watch: None,
         observe: true,

@@ -218,6 +218,7 @@ fn confirmed_review_message() {
         format!("codex/{folder}/service-{start_token}")
     );
     assert_eq!(review.id, "example.review");
+    assert!(review.secondary.is_none() && review.recipient.is_none());
     assert_eq!(
         review.text,
         "Review the latest commit for regressions and report your findings here."
@@ -250,7 +251,27 @@ fn confirmed_relay_message() {
     };
     assert_eq!(review.target, target);
     assert_eq!(review.token, token);
-    if review.id == "example.review-loop" {
+    let desk = review.id == "example.revision-desk";
+    let producer = if desk {
+        let secondary = review.secondary.as_ref().unwrap();
+        assert_eq!(secondary.name, "codex/p/producer-fixture");
+        assert_ne!(scripted_pid(&home, secondary), scripted_pid(&home, &target));
+        assert!(review.watch.is_none());
+        matches!(
+            review.recipient.as_ref().unwrap(),
+            super::protocol::Recipient::Secondary
+        )
+    } else {
+        assert!(review.secondary.is_none() && review.recipient.is_none());
+        false
+    };
+    if producer {
+        assert!(review.reply);
+        assert_eq!(
+            review.text,
+            format!("Revise the latest commit using the feedback I shared. Use code 1 when ready or 2 if blocked. Reply using hgs extension resident reply {token} CODE")
+        );
+    } else if desk || review.id == "example.review-loop" {
         assert!(review.reply);
         assert!(["latest", "revised"].iter().any(|which| {
             review.text == format!(
