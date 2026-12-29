@@ -21,6 +21,7 @@ fn listing(values: Vec<Value>) -> Listing {
     Listing {
         slots,
         by_name,
+        launches: Default::default(),
         digests,
         meta,
         cut: None,
@@ -587,4 +588,21 @@ fn preserve_full_parent_decoration_only_for_unchanged_links_and_liveness() {
         assert_eq!(watch.rows[0].1["parent"]["state"], "live");
         assert_eq!(watch.revision, 9);
     })
+}
+
+#[test]
+fn an_older_walk_cannot_remove_a_just_delivered_launch_and_the_retry_can_observe_exit() {
+    held_walk(|watch, _| {
+        let key = watch.rows[1].0.clone();
+        let old = listing(vec![row(1, "idle")]);
+        watch.walk_live.track_launch(&key);
+        assert!(watch.reject_stale_launches(&old));
+        assert!(watch.sent.contains_key(&key));
+        assert!(watch.slots.contains_key(&key));
+        assert_eq!(watch.source_revision, 51);
+        assert!(matches!(watch.walk_live.window, Window::Retry));
+        watch.walk_live.begin();
+        assert!(matches!(watch.walk_live.window, Window::Closed));
+        assert!(!watch.reject_stale_launches(&old));
+    });
 }

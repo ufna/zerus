@@ -1360,6 +1360,36 @@ def desktop(args, fixture, runs, accounting=None, worker=None):
             measure(args, fixture, runs, db, service, reports, accounting, worker)
 
 
+@contextlib.contextmanager
+def private_fixture(hgs, gui):
+    """Keep the CLI, tmux, desktop service and optional WebKit window in a disposable home."""
+    os.environ["HGS_TEST_BIN"] = str(hgs)
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_pause
+    fixture = test_pause.Harness()
+    fixture.setUp()
+    try:
+        root = fixture.root
+        for key in list(fixture.env):
+            if key.startswith(("ZERUS_", "XDG_")) or key in ("WAYLAND_DISPLAY", "DEEPSEEK_HOME"):
+                del fixture.env[key]
+        fixture.env.update(CFFIXED_USER_HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"),
+                           XDG_CACHE_HOME=str(root / ".cache"), XDG_DATA_HOME=str(root / ".local/share"),
+                           XDG_STATE_HOME=str(root / ".local/state"), XDG_RUNTIME_DIR=str(root),
+                           TMPDIR=tempfile.tempdir)
+        if sys.platform == "linux":
+            if gui:
+                # Both the canonical guard and the legacy socket must stay
+                # private even when the regular desktop is already running.
+                fixture.env.update(TMPDIR=str(root), ZERUS_CLIENT_GUARD_ROOT=str(root / "guard"))
+            fixture.env.update(GDK_BACKEND="x11", ZERUS_CLIENT_HEADLESS="1", NO_AT_BRIDGE="1",
+                               DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(root / "absent-bus"))
+        (root / "state").mkdir(mode=0o700, exist_ok=True)
+        yield fixture
+    finally:
+        fixture.tearDown()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hgs", type=Path, required=True)
@@ -1491,28 +1521,8 @@ def main():
         if not args.fixture_parent.is_dir():
             parser.error("--fixture-parent must be an existing directory")
         tempfile.tempdir = str(args.fixture_parent.resolve(strict=True))
-    os.environ["HGS_TEST_BIN"] = str(args.hgs)
-    sys.path.insert(0, str(ROOT / "tests"))
-    import test_pause
-    fixture = test_pause.Harness()
-    fixture.setUp()
-    try:
+    with private_fixture(args.hgs, args.gui) as fixture:
         root = fixture.root
-        for key in list(fixture.env):
-            if key.startswith(("ZERUS_", "XDG_")) or key in ("WAYLAND_DISPLAY", "DEEPSEEK_HOME"):
-                del fixture.env[key]
-        fixture.env.update(CFFIXED_USER_HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"),
-                           XDG_CACHE_HOME=str(root / ".cache"), XDG_DATA_HOME=str(root / ".local/share"),
-                           XDG_STATE_HOME=str(root / ".local/state"), XDG_RUNTIME_DIR=str(root),
-                           TMPDIR=tempfile.tempdir)
-        if sys.platform == "linux":
-            if args.gui:
-                # Both the canonical guard and the legacy socket must stay
-                # private even when the regular desktop is already running.
-                fixture.env.update(TMPDIR=str(root), ZERUS_CLIENT_GUARD_ROOT=str(root / "guard"))
-            fixture.env.update(GDK_BACKEND="x11", ZERUS_CLIENT_HEADLESS="1", NO_AT_BRIDGE="1",
-                               DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(root / "absent-bus"))
-        (root / "state").mkdir(mode=0o700, exist_ok=True)
         if args.unrelated_write_ms:
             with (root / "state/bench-noise").open("xb") as file:
                 file.write(b"x")
@@ -1566,8 +1576,6 @@ def main():
         if args.watch_only:
             return watch_only(args, fixture, runs)
         return desktop(args, fixture, runs)
-    finally:
-        fixture.tearDown()
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ pub(crate) struct WatchCut {
 pub(super) type PageWires = Vec<Option<Box<serde_json::value::RawValue>>>;
 
 pub(crate) struct WatchWalk {
+    replacement: bool,
     pub(super) wires: std::cell::RefCell<PageWires>,
     pub(crate) saved_checks: std::cell::RefCell<listing::SavedChecks>,
     original: WatchCut,
@@ -108,7 +109,7 @@ impl WatchWalk {
         let mut slept = Duration::ZERO;
         let mut delay = Duration::from_millis(20);
         let mut waiting_since = None;
-        let mut result = Self::start_once(root, certificate.as_mut());
+        let mut result = Self::start_once(root, !initial, certificate.as_mut());
         // A live retry follows a failed full wait. Always try a fresh cut,
         // but never sleep on the catalog worker if it still cannot open.
         while !quick && result.as_ref().is_err_and(publication_pending) {
@@ -136,7 +137,7 @@ impl WatchWalk {
             // prove full coverage again, including membership and the gap.
             let _scope = storage::listing_scope::Scope::enter(until);
             certificate = profile.then(coverage::CertificateObservation::default);
-            let attempt = Self::start_once(root, certificate.as_mut());
+            let attempt = Self::start_once(root, !initial, certificate.as_mut());
             if attempt.is_ok() && Instant::now() >= until {
                 break;
             }
@@ -170,6 +171,7 @@ impl WatchWalk {
 
     fn start_once(
         root: &Path,
+        replacement: bool,
         profile: Option<&mut coverage::CertificateObservation>,
     ) -> anyhow::Result<Self> {
         let store = WatchCut::read(
@@ -180,6 +182,7 @@ impl WatchWalk {
         )?;
         let original = WatchCut::admit_with(&store, None, repair::directories_match_for_new_cut, profile)?;
         Ok(Self {
+            replacement,
             original,
             reader: pages::Reader::open_watch(store),
             witnesses: Default::default(),
@@ -194,6 +197,19 @@ impl WatchWalk {
     pub(super) fn check_after_writer_timeout(&self, root: &Path) -> anyhow::Result<()> {
         #[cfg(test)]
         pause("writer-timeout", None)?;
+        drop(self.original.reopen(root)?);
+        if !self.replacement {
+            return Ok(());
+        }
+        // A launch can hold the writer across the page's 250 ms budget.
+        // A catalog error would tear down the whole desktop stream. Give
+        // the writer one bounded chance to finish on this listing worker.
+        // Even if it does, discard the walk and observe a fresh cut.
+        let until = Instant::now() + Duration::from_millis(500);
+        if checked(storage::existing_lock_until(&root.join(".lock"), until))?.is_some() {
+            return Err(WatchCut::retry_listing());
+        }
+        // Preserve disabled, superseded and damaged-store diagnostics.
         self.original.reopen(root).map(drop)
     }
 
