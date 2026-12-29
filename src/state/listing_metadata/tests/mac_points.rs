@@ -36,6 +36,53 @@ fn publish(root: &Path, work: &mut Option<repair::Background>) -> coverage::Cut 
 }
 
 #[test]
+fn a_new_launch_rechecks_native_delivery_and_keeps_the_old_roster() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let folder = launches::folder_in(&root);
+    fs::create_dir_all(&folder).unwrap();
+    // The empty fixture has had no canonical publisher yet.
+    drop(Store::open(&root).unwrap());
+    let mut work = None;
+    let original = publish(&root, &mut work);
+    let mut row = live_record();
+    let id = uuid::Uuid::new_v4();
+    row["launch_id"] = json!(id);
+    row["startup_kind"] = json!("new");
+    row["run_identity_version"] = json!(1);
+    let receipt = json!({
+        "initial_run_id":row["run_id"], "launch_id":id,
+        "session_id":row["session_id"], "name":row["name"],
+    });
+    storage::atomic(&folder.join(format!("{id}.json")), &receipt.to_string()).unwrap();
+    let file = path(&root);
+    let write = |row: &Value| {
+        write_at(&root, &file, row, |publication| {
+            storage::atomic_observed(&file, &row.to_string(), publication)
+        }).unwrap();
+    };
+    let mut starting = row.clone();
+    starting["conversation_id"] = json!("");
+    starting["phase"] = json!("unknown");
+    starting["activity"] = json!("unknown");
+    write(&starting);
+    work.as_mut().unwrap().await_points(1);
+    let pending = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+    assert!(pending.continuing && pending.started.is_none() && pending.published_cut.is_none());
+    write(&row);
+    work.as_mut().unwrap().next_point_budget = Some(Duration::from_secs(2));
+    let next = publish(&root, &mut work);
+    assert_eq!(next.generation, original.generation);
+    assert_eq!(next.high_water, original.high_water + 1);
+    let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+    let old = pages::Cursor::after_cut(&original, "");
+    let before = reader.page_limit(Some(&old), 1).unwrap();
+    assert!(before.rows.is_empty() && before.next.is_none());
+    let current = reader.page_limit(None, 1).unwrap();
+    assert_eq!(current.rows[0].1["record"]["launch_id"], row["launch_id"]);
+}
+
+#[test]
 fn only_a_warm_certified_worker_yields_after_losing_the_gate() {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();

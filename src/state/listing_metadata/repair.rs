@@ -149,6 +149,7 @@ fn prepared_inputs_still_require_the_current_route_leaf_and_read_budget() {
 enum PointResult {
     Published,
     Unchanged,
+    AwaitLaunch,
     Rejected(CloneReason),
     #[cfg(target_os = "macos")]
     Interrupted(CloneReason),
@@ -1304,6 +1305,28 @@ fn extend_batch(batch: &mut changes::Batch, extra: changes::Batch) -> bool {
     true
 }
 
+// A launch also writes unrelated files in the state directory. A raw
+// inotify wakeup alone could spend our one retry on another startup row.
+// Leave the gate open until a binding or control arrives, within one
+// bounded continuation. Charge every drained event to that next slice.
+#[cfg(target_os = "linux")]
+fn wait_for_launch_change(changes: &mut changes::Changes, batch: &mut changes::Batch) -> anyhow::Result<()> {
+    let until = Instant::now() + Duration::from_millis(300);
+    while batch.entries < STEP_ENTRIES {
+        let millis = until.saturating_duration_since(Instant::now()).as_millis();
+        if millis == 0 {
+            break;
+        }
+        changes.wait_for_activity(millis as i32);
+        let extra = changes.drain(STEP_ENTRIES - batch.entries)?;
+        let binding = !extra.keys.is_empty();
+        if !extend_batch(batch, extra) || binding || batch.restart || !batch.caught_up {
+            break;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn burst_drains_stop_on_quiet_loss_or_budget_and_deduplicate_across_samples() {
@@ -1352,6 +1375,39 @@ fn point_delivery(
     Ok(quiet)
 }
 
+// Only an entirely new, unambiguous binding can have an absent predecessor.
+// In particular a failed join against a tombstone, shadow, issue or damaged
+// snapshot is not evidence that the source was absent.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn new_launch(
+    store: &Store, generation: i64, key: &Key, record: &Value,
+) -> anyhow::Result<bool> {
+    if record["startup_kind"] != "new" || record["run_identity_version"] != 1
+        || !matches!(string(record, "agent"), "codex" | "claude")
+        || !matches!(string(record, "backend"), "" | "tmux")
+        || record["rename_shadow"] == true
+        || !["session_id", "run_id", "launch_id"].iter().all(|field| {
+            let text = string(record, field);
+            uuid::Uuid::parse_str(text).is_ok_and(|id| !id.is_nil() && id.to_string() == text)
+        })
+    {
+        return Ok(false);
+    }
+    Ok(store.db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sources WHERE source=?1)
+            AND NOT EXISTS(SELECT 1 FROM snapshots WHERE generation=?2 AND source=?1)
+            AND NOT EXISTS(SELECT 1 FROM sources INDEXED BY sources_name
+                WHERE tombstone=0 AND json_extract(seed,'$.record.name')=?3)
+            AND NOT EXISTS(SELECT 1 FROM snapshots INDEXED BY snapshots_session
+                WHERE generation=?2 AND json_extract(seed,'$.record.session_id')=?4)
+            AND NOT EXISTS(SELECT 1 FROM snapshots INDEXED BY snapshots_conversation
+                WHERE generation=?2 AND json_extract(seed,'$.record.conversation_id')=?5)",
+        params![key.0, generation, string(record, "name"), string(record, "session_id"),
+            record["conversation_id"].as_str().filter(|id| !id.is_empty())],
+        |r| r.get(0),
+    )?)
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg_attr(test, allow(clippy::too_many_arguments))]
 fn try_point(
@@ -1397,7 +1453,7 @@ fn try_point(
         if !same_point_namespace(&old_dirs, &dirs, key)? {
             return Ok(PointResult::Rejected(CloneReason::Namespace));
         }
-        let Some((old_seed, old_stamp, from_revision)): Option<(String, String, i64)> = store.db.prepare_cached(
+        let base: Option<(String, String, i64)> = store.db.prepare_cached(
             "SELECT p.seed,p.stamp,s.revision FROM snapshots p JOIN sources s ON s.source=p.source
              WHERE p.generation=?1 AND p.source=?2 AND s.tombstone=0 AND s.issue IS NULL
                AND s.seed=p.seed AND s.stamp=p.stamp AND s.revision BETWEEN 1 AND ?3
@@ -1405,17 +1461,47 @@ fn try_point(
         )?.query_row(
             params![cut.generation, key.0, revision],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()? else { return Ok(PointResult::Rejected(CloneReason::MissingBase)) };
+        ).optional()?;
         // A single hint can be a delayed duplicate. Compare against freshly
         // decoded bytes, never a seed looked up by the very stamp in question.
         let single = batch.keys.len() == 1;
+        if base.is_none() && (!single || dirs == old_dirs) {
+            return Ok(PointResult::Rejected(CloneReason::MissingBase));
+        }
         let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp), .. }) =
             observe_binding(store, key, stats, None, !single, candidate.inputs.rows.remove(&key.0))
         else {
             return Ok(PointResult::Rejected(CloneReason::Observation));
         };
-        let Ok(Some(change)) = point_change(key, &old_seed, &seed) else {
-            return Ok(PointResult::Rejected(CloneReason::UnsupportedChange));
+        let (old_seed, old_stamp, from_revision, change) = if let Some((old_seed, old_stamp, from)) = base {
+            let Ok(Some(change)) = point_change(key, &old_seed, &seed) else {
+                return Ok(PointResult::Rejected(CloneReason::UnsupportedChange));
+            };
+            (old_seed, old_stamp, from, change)
+        } else {
+            let Ok(decoded) = Seed::decode(key, &seed) else {
+                return Ok(PointResult::Rejected(CloneReason::MissingBase));
+            };
+            let record = &decoded["record"];
+            if !new_launch(store, cut.generation, key, record)? {
+                return Ok(PointResult::Rejected(CloneReason::MissingBase));
+            }
+            if candidate.pass == PointPass::Initial && record["phase"] == "unknown"
+                && record["activity"] == "unknown" && string(record, "conversation_id").is_empty()
+            {
+                return Ok(PointResult::AwaitLaunch);
+            }
+            if !live_activity_eligible(key, record) || record["_listing"]["live_public"] != true
+                || STEP_BYTES - stats.bytes < 4097
+            {
+                return Ok(PointResult::Rejected(CloneReason::MissingBase));
+            }
+            stats.bytes += 4097; // Maximum receipt read, including the overflow probe.
+            let id = uuid::Uuid::parse_str(string(record, "session_id"))?;
+            if !watch_source::original_launch(&launches::folder_in(&store.root.path), id, record) {
+                return Ok(PointResult::Rejected(CloneReason::MissingBase));
+            }
+            (point::ABSENT.to_owned(), String::new(), 0, PointChange::Live)
         };
         if stamp == old_stamp {
             // IN_CLOSE_WRITE can arrive without a write. Retain the exact
@@ -1454,7 +1540,11 @@ fn try_point(
     let stamps = replacements.iter().map(|(key, _, _, _, _, stamp, _)| {
         (key.0.as_str(), stamp.as_str())
     }).collect();
-    let Some(canonical) = store.point_fence(&cut, &stamps)? else {
+    let addition = match replacements.as_slice() {
+        [(_, _, _, 0, seed, _, _)] => Some(seed.as_str()),
+        _ => None,
+    };
+    let Some(canonical) = store.point_fence(&cut, &stamps, addition)? else {
         // A settled writer can precede its FSEvents callback. Demand
         // another delivery cut outside the gate, then prove the whole
         // union again. On a second mismatch even a clone could omit a
@@ -1503,20 +1593,31 @@ fn try_point(
             params![next, cut.generation, key.0, from_revision, old_seed, old_stamp, charge],
         )?;
         tx.prepare_cached("UPDATE meta SET revision=?1 WHERE id=1")?.execute([next])?;
-        tx.prepare_cached("UPDATE sources SET seed=?2,stamp=?3,revision=?4 WHERE source=?1")?.execute(
-            params![key.0, seed, stamp, next],
-        )?;
-        tx.prepare_cached("UPDATE snapshots SET seed=?3,stamp=?4 WHERE generation=?1 AND source=?2")?.execute(
-            params![cut.generation, key.0, seed, stamp],
-        )?;
+        if *from_revision == 0 {
+            // This changes membership within a generation. Invalidate
+            // direct saved-row projection even in an older running Watch.
+            tx.execute("UPDATE meta SET writes=writes+1 WHERE id=1", [])?;
+            tx.execute("INSERT INTO sources(source,seed,stamp,revision,tombstone) VALUES(?1,?2,?3,?4,0)",
+                params![key.0, seed, stamp, next])?;
+            tx.execute("INSERT INTO snapshots(generation,source,seed,stamp) VALUES(?1,?2,?3,?4)",
+                params![cut.generation, key.0, seed, stamp])?;
+        } else {
+            tx.prepare_cached("UPDATE sources SET seed=?2,stamp=?3,revision=?4 WHERE source=?1")?.execute(
+                params![key.0, seed, stamp, next],
+            )?;
+            tx.prepare_cached("UPDATE snapshots SET seed=?3,stamp=?4 WHERE generation=?1 AND source=?2")?.execute(
+                params![cut.generation, key.0, seed, stamp],
+            )?;
+        }
         Store::record_change(&tx, key, Some(seed), Some(stamp), false)?;
     }
     tx.execute(
         "UPDATE generations SET high_water=?2,dirs=?3 WHERE generation=?1",
         params![cut.generation, next, dirs],
     )?;
+    let insertion = addition.map(|_| format!("+{}", batch.keys[0].0));
     let published = store.certify(
-        coverage, Some(canonical), Some(&cut), Some(&batch.keys[0]),
+        coverage, Some(canonical), Some(&cut), Some(insertion.as_deref().unwrap_or(&batch.keys[0].0)),
         #[cfg(target_os = "macos")]
         Some(&mut candidate.synced),
     )?;
@@ -2019,6 +2120,23 @@ impl Background {
                         until,
                     )? {
                         PointResult::Unchanged => return Ok(point_stats),
+                        PointResult::AwaitLaunch => {
+                            // A new launch can write the same binding several
+                            // times before the first native session event.
+                            // Yield the gate for one bounded wait. Keep
+                            // only the key and redrain under normal admission.
+                            drop(store);
+                            point_stats.entries = candidate.batch.entries;
+                            candidate.batch.entries = 0;
+                            candidate.batch.caught_up = false;
+                            #[cfg(target_os = "linux")]
+                            wait_for_launch_change(changes, &mut candidate.batch)?;
+                            #[cfg(target_os = "macos")]
+                            changes.wait_for_activity();
+                            self.prepared = Some(Prepared::new(candidate.batch, PointPass::Redrain));
+                            point_stats.continuing = true;
+                            return Ok(point_stats);
+                        }
                         PointResult::Published => {
                             self.covered_cut = point_stats.published_cut.clone();
                             return Ok(point_stats);

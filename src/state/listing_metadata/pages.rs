@@ -106,8 +106,19 @@ impl Store {
             && repair::directories_match(self, &dirs)?
             && repair::gap_stamp(self)? == gap;
         let after = cursor.map_or("", |c| c.after.as_str());
-        let mut statement=self.db.prepare_cached("SELECT substr(source,1,257),CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END,substr(stamp,1,1025) FROM snapshots WHERE generation=?1 AND source>?2 ORDER BY source LIMIT ?3")?;
-        let mut query = statement.query(params![generation, after, limit])?;
+        // Exclude the addition before LIMIT and in the continuation probe.
+        // Even a one-row page must advance when the next key is new.
+        let (versions, skip) = match &previous {
+            Some(point::Predecessor::Added(source)) => (&[][..], source.as_str()),
+            Some(point::Predecessor::Replaced(rows)) => (rows.as_slice(), ""),
+            None => (&[][..], ""),
+        };
+        let mut statement = self.db.prepare_cached(
+            "SELECT substr(source,1,257),CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END,
+                    substr(stamp,1,1025) FROM snapshots
+             WHERE generation=?1 AND source>?2 AND source<>?3 ORDER BY source LIMIT ?4",
+        )?;
+        let mut query = statement.query(params![generation, after, skip, limit])?;
         let mut rows = Vec::new();
         let mut bytes = 0;
         let until = Instant::now() + Duration::from_millis(250);
@@ -117,7 +128,7 @@ impl Store {
                 "Display page verification timed out"
             );
             let source = row.get_ref(0)?.as_str()?;
-            let (seed, stamp) = match previous.as_ref().and_then(|versions| versions.iter().find(|v| v.source == source)) {
+            let (seed, stamp) = match versions.iter().find(|v| v.source == source) {
                 Some(previous) => (previous.seed.as_str(), previous.stamp.as_str()),
                 _ => (row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?),
             };
@@ -155,8 +166,8 @@ impl Store {
         );
         let last = rows.last().map(|r| r.0.as_str()).unwrap_or(after);
         let more: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE generation=?1 AND source>?2)",
-            params![generation, last],
+            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE generation=?1 AND source>?2 AND source<>?3)",
+            params![generation, last, skip],
             |r| r.get(0),
         )?;
         anyhow::ensure!(!more || !rows.is_empty(), "Display page cannot advance");
@@ -355,7 +366,12 @@ impl Reader {
         #[cfg(test)]
         pause_reader(&self.0.root.path, "closed");
         let current = Store::read_index(&self.0.root.path, self.0.index)?;
-        if current.ready_certified_cut(None, None, None)?.is_none_or(|cut| !cut.follows_within(original, 3)) {
+        // Every launch inserted in place consumes one of the three allowed
+        // roster advances, just as a new physical generation would.
+        let additions = current.membership_writes()?.checked_sub(self.0.membership_writes()?);
+        let cut = current.ready_certified_cut(None, None, None)?;
+        if !matches!((additions, cut), (Some(n @ 0..=3), Some(cut)) if cut.follows_within(original, 3 - n))
+        {
             return Err(PublicationPending::Listing(
                 "Session listing changed before publication; no complete body returned",
             ).into());

@@ -13064,9 +13064,11 @@ on the next pulse. A delivered identity needs no second lookup.
 It keeps the required full listing and its normal pacing. During a
 replacement the same live read slot can check the latest 128 journal
 entries past the normal cursor without advancing it. These hints use
-the 10 ms SQLite busy timeout. If that listing missed
-a delivered launch or disagrees about its identity, Watch keeps the
-displayed row and retries with sampling closed. A subsequent listing
+the 10 ms SQLite busy timeout. The first complete result must account
+for early additions made before or during a walk. Pending admissions
+do not clear that check. If this result misses a delivered launch or
+disagrees about its identity, Watch keeps the displayed row and retries
+with sampling closed. A subsequent listing
 can confirm that the session exited. See the [launch measurements](benchmarks/2026-12-29-session-start.md).
 
 On an indexed replacement, a launch can outlast the 250 ms wait for
@@ -13312,6 +13314,25 @@ and all seed and proof byte limits apply. A changed reply identity,
 private transition, approval, missing pin or mixed batch requires the normal
 reconciliation path. Watch still re-reads live rows with terminal checks.
 Only saved prompts can use the direct saved-row projection.
+
+The certified worker can also insert one [new live session](benchmarks/2026-12-29-window-index.md)
+without copying the saved catalog. This requires a new Codex or Claude
+terminal binding, its original launch receipt, a matching live projection
+and complete shared writer history even for one write. The key must be
+absent from both the source index and the current snapshot. A reused name,
+session or conversation, a tombstone or a second key prevents insertion.
+For an initial unknown startup record the worker can release the writer
+gate once and wait for another binding event before checking the full
+batch again. Linux waits up to 300 ms. macOS uses the native idle wait.
+
+An insertion advances the revision and the certified membership counter
+together. The retained predecessor explicitly records that the key was
+absent. Its internal pages exclude that key before applying the page limit
+and when checking for another page. Missing or invalid history invalidates
+the predecessor. Watch requires a new roster and still checks live rows.
+An unpaged listing counts each in-place insertion against the same three
+roster advances allowed during the walk. Explicit CLI pages still require
+their original current cut.
 
 On Linux and macOS a running Codex parent with ungrouped children can
 publish its activity, phase, active tools and progress timestamps in place.

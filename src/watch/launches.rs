@@ -134,7 +134,7 @@ impl Watch<'_> {
         self.append_launches(rows, shape, &sample.requests);
     }
 
-    fn append_launches(
+    pub(super) fn append_launches(
         &mut self,
         rows: Vec<Value>,
         shape: u64,
@@ -199,11 +199,12 @@ impl Watch<'_> {
             live.extend_from_slice(&change.upsert);
             (live.len() <= LIVE_SAMPLE_LIMIT).then_some(catalog::LiveSubset::Mixed(live))
         });
-        if self.catalog_job == Some(CatalogJob::List) {
-            for &index in &change.upsert {
-                self.walk_live.track_launch(&self.rows[index].0);
-            }
-        } else {
+        // Even a walk started next can still see the previous roster.
+        // Guard the first complete result for every early addition.
+        for &index in &change.upsert {
+            self.walk_live.track_launch(&self.rows[index].0);
+        }
+        if self.catalog_job != Some(CatalogJob::List) {
             self.schedule(Instant::now() + DEBOUNCE, "verified_launch");
         }
         let removed = self.delta(change);
