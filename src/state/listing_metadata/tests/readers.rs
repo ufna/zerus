@@ -1114,6 +1114,14 @@ fn cold_census_catches_a_real_overlapping_canonical_writer() {
     assert_eq!(rows, 2048);
 }
 
+// A tight reader test can consume all 128 steps before Darwin delivers
+// even one event. Leave room for the native two-second marker deadline
+// without increasing step counts or treating a timeout as success.
+fn yield_to_native_delivery() {
+    #[cfg(target_os = "macos")]
+    std::thread::sleep(Duration::from_millis(20));
+}
+
 #[test]
 fn large_compact_rows_share_a_bounded_background_write_budget() {
     let root = fixture();
@@ -1149,6 +1157,7 @@ fn large_compact_rows_share_a_bounded_background_write_budget() {
             assert!(largest > 256 << 10);
             return;
         }
+        yield_to_native_delivery();
     }
     panic!("bounded large rows did not finish");
 }
@@ -2049,7 +2058,7 @@ fn repair_retains_bounded_eviction_progress_with_small_tombstones_first() {
                 complete = true;
                 break;
             }
-            Ok(_) => {}
+            Ok(_) => yield_to_native_delivery(),
         }
     }
     assert!(progress && complete);
@@ -2071,11 +2080,16 @@ fn empty_revision_pages_require_fresh_namespace_gap_and_write_witnesses() {
     })
     .unwrap();
     let mut work = None;
-    for _ in 0..128 {
-        if repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap().complete {
-            break;
+    let mut certify = || {
+        for _ in 0..128 {
+            if repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap().complete {
+                return;
+            }
+            yield_to_native_delivery();
         }
-    }
+        panic!("no certified listing after 128 steps");
+    };
+    certify();
     let reader = pages::Reader::open_index(root.path(), store::Index::Certified).unwrap();
     let current = reader.revision().unwrap();
     assert!(reader.revisions(current, None).unwrap().fresh);
@@ -2084,11 +2098,7 @@ fn empty_revision_pages_require_fresh_namespace_gap_and_write_witnesses() {
     fs::write(root.path().join("renames/pending.json"), "{}").unwrap();
     assert!(!reader.revisions(current, None).unwrap().fresh);
     fs::remove_file(root.path().join("renames/pending.json")).unwrap();
-    for _ in 0..128 {
-        if repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap().complete {
-            break;
-        }
-    }
+    certify();
     let reader = pages::Reader::open_index(root.path(), store::Index::Certified).unwrap();
     let current = reader.revision().unwrap();
     assert!(reader.revisions(current, None).unwrap().fresh);
@@ -2096,11 +2106,7 @@ fn empty_revision_pages_require_fresh_namespace_gap_and_write_witnesses() {
     assert!(!reader.revisions(current, None).unwrap().fresh);
 
     fs::remove_file(root.path().join("listing-metadata/coverage-lost.json")).unwrap();
-    for _ in 0..128 {
-        if repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap().complete {
-            break;
-        }
-    }
+    certify();
     let reader = pages::Reader::open_index(root.path(), store::Index::Certified).unwrap();
     let current = reader.revision().unwrap();
     assert!(reader.revisions(current, None).unwrap().fresh);
