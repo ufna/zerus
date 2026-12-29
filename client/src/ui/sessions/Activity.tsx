@@ -253,6 +253,7 @@ function ToolMedia(props: { item: ActivityItem; source?: symbol }) {
 
 function MediaCard(props: { item: MediaMessage; embedded?: boolean; scope?: AttachmentScope; sourceId?: string; postersEnabled?: boolean; expanded?: boolean; onExpanded?: (open: boolean) => void }) {
   const it = props.item;
+  const feed = useContext(VoiceFeed);
   const video = it.media === "video";
   const controls = voiceControls(it, {
     canPlay: () => !!(target() || localPreview()) && !loading(),
@@ -311,6 +312,9 @@ function MediaCard(props: { item: MediaMessage; embedded?: boolean; scope?: Atta
     const current = target();
     const preview = localPreview(), draftId = it.draftId;
     if ((!current && !(preview && draftId)) || loading()) return;
+    // Listening stops auto-send. The row will leave Activity, so playback
+    // belongs to the saved recording's player in the editor.
+    if (!current && preview && draftId && feed?.listen(preview, draftId, (seekTo ?? 0) / 1000)) return;
     preview?.stopCountdown();
     if (!claim?.current()) claim = mediaPlayback.take(clear, () => { if (loading()) clear(); else player?.pause(); });
     const mine = claim;
@@ -368,7 +372,7 @@ function MediaCard(props: { item: MediaMessage; embedded?: boolean; scope?: Atta
               <div class="vp-wave" role="slider" tabindex="-1" aria-label={tr("Seek")} aria-valuemin={0} aria-valuemax={duration()} aria-valuenow={position()} onClick={seek}>
                 <Waveform values={it.waveform} />
               </div>
-              <span class="vp-caption tabular">{mediaTime(position())} / {mediaTime(duration())}</span>
+              <span class="vp-caption tabular"><span>{mediaTime(position())} / </span>{mediaTime(duration())}</span>
             </div>
           </div>
           <Show when={it.transcript && !controls.action()}><TranscriptButton open={transcript()} onToggle={toggleTranscript} /></Show>
@@ -1097,7 +1101,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   });
   const built = createMemo(() => insertDraft(projected(), mainComposer()?.key, voiceFeed.draft()));
   createEffect(on(() => voiceFeed.draft()?.draftId, (id) => {
-    if (id && mainComposer() && !preview()) jumpToLatest();
+    // Reveal a newly finished recording like a new text send. A delayed
+    // receipt alone must not dismiss a search result opened afterwards.
+    if (id && mainComposer() && (!preview() || voiceFeed.session()?.shown()?.countdown != null)) jumpToLatest();
   }, { defer: true }));
   createEffect(() => {
     const items = built(), loaded = source().loaded();
@@ -1249,12 +1255,18 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   // Stay at the bottom while it is in view; keep the reading position when an older page lands above.
   /** The newest event's seq the view has seen, for the count of new ones. */
   let newest: number | undefined;
-  // Local receipts alone cannot finish opening the transcript. A question
-  // can be answered independently while the first page is still pending.
+  // A question or live Stop button needs to be actionable while history
+  // loads. A local receipt alone cannot finish opening the transcript.
+  const openingVoice = createMemo(() => {
+    if (view.loaded || preview() || restoring()) return false;
+    const voice = voiceFeed.session(), row = voiceFeed.draft();
+    return !!voice && !!row && row.media === "voice" && (placed() || voiceFeed.inActivity(voice))
+      && view.items.some(item => item.id === row.id);
+  });
   const liveQuestions = () => !source().readOnly && !subagentOpen();
   const openingQuestion = createMemo(() => !view.loaded && liveQuestions() && !!questions.view());
   const canPlaceLatest = () => !placed() && !restoring() && markdownReady()
-    && (openingQuestion() || (view.loaded && !measuring().length && (!view.items.length || virtualItems().length > 0)));
+    && (openingQuestion() || ((view.loaded || openingVoice()) && !measuring().length && (!view.items.length || virtualItems().length > 0)));
   const end = createActivityEnd(
     () => ({ top: scroller.scrollTop, height: scroller.scrollHeight, viewport: scroller.clientHeight }),
     () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" }),
@@ -1276,7 +1288,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     },
   );
   createEffect(() => {
-    if (placed() || !openingQuestion()) return;
+    if (placed() || (!openingQuestion() && !openingVoice())) return;
     // Prefer a saved reading position unless the page needed to restore it stalls.
     if (restoring() && source().stalled?.()) {
       setRestoring(undefined); setFollowing(true); clearUnseen(); end.pin();
@@ -1878,7 +1890,8 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
             <div class="act-older hint">{tr("Older events have expired from the journal.")}</div>
           </Show>
           <Show when={!states().archived} fallback={<div class="notice"><Icon name="archive" size={14} /><div>{tr("This conversation is archived.")}</div></div>}>
-            <Show when={view.loaded || (!placed() && view.items.length && !openingQuestion())} fallback={<ActivityPending source={source()} session={s()} />}>
+            <Show when={openingVoice()}><ActivityPending source={source()} session={s()} /></Show>
+            <Show when={view.loaded || openingVoice() || (!placed() && view.items.length && !openingQuestion())} fallback={<ActivityPending source={source()} session={s()} />}>
               <Show when={view.items.length} fallback={<Show when={!states().working}><div class="act-empty"><b>{empty().title}</b><p class="muted">{empty().text}</p></div></Show>}>
                 {/* Reserve the current virtual extent through range swaps. Without
                     it, a synchronous layout between removing rows and updating

@@ -404,6 +404,11 @@
   .vp-bars.played { clip-path: inset(0 calc((1 - var(--p, 0)) * 100%) 0 0); }
   .vp-bars.played i { background: var(--played); }
   .vp-caption { font-size: 12px; line-height: 17px; color: var(--z-color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @container voice-message (max-width: 260px) {
+    .vm-row .btn.vm-countdown { width: 88px; gap: 6px; }
+    .vm-row:has(.vm-countdown) .vp { width: calc(100% - 96px); }
+    .vm-row:has(.vm-countdown) .vp-caption > span { display: none; }
+  }
   .vm-tbtn { --tb: color-mix(in srgb, var(--z-color-accent) 14%, transparent); flex: none; width: 32px; height: 32px; border-radius: var(--z-radius-md); display: grid; place-items: center; color: var(--z-color-accent); background: var(--tb); transition: background var(--z-motion-fast); }
   :root[data-appearance="light"] .vm-tbtn { --tb: color-mix(in srgb, var(--z-color-accent) 9%, transparent); }
   .vm-tbtn:hover { background: color-mix(in srgb, var(--z-color-accent) 22%, transparent); }

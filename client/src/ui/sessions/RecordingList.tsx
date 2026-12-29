@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, useContext } from "solid-js";
 import { tr } from "../../i18n";
 import { pageHidden } from "../../store/visibility";
 import type { SessionVoice, VoiceClip } from "../../store/voice";
@@ -6,6 +6,7 @@ import { Icon } from "../lib/icons";
 import { ChipPopover } from "./ChipPopover";
 import { mediaTime, RecordingStrip } from "./RecordingStrip";
 import { VideoRecording } from "./VideoRecording";
+import { VoiceFeed } from "./voice-draft";
 
 /** Draft players only exist while this composer's recording list is open.
  * Closing the list also releases the active player and its local media URL. */
@@ -14,6 +15,13 @@ export function RecordingList(props: { voice: SessionVoice; clips: VoiceClip[]; 
   let closeButton: HTMLButtonElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
+  const feed = useContext(VoiceFeed);
+  let listen: { id: string; seconds: number } | undefined;
+  if (feed) onCleanup(feed.onReview((id, seconds) => {
+    if (props.voice.shown()?.id !== id || !props.clips.some(c => c.id === id)) return;
+    listen = { id, seconds };
+    setOpen(true);
+  }));
   const count = () => props.clips.length;
   const video = () => props.voice.shown()?.video_preview;
   const unavailable = () => {
@@ -26,6 +34,7 @@ export function RecordingList(props: { voice: SessionVoice; clips: VoiceClip[]; 
   const summary = () => tr("%1, %2", video() ? title() : label(), duration());
   const close = (focus = false) => {
     setOpen(false);
+    listen = undefined;
     setExpanded(undefined);
     if (focus) anchor.focus({ preventScroll: true });
   };
@@ -79,6 +88,7 @@ export function RecordingList(props: { voice: SessionVoice; clips: VoiceClip[]; 
         }</Show>
         <For each={props.clips.map(c => c.id)}>{(id, index) =>
           <RecordingStrip clip={props.clips.find(c => c.id === id)!} voice={props.voice}
+            playAt={listen?.id === id ? listen.seconds : undefined}
             number={index() + 1} expanded={expanded() === id} onExpand={show => setExpanded(show ? id : undefined)}/>
         }</For>
       </div>

@@ -4529,7 +4529,90 @@ it("keeps the recordings list open through discard decisions until the last clip
   expect(host.querySelector(".cmp-clips")).toBeNull();
 });
 
-it("keeps recording across app switches, previews by the editor and projects only a receipt in Activity", async () => {
+it.each(["receipt", "snapshot"])("keeps one automatic voice row from Finish through the first %s", async first => {
+  await (await import("./markdown")).loadMarkdown();
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  let emit!: Parameters<typeof bridge.voiceOpen>[1];
+  const connect = vi.spyOn(bridge, "voiceOpen").mockImplementation(async (_, receive) => { emit = receive; });
+  const commands = vi.spyOn(bridge, "voiceInput").mockResolvedValue();
+  const close = vi.spyOn(bridge, "voiceClose").mockResolvedValue();
+  onTestFinished(() => { for (const mock of [height,width,connect,commands,close]) mock.mockRestore(); });
+  const row = fixtureRow("Automatic voice");
+  const view = { ...sessionComposer(row), handle:first === "receipt" ? 5101 : 5102, text:"", available:true, unavailable_reason:"", can_send:true };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = await open(row);
+  if (first === "snapshot") {
+    onTestFinished(clearSearchPreview);
+    setSearchPreview({key, run:row.run_id!, conversation:row.conversation_id!, query:"needle",
+      hit:{name:row.name!, run_id:row.run_id!, conversation_id:row.conversation_id!, archive_id:"", message_id:"voice-preview",
+        at:1793000000, role:"assistant", snippet:"needle", event:{seq:1,type:"AgentMessage",detail:"Earlier needle"},
+        content_truncated:false, session:null, group:""}});
+    await flush();
+    expect(host.querySelector(".search-preview")).not.toBeNull();
+  }
+  const id = uuid(77701);
+  const waveform = Array.from({length:64}, (_,i) => 4*i);
+  type Shown = import("../../store/voice").VoiceShown;
+  const show = (fields:Partial<Shown>) => emit({kind:"shown", shown:{
+    key:view.key, state:"preview", id, preview:"Voice 0:04", waveform, duration_ms:4224,
+    clips:[{id, waveform, duration_ms:4224, transcript:""}], combined:false,
+    providers:[{label:"Local", profile:{ machine_id:"local",profile_id:"one" }}],
+    provider:0, send_enabled:false, ...fields,
+  } as Shown});
+  show({state:"recording",recording:true,id:"",preview:null,voice_enabled:true,voice_icon:"send",duration_ms:4000});
+  commands.mockClear();
+  host.querySelector<HTMLButtonElement>(".rec-slot")!.click();
+  await flush();
+  expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"finish_recording"});
+  const card = () => host.querySelector<HTMLElement>(".act-scroll .media");
+  commands.mockClear();
+  vi.useFakeTimers({toFake:["setTimeout","clearTimeout","performance","requestAnimationFrame","cancelAnimationFrame"]});
+  try {
+    show({countdown:54, checking_providers:true});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(host.querySelector(".search-preview")).toBeNull();
+    const original = card()!;
+    const clock = () => card()?.querySelector(".vm-countdown .vm-clock");
+    expect(original?.closest(".act-scroll")?.getAttribute("aria-busy")).toBe("false");
+    expect(clock()?.textContent).toBe("3");
+    expect(original.querySelectorAll(".vp-bars.rest i")).toHaveLength(64);
+    expect(host.querySelector(".cmp-send .vm-countdown, .cmp-send .vm-clock")).toBeNull();
+    await vi.advanceTimersByTimeAsync(900);
+    expect(clock()?.textContent).toBe("2");
+    show({countdown:54, checking_providers:false});
+    expect(card()).toBe(original);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(clock()?.textContent).toBe("1");
+    expect(commands).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"countdown_elapsed",ticket:54});
+    show({state:"submitting"});
+    expect(card()).toBe(original);
+    expect(clock()).toBeNull();
+    const scope = { run_id:row.run_id, conversation_id:row.conversation_id };
+    const voice = { id, ...scope, created_at:now(), revision:2, state:"transcribing",
+      audio:{ request_id:id, index:0, duration_ms:4224, waveform } };
+    const message = { source:"hgs_voice", type:"UserMessage", message_id:id, request_id:id, at:voice.created_at, voice };
+    const receipt = () => emit({kind:"message", key:view.key, message:voice});
+    const snapshot = () => receive({...emptyBatch(), activity:[{ computer:"", key:`run:${row.run_id}`, kind:"state", payload:{
+      rev:2, value:{ ...scope, voice_messages:[message] },
+    } }] });
+    for (const accept of first === "receipt" ? [receipt,snapshot] : [snapshot,receipt]) {
+      accept();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(card()).toBe(original);
+      expect(host.querySelectorAll(".act-scroll .media")).toHaveLength(1);
+      expect(card()?.querySelector(".vm-state")?.getAttribute("data-state")).toBe("transcribing");
+    }
+    show({state:"idle",id:"",preview:null,clips:[]});
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(card()).toBe(original);
+    expect(commands.mock.calls.filter(([, , input]) => input.kind === "countdown_elapsed")).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps recording across app switches and moves the live voice countdown into Activity", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
   let emit!: Parameters<typeof bridge.voiceOpen>[1];
@@ -4543,7 +4626,7 @@ it("keeps recording across app switches, previews by the editor and projects onl
     for (const mock of [height,width,connect,commands,close,preview,play,delivery]) mock.mockRestore();
   });
   const row = fixtureRow("Voice Activity");
-  const view = { ...sessionComposer(row), available:true, unavailable_reason:"", can_send:true };
+  const view = { ...sessionComposer(row), handle:5103, text:"", available:true, unavailable_reason:"", can_send:true };
   vi.mocked(bridge.composerOpen).mockResolvedValue(view);
   await open(row);
   const id = uuid(77700);
@@ -4593,28 +4676,33 @@ it("keeps recording across app switches, previews by the editor and projects onl
   expect(host.querySelector(".cmp-voice-panel")).toBeNull();
   const arm = (ticket:number, checking = false) => show({countdown:ticket,send_enabled:false,provider_enabled:false,refresh_enabled:false,
     checking_providers:checking, ...(checking ? { providers:[], provider:null } : {})});
-  const send = action()!;
-  expect(host.querySelector(".act-scroll .media")).toBeNull();
+  const media = () => host.querySelector<HTMLElement>(".act-scroll .media");
+  expect(media()).toBeNull();
   expect(host.querySelectorAll(".cmp-actions .cmp-send")).toHaveLength(1);
-  send.focus();
   arm(1, true);
+  await vi.waitFor(() => expect(media()?.querySelector(".vm-countdown")).toBeTruthy());
+  const send = media()!.querySelector<HTMLButtonElement>(".vm-countdown")!;
   expect(send.disabled).toBe(false);
   expect(send.textContent).toContain("Stop");
-  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Recording attached. Sending in 3 s");
+  expect(media()?.querySelector(".vp-caption")?.textContent).toContain("0:04");
+  expect(host.querySelector(".cmp-send .vm-clock")).toBeNull();
+  expect(host.querySelector(".voice-feedback")).toBeNull();
+  expect(host.querySelectorAll(".vm-countdown")).toHaveLength(1);
+  send.focus();
   arm(1);
   expect(action()).toBe(send);
   expect(document.activeElement).toBe(send);
-  expect(host.querySelector(".cmp-send .vm-clock")).not.toBeNull();
   const clock = send.querySelector<HTMLElement>(".vm-clock")!;
   expect(clock.textContent).toBe("3");
-  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Recording attached. Sending in 3 s");
-  expect(send.textContent).toContain("Stop");
   expect(document.getElementById(send.getAttribute("aria-describedby")!)?.textContent).toBe("Sending in 3 s");
   expect(player()).toBe(original);
   commands.mockClear();
   clock.click();
   await flush();
   expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  show({});
+  await vi.waitFor(() => expect(media()).toBeNull());
+  expect(action()?.textContent).toBe("Send");
   chip().click();
   expect(player()).toBeNull();
   arm(2);
@@ -4623,6 +4711,8 @@ it("keeps recording across app switches, previews by the editor and projects onl
   window.dispatchEvent(new KeyboardEvent("keyup",{key:"Escape",code:"Escape"}));
   await flush();
   expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  show({});
+  await vi.waitFor(() => expect(media()).toBeNull());
   arm(3);
   commands.mockClear();
   chip().click();
@@ -4631,15 +4721,23 @@ it("keeps recording across app switches, previews by the editor and projects onl
   host.querySelector<HTMLButtonElement>(".cmp-recordings .vm-trash")!.click();
   await flush();
   expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"discard_clip", id});
+  show({});
+  chip().click();
+  expect(player()).toBeNull();
   arm(4);
-  player()!.click();
+  await vi.waitFor(() => expect(media()?.querySelector(".vp-btn")).toBeTruthy());
+  commands.mockClear();
+  play.mockClear();
+  media()!.querySelector<HTMLButtonElement>(".vp-btn")!.click();
   await flush();
   expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
   show({});
   await flush();
   expect(preview).toHaveBeenCalledWith(connect.mock.calls.at(-1)![0], id);
-  expect(action()).toBe(send);
-  expect(send.hasAttribute("aria-describedby")).toBe(false);
+  await vi.waitFor(() => expect(media()).toBeNull());
+  expect(player()).toBeTruthy();
+  expect(play).toHaveBeenCalledOnce();
+  expect(action()!.hasAttribute("aria-describedby")).toBe(false);
   expect(action()?.textContent).toBe("Send");
   host.querySelector<HTMLButtonElement>(".vm-more")!.click();
   expect(menu()?.items.some(item => "label" in item && item.label === "Local")).toBe(true);
