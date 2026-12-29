@@ -32,6 +32,19 @@ fn approval() -> Request {
     serde_json::from_value(json!({"op":"approve","pin":pin(),"token":TOKEN})).unwrap()
 }
 
+fn interrupt() -> Request {
+    serde_json::from_value(json!({"op":"interrupt","pin":pin(),"token":TOKEN})).unwrap()
+}
+
+const TURN: &str = "1793000000.1234567";
+
+fn working() -> Value {
+    let mut source = entry();
+    source["status"] = json!("busy");
+    source["pending"]["interrupt"] = json!(TURN);
+    source
+}
+
 fn start() -> Request {
     serde_json::from_value(json!({"op":"start","pin":pin(),"token":TOKEN})).unwrap()
 }
@@ -102,6 +115,10 @@ fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
         json!({"op":"approve","pin":pin(),"token":TOKEN,"confirmed":true}),
         json!({"op":"approve","pin":pin(),"token":TOKEN,"text":"Changed"}),
         json!({"op":"approve","pin":pin(),"token":TOKEN,"target":entry()["target"]}),
+        json!({"op":"interrupt","pin":pin(),"token":TOKEN,"interrupt":TURN}),
+        json!({"op":"interrupt","pin":pin(),"token":TOKEN,"target":entry()["target"]}),
+        json!({"op":"interrupt","pin":pin(),"token":TOKEN,"text":"Changed"}),
+        json!({"op":"interrupt","pin":[TOKEN,4],"token":TOKEN}),
         json!({"op":"start","pin":pin(),"token":TOKEN,"review":starter()["pending"]}),
         json!({"op":"start","pin":pin(),"token":TOKEN,"start":starter()["pending"]["start"]}),
         json!({"op":"start","pin":pin(),"token":TOKEN,"confirmed":true}),
@@ -125,6 +142,7 @@ fn noncanonical_or_unbounded_identifiers_never_reach_the_cli() {
     for bad in [
         json!({"op":"approve","pin":pin(),"token":TOKEN.to_uppercase()}),
         json!({"op":"approve","pin":pin(),"token":uuid::Uuid::nil().to_string()}),
+        json!({"op":"interrupt","pin":pin(),"token":TOKEN.to_uppercase()}),
         json!({"op":"start","pin":pin(),"token":TOKEN.to_uppercase()}),
         json!({"op":"start","pin":{"generation":TOKEN,"revision":0},"token":TOKEN}),
         json!({"op":"follow","pin":pin(),"token":TOKEN.to_uppercase()}),
@@ -217,6 +235,146 @@ fn only_the_freshly_displayed_proposal_is_submitted_once_even_if_its_receipt_is_
             }}),
         ]
     );
+}
+
+#[test]
+fn interrupt_reviews_the_exact_busy_turn_once_and_keeps_the_decimal_marker() {
+    let source = working();
+    for accepted in [false, true] {
+        let mut calls = vec![];
+        let result = execute(
+            interrupt(),
+            |wire| {
+                calls.push(wire);
+                if calls.len() == 1 {
+                    list(&source)
+                } else {
+                    Err("unknown")
+                }
+            },
+            |service, review| {
+                assert!(matches!(
+                    review,
+                    Review::Interrupt {
+                        marker: TURN,
+                        reason: MESSAGE,
+                        ..
+                    }
+                ));
+                let body = dialog_body(service, review);
+                let local = turn_time(TURN).unwrap().with_timezone(&chrono::Local);
+                assert!(body.contains(&local.format("%Y-%m-%d %H:%M:%S.1234567 %:z").to_string()));
+                assert!(!body.contains(TURN));
+                for field in ["name", "sessionId", "runId", "conversationId"] {
+                    assert!(body.contains(source["target"][field].as_str().unwrap()));
+                }
+                for field in [
+                    "Run 50%%",
+                    "only this turn",
+                    "will not be sent",
+                    "Background work",
+                ] {
+                    assert!(body.contains(field), "{body}");
+                }
+                Ok(accepted)
+            },
+        );
+        assert_eq!(
+            result.err(),
+            Some(if accepted { "unknown" } else { "cancelled" })
+        );
+        let mut expected = vec![json!({"op":"list"})];
+        if accepted {
+            expected.push(json!({"op":"interrupt","pin":pin(),"review":{
+                "id":source["id"], "sha256":source["sha256"], "target":source["target"],
+                "token":TOKEN, "text":MESSAGE, "interrupt":TURN
+            }}));
+        }
+        assert_eq!(calls, expected);
+    }
+}
+
+#[test]
+fn interrupt_requires_the_correct_operation_revision_and_status() {
+    let with_field = |path: &str, value| {
+        let mut source = working();
+        *source.pointer_mut(path).unwrap() = value;
+        source
+    };
+    for (request, source) in [
+        (interrupt(), entry()),
+        (interrupt(), starter()),
+        (interrupt(), with_field("/pin/revision", json!(5))),
+        (interrupt(), with_field("/pending/token", json!(OTHER))),
+        (interrupt(), with_field("/admitted", json!(true))),
+        (interrupt(), with_field("/status", json!("idle"))),
+        (interrupt(), with_field("/status", json!("offline"))),
+        (approval(), with_field("/status", json!("idle"))),
+        (start(), with_field("/status", json!("idle"))),
+        (approval(), working()),
+    ] {
+        let result = execute(
+            request,
+            |wire| {
+                assert_eq!(wire, json!({"op":"list"}));
+                list(&source)
+            },
+            |_, _| panic!("unexpected dialog"),
+        );
+        assert_eq!(result.err(), Some("stale"));
+    }
+}
+
+#[test]
+fn interrupt_markers_are_named_exclusive_and_never_part_of_a_transfer() {
+    let mut settled = entry();
+    settled["pending"] = Value::Null;
+    settled["last"] = json!({"interrupt": TURN,"outcome":"accepted","token":TOKEN});
+    for source in [working(), settled.clone()] {
+        assert_eq!(json!(list(&source).unwrap()), json!({"entries":[source]}));
+        let key = if source["pending"].is_null() {
+            "last"
+        } else {
+            "pending"
+        };
+        let mut invalid = source.clone();
+        for marker in [
+            Value::Null,
+            json!(true),
+            json!(1793000000.5),
+            json!(""),
+            json!("NaN"),
+            json!("0"),
+            json!("01"),
+            json!("1e3"),
+            json!("-1"),
+            json!("1.20"),
+            json!("0.0000000001"),
+            json!("253402300800"),
+            json!("1793000000\n"),
+        ] {
+            invalid[key]["interrupt"] = marker;
+            assert!(list(&invalid).is_err());
+        }
+        invalid[key] = if key == "last" {
+            json!([TOKEN, "accepted"])
+        } else {
+            json!([MESSAGE, TOKEN])
+        };
+        assert!(list(&invalid).is_err());
+        let mut foreign = source;
+        foreign["target"]["name"] = json!("claude/example/work");
+        assert!(list(&foreign).is_err());
+    }
+    let mut launch = starter();
+    launch["pending"]["interrupt"] = json!(TURN);
+    assert!(list(&launch).is_err());
+    settled["last"]["start"] = json!(true);
+    assert!(list(&settled).is_err());
+    let mut switched = active();
+    switched["follow"]["message"] = json!(true);
+    switched["pending"] = json!({"token":OTHER,"text":MESSAGE,"interrupt":TURN});
+    assert!(list(&switched).is_err());
 }
 
 #[test]

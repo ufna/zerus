@@ -24,12 +24,33 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Request {
     List {},
-    Act { pin: Pin, id: u32 },
-    Reject { pin: Pin },
-    Revoke { pin: Pin },
-    Approve { pin: Pin, token: String },
-    Start { pin: Pin, token: String },
-    Follow { pin: Pin, token: String },
+    Act {
+        pin: Pin,
+        id: u32,
+    },
+    Reject {
+        pin: Pin,
+    },
+    Revoke {
+        pin: Pin,
+    },
+    Approve {
+        pin: Pin,
+        token: String,
+    },
+    Start {
+        pin: Pin,
+        token: String,
+    },
+    Interrupt {
+        #[serde(deserialize_with = "object")]
+        pin: Pin,
+        token: String,
+    },
+    Follow {
+        pin: Pin,
+        token: String,
+    },
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -67,8 +88,10 @@ struct Entry {
     status: String,
     page: Surface,
     tab: Surface,
+    #[serde(deserialize_with = "nullable_object")]
     pending: Option<Proposal>,
     admitted: bool,
+    #[serde(deserialize_with = "nullable_object")]
     last: Option<Receipt>,
     #[serde(
         default,
@@ -145,6 +168,12 @@ struct Proposal {
         skip_serializing_if = "Option::is_none"
     )]
     start: Option<Start>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    interrupt: Option<String>,
 }
 
 // Missing means a legacy send. A present null cannot change the operation.
@@ -158,6 +187,16 @@ fn present_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     value: D,
 ) -> std::result::Result<Option<T>, D::Error> {
     object(value).map(Some)
+}
+
+// Pending proposals and receipts use explicit null when absent.
+fn nullable_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+    struct Named<T>(#[serde(deserialize_with = "object")] T);
+    Option::<Named<T>>::deserialize(value).map(|item| item.map(|named| named.0))
 }
 
 // Serde also accepts positional arrays for structs. Require named fields for
@@ -314,6 +353,32 @@ struct Receipt {
         skip_serializing_if = "Option::is_none"
     )]
     worktree: Option<WorktreeReceipt>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    interrupt: Option<String>,
+}
+
+// Keep the exact decimal string for review and submission. Only the local
+// clock label needs conversion to whole seconds.
+fn turn_time(marker: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    if marker.len() > 22
+        || marker
+            .split_once('.')
+            .is_some_and(|(_, digits)| digits.len() > 9)
+    {
+        return None;
+    }
+    let seconds = marker.parse::<f64>().ok()?;
+    if !(0.0..253_402_300_800.0).contains(&seconds)
+        || seconds == 0.0
+        || seconds.to_string() != marker
+    {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(seconds as i64, 0)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -383,6 +448,10 @@ impl Receipt {
         uuid(&self.token)
             && matches!(self.outcome.as_str(), "accepted" | "refused" | "unknown")
             && self.start != Some(false)
+            && self
+                .interrupt
+                .as_deref()
+                .is_none_or(|marker| self.start.is_none() && turn_time(marker).is_some())
             && self.session.as_ref().is_none_or(|name| {
                 self.start == Some(true)
                     && self.outcome == "accepted"
@@ -497,11 +566,21 @@ impl Entry {
             && self.pending.as_ref().is_none_or(|p| {
                 uuid(&p.token)
                     && label(&p.text, 512)
+                    && p.interrupt.as_deref().is_none_or(|marker| {
+                        p.start.is_none()
+                            && self.follow.is_none()
+                            && target.name.starts_with("codex/")
+                            && turn_time(marker).is_some()
+                    })
                     && p.start.as_ref().is_none_or(|start| {
                         target.name.starts_with("codex/") && start.valid(&p.token)
                     })
             })
-            && self.last.as_ref().is_none_or(Receipt::valid)
+            && self.last.as_ref().is_none_or(|r| {
+                r.valid()
+                    && (r.interrupt.is_none()
+                        || (self.follow.is_none() && target.name.starts_with("codex/")))
+            })
             && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
             && [&self.page, &self.tab].into_iter().all(|s| {
                 label(&s.title, 80)
@@ -536,6 +615,11 @@ enum Review<'a> {
     Revoke,
     Send(&'a str),
     Start(&'a Start, &'a str),
+    Interrupt {
+        marker: &'a str,
+        since: chrono::DateTime<chrono::Utc>,
+        reason: &'a str,
+    },
     Follow(&'a Target),
 }
 
@@ -558,6 +642,9 @@ fn execute(
         }
         Request::Start { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "start")))
+        }
+        Request::Interrupt { pin, token } if pin.valid() && uuid(&token) => {
+            (pin, Some((token, "interrupt")))
         }
         Request::Follow { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "follow")))
@@ -624,8 +711,6 @@ fn execute(
         .as_ref()
         .filter(|p| {
             p.token == token
-                && p.start.is_some() == (op == "start")
-                && entry.status == "idle"
                 && !entry.admitted
                 && entry
                     .last
@@ -638,9 +723,20 @@ fn execute(
     {
         return Err("invalid");
     }
-    let action = match &proposal.start {
-        Some(start) => Review::Start(start, &proposal.text),
-        None => Review::Send(&proposal.text),
+    let action = match (
+        op,
+        entry.status.as_str(),
+        &proposal.start,
+        proposal.interrupt.as_deref(),
+    ) {
+        ("start", "idle", Some(start), None) => Review::Start(start, &proposal.text),
+        ("approve", "idle", None, None) => Review::Send(&proposal.text),
+        ("interrupt", "busy", None, Some(marker)) => Review::Interrupt {
+            marker,
+            since: turn_time(marker).ok_or("invalid")?,
+            reason: &proposal.text,
+        },
+        _ => return Err("stale"),
     };
     if !confirm(entry, action)? {
         return Err("cancelled");
@@ -653,6 +749,9 @@ fn execute(
     });
     if let Some(start) = &proposal.start {
         review["start"] = start.reviewed();
+    }
+    if let Some(marker) = &proposal.interrupt {
+        review["interrupt"] = json!(marker);
     }
     exchange(json!({"op":op,"pin":entry.pin,"review":review}))
 }
@@ -737,6 +836,23 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
         Review::Send(message) => {
             lines.extend([String::new(), render(&text!("Message")), message.to_owned()]);
         }
+        Review::Interrupt {
+            marker,
+            since,
+            reason,
+        } => {
+            let local = since.with_timezone(&chrono::Local);
+            let fraction = marker.find('.').map_or("", |start| &marker[start..]);
+            lines.extend([
+                format!("{}: {}{fraction} {}", render(&text!("Turn started")), local.format("%Y-%m-%d %H:%M:%S"), local.format("%:z")),
+                String::new(),
+                render(&text!("Zerus will ask Codex to interrupt only this turn. The session stays open. Background work may continue.")),
+                render(&text!("This reason will not be sent to Codex.")),
+                String::new(),
+                render(&text!("Reason from the extension")),
+                reason.to_owned(),
+            ]);
+        }
         Review::Revoke => {}
     }
     // rfd's GTK backend passes secondary text to GTK as a format string.
@@ -760,6 +876,7 @@ fn confirm(app: &tauri::AppHandle, entry: &Entry, review: Review<'_>) -> Result<
             },
         ),
         Review::Send(_) => (text!("Send message"), text!("Send")),
+        Review::Interrupt { .. } => (text!("Interrupt this turn?"), text!("Interrupt turn")),
         Review::Revoke => (text!("Revoke"), text!("Revoke")),
     };
     let accepted = app
@@ -856,7 +973,10 @@ fn invocation(request: &Value) -> Result<Invocation> {
 }
 
 fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Reply> {
-    let failure = if matches!(request["op"].as_str(), Some("approve" | "start" | "follow")) {
+    let failure = if matches!(
+        request["op"].as_str(),
+        Some("approve" | "start" | "follow" | "interrupt")
+    ) {
         "unknown"
     } else {
         UNAVAILABLE

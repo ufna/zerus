@@ -109,7 +109,12 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
         return Ok(SAMPLE);
     }
     let mut next = s.clone();
-    if s.pending.is_some() {
+    if let Some(offer) = &s.pending {
+        if offer.interrupt.is_some() && super::interrupt::sample(&s, status) != offer.interrupt {
+            // An unadmitted request is never retargeted to a newer turn.
+            super::finish(store, &s, super::Outcome::Refused, false)?;
+            return Ok(SAMPLE);
+        }
         // Never allow an outstanding proposal to enqueue another. A status
         // change invalidates a native review, even if the run later goes idle.
         if s.observed != status || s.epoch != epoch {
@@ -120,6 +125,12 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
         return Ok(SAMPLE);
     }
     let changed = super::follow::refresh(store, &mut next, s.epoch != epoch)?;
+    next.turn = super::interrupt::sample(&s, status);
+    if next.turn != s.turn {
+        // A new task can begin without any idle sample in between. Invalidate
+        // old actions and deliver an observation even if status is unchanged.
+        next.epoch.clear();
+    }
     let time = now()?;
     let Some(event) = event(&mut next, epoch, status, time)? else {
         if changed && !stop.load(Ordering::Acquire) {

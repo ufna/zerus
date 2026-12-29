@@ -20,6 +20,11 @@ pub(super) const SEND_TARGET_CHANGED: &str = "session identity changed; refresh 
 
 pub(in crate::state) mod acceptance;
 mod codex_queue;
+#[cfg(target_os = "linux")]
+pub(super) fn codex_queue_empty(record: &Value) -> bool {
+    codex_queue::has_earlier(record) == Ok(false)
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn direct_ready(name: &str, run: &str, conversation: &str, first: bool) -> Result<Value> {
     let record = if first { checked_settings(name, run, "")? } else { checked_ready(name,run,conversation)? };

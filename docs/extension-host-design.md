@@ -208,8 +208,14 @@ with a separate one-message grant. After a confirmed transfer and a new idle
 action, the guest can propose its assignment through the existing send
 intent. The active link owns one opportunity and preserves the creation
 receipt after settlement. No task, reviewer role, scheduling decision or
-retry policy enters the host. Independent folder leases and stopping a turn
-still need qualification.
+retry policy enters the host.
+
+The [Turn control guest](../examples/turn-control) independently proposes
+interrupting the original local run. A positive observation, explicit
+action and separate native review bind the proposal to the same working
+turn. The guest receives neither a process handle nor a terminal command.
+The host retains the exact turn marker and submission receipt. Independent
+folder leases still need qualification.
 
 ### Operations to prove
 
@@ -228,7 +234,7 @@ clients demonstrate a shared need.
 | Linux trial | Separate checkout | `session.worktree.review/1` requires start and binds every proposal to the source commit and generated sibling. Revocation keeps both folder and branch. |
 | Linux trial | Follow a creation | `session.follow.review/1` requires a separate native decision, original launch allocation and confirmed conversation. One-way, status only by default. |
 | Linux trial | Propose one message after the switch | `session.follow.message.review/1` requires follow. The switch discloses this option. A separate native decision binds the text and exact recipient. Every outcome consumes the opportunity. |
-| Later | Stop a turn | Separate confirmation for that run and turn. Record acknowledgement and observed exit separately. Never infer that its processes have exited. |
+| Linux trial | Interrupt a turn | `session.interrupt.review/1` permits one reviewed Escape per eligible turn per installation. Record submission and later status separately. Never infer that its processes have exited. |
 | Later | Use a working folder | Explicit lease bound to verified checkout ownership and lifetime. Release does not imply removal. Keep drafts and existing worktree protections. |
 
 ## Delivery order and exit conditions

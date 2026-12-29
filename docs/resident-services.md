@@ -2,8 +2,9 @@
 
 A local preview for x86-64 and arm64 Linux. One independent WebAssembly
 service can observe one selected local Codex run, save private state, set a
-timer, render two views and propose a message or a blank local Codex
-session. The installed desktop asks for confirmation of each effect. The [author lab](extension-service-lab.md)
+timer, render two views and propose a message, a blank local Codex
+session or an interruption of the current turn. The installed desktop asks
+for confirmation of each effect. The [author lab](extension-service-lab.md)
 uses the same guest ABI with a simulated recipient and completely separate
 data. Try that first.
 
@@ -39,7 +40,7 @@ printf '%s\n' '{"op":"list"}' | hgs extension resident
 Open **Settings → Extensions → More → Local services**, then refresh.
 The Services button appears in the sidebar with installed services. The
 session tab matches the local name, session UUID, run and conversation.
-The native app renders the guest's labels as text. It owns message and launch review,
+The native app renders the guest's labels as text. It owns effect review,
 outcome status and revocation. Guest UI actions carry a number from the
 current view. A guest cannot name a second destination, collect transcripts,
 issue commands or draw its own confirmation.
@@ -167,7 +168,7 @@ authorize a transfer. The host checks the launch and reservation again
 on review. Any newer proposal replaces the opportunity.
 
 A separate native confirmation switches this installation once. One
-revision change replaces the target, withdraws the source's send and start permissions,
+revision change replaces the target, withdraws the source's send, start and interrupt permissions,
 cancels the old timer and removes old actions and rows. Guest private
 state survives. The next sample has a cursor gap. Subsequent status events
 use kind 5 with value 1 (idle), 2 (busy) or 3 (offline), including after
@@ -217,6 +218,38 @@ If the helper disappears after reservation, the host reconciles the
 original once, without retyping the message. A missing reservation settles
 as unknown. Inspect the conversation before taking further action.
 
+## Interrupt a working turn
+
+Try [Turn control](../examples/turn-control/README.md) with the optional
+`session.interrupt.review/1` grant. Check the `interrupt` field in
+`hgs extension resident --describe`. This grant applies only to the
+original local Codex run. A switch permanently removes it.
+
+* An eligible turn replaces event kind 1 with kind 6, value 2 (busy).
+  Other busy samples, including background work alone, give no authority.
+  A change of eligible turn invalidates old actions and produces a cursor
+  gap even if the status stayed busy. Guests without the grant keep the
+  existing events. The guest receives no turn timestamp.
+* Only a current action may return
+  `{"kind":"interrupt","text":"Interrupt this turn to revise the request."}`.
+  The reason is one line of up to 512 UTF-8 bytes for display. Set
+  `wakeMs` to null. A timer or observation cannot request interruption.
+* Tools see the exact start marker as a string in `pending.interrupt`
+  and later in `last.interrupt`. Preserve its precision. The desktop
+  reviews the target, turn and reason separately. A changed turn or run
+  invalidates the proposal. Closing the dialog leaves it pending.
+  Declining it spends the opportunity for that turn in this installation.
+* On confirmation Zerus checks the session, conversation, run, turn,
+  process and terminal again. Queued input, a pending question or an
+  occupied composer can still prevent delivery. A successful submission
+  sends one Escape. The reason never becomes terminal input.
+* The background service settles the original receipt. Refresh if the
+  proposal is still admitted. Accepted only confirms submission. Check
+  the later session status separately. Refusal and acceptance both
+  consume this turn's opportunity. Uncertain delivery blocks subsequent
+  proposals for the installation. Recovery never sends another Escape.
+  Interruption leaves the session open and may leave jobs running.
+
 ## API for tools
 
 Send one JSON object per process on stdin, at most 8,192 bytes. Success
@@ -228,7 +261,8 @@ on timeout. Retain the exact selected generation when refreshing.
 * `install` requires all fields shown above. Observation is mandatory.
   Set `session.send.review/1` to false for an observation-only module.
   The optional `session.start.review/1`, `session.worktree.review/1`,
-  `session.follow.review/1` and `session.follow.message.review/1` default to
+  `session.follow.review/1`, `session.follow.message.review/1` and
+  `session.interrupt.review/1` default to
   false. Placement and follow require start. The one-message grant requires
   follow. Use a JSON object for grants. Positional arrays are refused.
   Existing message intents without a kind retain their send semantics. If reverting
@@ -273,7 +307,7 @@ fresh snapshot with a cursor gap. Intermediate changes between samples can
 be missed. The API cannot reconstruct session history. No application
 version comparison controls compatibility. The guest export is
 `zerus_step_v1`, with independently versioned grants for observation, sends,
-starts, worktree placement, one-way transfer and a single reviewed message
+turn interruption, starts, worktree placement, one-way transfer and a single reviewed message
 after transfer.
 
 The private `resident-services-v1` directory in the local state root holds
@@ -281,7 +315,7 @@ the SQLite database and locks. Module, private state, timer and proposal
 commit under one generation and revision check. The generation lease
 serializes evaluation with admission and settlement. Revocation can
 invalidate a running evaluation. An admitted original retains its lease
-through the physical send or the original launch child. No other worker retries the effect. The preview
+through terminal input or the original launch child. No other worker retries the effect. The preview
 keeps at most 64 total installation records and 4,096 admitted requests.
 It refuses new entries at capacity. Retired history survives. No automatic
 cleanup, updates, public distribution, migration from the lab, remote
@@ -317,6 +351,10 @@ They cover local edits, damaged ownership evidence and partial checkout.
 The Code review trials use separate source and child input logs, verify
 explicit refusal and simulate loss of confirmation after reservation and
 loss of the helper reply after delivery.
+The Turn control trials cover consecutive busy turns, a pending proposal
+across restart, queued input, a surviving background job and one Escape
+independently of the later idle observation. Lost approval after admission
+settles as unknown without replay.
 The opt-in load trial uses 20,000 saved sessions
 and one active fixture. Report CLI and catalog latency separately. This
 trial does not measure 20,000 simultaneous live agents.

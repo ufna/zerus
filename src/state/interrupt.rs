@@ -12,6 +12,19 @@ pub(super) fn eligible(record: &Value) -> bool {
 }
 pub(super) fn available(record: &Value, live: bool) -> bool { live && eligible(record) }
 
+#[cfg(target_os = "linux")]
+pub(super) fn check_original_turn(
+    record: &Value,
+    current: &Value,
+    original: &lifecycle::native::Original,
+) -> Result<()> {
+    if current["turn_started"] != record["turn_started"] {
+        return Err("The turn changed before interruption".into());
+    }
+    original.recheck(current, lifecycle::native::Operation::Stop, None)?;
+    input::checked_terminal(current, false)
+}
+
 fn terminal_identity(
     record: &Value,
     #[cfg(target_os = "linux")] original: Option<&lifecycle::native::Original>,
@@ -20,15 +33,22 @@ fn terminal_identity(
     if let Some(original) = original {
         let current = read_run(string(record, "name"), string(record, "run_id"))?
             .ok_or("Session run disappeared")?;
-        if current["turn_started"] != record["turn_started"] {
-            return Err("The turn changed before interruption".into());
-        }
-        original.recheck(&current, lifecycle::native::Operation::Stop, None)?;
-        input::checked_terminal(&current, false)?;
+        check_original_turn(record, &current, original)?;
         return Ok(current);
     }
     if record["agent"] == "cursor" { cursor::ready(record, false)?; return Ok(record.clone()); }
     kimi_tui_choice::identity(record)
+}
+
+pub(super) fn reserve(record: &Value, path: &std::path::Path) -> Result<()> {
+    recovery::cancel_for_input(record)?;
+    atomic(path, &json!({"status":"in_progress"}).to_string())
+}
+
+pub(super) fn prepare_escape(current: &mut Value) -> Result<()> {
+    // Codex returns ordinary queued follow-ups to its input on Escape.
+    if current["agent"] == "codex" { input_queue::note_stop(current); }
+    write(current)
 }
 
 #[derive(Deserialize)]
@@ -78,8 +98,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             original.as_ref(),
         )?;
     }
-    recovery::cancel_for_input(&record)?;
-    atomic(&path,&json!({"status":"in_progress"}).to_string())?;
+    reserve(&record, &path)?;
     drop(pending_guard);
     let mut seen=None;
     let mut confirmed = false;
@@ -102,9 +121,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             confirmed = true;
         } else {
             if current["agent"]=="claude" {seen=kimi_tui_choice::capture(&current).ok().map(|screen|interruptions(&screen));}
-            // Codex returns ordinary queued follow-ups to its input on Escape.
-            if current["agent"]=="codex" {input_queue::note_stop(&mut current);}
-            write(&mut current)?;
+            prepare_escape(&mut current)?;
             let send_escape = || backend::current()
                 .send(string(&current, "pane"), &[backend::Key::Named("Escape")]);
             #[cfg(target_os = "linux")]
