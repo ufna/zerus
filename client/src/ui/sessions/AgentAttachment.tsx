@@ -39,7 +39,7 @@ export function ChatGPTTask(props: {
         <span class="agent-attachment-title">{title()}<Show when={props.sidebar && !props.task}> #{props.id.slice(-6)}</Show></span>
         <Show when={props.task}>{task =>
           <span class="agent-attachment-meta">
-            <Show when={scheduled()}>{ms => stamp(ms())}</Show>
+            <Show keyed when={scheduled()}>{stamp}</Show>
             <Show when={!props.sidebar}><span>ChatGPT</span></Show>
           </span>}
         </Show>
@@ -53,7 +53,7 @@ export function ChatGPTTask(props: {
         <Show when={props.task} fallback={<span>{tr("No status recorded")}</span>}>{task => <>
           <Show when={task().repeating !== undefined}><span>{task().repeating ? tr("Recurring task") : tr("One-time task")}</span></Show>
           <span>{tr("Last recorded")} {stamp(task().recorded)}</span>
-          <Show when={task().last}>{last => <span>{tr("Last run")} {stamp(last())}</span>}</Show>
+          <Show keyed when={task().last}>{last => <span>{tr("Last run")} {stamp(last)}</span>}</Show>
         </>}</Show>
         <span class="agent-attachment-id">
           <code><SearchHighlight text={props.id} query={props.query ?? ""} /></code>
