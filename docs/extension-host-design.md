@@ -249,12 +249,27 @@ another review, request changes from the other participant or show the
 decision for the sent copy. Feedback and readiness take the normal path.
 
 The two-folder trial changes a total from 60 to 61 before the reply.
-A new review is required for 61. This demonstrates decision binding for
-two selections, without granting filesystem access or identifying a
-moving checkout. Before remote execution, test how an independently
-selected destination verifies the exact result it will use at the point
-of application. Keep role names, retry limits, task state and choice of
-the next participant in guests.
+A new review is required for 61. After that match the producer changes
+the total to 62 and the second selection disappears. A person can
+[save the matched text](resident-services.md#save-a-matching-copy) to
+a new name. An independent consumer checks the bytes it uses against
+the receipt digest. It accepts 61 and rejects 62. The host gives the
+guest no filesystem access, result path or extra event.
+
+This proves local publication when the destination must be absent.
+An external consumer trial on Linux and macOS used disposable bare Git
+repositories. It checked the candidate blob against the receipt and
+used `git update-ref <ref> <candidate> <expected-old>`. A competing tip
+survived. Reading the tip resolved a lost success response in the absence
+of further changes. This tests one blob in a synthetic tree. A blob
+digest alone cannot approve a tree, a commit or a merge. A different tip
+after a lost response can still mean unknown.
+
+Before adding an SDK operation for existing work, bind a separate native
+confirmation to repository identity, the full reviewed result, destination
+and expected old tip. Test a real checkout with uncommitted changes and
+concurrent writers. Keep role names, retry limits, task state and choice
+of the next participant in guests.
 
 ### Operations to prove
 

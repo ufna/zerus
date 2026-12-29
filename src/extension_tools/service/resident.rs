@@ -15,6 +15,7 @@ use uuid::Uuid;
 mod background;
 mod compare;
 mod consent;
+mod export;
 #[cfg(test)]
 mod fixture;
 mod follow;
@@ -351,6 +352,14 @@ enum Request {
     Act {
         pin: Pin,
         id: u32,
+    },
+    Export {
+        #[serde(deserialize_with = "named")]
+        pin: Pin,
+        token: Uuid,
+        sha256: String,
+        #[serde(deserialize_with = "named")]
+        folder: zerus_client_core::send::snapshot::destination::Folder,
     },
     Compare {
         #[serde(deserialize_with = "named")]
@@ -1002,6 +1011,7 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
     let pin = match &request {
         Request::Act { pin, .. }
         | Request::Compare { pin, .. }
+        | Request::Export { pin, .. }
         | Request::Snapshot { pin, .. }
         | Request::Approve { pin, .. }
         | Request::Interrupt { pin, .. }
@@ -1046,6 +1056,15 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         Request::Follow { review, .. } => follow::approve(store, &s, review),
         Request::Start { review, .. } => start::approve(store, &s, review, &lease),
         Request::Approve { review, .. } => approve(store, &s, review),
+        Request::Export {
+            token,
+            sha256,
+            folder,
+            ..
+        } => {
+            let desktop = consent::Desktop::capture()?;
+            export::confirmed(store, &s, token, &sha256, &folder, || desktop.current())
+        }
         Request::Compare { token, sample, .. } => compare::submit(store, &s, token, &sample),
         Request::Snapshot {
             review, document, ..
@@ -1092,6 +1111,7 @@ pub(super) fn request() -> Result<Value> {
         req,
         Request::Approve { .. }
             | Request::Compare { .. }
+            | Request::Export { .. }
             | Request::Snapshot { .. }
             | Request::Start { .. }
             | Request::Follow { .. }

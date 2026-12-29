@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { copyText } from "../../bridge";
-import { residents, residentViewIsCurrent, type ResidentChange, type Resident } from "../../extensions/resident";
+import { residentCanRequestCopy, residents, residentViewIsCurrent, type ResidentChange, type Resident } from "../../extensions/resident";
 import { sessionResidents } from "../../extensions/residentWorkspace";
 import { tr, uiLanguage } from "../../i18n";
 import { selected } from "../../store/ui";
@@ -28,6 +28,16 @@ function issue() {
     case "busy": return tr("The service is busy. Refresh in a moment.");
     case "invalid": return tr("This action is unavailable. Refresh to review the service.");
     case "unknown": return tr("The result is unknown. Refresh and check the session before continuing.");
+    case "copyUnknown": return tr("Zerus could not confirm the save. Check the folder and refresh before trying again.");
+  }
+}
+
+function copyMessage(result: ReturnType<typeof residents.copyResult>) {
+  switch (result) {
+    case "saved": return tr("Copy saved.");
+    case "exists": return tr("A file with this name already exists. Zerus left it unchanged. Choose another folder.");
+    case "destination": return tr("Zerus could not save safely in this folder. Choose another folder.");
+    case "receipt": return tr("The original sent text is unavailable. No copy was saved.");
   }
 }
 
@@ -152,6 +162,12 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
     const result = await residents.change(item, view, action, () => mounted && !pageHidden() && props.visible());
     if (mounted && result === "document") setDocumentError(true);
   };
+  const saveCopy = async (button: HTMLButtonElement) => {
+    const focused = document.activeElement === button;
+    await change({ op: "export" });
+    if (focused && mounted && document.activeElement === document.body && !pageHidden() && props.visible())
+      button.focus({ preventScroll: true });
+  };
   onCleanup(() => { mounted = false; });
   return <article class="resident-card" aria-label={item.id}>
     <header>
@@ -220,6 +236,16 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
         </aside>
       </Show>
     }</Show>
+    <Show when={residentCanRequestCopy(item)}>
+      <div class="resident-actions">
+        <button type="button" class="btn" disabled={!can({ op: "export" })}
+          onClick={event => saveCopy(event.currentTarget)}>{tr("Save matching copy…")}</button>
+        <Show when={residents.copyResult(item)}>{result =>
+          <p role={result() === "saved" ? "status" : "alert"}
+            classList={{ "resident-warning": result() !== "saved" }}>{copyMessage(result())}</p>
+        }</Show>
+      </div>
+    </Show>
     <Show when={launch?.worktree}>{tree => <>
       <dl class="resident-worktree"><WorktreeFields {...tree()} /></dl>
       <p>{!item.enabled && launch?.outcome === "accepted"

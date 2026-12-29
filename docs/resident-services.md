@@ -277,6 +277,39 @@ copy can match even when a different file has moved on. A subsequent edit
 does not inherit the decision. There is no folder access, continuous
 monitoring, proof of human inspection or permission to apply a change.
 
+## Save a matching copy
+
+After a match, choose **Save matching copy…** on the service page or its
+session tab. Pick a local folder, check the destination, recipient and
+SHA-256, then confirm **Save copy**. Zerus creates a private file named
+`zerus-<sha256>.txt`. The text comes from the original submission receipt.
+Editing or deleting the file selected earlier cannot change the saved
+bytes. The guest defines what the reply means. A match establishes only
+byte equality.
+
+* The active service must still have that exact match as its latest
+  receipt, with no pending request. A missing original receipt, changed
+  proof or revoked installation blocks the save. The recipient can be
+  offline. Saving never contacts either session.
+* Use an existing Linux folder without symbolic links. The filesystem
+  must support unnamed temporary files and hard links. If the name is
+  taken, choose another folder. Zerus never replaces a file or follows
+  a destination link. Cancellation before confirmation writes nothing.
+* If the result is unknown, check the folder before trying again. A
+  complete file may already be present. Zerus never retries a save.
+  A consumer should hash the bytes it actually uses and compare them
+  with the receipt digest. The saved file can change later.
+
+Tools can discover `export.nativeOnly` in `hgs extension resident
+--describe`. This is a desktop action. No new grant, command for guests
+or event is required. The renderer supplies only the pin and receipt token.
+The host keeps the selected folder and text out of the service database.
+It checks the accepted send, original terminal receipt and recorded
+comparison, including the release code. It stages the complete text with
+mode 0600, syncs it, serializes the final no-replace link with revocation,
+then syncs the directory. Earlier revocation blocks the link. Later
+revocation leaves the person's file alone.
+
 ## Propose a blank session
 
 Build [Session Starter](../examples/session-starter/README.md) independently.
@@ -574,6 +607,10 @@ scripted Codex and a real Wasm module to exercise the full reply path.
 The Revision desk trial uses separate folders. It changes the producer's
 file between delivery and reply, restarts the supervisor with the code
 held, confirms a difference and then reviews the new bytes separately.
+It then changes the source again, removes the comparison copy and saves
+the matched text. A separate consumer verifies the exact bytes it reads.
+The trial covers destination replacement, damaged receipts, collisions
+and process death immediately before and after the link.
 
 The terminal fixture requires that test executable. It checks the writer
 separately from the native dialog, including duplicate submission, target

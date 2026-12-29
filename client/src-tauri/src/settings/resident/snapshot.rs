@@ -119,6 +119,7 @@ pub(super) fn pick(app: &tauri::AppHandle, comparing: bool) -> Result<Selection>
 
 #[cfg(target_os = "linux")]
 struct Preview {
+    saving: bool,
     recipient: String,
     message: String,
     contents: String,
@@ -135,17 +136,24 @@ fn show(parent: &gtk::ApplicationWindow, preview: Preview, send: std::sync::mpsc
     use gtk::{prelude::*, ResponseType};
     use zerus_client_core::text;
 
+    let (title, button, tab, note) = if preview.saving {
+        (text!("Save matching copy?"), text!("Save copy"), text!("Destination file"),
+         text!("Zerus will save the exact text sent to this recipient. If the file already exists, Zerus will leave it unchanged."))
+    } else {
+        (text!("Send a copy of the text?"), text!("Send text"), text!("Preview"),
+         text!("The recipient will receive the text and may keep it in the session history. The extension cannot read the file."))
+    };
     let dialog = gtk::Dialog::with_buttons(
-        Some(&render(&text!("Send a copy of the text?"))),
+        Some(&render(&title)),
         Some(parent),
         gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
         &[
             (&render(&text!("Cancel")), ResponseType::Cancel),
-            (&render(&text!("Send text")), ResponseType::Accept),
+            (&render(&button), ResponseType::Accept),
         ],
     );
     dialog.set_default_response(ResponseType::Cancel);
-    dialog.set_default_size(700, 520);
+    dialog.set_default_size(700, if preview.saving { 370 } else { 520 });
 
     let line = |value: &str| {
         gtk::Label::builder()
@@ -181,21 +189,19 @@ fn show(parent: &gtk::ApplicationWindow, preview: Preview, send: std::sync::mpsc
         render(&text!("Recipient")),
         preview.recipient
     )));
-
     let tabs = gtk::Notebook::new();
     let pane = gtk::Box::new(gtk::Orientation::Vertical, 10);
     pane.set_border_width(12);
     pane.add(&line(&preview.message));
     pane.add(&scroll(&preview.contents));
     pane.add(&line(&format!("SHA-256: {}", preview.digest)));
-    let tab = |text: &str| gtk::Label::new(Some(text));
-    tabs.append_page(&pane, Some(&tab(&render(&text!("Preview")))));
+    tabs.append_page(&pane, Some(&gtk::Label::new(Some(&render(&tab)))));
     tabs.append_page(
         &scroll(&preview.details),
-        Some(&tab(&render(&text!("Details")))),
+        Some(&gtk::Label::new(Some(&render(&text!("Details"))))),
     );
     area.add(&tabs);
-    area.add(&line(&render(&text!("The recipient will receive the text and may keep it in the session history. The extension cannot read the file."))));
+    area.add(&line(&render(&note)));
 
     let closed = send.clone();
     dialog.connect_destroy(move |_| {
@@ -217,7 +223,6 @@ pub(super) fn confirm(
     doc: &Document,
     details: String,
 ) -> Result<bool> {
-    let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
     let mut message = format!(
         "{}: {}",
         entry.id,
@@ -228,12 +233,46 @@ pub(super) fn confirm(
         message.push_str(&note);
     }
     let preview = Preview {
+        saving: false,
         recipient: entry.review_targets(true).0.name.clone(),
         message,
         contents: doc.text.clone(),
         digest: doc.sha256.clone(),
         details,
     };
+    confirm_preview(app, preview)
+}
+
+#[cfg(target_os = "linux")]
+impl Preview {
+    fn export(entry: &super::Entry, copy: super::export::CopyReview<'_>) -> Self {
+        Self {
+            saving: true,
+            recipient: copy.recipient.name.clone(),
+            message: format!(
+                "{}: {}",
+                crate::native_text::render(&zerus_client_core::text!("Package")),
+                entry.id
+            ),
+            contents: copy.destination.to_owned(),
+            digest: copy.digest.to_owned(),
+            details: copy.body(entry),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn confirm_export(
+    app: &tauri::AppHandle,
+    entry: &super::Entry,
+    copy: super::export::CopyReview<'_>,
+) -> Result<bool> {
+    confirm_preview(app, Preview::export(entry, copy))
+}
+
+#[cfg(target_os = "linux")]
+fn confirm_preview(app: &tauri::AppHandle, preview: Preview) -> Result<bool> {
+    let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
     let (send, receive) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
         if let Ok(parent) = window.gtk_window() {

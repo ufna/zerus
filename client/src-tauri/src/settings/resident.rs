@@ -15,6 +15,8 @@ use zerus_client_core::{
 };
 
 mod comparison;
+#[cfg(target_os = "linux")]
+mod export;
 mod snapshot;
 use comparison::Comparison;
 
@@ -49,6 +51,12 @@ pub(crate) enum Request {
         token: String,
     },
     Compare {
+        #[serde(deserialize_with = "object")]
+        pin: Pin,
+        token: String,
+    },
+    #[cfg(target_os = "linux")]
+    Export {
         #[serde(deserialize_with = "object")]
         pin: Pin,
         token: String,
@@ -881,6 +889,8 @@ enum Review<'a> {
     Send(&'a str),
     Snapshot(&'a str, &'a zerus_client_core::send::snapshot::Document),
     Compare(comparison::Check<'a>),
+    #[cfg(target_os = "linux")]
+    Export(export::CopyReview<'a>),
     Start(&'a Start, &'a str),
     Interrupt {
         marker: &'a str,
@@ -890,10 +900,11 @@ enum Review<'a> {
     Follow(&'a Target),
 }
 
-fn execute_with_picker(
+fn execute_with_pickers(
     request: Request,
     mut exchange: impl FnMut(Value) -> Result<Reply>,
     pick: impl FnOnce() -> Result<snapshot::Selection>,
+    #[cfg(target_os = "linux")] pick_folder: impl FnOnce() -> Result<std::path::PathBuf>,
     confirm: impl FnOnce(&Entry, Review<'_>) -> Result<bool>,
 ) -> Result<Reply> {
     let (pin, requested) = match request {
@@ -913,6 +924,10 @@ fn execute_with_picker(
         }
         Request::Compare { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "compare")))
+        }
+        #[cfg(target_os = "linux")]
+        Request::Export { pin, token } if pin.valid() && uuid(&token) => {
+            (pin, Some((token, "export")))
         }
         Request::Start { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "start")))
@@ -945,6 +960,10 @@ fn execute_with_picker(
     };
     if op == "compare" {
         return comparison::execute(entry, &token, exchange, pick, confirm);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "export" {
+        return export::execute(entry, &token, exchange, pick_folder, confirm);
     }
     if op == "follow" {
         // Only a validated Ready entry has both identities. The original
@@ -1190,6 +1209,8 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
             ]);
         }
         Review::Revoke | Review::Compare(_) => {}
+        #[cfg(target_os = "linux")]
+        Review::Export(copy) => return copy.body(entry),
     }
     // The GTK text view takes literal text. Only rfd passes it as a format string.
     let body = lines.join("\n");
@@ -1220,6 +1241,8 @@ fn confirm(app: &tauri::AppHandle, entry: &Entry, review: Review<'_>) -> Result<
         Review::Snapshot(_, doc) => {
             return snapshot::confirm(app, entry, doc, dialog_body(entry, review))
         }
+        #[cfg(target_os = "linux")]
+        Review::Export(copy) => return snapshot::confirm_export(app, entry, copy),
         Review::Compare(check) if check.matches => (
             text!("Share the reply with the extension?"),
             text!("Share reply"),
@@ -1324,7 +1347,7 @@ fn invocation(request: &Value) -> Result<Invocation> {
 fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Reply> {
     let failure = if matches!(
         request["op"].as_str(),
-        Some("approve" | "snapshot" | "compare" | "start" | "follow" | "interrupt")
+        Some("approve" | "snapshot" | "compare" | "export" | "start" | "follow" | "interrupt")
     ) {
         "unknown"
     } else {
@@ -1336,6 +1359,8 @@ fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Repl
             stdout,
             stderr,
         }) if stderr.is_empty() => reply(&stdout).map_err(|_| failure),
+        #[cfg(target_os = "linux")]
+        Ok(exit) if request["op"] == "export" => Err(export::failure(exit)),
         Ok(Exit::Code { code, stderr, .. }) if code != 0 => {
             let error: Value = serde_json::from_str(&stderr).unwrap_or_default();
             Err(match error["error"].as_str() {
@@ -1382,12 +1407,14 @@ pub(crate) async fn extension_resident(
         // fallback to another installation between reading and confirming.
         let program = Path::new(home).join(".local/bin/hgs");
         let comparing = matches!(request, Request::Compare { .. });
-        execute_with_picker(
+        execute_with_pickers(
             request,
             |req| {
-                // A comparison refreshes its pin after consent. Connectivity
+                // Both operations refresh their pin after consent. Connectivity
                 // may have changed during that last read.
-                if req["op"] == "compare" && !send_allowed(&app, &program) {
+                if matches!(req["op"].as_str(), Some("compare" | "export"))
+                    && !send_allowed(&app, &program)
+                {
                     return Err("stale");
                 }
                 exchange(&program, &env, req)
@@ -1397,6 +1424,13 @@ pub(crate) async fn extension_resident(
                     return Err("stale");
                 }
                 snapshot::pick(&app, comparing)
+            },
+            #[cfg(target_os = "linux")]
+            || {
+                if !send_allowed(&app, &program) {
+                    return Err("stale");
+                }
+                export::pick_folder(&app)
             },
             |entry, review| {
                 guarded_confirmation(
