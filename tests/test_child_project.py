@@ -232,6 +232,104 @@ class LifecycleChild(Placement, Base):
     def test_a_lifecycle_child_starts_in_its_parents_project(self):
         self.check_placement()
 
+    def remote_fixture(self):
+        # The target owns the isolated tmux socket. The origin has the
+        # process-proven lead and a separate, joined Swarm catalog.
+        origin = self.root / 'origin'
+        origin.mkdir()
+        (origin / 'state').mkdir()
+        (origin / 'state/local-sessions').touch()
+        (self.state / 'local-sessions').touch()
+        del self.env['HGS_PEERS']
+        (self.config / 'config').write_text('HGS_PEERS=origin\n')
+        (origin / 'config').write_text('HGS_PEERS=test\n')
+        (self.bin / 'hgs').symlink_to(HGS)
+        self.script('ssh', """#!/bin/sh
+set -eu
+for word in "$@"; do host=${remote:-}; remote=$word; done
+unset HGS_SESSION HGS_RUN_ID
+export HGS_SELF="$host"
+case "$host" in
+  origin) export HGS_CONFIG_DIR="$HOME/origin" HGS_STATE_DIR="$HOME/origin/state";;
+  test) export HGS_CONFIG_DIR="$HOME/cfg" HGS_STATE_DIR="$HOME/state";;
+  *) exit 255;;
+esac
+case "$remote" in
+  *child-launch-proof-v1*)
+    if test -f "$HOME/offline"; then exit 255; fi
+    sh -c "$remote"
+    if sh -c "$remote" >/dev/null; then exit 1; fi
+    touch "$HOME/spent"
+    exit 0;;
+  *launch-parent-v1*)
+    if test -f "$HOME/changed"; then remote=$(printf '%s' "$remote" | sed 's/Example task/Different task/g'); fi
+    if test -f "$HOME/old"; then remote=$(printf '%s' "$remote" | sed 's/child-project-v1/absent-project-v1/g'); fi;;
+esac
+exec sh -c "$remote"
+""")
+        self.env['HGS_SSH'] = str(self.bin / 'ssh')
+        env = self.env
+        self.env = dict(env, HGS_CONFIG_DIR=str(origin), HGS_STATE_DIR=str(origin / 'state'), HGS_SELF='origin')
+        try:
+            self.state = origin / 'state'
+            lead = self.lead('remote')
+            node = self.swarm('hello')['node_id']
+            self.swarm('initialize', request={'projects': [
+                dict(id='ungrouped', name='Inbox', color='#123456', folders=[], sessions=[]),
+                dict(id='work', name='Work', color='#123456', folders=[], sessions=[])]})
+            req = dict(request_id=str(uuid.uuid4()), name=lead['name'], expected_run_id=lead['run_id'],
+                       expected_machine_id=node, expected_conversation_id=lead['conversation_id'])
+            before = self.swarm('session-project', '--json', request=req)
+            fields = {k: before[k] for k in ('swarm_id', 'membership_token', 'catalog_epoch')}
+            self.swarm('assign-session', '--json', request=dict(req, **fields, project_id='work',
+                                                                request_id=str(uuid.uuid4())))
+            issuer = self.as_child_of(lead)
+        finally:
+            self.env, self.state = env, self.root / 'state'
+        self.node = self.swarm('hello')['node_id']
+        self.swarm('initialize', request={'projects': []})
+        preview = self.swarm('preview', 'origin')
+        self.swarm('join', 'origin', request=dict(node_id=preview['node_id'], swarm_id=preview['swarm_id'],
+                                                  project_map={}, prefer_peer_memberships=False))
+        try:
+            self.env = {k: v for k, v in issuer.items() if k not in ('HGS_SESSION', 'HGS_RUN_ID')}
+            preview = self.swarm('preview', 'test')
+            self.swarm('join', 'test', request=dict(node_id=preview['node_id'], swarm_id=preview['swarm_id'],
+                                                    project_map={}, prefer_peer_memberships=False))
+        finally:
+            self.env = env
+        self.swarm('sync')
+        return issuer
+
+    def remote_child(self, issuer, tag):
+        argv = [str(HGS), '@test', 'claude', 'p', '-n', tag, '-d', '--new', '--', 'Example task']
+        result = subprocess.run(argv, env=issuer, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        name = self.named(tag)
+        self.until(lambda: self.binding(name).get('conversation_id'), 'remote child never started')
+        record = self.binding(name)
+        self.assertEqual(record['parent']['source'], 'forwarded')
+        self.assertNotIn('placement', record['parent'])
+        self.assertNotIn('startup', record['parent'])
+        return name
+
+    def test_remote_project_is_independent_of_startup_consent(self):
+        issuer = self.remote_fixture()
+        policy = self.state / 'child-startup-trust-v1.json'
+        policy.write_text(json.dumps(dict(revision=str(uuid.uuid4()), mode='manual', folders=[])))
+        policy.chmod(0o600)
+        self.assertEqual(self.project_of(self.remote_child(issuer, 'verified')), 'work')
+        self.assertTrue((self.root / 'spent').exists())
+        self.assertFalse((self.state / 'approval-audit').exists())
+        for case in ('offline', 'changed', 'old'):
+            with self.subTest(case=case):
+                flag = self.root / case
+                flag.touch()
+                try:
+                    self.assertEqual(self.project_of(self.remote_child(issuer, case)), 'ungrouped')
+                finally:
+                    flag.unlink()
+
 
 @unittest.skipIf(sys.platform == 'win32', 'native providers are supported on Linux/macOS')
 class NativeChild(Placement, unittest.TestCase):

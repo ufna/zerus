@@ -57,6 +57,15 @@ macro_rules! workflow_help {
     ($($text:expr),+) => { "" };
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+macro_rules! child_project_help {
+    () => { "       child-project-v1\n" };
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+macro_rules! child_project_help {
+    () => { "" };
+}
+
 pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [-n tag] [-d] [--rc] [--dry-run] [-- args...]
        hgs extension --help             create, sign, publish and install extension packages
        hgs mobile-peers --json        guarded direct-peer discovery (mobile-peer ABI 1)
@@ -306,7 +315,7 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        session-parent-v1
        session-parent-project-v1
        launch-parent-v1
-"#, workflow_help!(r#"       child-startup-trust-v1
+"#, child_project_help!(), workflow_help!(r#"       child-startup-trust-v1
 "#), r#"       claimed-parent-v1
        hgs [@host] dirs [--hidden] [path]   directories as JSON (default: home)
        hgs [@host] dirs --create <path> [--request-id UUID]   create one folder (existing parent)
@@ -2901,6 +2910,8 @@ fn remote_via(
     let wrapped_path_info = command == "--expect-machine" && args.get(1).is_some_and(|actual| actual == "path-info");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut _startup_proof = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut _project_proof = None;
     let remote = if let Some(markers) = selector_markers(command, &args)? {
         // An older peer must refuse before it sees a new selector or stop flag.
         if markers.iter().any(|marker| matches!(marker, Marker::Line(STOP_SAVED))) {
@@ -3013,7 +3024,7 @@ fn remote_via(
         .flatten()
     {
         // A legacy peer must never receive the one-use identifier in a
-        // parent link it may save verbatim. Check both markers in one read.
+        // parent link it may save verbatim. Check all markers in one read.
         let at = remote_args.iter().position(|arg| arg == "--").unwrap_or(remote_args.len());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let upgrade = {
@@ -3021,9 +3032,16 @@ fn remote_via(
             if !global_dry {
                 _startup_proof = state::child_trust::proof::issue(config, target, command, &args, &mut proof);
             }
-            if _startup_proof.is_some() {
+            let mut select = if _startup_proof.is_some() {
                 format!(r#"if printf '%s\n' "$caps" | grep -qEx '[[:space:]]*child-startup-trust-v1[[:space:]]*'; then set -- --parent-link {proof}; fi;"#)
-            } else { String::new() }
+            } else { String::new() };
+            if !global_dry {
+                if let Some((voucher, extra)) = state::child_trust::proof::issue_project(config, target, command, &args, &proof) {
+                    _project_proof = Some(voucher);
+                    select.push_str(&extra);
+                }
+            }
+            select
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let upgrade = "";
@@ -4545,6 +4563,11 @@ pub(crate) fn launch(
     let switch_project = crate::swarm::SwitchProject::take_env();
     let experimental = gateway_recipe.is_some();
     let mut options = LaunchOptions::parse(args, global_dry)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let remote_project = (!options.dry && incoming.is_none() && switch_project.is_none())
+        .then(|| state::child_trust::proof::verify_project(config, command, args)).flatten();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let remote_project: Option<crate::swarm::remote_project::RemoteProject> = None;
     if retired_agy_program(command) && !crate::agy_preview::enabled(&config.state) {
         return Err(Error::new(
             1,
@@ -4594,7 +4617,7 @@ pub(crate) fn launch(
         if options.effort.is_some() && options.model.is_none() {return Err(Error::new(1,"--effort needs --model"));}
         let project=if project=="/" {"root".into()}else{sanitize(&project)};
         let tag=if options.tag.is_empty(){"main"}else{&options.tag};let name=format!("opencode/{project}/{tag}");
-        state::opencode::launch(&name,&directory,options.launch_id.as_deref(),options.model.as_deref(),options.effort.as_deref(),options.dry,options.new_only).map_err(|e|Error::new(1,e))?;
+        state::opencode::launch(&name,&directory,options.launch_id.as_deref(),options.model.as_deref(),options.effort.as_deref(),options.dry,options.new_only,remote_project.as_ref()).map_err(|e|Error::new(1,e))?;
         if !options.dry { record_native_launch(options.launch_id.as_deref(), &name); }
         if !options.dry {println!("OpenCode session ready: {name}\nOpen this session in Zerus.");}return Ok(0);
     }
@@ -4635,6 +4658,7 @@ pub(crate) fn launch(
             options.launch_id.as_deref(),
             options.dry,
             options.new_only,
+            remote_project.as_ref(),
         )
         .map_err(|e| Error::new(1, e))?;
         if !options.dry { record_native_launch(options.launch_id.as_deref(), &name); }
@@ -5166,6 +5190,9 @@ pub(crate) fn launch(
             spec.env.push(format!("HGS_PROVIDER_PREVIEW={command_name}"));
         }
         let allocation = allocation.as_ref().expect("tracked launch allocation");
+        if let Some(project) = remote_project {
+            spec.env.push(format!("{}={}", crate::swarm::remote_project::ENV, project.handoff(allocation)));
+        }
         if options.new_only {
             if let Some(project) = switch_project {
                 spec.env.push(format!("{}={project}", crate::swarm::SWITCH_PROJECT_ENV));

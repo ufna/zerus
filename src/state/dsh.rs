@@ -1073,6 +1073,7 @@ pub(crate) fn launch(
     launch_id: Option<&str>,
     dry: bool,
     new_only: bool,
+    remote: Option<&crate::swarm::remote_project::RemoteProject>,
 ) -> Result<()> {
     if dry {
         println!("Create official dsh session {name} in {cwd}");
@@ -1127,7 +1128,7 @@ pub(crate) fn launch(
     if let Some(parent) = parent {
         record["parent"] = parent;
     }
-    placement::prepare(&mut record, &cwd);
+    placement::prepare(&mut record, &cwd, remote, false);
     ensure_host(&record)?;
     let (generation, mode) = create_session(&mut record)?;
     if let Some((model, effort)) = defaults {
@@ -1150,7 +1151,7 @@ pub(crate) fn launch(
     // written after the bindings lock is released, like a fork (zerus-d5twt).
     if let Some(parent) = record
         .get("parent")
-        .filter(|link| crate::swarm::placing_parent(link))
+        .filter(|link| crate::swarm::placing_parent(link) || remote.is_some_and(|p| p.matches(link)))
     {
         if let Ok(config) = crate::config::Config::load() {
             crate::swarm::place_child_session(
@@ -1160,6 +1161,7 @@ pub(crate) fn launch(
                 string(&record, "run_id"),
                 &record["conversation_id"],
                 parent,
+                remote,
             );
         }
     } else if let Ok(config) = crate::config::Config::load() {

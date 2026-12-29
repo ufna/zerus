@@ -37,7 +37,17 @@ class BlockedQueue:
 
 
 class BlockedQueueLifecycle(BlockedQueue, child.LifecycleChild):
-    pass
+    def remote_fixture(self):
+        issuer = super().remote_fixture()
+        queue = self.state / 'placement-intents'
+        queue.write_text('fixture: unavailable remote placement queue')
+        return issuer
+
+    def remote_child(self, issuer, tag):
+        name = super().remote_child(issuer, tag)
+        self.assertNotIn('initial_placement', self.binding(name))
+        self.assertEqual((self.state / 'placement-intents').read_text(), 'fixture: unavailable remote placement queue')
+        return name
 
 
 class BlockedQueueNative(BlockedQueue, child.NativeChild):

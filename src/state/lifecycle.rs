@@ -160,6 +160,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         return Err("Enable the provider preview on this computer first.".into());
     }
     let allocation=launch_identity::Allocation::take()?;
+    let remote_project = crate::swarm::remote_project::RemoteProject::take(allocation.as_ref());
     let creation_config = if creation.is_some() {
         let config = crate::config::Config::load().map_err(|error| error.message)?;
         if !launch_identity::writer_enabled(&config) {
@@ -560,8 +561,9 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             record["worktree_owner"]=owner;
         }
         let by_id = creation == Some(launch_identity::Layout::Id);
-        if infer_project && !by_id {
-            placement::prepare(&mut record, &cwd);
+        let remote = remote_project.as_ref().filter(|p| p.matches(&record["parent"]));
+        if infer_project && (!by_id || remote.is_some()) {
+            placement::prepare(&mut record, &cwd, remote, by_id);
         }
         if let Some(layout) = creation {
             layout.publish(
@@ -590,7 +592,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         // A child its proven parent launched is placed after the state lock
         // is released, like a fork (zerus-d5twt).
         let child_project = (infer_project
-            && (by_id || crate::swarm::placing_parent(&record["parent"])))
+            && (by_id || crate::swarm::placing_parent(&record["parent"]) || remote.is_some()))
         .then(|| (record["parent"].clone(), record["conversation_id"].clone()));
         // Keep this exact newly-created binding pinned during optional initial
         // placement. A removal/replacement must not inherit the old folder's
@@ -638,7 +640,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
                     &session_id,
                     &token,
                     &conversation,
-                    crate::swarm::CreatedFrom::Directory(&cwd, &parent),
+                    crate::swarm::CreatedFrom::Directory(&cwd, &parent, remote_project.as_ref()),
                 );
             } else {
                 crate::swarm::place_child_session(
@@ -648,6 +650,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
                     &token,
                     &conversation,
                     &parent,
+                    remote_project.as_ref(),
                 );
             }
         }

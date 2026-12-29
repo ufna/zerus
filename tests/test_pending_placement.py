@@ -143,6 +143,29 @@ class PendingPlacement(child.Placement, child.Base):
         self.until(lambda: self.exit_observed(name),
                    'the fixture supervisor did not confirm exit')
 
+    def test_remote_siblings_wait_for_catalog_and_explicit_inbox_wins(self):
+        issuer = child.LifecycleChild.remote_fixture(self)
+        self.unrelated = {}
+        lock = self.config / 'swarm/catalog.lock'
+        with lock.open('r+') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                children = [pool.submit(child.LifecycleChild.remote_child, self, issuer, tag)
+                            for tag in ('deferred', 'manual')]
+                deferred, manual = [child_run.result(timeout=30) for child_run in children]
+            for name in (deferred, manual):
+                intent = json.loads(self.pending(name).read_text())
+                self.assertEqual(intent['remote_project']['project'], 'work')
+                self.assertNotIn('placement', intent['parent'])
+        self.assertFalse(self.explicit(deferred))
+        self.move(manual, 'ungrouped')
+        self.assertTrue(self.explicit(manual))
+        pending = self.pending(manual)
+        self.drain(deferred)
+        self.until(lambda: not pending.exists(), 'manual placement was not settled', within=12)
+        self.assertEqual(self.project_of(deferred), 'work')
+        self.assertEqual(self.project_of(manual), 'ungrouped')
+
     def test_a_person_tombstone_while_pending_wins_over_folder_inference(self):
         parents = self.catalog()
         name, = self.contended(['person-cleared'], parents['work'])
