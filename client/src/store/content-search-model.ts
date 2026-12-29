@@ -10,10 +10,12 @@ const LOCAL_SEARCH_DELAY = 150;
 export const SEARCH_HOSTS = 32;
 export const SEARCH_HITS = 200;
 export const SEARCH_ROWS = 500;
+export interface SearchNeighbour { mine: boolean; at?: number; text: string }
+export interface SearchContext { before: SearchNeighbour[]; after: SearchNeighbour[] }
 export interface SearchHit {
   name: string; run_id: string; conversation_id: string; archive_id: string; message_id: string;
   at: number; role: string; category?: Category; snippet: string; event: ActivityEvent; content_truncated: boolean;
-  session: ViewRow | null; group: string;
+  session: ViewRow | null; group: string; context?: SearchContext;
 }
 export interface SearchReply { query: string; results: SearchHit[]; truncated: boolean; unavailable_sessions: number; contents_unavailable?: boolean;
   search_notice?: "index_unavailable" | "at_capacity" | "indexing" | "partial";

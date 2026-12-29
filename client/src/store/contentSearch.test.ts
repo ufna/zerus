@@ -2,18 +2,21 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { applyBatch } from "./catalog";
 import { setPage, setSearch, setStateFilter } from "./ui";
-import { groupCalls, type SearchItem, contentSearch, searchItems, searchStatus } from "./contentSearch";
+import { activateSearchItem, groupCalls, type SearchItem, contentSearch, searchItems, searchStatus } from "./contentSearch";
+import { searchPreview } from "./searchSelection";
 import { metadataMatches, type SearchReply } from "./content-search-model";
 import { emptyBatch } from "../types";
 import { rowOut } from "./testing";
 
-const fixture = vi.hoisted(() => ({ answer: (_reply: SearchReply) => {} }));
+const fixture = vi.hoisted(() => ({ answer: (_reply: SearchReply) => {}, preview: (_reply: SearchReply) => {} }));
 vi.mock("./content-search-model", async (importOriginal) => {
   const model = await importOriginal<typeof import("./content-search-model")>();
   return {
     ...model, metadataMatches: vi.fn(model.metadataMatches),
     createContentSearch: () => model.createContentSearch({
-      cancel() {}, read: () => new Promise((resolve) => { fixture.answer = resolve; }),
+      cancel() {}, read: (_host, _query, _generation, _scope, publish) => new Promise((resolve) => {
+        fixture.preview = publish; fixture.answer = resolve;
+      }),
     }),
   };
 });
@@ -44,6 +47,27 @@ it("stops at the metadata cap and adds local hits without scanning the catalog a
   setSearch("missing");
   expect(searchItems()).toHaveLength(0);
   expect(metadataMatches).toHaveBeenCalledTimes(320);
+});
+
+it("fills in an open exact match when the fresh scan supplies its neighbours", async () => {
+  vi.useFakeTimers();
+  const row = rowOut("", 342, { run_id: "342", conversation_id: "history" });
+  applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], upserts: [row] });
+  setPage("sessions"); setStateFilter("all"); setSearch("needle");
+  await vi.advanceTimersByTimeAsync(150);
+  const hit = { name: row.row.name!, run_id: "342", conversation_id: "history", archive_id: "", message_id: "exact",
+    at: 1, role: "assistant", snippet: "needle", event: { type: "AgentMessage", detail: "needle" },
+    content_truncated: false, session: null, group: "" };
+  const reply = { query: "needle", truncated: false, unavailable_sessions: 0, results: [hit] };
+  fixture.preview(reply);
+  activateSearchItem(searchItems().find(item => item.found)!);
+  expect(searchPreview()?.hit.message_id).toBe("exact");
+  const context = { before: [{ mine: true, text: "question" }], after: [] };
+  fixture.preview({ ...reply, results: [{ ...hit, context, at: 333 }] });
+  expect(searchPreview()?.hit.context).toBeUndefined();
+  fixture.answer({ ...reply, results: [{ ...hit, context }] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(searchPreview()?.hit.context).toEqual(context);
 });
 
 it("collapses only complete identical calls in the same session and keeps the original IDs", () => {

@@ -11,7 +11,7 @@ import { compileScopes } from "../ui/sessions/scope-filters";
 import { pageHidden } from "./visibility";
 import { notify, bindSearchActionRow } from "./actions";
 import { SEARCH_ROWS, SEARCH_HOSTS, createContentSearch, identityMatches, matchedIdentity, metadataMatches, searchCount, searchRows, type FoundHit, type SearchReply } from "./content-search-model";
-import { clearSearchPreview, setSearchPreview } from "./searchSelection";
+import { clearSearchPreview, searchPreview, setSearchPreview } from "./searchSelection";
 import { searchCards } from "./creations";
 import type { Session } from "../ui/sessions/types";
 import { trNoop, tr } from "../i18n";
@@ -116,6 +116,18 @@ export const { contentSearch, searchItems, searchStatus, searchSummary, expandCa
     const grouped = searchRows(entries, searchPin() ? { rows: 100, perSession: 100 } : undefined);
     return { items: grouped.rows, limited: page.limited || grouped.limited };
   });
+  // Someone can open an index hit before the fresh page supplies its
+  // neighbours. Keep that saved message pinned while filling in its context.
+  createEffect(on(built, ({ items }) => {
+    const p = searchPreview();
+    if (!p || p.hit.context || p.query !== search().trim()) return;
+    const fresh = items.find(item => item.session.key === p.key && item.run === p.run
+      && item.conversation === p.conversation && item.found?.hit.message_id === p.hit.message_id)?.found?.hit;
+    if (fresh?.context && fresh.archive_id === p.hit.archive_id && fresh.role === p.hit.role
+      && fresh.at === p.hit.at && fresh.event.detail === p.hit.event.detail) {
+      setSearchPreview({ ...p, hit: { ...p.hit, context: fresh.context } });
+    }
+  }));
   const [expanded, setExpanded] = createSignal(new Set<string>());
   function expandCalls(id: string) { setExpanded((old) => new Set([...old, id])); }
   const [folded, setFolded] = createSignal(new Set<string>());

@@ -1,5 +1,5 @@
 import { tr } from "../../i18n";
-import type { SearchHit } from "../../store/content-search-model";
+import type { SearchContext, SearchHit, SearchNeighbour } from "../../store/content-search-model";
 import { buildTranscript } from "./transcript";
 import type { TranscriptItem } from "./types";
 
@@ -28,9 +28,10 @@ export function jumpButton(state: { following: boolean; unseen: number; searchSh
   };
 }
 
-/** Only show public neighbours of a unique exact hit in the loaded Activity
- * window. Neither timestamp proximity nor matching text identifies a turn. */
-export function searchContext(events: readonly SearchHit["event"][], hit: SearchHit) {
+/** Hosts return neighbours from the same history as the match. On older
+ * hosts, only a unique exact event can anchor the loaded Activity fallback. */
+export function searchContext(events: readonly SearchHit["event"][], hit: SearchHit): SearchContext | undefined {
+  if (hit.context?.before.length || hit.context?.after.length) return hit.context;
   if (!hit.message_id || hit.content_truncated) return;
   let index = -1;
   for (let i = 0; i < events.length; ++i) {
@@ -40,17 +41,23 @@ export function searchContext(events: readonly SearchHit["event"][], hit: Search
     index = i;
   }
   if (index < 0) return;
-  function neighbour(step: number) {
-    for (let i = index + step; i >= 0 && i < events.length && Math.abs(i - index) <= 64; i += step) {
+  function neighbours(step: number) {
+    const side: SearchNeighbour[] = [];
+    for (let i = index + step; i >= 0 && i < events.length && Math.abs(i - index) <= 64 && side.length < 2; i += step) {
       const row = events[i];
       if (!row.detail || row.agent_id || row.origin || row.display || (row.turn_origin && row.turn_origin !== "user")) continue;
       const mine = row.type === "UserPromptSubmit" || row.type === "UserPromptQueued" || row.type === "TurnStarted";
       if (!mine && row.type !== "AgentMessage" && row.type !== "Stop") continue;
       if (row.message_id === hit.message_id || row.detail === hit.event.detail ||
-          /^\s*<(?:zerus-message|teammate-message|task-notification|agent-message)/.test(row.detail)) continue;
-      return { mine, text: row.detail.length <= 640 ? row.detail : row.detail.slice(0, 640) + "…" };
+          /^\s*<(?:zerus-message|teammate-message|task-notification|agent-message|subagent_notification|environment_context|system-reminder)/.test(row.detail)) continue;
+      if (side.some(item => item.mine === mine && item.text === row.detail)) continue;
+      // At most two UTF-16 code units per character. Avoid copying a whole
+      // long message to produce the same excerpt as the host.
+      const text = [...row.detail.slice(0, 2048)].slice(0, 1024).join("");
+      side.push({ mine, at: row.at, text: text.length < row.detail.length ? text + "…" : text });
     }
+    return step < 0 ? side.reverse() : side;
   }
-  const before = neighbour(-1), after = neighbour(1);
-  return before || after ? { before, after } : undefined;
+  const before = neighbours(-1), after = neighbours(1);
+  return before.length || after.length ? { before, after } : undefined;
 }

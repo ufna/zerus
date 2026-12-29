@@ -159,6 +159,7 @@ impl Store {
         budget: &Budget,
         progress: &mut Progress,
         cancel: &AtomicBool,
+        context: Option<&mut [Value]>,
     ) -> PageResult<Proof> {
         let mut proof = Proof::default();
         if candidates.is_empty() {
@@ -281,6 +282,25 @@ impl Store {
                     proof.accepted.insert(candidate.slot);
                 }
             }
+        }
+        if let Some(results) = context {
+            let mut reads = search::context::Reads {
+                bytes: budget.bytes.saturating_sub(progress.bytes),
+                records: budget.records.saturating_sub(progress.records),
+                deadline: budget.deadline,
+            };
+            for candidate in candidates {
+                if !reads.available() || cancel.load(Ordering::Relaxed) { break; }
+                if proof.accepted.contains(&candidate.slot) {
+                    let hit = &mut results[candidate.slot];
+                    let record = verified[&candidate.key].as_ref().unwrap();
+                    if let Ok(window) = reads.journal(&snapshot, record, hit) {
+                        window.attach(hit);
+                    }
+                }
+            }
+            progress.bytes = budget.bytes - reads.bytes;
+            progress.records = budget.records - reads.records;
         }
         reader.check()?;
         Ok(proof)

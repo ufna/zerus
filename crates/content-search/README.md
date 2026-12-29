@@ -167,6 +167,17 @@ three seconds in the same session, run, conversation and archive. It keeps
 native repeats, truncated previews and distinct tool events. The renderer
 still receives only the public preview and its navigation fields.
 
+The optional `--context` flag adds up to two public conversation excerpts
+on each side of a match in reading order. Both progressive reads accept it.
+Fresh transcript scans collect neighbours as they decode rows and discard
+superseded provider IDs. For ordinary indexed documents the host seeks the
+exact source and message, then checks at most 128 adjacent row IDs per side
+within the page's remaining verification allowance. It excludes other sources,
+journal echoes and IDs replaced by a live suffix. Journal matches use indexed
+sequence ranges in the anchor's conversation. Context can be incomplete at
+batch boundaries, after eviction or for split documents. The host drops
+optional excerpts before they could displace a match from either reply cap.
+
 When a live transcript grows, a query checks its binding, file identity, saved
 head and cursor samples. It validates the whole unread suffix from the last
 consumed line, including any earlier append only partly ingested by the worker.

@@ -344,9 +344,9 @@ fn content_search_publishes_verified_hits_before_supplement_and_honors_cancellat
     latest["at"] = json!(44);
     fresh["results"].as_array_mut().unwrap().push(latest);
     let fake = Fake::new(json!({
-        "--help":{"stdout":"hgs [@host] search --query content-search-query-v1 content-search-scope-v1 content-search-progressive-v1"},
-        "search --indexed --query needle --limit 100 --index-preview":{"stdout":first.to_string()},
-        "search --indexed --query needle --limit 100 --index-supplement":{"stdout":fresh.to_string()},
+        "--help":{"stdout":"hgs [@host] search --query content-search-query-v1 content-search-scope-v1 content-search-progressive-v1 content-search-context-v1"},
+        "search --indexed --query needle --limit 100 --context --index-preview":{"stdout":first.to_string()},
+        "search --indexed --query needle --limit 100 --context --index-supplement":{"stdout":fresh.to_string()},
     }));
     let cancel = AtomicBool::new(false);
     let mut previews = 0;

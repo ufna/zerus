@@ -3,6 +3,20 @@ use super::*;
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, Store) {
     source_fixture(true)
 }
+
+#[test]
+fn archived_hit_includes_two_neighbours_on_each_side_outside_the_result_page() {
+    let (_temp, state, _path, _transcript, mut store) = fixture();
+    let scope = search::Scope { context: true, ..Default::default() };
+    let reply = store.publish_scoped(&state, "needle 3", 1, None, &budget(),
+        &AtomicBool::new(false), &scope).unwrap();
+    let hit = &reply["results"][0];
+    assert_eq!(hit["message_id"], "m3");
+    let texts = |side: &str| hit["context"][side].as_array().unwrap().iter()
+        .map(|row| row["text"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(texts("before"), ["needle 1", "needle 2"]);
+    assert_eq!(texts("after"), ["needle 4", "needle 5"]);
+}
 fn source_fixture(archive: bool) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, Store) {
     let (temp, state, path, transcript, mut store) = cold_source_fixture(archive);
     prepare_discovery(&store, &state, DiscoveryBudget::interactive);
@@ -689,6 +703,11 @@ fn appended_replacements_are_excluded_without_losing_other_messages_or_repeating
     assert_eq!(reply["proof"]["records"], 1);
     assert_eq!(reply["catalog"]["pending_paths"], 1);
     assert_eq!(reply["unavailable_sessions"], 0);
+    let scope = search::Scope { context: true, ..Default::default() };
+    let reply = store.publish_scoped(&state, "needle 5", 1, None, &budget(),
+        &AtomicBool::new(false), &scope).unwrap();
+    assert_eq!(reply["results"][0]["context"]["before"][1]["text"], "needle 4");
+    assert_eq!(reply["results"][0]["context"]["after"], json!([]));
 }
 
 #[test]

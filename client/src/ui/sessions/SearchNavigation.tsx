@@ -3,6 +3,18 @@ import { tr } from "../../i18n";
 import { searchItems, activateSearchItem, setSearchCursor } from "../../store/contentSearch";
 import { searchPreview } from "../../store/searchSelection";
 import { Icon } from "../lib/icons";
+import type { SearchNeighbour } from "../../store/content-search-model";
+import { timeText } from "./transcript";
+
+export function SearchContextMessage(props: { message: SearchNeighbour }) {
+  return <article class="search-context" classList={{ "is-mine": props.message.mine }}>
+    <header class="row">
+      <b>{props.message.mine ? tr("My message") : tr("Agent reply")}</b>
+      <span class="act-time">{timeText(props.message.at)}</span>
+    </header>
+    <div>{props.message.text}</div>
+  </article>;
+}
 
 export function SearchNavigation(props: { context: boolean; canShow: boolean; toggle(): void }) {
   const matches = createMemo(() => searchItems().filter((item) => item.found));
@@ -25,7 +37,7 @@ export function SearchNavigation(props: { context: boolean; canShow: boolean; to
     </Show>
     <span class="grow" />
     <Show when={props.canShow}>
-      <button class="btn small ghost" onClick={props.toggle}>{props.context ? tr("Hide context") : tr("Show context")}</button>
+      <button class="btn small ghost" aria-expanded={props.context} onClick={props.toggle}>{props.context ? tr("Hide context") : tr("Show context")}</button>
     </Show>
   </div>;
 }

@@ -179,6 +179,31 @@ class SearchIndex(unittest.TestCase):
         run_worker()
         self.assertFalse(self.invoke("--index-status")["catalog"]["replay_pending"])
 
+    def test_context_surrounds_an_old_reply_in_both_progressive_reads(self):
+        _, _, transcript = self.fixture()
+        def event(i, kind, text):
+            return json.dumps(dict(type="event_msg", timestamp=1793000000.123 + i,
+                                   payload=dict(type=kind, message=text))) + "\n"
+        transcript.write_text("".join([
+            event(0, "agent_message", "first"),
+            event(1, "user_message", "what happened?"),
+            event(2, "agent_message", "needle"),
+            event(3, "user_message", "please continue"),
+            event(4, "agent_message", "done"),
+            *(event(i, "agent_message", f"later {i}") for i in range(5, 200)),
+        ]))
+        self.warm_source(messages=200)
+        flags = ["--indexed", "--query", "needle", "--scope", '{"filter":"reply"}', "--limit", "1"]
+        self.assertNotIn("context", self.invoke(flags + ["--index-preview"])["results"][0])
+        for phase in ["--index-preview", "--index-supplement"]:
+            hits = self.invoke(flags + ["--context", phase])["results"]
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["content"], "needle")
+            context = hits[0]["context"]
+            self.assertEqual([r["text"] for r in context["before"]], ["first", "what happened?"])
+            self.assertEqual([r["text"] for r in context["after"]], ["please continue", "done"])
+            self.assertEqual(set(context["before"][0]), {"mine", "at", "text"})
+
     def test_preview_uses_verified_hits_without_waiting_for_a_worker_or_scanning(self):
         _, _, transcript = self.fixture()
         self.warm_source()

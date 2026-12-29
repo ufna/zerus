@@ -66,7 +66,7 @@ import { messageSource } from "../../extensions/messaging";
 import { processActivityReply } from "../../extensions/activity";
 import { createToolHistory } from "../../extensions/activityHistory";
 import { onMediaNotice, type MediaScope } from "../../store/media";
-import { SearchNavigation } from "./SearchNavigation";
+import { SearchContextMessage, SearchNavigation } from "./SearchNavigation";
 import { searchHitItems, searchContext } from "./search-hit";
 import { QuestionSlot } from "./lazy-slots";
 import { questions } from "../../store/questions";
@@ -1058,8 +1058,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   const [contextVisible, setContextVisible] = createSignal(true);
   const neighbours = createMemo(() => {
     const p = preview();
-    if (p && displayTarget() === p.key && source().target()?.id === p.key)
-      return searchContext(source().events(), p.hit);
+    if (!p) return;
+    const useActivity = !p.hit.context && displayTarget() === p.key && source().target()?.id === p.key;
+    return searchContext(useActivity ? source().events() : [], p.hit);
   });
   createEffect(on([displayTarget, placed], ([, visible]) => {
     setShowOpeningProgress(false);
@@ -1735,9 +1736,20 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       setRestoring(undefined);
       setPlaced(true);
       motion.reset(); resetWheel(); setLayoutHeld(false); toolOpenedDuringGesture = false; end.release(); reading.reset(); setFollowing(false);
-      requestAnimationFrame(() => { if (!motion.active() && !selectionInside()) scroller.querySelector(".search-preview mark")?.scrollIntoView({ block: "center" }); });
-    } else if (!restoring()) { setFollowing(true); end.pin(); }
+      centerSearchMatch();
+    } else {
+      setContextVisible(true);
+      if (!restoring()) { setFollowing(true); end.pin(); }
+    }
   }));
+  function centerSearchMatch() {
+    requestAnimationFrame(() => {
+      if (!preview() || motion.active() || selectionInside()) return;
+      const body = scroller.querySelector(".search-preview-body");
+      const mark = body?.querySelector("mark");
+      (mark ?? body)?.scrollIntoView({ block: mark ? "center" : "start", behavior: "instant" });
+    });
+  }
   // Events after the newest one seen count as new while the view does not follow (Qt's m_unseen).
   createEffect(on(() => source().events(), (events) => {
     const last = events.at(-1)?.seq;
@@ -1844,10 +1856,10 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
             </div>
           </Show>
           <Show when={preview()}>{(p) => <section class="search-preview" aria-label={tr("Search result")}>
-            <SearchNavigation context={contextVisible()} canShow={!!neighbours()} toggle={() => setContextVisible((v) => !v)} />
-            <Show when={contextVisible() && neighbours()?.before}>{(message) =>
-              <div class="search-context"><b>{message().mine ? tr("My message") : tr("Agent reply")}</b>{message().text}</div>
-            }</Show>
+            <SearchNavigation context={contextVisible()} canShow={!!neighbours()} toggle={() => {
+              setContextVisible((v) => !v); centerSearchMatch();
+            }} />
+            <For each={contextVisible() ? neighbours()?.before : undefined}>{message => <SearchContextMessage message={message} />}</For>
             <div class="act-label eyebrow">{tr("SEARCH RESULT — Saved message")}</div>
             <Show when={p().hit.content_truncated}><div class="hint">{tr("Excerpt around the match. This message is too long to display in full.")}</div></Show>
             {/* The message as Activity shows it, Markdown and links with the query marked (ActivityView.cpp:664, 1592-1605). */}
@@ -1857,9 +1869,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
                   shown={(index) => hitMore()[outputKey(item.id, index)]} onMore={(index) => moreHit(item.id, index)} />}</For>
               </HighlightQuery.Provider>
             </div>
-            <Show when={contextVisible() && neighbours()?.after}>{(message) =>
-              <div class="search-context"><b>{message().mine ? tr("My message") : tr("Agent reply")}</b>{message().text}</div>
-            }</Show>
+            <For each={contextVisible() ? neighbours()?.after : undefined}>{message => <SearchContextMessage message={message} />}</For>
           </section>}</Show>
           <Show when={!preview()}>
           <div class="act-history-header">
