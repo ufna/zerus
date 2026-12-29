@@ -87,7 +87,8 @@ impl Store {
         self.step_open().map_err(|_| ReadError::Unavailable)?;
         if cursor.seq != seq || replay {
             self.index.connection().execute(
-                "INSERT OR REPLACE INTO activity_heads(source,seq,scope) VALUES(?,?,?)",
+                "INSERT INTO activity_heads(source,seq,scope) VALUES(?,?,?) ON CONFLICT(source)
+                 DO UPDATE SET seq=excluded.seq,scope=excluded.scope",
                 params![key, seq, scope],
             )?;
         }

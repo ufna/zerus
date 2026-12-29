@@ -869,7 +869,8 @@ fn short_histories_share_one_commit_and_one_sweep_per_queue_page() {
         .connection()
         .execute_batch(
             "CREATE TEMP TABLE sweeps(n INTEGER);
-         CREATE TEMP TRIGGER count_sweeps AFTER INSERT ON meta WHEN NEW.key='source_sweep'
+         -- Count each sweep before the upsert resolves to an insert, update or no-op.
+         CREATE TEMP TRIGGER count_sweeps BEFORE INSERT ON meta WHEN NEW.key='source_sweep'
             BEGIN INSERT INTO sweeps VALUES(1); END;
          CREATE TEMP TRIGGER no_recache BEFORE UPDATE ON search_metadata
             BEGIN SELECT RAISE(ABORT,'unchanged projection rewritten'); END;

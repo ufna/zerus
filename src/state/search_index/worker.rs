@@ -157,6 +157,7 @@ fn workload(
                 Err(error) => return Err(error),
             }
         }
+        let slice_started = Instant::now();
         let attempt = (|| -> Result<Value> {
             let current = store.as_mut().ok_or("Search worker lost its store")?;
             if !background && !preparation_priority(&current.catalog_status()?, launched.elapsed())
@@ -219,13 +220,34 @@ fn workload(
         {
             return Ok(true);
         }
-        // Avoid polling a stale, otherwise drained queue every millisecond.
-        let idle = status["pending_paths"] == 0
-            && status["decoder_pending"] == false
-            && schedule.deferred();
-        std::thread::sleep(Duration::from_millis(if idle { 25 } else { 1 }));
+        // Yield only after the page transaction has released its locks.
+        let delay = page_delay(&status, schedule.deferred(), slice_started.elapsed());
+        std::thread::sleep(delay.min(until.saturating_duration_since(Instant::now())));
     }
     Ok(false)
+}
+
+fn bulk_history(catalog: &Value) -> bool {
+    catalog["queued_paths"].as_u64().unwrap_or(0) > 500
+        && catalog["pending_paths"].as_u64().unwrap_or(0) > 0
+}
+
+fn page_delay(status: &Value, deferred: bool, elapsed: Duration) -> Duration {
+    let minimum = Duration::from_millis(1);
+    if deferred && status["decoder_pending"] == false {
+        if status["pending_paths"] == 0 {
+            // Avoid polling a stale, otherwise drained queue every millisecond.
+            return Duration::from_millis(25);
+        }
+        if bulk_history(status) {
+            // Low process priority alone does not limit sustained disk writes.
+            // Aim for one third duty during backfill, with a bound for slow I/O.
+            return elapsed
+                .saturating_mul(2)
+                .clamp(minimum, Duration::from_millis(80));
+        }
+    }
+    minimum
 }
 
 fn contention(error: &str) -> bool {
@@ -275,8 +297,7 @@ impl Schedule {
                 // Coalesce new walks while a large queue is being ingested.
                 // Never use the delay as evidence of complete coverage.
                 let catalog = store.catalog_status()?;
-                let busy = catalog["queued_paths"].as_u64().unwrap_or(0) > 500
-                    && catalog["pending_paths"].as_u64().unwrap_or(0) > 0;
+                let busy = bulk_history(&catalog);
                 Some(Instant::now() + Duration::from_secs(if busy { 10 } else { 1 }))
             } else {
                 None
@@ -345,6 +366,24 @@ pub(in crate::state) fn wait_small(state: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_bulk_history_is_paced_after_preparation() {
+        let mut status = json!({"queued_paths":501,"pending_paths":460,"decoder_pending":false});
+        let ms = Duration::from_millis;
+        assert_eq!(page_delay(&status, true, ms(12)), ms(24));
+        assert_eq!(page_delay(&status, true, ms(0)), ms(1));
+        assert_eq!(page_delay(&status, true, ms(150)), ms(80));
+        assert_eq!(page_delay(&status, false, ms(12)), ms(1));
+        status["decoder_pending"] = json!(true);
+        assert_eq!(page_delay(&status, true, ms(12)), ms(1));
+        status["decoder_pending"] = json!(false);
+        status["queued_paths"] = json!(500);
+        assert_eq!(page_delay(&status, true, ms(12)), ms(1));
+        status["pending_paths"] = json!(0);
+        assert_eq!(page_delay(&status, true, ms(12)), ms(25));
+    }
+
     fn metadata_fixture(count: usize) -> (tempfile::TempDir, Store) {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path();

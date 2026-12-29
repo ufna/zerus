@@ -487,7 +487,8 @@ impl Store {
         self.index
             .connection()
             .execute(
-                "INSERT OR REPLACE INTO input_cursors VALUES(?,?)",
+                "INSERT INTO input_cursors VALUES(?,?) ON CONFLICT(source)
+                 DO UPDATE SET cursor=excluded.cursor WHERE input_cursors.cursor<>excluded.cursor",
                 params![
                     key,
                     serde_json::to_string(&cursor).map_err(|e| e.to_string())?
@@ -923,7 +924,8 @@ impl Store {
         self.index
             .connection()
             .execute(
-                "INSERT OR REPLACE INTO meta VALUES('source_sweep',?)",
+                "INSERT INTO meta VALUES('source_sweep',?) ON CONFLICT(key)
+                 DO UPDATE SET value=excluded.value WHERE meta.value<>excluded.value",
                 [next],
             )
             .map_err(|e| e.to_string())?;

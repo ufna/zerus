@@ -494,7 +494,8 @@ impl Store {
         self.index
             .connection()
             .execute(
-                "INSERT OR REPLACE INTO meta VALUES('queue_cursor',?)",
+                "INSERT INTO meta VALUES('queue_cursor',?) ON CONFLICT(key)
+                 DO UPDATE SET value=excluded.value WHERE meta.value<>excluded.value",
                 [id.to_string()],
             )
             .map_err(|e| e.to_string())?;

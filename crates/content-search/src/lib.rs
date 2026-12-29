@@ -310,8 +310,10 @@ impl Index {
     /// A successful complete discovery pass is evidence supplied by the caller,
     /// never inferred from an empty query or a partially consumed directory.
     pub fn catalog_ready(&self, ready: bool) -> Result<()> {
-        self.db
-            .execute("UPDATE totals SET catalog_ready=? WHERE id=1", [ready])?;
+        self.db.execute(
+            "UPDATE totals SET catalog_ready=?1 WHERE id=1 AND catalog_ready<>?1",
+            [ready],
+        )?;
         Ok(())
     }
 
@@ -328,7 +330,8 @@ impl Index {
         ensure!(active != Some(false), "source was retired");
         self.db.execute(
             "INSERT INTO sources VALUES(?,?,1,0,0)
-            ON CONFLICT(id) DO UPDATE SET target=excluded.target",
+            ON CONFLICT(id) DO UPDATE SET target=excluded.target
+            WHERE sources.active=1 AND sources.target<>excluded.target",
             params![key, serde_json::to_string(target)?],
         )?;
         Ok(key)
@@ -342,11 +345,21 @@ impl Index {
                     [key],
                     |r| r.get::<_, bool>(0),
                 )?);
+        // Partial input frequently stays partial across hundreds of pages.
+        // Avoid touching the source and its totals trigger on every visit.
         let changed = self.db.execute(
-            "UPDATE sources SET complete=?,unavailable=? WHERE id=? AND active=1",
+            "UPDATE sources SET complete=?1,unavailable=?2 WHERE id=?3 AND active=1
+             AND (complete<>?1 OR unavailable<>?2)",
             params![complete, unavailable, key],
         )?;
-        ensure!(changed == 1, "source is missing or retired");
+        if changed == 0 {
+            let active: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sources WHERE id=? AND active=1)",
+                [key],
+                |r| r.get(0),
+            )?;
+            ensure!(active, "source is missing or retired");
+        }
         Ok(())
     }
 

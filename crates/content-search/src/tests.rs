@@ -44,6 +44,26 @@ fn fill(index: &mut Index, key: &str, start: usize, count: usize, text: &str) {
 }
 
 #[test]
+fn unchanged_source_pages_skip_writes_and_still_reject_retired_sources() {
+    let index = index();
+    let source = target("one", false);
+    let key = index.register(&source).unwrap();
+    index.catalog_ready(true).unwrap();
+    let changes = index.connection().total_changes();
+    assert_eq!(index.register(&source).unwrap(), key);
+    index.source_progress(&key, false, false).unwrap();
+    index.catalog_ready(true).unwrap();
+    assert_eq!(index.connection().total_changes(), changes);
+
+    index.source_progress(&key, true, false).unwrap();
+    assert!(index.connection().total_changes() > changes);
+    index.retire(&key).unwrap();
+    assert!(index.source_progress(&key, true, false).is_err());
+    assert!(index.source_progress("missing", false, false).is_err());
+    assert!(index.register(&source).is_err());
+}
+
+#[test]
 fn unicode_literal_substrings_match_regex_simple_case_folding() {
     let mut index = index();
     let key = index.register(&target("one", false)).unwrap();
