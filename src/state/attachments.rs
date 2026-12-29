@@ -472,6 +472,7 @@ pub(crate) fn advisor_result(wait: &Value, id: &str, after: f64) -> Result<Value
 /// Prove that the original requester sent the reserved excerpt and ticket to
 /// the advisor run. Sender envelope labels are display data; the receipt's
 /// proved caller and recipient supply the identity.
+#[cfg(feature = "bundled-workflows")]
 pub(crate) fn advisor_request_delivery(wait: &Value) -> Result<Value> {
     let id = string(wait, "advisor_request_id");
     let producer = &wait["producer"];

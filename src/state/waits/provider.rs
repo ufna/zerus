@@ -42,7 +42,7 @@ impl Check<'_> {
             [self.id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        let value: Value = serde_json::from_str(&raw)?;
+        let value = mutable_wait(&raw)?;
         ensure!(
             text(&value["waiter"]["endpoint"], "machine") == self.machine
                 && self.owner["endpoint"] == value["waiter"]["endpoint"]

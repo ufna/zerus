@@ -1,7 +1,12 @@
 //! Durable desktop service kernel with explicit service-owned fleet activation.
+// The qualification CLI still shares native client helpers and checks the
+// installed service's custody ledger. It cannot own that service or advertise
+// its capabilities while its workflow workers are absent.
+#![cfg_attr(not(feature = "bundled-workflows"), allow(dead_code, unused_imports))]
 mod approval_audit;
 #[allow(dead_code)] // Discovery is bound to the original notification factory at cutover.
 mod attention;
+#[cfg(feature = "bundled-workflows")]
 mod background;
 mod cache_effects;
 mod cache_maintenance;
@@ -89,10 +94,14 @@ pub(crate) mod session_resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod session_observation;
 pub(crate) mod task_message;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod task_start_reconcile;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod task_controls;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod team_extension;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod teams;
 mod termination_outcome;
 mod transport;
@@ -150,6 +159,8 @@ pub(crate) mod creation_test {
 const USAGE: &str = "usage: hgs desktop serve [--config-dir DIR --state-dir DIR] [--background] | status [--json] | startup --json | owner-status --json | ownership-status --json | ownership-result --json | swarm-restart --json (Windows) | watch --json | feed --json | request --json | catalog-relay --json | registration --json [--background] | folder-ownership status --json (Windows) | registration install|remove|status --json (Windows) | registration install --mode background|passive --json [--after-review UUID --request-id NEW_UUID] (Windows) | registration install --mode background --json --request-id NEW_UUID (Windows first choice) | registration cancel-rollback --json --request-id UUID (Windows) | registration review-mode --json --request-id UUID (Windows) | registration mode-result --json --request-id UUID (Windows) | notification-registration install|status --json | notification-registration remove --json --request-id UUID (Windows) | revoke --json [--request-id UUID] [--reason rollback] | import-evidence --json | import-status --json --import-id UUID";
 const HEARTBEAT: Duration = Duration::from_secs(10);
 pub const STARTUP_REFUSED: i32 = 78;
+#[cfg(not(feature = "bundled-workflows"))]
+const UNAVAILABLE: &str = "the desktop service requires the bundled-workflows build";
 
 #[derive(Debug)]
 struct StartupRefused;
@@ -194,6 +205,10 @@ pub fn launchd_command(args: &[String]) -> bool {
 /// local service form changes configuration before Config::load; ordinary hgs
 /// routing and all existing HGS_* selection remain unchanged.
 pub fn launch_configuration(args: &[String]) -> cli::Result<()> {
+    #[cfg(not(feature = "bundled-workflows"))]
+    if matches!(args, [desktop, serve, ..] if desktop == "desktop" && serve == "serve") {
+        return Err(cli::Error::new(STARTUP_REFUSED, UNAVAILABLE));
+    }
     let args = if args.len() == 7 && args[6] == "--background" {
         &args[..6]
     } else {
@@ -220,6 +235,18 @@ pub fn launch_configuration(args: &[String]) -> cli::Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "bundled-workflows"))]
+pub fn dispatch(_: &Config, _: &str, args: &[String], _: bool) -> cli::Result<i32> {
+    // This also excludes the offline revoke and frontend fallbacks. Both
+    // can open an owned store and advance the installed service's epoch.
+    let serving = args.first().is_some_and(|arg| arg == "serve");
+    Err(cli::Error::new(
+        if serving { STARTUP_REFUSED } else { 2 },
+        UNAVAILABLE,
+    ))
+}
+
+#[cfg(feature = "bundled-workflows")]
 pub fn dispatch(config: &Config, target: &str, args: &[String], dry: bool) -> cli::Result<i32> {
     if args.first().is_some_and(|arg| matches!(arg.as_str(), "verified-send" | "verified-fresh-send")) {
         return Err(cli::Error::new(2, "verified send requires an original local native frontend child"));
@@ -628,6 +655,7 @@ fn attention_counts(store: &Store, epoch: &str, seq: u64, feed: &feed::Broker) -
     value["revision"] = seq.into();
     value
 }
+#[cfg(feature = "bundled-workflows")]
 fn projection(
     location: &Location,
     store: &Store,
@@ -666,6 +694,7 @@ fn projection(
 
 enum Event {
     CatalogReady,
+    #[cfg(feature = "bundled-workflows")]
     TaskControl(Box<task_controls::Incoming>),
     ApprovalAudit(Hello, mpsc::SyncSender<approval_audit::worker::Reply>),
     TerminationObservation(
@@ -707,6 +736,7 @@ impl Drop for Permit {
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 fn serve(
     config: &Config,
     location: Location,
@@ -2062,6 +2092,7 @@ fn serve(
     Ok(())
 }
 
+#[cfg(feature = "bundled-workflows")]
 fn client(
     mut stream: Stream,
     send: mpsc::SyncSender<Event>,
@@ -2192,6 +2223,7 @@ fn frontend_refused(request: Option<&Value>, code: &str) -> Value {
         "accepted":false,"durable":false,"code":code})
 }
 
+#[cfg(feature = "bundled-workflows")]
 fn request(location: &Location, store: &mut Store, epoch: &str, value: Option<&Value>) -> Value {
     let id = value
         .and_then(|v| v["request_id"].as_str())
@@ -2238,6 +2270,7 @@ fn connection(location: &Location, op: &str, request: Option<Value>) -> Result<O
 }
 // A new private overload for the task-control end-to-end budget. Existing
 // callers retain their exact connection/timeouts and wire bytes.
+#[cfg(feature = "bundled-workflows")]
 fn connection_until(
     location: &Location,
     op: &str,

@@ -48,7 +48,7 @@ pub(super) fn publish(
         [wait],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    let mut value: Value = serde_json::from_str(&payload)?;
+    let mut value = mutable_wait(&payload)?;
     let supplied = text(input, "reply_token").as_bytes();
     ensure!(
         supplied.len() == token.len()

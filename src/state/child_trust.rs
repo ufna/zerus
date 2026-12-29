@@ -1,8 +1,6 @@
 //! Startup delegation is owned by one original detached launch. A saved
 //! parent link, later adoption or pending question never starts this code.
-use super::{
-    launch_identity, native_identity, parent_link, questions, session_id, storage, string,
-};
+use super::{launch_identity, native_identity, questions, session_id, storage, string};
 use crate::{approval_log, config::Config, desktop::teams::confirm};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

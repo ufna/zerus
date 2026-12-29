@@ -509,6 +509,7 @@ impl LockedStore {
     /// This computer's membership incarnation, `epoch:generation`: any
     /// enrolment, disconnection or change of a peer's node, even one undone
     /// later, gives another one (review-n on #1452). Unknown when unreadable.
+    #[cfg(any(test, feature = "bundled-workflows"))]
     pub fn membership(&self) -> Option<String> {
         let bytes = fs::read(self.path.with_file_name(MEMBERSHIP)).ok()?;
         let membership: Membership = serde_json::from_slice(&bytes).ok()?;

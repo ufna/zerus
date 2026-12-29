@@ -8,6 +8,7 @@ const INDEX: &str = include_str!("agent_guide/index.md");
 const TOPICS: &[(&str, &str)] = &[
     ("send", include_str!("agent_guide/send.md")),
     ("wait", include_str!("agent_guide/wait.md")),
+    #[cfg(feature = "bundled-workflows")]
     ("advisor", include_str!("agent_guide/advisor.md")),
     ("launch", include_str!("agent_guide/launch.md")),
     ("delegate", include_str!("agent_guide/delegate.md")),
@@ -33,16 +34,25 @@ const TOPICS: &[(&str, &str)] = &[
         "extension-delivery",
         include_str!("agent_guide/extension-delivery.md"),
     ),
+    #[cfg(feature = "bundled-workflows")]
     ("tasks", crate::tasks::GUIDE),
+    #[cfg(feature = "bundled-workflows")]
     ("team", include_str!("agent_guide/team.md")),
+    #[cfg(feature = "bundled-workflows")]
     ("team-lead", include_str!("agent_guide/team-lead.md")),
+    #[cfg(feature = "bundled-workflows")]
     ("team-choices", include_str!("agent_guide/team-choices.md")),
+    #[cfg(feature = "bundled-workflows")]
     ("team-rework", include_str!("agent_guide/team-rework.md")),
+    #[cfg(feature = "bundled-workflows")]
     (
         "team-planning",
         include_str!("agent_guide/team-planning.md"),
     ),
 ];
+#[cfg(not(feature = "bundled-workflows"))]
+const USAGE: &str = "usage: hgs guide [send|wait|launch|delegate|stop|extension|extension-runtime|extension-wasm|extension-submit|extension-index|extension-delivery]";
+#[cfg(feature = "bundled-workflows")]
 const USAGE: &str =
     "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-runtime|extension-wasm|extension-submit|extension-index|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
 
@@ -58,6 +68,29 @@ pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
             .ok_or_else(|| Error::new(1, format!("unknown guide topic: {topic}; {USAGE}")))?,
         _ => return Err(Error::new(1, USAGE)),
     };
+    #[cfg(not(feature = "bundled-workflows"))]
+    if args.is_empty() {
+        for line in text.lines() {
+            if let Some(topic) = line.trim_start().strip_prefix("hgs guide ")
+                .and_then(|tail| tail.split_whitespace().next())
+            {
+                if !TOPICS.iter().any(|(name, _)| *name == topic) {
+                    continue;
+                }
+            }
+            println!("{line}");
+        }
+        return Ok(0);
+    }
+    #[cfg(not(feature = "bundled-workflows"))]
+    if matches!(args.first().map(String::as_str), Some("wait" | "extension-runtime")) {
+        for paragraph in text.trim_end().split("\n\n") {
+            if !paragraph.starts_with("For Advisor,") && !paragraph.contains("hgs guide team-planning") {
+                println!("{paragraph}\n");
+            }
+        }
+        return Ok(0);
+    }
     print!("{text}");
     Ok(0)
 }

@@ -121,7 +121,7 @@ pub(super) fn overlay() -> Option<Overlay> {
         atomic(&folder.join("index.js"), include_str!("context_plugin.js")).ok()?;
         atomic(&folder.join("package.json"), PACKAGE).ok()?;
         let content = json!({"plugins":[{"package":folder,"options":{
-            "hgs":hgs,"state":state,"nonce":nonce
+            "hgs":hgs,"state":state,"nonce":nonce,"advisor":cfg!(feature = "bundled-workflows")
         }}]})
         .to_string();
         Some(Overlay {
@@ -197,7 +197,7 @@ pub(super) fn started(service: &service::Service, overlay: &Overlay) {
             &service_path(),
             &json!({"nonce":overlay.nonce,"pid":service.reg.pid,
             "birth":birth,"id":service.reg.id,"home":config_home(),
-            "registration":service::registration_path(),"advisor_tool":true})
+            "registration":service::registration_path(),"advisor_tool":cfg!(feature = "bundled-workflows")})
             .to_string(),
         );
     }
@@ -214,7 +214,7 @@ fn owned(service: &service::Registration, marker: &Value) -> bool {
 }
 
 fn advisor_service(service: &service::Registration, marker: &Value) -> bool {
-    cfg!(any(target_os = "linux", target_os = "macos"))
+    cfg!(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))
         && marker["advisor_tool"] == true
         && service::version_at_least(&service.version, ADVISOR_VERSION)
 }
@@ -413,11 +413,14 @@ pub(crate) fn lookup(args: &[String]) -> (Option<&'static str>, Option<String>) 
     let Some(route) = model_record(nonce, pid, cwd, conversation) else {
         return (None, None);
     };
+    #[cfg(feature = "bundled-workflows")]
     let advisor = if route.advisor {
         crate::tasks::advisor::opencode_context(&root(), &route.record)
     } else {
         None
     };
+    #[cfg(not(feature = "bundled-workflows"))]
+    let advisor = None;
     (route.static_hint, advisor)
 }
 

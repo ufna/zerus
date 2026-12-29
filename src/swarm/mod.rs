@@ -9,6 +9,7 @@ mod catalog;
 mod diagnostics;
 pub(crate) use diagnostics::diagnostic_machine_label;
 pub(crate) mod drive_folders;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod fence;
 pub(crate) mod drive_footprint;
 mod launch_project;
@@ -25,7 +26,10 @@ mod session_membership_peers;
 pub(crate) mod session_labels;
 pub(crate) use session_project::validate_payload as validate_session_project;
 mod model;
+#[cfg(feature = "bundled-workflows")]
 mod replica;
+// Membership changes must still retire stale peer records while the task
+// provider is absent, before any future build can reuse a certificate.
 mod replica_members;
 mod service;
 /// The running executable and its replacement, for long-lived commands.
@@ -40,11 +44,12 @@ use std::io::Read;
 use store::LockedStore;
 
 pub(crate) use catalog::MOBILE_DELIVERY;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) use replica::{exchange_project as exchange_tasks, replicate};
-pub(crate) use replica_members::open_reason as cutover_open;
-#[cfg(test)]
+#[cfg(feature = "bundled-workflows")]
+pub(crate) use replica_members::{open_reason as cutover_open, Member as ReplicaMember};
+#[cfg(all(test, feature = "bundled-workflows"))]
 pub(crate) use replica_members::Incomplete;
-pub(crate) use replica_members::Member as ReplicaMember;
 
 /// Why a bounded read found nothing to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +108,7 @@ fn read_opened(path: &std::path::Path, cap: u64) -> std::result::Result<Vec<u8>,
 
 /// A verified member that receives the projects' tasks (its hgs speaks the
 /// replica protocol), with what this computer last learned of its replica.
+#[cfg(feature = "bundled-workflows")]
 pub(crate) struct TaskMember {
     pub alias: String,
     pub node: String,
@@ -113,6 +119,7 @@ pub(crate) struct TaskMember {
 /// the lock. Only a member whose verified hello established that it shares
 /// no tasks at all is left out; an unknown or another replica protocol stays
 /// in (and keeps a cutover open). Information only.
+#[cfg(feature = "bundled-workflows")]
 pub(crate) fn task_members(config: &Config) -> Result<Vec<TaskMember>> {
     let snapshot = store::read_snapshot(config)?;
     let mut records = replica_members::read(config);
@@ -269,6 +276,7 @@ pub(crate) fn projects(config: &Config) -> Result<Vec<(String, String)>> {
 /// One existing project name for native review, from bounded committed
 /// primary bytes. It takes no catalog writer lock, creates no catalog/lock
 /// file, and supplies no caller, membership or absence authority.
+#[cfg(feature = "bundled-workflows")]
 pub(crate) fn existing_project_name(config: &Config, id: &str) -> Result<String> {
     use anyhow::Context as _;
     adoption::guard_load(config)?;
@@ -306,8 +314,10 @@ pub(crate) fn lock_catalog_for_tests(config: &Config) -> impl Sized {
 /// catalog is busy past it. For a command whose whole budget starts at its
 /// entry (the fence check).
 /// This computer's node and the catalog's projects (ID, name).
+#[cfg(feature = "bundled-workflows")]
 pub(crate) type IdentityAndProjects = (String, Vec<(String, String)>);
 
+#[cfg(feature = "bundled-workflows")]
 pub(crate) fn identity_and_projects_until(
     config: &Config,
     deadline: std::time::Instant,
@@ -466,13 +476,24 @@ pub(crate) fn mobile_catalog(config: &Config) -> Result<Value> {
 
 fn execute(config: &Config, args: &[String]) -> Result<Value> {
     let action = args.first().map(String::as_str).unwrap_or("get");
+    // A catalog-only sync could leave a previous task inventory looking
+    // complete. Refuse both ends, including enrollment (adoption runs its
+    // own sync), before reading stdin, supervising a worker or taking locks.
+    #[cfg(not(feature = "bundled-workflows"))]
+    if matches!(action, "sync" | "worker" | "join" | "bind" | "disconnect" | "adopt"
+        | "inventory" | "exchange" | "preview" | "export")
+        || (action == "drive-folders" && args.get(1).is_some_and(|op| matches!(op.as_str(), "inventory" | "exchange")))
+    {
+        bail!("swarm synchronization and peer changes are unavailable in this build");
+    }
     let alias = || {
         args.get(1)
             .map(String::as_str)
             .ok_or_else(|| anyhow::anyhow!("choose a configured machine"))
     };
     // Commands that read or write preferences restart a worker too old to read them.
-    let worker = matches!(action, "get" | "preference" | "exchange" | "join" | "sync")
+    let worker = (cfg!(feature = "bundled-workflows")
+        && matches!(action, "get" | "preference" | "exchange" | "join" | "sync"))
         .then(|| service::supervise(config));
     match action {
         "adoption-preview" => {
@@ -526,10 +547,17 @@ fn execute(config: &Config, args: &[String]) -> Result<Value> {
         "bind" => transport::bind(config,alias()?),
         "join" => transport::join(config,alias()?,serde_json::from_value(input()?)?),
         "exchange" => transport::exchange(config,serde_json::from_value(input()?)?),
+        #[cfg(feature = "bundled-workflows")]
         "replica-inventory" => replica::inventory(config,serde_json::from_value(input()?)?),
+        #[cfg(feature = "bundled-workflows")]
         "replica-exchange" => replica::exchange(config,serde_json::from_value(input()?)?),
+        #[cfg(feature = "bundled-workflows")]
         "replica-relay" => fence::relay(config,serde_json::from_value(input()?)?),
+        #[cfg(feature = "bundled-workflows")]
         "replica-task" => fence::task(config,serde_json::from_value(input()?)?),
+        #[cfg(not(feature = "bundled-workflows"))]
+        "replica-inventory" | "replica-exchange" | "replica-relay" | "replica-task" =>
+            bail!("task replication is unavailable in this build"),
         "sync" => transport::sync(config),
         "drive-folders" => drive_folders::dispatch(config, &args[1..]),
         "get" | "initialize" | "apply" | "export" | "resolve" | "disconnect" => {
@@ -537,6 +565,12 @@ fn execute(config: &Config, args: &[String]) -> Result<Value> {
             // `export --kinds` reads the kinds its requester parses.
             let kinds_requested = action == "export" && args.iter().any(|arg| arg == "--kinds");
             let request = if matches!(action,"initialize"|"apply"|"resolve") || kinds_requested { input()? } else { Value::Null };
+            // A machine redirect also changes the set of possible writers.
+            #[cfg(not(feature = "bundled-workflows"))]
+            if action == "resolve" {
+                let key: catalog::Key = serde_json::from_str(request["key"].as_str().unwrap_or_default())?;
+                ensure!(!matches!(key, catalog::Key::Machine { .. }), "peer changes are unavailable in this build");
+            }
             if action == "initialize" && args.iter().any(|arg|arg == "--g3-status") {
                 ensure!(args == ["initialize", "--g3-status", "--json"], "usage: hgs swarm initialize --g3-status --json");
                 return bootstrap::g3_status(config, request);
@@ -585,7 +619,10 @@ fn execute(config: &Config, args: &[String]) -> Result<Value> {
             snapshot["written"] = json!(written);
             Ok(snapshot)
         }
+        #[cfg(feature = "bundled-workflows")]
         _ => bail!("usage: hgs swarm get | initialize | apply | preview PEER | join PEER | sync | worker | resolve | disconnect PEER | preference get|set | replica-inventory | replica-exchange"),
+        #[cfg(not(feature = "bundled-workflows"))]
+        _ => bail!("usage: hgs swarm get | hello | initialize | apply | resolve | preference get|set"),
     }
 }
 

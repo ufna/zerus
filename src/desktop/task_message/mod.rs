@@ -1,22 +1,31 @@
 //! The actor owns task message admission, fixed plans, the original
 //! `hgs task message` child and its actual custody. Its records stay separate
 //! from the creation leaves and task-start reconciliation.
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod child;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod consent;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod runtime;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) use runtime::Runtime;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod recovery;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod staging;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use child::adopt_custody;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) use recovery::Recovery;
+// Keep the durable schema and undrained checks for shared client readers.
 mod inputs;
 mod ledger;
 
@@ -71,6 +80,7 @@ pub(super) fn startup(db: &mut rusqlite::Connection) -> anyhow::Result<()> {
 /// The read-only discovery of this service's staging directory for the
 /// reference form: routing data for the exact current scope, never
 /// permission.
+#[cfg(feature = "bundled-workflows")]
 pub(super) fn staging_route(
     store: &super::store::Store,
     location: &super::store::Location,
@@ -147,6 +157,7 @@ pub(super) fn staging_route(
 
 /// Bounded indexed original-result read. Fresh query scope identifies the
 /// service; a historical receipt remains data and grants no new effect.
+#[cfg(feature = "bundled-workflows")]
 pub(super) fn query(store: &super::store::Store, value: &serde_json::Value) -> serde_json::Value {
     use anyhow::{ensure, Context};
     use zerus_client_core::desktop::task_message as wire;

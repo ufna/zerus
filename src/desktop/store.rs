@@ -351,6 +351,7 @@ pub struct Store {
     worktree_custody: super::creation_worktree::Recovery,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     launch_custody: super::creation_launch::Recovery,
+    #[cfg(feature = "bundled-workflows")]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     message_custody: super::task_message::Recovery,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -816,6 +817,7 @@ impl Store {
             worktree_custody: super::creation_worktree::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             launch_custody: super::creation_launch::Recovery::default(),
+            #[cfg(feature = "bundled-workflows")]
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             message_custody: super::task_message::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1006,6 +1008,7 @@ impl Store {
         if self.launch_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
+        #[cfg(feature = "bundled-workflows")]
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.message_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;

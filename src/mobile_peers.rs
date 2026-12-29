@@ -557,6 +557,7 @@ fn validate(request: &LocalRequest) -> Result<()> {
             no_payload()?;
         }
         // The phone's task exchange (docs/superpowers/specs/2026-10-18-task-replication-loro-design.md, "Phone").
+        #[cfg(feature = "bundled-workflows")]
         "task" => match rest {
             [action, json] if action == "exchange" && json == "--json" => {
                 ensure!(request.payload.as_ref().is_some_and(Value::is_object), "the task exchange needs its JSON request");
@@ -1513,7 +1514,10 @@ fn local(config: &Config, request: LocalRequest) -> Result<i32> {
         // Only these existing projections, under the same verified machine.
         // No caller-supplied command sequence or forwarded input.
         let projects = swarm::mobile_catalog(config)?;
+        #[cfg(feature = "bundled-workflows")]
         let digests = crate::tasks::mobile_digests(config).ok();
+        #[cfg(not(feature = "bundled-workflows"))]
+        let digests = None::<Value>;
         let accounts = if request.argv.len() == 3 && crate::platform::local_sessions() {
             crate::accounts::list(config).ok()
         } else {

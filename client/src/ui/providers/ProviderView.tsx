@@ -1,16 +1,19 @@
 import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
-import { tr } from "../../i18n";
 import { TextInput } from "../lib/TextField";
 import { inputLimit, orderedNodes, validInput, validView, type View } from "./view";
 import "../styles/provider-views.css";
 
+export type Translate = (source: string, ...args: (string | number)[]) => string;
+
 type Props = {
+  tr: Translate;
   view: View;
   command: (id: string, value?: string) => void;
   busy?: boolean;
 };
 
-function Dependencies(props: { graph: NonNullable<View["graph"]> }) {
+function Dependencies(props: { graph: NonNullable<View["graph"]>; tr: Translate }) {
+  const tr = props.tr;
   const nodes = orderedNodes(props.graph)!;
   const positions = new Map(nodes.map((node, i) => [node.id, i + 1]));
   return <section class="provider-dependencies">
@@ -32,7 +35,8 @@ function Dependencies(props: { graph: NonNullable<View["graph"]> }) {
   </section>;
 }
 
-function Entry(props: { input: string; label: string; busy?: boolean; submit: (value: string) => void }) {
+function Entry(props: { input: string; label: string; busy?: boolean; submit: (value: string) => void; tr: Translate }) {
+  const tr = props.tr;
   const [value, setValue] = createSignal("");
   const invalid = () => !!value() && !validInput(value());
   const error = createUniqueId();
@@ -74,11 +78,11 @@ export function ProviderView(props: Props) {
           }</For>
         </dl>
       </Show>
-      <Show when={view.graph}>{graph => <Dependencies graph={graph()} />}</Show>
+      <Show when={view.graph}>{graph => <Dependencies tr={props.tr} graph={graph()} />}</Show>
       <Show when={view.actions.length}>
         <div class="provider-actions">
           <For each={view.actions}>{action => action.input
-            ? <Entry input={action.input} label={action.label} busy={props.busy}
+            ? <Entry tr={props.tr} input={action.input} label={action.label} busy={props.busy}
                 submit={value => { if (current()) command(action.id, value); }} />
             : <button class="btn" type="button" disabled={props.busy}
                 onClick={() => { if (current()) command(action.id); }}><bdi>{action.label}</bdi></button>

@@ -3,6 +3,7 @@
 //! or completion. Neither prose, a submitted message nor peer idleness settles it.
 use super::*;
 use crate::session_reference::Reference;
+#[cfg(feature = "bundled-workflows")]
 use crate::tasks::advisor::{self, ReservationScope};
 use anyhow::{ensure, Context};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -85,6 +86,30 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn clean(value: &str, max: usize) -> bool {
     value.len() <= max && !value.chars().any(char::is_control)
 }
+
+// Keep established waits readable across builds. Without the reservation
+// authority neither a new special request nor an existing journal entry may
+// fall through to ordinary ticket handling.
+#[cfg(any(test, not(feature = "bundled-workflows")))]
+fn require_ordinary(value: &Value, external: bool) -> anyhow::Result<()> {
+    // Reserve the label namespace without reimplementing the provider's
+    // checkpoint grammar. External labels have always been plain text.
+    let reserved = !external && text(value, "label").split_whitespace().next() == Some("advisor");
+    let evidence = value.as_object().is_some_and(|fields| {
+        fields.keys().any(|key| key.starts_with("advisor_")
+            || matches!(key.as_str(), "consultation_summary" | "input_digest"))
+    });
+    ensure!(!reserved && !evidence, "Advisor is unavailable in this build");
+    Ok(())
+}
+
+fn mutable_wait(raw: &str) -> anyhow::Result<Value> {
+    let value: Value = serde_json::from_str(raw)?;
+    #[cfg(not(feature = "bundled-workflows"))]
+    require_ordinary(&value, value["producer"]["provider"] == "external")?;
+    Ok(value)
+}
+
 fn public(value: &Value, state: &str) -> Value {
     let mut result = value.clone();
     result["state"] = json!(state);
@@ -203,6 +228,7 @@ fn declare(db: &mut Connection, input: &Value, owner: &Value, external: bool) ->
     // time and the immutable input digest. The outcome audit reads these back
     // and never resolves the producer's current metadata at audit time. A wait
     // that is not an advisor reservation carries no evidence.
+    #[cfg(feature = "bundled-workflows")]
     if let Some(binding) = input.get("advisor_binding").filter(|v| !v.is_null()) {
         ensure!(!external, "External waits do not have advisors");
         payload["advisor_binding"] = binding.clone();
@@ -246,7 +272,7 @@ fn declare(db: &mut Connection, input: &Value, owner: &Value, external: bool) ->
         )
         .optional()?
     {
-        let old: Value = serde_json::from_str(&old)?;
+        let old = mutable_wait(&old)?;
         // Older journals already retained the reference even when their public
         // producer object omitted the durable ID. An unbound original keeps
         // its exact structured comparison and is never rebound during replay.
@@ -268,6 +294,7 @@ fn declare(db: &mut Connection, input: &Value, owner: &Value, external: bool) ->
         // public input, so the reserved input stays the identity the retry must
         // match. A wait that carries no digest is not a reservation and is never
         // compared here.
+        #[cfg(feature = "bundled-workflows")]
         if let Some(original) = old["input_digest"].as_str() {
             let summary = input["consultation_summary"].as_str().unwrap_or_default();
             ensure!(
@@ -308,6 +335,7 @@ fn declare(db: &mut Connection, input: &Value, owner: &Value, external: bool) ->
         uuid::Uuid::new_v4().simple()
     );
     let summary = text(input, "consultation_summary");
+    #[cfg(feature = "bundled-workflows")]
     if payload["advisor_task"].is_object() || payload["advisor_turn"].is_object() {
         payload["advisor_request_id"] = json!(uuid::Uuid::new_v4().to_string());
         let request = advisor_request(&payload, &ticket(&payload, &token), summary)
@@ -391,7 +419,7 @@ fn settle(
         [wait],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let mut value: Value = serde_json::from_str(&payload)?;
+    let mut value = mutable_wait(&payload)?;
     ensure!(
         value["waiter"]["endpoint"]["machine"] == machine,
         "Wait journal belongs to another computer"
@@ -455,6 +483,7 @@ fn settle(
         _ => anyhow::bail!("Invalid wait operation"),
     };
     if action == "ack" && state == "awaiting_ack" {
+        #[cfg(feature = "bundled-workflows")]
         if value["advisor_request_id"].is_string() {
             value["advisor_request_receipt"] =
                 attachments::advisor_request_delivery(&value).map_err(anyhow::Error::msg)?;
@@ -589,7 +618,10 @@ pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
         );
     }
     const LIMIT: u64 = 16 * 1024;
-    let limit = if args[0] == "begin" { crate::tasks::advisor::CONSULT_JSON_LIMIT } else { LIMIT };
+    #[cfg(feature = "bundled-workflows")]
+    let limit = if args[0] == "begin" { advisor::CONSULT_JSON_LIMIT } else { LIMIT };
+    #[cfg(not(feature = "bundled-workflows"))]
+    let limit = LIMIT;
     let mut bytes = Vec::new();
     io::stdin()
         .take(limit + 1)
@@ -598,15 +630,20 @@ pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
     if bytes.len() as u64 > limit {
         return Err(format!("Wait request exceeds {} KiB", limit / 1024));
     }
-    let mut input: Value = serde_json::from_slice(crate::state::without_bom(&bytes)).map_err(|e| e.to_string())?;
+    let input: Value = serde_json::from_slice(crate::state::without_bom(&bytes)).map_err(|e| e.to_string())?;
     if !input.is_object() {
         return Err("A JSON object is required".into());
     }
-    let label = text(&input, "label");
-    if bytes.len() as u64 > LIMIT
-        && (!clean(label, 240) || label != advisor::TURN_LABEL && advisor::parse_consultation_label(label).is_none())
-    {
-        return Err("Wait request exceeds 16 KiB".into());
+    #[cfg(not(feature = "bundled-workflows"))]
+    require_ordinary(&input, args[0] == "begin-external").map_err(|error| error.to_string())?;
+    #[cfg(feature = "bundled-workflows")]
+    let mut input = input;
+    #[cfg(feature = "bundled-workflows")]
+    if bytes.len() as u64 > LIMIT {
+        let label = text(&input, "label");
+        if !clean(label, 240) || label != advisor::TURN_LABEL && advisor::parse_consultation_label(label).is_none() {
+            return Err("Wait request exceeds 16 KiB".into());
+        }
     }
     if matches!(args[0].as_str(), "begin" | "begin-external")
         && ["advisor_binding", "input_digest", "advisor_task", "advisor_turn"]
@@ -628,6 +665,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
                 |name, request| external::send(&machine, name, request),
             ),
             "begin" => {
+                #[cfg(feature = "bundled-workflows")]
                 if input["label"] == advisor::TURN_LABEL {
                     ensure!(input.get("waiter_reference").is_none() && uuid(text(&input, "advisor_binding_id")),
                         "An Advisor turn requires its current session and prepared Advisor binding ID");
@@ -706,28 +744,18 @@ pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
                 // current binding, so the replay is verified against the original
                 // admission rather than the present configuration.
                 let mut db = open_at(&path(), true)?;
-                let label = text(&input, "label").to_owned();
-                let producer_reference = text(&input, "producer_reference").to_owned();
-                let summary = input["consultation_summary"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                let request_id = text(&input, "request_id");
-                let recorded: bool = db
-                    .query_row(
-                        "SELECT 1 FROM waits WHERE id=?1",
-                        [request_id],
-                        |_| Ok(1),
-                    )
+                #[cfg(feature = "bundled-workflows")]
+                if db
+                    .query_row("SELECT 1 FROM waits WHERE id=?1", [text(&input, "request_id")], |_| Ok(1))
                     .optional()?
-                    .is_some();
-                if !recorded {
+                    .is_none()
+                {
                     let evidence = advisor::reservation_evidence(
                         &config,
                         &owner,
-                        &label,
-                        &producer_reference,
-                        &summary,
+                        text(&input, "label"),
+                        text(&input, "producer_reference"),
+                        text(&input, "consultation_summary"),
                         input["advisor_binding_id"].as_str(),
                     )?;
                     if let Some(evidence) = evidence {
@@ -946,6 +974,22 @@ pub(crate) fn open_waits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_waits_cannot_reinterpret_an_advisor_reservation() {
+        assert!(require_ordinary(&json!({"label":"review"}), false).is_ok());
+        assert!(require_ordinary(&json!({"result_request_id":"receipt"}), false).is_ok());
+        assert!(require_ordinary(&json!({"label":"advisor monitoring"}), true).is_ok());
+        for label in ["advisor session-turn", "  advisor T-1 attempt checkpoint"] {
+            assert!(require_ordinary(&json!({"label":label}), false).is_err());
+        }
+        for key in ["advisor_binding_id", "advisor_binding", "advisor_request_id",
+                    "advisor_task", "advisor_turn", "consultation_summary", "input_digest"] {
+            let input = json!({ (key): null });
+            assert!(require_ordinary(&input, false).is_err());
+            assert!(require_ordinary(&input, true).is_err());
+        }
+    }
 
     #[test]
     fn child_policy_advisory_checks_only_a_later_completed_result_for_the_exact_pair() {
