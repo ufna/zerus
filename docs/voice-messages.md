@@ -19,7 +19,7 @@ On the computer that runs Codex, enable **Settings → Voice input → Direct
 audio for new Codex sessions (preview)** or run `hgs voice codex-direct enable`.
 Use `status` to inspect the preference and `disable` to remove it. It starts
 off. Changing this setting does not restart a session. Start a fresh tracked
-Codex session on Linux or macOS and complete its normal startup and hook
+Codex session on Linux, macOS or Windows and complete its normal startup and hook
 review. At the first prompt or later, use **Stop and preview** and choose
 **Codex / Direct audio** from the recording menu in the editor. Check the
 computer, account and model in the confirmation for each recording.
@@ -38,9 +38,20 @@ models and Claude Code retain the existing recognition path. Existing
 processing profiles can always be used instead. No recording switches
 destinations automatically after a send.
 
-A supervised Codex App Server owns the thread. The terminal connects through
-a private socket restricted to its process. Only the display client writes to
-the terminal. Zerus discards the private server's standard error stream so that
+On Windows, use a native `codex.exe` on PATH that supports `--remote` and
+`--remote-auth-token-env`. A Node or batch launcher keeps the normal terminal
+and speech profiles. Sign in to Codex with ChatGPT on the computer running the
+session. A Windows client viewing a session on another computer uses the
+capabilities of that session's host.
+
+A supervised Codex App Server owns the thread and communicates over stdio.
+On Linux and macOS the display connects through a private Unix socket. On
+Windows the supervisor binds an exclusive loopback port for one display. It
+checks the connecting process against the live child handle and verifies a
+per-launch bearer before upgrading the connection. The bearer goes only to
+the display environment. The voice worker uses a separate local named pipe
+bound to the supervisor PID, process creation time and run generation.
+Only the display client writes to the terminal. Zerus discards the private server's standard error stream so that
 tool diagnostics cannot overwrite the composer. Protocol errors still travel
 through the server connection. The voice worker supplies only a
 stored request ID. The supervisor checks the account, model, session, queue,

@@ -33,7 +33,7 @@ impl NativeConnection {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod snapshot {
     use super::*;
     use rusqlite::OptionalExtension;
@@ -206,7 +206,11 @@ mod snapshot {
 
     #[derive(Clone, Copy)]
     enum Catalog<'a> {
+        // Windows only needs the queue head to admit direct voice. Keep the
+        // existing thread picker and queued-message projections platform scoped.
+        #[cfg_attr(windows, allow(dead_code))]
         Threads,
+        #[cfg_attr(windows, allow(dead_code))]
         Queue { thread: &'a str },
         QueueHead,
     }
@@ -547,6 +551,7 @@ mod snapshot {
         Ok(paths)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(in crate::state) fn rollout_paths(
         home: &Path,
         ids: &[String],
@@ -555,6 +560,7 @@ mod snapshot {
         read_catalog(Catalog::Threads, home, ids, until)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(in crate::state) fn queued_clients(
         home: &Path,
         thread: &str,
@@ -639,7 +645,9 @@ mod snapshot {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) use snapshot::{has_queued_input, queued_clients, rollout_paths};
+pub(super) use snapshot::{queued_clients, rollout_paths};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) use snapshot::has_queued_input;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(in crate::state) use snapshot::{
     AFTER_DIRECTORY, AFTER_READ, AFTER_SOURCE_BYTES, BEFORE_WAL_READ, MAX_SOURCE, RAW_OPENS,

@@ -1273,6 +1273,46 @@ class NativeWindowsCodex(NativeAgent, host.HostCase):
         self.assertFalse(any('<send_user_message_question_reply>' in text
                              for text in self.user_messages(self.record(name)['conversation_id'])))
 
+    def test_direct_voice_windows_terminal(self):
+        # Use the real remote display and stdio server with a synthetic API
+        # account. No turn leaves the terminal and network proxies stay closed.
+        self.env.pop("OPENAI_API_KEY")
+        settings = self.agent_home / "config.toml"
+        config = settings.read_text(encoding="utf-8").replace('model_provider = "fixture"', "")
+        settings.write_text(config.replace("gpt-6.1-sol", "gpt-6.3-astra"), encoding="utf-8")
+        (self.agent_home / "auth.json").write_text(json.dumps({
+            "OPENAI_API_KEY": KEY, "auth_mode": "apikey",
+        }), encoding="utf-8")
+        self.assertFalse(self.json("voice", "codex-direct", "status")["codex_direct"])
+        self.assertTrue(self.json("voice", "codex-direct", "enable")["codex_direct"])
+        name = self.launch("voice")
+        card = self.card(name, "codex_hooks_trust")
+        self.answer(name, card, [dict(question_id="hooks_trust", selected_option_ids=["trust"], text="")])
+        self.ready(name)
+        record = self.record(name)
+        self.assertEqual(record["codex_voice"]["run"], record["run_id"])
+        self.assertEqual(set(record["codex_voice"]), {"run", "generation"})
+        request = dict(request_id=str(uuid.uuid4()), action="profiles", expected_run_id=record["run_id"],
+                       expected_conversation_id=record.get("conversation_id") or "")
+        if not request["expected_conversation_id"]:
+            request["first_session_id"] = record["session_id"]
+        profiles = self.json("voice", name, "--json", input=json.dumps(request))
+        self.assertNotIn("direct", profiles)
+        self.assertNotIn("voice_direct_v1", profiles["features"])
+        self.keys(name, {"literal": "draft probe"})
+        self.until("draft in the remote terminal", lambda: "draft probe" in (self.composer(name) or ""))
+        self.assertFalse(self.json("voice", "codex-direct", "disable")["codex_direct"])
+        self.assertIn("draft probe", self.composer(name))
+
+    def test_voice_preview_keeps_custom_provider_on_ordinary_terminal(self):
+        self.assertTrue(self.json("voice", "codex-direct", "enable")["codex_direct"])
+        name = self.launch("voice-custom")
+        card = self.card(name, "codex_hooks_trust")
+        self.answer(name, card, [dict(question_id="hooks_trust", selected_option_ids=["trust"], text="")])
+        self.deliver(name, MESSAGES[0])
+        self.assertNotIn("codex_voice", self.record(name))
+        self.assertEqual(self.accepted(name, MESSAGES[0]), 1)
+
     def test_hgs_trusts_the_hooks_it_installed(self):
         # Without the bypass Codex stops at its review of the new hooks before SessionStart.
         name = self.launch("approval")

@@ -114,7 +114,7 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs mobile-peer --json         guarded direct-peer native request from JSON stdin
        mobile-peer-send-outcome-v2
        mobile-peer-session-id-v1
-       hgs voice codex-direct enable|disable|status  preview for new Codex sessions on Linux and macOS
+       hgs voice codex-direct enable|disable|status  preview for new Codex sessions on Linux, macOS and Windows
        hgs [@host] voice <session> --json  send and inspect persistent voice messages (JSON stdin; voice-video-v1; voice-preferred-v1)
        hgs [@host] speech --json      host speech providers and durable jobs (JSON stdin)
        hgs [@host] analytics --json   private bounded computer analytics (JSON stdin)

@@ -1257,6 +1257,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shell-words",
+ "socket2",
+ "subtle",
  "tempfile",
  "toml_edit",
  "tungstenite",

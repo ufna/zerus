@@ -2,8 +2,15 @@
 //! only wakes the supervisor. Only the supervisor can make a native offer.
 use super::*;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::{Child, ChildStdout, Command};
 use std::time::Instant;
+use tungstenite::WebSocket;
+#[cfg(unix)]
+#[path = "direct/unix.rs"]
+mod transport;
+#[cfg(windows)]
+#[path = "direct/windows.rs"]
+mod transport;
 
 mod bridge;
 use crate::providers::voice::codex as protocol;
@@ -23,12 +30,8 @@ pub(super) fn configure(action: &str) -> Result<i32> {
     let path = flag();
     match action {
         "enable" if !enabled() => {
-            use std::os::unix::fs::OpenOptionsExt;
             fs::create_dir_all(root()).map_err(err)?;
-            OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
+            crate::platform::private_open(OpenOptions::new().create_new(true).write(true))
                 .open(path)
                 .map_err(err)?
                 .write_all(b"enabled\n")
@@ -40,6 +43,11 @@ pub(super) fn configure(action: &str) -> Result<i32> {
     }
     println!("{}", json!({"schema":1,"codex_direct":enabled()}));
     Ok(0)
+}
+
+pub(in crate::state) fn supports_terminal(help: &str) -> bool {
+    let has = |flag| help.split_whitespace().any(|word| word == flag);
+    has("--remote") && (!cfg!(windows) || has("--remote-auth-token-env"))
 }
 
 pub(in crate::state) fn launchable(argv: &[String]) -> bool {
@@ -68,6 +76,14 @@ pub(in crate::state) fn launchable(argv: &[String]) -> bool {
     else {
         return false;
     };
+    #[cfg(windows)]
+    if !binary
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        // A Node shim is not the TCP peer. Keep ordinary terminals intact.
+        return false;
+    }
     if matches!(
         binary.extension().and_then(|s| s.to_str()),
         Some("js" | "mjs" | "cjs")
@@ -115,14 +131,9 @@ pub(in crate::state) fn launchable(argv: &[String]) -> bool {
 }
 
 pub(in crate::state) fn run(argv: &[String], name: &str, run: &str) -> Result<i32> {
-    let directory = tempfile::Builder::new()
-        .prefix("zerus-voice-")
-        .tempdir_in("/tmp")
-        .map_err(err)?;
-    let dir = directory.path();
-    let socket = dir.join("tui");
-    let listener = UnixListener::bind(&socket).map_err(err)?;
-    let control = UnixListener::bind(dir.join("control")).map_err(err)?;
+    let generation = uuid::Uuid::new_v4().to_string();
+    let (listener, mut control) = transport::bind(&generation)?;
+    let mut display = transport::terminal(&listener, argv)?;
     let server = [
         argv[0].clone(),
         "app-server".into(),
@@ -133,21 +144,18 @@ pub(in crate::state) fn run(argv: &[String], name: &str, run: &str) -> Result<i3
         if record["agent"] != "codex" || !string(record, "conversation_id").is_empty() {
             return Err("Direct voice requires a fresh Codex session".into());
         }
-        record["codex_voice"] =
-            json!({"dir":dir,"run":run,"generation":uuid::Uuid::new_v4().to_string()});
+        record["codex_voice"] = json!({"run":run,"generation":generation});
+        #[cfg(unix)]
+        {
+            record["codex_voice"]["dir"] = json!(control.directory.path());
+        }
         Ok(())
     })?;
-    let mut terminal = vec![
-        argv[0].clone(),
-        "--remote".into(),
-        format!("unix://{}", socket.display()),
-    ];
-    terminal.extend_from_slice(&argv[1..]);
-    let launch = crate::platform::agent_command(&terminal)
-        .and_then(|mut cmd| zerus_client_core::child_environment::spawn(&mut cmd));
+    let launch = zerus_client_core::child_environment::spawn(&mut display);
+    drop(display);
     let outcome = match launch {
         Ok(mut tui) => {
-            let result = bridge::serve(listener, control, &mut child, &mut tui);
+            let result = bridge::serve(listener, &mut control, &mut child, &mut tui);
             // Dropping the pipe closes our own App Server. No process group
             // signal, PID lookup, daemon shutdown or external terminal action.
             drop(child.child.stdin.take());
@@ -186,23 +194,17 @@ pub(in crate::state) fn run(argv: &[String], name: &str, run: &str) -> Result<i3
     Ok(crate::platform::ExitInfo::of(status).exit_code())
 }
 
-// The socket accepts only an availability probe or a durable message ID.
+// The control endpoint accepts only an availability probe or a durable message ID.
 // No client chooses audio bytes, a model, a thread or an arbitrary RPC.
 fn contact(record: &Value, request: &str) -> Result<Value> {
     let owner = &record["codex_voice"];
     if owner["run"] != record["run_id"] || !uuid(&owner["generation"]) || !process_alive(record) {
         return Err("No live voice channel".into());
     }
-    let dir = Path::new(string(owner, "dir"));
-    if dir.parent() != Some(Path::new("/tmp"))
-        || !dir
-            .file_name()
-            .and_then(|p| p.to_str())
-            .is_some_and(|p| p.starts_with("zerus-voice-"))
-    {
-        return Err("Invalid voice endpoint".into());
-    }
-    let mut socket = UnixStream::connect(dir.join("control")).map_err(err)?;
+    let mut socket = transport::contact(record)?;
+    socket
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .map_err(err)?;
     socket
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(err)?;
@@ -287,7 +289,12 @@ struct Offer {
 }
 
 impl Offer {
-    fn reserve(target: &Value, route: &Value, id: &str, first_prompt: bool) -> Result<Option<Self>> {
+    fn reserve(
+        target: &Value,
+        route: &Value,
+        id: &str,
+        first_prompt: bool,
+    ) -> Result<Option<Self>> {
         let store = Store::open()?;
         let Some(mut job) = store.get(id)? else {
             return Ok(None);
