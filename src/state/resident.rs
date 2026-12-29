@@ -2,8 +2,10 @@
 //! The background reader never selects a CLI session. Only a separate, one-shot
 //! CLI writer holding a native Admission can pin a route and enter input.
 
+mod interrupt;
 mod start;
 mod worktree;
+pub(crate) use interrupt::{interrupt, interrupt_turn, interrupted, valid_turn};
 pub(crate) use start::Start;
 
 use super::{
@@ -73,6 +75,13 @@ impl Target {
         let data = private_bytes(&path, 1 << 20)?;
         let record = storage::verify_metadata_at(&path, &self.name, &data).ok()?;
         self.exact(&record).then_some(record)
+    }
+
+    // The writer selected an exact route before taking the state lock.
+    // A vanished ID must not redirect it to a legacy copy, or vice versa.
+    fn same_slot(&self, original: &Value) -> Option<Value> {
+        self.binding()
+            .filter(|current| storage::in_id_layout(current) == storage::in_id_layout(original))
     }
 
     fn request(&self, token: Uuid, text: &str) -> Option<Vec<u8>> {
@@ -375,6 +384,11 @@ mod tests {
             let mut own = record.clone();
             own["layout"] = json!("id");
             write(&id, &own);
+            assert!(target.same_slot(&record).is_none());
+            assert_eq!(target.same_slot(&own), Some(own.clone()));
+            fs::remove_file(&id).unwrap();
+            assert!(target.same_slot(&own).is_none());
+            write(&id, &own);
             fs::remove_file(&label).unwrap();
             assert_eq!(observe(&target), Ok(1));
             own["process_index_pin"]["child"]["birth"]["Linux"] = json!(0);
@@ -384,6 +398,97 @@ mod tests {
             fs::remove_file(id).unwrap();
             write(&label, &record);
             assert_eq!(observe(&target), Ok(3));
+        });
+    }
+
+    #[test]
+    fn interrupt_observes_only_a_live_original_codex_working_turn() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_state_root(root.path(), || {
+            let target = target();
+            let path = storage::label_record_path(&target.name);
+            let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+            let mut record = pinned(&target, child.id());
+            record["activity"] = json!("busy");
+            record["main_done"] = json!(false);
+            record["turn_started"] = json!(1793000000.1234567);
+            for phase in ["compacting", "tool", "working"] {
+                record["phase"] = json!(phase);
+                write(&path, &record);
+                assert_eq!(
+                    interrupt_turn(&target).as_deref(),
+                    Some("1793000000.1234567")
+                );
+            }
+            for (key, value) in [
+                ("agent", json!("claude")),
+                ("phase", json!("approval")),
+                ("phase", json!("question")),
+                ("activity", json!("idle")),
+                ("main_done", json!(true)),
+                ("turn_started", json!(0.0)),
+                ("turn_started", Value::Null),
+                ("attention_id", json!("permission")),
+                ("pending_questions", json!({"ask":{}})),
+                ("pending_settings", json!({"effort":"high"})),
+                ("input_pending_at", json!(5)),
+                (
+                    "input_typing",
+                    json!({"request_id":"other","until":crate::state::now() + input::TYPING_SECONDS}),
+                ),
+                ("session_id", json!(Uuid::new_v4().to_string())),
+                ("conversation_id", json!(Uuid::new_v4().to_string())),
+                ("run_id", json!(Uuid::new_v4().to_string())),
+            ] {
+                let mut changed = record.clone();
+                changed[key] = value;
+                write(&path, &changed);
+                assert!(interrupt_turn(&target).is_none(), "{key}");
+            }
+            write(&path, &record);
+            assert!(child.wait().unwrap().success());
+            assert!(interrupt_turn(&target).is_none());
+        });
+    }
+
+    #[test]
+    fn interrupt_receipt_binds_the_original_turn_independently_of_live_state() {
+        let root = tempfile::tempdir().unwrap();
+        with_test_state_root(root.path(), || {
+            let target = target();
+            let token = Uuid::new_v4();
+            let turn = "1793000000.5";
+            let path = root
+                .path()
+                .join("interrupt_receipts")
+                .join(format!("{token}.json"));
+            fs::create_dir(path.parent().unwrap()).unwrap();
+            let receipt = json!({
+                "request_id":token.to_string(), "name":target.name, "run_id":target.run_id,
+                "conversation_id":target.conversation_id, "extension_session_id":target.session_id,
+                "origin":"extension", "turn_started":turn, "status":"submitted"
+            });
+            write(&path, &receipt);
+            assert!(interrupted(&target, token, turn));
+            assert!(!interrupted(&target, token, "1793000000.6"));
+            assert!(!interrupted(&target, Uuid::new_v4(), turn));
+            for key in [
+                "name",
+                "run_id",
+                "conversation_id",
+                "request_id",
+                "extension_session_id",
+                "origin",
+                "turn_started",
+                "status",
+            ] {
+                let mut changed = receipt.clone();
+                changed[key] = json!("other");
+                write(&path, &changed);
+                assert!(!interrupted(&target, token, turn), "{key}");
+            }
+            write(&path, &json!({"status":"in_progress"}));
+            assert!(!interrupted(&target, token, turn));
         });
     }
 

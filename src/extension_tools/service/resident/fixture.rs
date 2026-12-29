@@ -156,6 +156,54 @@ fn confirmed_follow() {
 
 #[test]
 #[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_interrupt() {
+    let (target, token) = fixture();
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let super::Request::Interrupt { pin, review } =
+        serde_json::from_slice(&fs::read(home.join("resident-interrupt.json")).unwrap()).unwrap()
+    else {
+        panic!("expected interrupt");
+    };
+    assert_eq!(review.target, target);
+    assert_eq!(review.token, token);
+    assert_eq!(review.id, "example.turn-control");
+    assert_eq!(
+        review.text,
+        "Interrupt the current turn to revise the request."
+    );
+    assert_eq!(review.interrupt.as_deref(), Some("1793000000.5"));
+    let mut store = super::Store::open(&super::store::path(&home.join("state")))
+        .unwrap()
+        .unwrap();
+    let s = store.get(&pin).unwrap();
+    let _lease = store.lease(&s).unwrap();
+    assert_eq!(s.target, target);
+    if env::var("RESIDENT_FIXTURE_PHASE").as_deref() == Ok("refuse") {
+        // Check the transport directly, as in confirmed_message. The test
+        // executable cannot run the guest to settle an immediate refusal.
+        assert!(s.review().unwrap() == review);
+        assert_eq!(
+            native::interrupt(&Admission(()), &target, token, "1793000000.5"),
+            Err(native::SendFailure::NotOffered)
+        );
+        return;
+    }
+    // Drop confirmation only after the durable reservation. The supervisor
+    // must resolve the outcome without ever repeating an Escape.
+    let interrupt = env::var("RESIDENT_FIXTURE_LOST_CONFIRMATION").as_deref() == Ok("1");
+    let checked = std::cell::Cell::new(false);
+    let confirm = || {
+        if checked.replace(true) && interrupt {
+            return Err("consent");
+        }
+        Ok(())
+    };
+    let result = super::interrupt::admit(&mut store, &s, review, confirm);
+    assert_eq!(result, if interrupt { Err("unknown") } else { Ok(()) });
+}
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
 fn confirmed_review_message() {
     let (_, start_token) = fixture();
     let home = PathBuf::from(env::var_os("HOME").unwrap());

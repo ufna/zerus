@@ -24,6 +24,7 @@ fn initial() -> Entry {
             start: false,
             follow: false,
             message: false,
+            interrupt: false,
             worktree: false,
         },
         enabled: true,
@@ -37,6 +38,8 @@ fn initial() -> Entry {
         launch: None,
         last: None,
         follow: None,
+        turn: None,
+        spent_turn: None,
         fault: false,
     }
 }
@@ -134,6 +137,7 @@ fn valid_text_needs_a_current_grant_and_a_known_previous_result() {
     assert_eq!(propose(&mut s, "Review"), Err("grant"));
     s.grants.review = true;
     s.last = Some(Receipt {
+        interrupt: None,
         worktree: None,
         start: false,
         session: None,
@@ -227,6 +231,7 @@ fn followed(message: Option<follow::Message>) -> Entry {
     entry.target = initial().target;
     entry.target.name = format!("codex/project/service-{token}");
     entry.last = Some(Receipt {
+        interrupt: None,
         worktree: None,
         token,
         outcome: Outcome::Accepted,
@@ -252,7 +257,11 @@ fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
     let view = entry.view(Some(&entry.epoch));
     assert_eq!(view["follow"], json!({"state":"active"}));
     assert!(!view.to_string().contains(&source.run_id));
-    for kind in [protocol::Kind::Send, protocol::Kind::Start] {
+    for kind in [
+        protocol::Kind::Send,
+        protocol::Kind::Start,
+        protocol::Kind::Interrupt,
+    ] {
         let mut output = entry.output.clone();
         output.intent = Some(protocol::Intent {
             kind,
@@ -275,6 +284,94 @@ fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
     entry.enabled = false;
     assert!(entry.validate().is_ok());
     assert!(entry.view(None).get("follow").is_none());
+}
+
+fn interrupt_proposal() -> Entry {
+    let mut entry = initial();
+    entry.grants.interrupt = true;
+    entry.observed = 2;
+    let turn = "1793000000.5".to_owned();
+    entry.turn = Some(turn.clone());
+    entry.pending = Some(Offer {
+        token: Uuid::new_v4(),
+        text: "Change direction".into(),
+        start: None,
+        interrupt: Some(turn),
+    });
+    entry.validate().unwrap();
+    entry
+}
+
+#[test]
+fn session_activity_alone_cannot_authorize_an_interrupt() {
+    let mut entry = initial();
+    let mut output = entry.output.clone();
+    output.intent = Some(protocol::Intent {
+        kind: protocol::Kind::Interrupt,
+        text: "Change direction".into(),
+    });
+    entry.observed = 2;
+    assert_eq!(entry.apply(output.clone(), true, true), Err("grant"));
+    entry.grants.interrupt = true;
+    assert_eq!(entry.apply(output.clone(), true, true), Err("grant"));
+    entry.turn = Some("1793000000.5".into());
+    assert_eq!(entry.apply(output.clone(), true, false), Err("grant"));
+    assert_eq!(entry.apply(output.clone(), false, true), Err("grant"));
+    entry.observed = 1;
+    assert_eq!(entry.apply(output, true, true), Err("grant"));
+    assert_eq!(entry.validate(), Err("store"));
+
+    let mut entry = interrupt_proposal();
+    entry.grants.interrupt = false;
+    assert_eq!(entry.validate(), Err("store"));
+    entry.grants.interrupt = true;
+    entry.turn = Some("1793000000.75".into());
+    assert_eq!(entry.validate(), Err("store"));
+    let mut entry = interrupt_proposal();
+    entry.spent_turn.clone_from(&entry.turn);
+    assert_eq!(entry.validate(), Err("store"));
+    entry.spent_turn = Some("1793000000.25".into());
+    entry.validate().unwrap();
+    let mut entry = followed(None);
+    entry.grants.interrupt = true;
+    assert_eq!(entry.validate(), Err("store"));
+}
+
+#[test]
+fn interrupt_receipts_remain_turn_bound_through_recovery_and_revocation() {
+    for accepted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store::path(dir.path());
+        let entry = interrupt_proposal();
+        let review = entry.review().unwrap();
+        assert_eq!(json!(review)["interrupt"], "1793000000.5");
+        Store::install(&path, &entry, BYTES).unwrap();
+        let mut db = open(&path);
+        assert_eq!(approve(&mut db, &entry, review.clone()), Err("review"));
+        let mut admitted = entry.clone();
+        admitted.admitted = true;
+        db.save(&entry, &mut admitted).unwrap();
+        assert_eq!(db.journal_state(&admitted), Ok(Some(false)));
+        let mut altered = admitted.clone();
+        altered.pending.as_mut().unwrap().interrupt = Some("1793000000.75".into());
+        assert_eq!(db.journal_state(&altered), Ok(None));
+        if accepted {
+            db.accept(&admitted).unwrap();
+        }
+        drop(db);
+        let mut db = open(&path);
+        update(&mut db, Request::Revoke { pin: admitted.pin }).unwrap();
+        let result = db.list().unwrap().remove(0);
+        assert!(!result.enabled && result.pending.is_none() && result.turn.is_none());
+        assert_eq!(result.spent_turn, review.interrupt);
+        let last = json!(result.last);
+        assert_eq!(last["interrupt"], "1793000000.5");
+        assert_eq!(
+            last["outcome"],
+            if accepted { "accepted" } else { "unknown" }
+        );
+        assert_eq!(last["token"], json!(review.token));
+    }
 }
 
 #[test]
@@ -395,6 +492,7 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
     waiting.launch = None;
     waiting.admitted = false;
     waiting.last = Some(Receipt {
+        interrupt: None,
         worktree: None,
         token,
         start: true,

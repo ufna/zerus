@@ -23,6 +23,8 @@ const target = { name: "codex/example/one", sessionId: uuid(1), runId: uuid(2), 
 const row = { ...target, computer: "", state: "running" } as Session;
 const pin = { generation: uuid(4), revision: 1 };
 const proposal = { token: uuid(5), text: "zerus://session?example" };
+const interruption = { token: uuid(5), text: "Superseded <job>", interrupt: "1793000000.1234567" };
+const interrupted = { token: interruption.token, outcome: "accepted", interrupt: interruption.interrupt } as const;
 const start = { folder: "/example/project", account: "example-account", tag: `service-${proposal.token}` };
 const launch = { token: proposal.token, text: "Review <img src=x> in another session", start };
 const worktree = { folder: "/example/project-work-12345675", branch: "work-12345675" };
@@ -210,6 +212,112 @@ it("blocks stale, admitted, disabled and uncertain actions while preserving nati
   expect(native).toHaveBeenLastCalledWith("extension_resident", { request: { op: "revoke", pin } });
   expect(screen.textContent).toContain("Last saved view");
   expect(screen.querySelector("article button")).toBeNull();
+});
+
+it("reviews exactly one busy turn and submits only an interrupt pin and token, even on double click", async () => {
+  const native = setup().mockResolvedValue(reply({ status: "busy", pending: interruption }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  const review = screen.querySelector("aside")!;
+  expect(review.textContent).toContain("Interrupt this turn?");
+  expect(review.textContent).toContain(target.name);
+  expect(review.textContent).toContain(interruption.text);
+  expect(review.querySelector("job")).toBeNull();
+  expect(review.textContent).toContain(":20.1234567");
+  expect(review.textContent).not.toContain(interruption.interrupt);
+  expect(review.textContent).toContain("This reason will not be sent to Codex.");
+  expect(review.textContent).toContain("The session stays open. Background work may continue.");
+  expect(button("Review and send…")).toBeUndefined();
+  expect(button("Review and start…")).toBeUndefined();
+  const busy = residents.entries()[0];
+  expect(residents.can(busy, busy.page, { op: "approve" })).toBe(false);
+  expect(residents.can(busy, busy.page, { op: "start" })).toBe(false);
+  native.mockClear().mockResolvedValue(reply({ status: "busy", pending: interruption, admitted: true }));
+  const confirm = button("Review and interrupt…")!;
+  confirm.click();
+  confirm.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "interrupt", pin, token: interruption.token },
+  });
+  expect(screen.textContent).toContain("Awaiting receipt");
+  expect(button("Review and interrupt…")).toBeUndefined();
+  expect(button("Reject")).toBeUndefined();
+  native.mockResolvedValue(reply({ status: "busy", last: interrupted }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Interrupt requested. Check the session to see whether the turn ended.");
+  expect(screen.textContent).toContain(":20.1234567");
+  expect(screen.textContent).not.toContain("message");
+  native.mockResolvedValue(reply({ last: { ...interrupted, outcome: "refused" } }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Interrupt not sent.");
+});
+
+it("discards a stale interrupt on the session tab and never treats it as an idle send", async () => {
+  const native = setup().mockResolvedValue(reply({ status: "busy", pending: interruption }));
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  mount(ResidentTab);
+  await settle();
+  const old = residents.entries()[0];
+  const next = { ...interruption, interrupt: "1793000000.5", token: uuid(6) };
+  native.mockClear().mockResolvedValue(reply({ status: "busy", pending: next, pin: { ...pin, revision: 2 } }));
+  void residents.refresh();
+  button("Review and interrupt…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  expect(residents.can(old, old.tab, { op: "interrupt" })).toBe(false);
+  expect(document.body.textContent).toContain(":20.5");
+  expect(document.body.textContent).not.toContain(":20.1234567");
+  expect(button("Review and interrupt…")?.disabled).toBe(false);
+  native.mockResolvedValue(reply({ pending: next }));
+  await residents.refresh();
+  const idle = residents.entries()[0];
+  expect(residents.can(idle, idle.tab, { op: "approve" })).toBe(false);
+  expect(residents.can(idle, idle.tab, { op: "interrupt" })).toBe(false);
+  expect(button("Review and interrupt…")?.disabled).toBe(true);
+  expect(button("Review and send…")).toBeUndefined();
+  expect(button("Reject")?.disabled).toBe(false);
+});
+
+it("explains turn scope and uncertain submission in Russian without retrying", async () => {
+  const catalog = (await import("../i18n.ru.json")).default;
+  vi.spyOn(i18n, "tr").mockImplementation((source, ...args) => i18n.translateWithCatalog(catalog, "ru", source, ...args));
+  vi.spyOn(i18n, "uiLanguage").mockReturnValue("ru");
+  const native = setup().mockResolvedValue(reply({ status: "busy", pending: interruption }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(screen.textContent).toContain("Прервать этот ход?");
+  expect(screen.textContent).toContain("Сессия останется открытой.");
+  expect(screen.textContent).toContain("Zerus не отправит этот текст в Codex.");
+  native.mockClear().mockResolvedValue(reply({ last: { ...interrupted, outcome: "unknown" } }));
+  button("Проверить и прервать…")!.click();
+  await settle();
+  await residents.refresh();
+  expect(native.mock.calls).toEqual([
+    ["extension_resident", { request: { op: "interrupt", pin, token: interruption.token } }],
+    ["extension_resident", { request: { op: "list" } }],
+  ]);
+  expect(screen.textContent).toContain("Неизвестно, дошёл ли запрос на прерывание. Zerus не будет повторять попытку.");
+  expect(button("Advance")).toBeUndefined();
+  native.mockResolvedValue(reply({ last: { ...interrupted, outcome: "refused" } }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Запрос на прерывание не отправлен.");
+});
+
+it("rejects malformed or mixed interrupts and never extends a follow grant", () => {
+  const other = { ...target, name: "claude/example/one" };
+  for (const patch of [
+    { pending: { ...interruption, start } }, { last: { ...interrupted, start: true } },
+    { pending: { ...interruption, extra: true } }, { last: { ...interrupted, session: created.name } },
+    { last: { ...interrupted, worktree } }, { last: { ...interrupted, extra: true } },
+    { target: other, pending: interruption }, { target: other, last: interrupted },
+    { ...switched, pending: { ...interruption, token: message.token } },
+    { ...settled, last: { ...interrupted, token: message.token } },
+    ...[undefined, null, {}, [], 1, "", "0", "0.0", "1.0", "1.50", "-1", "01", "1e9", "253402300800",
+      "0.0000000001", "1\n"].flatMap(interrupt => [
+      { pending: { ...interruption, interrupt } }, { last: { ...interrupted, interrupt } },
+    ]),
+  ]) expect(() => residentEntries({ entries: [{ ...item, ...patch }] })).toThrow();
 });
 
 it("reviews a separate empty Codex session and never sends its purpose, folder or account", async () => {

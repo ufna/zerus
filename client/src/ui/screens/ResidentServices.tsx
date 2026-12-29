@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, on, onCleanup } from "solid-js";
 import { residents, residentViewIsCurrent, type ResidentChange, type Resident } from "../../extensions/resident";
 import { sessionResidents } from "../../extensions/residentWorkspace";
-import { tr } from "../../i18n";
+import { tr, uiLanguage } from "../../i18n";
 import { selected } from "../../store/ui";
 import { pageHidden } from "../../store/visibility";
 import { Icon } from "../lib/icons";
@@ -31,6 +31,13 @@ function issue() {
 }
 
 function receipt(item: Resident) {
+  if (item.last?.interrupt) {
+    switch (item.last.outcome) {
+      case "accepted": return tr("Interrupt requested. Check the session to see whether the turn ended.");
+      case "refused": return tr("Interrupt not sent.");
+      case "unknown": return tr("Interrupt delivery is unknown. Zerus will not retry. Check the session.");
+    }
+  }
   if (item.follow && item.last?.start) return;
   if (item.last?.start) {
     switch (item.last.outcome) {
@@ -44,6 +51,14 @@ function receipt(item: Resident) {
     case "refused": return tr("Last message declined.");
     case "unknown": return tr("Delivery unknown. Further sends are blocked. Check the session.");
   }
+}
+
+function turnStart(marker: string) {
+  // Date alone would round away differences between turns within a millisecond.
+  const [seconds, fraction] = marker.split(".");
+  const clock = new Intl.DateTimeFormat(uiLanguage(), { dateStyle: "medium", timeStyle: "long" });
+  return clock.formatToParts(new Date(Number(seconds) * 1000))
+    .map(part => part.type === "second" && fraction ? `${part.value}.${fraction}` : part.value).join("");
 }
 
 function WorktreeFields(props: { folder: string; branch: string; base?: string }) {
@@ -62,9 +77,10 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
   const item = props.item;
   const view = props.tab ? item.tab : item.page;
   const start = item.pending?.start;
+  const interrupt = item.pending?.interrupt;
   const active = item.follow?.state === "active" ? item.follow : undefined;
   const launch = active?.creation ?? item.last;
-  const approval: ResidentChange = { op: start ? "start" : "approve" };
+  const approval: ResidentChange = { op: interrupt ? "interrupt" : start ? "start" : "approve" };
   const historical = !residentViewIsCurrent(item);
   let mounted = true;
   const can = (action: ResidentChange) => residents.can(item, view, action);
@@ -104,6 +120,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
     <Show when={receipt(item)}>{message =>
       <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>{message()}
         <Show when={item.last?.session}>{session => <> <bdi>{session()}</bdi></>}</Show>
+        <Show when={item.last?.interrupt}>{marker => <> {tr("Turn started")} <bdi>{turnStart(marker())}</bdi></>}</Show>
       </p>
     }</Show>
     <Show when={launch?.worktree}>{tree => <>
@@ -138,7 +155,19 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
     }</Show>
     <Show when={item.pending}>{pending =>
       <aside class="resident-review">
-        <Show when={start} fallback={<>
+        <Show when={interrupt}>{marker => <>
+          <h4>{item.admitted ? tr("Awaiting receipt") : tr("Interrupt this turn?")}</h4>
+          <dl>
+            <div><dt>{tr("Session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div>
+            <div><dt>{tr("Turn started")}</dt><dd><bdi>{turnStart(marker())}</bdi></dd></div>
+            <div><dt>{tr("Reason from the extension")}</dt><dd><bdi>{pending().text}</bdi></dd></div>
+          </dl>
+          <p>{tr("This reason will not be sent to Codex.")}</p>
+          <Show when={!item.admitted}>
+            <p class="resident-warning">{tr("Zerus will ask Codex to interrupt only this turn. The session stays open. Background work may continue.")}</p>
+          </Show>
+        </>}</Show>
+        <Show when={!start && !interrupt}>
           <h4>{item.admitted ? tr("Awaiting receipt") : tr("Proposed message")}</h4>
           <Show when={active}>
             <dl><div><dt>{tr("New session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div></dl>
@@ -147,7 +176,8 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
           <Show when={active && !item.admitted}>
             <p>{tr("After you send or reject this message, the extension can only read session status.")}</p>
           </Show>
-        </>}>{details => <>
+        </Show>
+        <Show when={start}>{details => <>
           <h4>{item.admitted ? tr("Checking launch status…") : details().worktree
             ? tr("Start Codex in a new worktree") : tr("Start a new Codex session")}</h4>
           <p>{tr("Codex will start an empty local session with default settings. The purpose below will not be sent.")}</p>
@@ -170,14 +200,15 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
           </Show>
         </>}</Show>
         <Show when={!historical && !item.admitted && item.last?.outcome !== "unknown"}>
-          <Show when={!start || item.status !== "idle"}>
+          <Show when={!interrupt && (!start || item.status !== "idle")}>
             <p>{start ? tr("A new session can start when the current session is ready.")
               : item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
               : tr("Sending is available when the session is ready.")}</p>
           </Show>
           <div class="resident-actions">
             <button type="button" class="btn primary" disabled={!can(approval)}
-              onClick={() => change(approval)}>{start ? tr("Review and start…") : tr("Review and send…")}</button>
+              onClick={() => change(approval)}>{interrupt ? tr("Review and interrupt…")
+                : start ? tr("Review and start…") : tr("Review and send…")}</button>
             <button type="button" class="btn" disabled={!can({ op: "reject" })}
               onClick={() => change({ op: "reject" })}>{tr("Reject")}</button>
           </div>

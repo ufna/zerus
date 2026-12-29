@@ -9,7 +9,7 @@ type Pin = { generation: string; revision: number };
 type Worktree = { folder: string; branch: string };
 type Start = { folder: string; account: string; tag: string; worktree?: Worktree & { base: string } };
 type Target = { name: string; sessionId: string; runId: string; conversationId: string };
-type Receipt = { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string; worktree?: Worktree };
+type Receipt = { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string; worktree?: Worktree; interrupt?: string };
 type Follow = { state: "waiting"; message?: true } | { state: "ready"; target: Target; message?: true }
   | { state: "active"; message?: true; creation?: Receipt };
 export interface Resident {
@@ -21,14 +21,15 @@ export interface Resident {
   status: "waiting" | "paused" | "idle" | "busy" | "offline" | "fault";
   page: Surface;
   tab: Surface;
-  pending: { text: string; token: string; start?: Start } | null;
+  pending: { text: string; token: string; start?: Start; interrupt?: string } | null;
   admitted: boolean;
   last: Receipt | null;
   follow?: Follow;
 }
-export type ResidentChange = { op: "act"; id: number } | { op: "approve" | "start" | "follow" | "reject" | "revoke" };
+type ReviewOp = "approve" | "start" | "follow" | "interrupt";
+export type ResidentChange = { op: "act"; id: number } | { op: ReviewOp | "reject" | "revoke" };
 type Request = { op: "list" } | { op: "act"; pin: Pin; id: number } |
-  { op: "approve" | "start" | "follow"; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
+  { op: ReviewOp; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
 type Issue = "unavailable" | "unknown" | "stale" | "busy" | "invalid";
 
 const uuid = (id: unknown) => typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
@@ -64,12 +65,25 @@ function worktree(value: Worktree | undefined, token: string, source?: string): 
   return { folder, branch };
 }
 
-// A malformed start must never fall back to a message. Keep only the fields
+// Native code checks the canonical floating-point representation. Preserve
+// the decimal string exactly, even for turns that started in the same second.
+function turnMarker(value: unknown) {
+  if (typeof value !== "string" || !/^(?:0|[1-9]\d{0,11})(?:\.\d{0,8}[1-9])?$/.test(value)
+    || Number(value) <= 0 || Number(value) >= 253402300800) throw Error("invalid");
+  return value;
+}
+
+// A malformed action must never fall back to a message. Keep only the fields
 // the person can review. The native host owns the exact directory identity.
 function proposal(pending: Resident["pending"], source: string): Resident["pending"] {
-  if (!pending) return null;
+  if (pending === null) return null;
+  if (Array.isArray(pending)) throw Error("invalid");
   const { token } = pending;
   const text = serviceText(pending.text, 512);
+  if ("interrupt" in pending) {
+    if (Object.keys(pending).length !== 3) throw Error("invalid");
+    return { token, text, interrupt: turnMarker(pending.interrupt) };
+  }
   if (!("start" in pending)) return { token, text };
   const start = pending.start;
   if (!source.startsWith("codex/") || !start || typeof start !== "object"
@@ -91,7 +105,11 @@ function proposal(pending: Resident["pending"], source: string): Resident["pendi
 function receipt(last: Resident["last"]): Resident["last"] {
   if (last === null) return null;
   const { token, outcome } = last;
-  if (!uuid(token) || !["accepted", "refused", "unknown"].includes(outcome)) throw Error("invalid");
+  if (Array.isArray(last) || !uuid(token) || !["accepted", "refused", "unknown"].includes(outcome)) throw Error("invalid");
+  if ("interrupt" in last) {
+    if (Object.keys(last).length !== 3) throw Error("invalid");
+    return { token, outcome, interrupt: turnMarker(last.interrupt) };
+  }
   if (!("start" in last) && !("session" in last) && !("worktree" in last)) return { token, outcome };
   if (last.start !== true) throw Error("invalid");
   const result: NonNullable<Resident["last"]> = { token, outcome, start: true };
@@ -154,6 +172,7 @@ export function residentEntries(value: unknown): Resident[] {
       || !["waiting", "paused", "idle", "busy", "offline", "fault"].includes(status)
       || (!enabled && (status !== "fault" || pending !== null))
       || typeof admitted !== "boolean" || (admitted && !pending)
+      || ((pending?.interrupt || last?.interrupt) && ("follow" in entry || !target.name.startsWith("codex/")))
       || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))) throw Error("invalid");
     seen.add(pin.generation);
     return {
@@ -183,6 +202,8 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   if (change.op === "follow" && item.follow?.state === "ready" && last?.start && !pending && status !== "waiting")
     return { op: "follow", pin, token: last.token };
   if (change.op === "reject" && pending) return { op: "reject", pin };
+  if (pending?.interrupt) return status === "busy" && change.op === "interrupt"
+    ? { op: "interrupt", pin, token: pending.token } : undefined;
   if (pending && status === "idle" && change.op === (pending.start ? "start" : "approve"))
     return { op: change.op, pin, token: pending.token };
   if (change.op === "act" && !pending && view.actions.some(a => a.id === change.id))

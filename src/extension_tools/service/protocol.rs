@@ -43,6 +43,7 @@ pub(super) enum Kind {
     #[default]
     Send,
     Start,
+    Interrupt,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -117,6 +118,7 @@ pub(super) enum Event {
     Receipt(u32),
     Act(u32),
     FollowedStatus(u32),
+    Interruptible,
 }
 
 pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Result<Output> {
@@ -127,6 +129,7 @@ pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Res
         Event::Receipt(result) => (3, result),
         Event::Act(id) => (4, id),
         Event::FollowedStatus(status) => (5, status),
+        Event::Interruptible => (6, 2),
     };
     let mut input = Vec::with_capacity(16 + state.len());
     for word in [state.len() as u32, kind, value, cursor] {

@@ -17,6 +17,7 @@ mod consent;
 #[cfg(test)]
 mod fixture;
 mod follow;
+mod interrupt;
 mod start;
 mod store;
 #[cfg(test)]
@@ -69,6 +70,12 @@ struct Grants {
         skip_serializing_if = "std::ops::Not::not"
     )]
     message: bool,
+    #[serde(
+        rename = "session.interrupt.review/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    interrupt: bool,
 }
 
 impl Grants {
@@ -109,6 +116,8 @@ struct Offer {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<native::Start>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interrupt: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -121,6 +130,8 @@ struct Review {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<native::Start>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interrupt: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -142,6 +153,8 @@ struct Receipt {
     session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worktree: Option<start::Placement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interrupt: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -165,6 +178,10 @@ struct Entry {
     last: Option<Receipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow: Option<follow::Link>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spent_turn: Option<String>,
     fault: bool,
 }
 
@@ -186,6 +203,11 @@ enum Request {
     },
     Approve {
         pin: Pin,
+        review: Review,
+    },
+    Interrupt {
+        pin: Pin,
+        #[serde(deserialize_with = "named")]
         review: Review,
     },
     Start {
@@ -241,6 +263,7 @@ impl Entry {
             || !super::super::delivery::hex(&self.sha256, 64)
             || !valid_target(&self.target)
             || !self.grants.valid()
+            || !interrupt::valid(self)
             || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
             || self.pin.revision == 0
@@ -277,9 +300,11 @@ impl Entry {
             || self.pending.as_ref().is_some_and(|p| {
                 p.token.is_nil()
                     || !valid_message(&p.text)
-                    || match &p.start {
-                        None => !self.send_allowed(),
-                        Some(plan) => {
+                    || match (&p.start, &p.interrupt) {
+                        (None, None) => !self.send_allowed(),
+                        (None, Some(_)) => false, // Checked by interrupt::valid.
+                        (Some(_), Some(_)) => true,
+                        (Some(plan), None) => {
                             !self.grants.start
                                 || plan.worktree.is_some() != self.grants.worktree
                                 || !start::valid(plan, p.token)
@@ -343,13 +368,15 @@ impl Entry {
     }
 
     fn review(&self) -> Result<Review> {
+        let offer = self.pending.as_ref().ok_or("pending")?;
         Ok(Review {
             id: self.id.clone(),
             sha256: self.sha256.clone(),
             target: self.target.clone(),
-            start: self.pending.as_ref().ok_or("pending")?.start.clone(),
-            token: self.pending.as_ref().ok_or("pending")?.token,
-            text: self.pending.as_ref().ok_or("pending")?.text.clone(),
+            start: offer.start.clone(),
+            token: offer.token,
+            text: offer.text.clone(),
+            interrupt: offer.interrupt.clone(),
         })
     }
 
@@ -364,6 +391,13 @@ impl Entry {
                             || (self.following() && (!action || self.observed != 1))
                     }
                     protocol::Kind::Start => !self.grants.start || !action || self.observed != 1,
+                    protocol::Kind::Interrupt => {
+                        !self.grants.interrupt
+                            || !action
+                            || self.observed != 2
+                            || self.turn.is_none()
+                            || self.following()
+                    }
                 }
                 || self.cursor == 0
                 || self
@@ -380,7 +414,16 @@ impl Entry {
                         .filter(|p| start::valid(p, token))
                         .ok_or("target")?,
                 ),
-                protocol::Kind::Send => None,
+                protocol::Kind::Send | protocol::Kind::Interrupt => None,
+            };
+            let interrupt = if intent.kind == protocol::Kind::Interrupt {
+                if self.turn != native::interrupt_turn(&self.target) {
+                    return Err("target");
+                }
+                self.turn.clone()
+            } else {
+                self.turn = None;
+                None
             };
             // A newer source proposal supersedes a candidate. Never detach
             // a followed target from its creation and one-message limit.
@@ -390,6 +433,7 @@ impl Entry {
             Some(Offer {
                 token,
                 start,
+                interrupt,
                 text: intent.text,
             })
         } else {
@@ -450,6 +494,8 @@ fn install(
         launch: None,
         last: None,
         follow: None,
+        turn: None,
+        spent_turn: None,
         fault: false,
     };
     if native::observe(&entry.target)? == 3 {
@@ -468,6 +514,7 @@ fn invoke(
     let module = store.module(original)?;
     let event = match event {
         Event::Status(status) if entry.following() => Event::FollowedStatus(status),
+        Event::Status(2) if entry.turn.is_some() => Event::Interruptible,
         other => other,
     };
     let action = matches!(event, Event::Act(_));
@@ -486,6 +533,7 @@ fn check_send(store: &Store, s: &Entry, review: &Review) -> Result<()> {
         || s.fault
         || !s.enabled
         || review.start.is_some()
+        || review.interrupt.is_some()
         || !s.send_allowed()
         || !store.running(s)
         || s.observed != 1
@@ -507,8 +555,18 @@ fn send_with_confirmation(
     if native::observe(&s.target)? != 1 {
         return Err("target");
     }
+    deliver(store, s, review, confirm, reconcile)
+}
+
+fn deliver(
+    store: &mut Store,
+    s: &Entry,
+    review: Review,
+    confirm: impl Fn() -> Result<()>,
+    reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
+) -> Result<()> {
     // The slot lease excludes another original, immediate revoke and recovery
-    // through the physical send. No database lock is held during the send.
+    // through terminal input. No database lock is held during delivery.
     let mut next = s.clone();
     next.admitted = true;
     confirm()?;
@@ -519,8 +577,10 @@ fn send_with_confirmation(
     if confirm().is_err() || !store.running(&next) {
         return Err("unknown");
     }
-    let offer = review;
-    let sent = native::submit(&Admission(()), &s.target, offer.token, &offer.text);
+    let sent = match &review.interrupt {
+        Some(turn) => native::interrupt(&Admission(()), &s.target, review.token, turn),
+        None => native::submit(&Admission(()), &s.target, review.token, &review.text),
+    };
     match sent {
         Ok(()) => store.accept(&next).map_err(|_| "unknown")?,
         Err(native::SendFailure::NotOffered) => {
@@ -559,9 +619,15 @@ fn finish_with_session(
             next.last.take().ok_or("store")?,
         )));
     }
+    let interrupt = s.pending.as_ref().and_then(|p| p.interrupt.clone());
+    if interrupt.is_some() {
+        next.spent_turn.clone_from(&interrupt);
+        next.turn = None;
+    }
     next.last = Some(Receipt {
         token,
         outcome,
+        interrupt,
         start: s.starting(),
         session: created.map(|t| t.name),
         worktree: if outcome != Outcome::Refused && s.admitted {
@@ -601,7 +667,14 @@ fn outcome(store: &Store, s: &Entry) -> Result<Outcome> {
     let p = s.pending.as_ref().ok_or("pending")?;
     match store.journal_state(s)? {
         Some(true) => Ok(Outcome::Accepted),
-        Some(false) if native::submitted(&s.target, p.token, &p.text) => Ok(Outcome::Accepted),
+        Some(false)
+            if match &p.interrupt {
+                Some(turn) => native::interrupted(&s.target, p.token, turn),
+                None => native::submitted(&s.target, p.token, &p.text),
+            } =>
+        {
+            Ok(Outcome::Accepted)
+        }
         // A missing reservation cannot attest delivery, even if a terminal
         // receipt survives. Do not trap revocation in a permanent busy state.
         Some(false) | None => Ok(Outcome::Unknown),
@@ -619,6 +692,7 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
     let pin = match &request {
         Request::Act { pin, .. }
         | Request::Approve { pin, .. }
+        | Request::Interrupt { pin, .. }
         | Request::Start { pin, .. }
         | Request::Follow { pin, .. }
         | Request::Reject { pin }
@@ -659,6 +733,7 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         Request::Follow { review, .. } => follow::approve(store, &s, review),
         Request::Start { review, .. } => start::approve(store, &s, review, &lease),
         Request::Approve { review, .. } => approve(store, &s, review),
+        Request::Interrupt { review, .. } => interrupt::approve(store, &s, review),
         Request::Reject { .. } if !s.admitted => finish(store, &s, Outcome::Refused, false),
         Request::Act { id, .. } if s.pending.is_none() && !s.fault && s.output.offers(id) => {
             let mut next = s.clone();
@@ -687,7 +762,10 @@ pub(super) fn request() -> Result<Value> {
     let root = store::path(&config.state);
     let approving = matches!(
         req,
-        Request::Approve { .. } | Request::Start { .. } | Request::Follow { .. }
+        Request::Approve { .. }
+            | Request::Start { .. }
+            | Request::Follow { .. }
+            | Request::Interrupt { .. }
     );
     match req {
         Request::Install {

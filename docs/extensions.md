@@ -28,7 +28,7 @@ drafts, [offline executable metrics](executable-extensions.md) and desktop
 activation. The [manager design review](extension-manager-ux.md) describes
 the discovery and permission changes.
 
-For a local Linux service with private state, timers and a session tab, see the [resident author preview](resident-services.md). Services can propose messages, launch blank Codex sessions in shared or [separate working folders](resident-services.md#start-in-a-separate-worktree), switch observation and [propose one message to the created session](resident-services.md#propose-one-message-after-switching). Each operation needs native review. This preview has a separate installation and permission model.
+For a local Linux service with private state, timers and a session tab, see the [resident author preview](resident-services.md). Services can propose messages, [interrupt a working turn](resident-services.md#interrupt-a-working-turn), launch blank Codex sessions in shared or [separate working folders](resident-services.md#start-in-a-separate-worktree), switch observation and [propose one message to the created session](resident-services.md#propose-one-message-after-switching). Each operation needs native review. This preview has a separate installation and permission model.
 
 ## What a person can change
 

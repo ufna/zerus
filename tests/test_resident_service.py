@@ -5,6 +5,7 @@ author's observation-only guest and ZERUS_RESIDENT_CAPTURE at a new JSON file.
 Set ZERUS_RESIDENT_TEST_BIN to the matching Rust test binary for blank starts,
 handovers and separately reviewed messages. ZERUS_REVIEW_CAPTURE optionally
 names a new JSON file for the approved review's five CLI snapshots.
+ZERUS_INTERRUPT_CAPTURE records the interruption trial in a new JSON file.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -17,19 +18,25 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 import uuid
 
 import receipt_locator
 import test_pause
+import test_resident_input
 from test_resident_input import ResidentHarness, TEST_BIN
 
 HGS = test_pause.HGS
 STARTER = "example.starter"
 REVIEW = "example.review"
 REVIEW_TEXT = "Review the latest commit for regressions and report your findings here."
+TURN = "example.turn-control"
+TURN_STARTED = 1793000000.5
+TURN_REASON = "Interrupt the current turn to revise the request."
 CONFIRMED_START = "extension_tools::service::resident::fixture::confirmed_start"
 CONFIRMED_FOLLOW = "extension_tools::service::resident::fixture::confirmed_follow"
 CONFIRMED_REVIEW = "extension_tools::service::resident::fixture::confirmed_review_message"
+CONFIRMED_INTERRUPT = "extension_tools::service::resident::fixture::confirmed_interrupt"
 
 
 def digest(path):
@@ -97,13 +104,14 @@ class ResidentTrial(ResidentHarness):
         return self.until(lambda entry, _: entry["status"] == "idle", service)
 
     def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False):
-        test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW}[op]
+        test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW,
+                "interrupt": CONFIRMED_INTERRUPT}[op]
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
         env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
         env.pop("RESIDENT_FIXTURE_EXPECT_TARGET", None)
         env.pop("RESIDENT_FIXTURE_LOST_CONFIRMATION", None)
         if lose_confirmation:
-            self.assertEqual(op, "approve")
+            self.assertIn(op, ("approve", "interrupt"))
             env["RESIDENT_FIXTURE_LOST_CONFIRMATION"] = "1"
         if expect_target_error:
             self.assertEqual(op, "start")
@@ -808,6 +816,235 @@ while (home / "hold-conversation").exists():
         capture = os.environ.get("ZERUS_REVIEW_CAPTURE")
         if outcome == "accepted" and capture:
             stages = dict(ready=ready, active=active, pending=pending, settled=settled, restored=restored)
+            with open(capture, "x") as f:
+                json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
+
+    def interrupt_source(self, *, grant=True):
+        self.env["XDG_RUNTIME_DIR"] = str(self.root)
+        name, record, target, log, _, save = self.prepare()
+        receipt_locator.settle(HGS, self.env)
+        module = self.root / "turn-control.wasm"
+        subprocess.run(["sh", test_pause.REPO / "examples/turn-control/build.sh", module],
+                       check=True, env=self.env, cwd=self.root, timeout=20)
+        spec = dict(id=TURN, module=str(module), sha256=digest(module), target=target,
+                    grants={"session.observe/1": True, "session.send.review/1": False,
+                            "session.interrupt.review/1": grant})
+        self.call("install", **spec)
+        self.assertEqual(name, target["name"])
+        return spec, record, log, save
+
+    def assert_interrupt_view(self, entry, status, outcome):
+        for surface in (entry["page"], entry["tab"]):
+            self.assertEqual(surface["title"], "Turn control")
+            self.assertEqual(surface["rows"], [dict(label="Session", value=status),
+                                               dict(label="Interruption", value=outcome)])
+        self.assertEqual(entry["tab"]["actions"], [])
+
+    def interrupt_offer(self, spec, ready, turn):
+        self.assertEqual(ready["page"]["actions"], [dict(id=1, label="Prepare interruption")])
+        pending = self.call("act", pin=ready["pin"], id=1)[TURN]
+        token = str(uuid.UUID(pending["pending"]["token"]))
+        self.assertEqual(pending["pending"], dict(token=token, text=TURN_REASON, interrupt=str(turn)))
+        self.assertFalse(pending["admitted"])
+        self.assert_interrupt_view(pending, "Busy", "Awaiting review")
+        review = dict(id=TURN, sha256=spec["sha256"], target=spec["target"], **pending["pending"])
+        return pending, review
+
+    def confirm_interrupt(self, record, entry, review, *, lose_confirmation=False):
+        (self.root / "resident-fixture.json").write_bytes(
+            encoded([review["target"], review["token"], record["pid"]]))
+        self.confirm("interrupt", dict(pin=entry["pin"], review=review), lose_confirmation=lose_confirmation)
+
+    def test_resident_interrupt_requires_separate_grant(self):
+        _, record, log, save = self.interrupt_source(grant=False)
+        save(dict(record, activity="busy", phase="working", main_done=False, turn_started=TURN_STARTED))
+        with self.supervisor():
+            observed = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assert_interrupt_view(observed, "Busy", "None")
+            self.assertEqual(observed["page"]["actions"], [])
+            self.call("act", pin=observed["pin"], id=1, error="command")
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_resident_interrupt_refuses_new_native_queue(self):
+        self.trial_resident_interrupt_refusal(queued=True)
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_resident_interrupt_refuses_visible_follow_up(self):
+        screen = r"• Queued follow-up inputs\r\n  ↳ Private fixture only\r\n› "
+        with patch.object(test_resident_input, "SCRIPT", test_resident_input.SCRIPT.replace("› ", screen)):
+            self.trial_resident_interrupt_refusal(queued=False)
+
+    def trial_resident_interrupt_refusal(self, *, queued):
+        spec, record, log, save = self.interrupt_source()
+        save(dict(record, activity="busy", phase="working", main_done=False, turn_started=TURN_STARTED))
+        with self.supervisor():
+            ready = self.until(lambda s, _: s["status"] == "busy", TURN)
+            pending, review = self.interrupt_offer(spec, ready, TURN_STARTED)
+            if queued:
+                # The native queue can change before the panel redraws.
+                queue = self.root / ".codex" / "queue_1.sqlite"
+                with closing(sqlite3.connect(queue)) as db:
+                    db.execute("CREATE TABLE queued_items(id TEXT PRIMARY KEY, thread_id TEXT, queue_order INTEGER)")
+                    db.execute("INSERT INTO queued_items VALUES(?,?,0)",
+                               (str(uuid.uuid4()), record["conversation_id"]))
+                    db.commit()
+            # The Rust fixture calls the native writer and requires a
+            # pre-delivery refusal. It leaves settlement to the real CLI.
+            with patch.dict(self.env, RESIDENT_FIXTURE_PHASE="refuse"):
+                self.confirm_interrupt(record, pending, review)
+            self.assertFalse((self.root / "state/interrupt_receipts" / (review["token"] + ".json")).exists())
+            self.call("reject", pin=pending["pin"])
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_resident_interrupt_preserves_background_job(self):
+        # A separate process group gives the scripted agent real background
+        # work. Its pipe closes automatically when the private script exits.
+        background = '''    job = subprocess.Popen([sys.executable, "-c", "import os; os.read(0, 1)"],
+                           stdin=subprocess.PIPE, start_new_session=True)
+    (home / "worker-pid").write_text(str(job.pid))
+'''
+        script = test_resident_input.SCRIPT.replace("    tty.setraw(0)", background + "    tty.setraw(0)")
+        with patch.object(test_resident_input, "SCRIPT", script):
+            spec, record, log, save = self.interrupt_source()
+        pid = int((self.root / "worker-pid").read_text())
+        with self.supervisor():
+            only_job = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assertEqual(only_job["page"]["actions"], [])
+            self.call("act", pin=only_job["pin"], id=1, error="command")
+            save(dict(record, activity="busy", phase="working", main_done=False, turn_started=TURN_STARTED))
+            ready = self.until(lambda s, _: s["page"]["actions"], TURN)
+            pending, review = self.interrupt_offer(spec, ready, TURN_STARTED)
+            self.confirm_interrupt(record, pending, review)
+            submitted = self.until(lambda s, _: s["status"] == "busy" and not s["pending"], TURN)
+            self.assertEqual(submitted["last"]["outcome"], "accepted")
+            self.wait(lambda: log.read_bytes())
+            save(record)
+        with self.supervisor():
+            after = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assertEqual(after["page"]["actions"], [])
+            self.assertEqual(after["last"], submitted["last"])
+            self.assertEqual(os.getpgid(pid), pid)
+            state, parent, *_ = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+            self.assertNotEqual(state, "Z")
+            self.assertEqual(int(parent), record["pid"])
+            self.assertEqual(log.read_bytes(), b"\x1b")
+
+    def test_resident_interrupt_stale_turn_run_and_decline(self):
+        spec, record, log, save = self.interrupt_source()
+        working = dict(record, activity="busy", phase="working", main_done=False)
+        with self.supervisor():
+            idle = self.until(lambda s, _: s["status"] == "idle", TURN)
+            self.assertEqual(idle["page"]["actions"], [])
+            save(dict(working, turn_started=TURN_STARTED))
+            first = self.until(lambda s, _: s["status"] == "busy", TURN)
+            # A different busy turn can replace the original between polls.
+            second = TURN_STARTED + .25
+            save(dict(working, turn_started=second))
+            ready = self.until(lambda s, _: s["status"] == "busy" and s["pin"] != first["pin"], TURN)
+            self.call("act", pin=first["pin"], id=1, error="stale")
+            pending, review = self.interrupt_offer(spec, ready, second)
+            third = second + 1
+            save(dict(working, turn_started=third))
+            fresh = self.until(lambda s, _: s["status"] == "busy" and not s["pending"], TURN)
+            self.assertEqual(fresh["last"], dict(token=review["token"], outcome="refused",
+                                                 interrupt=str(second)))
+            self.call("interrupt", pin=pending["pin"], review=review, error="stale")
+            pending, review = self.interrupt_offer(spec, fresh, third)
+            declined = self.call("reject", pin=pending["pin"])[TURN]
+            self.assertEqual(declined["last"], dict(token=review["token"], outcome="refused",
+                                                    interrupt=str(third)))
+            same = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assert_interrupt_view(same, "Busy", "Refused")
+            self.assertEqual(same["page"]["actions"], [])
+            self.call("act", pin=same["pin"], id=1, error="command")
+            # Declining one proposal still permits a fresh request on a later turn.
+            fourth = third + 1
+            save(dict(working, turn_started=fourth))
+            later = self.until(lambda s, _: s["status"] == "busy" and s["page"]["actions"], TURN)
+            pending, review = self.interrupt_offer(spec, later, fourth)
+            try:
+                save(dict(working, turn_started=fourth, run_id=str(uuid.uuid4())))
+                lost = self.until(lambda s, _: s["status"] == "offline" and not s["pending"], TURN)
+                self.assertEqual(lost["last"], dict(token=review["token"], outcome="refused",
+                                                   interrupt=str(fourth)))
+                self.call("interrupt", pin=pending["pin"], review=review, error="stale")
+            finally:
+                save(record)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_resident_interrupt_submits_once_and_keeps_session(self):
+        self.trial_resident_interrupt(lose_confirmation=False)
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_resident_interrupt_lost_confirmation_never_replays(self):
+        self.trial_resident_interrupt(lose_confirmation=True)
+
+    def trial_resident_interrupt(self, *, lose_confirmation):
+        spec, record, log, save = self.interrupt_source()
+        target = spec["target"]
+        save(dict(record, activity="busy", phase="working", main_done=False, turn_started=TURN_STARTED))
+        with self.supervisor():
+            ready = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assert_interrupt_view(ready, "Busy", "None")
+            pending, review = self.interrupt_offer(spec, ready, TURN_STARTED)
+            for change in (dict(interrupt="1793000000.75"), dict(text="Changed"),
+                           dict(target=dict(target, conversationId=str(uuid.uuid4())))):
+                self.call("interrupt", pin=pending["pin"], review=dict(review, **change), error="review")
+            self.call("approve", pin=pending["pin"], review=review, error="review")
+            self.call("interrupt", pin=pending["pin"], review=review, error="consent")
+            self.assertEqual(log.read_bytes(), b"")
+
+        with self.supervisor():
+            restored = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assertEqual(restored["pending"], pending["pending"])
+            self.call("interrupt", pin=pending["pin"], review=review, error="stale")
+            token = review["token"]
+            self.confirm_interrupt(record, restored, review, lose_confirmation=lose_confirmation)
+            submitted = self.until(lambda s, _: s["status"] == "busy" and not s["pending"], TURN)
+            outcome = "unknown" if lose_confirmation else "accepted"
+            self.assertEqual(submitted["last"], dict(token=token, outcome=outcome, interrupt=str(TURN_STARTED)))
+            label = "Unknown" if lose_confirmation else "Submitted"
+            self.assert_interrupt_view(submitted, "Busy", label)
+            self.assertEqual(submitted["page"]["actions"], [])
+            receipt = self.root / "state/interrupt_receipts" / f"{token}.json"
+            self.assertEqual(receipt.exists(), not lose_confirmation)
+            if not lose_confirmation:
+                self.wait(lambda: log.read_bytes())
+                data = json.loads(receipt.read_bytes())
+                for key, value in dict(origin="extension", status="submitted", request_id=token,
+                                       name=target["name"], extension_session_id=target["sessionId"],
+                                       run_id=target["runId"], conversation_id=target["conversationId"],
+                                       turn_started=str(TURN_STARTED)).items():
+                    self.assertEqual(data[key], value, key)
+            self.call("interrupt", pin=restored["pin"], review=review, error="stale")
+
+        # A submitted Escape does not tell us the turn ended. The raw scripted
+        # terminal only logs bytes. Publish completion separately after restart.
+        with self.supervisor():
+            resumed = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assertEqual(resumed["last"], submitted["last"])
+            self.assertEqual(resumed["page"]["actions"], [])
+            self.assertEqual(log.read_bytes(), b"" if lose_confirmation else b"\x1b")
+            current = self.binding(target["name"])
+            self.assertEqual(current["pid"], record["pid"])
+            self.assertEqual(current["run_id"], target["runId"])
+            self.t("has-session", "-t", "=" + target["name"])
+            save(record)
+            idle = self.until(lambda s, _: s["status"] == "idle", TURN)
+            self.assert_interrupt_view(idle, "Idle", label)
+            self.assertEqual(idle["last"], submitted["last"])
+            save(dict(record, activity="busy", phase="working", main_done=False, turn_started=TURN_STARTED + 1))
+            later = self.until(lambda s, _: s["status"] == "busy", TURN)
+            self.assertEqual(bool(later["page"]["actions"]), not lose_confirmation)
+            revoked = self.call("revoke", pin=later["pin"])[TURN]
+            self.assertEqual(self.call("retire", pin=revoked["pin"]), {})
+        self.assertEqual(log.read_bytes(), b"" if lose_confirmation else b"\x1b")
+        capture = os.environ.get("ZERUS_INTERRUPT_CAPTURE")
+        if capture and not lose_confirmation:
+            stages = dict(ready=ready, pending=pending, restored=restored, submitted=submitted, idle=idle)
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 

@@ -143,6 +143,12 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
                 "intent":{"kind":"send","text":"Message for the created conversation"},
                 "review":"Review the transfer with message enabled, then confirm the exact text and recipient separately.",
                 "result":"One proposal. Acceptance, refusal or unknown consumes it. The launch receipt moves to follow.creation."},
+            "interrupt":{"grant":"session.interrupt.review/1","default":false,"requires":"session.observe/1",
+                "scope":"Selected original Codex run only. Does not follow a transfer.",
+                "event":{"kind":6,"value":2,"meaning":"Busy with an eligible turn. Replaces event kind 1 for this busy sample."},
+                "intent":{"kind":"interrupt","text":"Reason for the reviewer only"},
+                "review":"Only on explicit action for the same turn. Confirm the recipient, turn and reason in the desktop.",
+                "result":"Submission only. Check later status separately. No session termination, background cleanup or automatic retry."},
             "discovery":"hgs extension service --describe"
         });
         return super::author::print_output(&spec.to_string(), true);

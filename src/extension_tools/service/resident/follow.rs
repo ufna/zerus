@@ -106,6 +106,7 @@ impl Link {
                     && valid_target(source)
                     && distinct(source, &s.target)
                     && creation.start
+                    && creation.interrupt.is_none()
                     && creation.outcome == Outcome::Accepted
                     && creation.session.as_ref() == Some(&s.target.name)
                     && start::session(&s.target.name, creation.token)
@@ -117,6 +118,7 @@ impl Link {
                     && !s.grants.review
                     && !s.grants.follow
                     && !s.grants.message
+                    && !s.grants.interrupt
                     && !s.grants.worktree
             }
             Self::Candidate(c) => {
@@ -131,6 +133,7 @@ impl Link {
                     && r.sha256 == s.sha256
                     && r.target == s.target
                     && r.token == last.token
+                    && r.interrupt.is_none()
                     && valid_message(&r.text)
                     && r.start.as_ref().is_some_and(|p| {
                         start::valid(p, r.token)
@@ -296,12 +299,15 @@ fn transfer(
         message: review.message.then_some(Message::Available),
     });
     next.target = review.created;
+    next.turn = None;
+    next.spent_turn = None;
     next.grants = Grants {
         observe: true,
         review: false,
         start: false,
         follow: false,
         message: false,
+        interrupt: false,
         worktree: false,
     };
     next.output.clear_views(&s.id);
