@@ -767,5 +767,12 @@ it("reveals the exact linked row in a live source supplied by SessionDetail", as
     setLinkedPosition({ key, run: "other", conversation: "conversation", seq: 9, expires: Date.now() + 15000 });
     await settle();
     expect(view.host.querySelector(".act-own-highlight")?.textContent).toContain("Reply 5");
+    view.setSummary({ provider_messages: [{ type: "AgentMessage", detail: "Task created", at: 500,
+      source: "codex_transcript", message_id: "msg_task" }] });
+    await settle();
+    setLinkedPosition({ key, run: "run", conversation: "conversation", rowId: "pcodex_transcript:AgentMessage:msg_task", expires: Date.now() + 15000 });
+    await settle();
+    expect(view.host.querySelector(".act-own-highlight")?.textContent).toContain("Task created");
+    expect(view.loadOlder).not.toHaveBeenCalled();
   } finally { setLinkedPosition(undefined); }
 });

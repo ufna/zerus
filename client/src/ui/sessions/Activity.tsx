@@ -61,6 +61,8 @@ import { emptyActivity } from "./activity-empty";
 import { inspectionRouteActivity, refreshRouteActivity, routeActivityOf, routeSessionOf } from "../../store/questionRouteActivity";
 import { markdownReady } from "./markdown";
 import { ActivitySession, Body, HighlightQuery } from "./MarkdownBody";
+import { AgentCards } from "./AgentAttachment";
+import { recordedTasks, type RecordedTask } from "./genui";
 import { MediaStrip, MediaViewerDialog } from "./MediaViewer";
 import { messageSource } from "../../extensions/messaging";
 import { processActivityReply } from "../../extensions/activity";
@@ -634,6 +636,8 @@ function LocalDeleteDialog() {
 
 /** The open Activity's Remove (zerus-5i2e5): its review lives and ends with that Activity. */
 const InboxScope = createContext<InboxRemoveScope>();
+const noTasks = new Map<string, RecordedTask>();
+const RecordedTasks = createContext<() => ReadonlyMap<string, RecordedTask>>(() => noTasks);
 
 /** Remove for a not-delivered OpenCode message: the composer's view and its Rust command (zerus-5wmh.13.6). */
 const inboxPorts: InboxRemovePorts = {
@@ -650,6 +654,7 @@ export function OutgoingMessage(props: { item: ActivityItem; scope?: AttachmentS
 }
 
 function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
+  const tasks = useContext(RecordedTasks);
   const composed = createMemo(() => splitRecordings(props.item));
   const it = () => composed()?.item ?? props.item;
   const inboxScope = useContext(InboxScope);
@@ -659,7 +664,9 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
       <Show when={!it().outbox || it().outbox?.text !== undefined}
         fallback={<p class="wrap-pre act-outbox-preview">{it().body || tr("Message with files")}</p>}>
         <Show when={it().kind === "user" || it().kind === "receipt"} fallback={<Show when={it().kind === "system" && it().mentions && it().tone && !it().mentionsInHeader}
-          fallback={<Body text={it().body ?? ""} />}>
+          fallback={<Show when={it().kind === "agent"} fallback={<Body text={it().body ?? ""} />}>
+            <AgentCards.Provider value={() => it().inherited ? noTasks : tasks()}><Body text={it().body ?? ""} /></AgentCards.Provider>
+          </Show>}>
           <div class="act-notice-text"><MentionText text={it().body ?? ""} links={it().mentions} query={query()} /></div>
         </Show>}>
           {/* A Codex question reply reads as Question and Your answer blocks (ActivityView.cpp:347-363). */}
@@ -1122,9 +1129,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       const pending = new Set(measuring().map((index) => view.items[index]?.id));
       const saved = restoring();
       let anchor = saved ? items.findIndex(item => saved.anchors.some(anchor => anchor.key === `item-${item.id}`)) : -1;
-      if (saved && anchor < 0 && saved.seq !== undefined) {
+      if (saved && anchor < 0 && (saved.seq !== undefined || saved.rowId !== undefined)) {
         const keys = items.map(item => `item-${item.id}`);
-        const nearest = (saved.exact ? exactActivityRow : activityNearestRow)(source().events(), keys, saved.seq);
+        const nearest = (saved.exact ? exactActivityRow : activityNearestRow)(source().events(), keys, saved.seq, saved.rowId);
         if (nearest !== undefined) anchor = keys.indexOf(nearest);
       }
       const candidates = placed() && view.loaded ? items.keys() : activityOpeningWindow(items.length, scroller.clientHeight, anchor);
@@ -1624,7 +1631,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     restoredPage = false;
     ownNavigation.reset(); setOwnReveal(undefined); setLinkedHighlight(undefined);
     end.release(); setFollowing(false);
-    setRestoring({ following: false, exact: true, seq: visit.seq, after: visit.seq - 1,
+    setRestoring({ following: false, exact: true, seq: visit.seq, rowId: visit.rowId, after: visit.seq === undefined ? undefined : visit.seq - 1,
       anchors: [], expanded: {}, more: {} });
   });
   // A full journal tail can shrink to a few messages in concise mode.
@@ -1690,7 +1697,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         // restore its old pixel offset: put the nearest surviving message at
         // or before the saved top row at the top, still released. With none
         // left (a cleared or fully expired transcript), follow Latest.
-        const key = (saved.exact ? exactActivityRow : activityNearestRow)(windowEvents, view.items.map(item => `item-${item.id}`), saved.seq);
+        const key = (saved.exact ? exactActivityRow : activityNearestRow)(windowEvents, view.items.map(item => `item-${item.id}`), saved.seq, saved.rowId);
         const offset = key === undefined ? undefined : measuredOffset(key);
         if (key === undefined || offset === undefined) {
           if (saved.exact) toast("Zerus", tr("The linked message is unavailable. Showing the latest activity."));
@@ -1777,6 +1784,8 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     const id = source().target()?.id;
     return orderedRows().find((row) => row.key === id);
   };
+  const tasks = createMemo(() => !subagentOpen() && source().target()?.id === s()?.key
+    ? recordedTasks(s(), source().summary()) : noTasks);
   // This Activity's Remove review: retired with it (zerus-5i2e5).
   const inboxScope = createInboxRemoveScope({
     ...inboxPorts,
@@ -1802,6 +1811,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       inbox: () => mainComposer() && s()?.cmd === "opencode"
         ? built().filter((item): item is ActivityItem => item.kind === "user" && !!item.inbox && !item.inherited) : [] }}>
     <ActivitySession.Provider value={fileSession}>
+    <RecordedTasks.Provider value={tasks}>
     <TaskSession.Provider value={() => !props.source && !subagentOpen() && !source().readOnly && source().target()?.id === s()?.key ? s() : undefined}>
     <ActivityLayoutHeld.Provider value={layoutHeld}>
     <div class="activity" style={{ position: "relative" }}>
@@ -1975,6 +1985,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     </div>
     </ActivityLayoutHeld.Provider>
     </TaskSession.Provider>
+    </RecordedTasks.Provider>
     </ActivitySession.Provider>
     {props.children}
     </OutboxScope.Provider>

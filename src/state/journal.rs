@@ -1833,6 +1833,7 @@ pub(super) fn inspection_with(
         output["provider_messages"] = json!([]);
         output["user_message_bodies"] = json!([]);
         output.as_object_mut().unwrap().remove("provider_window");
+        output.as_object_mut().unwrap().remove("codex_automations");
         output["kimi_turns"] = json!([]);
         output["kimi_turns_complete"] = json!(false);
         output["cache_hint"] = Value::Null;

@@ -8,6 +8,7 @@ import type { ClaudeLoop } from "./claude-loops";
 import type { sessionGoal, sessionPlan } from "./inspector-data";
 import { InspectorCard } from "./InspectorCard";
 import { SessionUsageBreakdown } from "./SessionUsageBreakdown";
+import { ChatGPTTasks } from "./ChatGPTTasks";
 
 // A card gets a reactive projection of the selected session. The inspector
 // retains the Activity subscription, wait notices and Terminal navigation.
@@ -17,6 +18,7 @@ function card<Props extends object>(id: ExtensionFor<"session.inspector">, Rende
 
 export const inspectorCards = {
   loops: card(planCards.loops.owner, ClaudeLoops),
+  automations: card(planCards.loops.owner, ChatGPTTasks),
   goal: card(planCards.goal.owner, Goal),
   plan: card(planCards.plan.owner, Plan),
   usage: card("session.usage-breakdown", SessionUsageBreakdown),

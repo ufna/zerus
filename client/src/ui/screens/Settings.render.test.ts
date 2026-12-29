@@ -637,7 +637,7 @@ it("finds disabled features, their options and exact destinations under restrict
     find(".extension-setting [role=switch]").click();
     await vi.waitFor(() => expect(find(".extension-setting")).toBeNull());
     expect(extensionEnabled("overview.machines")).toBe(true);
-    type(find(".set-sidebar input"), "Claude loops in the side panel");
+    type(find(".set-sidebar input"), "Scheduled tasks in the side panel");
     find(".set-result").click();
     await vi.waitFor(() => expect(find("[data-found]")?.dataset.setting).toBe("session.claude-loops"));
   } finally { await setExtensionEnabled("overview.machines", true); }

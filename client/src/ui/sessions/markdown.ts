@@ -2,6 +2,7 @@ import { parseActivityReference } from "./activity-reference";
 import { createSignal } from "solid-js";
 import type { Lexer as MarkedLexer, MarkedOptions, Token, Tokens } from "marked";
 import { fenceUnfencedDiffs } from "./unfenced-diff";
+import { attachment, GENUI, type Attachment } from "./genui";
 
 // Agent replies follow CommonMark plus the GFM tables, strikethrough and task
 // lists agents write (Qt rendered them through a CommonMark parser). The
@@ -13,6 +14,7 @@ import { fenceUnfencedDiffs } from "./unfenced-diff";
 
 export type Inline =
   | { kind: "text" | "code"; text: string }
+  | { kind: "genui"; card: Attachment; text: string }
   | { kind: "br" }
   | { kind: "bold" | "em" | "del"; children: Inline[] }
   | { kind: "external" | "file" | "session"; href: string; children: Inline[] };
@@ -68,12 +70,12 @@ function pushText(out: Inline[], text: string) {
 // token before Markdown can unescape Windows paths or format the filename.
 // Code spans and fenced examples are consumed by the ordinary lexer.
 const VISUALIZE = "\ue200visualize\ue202";
-const visualizeExtension: MarkedOptions["extensions"] = {
+const codexExtensions: MarkedOptions["extensions"] = {
   renderers: {}, childTokens: {},
-  startInline: [source => source.indexOf(VISUALIZE)],
+  startInline: [source => source.indexOf(VISUALIZE), source => source.indexOf(GENUI)],
   inline: [source => {
-    const raw = /^\ue200visualize\ue202[^\ue200\ue201\r\n]*\ue201?/.exec(source)?.[0];
-    if (raw) return { type: "visualize", raw };
+    const match = /^\ue200(visualize|genui)\ue202[^\ue200\ue201\r\n]*\ue201?/.exec(source);
+    if (match) return { type: match[1], raw: match[0] };
   }],
 };
 
@@ -114,6 +116,10 @@ function codeLink(text: string): string | undefined {
 function inlines(tokens: Token[] | undefined, out: Inline[] = [], inLink = false): Inline[] {
   for (const token of tokens ?? []) {
     switch (token.type) {
+      case "genui":
+        if (inLink || !token.raw.endsWith("\ue201")) pushText(out, token.raw);
+        else out.push({ kind: "genui", card: attachment(token.raw), text: token.raw });
+        break;
       case "visualize": {
         const link = !inLink && visualizeLink(token.raw);
         if (link) out.push(link);
@@ -207,7 +213,7 @@ export function parseMarkdown(text: string, lexer: typeof MarkedLexer): Markdown
   parsing = lexer;
   // A pasted unified diff reads as one code block, not bullets and prose (zerus-jj9jp).
   try {
-    const extensions = text.includes(VISUALIZE) ? visualizeExtension : undefined;
+    const extensions = text.includes("\ue200") ? codexExtensions : undefined;
     return blocks(lexer.lex(fenceUnfencedDiffs(text), { gfm: true, breaks: false, extensions }), 0);
   } finally { parsing = undefined; }
 }
@@ -242,4 +248,25 @@ export function markdownTree(text: string): MarkdownBlock[] {
   cache.set(text, tree);
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return tree;
+}
+
+/** Reuse the displayed tree so code samples and link labels never create panel jobs. */
+export function automationIds(text: string): Set<string> {
+  const found = new Set<string>();
+  function visit(parts: Inline[]) {
+    for (const part of parts) {
+      if (part.kind === "genui" && part.card.kind === "automation") found.add(part.card.id);
+      if ("children" in part) visit(part.children);
+    }
+  }
+  function walk(blocks: MarkdownBlock[]) {
+    for (const block of blocks) {
+      if ("inline" in block) visit(block.inline);
+      else if (block.kind === "quote") walk(block.blocks);
+      else if (block.kind === "list") block.items.forEach(item => walk(item.blocks));
+      else if (block.kind === "table") [block.header, ...block.rows].forEach(row => row.forEach(visit));
+    }
+  }
+  if (text.includes(GENUI)) walk(markdownTree(text));
+  return found;
 }

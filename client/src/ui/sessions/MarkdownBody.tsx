@@ -8,6 +8,7 @@ import { markdownReady, markdownTree, type Inline, type MarkdownBlock } from "./
 import { openExternal, openSessionFile } from "./sessionFiles";
 import type { Session } from "./types";
 import { HighlightQuery, SearchHighlight } from "./SearchHighlight";
+import { AgentAttachment } from "./AgentAttachment";
 
 // Inline Markdown stays text except its links: HTTP(S) uses the system
 // opener, and local/file references open the session's File reference dialog.
@@ -20,6 +21,7 @@ function inlines(parts: Inline[], session?: () => Session | undefined, query = "
   const text = (value: string) => nested ? marked(value, query) : referenceText(value, s => marked(s, query));
   return parts.map((part): JSX.Element => {
     switch (part.kind) {
+      case "genui": return <AgentAttachment card={part.card} raw={part.text} query={query} />;
       case "text": return text(part.text);
       case "code": return <code>{text(part.text)}</code>;
       case "br": return <br />;

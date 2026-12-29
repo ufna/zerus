@@ -11,7 +11,8 @@ export type LayoutKind = "launchers" | "plan";
 // always available. Package positions are fixed host slots, never IDs
 // supplied by a manifest.
 const builtinCards = {
-  loops: { label: () => tr("Claude loops"), icon: "clock", owner: "session.claude-loops" },
+  // Keep the original position and switch in saved layouts and portable profiles.
+  loops: { label: () => tr("Scheduled tasks"), icon: "clock", owner: "session.claude-loops" },
   main: { label: () => tr("Main agent"), icon: "bot", owner: null },
   goal: { label: () => tr("Goal"), icon: "circle-dot", owner: "session.goal" },
   plan: { label: () => tr("Tasks"), icon: "list-todo", owner: "session.plan" },

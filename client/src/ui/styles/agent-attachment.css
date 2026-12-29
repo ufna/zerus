@@ -1,0 +1,53 @@
+@layer components {
+  .agent-attachment {
+    --task-color: var(--activity-agent, var(--z-color-info));
+    display: block; width: fit-content; max-width: 100%; container-name: task-card;
+    color: var(--z-color-text); background: var(--z-color-code-bg); border: 1px solid var(--z-color-border);
+    border-radius: 8px; overflow-wrap: anywhere; white-space: normal; font-size: .96em; font-style: normal;
+  }
+  .agent-attachment:not(:first-child) { margin-top: 8px; }
+  .agent-attachment:is(.expanded, [data-status]) { width: min(100%, 520px); container-type: inline-size; }
+  .agent-attachment.in-panel { width: 100%; font-size: 1em; container-type: inline-size; }
+  .agent-attachment[data-status="scheduled"] { --task-color: var(--activity-user, var(--z-color-accent)); }
+  .agent-attachment[data-status="paused"] { --task-color: var(--activity-review, var(--z-color-warn)); }
+  .agent-attachment:is([data-status="completed"], [data-status="unknown"]) { --task-color: var(--z-color-muted); }
+  .agent-attachment-summary {
+    width: 100%; display: flex; align-items: center; gap: 9px; padding: 6px 10px; text-align: left;
+    font-weight: 550; line-height: 1.45; color: inherit; border-radius: 7px; overflow-wrap: anywhere; white-space: normal;
+  }
+  .agent-attachment-summary:hover, .agent-attachment-visit:hover { background: var(--z-color-hover); }
+  .agent-attachment-summary > svg, .agent-attachment-icon { flex: none; }
+  .agent-attachment-icon { color: var(--task-color); display: grid; place-items: center; }
+  .agent-attachment[data-status] > .agent-attachment-summary { padding: 10px 12px; gap: 11px; }
+  .agent-attachment[data-status] .agent-attachment-icon {
+    width: 34px; height: 34px; border-radius: 9px; background: color-mix(in srgb, currentColor 11%, transparent);
+  }
+  .agent-attachment-chevron { color: var(--z-color-muted); }
+  .agent-attachment-summary[aria-expanded="true"] > .agent-attachment-chevron { rotate: 90deg; }
+  .agent-attachment-body { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  .agent-attachment-title { grid-column: 1; }
+  .agent-attachment-meta {
+    grid-column: 1; color: var(--z-color-muted); font-weight: 400; font-size: var(--fs-sm);
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-variant-numeric: tabular-nums;
+  }
+  .agent-attachment-status { color: var(--task-color); font-weight: 550; font-size: var(--fs-sm); grid-area: 1 / 2 / 3; align-self: center; }
+  .agent-attachment-details {
+    display: grid; gap: 6px; margin: 0 10px; border-top: 1px solid var(--z-color-border); padding: 9px 0;
+    color: var(--z-color-muted); font-size: var(--fs-sm); font-weight: 400; line-height: 1.5;
+  }
+  .agent-attachment-id { display: flex; align-items: center; gap: 6px; }
+  .agent-attachment-details code {
+    background: none; padding: 0; font: inherit; font-family: var(--z-font-mono); color: var(--z-color-text);
+    min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text;
+  }
+  .agent-attachment-visit {
+    display: flex; gap: 5px; align-items: center; color: var(--z-color-accent); padding: 4px 10px 6px;
+    width: 100%; text-align: left; font-size: var(--fs-sm); border-radius: 0 0 7px 7px;
+  }
+  @container task-card (max-width: 400px) {
+    .agent-attachment[data-status] > .agent-attachment-summary { padding: 8px; gap: 8px; }
+    .agent-attachment[data-status] .agent-attachment-icon { width: 26px; height: 26px; }
+    .agent-attachment-body { grid-template-columns: minmax(0, 1fr); }
+    .agent-attachment-status { grid-area: auto; }
+  }
+}
