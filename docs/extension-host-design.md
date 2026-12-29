@@ -241,12 +241,18 @@ supervisors. Each action selects a slot and needs its own native decision.
 A read-only observer can never fill either slot. The guest uses three
 requests for review, revision and a final check. The host knows only
 which slot can answer the current request. The operator still shares
-the comments and checks the actual revision.
+the comments and checks the actual revision. With the optional
+[text snapshot](resident-services.md#send-a-text-snapshot) grant, the
+operator can include the exact comment bytes in a reviewed message.
+The host checks the selection at confirmation and sends one immutable
+copy. It knows nothing about the document's meaning. Only the original
+recipient gets this input. Sharing a Git note in a repository can expose
+the text to other readers of that repository.
 
-Before adding remote execution, repeat a different workflow against
-the same host and test an explicit handoff of the work itself. Identify
-the exact artifact that a person wants to share and bind it to one
-recipient. A status sample, message receipt or numeric reply cannot prove
+Before adding remote execution, test how the recipient can
+identify the actual work being discussed when the working tree changes.
+A text snapshot identifies the selected bytes independently of a checkout.
+It cannot bind a later edit or approval to a particular version of the work. A status sample, message receipt or numeric reply cannot prove
 which revision was reviewed. Keep role names, retry limits, task state and
 the choice of next participant in guests.
 
@@ -263,6 +269,7 @@ clients demonstrate a shared need.
 | --- | --- | --- |
 | Trial | Observe a session | Explicit read scope, selected conversation and run, redacted state, cursor and gap signal. No transcript by default. |
 | Linux trial | Observe a set | `session.observe.set/1` adds up to three read-only runs within a total of four. It never grants delivery. |
+| Linux trial | Include text selected by a person | [`session.send.text.review/1`](resident-services.md#send-a-text-snapshot) requires reply. It carries one bounded UTF-8 copy in the confirmed send. No guest file access. |
 | Linux trial | Select one destination | [`session.send.secondary.review/1`](resident-services.md#choose-between-two-recipients) adds a separate second recipient. Both launches must remain current. |
 | Linux trial | Receive a result | [`session.reply/1`](resident-services.md#receive-one-reply-to-a-reviewed-message) binds one code to a submitted request and the original local agent process tree. |
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |

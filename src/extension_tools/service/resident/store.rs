@@ -59,6 +59,16 @@ fn connect(root: &Path) -> Result<Store> {
 fn journal(entry: &Entry, review: &super::Review) -> Result<Vec<u8>> {
     match &entry.launch {
         Some(launch) => serde_json::to_vec(&(review, launch)),
+        // Bind the selected content and complete delivery without copying a
+        // document into the service store. Older journal bytes stay identical.
+        None if entry.snapshot().is_some() => serde_json::to_vec(&(
+            review,
+            (
+                &entry.pair,
+                entry.reply_launch().ok_or("store")?,
+                entry.snapshot(),
+            ),
+        )),
         None if entry.pair.is_some() => serde_json::to_vec(&(review, &entry.pair)),
         None if entry.grants.reply => {
             serde_json::to_vec(&(review, entry.reply_launch().ok_or("store")?))

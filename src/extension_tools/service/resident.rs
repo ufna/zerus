@@ -20,6 +20,7 @@ mod follow;
 mod interrupt;
 mod reply;
 pub(super) use reply::respond;
+mod snapshot;
 mod start;
 mod store;
 #[cfg(test)]
@@ -30,7 +31,7 @@ use store::Store;
 
 /// Only the original helper with a confirmed and durably reserved proposal
 /// can enter the native extension writer.
-pub(crate) struct Admission(Vec<(Target, u8, Option<String>)>, Option<String>);
+pub(crate) struct Admission(Vec<(Target, u8, Option<String>)>, Option<reply::Binding>);
 
 impl Admission {
     // Keep the sampled context with the original writer, including while
@@ -51,11 +52,15 @@ impl Admission {
                 .observers()
                 .map(|(target, status)| (target.clone(), status, None)),
         );
-        Self(context, entry.reply_launch().map(str::to_owned))
+        Self(context, entry.reply_binding.clone())
     }
 
     pub(crate) fn reply_launch(&self) -> Option<&str> {
-        self.1.as_deref()
+        self.1.as_ref().map(|b| b.launch.as_str())
+    }
+
+    pub(crate) fn delivery_sha256(&self) -> Option<&str> {
+        Some(&self.1.as_ref()?.snapshot.as_ref()?.delivery)
     }
 
     pub(crate) fn observers(&self) -> &[(Target, u8, Option<String>)] {
@@ -86,6 +91,12 @@ struct Grants {
         skip_serializing_if = "std::ops::Not::not"
     )]
     reply: bool,
+    #[serde(
+        rename = "session.send.text.review/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    snapshot: bool,
     #[serde(
         rename = "session.send.secondary.review/1",
         default,
@@ -135,7 +146,7 @@ struct Grants {
 impl Grants {
     fn valid(&self) -> bool {
         self.observe
-            && (self.secondary.is_none() || self.reply)
+            && ((!self.snapshot && self.secondary.is_none()) || self.reply)
             && (!self.reply || (self.review && !self.start && !self.interrupt))
             && self.watch.as_ref().is_none_or(|targets| {
                 !self.start
@@ -234,6 +245,12 @@ enum Outcome {
 #[serde(deny_unknown_fields)]
 struct Receipt {
     #[serde(
+        rename = "snapshotSha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    snapshot_sha256: Option<String>,
+    #[serde(
         default,
         deserialize_with = "protocol::recipient",
         skip_serializing_if = "Option::is_none"
@@ -302,6 +319,14 @@ enum Request {
     Act {
         pin: Pin,
         id: u32,
+    },
+    Snapshot {
+        #[serde(deserialize_with = "named")]
+        pin: Pin,
+        #[serde(deserialize_with = "named")]
+        review: Review,
+        #[serde(deserialize_with = "named")]
+        document: zerus_client_core::send::snapshot::Document,
     },
     Approve {
         pin: Pin,
@@ -379,6 +404,7 @@ impl Entry {
             || !self.grants.valid()
             || !watch::valid(self)
             || !reply::valid(self)
+            || !snapshot::valid(self)
             || !interrupt::valid(self)
             || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
@@ -463,6 +489,9 @@ impl Entry {
             "pending":self.pending,"admitted":self.admitted,"last":self.last});
         if self.grants.reply {
             view["reply"] = json!(true);
+            if self.grants.snapshot {
+                view["snapshot"] = json!(true);
+            }
             if let Some(response) = &self.response {
                 view["replyCode"] = json!(response.code);
             }
@@ -720,6 +749,17 @@ fn send_with_confirmation(
     confirm: impl Fn() -> Result<()>,
     reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
 ) -> Result<()> {
+    send_checked(store, s, review, None, confirm, reconcile)
+}
+
+fn send_checked(
+    store: &mut Store,
+    s: &Entry,
+    review: Review,
+    snapshot: Option<snapshot::Prepared>,
+    confirm: impl Fn() -> Result<()>,
+    reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
+) -> Result<()> {
     check_send(store, s, &review)?;
     if s.primary_status() != 1 || s.sample_others() != s.observations || !s.current_launch() {
         // A mismatch observed by the approval helper consumes a set
@@ -729,13 +769,14 @@ fn send_with_confirmation(
         }
         return Err("target");
     }
-    deliver(store, s, review, confirm, reconcile)
+    deliver(store, s, review, snapshot, confirm, reconcile)
 }
 
 fn deliver(
     store: &mut Store,
     s: &Entry,
     review: Review,
+    snapshot: Option<snapshot::Prepared>,
     confirm: impl Fn() -> Result<()>,
     reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
 ) -> Result<()> {
@@ -743,6 +784,11 @@ fn deliver(
     // through terminal input. No database lock is held during delivery.
     let mut next = s.clone();
     next.admitted = true;
+    let message = if let Some(prepared) = snapshot {
+        prepared.bind(&mut next)?
+    } else {
+        review.text
+    };
     confirm()?;
     if !store.running(s) {
         return Err("stale");
@@ -754,14 +800,14 @@ fn deliver(
     if !watch::current(store, &next) {
         return finish(store, &next, Outcome::Refused, false).map_err(|_| "unknown");
     }
-    let permit = Admission::for_entry(s);
+    let permit = Admission::for_entry(&next);
     let sent = match &review.interrupt {
         Some(turn) => native::interrupt(&permit, &s.target, review.token, turn),
         None => native::submit(
             &permit,
             s.destination(review.recipient)?,
             review.token,
-            &review.text,
+            &message,
         ),
     };
     match sent {
@@ -812,6 +858,10 @@ fn finish_with_session(
         next.reply_binding = None;
     }
     next.last = Some(Receipt {
+        snapshot_sha256: s
+            .snapshot()
+            .map(|proof| proof.document.clone())
+            .filter(|_| outcome == Outcome::Accepted),
         recipient: s.slot(),
         token,
         outcome,
@@ -858,7 +908,13 @@ fn outcome(store: &Store, s: &Entry) -> Result<Outcome> {
         Some(false)
             if match &p.interrupt {
                 Some(turn) => native::interrupted(&s.target, p.token, turn),
-                None => native::submitted(s.destination(p.recipient)?, p.token, &p.text),
+                None => {
+                    let target = s.destination(p.recipient)?;
+                    match s.snapshot() {
+                        Some(proof) => native::submitted_snapshot(target, p.token, &proof.delivery),
+                        None => native::submitted(target, p.token, &p.text),
+                    }
+                }
             } =>
         {
             Ok(Outcome::Accepted)
@@ -885,6 +941,7 @@ fn settle(store: &mut Store, s: &Entry) -> Result<()> {
 fn update(store: &mut Store, request: Request) -> Result<()> {
     let pin = match &request {
         Request::Act { pin, .. }
+        | Request::Snapshot { pin, .. }
         | Request::Approve { pin, .. }
         | Request::Interrupt { pin, .. }
         | Request::Start { pin, .. }
@@ -928,6 +985,9 @@ fn update(store: &mut Store, request: Request) -> Result<()> {
         Request::Follow { review, .. } => follow::approve(store, &s, review),
         Request::Start { review, .. } => start::approve(store, &s, review, &lease),
         Request::Approve { review, .. } => approve(store, &s, review),
+        Request::Snapshot {
+            review, document, ..
+        } => snapshot::approve(store, &s, review, document),
         Request::Interrupt { review, .. } => interrupt::approve(store, &s, review),
         Request::Reject { .. } if !s.admitted => finish(store, &s, Outcome::Refused, false),
         Request::Act { id, .. } if s.pending.is_none() && !s.fault && s.output.offers(id) => {
@@ -964,6 +1024,7 @@ pub(super) fn request() -> Result<Value> {
     let approving = matches!(
         req,
         Request::Approve { .. }
+            | Request::Snapshot { .. }
             | Request::Start { .. }
             | Request::Follow { .. }
             | Request::Interrupt { .. }

@@ -1,4 +1,5 @@
-import { For, Show, createEffect, createMemo, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { copyText } from "../../bridge";
 import { residents, residentViewIsCurrent, type ResidentChange, type Resident } from "../../extensions/resident";
 import { sessionResidents } from "../../extensions/residentWorkspace";
 import { tr, uiLanguage } from "../../i18n";
@@ -99,6 +100,26 @@ function WorktreeFields(props: { folder: string; branch: string; base?: string }
   </>;
 }
 
+function SentText(props: { sha256: string }) {
+  const [copied, setCopied] = createSignal<boolean>();
+  const copy = async () => {
+    try {
+      await copyText(props.sha256);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return <details onToggle={() => setCopied(undefined)}>
+    <summary>{tr("Sent text checksum")}</summary>
+    <code dir="ltr">{props.sha256}</code>
+    <button type="button" class="btn small" onClick={copy} aria-live="polite">
+      {copied() ? tr("Copied") : tr("Copy SHA-256")}
+    </button>
+    <Show when={copied() === false}><p role="alert">{tr("The clipboard is unavailable")}</p></Show>
+  </details>;
+}
+
 function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boolean }) {
   // Each card is keyed by its snapshot. Neither a late click nor a render
   // during native confirmation can substitute another target or proposal.
@@ -112,10 +133,14 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
   const launch = active?.creation ?? item.last;
   const approval: ResidentChange = { op: interrupt ? "interrupt" : start ? "start" : "approve" };
   const historical = !residentViewIsCurrent(item);
+  const [documentError, setDocumentError] = createSignal(false);
   let mounted = true;
   const can = (action: ResidentChange) => residents.can(item, view, action);
-  const change = (action: ResidentChange) =>
-    void residents.change(item, view, action, () => mounted && !pageHidden() && props.visible());
+  const change = async (action: ResidentChange) => {
+    setDocumentError(false);
+    const result = await residents.change(item, view, action, () => mounted && !pageHidden() && props.visible());
+    if (mounted && result === "document") setDocumentError(true);
+  };
   onCleanup(() => { mounted = false; });
   return <article class="resident-card" aria-label={item.id}>
     <header>
@@ -164,6 +189,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
         <Show when={item.last?.interrupt}>{marker => <> {tr("Turn started")} <bdi>{turnStart(marker())}</bdi></>}</Show>
       </p>
     }</Show>
+    <Show when={item.last?.snapshotSha256}>{sha => <SentText sha256={sha()} />}</Show>
     <Show when={launch?.worktree}>{tree => <>
       <dl class="resident-worktree"><WorktreeFields {...tree()} /></dl>
       <p>{!item.enabled && launch?.outcome === "accepted"
@@ -217,7 +243,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
             <dl><div><dt>{tr("Recipient")}</dt><dd><bdi>{recipient.target.name}</bdi></dd></div></dl>
           </Show>
           <bdi>{pending().text}</bdi>
-          <Show when={item.reply}>
+          <Show when={item.reply && (!item.snapshot || item.admitted)}>
             <p>{tr("The recipient can return one numeric code to this extension. No conversation text is shared.")}</p>
           </Show>
           <Show when={active && !item.admitted}>
@@ -252,13 +278,22 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
               : item.watch?.some(row => row.status === "offline") ? tr("Sending is unavailable while an observed session is offline.")
               : item.secondary && (item.status !== "idle" || item.secondary.status !== "idle")
               ? tr("Sending is available when both sessions are ready.")
+              : item.status === "idle" && item.snapshot
+              ? tr("You can include text from one UTF-8 file up to 1,024 bytes. The text may stay in session history. The extension gets only a numeric reply.")
               : item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
               : tr("Sending is available when the session is ready.")}</p>
           </Show>
-          <div class="resident-actions">
+          <Show when={documentError()}>
+            <p role="alert" class="resident-warning">{tr("The file changed or could not be used. Choose a nonempty UTF-8 text file up to 1,024 bytes.")}</p>
+          </Show>
+          <div class="resident-actions" classList={{ "resident-file-actions": item.snapshot }}>
             <button type="button" class="btn primary" disabled={!can(approval)}
               onClick={() => change(approval)}>{interrupt ? tr("Review and interrupt…")
                 : start ? tr("Review and start…") : tr("Review and send…")}</button>
+            <Show when={item.snapshot}>
+              <button type="button" class="btn" disabled={!can({ op: "snapshot" })}
+                onClick={() => change({ op: "snapshot" })}>{tr("Send with text file…")}</button>
+            </Show>
             <button type="button" class="btn" disabled={!can({ op: "reject" })}
               onClick={() => change({ op: "reject" })}>{tr("Reject")}</button>
           </div>

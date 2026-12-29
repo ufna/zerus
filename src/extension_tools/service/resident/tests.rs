@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-const BYTES: &[u8] = b"fixture never executes";
+pub(super) const BYTES: &[u8] = b"fixture never executes";
 
 fn initial() -> Entry {
     let view = json!({"title":"Sample","rows":[],"actions":[]});
@@ -20,6 +20,7 @@ fn initial() -> Entry {
         },
         pair: None,
         grants: Grants {
+            snapshot: false,
             secondary: None,
             reply: false,
             watch: None,
@@ -51,7 +52,7 @@ fn initial() -> Entry {
     }
 }
 
-fn open(path: &Path) -> Store {
+pub(super) fn open(path: &Path) -> Store {
     Store::open(path).unwrap().unwrap()
 }
 
@@ -145,6 +146,7 @@ fn valid_text_needs_a_current_grant_and_a_known_previous_result() {
     assert_eq!(propose(&mut s, "Review"), Err("grant"));
     s.grants.review = true;
     s.last = Some(Receipt {
+        snapshot_sha256: None,
         recipient: None,
         interrupt: None,
         worktree: None,
@@ -240,6 +242,7 @@ fn followed(message: Option<follow::Message>) -> Entry {
     entry.target = initial().target;
     entry.target.name = format!("codex/project/service-{token}");
     entry.last = Some(Receipt {
+        snapshot_sha256: None,
         recipient: None,
         interrupt: None,
         worktree: None,
@@ -510,6 +513,7 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
     waiting.launch = None;
     waiting.admitted = false;
     waiting.last = Some(Receipt {
+        snapshot_sha256: None,
         recipient: None,
         interrupt: None,
         worktree: None,
@@ -819,4 +823,4 @@ fn replies_need_a_reviewed_message_and_its_original_accepted_journal_row() {
     }
 }
 
-mod recipients;
+pub(super) mod recipients;

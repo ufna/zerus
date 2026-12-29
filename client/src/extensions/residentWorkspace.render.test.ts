@@ -3,6 +3,7 @@ import * as core from "@tauri-apps/api/core";
 import { createComponent, createRoot, createSignal, type Component } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
+import * as bridge from "../bridge";
 import * as i18n from "../i18n";
 import * as ui from "../store/ui";
 import * as visibility from "../store/visibility";
@@ -213,6 +214,117 @@ it("separates the possible recipients, observers, previous reply and exact next 
   expect(tab.querySelector(".resident-review dd")?.textContent).toBe(pair.secondary.target.name);
   expect(tab.querySelector(".resident-card > p bdi")?.textContent).toBe(target.name);
   expect(button("Review and send…")).toBeUndefined();
+});
+
+const snapshotButton = () => button("Send with text file…");
+const snapshotSha256 = "ab".repeat(32);
+
+it("allows only a granted message snapshot and a digest on an accepted delivery", () => {
+  const parse = (patch: object) => residentEntries({ entries: [{ ...item, ...patch }] })[0];
+  const service = { snapshot: true, reply: true };
+  const last = { ...sent, snapshotSha256 };
+  expect(parse({ ...service, last, pending: ask })).toMatchObject({ ...service, last, pending: ask });
+  for (const snapshot of [null, undefined, false, 1, "true", {}]) {
+    expect(() => parse({ reply: true, snapshot })).toThrow();
+  }
+  for (const digest of [null, undefined, 0, "0".repeat(63), "A".repeat(64), "z".repeat(64), "a".repeat(65)]) {
+    expect(() => parse({ ...service, last: { ...sent, snapshotSha256: digest } })).toThrow();
+  }
+  for (const invalid of [
+    { snapshot: true }, { snapshot: true, reply: false }, { ...service, pending: launch },
+    { ...service, pending: interruption }, { ...service, ...ready }, { last }, { reply: true, last },
+    { ...service, snapshotSha256 }, { ...service, pending: { ...ask, snapshotSha256 } },
+    { ...service, last: { ...last, outcome: "refused" } }, { ...service, last: { ...last, outcome: "unknown" } },
+    { ...service, last: { ...last, text: "hidden" } }, { ...service, pending: { ...ask, path: "/example" } },
+    { ...service, last: { ...launched, snapshotSha256 } }, { ...service, last: { ...interrupted, snapshotSha256 } },
+  ]) expect(() => parse(invalid)).toThrow();
+});
+
+it("requests native selection with a pin and token, then offers the exact previous text digest", async () => {
+  const service = { ...pair, snapshot: true } as const;
+  const native = setup().mockResolvedValue(reply({ ...service, pending: askSecond }));
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  const tab = mount(ResidentTab);
+  await settle();
+  expect(tab.querySelector(".resident-review dd")?.textContent).toBe(pair.secondary.target.name);
+  expect(tab.querySelector(".resident-review")?.textContent).toContain("one UTF-8 file up to 1,024 bytes");
+  expect(snapshotButton()?.disabled).toBe(false);
+  const last = { ...sent, token: ask.token, recipient: "secondary", snapshotSha256 } as const;
+  const pending = { token: sent.token, text: ask.text.replace(ask.token, sent.token), recipient: "primary" } as const;
+  native.mockClear().mockResolvedValue(reply({ ...service, last, pending, replyCode: 1 }));
+  snapshotButton()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "snapshot", pin, token: ask.token },
+  });
+  expect(tab.querySelector(".resident-review dd")?.textContent).toBe(target.name);
+  expect(tab.querySelector(".resident-card > p bdi")?.textContent).toBe(pair.secondary.target.name);
+  expect(tab.querySelector("details code")?.textContent).toBe(snapshotSha256);
+  expect(tab.querySelector(".resident-view")?.textContent).not.toContain(snapshotSha256);
+  const copy = vi.spyOn(bridge, "copyText").mockResolvedValue();
+  button("Copy SHA-256")!.click();
+  await settle();
+  expect(copy).toHaveBeenCalledExactlyOnceWith(snapshotSha256);
+  expect(button("Copied")).toBeTruthy();
+  copy.mockRejectedValueOnce(new Error());
+  button("Copied")!.click();
+  await settle();
+  expect(tab.querySelector("[role=alert]")?.textContent).toContain("The clipboard is unavailable");
+  native.mockClear();
+  button("Review and send…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "approve", pin, token: pending.token },
+  });
+});
+
+it("hides ungranted, stale and admitted file actions and blocks them for unavailable sessions", async () => {
+  const native = setup().mockResolvedValue(reply({ ...pair, pending: askSecond }));
+  mount(ResidentScreen);
+  await settle();
+  expect(snapshotButton()).toBeUndefined();
+  expect(residents.can(residents.entries()[0], residents.entries()[0].page, { op: "snapshot" })).toBe(false);
+  const service = { ...pair, snapshot: true, pending: askSecond } as const;
+  for (const patch of [
+    { status: "busy" }, { secondary: watch(1, "offline") }, { watch: [watch(2, "offline")] },
+  ] satisfies Partial<Resident>[]) {
+    native.mockResolvedValue(reply({ ...service, ...patch }));
+    await residents.refresh();
+    expect(snapshotButton()?.disabled).toBe(true);
+  }
+  native.mockResolvedValue(reply(service));
+  await residents.refresh();
+  native.mockClear().mockResolvedValue(reply({ ...service, admitted: true }));
+  void residents.refresh();
+  snapshotButton()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  expect(snapshotButton()).toBeUndefined();
+});
+
+it("refreshes after a changed file or cancellation and never retries an uncertain send", async () => {
+  vi.useFakeTimers();
+  const service = { reply: true, snapshot: true, pending: ask } as const;
+  const native = setup().mockResolvedValue(reply(service));
+  const screen = mount(ResidentScreen);
+  await settle();
+  for (const reason of ["document", "cancelled"]) {
+    native.mockClear().mockRejectedValueOnce(reason);
+    snapshotButton()!.click();
+    await settle();
+    expect(native.mock.calls.map(call => call[1])).toEqual([
+      { request: { op: "snapshot", pin, token: ask.token } }, { request: { op: "list" } },
+    ]);
+    expect(screen.querySelector("[role=alert]")?.textContent?.includes("file changed") ?? false).toBe(reason === "document");
+    expect(snapshotButton()?.disabled).toBe(false);
+  }
+  native.mockClear().mockRejectedValueOnce("unknown");
+  snapshotButton()!.click();
+  await settle();
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(native).toHaveBeenCalledTimes(1);
+  expect(screen.querySelector("[role=alert]")?.textContent).toContain("The result is unknown");
+  expect(snapshotButton()?.disabled).toBe(true);
 });
 
 it("requires both recipients ready and every observer online, including on a late click", async () => {

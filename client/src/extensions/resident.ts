@@ -14,7 +14,10 @@ const statuses = [...liveStatuses, "waiting", "paused", "fault"] as const;
 type Status = typeof statuses[number];
 type Observation = { target: Target; status: Status };
 type Recipient = "primary" | "secondary";
-type Receipt = { outcome: "accepted" | "refused" | "unknown"; token: string; recipient?: Recipient; start?: true; session?: string; worktree?: Worktree; interrupt?: string };
+type Receipt = {
+  outcome: "accepted" | "refused" | "unknown"; token: string; recipient?: Recipient; snapshotSha256?: string;
+  start?: true; session?: string; worktree?: Worktree; interrupt?: string;
+};
 type Follow = { state: "waiting"; message?: true } | { state: "ready"; target: Target; message?: true }
   | { state: "active"; message?: true; creation?: Receipt };
 export interface Resident {
@@ -27,6 +30,7 @@ export interface Resident {
   secondary?: Observation;
   watch?: Observation[];
   reply?: true;
+  snapshot?: true;
   replyCode?: number;
   page: Surface;
   tab: Surface;
@@ -35,7 +39,7 @@ export interface Resident {
   last: Receipt | null;
   follow?: Follow;
 }
-type ReviewOp = "approve" | "start" | "follow" | "interrupt";
+type ReviewOp = "approve" | "snapshot" | "start" | "follow" | "interrupt";
 export type ResidentChange = { op: "act"; id: number } | { op: ReviewOp | "reject" | "revoke" };
 type Request = { op: "list" } | { op: "act"; pin: Pin; id: number } |
   { op: ReviewOp; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
@@ -63,7 +67,9 @@ function checkMessageScope({ target, pending, last, ...entry }: Resident) {
   const fields = "secondary" in entry ? 3 : 2;
   if (["follow", "start", "interrupt", "worktree"].some(key => key in entry)
     || ("secondary" in entry && entry.reply !== true)
-    || (pending && Object.keys(pending).length !== fields) || (last && Object.keys(last).length !== fields)
+    || ("snapshot" in entry && (entry.snapshot !== true || entry.reply !== true))
+    || (pending && Object.keys(pending).length !== fields)
+    || (last && Object.keys(last).length !== fields + Number("snapshotSha256" in last))
     || Object.keys(target).length !== 4 || !target.name.startsWith("codex/")) throw Error("invalid");
 }
 
@@ -172,11 +178,17 @@ function proposal(pending: Resident["pending"], source: string, dual: boolean): 
   return { token, text, start: plan };
 }
 
-function receipt(last: Resident["last"], dual = false): Resident["last"] {
+function receipt(last: Resident["last"], dual = false, snapshot = false): Resident["last"] {
   if (last === null) return null;
   const { token, outcome } = last;
   if (Array.isArray(last) || !uuid(token) || !["accepted", "refused", "unknown"].includes(outcome)) throw Error("invalid");
   const recipient = recipientFields(last, dual);
+  if ("snapshotSha256" in last) {
+    const { snapshotSha256 } = last;
+    if (!snapshot || outcome !== "accepted" || typeof snapshotSha256 !== "string"
+      || !/^[0-9a-f]{64}$/.test(snapshotSha256)) throw Error("invalid");
+    return { token, outcome, ...recipient, snapshotSha256 };
+  }
   if ("interrupt" in last) {
     if (Object.keys(last).length !== 3) throw Error("invalid");
     return { token, outcome, interrupt: turnMarker(last.interrupt) };
@@ -246,8 +258,8 @@ export function residentEntries(value: unknown): Resident[] {
       || ((pending?.interrupt || last?.interrupt) && ("follow" in entry || !target.name.startsWith("codex/")))
       || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))) throw Error("invalid");
     const dual = "secondary" in entry;
-    if ("recipient" in entry) throw Error("invalid");
-    if (dual || "watch" in entry || "reply" in entry) checkMessageScope(entry);
+    if ("recipient" in entry || "snapshotSha256" in entry) throw Error("invalid");
+    if (dual || "watch" in entry || "reply" in entry || "snapshot" in entry) checkMessageScope(entry);
     seen.add(pin.generation);
     return {
       id, sha256, enabled, status, admitted,
@@ -255,7 +267,8 @@ export function residentEntries(value: unknown): Resident[] {
       target: exactTarget(target),
       ...serviceViews(page, tab),
       pending: proposal(pending, target.name, dual),
-      last: receipt(last, dual),
+      last: receipt(last, dual, entry.snapshot),
+      ...(entry.snapshot && { snapshot: entry.snapshot }),
       ...("follow" in entry && { follow: followState(entry) }),
       ...observations(entry),
       ...(("reply" in entry || "replyCode" in entry) && replyState(entry)),
@@ -281,9 +294,11 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   if (pending?.interrupt) return status === "busy" && change.op === "interrupt"
     ? { op: "interrupt", pin, token: pending.token } : undefined;
   if (pending && status === "idle" && (!item.secondary || item.secondary.status === "idle")
-    && !item.watch?.some(row => row.status !== "idle" && row.status !== "busy")
-    && change.op === (pending.start ? "start" : "approve"))
-    return { op: change.op, pin, token: pending.token };
+    && !item.watch?.some(row => row.status !== "idle" && row.status !== "busy")) {
+    if (change.op === (pending.start ? "start" : "approve")) return { op: change.op, pin, token: pending.token };
+    if (!pending.start && item.snapshot && item.reply && change.op === "snapshot")
+      return { op: "snapshot", pin, token: pending.token };
+  }
   if (change.op === "act" && !pending && view.actions.some(a => a.id === change.id))
     return { op: "act", pin, id: change.id };
 }
@@ -344,6 +359,12 @@ function createResidents(available: () => boolean, send: (request: Request) => P
       if (available() && generation === epoch) apply(result);
     } catch (reason) {
       // Never replay an operation, even after an uncertain IPC result.
+      // Document errors happen before admission. Keep the error on this
+      // proposal only and refresh its pin before allowing a new selection.
+      if (request.op === "snapshot" && reason === "document") {
+        cancelled = true;
+        return "document";
+      }
       cancelled = reason === "cancelled";
       if (available() && generation === epoch && !cancelled)
         setIssue(reason === "stale" || reason === "busy" || reason === "invalid" ? reason : "unknown");

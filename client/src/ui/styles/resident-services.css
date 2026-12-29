@@ -49,7 +49,10 @@
   .resident-actions .btn { max-width: 100%; height: auto; min-height: 30px; white-space: normal; }
   .resident-actions bdi { min-width: 0; }
   .resident-body .resident-warning { background: var(--z-color-warn-bg); color: var(--z-list-tone-attention); padding: 10px 12px; border-radius: var(--z-radius-md); }
-  .resident-review { border-color: var(--z-color-accent); }
+  .resident-review { border-color: var(--z-color-accent); container-type: inline-size; }
+  @container (width < 32em) {
+    .resident-file-actions .btn { flex: 1 1 100%; min-height: 34px; }
+  }
   .resident-review dl div, .resident-worktree div { display: flex; flex-wrap: wrap; gap: 2px 12px; }
   .resident-review dt, .resident-worktree dt { flex: 1 1 12em; }
   .resident-review dd, .resident-worktree dd { flex: 2 1 15em; min-width: 0; margin: 0; user-select: text; }
@@ -57,4 +60,5 @@
   .resident-review bdi, .resident-view bdi, .resident-worktree bdi { white-space: pre-wrap; }
   .resident-card summary { cursor: pointer; }
   .resident-card code { display: block; margin-top: 6px; user-select: text; }
+  .resident-card details code + button { margin-top: 6px; }
 }
