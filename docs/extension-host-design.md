@@ -194,8 +194,15 @@ A second [reviewed operation](resident-services.md#follow-the-created-conversati
 can move the single observation to the exact original run of that creation.
 The guest receives a status event, never a session handle. The transfer
 removes both effect grants. No guest can request an arbitrary target.
-Selecting another folder, leasing a checkout, sending to the new run and
-stopping a turn remain separate design and qualification work.
+The [worktree placement option](resident-services.md#start-in-a-separate-worktree)
+uses the same guest and start intent. The installation selects a generated
+sibling. One native decision covers checkout and launch. The host checks
+the original reservation and installation lease at every owned Git step,
+then holds the owner records, directory, links and new ref through spawn.
+Only the original helper executes these operations. Recovery reads both
+receipts and cannot repeat either operation. The extension cannot pick a
+folder or branch, remove files or transfer ownership. Independent folder
+leases, sending to the new run and stopping a turn still need qualification.
 
 ### Operations to prove
 
@@ -211,6 +218,7 @@ clients demonstrate a shared need.
 | Trial | Observe a session | Explicit read scope, selected conversation and run, redacted state, cursor and gap signal. No transcript by default. |
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |
 | Linux trial | Start a session | `session.start.review/1` permits a reviewed blank local Codex in the source folder and account. The host shows the observed session name or an unresolved outcome. |
+| Linux trial | Separate checkout | `session.worktree.review/1` requires start and binds every proposal to the source commit and generated sibling. Revocation keeps both folder and branch. |
 | Linux trial | Follow a creation | `session.follow.review/1` requires a separate native decision, original launch allocation and confirmed conversation. One-way, status only. |
 | Later | Stop a turn | Separate confirmation for that run and turn. Record acknowledgement and observed exit separately. Never infer that its processes have exited. |
 | Later | Use a working folder | Explicit lease bound to verified checkout ownership and lifetime. Release does not imply removal. Keep drafts and existing worktree protections. |

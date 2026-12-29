@@ -23,6 +23,7 @@ fn initial() -> Entry {
             review: true,
             start: false,
             follow: false,
+            worktree: false,
         },
         enabled: true,
         epoch: "initial".into(),
@@ -132,6 +133,7 @@ fn valid_text_needs_a_current_grant_and_a_known_previous_result() {
     assert_eq!(propose(&mut s, "Review"), Err("grant"));
     s.grants.review = true;
     s.last = Some(Receipt {
+        worktree: None,
         start: false,
         session: None,
         token: Uuid::new_v4(),
@@ -188,6 +190,7 @@ fn a_start_requires_its_own_reservation_even_with_both_grants() {
         folder: dir.path().to_str().unwrap().into(),
         tag: format!("service-{token}"),
         account: "native-codex".into(),
+        worktree: None,
         directory: crate::state::live_checkout::DirectoryId::capture(dir.path())
             .unwrap()
             .unwrap(),
@@ -224,6 +227,7 @@ fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
     entry.target = initial().target;
     entry.target.name = format!("codex/project/service-{token}");
     entry.last = Some(Receipt {
+        worktree: None,
         token,
         outcome: Outcome::Accepted,
         start: true,
@@ -283,6 +287,7 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
         folder: dir.path().to_str().unwrap().into(),
         account: "native-codex".into(),
         tag: format!("service-{token}"),
+        worktree: None,
         directory: crate::state::live_checkout::DirectoryId::capture(dir.path())
             .unwrap()
             .unwrap(),
@@ -302,6 +307,7 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
     waiting.launch = None;
     waiting.admitted = false;
     waiting.last = Some(Receipt {
+        worktree: None,
         token,
         start: true,
         session: Some(name),
@@ -321,4 +327,75 @@ fn follow_is_optional_and_a_candidate_needs_the_current_creation_receipt() {
     assert!(waiting.follow.is_none());
     assert_eq!(waiting.target, entry.target);
     assert!(waiting.validate().is_ok());
+}
+
+#[test]
+fn separate_placement_needs_the_reviewed_git_details_and_a_distinct_request() {
+    let mut entry = initial();
+    entry.grants.worktree = true;
+    assert_eq!(entry.validate(), Err("store"));
+    entry.grants.start = true;
+    propose(&mut entry, "Review code").unwrap();
+    let token = entry.pending.as_ref().unwrap().token;
+    let branch = format!("work-{:.8}", token.to_string());
+    let dir = json!({"device":1,"inode":2,"birth":null});
+    let source = "/home/example/repo";
+    let tree = json!({"folder":format!("{source}-{branch}"),"branch":branch,"common":format!("{source}/.git"),
+        "base":"a".repeat(40),"parentDirectory":dir,"commonDirectory":dir});
+    let mut plan = json!({"folder":source,"tag":format!("service-{token}"),"directory":dir,
+                         "account":"native-codex","worktree":tree});
+    entry.pending.as_mut().unwrap().start = Some(serde_json::from_value(plan.clone()).unwrap());
+    assert_eq!(entry.validate(), Ok(()));
+    let mut mismatch = entry.clone();
+    mismatch.grants.worktree = false;
+    assert_eq!(mismatch.validate(), Err("store"));
+    let mut shared = entry.clone();
+    shared
+        .pending
+        .as_mut()
+        .unwrap()
+        .start
+        .as_mut()
+        .unwrap()
+        .worktree = None;
+    assert_eq!(shared.validate(), Err("store"));
+    for (field, invalid) in [
+        ("folder", "/home/example/alternate"),
+        ("branch", "main"),
+        ("base", "HEAD"),
+        ("common", "relative"),
+    ] {
+        plan["worktree"] = tree.clone();
+        plan["worktree"][field] = json!(invalid);
+        mismatch = entry.clone();
+        mismatch.pending.as_mut().unwrap().start =
+            Some(serde_json::from_value(plan.clone()).unwrap());
+        assert_eq!(mismatch.validate(), Err("store"));
+    }
+
+    entry.admitted = true;
+    let id = Uuid::new_v4();
+    for request in [id, token, Uuid::nil(), Uuid::new_v4()] {
+        entry.launch =
+            Some(serde_json::from_value(json!({"id":id,"worktree":request,"until":1})).unwrap());
+        assert_eq!(
+            entry.validate().is_ok(),
+            request != id && request != token && !request.is_nil()
+        );
+    }
+    entry.launch = Some(serde_json::from_value(json!({"id":id,"until":1})).unwrap());
+    assert_eq!(entry.validate(), Err("store"));
+}
+
+#[test]
+fn old_installations_keep_shared_folder_placement_and_unchanged_bytes() {
+    let grants = json!({"session.observe/1":true,"session.send.review/1":false,
+                        "session.start.review/1":true,"session.follow.review/1":true});
+    let decoded: Grants = serde_json::from_value(grants.clone()).unwrap();
+    assert!(!decoded.worktree);
+    assert_eq!(serde_json::to_value(decoded).unwrap(), grants);
+    let launch = json!({"id":Uuid::new_v4(),"until":1});
+    let decoded: start::Launch = serde_json::from_value(launch.clone()).unwrap();
+    assert!(decoded.worktree.is_none());
+    assert_eq!(serde_json::to_value(decoded).unwrap(), launch);
 }

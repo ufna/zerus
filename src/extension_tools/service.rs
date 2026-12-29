@@ -123,7 +123,7 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
             "apiVersion":1,"kind":"resident","supported":SUPPORTED,"guest":"zerus_step_v1",
             "scope":"one local Codex run","maxServices":4,"grantReview":"native desktop only",
             "operations":["install","list","act","reject","revoke","retire"],
-            "requestBytes":8192,"responseBytes":65536,
+            "requestBytes":8192,"responseBytes":163840,
             "install":{"op":"install","id":"shift.desk","module":"shift.wasm","sha256":"<sha256>",
                 "target":{"name":"<local session>","sessionId":"<uuid>","runId":"<uuid>","conversationId":"<uuid>"},
                 "grants":{"session.observe/1":true,"session.send.review/1":true}},
@@ -131,6 +131,9 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
                 "intent":{"kind":"start","text":"Purpose for the reviewer only"},
                 "review":"Desktop confirmation for one blank local Codex in the source folder and account",
                 "result":"Receipt only. No initial message or access to the new session."},
+            "worktree":{"grant":"session.worktree.review/1","default":false,"requires":"session.start.review/1",
+                "placement":"All start intents use a new managed sibling worktree at the reviewed source HEAD. Requires a local Git root.",
+                "review":"Desktop confirmation before creating the branch or folder. Revoke never removes them."},
             "follow":{"grant":"session.follow.review/1","default":false,"requires":"session.start.review/1",
                 "review":"Desktop only. Replace the source with its last verified creation. Observe only.",
                 "event":{"kind":5,"value":{"1":"idle","2":"busy","3":"offline"}},
@@ -146,7 +149,7 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
     if SUPPORTED {
         let reply = resident::request().and_then(|v| {
             let text = v.to_string();
-            if text.len() >= 65536 {
+            if text.len() >= 160 * 1024 {
                 Err("size")
             } else {
                 Ok(text)

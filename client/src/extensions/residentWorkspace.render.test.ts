@@ -24,6 +24,9 @@ const pin = { generation: uuid(4), revision: 1 };
 const proposal = { token: uuid(5), text: "zerus://session?example" };
 const start = { folder: "/example/project", account: "example-account", tag: `service-${proposal.token}` };
 const launch = { token: proposal.token, text: "Review <img src=x> in another session", start };
+const worktree = { folder: "/example/project-work-12345675", branch: "work-12345675" };
+const plan = { ...worktree, base: "ab".repeat(20) };
+const separate = { ...launch, start: { ...start, worktree: plan } };
 const created = { name: `codex/example/${start.tag}`, sessionId: uuid(6), runId: uuid(7), conversationId: uuid(8) };
 const launched = { token: launch.token, outcome: "accepted", start: true, session: created.name } as const;
 const ready = { last: launched, follow: { state: "ready", target: created } } as const;
@@ -240,6 +243,90 @@ it("reviews a separate empty Codex session and never sends its purpose, folder o
   expect(screen.textContent).toContain(session);
   expect(screen.textContent).not.toContain("delivery");
   expect(screen.querySelector("aside")).toBeNull();
+});
+
+it("reviews a generated worktree before starting, keeping the native path and commit out of IPC requests", async () => {
+  const native = setup().mockResolvedValue(reply({ pending: separate }));
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  const tab = mount(ResidentTab);
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  const review = tab.querySelector("aside")!;
+  expect(review.textContent).toContain("Start Codex in a new worktree");
+  expect(review.textContent).toContain("Uncommitted changes stay in the source folder");
+  expect(review.textContent).toContain("does not grant the extension access");
+  expect(review.textContent).toContain("Git may run checkout hooks and filters");
+  expect(review.textContent).toContain("folder and branch may remain");
+  expect(review.textContent).not.toContain("Both sessions can change the same files");
+  expect(review.querySelector("a, img")).toBeNull();
+  expect([...review.querySelectorAll("dd")].map(d => d.textContent))
+    .toEqual([launch.text, target.name, start.account, start.folder, plan.folder, plan.branch, plan.base, start.tag]);
+  expect(button("Review and send…")).toBeUndefined();
+  const submit = button("Review and start…")!;
+  native.mockClear().mockResolvedValue(reply({ last: { ...launched, worktree } }));
+  submit.click();
+  submit.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "start", pin, token: launch.token },
+  });
+  expect(tab.querySelector("aside")).toBeNull();
+  expect(tab.textContent).toContain("Codex session started.");
+  expect(tab.textContent).toContain("Revoking access keeps the worktree and branch");
+  expect(tab.textContent).toContain(worktree.folder);
+  expect(tab.textContent).not.toContain(plan.base);
+});
+
+it("keeps the worktree visible during review of a follow, after an uncertain launch and on revocation", async () => {
+  const native = setup().mockResolvedValue(reply({ ...ready, last: { ...launched, worktree } }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(switchButton()?.disabled).toBe(false);
+  expect(screen.querySelector(".resident-worktree")?.textContent).toContain(worktree.folder);
+  native.mockResolvedValue(reply({ pending: separate, admitted: true }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Checking launch status");
+  expect(screen.textContent).toContain(plan.folder);
+  expect(button("Review and start…")).toBeUndefined();
+  const last = { start: true, token: launch.token, outcome: "unknown", worktree } as const;
+  native.mockResolvedValue(reply({ last }));
+  await residents.refresh();
+  expect(screen.textContent).toContain("could not confirm the launch");
+  expect(screen.textContent).toContain("folder and branch may still exist");
+  expect(screen.textContent).toContain("Worktree location");
+  expect(screen.textContent).not.toContain("New worktree");
+  expect([...screen.querySelectorAll(".resident-worktree dd")].map(d => d.textContent))
+    .toEqual([worktree.folder, worktree.branch]);
+  expect(button("Advance")).toBeUndefined();
+  expect(button("Review and start…")).toBeUndefined();
+  native.mockClear().mockResolvedValue(reply({ last, enabled: false, status: "fault" }));
+  button("Revoke access…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "revoke", pin } });
+  expect(screen.textContent).toContain(worktree.folder);
+  expect(screen.querySelector("article button")).toBeNull();
+});
+
+it("requires a token-bound worktree, canonical paths and a full commit without falling back to a shared folder", () => {
+  const entry = (tree: unknown) => ({ entries: [{ ...item, pending: { ...launch, start: { ...start, worktree: tree } } }] });
+  const longer = { ...plan, base: "ab".repeat(32) };
+  expect(residentEntries(entry(longer))[0].pending?.start?.worktree).toEqual(longer);
+  for (const invalid of [
+    null, undefined, true, [], {}, worktree,
+    ...["main", "cd".repeat(19), "A".repeat(40), "0".repeat(40), "0".repeat(64), "f".repeat(41), "a".repeat(65), "c".repeat(40) + "\n"]
+      .map(base => ({ ...plan, base })),
+    ...[start.folder, "/another/project-work-12345675", "/example/../project-work-12345675", plan.folder + "/"]
+      .map(folder => ({ ...plan, folder })),
+    { ...plan, branch: "work-12345676" },
+  ]) expect(() => residentEntries(entry(invalid))).toThrow();
+  for (const patch of [
+    { worktree: null }, { worktree: {} }, { start: undefined }, { token: uuid(6) },
+    { worktree: { ...worktree, folder: "/-work-12345675" } },
+    { worktree: { ...worktree, folder: "/../example-work-12345675" } },
+    { worktree: { ...worktree, branch: "main" } },
+  ]) expect(() => residentEntries({ entries: [{ ...item, last: { ...launched, worktree, ...patch } }] })).toThrow();
+  for (const patch of [{}, { start: true }, { start: true, outcome: "refused" }])
+    expect(() => residentEntries({ entries: [{ ...item, last: { token: launch.token, outcome: "accepted", worktree, ...patch } }] })).toThrow();
 });
 
 it("separates declined, pending and unknown launches from message delivery", async () => {

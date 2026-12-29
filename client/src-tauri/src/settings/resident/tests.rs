@@ -80,6 +80,19 @@ fn starter() -> Value {
     source
 }
 
+fn worktree_starter() -> Value {
+    let mut source = starter();
+    source["pending"]["start"]["worktree"] = json!({
+        "folder": "/work/50% complete-work-aaaaaaaa",
+        "branch": "work-aaaaaaaa",
+        "base": "b".repeat(40),
+        "common": "/private/repository.git",
+        "commonDirectory": { "device": u64::MAX, "inode": (1_u64 << 53) + 1, "birth": null },
+        "parentDirectory": { "device": 7, "inode": u64::MAX - 2, "birth": [9, 999_999_998] }
+    });
+    source
+}
+
 #[test]
 fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
     for bad in [
@@ -93,6 +106,7 @@ fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
         json!({"op":"start","pin":pin(),"token":TOKEN,"start":starter()["pending"]["start"]}),
         json!({"op":"start","pin":pin(),"token":TOKEN,"confirmed":true}),
         json!({"op":"start","pin":pin(),"token":TOKEN,"folder":"/another"}),
+        json!({"op":"start","pin":pin(),"token":TOKEN,"worktree":worktree_starter()["pending"]["start"]["worktree"]}),
         json!({"op":"follow","pin":pin(),"token":TOKEN,"review":{}}),
         json!({"op":"follow","pin":pin(),"token":TOKEN,"confirmed":true}),
         json!({"op":"follow","pin":pin(),"token":TOKEN,"created":ready()["follow"]["target"]}),
@@ -261,6 +275,165 @@ fn starting_uses_a_separate_native_review_and_the_exact_directory_never_leaves_n
             }}),
         ]
     );
+}
+
+#[test]
+fn worktree_review_keeps_private_evidence_native_and_submits_the_exact_plan_once() {
+    for len in [40, 64] {
+        let mut source = worktree_starter();
+        let commit = "b".repeat(len);
+        source["pending"]["start"]["worktree"]["base"] = json!(commit);
+        let rendered = serde_json::to_value(list(&source).unwrap()).unwrap();
+        let public = &rendered["entries"][0]["pending"]["start"];
+        assert!(public.get("directory").is_none());
+        assert_eq!(
+            public["worktree"],
+            json!({
+                "folder":"/work/50% complete-work-aaaaaaaa","branch":"work-aaaaaaaa","base":commit
+            })
+        );
+        let mut calls = vec![];
+        let result = execute(
+            start(),
+            |wire| {
+                let call = invocation(&wire)?;
+                let sent = serde_json::from_slice::<Value>(&call.stdin.unwrap()).unwrap();
+                calls.push(sent);
+                if calls.len() == 1 {
+                    return list(&source);
+                }
+                assert_eq!(call.timeout, Duration::from_secs(420));
+                Err("unknown")
+            },
+            |service, proposal| {
+                let dialog = dialog_body(service, proposal);
+                for value in [
+                    "Source folder: /work/50%% complete\n",
+                    "New worktree: /work/50%% complete-work-aaaaaaaa",
+                    "Branch: work-aaaaaaaa",
+                    &format!("Base commit: {commit}"),
+                    "Uncommitted changes stay in the source folder",
+                    "checkout hooks and filters",
+                    "folder and branch may remain",
+                    "Revoking access will not remove them",
+                    "does not grant the extension access",
+                ] {
+                    assert!(dialog.contains(value), "{dialog}");
+                }
+                assert!(!dialog.contains("change the same files"));
+                assert!(!dialog.contains("/private/repository.git"));
+                Ok(true)
+            },
+        );
+        assert_eq!(result.err(), Some("unknown"));
+        assert_eq!(
+            calls,
+            [
+                json!({"op":"list"}),
+                json!({"op":"start","pin":pin(),"review":{
+                    "id":source["id"], "sha256":source["sha256"], "target":source["target"],
+                    "token":TOKEN, "text":source["pending"]["text"],"start":source["pending"]["start"]
+                }}),
+            ]
+        );
+    }
+}
+
+#[test]
+fn cancelling_checkout_does_not_authorize_creation_or_a_shared_folder_launch() {
+    let result = execute(
+        start(),
+        |wire| {
+            assert_eq!(wire, json!({"op":"list"}));
+            list(&worktree_starter())
+        },
+        |_, _| Ok(false),
+    );
+    assert_eq!(result.err(), Some("cancelled"));
+}
+
+#[test]
+fn worktree_requires_the_original_sibling_commit_and_named_directory_records() {
+    for (field, bad) in [
+        ("folder", json!("/other/source-work-aaaaaaaa")),
+        ("folder", json!("/work/50% complete-work-aaaabbbb")),
+        ("branch", json!("work-bbbbbbbb")),
+        ("base", json!("HEAD")),
+        ("base", json!("a".repeat(41))),
+        ("base", json!("A".repeat(64))),
+        ("base", json!("0".repeat(40))),
+        ("base", json!("x".repeat(40))),
+        ("common", json!("relative.git")),
+        ("common", json!("/repo/../secret")),
+        ("common", json!("/repo\n/secret")),
+        ("commonDirectory", json!([1, 2, null])),
+        (
+            "commonDirectory",
+            json!({"device":1,"inode":-1,"birth":null}),
+        ),
+        ("parentDirectory", json!({"device":1,"inode":2})),
+        (
+            "parentDirectory",
+            json!({"device":1,"inode":2,"birth":[0,1_000_000_000]}),
+        ),
+        ("extra", json!(true)),
+    ] {
+        let mut source = worktree_starter();
+        source["pending"]["start"]["worktree"][field] = bad;
+        assert!(list(&source).is_err(), "{field}");
+    }
+    let mut source = worktree_starter();
+    let tree = source["pending"]["start"]["worktree"].take();
+    assert!(list(&source).is_err());
+    source["pending"]["start"]["worktree"] = json!([
+        tree["folder"],
+        tree["branch"],
+        tree["base"],
+        tree["common"],
+        tree["commonDirectory"],
+        tree["parentDirectory"]
+    ]);
+    assert!(list(&source).is_err());
+    source["pending"]["start"]["worktree"] = tree;
+    source["pending"]["start"]["folder"] = json!("/");
+    source["pending"]["start"]["worktree"]["folder"] = json!("/-work-aaaaaaaa");
+    assert!(list(&source).is_err());
+}
+
+#[test]
+fn only_accepted_and_unknown_launch_receipts_can_retain_a_generated_worktree() {
+    let mut item = ready();
+    item["last"]["worktree"] = json!({"folder":"/project-work-aaaaaaaa","branch":"work-aaaaaaaa"});
+    assert_eq!(
+        serde_json::to_value(list(&item).unwrap()).unwrap()["entries"][0],
+        item
+    );
+    item.as_object_mut().unwrap().remove("follow");
+    item["last"].as_object_mut().unwrap().remove("session");
+    assert!(list(&item).is_err());
+    item["last"]["outcome"] = json!("unknown");
+    assert_eq!(
+        serde_json::to_value(list(&item).unwrap()).unwrap()["entries"][0],
+        item
+    );
+    for (path, bad) in [
+        ("/last/outcome", json!("refused")),
+        ("/last/token", json!("bbbbbbbb-aaaa-4aaa-8aaa-aaaaaaaaaaaa")),
+        ("/last/worktree", Value::Null),
+        (
+            "/last/worktree",
+            json!(["/project-work-aaaaaaaa", "work-aaaaaaaa"]),
+        ),
+        ("/last/worktree/branch", json!("work-bbbbbbbb")),
+        ("/last/worktree/folder", json!("/../project-work-aaaaaaaa")),
+        ("/last/worktree/folder", json!("/-work-aaaaaaaa")),
+    ] {
+        let mut invalid = item.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(list(&invalid).is_err(), "{path}");
+    }
+    item["last"].as_object_mut().unwrap().remove("start");
+    assert!(list(&item).is_err());
 }
 
 #[test]
