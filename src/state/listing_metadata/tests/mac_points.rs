@@ -21,9 +21,17 @@ fn live_record() -> Value {
 }
 
 fn publish(root: &Path, work: &mut Option<repair::Background>) -> coverage::Cut {
-    let until = Instant::now() + Duration::from_secs(10);
+    let mut until = Instant::now() + Duration::from_secs(10);
+    let mut cold = work.is_none();
     loop {
         let stats = repair::background_for(root, store::Index::Certified, work).unwrap();
+        // Darwin can report the fixture's initial renames directory after
+        // registration. The replacement stream needs its own real marker.
+        // Allow this once during setup, never on a warm publication.
+        if cold && stats.started == Some(accounting::Started::Census(accounting::CensusReason::FeedRestart)) {
+            until += changes::Changes::TEST_DELIVERY;
+            cold = false;
+        }
         if let Some(cut) = stats.published_cut {
             assert!(Store::read_listing(root, store::Index::Certified)
                 .unwrap()

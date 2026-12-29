@@ -71,10 +71,26 @@ done
 | 4 | 12,091 | 5,451 | 4,540 | 190 |
 | 5 | 10,187 | 7,245 | 3,750 | 290 |
 | 6 | 5,010 | 5,036 | 2,140 | 160 |
-| Median | 7,918 | 5,320 | 2,810 | 175 |
+| 7 | 3,346 | 2,995 | 1,850 | 130 |
+| 8 | 1,046 | 1,063 | 370 | 70 |
+| 9 | 5,868 | 5,877 | 1,870 | 130 |
+| 10 | 7,120 | 7,139 | 2,620 | 240 |
+| 11 | 5,704 | 5,669 | 2,100 | 160 |
+| 12 | 6,398 | 6,441 | 2,160 | 260 |
+| Median | 6,133 | 5,560 | 2,150 | 160 |
 
-Worker CPU fell in all six pairs. The candidate took longer in pairs
-1 and 6. Even eight sessions could take seconds to certify.
+Worker CPU fell in all twelve pairs. The candidate was ready first in
+six. The first six pairs had median wall times of 7,918 and 5,320 ms.
+In the next six the medians were 5,786 and 5,773 ms. Even eight
+sessions could take seconds to certify.
+
+The native tests also showed that the stream sometimes reported the
+creation of the fixture's initial `renames` directory after registration.
+The worker required a new stream and marker as for any other control
+change. A single cold restart could consume the test's ten-second
+setup window before the scenario began. The fixture now allows one
+additional marker window only on an observed cold feed restart. It
+still requires the exact published cut. Warm reads get no such extension.
 
 Two concurrent `session-start.py` runs each used 10,000 saved sessions.
 Both recorded a stream start and a feed restart during startup. The
