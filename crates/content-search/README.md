@@ -74,13 +74,20 @@ A census retains its native directory iterators and at most one deferred path
 between slices, under a private discovery lease. Interrupted/changing censuses
 never prove absence; a crash drops the handles and starts an incomplete pass.
 The worker coalesces directory changes for one second after reaching the end
-of a walk in the same namespaces. It prepares the staged headers before
+of a walk in the same namespaces, or ten seconds with more than 500 paths
+and history still pending. It prepares the staged headers before
 processing history. Already queued sources can advance during this interval
 even if the walk saw concurrent changes. Each source still needs its own
 fresh binding and transcript checks. Only a complete, current census can
 prune missing paths or establish catalog readiness. An unchanged path updates
 only its census marker. History reads use a 32 KiB buffer under the 2 MiB
 read cap, charging prefetched bytes but advancing only past consumed input.
+
+During that ten-second interval the worker yields for twice the time spent
+on each history page, between 1 and 80 ms, after releasing the transaction.
+Discovery, header preparation and foreground queries keep their own budgets.
+Repeated visits skip unchanged source and coverage updates. Saved positions
+advance in place to avoid rewriting the primary key indexes during replay.
 
 The persisted queue and message cursors survive independently. An older decoder's
 refusals are revisited in indexed batches of at most 32. `unknown_metadata` means
