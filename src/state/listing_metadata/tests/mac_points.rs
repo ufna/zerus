@@ -213,11 +213,8 @@ fn live_versions_survive_a_staging_failure_and_reject_late_changes() {
     }
 }
 
-#[test]
-fn large_delayed_burst_preserves_the_cut_but_never_skips_a_changed_tail() {
-    let dir = fixture();
-    let root = dir.path().canonicalize().unwrap();
-    drop(Store::open(&root).unwrap());
+fn burst_keys(root: &Path) -> Vec<Key> {
+    drop(Store::open(root).unwrap());
     let mut keys = Vec::new();
     for i in 0..40 {
         let name = format!("codex/example/burst-{i}");
@@ -226,9 +223,96 @@ fn large_delayed_burst_preserves_the_cut_but_never_skips_a_changed_tail() {
             "activity":"idle","session_id":uuid::Uuid::new_v4(),"run_id":uuid::Uuid::new_v4(),
             "conversation_id":uuid::Uuid::new_v4()});
         storage::atomic(&path, &row.to_string()).unwrap();
-        keys.push(Key::at(&root, &path).unwrap());
+        keys.push(Key::at(root, &path).unwrap());
     }
     keys.sort_by(|a, b| a.0.cmp(&b.0));
+    keys
+}
+
+#[test]
+fn roster_retry_rechecks_delayed_keys_before_copying_the_generation() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let keys = burst_keys(&root);
+    let mut work = None;
+    let cut = publish(&root, &mut work);
+    let step = |work: &mut _| repair::background_for(&root, store::Index::Certified, work).unwrap();
+    fs::write(root.join("unrelated-cache"), b"cache").unwrap();
+    assert!(step(&mut work).continuing);
+    work.as_mut().unwrap().exhaust_marker_page();
+    assert!(step(&mut work).continuing);
+
+    // The marker is behind a full page of duplicates. The first page
+    // has one distinct key and the second exceeds the point limit.
+    for key in keys[..1].iter().cycle().take(256)
+        .chain(keys.iter().cycle().take(257))
+    {
+        work.as_ref().unwrap().deliver_key(key);
+    }
+    let mut counts = accounting::Accounting::new();
+    for _ in 0..2 {
+        let checked = step(&mut work);
+        assert_eq!(checked.started, None);
+        assert!(checked.continuing && !checked.complete && checked.published_cut.is_none());
+        assert_eq!(checked.entries, 256);
+        assert!(checked.seed_bytes > 0);
+        counts.record(&checked);
+    }
+    let counts = json!(counts);
+    assert_eq!(counts["rechecks"]["roster"], 2);
+    assert_eq!(counts["rechecks"]["redrain"], 1);
+    assert_eq!(counts["rechecks"]["matched"], 2);
+    let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+    assert_eq!(reader.active_cut().unwrap().unwrap(), cut);
+    drop(reader);
+    // The event still in the queue must be processed, even for the same key.
+    let last = &keys[256 % keys.len()];
+    fs::remove_file(root.join(&last.0)).unwrap();
+    let next = publish(&root, &mut work);
+    assert!(next.generation > cut.generation);
+    let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+    assert_eq!(reader.db.query_row(
+        "SELECT count(*) FROM snapshots WHERE generation=?1 AND source=?2",
+        params![next.generation, last.0], |row| row.get::<_, i64>(0),
+    ).unwrap(), 0);
+}
+
+#[test]
+fn burst_on_admission_uses_one_check_and_rejects_a_missing_tail() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let keys = burst_keys(&root);
+    let mut work = None;
+    let cut = publish(&root, &mut work);
+    for missing in [false, true] {
+        let worker = work.as_mut().unwrap();
+        worker.await_points(0);
+        if missing {
+            fs::remove_file(root.join(&keys.last().unwrap().0)).unwrap();
+        }
+        for key in &keys {
+            worker.deliver_key(key);
+        }
+        let step = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+        assert!(step.continuing && step.started.is_none() && step.published_cut.is_none());
+        let check = step.recheck.unwrap();
+        assert!(check.admission);
+        assert_eq!(check.keys, keys.len() as u64);
+        assert_eq!(check.matched, !missing);
+    }
+    // A failed check must retain the page for ordinary repair, without
+    // spending another comparison slice on the same hints.
+    let step = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+    assert!(step.recheck.is_none() && step.started.is_some());
+    let next = step.published_cut.unwrap_or_else(|| publish(&root, &mut work));
+    assert!(next.generation > cut.generation);
+}
+
+#[test]
+fn large_delayed_burst_preserves_the_cut_but_never_skips_a_changed_tail() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let keys = burst_keys(&root);
     let mut work = None;
     let cut = publish(&root, &mut work);
     for key in &keys {

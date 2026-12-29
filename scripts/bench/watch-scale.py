@@ -113,8 +113,9 @@ def last_counter_record(path, prefix, *, cut=None):
 def listing_work(report):
     # Older workers expose only the aggregate feed_restart census count.
     work = dict(censuses=report["censuses"], clones=report["clones"], cloned_rows=report["cloned_rows"])
-    if "feed_restarts" in report:
-        work["feed_restarts"] = report["feed_restarts"]
+    for key in ("feed_restarts", "rechecks"):
+        if key in report:
+            work[key] = report[key]
     return work
 
 

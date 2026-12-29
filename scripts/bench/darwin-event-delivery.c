@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -69,27 +70,43 @@ int main(void) {
     FSEventStreamSetDispatchQueue(stream, queue);
     if (!FSEventStreamStart(stream)) return 2;
     usleep(300000);
-    puts("submit_ms,first_ms,second_ms");
+    int q = kqueue(), fd = open(".", O_EVTONLY | O_CLOEXEC);
+    if (q < 0 || fd < 0) return 2;
+    struct kevent item;
+    EV_SET(&item, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE, 0, NULL);
+    if (kevent(q, &item, 1, NULL, 0, NULL)) return 2;
+    const struct timespec poll = {0, 0};
+    puts("submit_ms,first_ms,second_ms,directory_ms");
     int result = 0;
     for (unsigned i = 0; i < 2 * pairs; i += 2) {
+        // Clear the previous pair's second write. A directory event may
+        // describe creation of pending, the rename or both. It has no path.
+        if (kevent(q, NULL, 0, &item, 1, &poll) < 0) return 2;
         uint64_t start = now();
         signal_file(i);
+        int ready = kevent(q, NULL, 0, &item, 1, &poll);
+        if (ready < 0 || (ready && (item.flags & EV_ERROR))) return 2;
+        double directory = ready && (item.fflags & NOTE_WRITE) ? (now() - start) / 1e6 : -1.;
         FSEventStreamFlushSync(stream);
         signal_file(i + 1);
         FSEventStreamFlushSync(stream);
         uint64_t submitted = now();
         while ((!arrived[i] || !arrived[i + 1]) && !lost && now() - start < 8000000000ULL)
             usleep(3000);
-        if (lost || !arrived[i] || !arrived[i + 1]) {
+        uint64_t first = arrived[i], second = arrived[i + 1];
+        printf("%.2f,%.2f,%.2f,%.2f\n", (submitted - start) / 1e6,
+               first ? (first - start) / 1e6 : -1., second ? (second - start) / 1e6 : -1.,
+               directory);
+        fflush(stdout);
+        if (lost || !first || !second) {
             fputs(lost ? "Native stream lost events\n" : "Delivery timed out\n", stderr);
             result = 1;
             break;
         }
-        printf("%.1f,%.1f,%.1f\n", (submitted - start) / 1e6,
-               (arrived[i] - start) / 1e6, (arrived[i + 1] - start) / 1e6);
-        fflush(stdout);
         usleep(50000);
     }
+    close(fd);
+    close(q);
     FSEventStreamStop(stream);
     FSEventStreamInvalidate(stream);
     FSEventStreamRelease(stream);

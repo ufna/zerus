@@ -3,23 +3,36 @@
 use super::*;
 
 #[cfg(target_os = "macos")]
-impl Background {
-    pub(super) fn check_burst(&mut self) -> anyhow::Result<Option<Stats>> {
-        let (Some(pending), Some(cut), Some(changes)) =
-            (&mut self.prepared, &self.covered_cut, &mut self.changes)
-        else {
-            return Ok(None);
-        };
-        let batch = &pending.batch;
-        if self.storage != store::Index::Certified
-            || pending.checked_burst
-            || pending.pass != PointPass::Initial
+impl Prepared {
+    pub(super) fn needs_recheck(&self, membership: &Option<MembershipCheck>) -> bool {
+        let batch = &self.batch;
+        if self.checked_burst
+            || self.synced.is_some()
+            || self.pass == PointPass::Restage
+            || self.inputs.bytes != 0
             || batch.restart
-            || batch.keys.len() <= point::PROOF_ROWS as usize
-            || pending.inputs.bytes != 0
+            || batch.keys.is_empty()
+            || batch.keys.len() > STEP_ENTRIES
         {
-            return Ok(None);
+            return false;
         }
+        // A small page normally gets a point update. On the final roster
+        // drain an outstanding marker would force a generation copy even
+        // for one repeated key. Never spend this wait on an ordinary launch.
+        batch.keys.len() > point::PROOF_ROWS as usize
+            || (self.pass == PointPass::Redrain
+                && !batch.caught_up
+                && matches!(membership, Some(MembershipCheck::Verified { .. })))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Background {
+    pub(super) fn check_burst(&mut self, admission: bool) -> anyhow::Result<Stats> {
+        let pending = self.prepared.as_mut().expect("prepared native page");
+        let batch = &pending.batch;
+        let cut = self.covered_cut.as_ref().expect("active publication");
+        let changes = self.changes.as_mut().expect("active native feed");
         // One separate read slice outside the writer gate. On any failure
         // the complete original input goes through normal repair next time.
         pending.checked_burst = true;
@@ -31,22 +44,24 @@ impl Background {
         let idle = IdlePublication::observe(&self.root, now);
         // Up to 256 fresh reads can span more than one 50 ms point
         // preparation window. Stop within one native polling interval.
-        if unchanged(
-            &self.root,
-            cut,
-            &batch.keys,
-            &mut stats,
-            now + Duration::from_millis(160),
-        )
-        .unwrap_or(false)
-        {
+        let until = now + Duration::from_millis(160);
+        let matched = unchanged(&self.root, cut, &batch.keys, &mut stats, until).unwrap_or(false);
+        stats.recheck = Some(accounting::Recheck {
+            keys: batch.keys.len() as u64,
+            roster: self.membership.is_some(),
+            redrain: pending.pass == PointPass::Redrain,
+            admission,
+            matched,
+            expired: !matched && Instant::now() >= until,
+        });
+        if matched {
             stats.entries = batch.entries;
             self.prepared = None;
             // No publication here. Leave the marker and all new callbacks
             // for the next drain, including later events for the same keys.
             changes.wait_for_rechecked_page(idle.as_ref())?;
         }
-        Ok(Some(stats))
+        Ok(stats)
     }
 }
 

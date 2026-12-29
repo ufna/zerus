@@ -247,6 +247,8 @@ pub(in crate::state) struct Stats {
     pub cloned_rows: usize,
     pub(super) started: Option<Started>,
     pub(super) feed_restart: Option<FeedRestart>,
+    #[cfg(target_os = "macos")]
+    pub(super) recheck: Option<accounting::Recheck>,
     pub(super) published_cut: Option<coverage::Cut>,
     pub seed_bytes: usize,
     pub wal_busy: bool,
@@ -1805,6 +1807,11 @@ impl Background {
     }
 
     #[cfg(target_os = "macos")]
+    pub(super) fn retained_cut(&self) -> Option<&coverage::Cut> {
+        self.covered_cut.as_ref()
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn quiet(&self) -> bool {
         self.storage == store::Index::Certified && self.covered_cut.is_some()
             && self.prepared.is_none() && self.membership.is_none() && self.deferred_rename.is_none()
@@ -2011,8 +2018,10 @@ impl Background {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.prepare_idle()?;
         #[cfg(target_os = "macos")]
-        if let Some(stats) = self.check_burst()? {
-            return Ok(stats);
+        if self.storage == store::Index::Certified
+            && self.prepared.as_ref().is_some_and(|p| p.needs_recheck(&self.membership))
+        {
+            return self.check_burst(false);
         }
         let store = match Store::open_for(
             &self.root, self.storage, false, #[cfg(unix)] self.census_pager.take(),
@@ -2197,6 +2206,16 @@ impl Background {
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if !batch.keys.is_empty() && store.index == store::Index::Certified {
+                candidate.batch = batch;
+                #[cfg(target_os = "macos")]
+                if candidate.needs_recheck(&membership) {
+                    // The gate drain itself can deliver the first keys or
+                    // push a page over the point limit. Recheck outside it.
+                    drop(store);
+                    self.prepared = Some(candidate);
+                    self.membership = membership;
+                    return self.check_burst(true);
+                }
                 // Leave headroom for canonical publishers on Darwin, where
                 // the post-staging marker itself needs a delivery interval.
                 let budget = Duration::from_millis(if cfg!(target_os = "macos") { 32 } else { 50 });
@@ -2206,7 +2225,6 @@ impl Background {
                 // A late event invalidates the staged certificate. Roll back
                 // and re-read the entire union, sharing one time, raw input
                 // and native event budget across at most three attempts.
-                candidate.batch = batch;
                 for _ in 0..3 {
                     let entries = candidate.batch.entries;
                     match try_point(

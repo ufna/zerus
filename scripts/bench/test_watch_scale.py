@@ -18,6 +18,9 @@ class PointUpsertAccounting(unittest.TestCase):
         before = watch_scale.listing_work(dict(counts, feed_restarts={}))
         after = watch_scale.listing_work(dict(counts, feed_restarts={"control": 1}))
         self.assertEqual(watch_scale.counter_delta(before, after)["feed_restarts"], {"control": 1})
+        before = watch_scale.listing_work(dict(counts, rechecks={"keys": 40, "matched": 1}))
+        after = watch_scale.listing_work(dict(counts, rechecks={"keys": 41, "matched": 1, "expired": 1}))
+        self.assertEqual(watch_scale.counter_delta(before, after)["rechecks"], {"keys": 1, "expired": 1})
 
     def test_deferred_full_walk_rejects_zero_executed_work(self):
         counts = {"point_upserts": 1, "full_walks": 0, "scheduled": {}, "coalesced": {}, "publication_retries": 1}
