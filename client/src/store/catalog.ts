@@ -273,7 +273,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   const [revision, setRevision] = createSignal(0);
   const git = createGitProjection({
     row: (id) => catalog.rows[id],
-    online: (computer) => catalog.computers[computer]?.status === "live",
+    status: (computer) => catalog.computers[computer]?.status,
     patch: (id, value) => { if (catalog.rows[id]) setCatalog("rows", id, "git", value); },
   });
   const changed = () => setRevision((n) => n + 1);

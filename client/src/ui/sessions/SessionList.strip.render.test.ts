@@ -68,6 +68,27 @@ afterEach(() => {
 });
 
 describe("collapsed session list tiles", () => {
+  it("withdraws a clean Git tooltip under the pointer when the computer disconnects", async () => {
+    applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }],
+      upserts: [{ computer: "", key: "run:tile", row: { name: "codex/fixture/tile", agent: "codex",
+        status: "ready", state: "running", run_id: "tile", cwd: "/fixture/tile", git_root: "/fixture/tile",
+        branch: "topic", git_metadata_state: "ok" } }] });
+    setSelectedKey(KEY);
+    await frame({});
+    applyBatch({ ...emptyBatch(), git: [{ computer: "", key: "/fixture/tile", kind: "state", payload: { value: {
+      state: "ok", root: "/fixture/tile", branch: "topic", upstream: "origin/topic",
+      changed_files: 0, behind: 0, ahead: 0, remote_state: "verified", remote_age_seconds: 1,
+    } } }] });
+    await settle();
+    const tile = host.querySelector<HTMLElement>(".strip-tile")!;
+    expect(tile.title).toContain("Branch matches");
+    tile.dispatchEvent(new Event("pointerenter"));
+    applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
+    await settle();
+    expect(tile.title).toContain("Last known Git status");
+    expect(tile.title).not.toContain("Branch matches");
+  });
+
   it("frames a session marked as needing attention in the attention colour", async () => {
     expect(await frame({ reviewLater: true, unreadReply: false })).toBe("attention");
   });

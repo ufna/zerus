@@ -3237,6 +3237,7 @@
   "Last completed model step": "Последний завершённый шаг модели",
   "Last executor": "Последний исполнитель",
   "Last known (excluded)": "Последние известные данные (исключены)",
+  "Last known Git status": "Последнее известное состояние Git",
   "Last known catalog from %1.": "Последний известный каталог от %1.",
   "Last known value; waiting for a fresh sample.": "Последнее известное значение; ждем свежего измерения.",
   "Last known values. This machine is unavailable or has not replied recently.": "Последние известные значения. Эта машина недоступна или давно не отвечала.",

@@ -70,7 +70,7 @@ export interface Session {
   gitWorktree?: boolean;
   git?: { ahead: number; behind: number; changed: number; conflicts?: number; state: "synced" | "diff" | "push" | "pull" | "unknown";
     streamed?: boolean; localFresh?: boolean; remoteVerified?: boolean; receivedAt?: number; remoteAge?: number; countsKnown?: boolean; changedKnown?: boolean; aheadKnown?: boolean; behindKnown?: boolean;
-    root?: string; upstream?: string; detached?: boolean; unborn?: boolean };
+    root?: string; upstream?: string; detached?: boolean; unborn?: boolean; lastKnown?: boolean };
   gitMetadataState?: string;
   gitDetached?: boolean;
   status: Status;

@@ -78,7 +78,11 @@ describe("visible Git watch projection", () => {
       expect(slots.querySelector(".remote.unverified")).not.toBeNull();
       expect(slots.title).toContain("Remote publication has not been verified recently.");
       c.applyBatch(batch({ computers: [{ computer: "", status: "reconnecting", attempt: 1 }] }));
-      icons("unknown");
+      icons("diff", "unknown");
+      expect(slots.querySelectorAll(".unverified")).toHaveLength(2);
+      expect(slots.title).toContain("Last known Git status");
+      expect(slots.title).toContain("2 changed or new files");
+      expect(slots.getAttribute("aria-label")).toBe(slots.title);
     } finally { setNow(tick); }
   });
 
@@ -180,6 +184,126 @@ describe("visible Git watch projection", () => {
     } finally { setNow(tick); }
   });
 
+  it("keeps the mounted counts through a service restart and refreshes each checkout independently", () => {
+    const c = createCatalog(), id = "\nrun:a", other = "\nrun:b";
+    const rows = [row("run:a"), row("run:b", "", "/other")];
+    const computers = [{ computer: "", status: "live", attempt: 0 }];
+    c.applyBatch(batch({ upserts: rows, computers }));
+    c.gitInterests([id, other]);
+    const host = document.createElement("div"); document.body.append(host);
+    dispose = render(() => createComponent(SessionCard, {
+      get session() { return c.catalog.rows[id]; }, selected: true, expandable: false, expanded: false, onToggleChildren() {},
+    }), host);
+    const clean = { changed_files: 0, conflicts: 0, ahead: 0, behind: 0 };
+    c.applyBatch(batch({ git: [update(), update("", "/other", clean)] }));
+    const marks = host.querySelector<HTMLElement>(".gmarks")!;
+    const counts = [...marks.querySelectorAll(".counted")];
+    const at = c.catalog.rows[id].git!.receivedAt;
+    marks.dispatchEvent(new Event("pointerenter"));
+    const assertStale = () => {
+      expect(host.querySelector(".gmarks")).toBe(marks);
+      expect([...marks.querySelectorAll(".counted")].map(m => m.textContent)).toEqual(["4", "2", "3"]);
+      counts.forEach((node, i) => expect(marks.querySelectorAll(".t-muted.counted")[i]).toBe(node));
+      expect(marks.title).toContain("Last known Git status");
+      expect(marks.getAttribute("aria-label")).toBe(marks.title);
+      expect(marks.title).not.toContain("Branch matches");
+      expect(c.catalog.rows[id].git).toMatchObject({ state: "unknown", receivedAt: at, localFresh: false, remoteVerified: false });
+      expect(gitHint(c.catalog.rows[id])).toBeUndefined();
+    };
+    c.applyBatch(batch({ git: [{ computer: "", key: "/fixture/project", kind: "unavailable", payload: { code: "service_unavailable" } }] }));
+    assertStale();
+    c.applyBatch(batch({ computers: [{ computer: "", status: "reconnecting", attempt: 1 }] }));
+    assertStale();
+    expect(gitMarks(c.catalog.rows[other].git!)).toEqual([{ icon: "git-unknown", tone: "muted" }]);
+    c.applyBatch(batch({ git: [update("", undefined, clean)] })); // late frame from the old stream
+    c.applyBatch(batch({ computers: [{ computer: "", status: "probing", attempt: 2 }] }));
+    assertStale();
+    c.applyBatch(batch({ computers, replaces: [{ computer: "", rows }] }));
+    c.gitInterests([id, other]);
+    c.applyBatch(batch({ git: [{ computer: "", key: "/fixture/project", kind: "unavailable", payload: { code: "git_interest_retired" } }] }));
+    assertStale();
+    c.applyBatch(batch({ git: [update("", "/other", clean), update("", undefined, { state: "timeout", changed_files: 0 })] }));
+    expect(c.catalog.rows[other].git?.state).toBe("synced");
+    assertStale();
+    c.applyBatch(batch({ git: [update("", undefined, clean)] }));
+    expect(marks.querySelector(".t-synced")).not.toBeNull();
+    expect(marks.querySelector(".counted")).toBeNull();
+    expect(marks.title).not.toContain("Last known");
+    marks.dispatchEvent(new Event("pointerenter"));
+    expect(marks.title).toContain("Branch matches");
+    c.applyBatch(batch({ computers: [{ computer: "", status: "reconnecting", attempt: 1 }] }));
+    expect(marks.querySelector(".t-synced")).toBeNull();
+    expect(marks.title).toContain("Last known Git status");
+    expect(marks.title).not.toContain("Branch matches");
+  });
+
+  it("keeps only the same watched checkout through a peer reconnect, including pending metadata", () => {
+    const c = createCatalog(), id = "peer\nrun:a", local = "\nrun:a";
+    const tracked = row("run:a", "peer");
+    c.applyBatch(batch({ upserts: [tracked, row("run:a")],
+      computers: ["", "peer"].map(computer => ({ computer, status: "live", attempt: 0 })) }));
+    c.gitInterests([id, local]);
+    c.applyBatch(batch({ git: [update(), update("peer", undefined, { changed_files: 11 })] }));
+    c.applyBatch(batch({ computers: [{ computer: "peer", status: "reconnecting", attempt: 1 }],
+      git: [{ computer: "peer", key: "/fixture/project", kind: "unavailable", payload: { code: "source_offline" } }] }));
+    expect(c.catalog.rows[local].git).toMatchObject({ changed: 4, localFresh: true });
+    expect(c.catalog.rows[id].git).toMatchObject({ changed: 11, localFresh: false });
+    const pending = row("run:a", "peer");
+    Object.assign(pending.row, { git_metadata_state: "unavailable", git_root: "", branch: "" });
+    c.applyBatch(batch({ upserts: [pending], computers: [{ computer: "peer", status: "live", attempt: 0 }] }));
+    expect(c.catalog.rows[id].git).toMatchObject({ changed: 11, localFresh: false });
+    c.applyBatch(batch({ upserts: [tracked] }));
+    expect(c.catalog.rows[id].git).toMatchObject({ changed: 11, remoteVerified: false });
+    c.gitInterests([local]);
+    c.gitInterests([id, local]);
+    expect(c.catalog.rows[id].git).toBeUndefined();
+  });
+
+  it.each([{ branch: "other" }, { git_root: "/other" }, { cwd: "/next" }, { git_detached: true },
+    { git_metadata_state: "not_repo" }, { run_id: "different" }, { state: "archived" }])(
+    "discards previous counts on a scope change during reconnect %j", change => {
+      const c = createCatalog(), id = "\nrun:a", tracked = row("run:a");
+      const computers = [{ computer: "", status: "live", attempt: 0 }];
+      c.applyBatch(batch({ upserts: [tracked], computers }));
+      c.gitInterests([id]);
+      c.applyBatch(batch({ git: [update()] }));
+      c.applyBatch(batch({ computers: [{ computer: "", status: "reconnecting", attempt: 1 }] }));
+      expect(c.catalog.rows[id].git?.changed).toBe(4);
+      c.applyBatch(batch({ upserts: [{ ...tracked, row: { ...tracked.row, ...change } }] }));
+      expect(c.catalog.rows[id].git).toBeUndefined();
+      c.applyBatch(batch({ computers, upserts: [tracked] }));
+      expect(c.catalog.rows[id].git).toBeUndefined();
+    });
+
+  it("does not copy a retiring stream to a replacement run in the same batch", () => {
+    const c = createCatalog(), id = "\nrun:a", replacement = row("run:a");
+    c.applyBatch(batch({ computers: [{ computer: "", status: "live", attempt: 0 }], upserts: [row("run:a")] }));
+    c.gitInterests([id]);
+    c.applyBatch(batch({ git: [update()] }));
+    replacement.row.run_id = "next";
+    c.applyBatch(batch({ upserts: [replacement],
+      git: [{ computer: "", key: "/fixture/project", kind: "unavailable", payload: { code: "service_unavailable" } }] }));
+    expect(c.catalog.rows[id].git).toBeUndefined();
+  });
+
+  it("drops the last observation on terminal failures, overflow and actual removal", () => {
+    for (const reason of ["git_status_failed", "git_batch_overflow", "ended", "remove"]) {
+      const c = createCatalog(), id = "\nrun:a", tracked = row("run:a");
+      const start = batch({ upserts: [tracked], computers: [{ computer: "", status: "live", attempt: 0 }] });
+      c.applyBatch(start);
+      c.gitInterests([id]);
+      c.applyBatch(batch({ git: [update()] }));
+      c.applyBatch(batch({ git: [{ computer: "", key: "/fixture/project", kind: "unavailable", payload: { code: "source_offline" } }] }));
+      expect(c.catalog.rows[id].git?.lastKnown).toBe(true);
+      if (reason === "remove") c.applyBatch(batch({ removes: [{ computer: "", key: "run:a" }] }));
+      else if (reason === "ended") c.applyBatch(batch({ computers: [{ computer: "", status: "ended", attempt: 0 }] }));
+      else c.applyBatch(batch({ git: [{ computer: "", key: reason === "git_batch_overflow" ? "" : "/fixture/project",
+        kind: "unavailable", payload: { code: reason } }] }));
+      c.applyBatch(start);
+      expect(c.catalog.rows[id].git, reason).toBeUndefined();
+    }
+  });
+
   it("only patches the watched rows of the changed checkout, once per batch", () => {
     const c = createCatalog();
     const rows = Array.from({ length: 60 }, (_, i) => row("run:" + i, "", "/fixture/" + Math.floor(i / 2)));
@@ -188,7 +312,7 @@ describe("visible Git watch projection", () => {
     const patched: string[] = [];
     const git = createGitProjection({
       row: id => { reads++; return c.catalog.rows[id]; },
-      online: () => true,
+      status: () => "live",
       patch: id => { patched.push(id); },
     });
     const ids = rows.map(r => "\n" + r.key);

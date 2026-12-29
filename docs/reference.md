@@ -2192,6 +2192,13 @@ Watch uses two Git workers per stream. Local edits and Git metadata changes
 trigger checks, with a periodic check about every 30 seconds. Badges keep
 their counts during a check and update in place. A timeout or an inconsistent
 sample can leave muted last-known counts for the same checkout and branch.
+When the desktop service or a computer reconnects, visible sessions keep
+their last known file and commit counts in muted colors. A question mark
+replaces any green check. Hover for the last known Git status. Each checkout
+updates as its own result arrives, even if other computers are still offline.
+These display hints are limited to the selected and visible rows. Leaving
+the list, changing runs, folders or branches, or finding a non-Git folder
+discards the corresponding hint. A live connection alone never verifies it.
 Watch starts renewing a verified remote after about 55 seconds. Verification
 still expires after 60 seconds if renewal is late. A changed tracking
 OID or remote endpoint invalidates that verification. Nothing fetches, commits or
