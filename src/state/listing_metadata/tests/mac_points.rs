@@ -214,6 +214,51 @@ fn live_versions_survive_a_staging_failure_and_reject_late_changes() {
 }
 
 #[test]
+fn large_delayed_burst_preserves_the_cut_but_never_skips_a_changed_tail() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    drop(Store::open(&root).unwrap());
+    let mut keys = Vec::new();
+    for i in 0..40 {
+        let name = format!("codex/example/burst-{i}");
+        let path = root.join(format!("{}.json", storage::label_key(&name)));
+        let row = json!({"version":1,"name":name,"agent":"codex","phase":"interrupted",
+            "activity":"idle","session_id":uuid::Uuid::new_v4(),"run_id":uuid::Uuid::new_v4(),
+            "conversation_id":uuid::Uuid::new_v4()});
+        storage::atomic(&path, &row.to_string()).unwrap();
+        keys.push(Key::at(&root, &path).unwrap());
+    }
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut work = None;
+    let cut = publish(&root, &mut work);
+    for key in &keys {
+        work.as_ref().unwrap().deliver_key(key);
+    }
+    let checked = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+    assert!(checked.continuing && !checked.complete && checked.published_cut.is_none());
+    assert!(checked.entries >= keys.len() && checked.seed_bytes > 0);
+    let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+    assert_eq!(reader.active_cut().unwrap().unwrap(), cut);
+    drop(reader);
+    let last = keys.last().unwrap();
+    fs::remove_file(root.join(&last.0)).unwrap();
+    for key in &keys {
+        work.as_ref().unwrap().deliver_key(key);
+    }
+    let next = publish(&root, &mut work);
+    assert!(next.generation > cut.generation);
+    let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+    let count: i64 = reader.db.query_row(
+        "SELECT count(*) FROM snapshots WHERE generation=?1 AND source<>?2",
+        params![next.generation, last.0], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 39);
+    assert_eq!(reader.db.query_row(
+        "SELECT count(*) FROM snapshots WHERE generation=?1", [next.generation], |row| row.get::<_, i64>(0),
+    ).unwrap(), 39);
+}
+
+#[test]
 fn duplicate_delivery_after_a_live_commit_preserves_the_published_cut() {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();

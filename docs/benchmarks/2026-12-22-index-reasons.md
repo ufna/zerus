@@ -48,6 +48,22 @@ checks the current index before reporting it ready.
 | `missing_keys`, `settlement` | On macOS a second drain still lacked keys or failed to prove the settled writer interval |
 | `incomplete` | The previous generation finished without full coverage |
 
+### Native restart details
+
+The `feed_restarts` map tracks the cause of a discarded feed. Keep it
+separate from `censuses.feed_restart`, which counts a later scan start.
+The benchmark drivers omit this map when the worker predates it.
+
+| Reason | Observation |
+| --- | --- |
+| `kernel_dropped`, `user_dropped` | Native delivery reported lost events |
+| `must_scan` | macOS requested a subtree scan without a more specific loss flag |
+| `root_changed`, `volume_changed`, `ids_wrapped` | The watch, volume or event sequence changed |
+| `callback_limit`, `invalid_callback` | The callback exceeded 4,096 entries or had invalid data or an oversized path |
+| `queue_full` | The bounded macOS consumer queue overflowed |
+| `namespace`, `control` | A watched directory or an identity control changed |
+| `deferred_rename` | The native feed had to restart after a previously deferred rename |
+
 ## Reproduction
 
 The private fixture uses the release CLI and an isolated socket directory.

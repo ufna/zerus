@@ -7,8 +7,12 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-const QUEUE_EVENTS: usize = 256;
 const PATH_BYTES: usize = 4096;
+// A single native callback can fill a whole worker step. Buffer several
+// such pages without raising the previous worst-case path byte budget.
+const QUEUE_EVENTS: usize = 4096;
+const QUEUE_PATH_BYTES: usize = 256 * PATH_BYTES;
+const WAKE_EVENTS: usize = 128;
 const SINGLE_QUIET: Duration = Duration::from_millis(32);
 const QUIET: Duration = Duration::from_millis(70);
 const BURST: Duration = Duration::from_millis(320);
@@ -39,6 +43,23 @@ const EVENT_LOSS: u32 = EVENT_MUST_SCAN
     | EVENT_ROOT_CHANGED
     | EVENT_MOUNT
     | EVENT_UNMOUNT;
+
+fn loss_reason(flags: u32) -> FeedRestart {
+    // MustScanSubDirs can accompany a more specific loss flag.
+    if flags & EVENT_KERNEL_DROPPED != 0 {
+        FeedRestart::KernelDropped
+    } else if flags & EVENT_USER_DROPPED != 0 {
+        FeedRestart::UserDropped
+    } else if flags & EVENT_IDS_WRAPPED != 0 {
+        FeedRestart::IdsWrapped
+    } else if flags & EVENT_ROOT_CHANGED != 0 {
+        FeedRestart::RootChanged
+    } else if flags & (EVENT_MOUNT | EVENT_UNMOUNT) != 0 {
+        FeedRestart::VolumeChanged
+    } else {
+        FeedRestart::MustScan
+    }
+}
 
 // A run of different bindings can include PostToolUse followed by Stop
 // for each agent. Allow one extra window measured from the first key.
@@ -109,8 +130,31 @@ struct RawEvent {
 struct State {
     root: PathBuf,
     events: VecDeque<RawEvent>,
+    queued_bytes: usize,
     delivered: Arc<Condvar>,
-    restart: bool,
+    restart: Option<FeedRestart>,
+}
+
+impl State {
+    fn push(&mut self, event: RawEvent) -> bool {
+        if self.restart.is_some() {
+            return false;
+        }
+        let bytes = event.path.as_os_str().len();
+        if self.events.len() >= QUEUE_EVENTS || bytes > QUEUE_PATH_BYTES - self.queued_bytes {
+            self.restart = Some(FeedRestart::QueueFull);
+            return false;
+        }
+        self.queued_bytes += bytes;
+        self.events.push_back(event);
+        true
+    }
+
+    fn pop(&mut self) -> Option<RawEvent> {
+        let event = self.events.pop_front()?;
+        self.queued_bytes -= event.path.as_os_str().len();
+        Some(event)
+    }
 }
 
 #[repr(C)]
@@ -204,10 +248,17 @@ extern "C" fn deliver(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     // A waiter checks the queue under this same lock, including the
-    // restart bit on every early return below.
+    // restart reason on every early return below.
     state.delivered.notify_one();
-    if count > 4096 || paths.is_null() || flags.is_null() || ids.is_null() {
-        state.restart = true;
+    if state.restart.is_some() {
+        return;
+    }
+    if count > 4096 {
+        state.restart = Some(FeedRestart::CallbackLimit);
+        return;
+    }
+    if paths.is_null() || flags.is_null() || ids.is_null() {
+        state.restart = Some(FeedRestart::InvalidCallback);
         return;
     }
     // SAFETY: without UseCFTypes the callback borrows three arrays of count elements.
@@ -216,28 +267,26 @@ extern "C" fn deliver(
     let ids = unsafe { std::slice::from_raw_parts(ids, count) };
     for ((path, flags), id) in paths.iter().zip(flags).zip(ids) {
         if path.is_null() {
-            state.restart = true;
+            state.restart = Some(FeedRestart::InvalidCallback);
             return;
         }
         let path = unsafe { CStr::from_ptr(*path) };
         let bytes = path.to_bytes();
         if bytes.len() > PATH_BYTES {
-            state.restart = true;
-            continue;
+            state.restart = Some(FeedRestart::InvalidCallback);
+            return;
         }
         let path = Path::new(OsStr::from_bytes(bytes));
         if auxiliary(&state.root, path, *flags) {
             continue;
         }
-        if state.events.len() >= QUEUE_EVENTS {
-            state.restart = true;
-            return;
-        }
-        state.events.push_back(RawEvent {
+        if !state.push(RawEvent {
             id: *id,
             path: path.to_owned(),
             flags: *flags,
-        });
+        }) {
+            return;
+        }
     }
 }
 
@@ -368,7 +417,7 @@ impl Changes {
     // including controls and loss flags that have no binding key.
     pub fn quiet(&self) -> bool {
         !self.dirty && self.barrier_started.is_none() && self.pending.is_empty()
-            && self.state.lock().is_ok_and(|state| !state.restart && state.events.is_empty())
+            && self.state.lock().is_ok_and(|state| state.restart.is_none() && state.events.is_empty())
     }
 
     /// Let consecutive hooks settle without contending for their writer
@@ -388,7 +437,7 @@ impl Changes {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let delivered = Arc::clone(&state.delivered);
         drop(delivered.wait_timeout_while(state, remaining.min(SCAN_POLL), |s| {
-            !s.restart && s.events.is_empty()
+            s.restart.is_none() && s.events.is_empty()
         }));
     }
 
@@ -397,6 +446,16 @@ impl Changes {
         // Use the ordinary quiet interval immediately and stop within
         // one idle poll even if more writes keep arriving.
         self.wait_for_bindings(QUIET, Some(Instant::now() + Duration::from_millis(200)), stage_timeout);
+    }
+
+    // Keep an outstanding marker's original deadline. A page may also
+    // have consumed its marker before the worker rechecked the files.
+    pub fn wait_for_rechecked_page(&mut self, idle: Option<&IdlePublication>) -> anyhow::Result<()> {
+        if self.barrier_started.is_none() {
+            self.start_barrier()?;
+        }
+        self.wait_for_membership_marker(idle);
+        Ok(())
     }
 
     // A heartbeat can touch the binding directory while every binding is
@@ -419,11 +478,11 @@ impl Changes {
             let delivered = Arc::clone(&state.delivered);
             let remaining = until.saturating_duration_since(Instant::now());
             let (state, result) = delivered.wait_timeout_while(state, remaining, |s| {
-                if s.restart || s.events.len() >= QUEUE_EVENTS / 2 {
+                if s.restart.is_some() || s.events.len() >= WAKE_EVENTS {
                     return false;
                 }
                 for event in s.events.range(checked..) {
-                    if event.flags & EVENT_LOSS != 0 || self.requires_restart(event)
+                    if event.flags & EVENT_LOSS != 0 || self.restart_reason(event).is_some()
                         || (event.path == self.marker && event.id > self.after)
                         || Key::at(&self.root, &event.path).is_some()
                     {
@@ -461,13 +520,13 @@ impl Changes {
         let mut wake_on_marker = stage_timeout && self.pending.contains(&self.marker);
         let mut checked = 0;
         loop {
-            if state.restart || state.events.len() >= QUEUE_EVENTS / 2 {
+            if state.restart.is_some() || state.events.len() >= WAKE_EVENTS {
                 return;
             }
             let now = Instant::now();
             let mut saw_marker = false;
             for event in state.events.range(checked..) {
-                if event.flags & EVENT_LOSS != 0 || self.requires_restart(event) {
+                if event.flags & EVENT_LOSS != 0 || self.restart_reason(event).is_some() {
                     return;
                 }
                 if let Some(key) = Key::at(&self.root, &event.path) {
@@ -543,7 +602,7 @@ impl Changes {
         let marker = &self.marker;
         let remaining = until.saturating_duration_since(Instant::now());
         drop(delivered.wait_timeout_while(state, remaining, |state| {
-            !state.restart
+            state.restart.is_none()
                 && state.events.len() < limit
                 && !state
                     .events
@@ -553,7 +612,7 @@ impl Changes {
         self.drain(limit)
     }
 
-    fn requires_restart(&self, event: &RawEvent) -> bool {
+    fn restart_reason(&self, event: &RawEvent) -> Option<FeedRestart> {
         let control = event.path.strip_prefix(&self.root).is_ok_and(|relative| {
             ["renames", "name_routes", "labels"]
                 .iter()
@@ -562,21 +621,18 @@ impl Changes {
         let existing_creation = event.flags & EVENT_CREATED != 0
             && event.flags & (EVENT_REMOVED | EVENT_RENAMED) == 0
             && self.existing_namespaces.contains_key(&event.path);
-        control
-            || (event.flags & EVENT_IS_DIR != 0
-                && event.flags & (EVENT_CREATED | EVENT_REMOVED | EVENT_RENAMED) != 0
-                && self.namespaces.contains(&event.path)
-                && !existing_creation)
+        if control {
+            return Some(FeedRestart::Control);
+        }
+        (event.flags & EVENT_IS_DIR != 0
+            && event.flags & (EVENT_CREATED | EVENT_REMOVED | EVENT_RENAMED) != 0
+            && self.namespaces.contains(&event.path)
+            && !existing_creation)
+            .then_some(FeedRestart::Namespace)
     }
 
     pub fn drain(&mut self, limit: usize) -> anyhow::Result<Batch> {
-        let mut batch = Batch {
-            entries: 0,
-            keys: Vec::new(),
-            caught_up: false,
-            restart: false,
-            rename: false,
-        };
+        let mut batch = Batch::default();
         let mut keys = BTreeSet::new();
         while batch.entries < limit {
             let event = {
@@ -584,16 +640,16 @@ impl Changes {
                     .state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if state.restart {
+                if let Some(reason) = state.restart {
                     #[cfg(test)]
                     eprintln!(
                         "native listing feed restart with {} queued events",
                         state.events.len()
                     );
-                    batch.restart = true;
+                    batch.restart_for(reason);
                     break;
                 }
-                let Some(event) = state.events.pop_front() else {
+                let Some(event) = state.pop() else {
                     break;
                 };
                 event
@@ -607,7 +663,7 @@ impl Changes {
             );
             batch.entries += 1;
             if event.flags & EVENT_LOSS != 0 {
-                batch.restart = true;
+                batch.restart_for(loss_reason(event.flags));
                 break;
             }
             if self.marker == event.path {
@@ -623,9 +679,9 @@ impl Changes {
                 );
                 continue;
             }
-            if self.requires_restart(&event) {
+            if let Some(reason) = self.restart_reason(&event) {
                 batch.rename = event.path.starts_with(self.root.join("renames"));
-                batch.restart = true;
+                batch.restart_for(reason);
                 break;
             }
             if let Some(key) = Key::at(&self.root, &event.path) {
@@ -642,8 +698,8 @@ impl Changes {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if state.restart {
-                batch.restart = true;
+            if let Some(reason) = state.restart {
+                batch.restart_for(reason);
                 return Ok(batch);
             }
             state.events.is_empty()
@@ -682,11 +738,7 @@ impl Changes {
         let path = path.to_owned();
         move || {
             let mut state = queue.lock().unwrap();
-            if state.events.len() == QUEUE_EVENTS {
-                state.restart = true;
-                return;
-            }
-            state.events.push_back(RawEvent { id: 0, path, flags });
+            state.push(RawEvent { id: 0, path, flags });
         }
     }
 }

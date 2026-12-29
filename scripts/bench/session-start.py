@@ -289,7 +289,7 @@ def run(args, fixture):
 
             def work():
                 report = scale["last_counter"](log, scale["WORKER_ACCOUNTING"])
-                return {k: report[k] for k in ("censuses", "clones", "cloned_rows")}
+                return scale["listing_work"](report)
 
             seen = {}
             for i, token in enumerate(tokens):

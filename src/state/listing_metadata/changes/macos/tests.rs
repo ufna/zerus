@@ -129,7 +129,7 @@ fn a_late_membership_marker_remains_queued_until_the_real_drain() {
     let late = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(40));
         let mut state = state.lock().unwrap();
-        state.events.push_back(RawEvent { id: 1, path, flags: EVENT_RENAMED });
+        state.push(RawEvent { id: 1, path, flags: EVENT_RENAMED });
         state.delivered.notify_one();
     });
     feed.wait_for_membership_marker(Some(&idle));
@@ -203,7 +203,8 @@ fn quiet_checks_never_consume_controls_or_bypass_a_barrier() {
     assert!(!feed.quiet());
     let batch = feed.drain(256).unwrap();
     assert!(batch.rename && batch.restart);
-    feed.state.lock().unwrap().restart = true;
+    assert_eq!(batch.restart_reason, Some(FeedRestart::Control));
+    feed.state.lock().unwrap().restart = Some(FeedRestart::InvalidCallback);
     assert!(!feed.quiet());
     assert!(feed.drain(256).unwrap().restart);
 }
@@ -217,7 +218,7 @@ fn a_stale_sentinel_cannot_complete_a_later_barrier() {
     feed.pending.insert(marker.clone());
     feed.barrier_started = Some(Instant::now());
     for (id, complete) in [(100, false), (101, true)] {
-        feed.state.lock().unwrap().events.push_back(RawEvent {
+        feed.state.lock().unwrap().push(RawEvent {
             id,
             path: marker.clone(),
             flags: 0x11800,
@@ -265,7 +266,7 @@ fn slow_scan_waits_for_a_real_marker_and_never_renews_its_deadline() {
 
     let binding = root.path().join(format!("bindings/{:064x}.json", 1));
     feed.inject_at(&binding, EVENT_REMOVED);
-    feed.state.lock().unwrap().events.push_back(RawEvent {
+    feed.state.lock().unwrap().push(RawEvent {
         id: 11, path: feed.marker.clone(), flags: EVENT_RENAMED,
     });
     feed.wait_for_scan_delivery();
@@ -282,13 +283,46 @@ fn slow_scan_waits_for_a_real_marker_and_never_renews_its_deadline() {
 }
 
 #[test]
+fn native_queue_buffers_several_pages_within_the_original_path_budget() {
+    let root = scratch();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    for i in 0..690 {
+        feed.inject_at(&root.path().join(format!("bindings/{i:064x}.json")), EVENT_CREATED);
+    }
+    let first = feed.drain(256).unwrap();
+    assert_eq!(first.entries, 256);
+    assert!(!first.restart && !first.caught_up);
+    let mut keys: BTreeSet<_> = first.keys.into_iter().map(|k| k.0).collect();
+    keys.extend(collect(&mut feed, 256, 690 - keys.len()));
+    assert_eq!(keys.len(), 690);
+
+    let mut state = State::default();
+    let long = || RawEvent {
+        id: 1,
+        path: PathBuf::from("a".repeat(PATH_BYTES)),
+        flags: 0,
+    };
+    for _ in 0..256 {
+        assert!(state.push(long()));
+    }
+    assert_eq!(state.queued_bytes, QUEUE_PATH_BYTES);
+    state.pop().unwrap();
+    assert_eq!(state.queued_bytes, QUEUE_PATH_BYTES - PATH_BYTES);
+    assert!(state.push(long()));
+    assert!(!state.push(long()));
+    assert_eq!(state.restart, Some(FeedRestart::QueueFull));
+}
+
+#[test]
 fn every_native_loss_or_queue_overflow_requires_a_new_census() {
-    for flags in [
-        EVENT_MUST_SCAN,
-        EVENT_USER_DROPPED,
-        EVENT_KERNEL_DROPPED,
-        EVENT_ROOT_CHANGED,
-        EVENT_UNMOUNT,
+    for (flags, reason) in [
+        (EVENT_MUST_SCAN, FeedRestart::MustScan),
+        (EVENT_USER_DROPPED | EVENT_MUST_SCAN, FeedRestart::UserDropped),
+        (EVENT_KERNEL_DROPPED | EVENT_MUST_SCAN, FeedRestart::KernelDropped),
+        (EVENT_ROOT_CHANGED, FeedRestart::RootChanged),
+        (EVENT_IDS_WRAPPED, FeedRestart::IdsWrapped),
+        (EVENT_MOUNT, FeedRestart::VolumeChanged),
+        (EVENT_UNMOUNT, FeedRestart::VolumeChanged),
     ] {
         let root = scratch();
         let mut feed = Changes::new(root.path()).unwrap().unwrap();
@@ -300,15 +334,17 @@ fn every_native_loss_or_queue_overflow_requires_a_new_census() {
             batch.restart && !batch.caught_up,
             "loss flag {flags} claimed coverage"
         );
+        assert_eq!(batch.restart_reason, Some(reason));
     }
     let root = scratch();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
-    for _ in 0..300 {
+    for _ in 0..=QUEUE_EVENTS {
         feed.inject(0);
     }
     feed.wait_for_activity();
     let batch = feed.drain(256).unwrap();
     assert!(batch.restart && !batch.caught_up);
+    assert_eq!(batch.restart_reason, Some(FeedRestart::QueueFull));
     assert!(feed.state.lock().unwrap().events.len() <= QUEUE_EVENTS);
 }
 
@@ -385,6 +421,11 @@ fn namespace_moves_and_rename_controls_restart_the_feed() {
         let batch = feed.drain(256).unwrap();
         assert!(batch.restart && !batch.caught_up);
         assert_eq!(batch.rename, rename);
+        assert_eq!(batch.restart_reason, Some(if rename {
+            FeedRestart::Control
+        } else {
+            FeedRestart::Namespace
+        }));
     }
 }
 

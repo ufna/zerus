@@ -351,7 +351,7 @@ pub(in crate::state) fn entry() -> Result<i32> {
                         thread::yield_now();
                         continue;
                     }
-                    dirty |= stats.started.is_some() || stats.cloned_rows != 0;
+                    dirty |= stats.started.is_some() || stats.feed_restart.is_some() || stats.cloned_rows != 0;
                     accounting.record(&stats);
                     if profile && stats.published_cut.is_some() {
                         accounting.profile(stats.published_cut.as_ref());

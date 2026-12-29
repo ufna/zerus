@@ -894,6 +894,50 @@ fn closing_without_a_write_keeps_the_cut_but_never_hides_a_second_source() {
 }
 
 #[test]
+fn delayed_burst_requires_every_record_version_and_the_original_cut() {
+    let mut fixture = Fixture::new(240);
+    fixture.publish(0);
+    let cut = fixture.reader().active_cut().unwrap().unwrap();
+    let keys: Vec<_> = fixture.names.iter()
+        .map(|name| Key::at(&fixture.state, &fixture.binding(name)).unwrap()).collect();
+    let matches = |cut, stats: &mut repair::Stats| {
+        repair::replay::unchanged(&fixture.state, cut, &keys, stats, Instant::now() + Duration::from_secs(5))
+            .unwrap()
+    };
+    let mut stats = repair::Stats::default();
+    assert!(matches(&cut, &mut stats));
+    assert!(stats.bytes > 0 && stats.seed_bytes > 0);
+    fs::write(fixture.state.join("desktop-presence.json"), "{}").unwrap();
+    assert!(matches(&cut, &mut repair::Stats::default()));
+    let mut changed = cut.clone();
+    changed.high_water += 1;
+    assert!(!matches(&changed, &mut repair::Stats::default()));
+    assert!(!matches(&cut, &mut repair::Stats {
+        seed_bytes: 512 << 10, ..Default::default()
+    }));
+    let tail = &keys.last().unwrap().0;
+    // Both tables agree, but a stamp alone must not excuse a different seed.
+    let db = Connection::open(fixture.index_path()).unwrap();
+    let seed: String = db.query_row("SELECT seed FROM sources WHERE source=?1", [tail],
+        |r| r.get(0)).unwrap();
+    let replace = |value: &str| {
+        assert_eq!(db.execute("UPDATE sources SET seed=?1 WHERE source=?2", params![value, tail]).unwrap(), 1);
+        assert_eq!(db.execute("UPDATE snapshots SET seed=?1 WHERE generation=?2 AND source=?3",
+            params![value, cut.generation, tail]).unwrap(), 1);
+    };
+    replace("{}");
+    assert!(!matches(&cut, &mut repair::Stats::default()));
+    replace(&seed);
+    assert!(matches(&cut, &mut repair::Stats::default()));
+    let last = fixture.state.join(tail);
+    let bytes = fs::read(&last).unwrap();
+    storage::atomic(&last, std::str::from_utf8(&bytes).unwrap()).unwrap();
+    assert!(!matches(&cut, &mut repair::Stats::default()));
+    fs::remove_file(last).unwrap();
+    assert!(!matches(&cut, &mut repair::Stats::default()));
+}
+
+#[test]
 fn accounting_counts_one_start_across_all_committed_slices() {
     let mut fixture = Fixture::new(270);
     drop(Store::open(&fixture.state).unwrap());

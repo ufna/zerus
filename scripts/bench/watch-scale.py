@@ -110,6 +110,14 @@ def last_counter_record(path, prefix, *, cut=None):
     return None, None
 
 
+def listing_work(report):
+    # Older workers expose only the aggregate feed_restart census count.
+    work = dict(censuses=report["censuses"], clones=report["clones"], cloned_rows=report["cloned_rows"])
+    if "feed_restarts" in report:
+        work["feed_restarts"] = report["feed_restarts"]
+    return work
+
+
 def counter_delta(before, after):
     result = {}
     for key, value in after.items():

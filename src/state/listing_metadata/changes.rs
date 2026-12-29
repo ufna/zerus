@@ -1,13 +1,24 @@
 //! Bounded namespace hints, never proof that a source is present or absent.
 //! Native versions from the census remain the evidence for every row.
 use super::*;
+use accounting::FeedRestart;
 
+#[derive(Default)]
 pub(super) struct Batch {
     pub entries: usize,
     pub keys: Vec<Key>,
     pub caught_up: bool,
     pub restart: bool,
     pub rename: bool,
+    pub restart_reason: Option<FeedRestart>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Batch {
+    fn restart_for(&mut self, reason: FeedRestart) {
+        self.restart = true;
+        self.restart_reason.get_or_insert(reason);
+    }
 }
 
 pub(super) fn qualified() -> bool {
@@ -149,13 +160,7 @@ mod linux {
         }
 
         pub fn drain(&mut self, limit: usize) -> anyhow::Result<Batch> {
-            let mut batch = Batch {
-                entries: 0,
-                keys: Vec::new(),
-                caught_up: false,
-                restart: false,
-                rename: false,
-            };
+            let mut batch = Batch::default();
             let mut keys = BTreeSet::new();
             while batch.entries < limit {
                 if self.offset == self.length {
@@ -205,7 +210,13 @@ mod linux {
                         | libc::IN_DELETE_SELF)
                     != 0
                 {
-                    batch.restart = true;
+                    batch.restart_for(if event.mask & libc::IN_Q_OVERFLOW != 0 {
+                        FeedRestart::KernelDropped
+                    } else if event.mask & libc::IN_UNMOUNT != 0 {
+                        FeedRestart::VolumeChanged
+                    } else {
+                        FeedRestart::RootChanged
+                    });
                     break;
                 }
                 let parent = self
@@ -231,7 +242,7 @@ mod linux {
                         && self.namespaces.contains(&path))
                 {
                     batch.rename = rename;
-                    batch.restart = true;
+                    batch.restart_for(if control { FeedRestart::Control } else { FeedRestart::Namespace });
                     break;
                 }
                 if let Some(key) = Key::at(&self.root, &path) {
