@@ -37,6 +37,12 @@ fn ignored_cache_paths_preserve_loss_markers_and_nearby_sources() {
         "scan-cache",
         "scan-cache/.hgs-pending",
         "scan-cache/result.json",
+        "content-search-v1",
+        "content-search-v1/index.sqlite3-journal",
+        "content-search-v1/worker.json",
+        "replica/changes",
+        "telemetry/queue.sqlite3",
+        "analytics/index.sqlite3",
         "listing-metadata/writer.lock",
         "events.sqlite3",
         "events.sqlite3-wal",
@@ -70,6 +76,11 @@ fn ignored_cache_paths_preserve_loss_markers_and_nearby_sources() {
         "name_routes",
         "process-index-other",
         "scan-cache-other/result.json",
+        "content-search-v10/index.sqlite3",
+        "replica-old/changes",
+        "analytics.json",
+        "labels/telemetry",
+        "name_routes/content-search-v1",
         "bindings/scan-cache",
         "events.sqlite3-wal.json",
         "opencode/bindings/events.sqlite3.json",
@@ -77,6 +88,36 @@ fn ignored_cache_paths_preserve_loss_markers_and_nearby_sources() {
     ] {
         assert!(!auxiliary(root, &root.join(name), EVENT_RENAMED));
     }
+}
+
+#[test]
+fn nested_store_callbacks_leave_capacity_for_bindings_markers_and_loss() {
+    let root = PathBuf::from("/state");
+    let queue = Mutex::new(State { root: root.clone(), ..State::default() });
+    let send = |paths: &[&CString], flags: &[u32]| {
+        let paths: Vec<_> = paths.iter().map(|p| p.as_ptr()).collect();
+        let ids = vec![1; paths.len()];
+        assert_eq!(flags.len(), paths.len());
+        deliver(std::ptr::null_mut(), std::ptr::from_ref(&queue).cast_mut().cast(),
+            paths.len(), paths.as_ptr(), flags.as_ptr(), ids.as_ptr());
+    };
+    let search = CString::new("/state/content-search-v1/index.sqlite3-journal").unwrap();
+    let replica = CString::new("/state/replica/update").unwrap();
+    let batch = [&search, &replica].repeat(128);
+    for _ in 0..=QUEUE_EVENTS / batch.len() {
+        send(&batch, &[EVENT_CREATED; 256]);
+    }
+    let binding = CString::new(format!("/state/{:064x}.json", 1)).unwrap();
+    let marker = CString::new(format!("/state/listing-metadata/{}", Directory::LISTING_BARRIER)).unwrap();
+    send(&[&binding, &replica, &marker, &search],
+        &[EVENT_RENAMED, EVENT_CREATED, EVENT_RENAMED, EVENT_MUST_SCAN]);
+    let mut state = queue.lock().unwrap();
+    assert_eq!(state.restart, None);
+    assert_eq!(state.events.len(), 3);
+    assert!(Key::at(&root, &state.pop().unwrap().path).is_some());
+    assert_eq!(state.pop().unwrap().path.as_os_str().as_bytes(), marker.as_bytes());
+    assert_eq!(state.pop().unwrap().flags, EVENT_MUST_SCAN);
+    assert_eq!(state.queued_bytes, 0);
 }
 
 fn scratch() -> tempfile::TempDir {

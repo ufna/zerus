@@ -322,7 +322,8 @@ impl Store {
             && status["catalog"]["unsupported_native"] == false
             && status["catalog"]["invalidation_overflow"] == false
             && extensions.is_empty()
-            && rejected == 0;
+            && rejected == 0
+            && catalog::activity_unchanged(state, self.index.connection());
         let mut coverage = status["coverage"].clone();
         if !ready && coverage["state"] == "ready" {
             coverage["state"] = json!("indexing");

@@ -108,6 +108,12 @@ fn auxiliary(root: &Path, path: &Path, flags: u32) -> bool {
         // A page of saved rows can publish hundreds of derived transcript
         // results. They are never binding sources or control directories.
         || relative.starts_with("scan-cache")
+        // The native stream is recursive. These stores have their own
+        // readers and cannot contain a listing source or delivery marker.
+        || matches!(
+            relative.iter().next().and_then(OsStr::to_str),
+            Some("content-search-v1" | "replica" | "telemetry" | "analytics")
+        )
         || matches!(
             relative.to_str(),
             Some(
@@ -247,20 +253,20 @@ extern "C" fn deliver(
     let mut state = state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // A waiter checks the queue under this same lock, including the
-    // restart reason on every early return below.
-    state.delivered.notify_one();
     if state.restart.is_some() {
         return;
     }
     if count > 4096 {
         state.restart = Some(FeedRestart::CallbackLimit);
+        state.delivered.notify_one();
         return;
     }
     if paths.is_null() || flags.is_null() || ids.is_null() {
         state.restart = Some(FeedRestart::InvalidCallback);
+        state.delivered.notify_one();
         return;
     }
+    let before = state.events.len();
     // SAFETY: without UseCFTypes the callback borrows three arrays of count elements.
     let paths = unsafe { std::slice::from_raw_parts(paths, count) };
     let flags = unsafe { std::slice::from_raw_parts(flags, count) };
@@ -268,13 +274,13 @@ extern "C" fn deliver(
     for ((path, flags), id) in paths.iter().zip(flags).zip(ids) {
         if path.is_null() {
             state.restart = Some(FeedRestart::InvalidCallback);
-            return;
+            break;
         }
         let path = unsafe { CStr::from_ptr(*path) };
         let bytes = path.to_bytes();
         if bytes.len() > PATH_BYTES {
             state.restart = Some(FeedRestart::InvalidCallback);
-            return;
+            break;
         }
         let path = Path::new(OsStr::from_bytes(bytes));
         if auxiliary(&state.root, path, *flags) {
@@ -285,8 +291,13 @@ extern "C" fn deliver(
             path: path.to_owned(),
             flags: *flags,
         }) {
-            return;
+            break;
         }
+    }
+    // Ignored database traffic need not wake the worker. A restart
+    // always does, even when the rejected callback queued nothing.
+    if state.restart.is_some() || state.events.len() != before {
+        state.delivered.notify_one();
     }
 }
 

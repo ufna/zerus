@@ -622,6 +622,8 @@ fn event_db_with_timeout(root: &Path, timeout: std::time::Duration) -> Result<Co
     #[cfg(unix)]
     crate::sqlite_file::bind(&db, identity).map_err(|e| e.to_string())?;
     db.busy_timeout(timeout).map_err(|e| e.to_string())?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reuse_activity_journal(&db).map_err(|e| e.to_string())?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, name TEXT, conversation TEXT, payload TEXT);
         CREATE INDEX IF NOT EXISTS events_session ON events(name, conversation, seq);
         CREATE INDEX IF NOT EXISTS events_zerus_notices ON events(name, conversation, seq)
@@ -639,6 +641,21 @@ fn event_db_with_timeout(root: &Path, timeout: std::time::Duration) -> Result<Co
         WHERE COALESCE(json_extract(payload, '$.agent_id'), '') IN ('', 'main')
           AND json_extract(payload, '$.type') IN ('UserPromptSubmit','UserPromptQueued','UserMessage','TurnStarted','QuestionAnswered','AgentMessage','Stop');").map_err(|e| e.to_string())?;
     Ok(db)
+}
+
+// Both search discovery and the listing index observe the state directory.
+// Keep the empty rollback journal there between commits instead of creating
+// and unlinking it for each event. This setting is local to the connection.
+// A deferred transaction also prevents converting a WAL database if another
+// process changes modes during setup.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reuse_activity_journal(db: &Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    let mode: String = tx.query_row("PRAGMA main.journal_mode", [], |row| row.get(0))?;
+    if mode == "delete" {
+        tx.execute_batch("PRAGMA main.journal_mode=TRUNCATE")?;
+    }
+    tx.commit()
 }
 
 // Kimi names what opened a turn: the person, a scheduled job, a task...
@@ -3892,6 +3909,82 @@ mod lock_regressions {
     use super::*;
     use crate::sqlite_file::foreign_lock_refused;
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn activity_commits_keep_the_same_directory_and_reach_live_readers() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let sidecar = root.join("events.sqlite3-journal");
+        let stamp = || {
+            let m = root.metadata().unwrap();
+            (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+        };
+        let append = "INSERT INTO events(name, conversation, payload) VALUES('n','c','{}')";
+        event_db_at(root).unwrap().execute(append, []).unwrap();
+        let journal = sidecar.metadata().unwrap();
+        assert_eq!(journal.len(), 0);
+        assert_eq!(journal.permissions().mode() & 0o077, 0);
+        let before = stamp();
+        let reader = Connection::open_with_flags(
+            root.join("events.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let version = || {
+            reader
+                .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        for expected in 2..=6 {
+            let old = version();
+            {
+                let writer = event_db_at(root).unwrap();
+                writer.execute(append, []).unwrap();
+                let tx = writer.unchecked_transaction().unwrap();
+                tx.execute(append, []).unwrap();
+                tx.rollback().unwrap();
+            }
+            assert_ne!(version(), old);
+            let rows: usize = reader
+                .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, expected);
+            assert_eq!(stamp(), before);
+            let current = sidecar.metadata().unwrap();
+            assert_eq!(current.ino(), journal.ino());
+            assert_eq!(current.len(), 0);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn activity_open_keeps_an_existing_wal_and_its_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let first = event_db_at(root).unwrap();
+        first
+            .execute_batch("PRAGMA journal_mode=WAL; BEGIN")
+            .unwrap();
+        let count = || {
+            first
+                .query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(count(), 0);
+        let writer = event_db_at(root).unwrap();
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        writer
+            .execute("INSERT INTO events(payload) VALUES('{}')", [])
+            .unwrap();
+        assert_eq!(count(), 0);
+        first.execute_batch("COMMIT").unwrap();
+        assert_eq!(count(), 1);
+    }
 
     /// zerus-iiee: opening the event journal again, as every hook event does,
     /// keeps the SQLite locks of a connection already open, also after a

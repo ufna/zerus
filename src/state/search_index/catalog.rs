@@ -365,6 +365,18 @@ impl Store {
                     error.to_string()
                 });
             }
+            // Only start a new Activity baseline if every existing path
+            // still requires fresh search. Rediscovering unchanged archives
+            // after a presence update does not ingest their late events.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            self.index
+                .connection()
+                .execute(
+                    "INSERT OR REPLACE INTO meta
+                     SELECT 'catalog_activity',? FROM catalog_totals WHERE id=1 AND paths=fallback",
+                    [activity_stamp(state).unwrap_or_default()],
+                )
+                .map_err(|e| e.to_string())?;
             *owned = Some(Census {
                 stamp: before.clone(),
                 identity,
@@ -604,6 +616,54 @@ fn directory_stamp(roots: &[(&str, PathBuf)]) -> Result<String> {
         }
     }
     Ok(format!("{:x}", hash.finalize()))
+}
+
+// A late Activity commit can extend an archived conversation without
+// changing any binding or directory. Keep it separate from discovery.
+// Never open a second file descriptor on a live SQLite database.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn activity_stamp(state: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut stamp = String::new();
+    for file in ["events.sqlite3", "events.sqlite3-wal"] {
+        match fs::symlink_metadata(state.join(file)) {
+            Ok(m) if m.is_file() => stamp.push_str(&format!(
+                "{},{},{},{},{},{},{};",
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec()
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => stamp.push('-'),
+            _ => return None,
+        }
+    }
+    Some(stamp)
+}
+
+// Only an otherwise complete page may omit the bounded fresh search.
+// Older catalogs and failed observations must keep that fallback.
+pub(super) fn activity_unchanged(state: &Path, db: &Connection) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let Some(stamp) = activity_stamp(state) else {
+            return false;
+        };
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='catalog_activity' AND value=?)",
+            [stamp],
+            |r| r.get(0),
+        )
+        .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (state, db);
+        true
+    }
 }
 
 mod queue;

@@ -2493,6 +2493,13 @@ fresh history as they arrive. Open **Partial results** to check each
 computer's progress, remaining files and unavailable histories. A zero
 count during catch-up applies only to the searched subset.
 
+On Linux and macOS, a late Activity event can change an archived conversation
+without changing a session file. Before skipping the fresh scan, search checks
+the Activity database and its write-ahead log against a separate baseline.
+A missing or changed baseline keeps results partial. Rediscovering unchanged
+archives cannot clear that warning. The bounded scan may still omit a match
+outside its limits.
+
 The desktop batches local history changes and updates the index quietly.
 Each pass runs for up to two minutes. Pending passes continue automatically
 while progress is measurable. **Continue indexing** requests a manual pass
@@ -2728,6 +2735,10 @@ remains available for manual paging.
 
 The owner-only `events.sqlite3` journal sits with session records on the agent host
 and retains about 50,000 events per machine. Excerpts can contain project data.
+On Linux and macOS, Activity writers in SQLite's default rollback mode keep
+an empty `events.sqlite3-journal` between transactions. Reusing the file avoids
+changing the session directory timestamp on every commit. Existing WAL
+databases keep their mode. SQLite manages recovery and the journal file.
 Pause/resume continues the same conversation journal. Selected Activity normally
 polls every 2.5 seconds while visible; host lists poll every five seconds, and the
 tray keeps its background polling when the workspace is closed.
@@ -13403,11 +13414,13 @@ Loss, 128 queued events or a change that requires a new census ends the
 wait immediately. The queue holds at most 4,096 events and 1 MiB of
 path data, with a 4 KiB limit per path. Each step still drains at most
 256 events. Exceeding either queue limit requires a new census.
-The native queue skips the advisory `process-index`
-and `scan-cache` trees and the root Activity database `events.sqlite3` and its SQLite
-sidecars. Loss flags always reach the consumer. The delivery marker and
-the separate Activity journal reader are unchanged. See the
-[tool completion measurements](benchmarks/2026-12-21-mac-writers.md).
+The native queue skips the `process-index`, `scan-cache`, `content-search-v1`,
+`replica`, `telemetry` and `analytics` trees under the session root, plus the
+root Activity database `events.sqlite3` and its SQLite sidecars. A callback
+containing only these paths lets the worker sleep. Loss flags and the
+delivery marker still reach the consumer. See the
+[tool completion measurements](benchmarks/2026-12-21-mac-writers.md) and
+[Activity and catalog measurements](benchmarks/2026-12-29-activity-discovery.md).
 
 On macOS a first page of more than 32 distinct bindings can include
 [late events for an unchanged catalog](benchmarks/2026-12-29-mac-feed.md).
