@@ -1,6 +1,6 @@
 //! Slot majors identify distinct interfaces. Within a major, additions raise
 //! only that slot's minor. A package version orders updates, never host APIs.
-use super::{Error, Manifest, Preview, Result, GROUPS, INSPECTOR, OVERVIEW, VIEW};
+use super::{Error, Manifest, Preview, Result, Widget, GROUPS, INSPECTOR, OVERVIEW, VIEW};
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const TOOL_PERCENTAGE_SINCE: u16 = 3;
@@ -71,6 +71,11 @@ pub fn slot_contracts() -> &'static [SlotContract] {
             slot: "session.tab/1",
             minor: 0,
             queries: &[query("board.assigned/1", 0, "board.assigned.render/1")],
+        },
+        SlotContract {
+            slot: "session.widget/1",
+            minor: 0,
+            queries: &[query(Widget::QUERY, 0, "activity.counts.render/1")],
         },
     ];
     SLOTS

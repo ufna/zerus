@@ -7,6 +7,8 @@ import { packages, type PackagePreview } from "./packages";
 import { packageReference } from "./profilePackages";
 import studio from "./examples/profiles/studio.json";
 import studioKit from "./examples/profiles/studio-kit.json";
+import messageMix from "./examples/message-mix-widget.json";
+import outcomes from "./examples/tool-outcomes-widget.json";
 
 // The shared examples ship in the canonical field order used by extension-contract.
 function preview(text: string): PackagePreview {
@@ -17,6 +19,16 @@ function preview(text: string): PackagePreview {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("discovers widget examples without a bundled listing or automatic native preview", async () => {
+  const check = vi.spyOn(packages, "preview");
+  const { widgetExamples, extensionCatalog } = await import("./extensionCatalog");
+  for (const sample of [messageMix, outcomes]) {
+    expect(widgetExamples).toContainEqual({ manifest: sample, widget: sample.contributes[0].widget });
+    expect(extensionCatalog.some(entry => entry.id === sample.id)).toBe(false);
+  }
+  expect(check).not.toHaveBeenCalled();
 });
 
 it("lists the kit first and searches offline without a package subscription, preview or mutation", async () => {

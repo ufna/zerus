@@ -25,6 +25,7 @@ do not install packages, grant permissions or send messages.
 | Result | Discover the API | What the author controls |
 | --- | --- | --- |
 | Data package | `hgs extension describe` | Select built-in queries and views. Zerus computes the values. The package executes no code. |
+| [Session widget](#design-a-session-widget) | `hgs extension describe` → `examples.widget` | Choose which counts or percentages to show in the inspector, a session tab or both. |
 | [Task board](extension-boards.md#package-defined-review-rules) | `hgs extension board --describe` | Use `hgs extension create ember.workflow workflow` to configure stage routing on the host's board model. The board has separate records from project Tasks. |
 | [Offline metric](executable-extensions.md) | `hgs extension run --describe` | Calculate a result in WebAssembly from two counts supplied for one invocation. The module has no session access. |
 | [Local service preview](resident-services.md) | `hgs extension resident --describe` | Run a WebAssembly service with private state, timers, a page and a session tab. It can observe up to four selected local Codex runs. Each proposed session effect requires native desktop confirmation. |
@@ -70,7 +71,8 @@ minimum API. Stop on an unknown version. For version 1, read `sdk.commands`
 for arguments, `sdk.starters` for starting points, `io` for exit codes and
 `submission` for the registry, required listing fields and local helper.
 Use `queries` to choose the smallest set of contributions, `activity` for
-grouping rules and `limits` for bounds. If a query is missing, [propose it](#request-a-new-capability)
+event kinds, `widget` for views and rows and `limits` for package bounds.
+If a query is missing, [propose it](#request-a-new-capability)
 with a synthetic example. Packages can only select capabilities the host offers.
 For a separate worked example, pass `examples.first` and `examples.update`
 individually to `compose`.
@@ -83,7 +85,7 @@ Keep these discovery fields out of drafts and manifests.
 | --- | --- |
 | `allComputers` | Overview totals across all computers in the window, independent of filters in Sessions. |
 | `filteredSessions` | The current Sessions list. The Background filter respects the other filters and requires fresh status data. |
-| `selectedSession` | Already loaded data for the session shown in the inspector. Activity counts cover a bounded window without a guaranteed time range. |
+| `selectedSession` | Already loaded data for the selected session. Activity counts cover a bounded window without a guaranteed time range. |
 | `selectedTeamPhase` | Complete live task and check counts in the selected phase in **Teams → Layers**. Requires the Agent Teams preview. |
 | `localProviderBoard` | The package's own board on this computer. The host can schedule work on a protected board. |
 | `linkedConversation` | Board tasks explicitly linked to this machine and conversation. |
@@ -118,9 +120,10 @@ hgs extension draft shift-watch-1.0.0.json > update.draft.json
 
 In `update.draft.json`, set `version` to `1.1.0` and append
 `{"id":"jobs","query":"sessions.background/1"}` to `contributes`.
-Keep contribution IDs and queries unique. Supply `rules` for
-`activity.groups/1` only. Omit unused fields. Extra keys and nulls are
-rejected. The CLI derives slots, scope, features and exact permissions.
+Keep contribution IDs and queries unique. Supply `rules` only for
+`activity.groups/1` and `widget` only for `activity.counts/1`.
+Omit unused fields. Extra keys and nulls are rejected. The CLI derives
+slots, scope, features and exact permissions.
 If the original draft had a top-level `minimum` array, preserve the
 entries for used slots in first-use order. For example, an inspector
 package might declare `"minimum":[{"slot":"session.inspector/1","minor":3}]`.
@@ -302,7 +305,61 @@ Import the signed catalog, review the offer and enable it separately. Check
 the layout and reapply preferences as needed. There is no automatic trust,
 settings or rollback transfer. See [signed catalogs](extensions.md#verify-a-signed-catalog).
 
+## Design a session widget
+
+A data package can define its own views using the selected session's loaded
+Activity counts. Start with `examples.widget` in `hgs extension describe`
+or this smaller draft. It shows the share of messages that are replies,
+with a second view for the number of tool outcomes.
+
+```sh
+hgs extension compose - > activity.json <<'JSON'
+{
+  "id": "ember.messages",
+  "version": "1.0.0",
+  "contributes": [{
+    "id": "cycle",
+    "query": "activity.counts/1",
+    "widget": {
+      "title": "Session activity",
+      "placements": ["inspector", "tab"],
+      "views": [
+        {"name": "Messages", "rows": [
+          {"label": "Reply share", "count": ["AgentMessage"], "of": ["UserPromptSubmit", "AgentMessage"]},
+          {"label": "Prompts", "count": ["UserPromptSubmit"]}
+        ]},
+        {"name": "Tools", "rows": [
+          {"label": "Outcomes", "count": ["PostToolUse", "PostToolUseFailure"]}
+        ]}
+      ]
+    }
+  }]
+}
+JSON
+hgs extension dev activity.json
+hgs extension validate activity.json
+```
+
+In the synthetic preview, one reply and one prompt give a 50% reply share.
+The Tools view counts three outcomes. Check for the single render grant
+`activity.counts.render/1` on `session.widget/1` at minor 0. Enabling the
+package lets the local `cycle` command advance through these views. The
+inspector shows the first row of the current view. The tab shows all rows.
+Choose either placement alone by omitting the other from `placements`.
+
+Use 1–4 views with distinct names and 1–4 rows with distinct labels per
+view. Each `count` or `of` sums 1–8 distinct kinds from `activity.kinds`.
+Omit `of` for a raw count. For a percentage, include every `count` kind
+in `of`. If that denominator is zero, the preview reports `percent: null`.
+See the [widget contract](../crates/extension-contract/README.md#build-a-session-widget-from-activity-counts)
+for text limits and the [full example](../crates/extension-contract/examples/widget.json)
+for a tool failure rate. The widget cannot request older events.
+
 ## Show the share of failed tool calls
+
+For a new widget, use `"count": ["PostToolUseFailure"]` and
+`"of": ["PostToolUse", "PostToolUseFailure"]`. Older packages can keep the
+legacy inspector percentage.
 
 Try the [tool outcomes example](../crates/extension-contract/examples/tool-outcomes.json)
 with `hgs extension dev`. Or generate your own file with

@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "id": "paper.message-mix",
+  "version": "1.0.0",
+  "requires": {
+    "extensions": 1,
+    "features": ["session.widget/1", "activity.counts/1"]
+  },
+  "contributes": [
+    {
+      "id": "toggle",
+      "slot": "session.widget/1",
+      "query": "activity.counts/1",
+      "scope": "selection",
+      "widget": {
+        "title": "Message mix",
+        "placements": ["inspector", "tab"],
+        "views": [
+          {
+            "name": "Prompt share",
+            "rows": [
+              {
+                "label": "Prompts",
+                "count": ["UserPromptSubmit"],
+                "of": ["UserPromptSubmit", "AgentMessage"]
+              },
+              {
+                "label": "Total messages",
+                "count": ["UserPromptSubmit", "AgentMessage"]
+              }
+            ]
+          },
+          {
+            "name": "Reply share",
+            "rows": [
+              {
+                "label": "Replies",
+                "count": ["AgentMessage"],
+                "of": ["UserPromptSubmit", "AgentMessage"]
+              },
+              {
+                "label": "Total messages",
+                "count": ["UserPromptSubmit", "AgentMessage"]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "permissions": ["activity.counts.render/1"]
+}

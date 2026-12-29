@@ -17,6 +17,7 @@ mod engine;
 pub mod incidents;
 mod index;
 mod signed;
+mod widget;
 mod workflow;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
 pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
@@ -34,9 +35,13 @@ pub use index::{
     MAX_INDEX_ITEMS, MAX_INDEX_PAGE_BYTES, MAX_INDEX_PUBLISHERS,
 };
 pub use signed::{valid_publisher_key, SignedCatalog};
+pub use widget::{Widget, WidgetRow, WidgetView};
 pub use workflow::{Workflow, WorkflowStage};
 
 pub const MAX_BYTES: usize = 64 << 10;
+/// A complete manifest escaped inside a retained Activity projection request
+/// plus the bounded selection and checkpoint. Replies keep their own limit.
+pub const ACTIVITY_REQUEST_BYTES: usize = 2 * MAX_BYTES + (8 << 10);
 pub const MAX_CONTRIBUTIONS: usize = 4;
 pub const MAX_ID_BYTES: usize = 96;
 const OVERVIEW: &str = "overview.metric/1";
@@ -113,6 +118,12 @@ pub struct Contribution {
         skip_serializing_if = "Option::is_none"
     )]
     pub engine: Option<Engine>,
+    #[serde(
+        default,
+        deserialize_with = "widget::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub widget: Option<Widget>,
 }
 
 /// A host can also derive these declarations for an authoring tool. The
@@ -147,6 +158,11 @@ pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
         match (query, &item.rules) {
             (GROUPS, Some(rules)) => rules.validate()?,
             (GROUPS, None) | (_, Some(_)) => return Err(Error::Invalid),
+            (_, None) => {}
+        }
+        match (query, &item.widget) {
+            (Widget::QUERY, Some(widget)) => widget.validate()?,
+            (Widget::QUERY, None) | (_, Some(_)) => return Err(Error::Invalid),
             (_, None) => {}
         }
         if let Some(workflow) = &item.workflow {

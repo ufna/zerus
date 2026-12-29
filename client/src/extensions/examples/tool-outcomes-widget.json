@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "quarry.tool-outcomes",
+  "version": "1.0.0",
+  "requires": {
+    "extensions": 1,
+    "features": ["session.widget/1", "activity.counts/1"]
+  },
+  "contributes": [
+    {
+      "id": "toggle",
+      "slot": "session.widget/1",
+      "query": "activity.counts/1",
+      "scope": "selection",
+      "widget": {
+        "title": "Tool outcomes",
+        "placements": ["inspector", "tab"],
+        "views": [
+          {
+            "name": "Failure rate",
+            "rows": [
+              {
+                "label": "Failed",
+                "count": ["PostToolUseFailure"],
+                "of": ["PostToolUse", "PostToolUseFailure"]
+              },
+              {
+                "label": "Total outcomes",
+                "count": ["PostToolUse", "PostToolUseFailure"]
+              }
+            ]
+          },
+          {
+            "name": "Failure count",
+            "rows": [
+              {
+                "label": "Failed",
+                "count": ["PostToolUseFailure"]
+              },
+              {
+                "label": "Total outcomes",
+                "count": ["PostToolUse", "PostToolUseFailure"]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "permissions": ["activity.counts.render/1"]
+}

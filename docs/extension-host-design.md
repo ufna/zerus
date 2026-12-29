@@ -16,23 +16,18 @@ identity, recovery and the remote protocol before expanding live access.
 
 ## Keep product rules outside the host
 
-The current interfaces have different audiences. The compiled
-[desktop registry](../client/src/extensions/registry.ts) has twelve kinds
-of placement. The public [data contract](../crates/extension-contract/src/contracts.rs)
-lists six, with twelve allowed placement and query pairs. A public page
-currently accepts only a task board and a public session tab only its
-assignments. These are useful constrained templates. Counting the slots
-alone overstates what a new author can build.
+Treat the host as the owner of access and execution. Give modules the
+information and placement they need to make their own decisions. A new
+team product can choose its own tasks, reviews and scheduler. Keep the
+existing Tasks writer private. Exposing its business rules as a public
+API would couple every new provider to the built-in product.
 
-For example, the [native percentage rule](../crates/extension-contract/src/activity.rs)
-and its [renderer](../client/src/extensions/activityRules.ts) know a specific
-formula for tool failures. A new ratio over the same visible counts should
-not require another host formula. Similarly the
-[resident preview](../src/extension_tools/service/resident.rs) names a
-second recipient, a message after follow and particular reply modes, yet
-one installation cannot combine start and reply. Preserve the existing
-contracts and their safety checks for current consumers. Freeze new
-workflow-specific variants.
+The compiled [desktop registry](../client/src/extensions/registry.ts) and
+the public [data contract](../crates/extension-contract/src/contracts.rs)
+serve different audiences. A compiled placement alone gives an external
+author no way to use it. Existing board templates and resident grants stay
+compatible. Freeze new workflow-specific variants. In particular, avoid
+new grants for a third recipient or for a specific order of operations.
 
 Use three questions when evaluating a proposed integration.
 
@@ -48,13 +43,32 @@ Do not expose an unrestricted shell, store or internal event bus. Provider
 adapters that own process supervision or credentials remain trusted native
 components until those responsibilities have a tested boundary.
 
-**Next composition check.** Give two providers the same approved histogram
-of Activity kinds, with no text or paths. Let each implement a different
-ratio and its own local `toggle` command. Use the same command from a
-session inspector, a session tab and the command list. Change the selection,
-redraw and disable one provider. Reject old actions and keep the other
-provider working. Require no provider-specific change to the host. This
-would test the UI boundary that the offline scheduling trial leaves open.
+### Test a host change with two independent modules
+
+Describe the missing capability before changing Zerus. Demonstrate two
+unrelated consumers on one unchanged host. Keep their IDs and event
+choices out of the renderer. Exercise stale commands, revocation and
+the absence of either module. A second example that requires another
+special case in the host means the boundary still needs work.
+
+[Session widgets](extensions.md#session-widgets) exercise this rule.
+[Tool outcomes](../client/src/extensions/examples/tool-outcomes-widget.json)
+defines its own failure rate. [Message mix](../client/src/extensions/examples/message-mix-widget.json)
+counts prompts and replies. The host checks a bounded, typed descriptor,
+supplies one histogram and offers a local view transition. Both modules
+name their contribution `toggle`. The [session test](../client/src/ui/sessions/SessionDetail.render.test.ts)
+exercises the same action from a card, tab and menu, then changes the
+selection, view, sample and installation. The existing Inspector 1.3
+[percentage display](../client/src/extensions/legacyToolOutcomes.ts)
+remains a compatibility path with its original permission.
+
+This proves only local data composition. A widget cannot run code,
+subscribe to raw events or launch an agent. The next test connects the
+[provider simulator](extension-provider-lab.md) to a generic, replaceable
+view model. Bind events to installation, selection and view revision.
+Use two providers with different private state and commands. Require
+each to replace its own view and survive restart without teaching the
+host their workflow. Keep native effects on their own authority path.
 
 ## Ownership today
 

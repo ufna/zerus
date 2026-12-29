@@ -81,6 +81,9 @@ import { setExtensionEnabled } from "../../extensions/registry";
 import * as packages from "../../extensions/packages";
 import * as boards from "../../extensions/boards";
 import * as activityCounts from "../../extensions/activityBreakdown";
+import toolWidget from "../../extensions/examples/tool-outcomes-widget.json";
+import messageWidget from "../../extensions/examples/message-mix-widget.json";
+import { setExtensionsPaused } from "../../extensions/diagnostics";
 import activityExample from "../../extensions/examples/activity.json";
 import groupsExample from "../../extensions/examples/activity-groups.json";
 import outcomeExample from "../../../../crates/extension-contract/examples/tool-outcomes.json";
@@ -453,6 +456,124 @@ it("drops stale package counts on identity and connection changes and marks boun
   put({ ...row, conversation_id: "changed" });
   expect(progress()).toBeNull();
   expect(agents()).toBeNull();
+});
+
+it("shares one window and routes package-local commands across the panel, tab and menu", async () => {
+  const [snapshot, update] = createSignal<packages.PackageSnapshot>({ revision: 1, packages: [] });
+  const reader = vi.spyOn(packages.packages, "snapshot").mockImplementation(snapshot);
+  const scan = vi.spyOn(activityCounts, "activityHistogram");
+  const [saving, busy] = createSignal(false);
+  const writing = vi.spyOn(packages.packages, "saving").mockImplementation(saving);
+  onTestFinished(() => {
+    reader.mockRestore(); scan.mockRestore(); writing.mockRestore(); setExtensionsPaused(false);
+  });
+  setExtensionsPaused(true);
+  setExtensionsPaused(false);
+  const { key, publish, install } = await packageSession();
+  const send = (events: unknown[]) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "replace", payload: { events },
+  }]);
+  const events = ["UserPromptSubmit", "AgentMessage", "AgentMessage", "PostToolUse", "PostToolUseFailure"]
+    .map((type, i) => ({ type, seq: i + 1, detail: "Private content", path: "/private/path" }));
+  const enabled = (...manifests: packages.PackageManifest[]) => update(prev => ({
+    revision: prev.revision + 1, packages: manifests.map(manifest => ({
+      source: "local", enabled: true, manifest, digest: manifest.id === tools.id ? "a".repeat(64) : "b".repeat(64), previous: null,
+    })),
+  }));
+  const tools = toolWidget as packages.PackageManifest, messages = messageWidget as packages.PackageManifest;
+  const panel = "#icard-plan-widgets", tab = ".widget-tab";
+  const values = (where: string) => [...host.querySelectorAll(where + " dd")].map(node => node.textContent);
+  const click = (selector: string) => host.querySelector<HTMLButtonElement>(selector)!.click();
+  const action = (i: number) => {
+    click('button[aria-label="Widget commands"]');
+    const entry = menu()!.items[i];
+    if (!("action" in entry && entry.action)) throw Error("missing command");
+    setMenu(undefined);
+    return entry.action;
+  };
+  publish(); send(events);
+  expect(scan).not.toHaveBeenCalled();
+  enabled(tools);
+  expect(values(panel)).toEqual(["50%"]);
+  const older = action(0);
+  enabled(tools, messages);
+  older();
+  expect(values(panel)).toEqual(["50%", "33.3%"]);
+  install([groupsExample as packages.PackageManifest]);
+  click('[data-tab="widgets"]');
+  await vi.dynamicImportSettled(); await flush();
+  expect(values(tab)).toEqual(["50%", "2", "33.3%", "3"]);
+  expect(host.querySelector(tab)!.textContent).not.toMatch(/private/i);
+  const stale = action(0);
+  click(panel + " .session-widget:first-child button");
+  expect(values(tab)).toEqual(["1", "2", "33.3%", "3"]);
+  click(tab + " .session-widget:last-child button");
+  expect(values(panel)).toEqual(["1", "66.7%"]);
+  action(0)();
+  stale();
+  expect(values(panel)).toEqual(["50%", "66.7%"]);
+  expect(scan).toHaveBeenCalledOnce();
+  const focused = host.querySelector<HTMLButtonElement>(tab + " .session-widget:first-child button")!;
+  focused.focus();
+  send(events);
+  expect(document.activeElement).toBe(focused);
+  click('button[aria-label="Widget commands"]');
+  const snapshotMenu = menu()!.items;
+  const staleEntry = snapshotMenu[1];
+  send(events.slice(0, 3));
+  expect(menu()!.items).not.toBe(snapshotMenu);
+  setMenu(undefined);
+  if ("action" in staleEntry) staleEntry.action?.();
+  expect(values(panel)).toEqual(["No data", "66.7%"]);
+  expect(scan).toHaveBeenCalledTimes(3);
+  const duringWrite = action(1);
+  busy(true); busy(false); duringWrite();
+  expect(values(panel)).toEqual(["No data", "66.7%"]);
+  const removed = action(0);
+  enabled(messages);
+  removed();
+  expect(values(panel)).toEqual(["66.7%"]);
+  action(0)();
+  expect(values(panel)).toEqual(["33.3%"]);
+  const reinstall = action(0);
+  enabled(); enabled(messages); reinstall();
+  expect(values(panel)).toEqual(["33.3%"]);
+  expect(detailTab()).toBe("activity");
+  const pause = action(0);
+  setExtensionsPaused(true);
+  expect(host.querySelector(panel)).toBeNull();
+  setExtensionsPaused(false); pause();
+  expect(values(panel)).toEqual(["33.3%"]);
+  // A third, unbundled package can choose other kinds and one placement.
+  const only = structuredClone(messages);
+  only.id = "coast.turns";
+  const projection = only.contributes[0];
+  if (projection.slot !== "session.widget/1") throw Error("missing widget");
+  projection.widget = {
+    title: "<i>Turn activity</i>", placements: ["inspector"],
+    views: [
+      { name: "Beginnings", rows: [{ label: "Starts", count: ["TurnStarted"] }] },
+      { name: "Endings", rows: [{ label: "Stops", count: ["Stop"] }] },
+    ],
+  };
+  enabled(only);
+  expect(host.querySelector('[data-tab="widgets"]')).toBeNull();
+  expect(host.querySelector(panel + " i")).toBeNull();
+  expect(host.querySelector(panel)!.textContent).toContain(projection.widget.title);
+  await setSetting("workspace/inspectorClosed", JSON.stringify(["plan-widgets"]), { persist: false });
+  await setSetting("workspace/inspectorOpen", false, { persist: false });
+  action(0)();
+  await flush();
+  expect(host.querySelector(panel)!.textContent).toContain("Endings");
+  expect(values(panel)).toEqual(["0"]);
+  enabled(messages);
+  const move = action(0);
+  setSelectedKey(put(fixtureRow("Different selection")));
+  move();
+  expect(detailTab()).toBe("activity");
+  expect(values(panel)).not.toContain("66.7%");
+  expect(host.querySelector('button[aria-label="Widget commands"]')).toBeNull();
+  enabled();
 });
 
 it("shares one scan of the granted Activity window across counts and groups, including higher revisions", async () => {

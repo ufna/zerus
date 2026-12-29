@@ -249,6 +249,20 @@ Git and Beads attribution may use the team's work addresses; the source privacy
 guard still rejects addresses elsewhere, including Beads free text. Use a GitHub
 no-reply address instead if email privacy matters.
 
+## Extension boundaries
+
+Keep product policy in independent modules. Zerus owns identity, selection,
+bounded data projections, placement, command routing, authorization and
+durable action outcomes. Extensions own their data models, formulas,
+workflows, roles, labels and decisions. A placement gives no data access.
+A command gives no authority over a session. Never branch in the host on a
+package ID, a particular metric or a provider's workflow.
+
+When changing the host, identify the missing general operation and exercise
+it with two unrelated modules on the same host. Test revocation and stale
+commands. Keep compatibility code for existing contracts separate. Do not
+expand it with new product cases. See [the ownership rules](docs/extension-host-design.md#keep-product-rules-outside-the-host).
+
 ## Validation and handoff
 
 The owner grants Astra sessions standing authorization to deliver assigned

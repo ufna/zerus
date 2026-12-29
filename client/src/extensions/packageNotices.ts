@@ -2,7 +2,7 @@ import { tr } from "../i18n";
 import { bus, type NoticeAction } from "../store/notices";
 import { text } from "../store/settings";
 import { openInspector } from "../store/inspector";
-import { setPage } from "../store/ui";
+import { setDetailTab, setPage } from "../store/ui";
 import { extensionOption } from "./options";
 import { extensionsPaused } from "./diagnostics";
 import { readLayout } from "./overviewLayout";
@@ -31,7 +31,7 @@ export function packageNotice(action: PackageChange["action"], id: string, revis
   const links: NoticeAction[] = [];
   if (action === "enable" && item?.enabled) {
     const digest = item.digest;
-    const link = (target: "dashboard" | "sessions" | "inspector", label: string) => {
+    const link = (target: "dashboard" | "sessions" | "inspector" | "widgets", label: string) => {
       const allowed = () => {
         const active = packages.snapshot();
         return !extensionsPaused() && extensionOption("packageNotices") && !packages.saving() && active?.revision === revision &&
@@ -42,11 +42,15 @@ export function packageNotice(action: PackageChange["action"], id: string, revis
         if (!allowed()) return;
         bus.clearNotice(key);
         if (target === "inspector") openInspector("plan");
-        setPage(target === "inspector" ? "sessions" : target);
+        if (target === "widgets") setDetailTab("widgets");
+        setPage(target === "dashboard" ? "dashboard" : "sessions");
       } });
     };
     if (item.manifest.contributes.some(c => c.slot === "sessions.view/1")) link("sessions", tr("Sessions"));
-    if (item.manifest.contributes.some(c => c.slot === "session.inspector/1")) link("inspector", tr("Plan & agents"));
+    const widget = item.manifest.contributes.find(c => c.slot === "session.widget/1")?.widget;
+    if (widget?.placements.includes("tab")) link("widgets", tr("Widgets"));
+    if (item.manifest.contributes.some(c => c.slot === "session.inspector/1") || widget?.placements.includes("inspector"))
+      link("inspector", tr("Plan & agents"));
     if (item.manifest.contributes.some(c => c.slot === "overview.metric/1")) link("dashboard", tr("Overview"));
   }
   bus.notify("info", result(action), false, key, id, links.length ? { actions: links } : undefined);

@@ -33,6 +33,7 @@ function icon(manifest: CatalogPackage["manifest"]) {
   const contribution = manifest.contributes[0];
   switch (contribution.query) {
     case "activity.groups/1": return "list-tree";
+    case "activity.counts/1": return "activity";
     case "activity.breakdown/1": return "activity";
     case "session.progress/1": return "list-todo";
     case "teams.progress/1": return "users";

@@ -490,6 +490,26 @@ class ActivitySummary(unittest.TestCase):
         self.assertEqual(done["breakdown"], {"prompts": 0, "replies": 0, "tools": 129, "other": 0})
 
     @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_widget_does_not_expand_or_break_a_retained_projection(self):
+        record, _, _ = self.fixture(1)
+        widget = json.loads((EXAMPLES / "message-mix-widget.json").read_text(encoding="utf-8"))
+        self.projection(record, name=record["name"], package_json=json.dumps(widget), reject=True)
+        mixed = json.loads(GROUPS)
+        mixed["requires"]["features"] = [
+            "session.inspector/1", "session.widget/1", "activity.groups/1", "activity.counts/1"]
+        mixed["permissions"] += widget["permissions"]
+        mixed["contributes"] += widget["contributes"]
+        mixed["contributes"][1]["widget"]["views"] = [
+            dict(name=f"View {i}", rows=[dict(label=str(j) + "🌙" * 63, count=["AgentMessage"])
+                                        for j in range(4)]) for i in range(4)]
+        text = json.dumps(mixed, ensure_ascii=False)
+        self.assertGreater(len(text.encode()), 4096)
+        result = self.projection(record, name=record["name"], package_json=text)
+        self.assertEqual(result["groups"], {"messages": 0, "tools": 1, "errors": 0})
+        self.assertNotIn("widget", json.dumps(result))
+        self.assertNotEqual(result["package_digest"], GROUPS_DIGEST)
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
     def test_projection_accepts_only_explicit_activity_package_text(self):
         record, _, _ = self.fixture(1)
         name = record["name"]
@@ -498,7 +518,7 @@ class ActivitySummary(unittest.TestCase):
         self.refused("start", name=name, package_json=GROUPS)
         self.projection(record, name=name, package_json=GROUPS, enable=True, reject=True)
         for package in [
-            json.loads(GROUPS), "studio.groups", " " * 4096 + GROUPS,
+            json.loads(GROUPS), "studio.groups", " " * 65536 + GROUPS,
             (EXAMPLES / "inspector.json").read_text(encoding="utf-8"),
             GROUPS.replace('{', '{"schema":1,', 1),
             GROUPS.replace("activity.groups.render/1", "activity.breakdown.render/1"),

@@ -135,11 +135,12 @@ ssh -o BatchMode=yes "$host" "$setup"
 # The mobile connector, the relay and crypto libraries it links, the replica crate and
 # the desktop crates hgs takes by path are named file by file, so no Linux target/ of
 # theirs travels either. The CLI also links module trees directly and
-# embeds four examples outside the Cargo graph.
+# embeds examples outside the Cargo graph.
 sources=(Cargo.toml Cargo.lock build.rs .cargo src scripts install.sh hgs hgs_state.py tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore
   extensions/tasks/board/Cargo.toml extensions/tasks/board/src
   examples/extensions/team-plan.json examples/extensions/wasm-catalog.json
   crates/extension-contract/examples/studio.json crates/extension-contract/examples/workflow.json
+  crates/extension-contract/examples/widget.json
   services/mobile/connector/Cargo.toml services/mobile/connector/Cargo.lock services/mobile/connector/.cargo
   services/mobile/connector/src services/mobile/relay/Cargo.toml services/mobile/relay/src
   services/mobile/crypto/Cargo.toml services/mobile/crypto/src

@@ -5,6 +5,7 @@ import { restoreSettings, setSetting, settingsReady } from "../store/settings";
 import sample from "./examples/profiles/studio-kit.json";
 import studio from "./examples/profiles/studio.json";
 import focus from "./examples/profiles/focus.json";
+import messageMix from "./examples/message-mix-widget.json";
 import { canExportKit, exportKitFile, KitPackageError, MAX_KIT_BYTES, readExtensionKit } from "./extensionKits";
 import { MAX_PACKAGE_BYTES, packages, type InstalledPackage, type PackagePreview } from "./packages";
 import { packageReference } from "./profilePackages";
@@ -50,6 +51,19 @@ it("validates the shared kit without reading installed packages or mutating stat
   expect([...kit.items.keys()]).toEqual(studio.packages.map(pin => pin.id));
   expect(invoke).toHaveBeenCalledTimes(2);
   expect(read).not.toHaveBeenCalled();
+});
+
+it("preserves a widget through kit import and rejects deeper row arrays before native preview", async () => {
+  const raw = JSON.stringify(messageMix);
+  const item = preview(raw);
+  const saved = JSON.stringify({ ...studio, packages: [packageReference(item)] });
+  const validate = vi.spyOn(packages, "preview").mockResolvedValue(item);
+  const kit = await readExtensionKit(wrap([raw], saved));
+  expect(kit.items.get(messageMix.id)).toEqual({ text: raw, item });
+  expect(validate).toHaveBeenCalledExactlyOnceWith(raw);
+  validate.mockClear();
+  await expect(readExtensionKit(wrap([raw.replace('"count":[', '"count":[[],')], saved))).rejects.toThrow();
+  expect(validate).not.toHaveBeenCalled();
 });
 
 it("preserves each raw object, quoted delimiters and escaped keys, with one preview in flight", async () => {

@@ -72,8 +72,8 @@ export function packageImpact(item: PackagePreview, step: PackageStep, snapshot:
   // apply different rules, so never call their results identical.
   const others = snapshot?.packages.filter(p => p.enabled && !p.incompatible && p.manifest.id !== id) ?? [];
   const shared = contributes.flatMap(part => {
-    // Board providers share a navigation entry, but each owns separate records.
-    if (isBoardSlot(part.slot)) return [];
+    // Board and widget providers each own distinct views, even in a shared tab.
+    if (isBoardSlot(part.slot) || part.slot === "session.widget/1") return [];
     const ids = others.filter(p => p.manifest.contributes.some(c =>
       c.slot === part.slot && c.query === part.query && c.scope === part.scope)).map(p => p.manifest.id);
     return ids.length ? [{ part, ids }] : [];

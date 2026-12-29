@@ -40,6 +40,7 @@ impl Snapshot {
             "services/mobile/relay/src/voice_rejection.rs",
             "crates/extension-contract/examples/studio.json",
             "crates/extension-contract/examples/workflow.json",
+            "crates/extension-contract/examples/widget.json",
             "examples/extensions/team-plan.json",
             "examples/extensions/wasm-catalog.json",
         ] {
@@ -352,6 +353,7 @@ mod tests {
             "extensions/agent-teams/actor/availability.rs",
             "crates/extension-contract/examples/studio.json",
             "crates/extension-contract/examples/workflow.json",
+            "crates/extension-contract/examples/widget.json",
             "examples/extensions/team-plan.json",
             "examples/extensions/wasm-catalog.json",
         ];

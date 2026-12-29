@@ -1,4 +1,4 @@
-import { activityKinds } from "./activityRules";
+import { activityKinds } from "./activityKinds";
 
 // The device snapshot keeps these four counters and the coverage flag.
 export type ActivityBreakdown = {

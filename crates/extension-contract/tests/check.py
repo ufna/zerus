@@ -19,11 +19,14 @@ FINGERPRINTS = {
     CRATE / "examples/studio.json": "3e3b8dba452bb1ba6aaef5b21003c67e022e2548341796627a24061c23466058",
     CRATE / "examples/phase-progress.json": "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224",
     CRATE / "examples/tool-outcomes.json": "19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d",
+    CRATE / "examples/widget.json": "d73450bc814edc896b3ef7bbb7bb4e02c68272961b46828c34e4172c2dda3ce3",
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
     SAMPLES / "background.json": "aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe",
     SAMPLES / "inspector.json": "d26549ade179d586292e41af2eb9ab2f62ba7d6e5b6c405e5809de2e85ab7a47",
     SAMPLES / "activity.json": "99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c",
     SAMPLES / "activity-groups.json": "ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6",
+    SAMPLES / "tool-outcomes-widget.json": "f89bd2bedf7072005a3d4c17c26a0836611debcd2dfa7a7a0a5404a8b985a7bc",
+    SAMPLES / "message-mix-widget.json": "946638568efb016dcc8e61b1ce0265799399d12b1070b8146c46dca1d86573b3",
 }
 
 
@@ -102,14 +105,14 @@ class CheckPackage(unittest.TestCase):
 
     def test_contracts_match_the_author_table(self):
         contracts = self.report(check("--contracts", data=b"ignored"))
-        self.assertEqual(len(contracts), 6)
+        self.assertEqual(len(contracts), 7)
         self.assertEqual({entry["slot"]: entry["minor"] for entry in contracts}, {
             "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 3, "teams.phase/1": 0,
-            "workspace.page/1": 2, "session.tab/1": 0,
+            "workspace.page/1": 2, "session.tab/1": 0, "session.widget/1": 0,
         })
         readme = (CRATE / "README.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `([^`]+/1)` \| `([^`]+/1)` \| `([^`]+/1)` \|$", readme, re.M)
-        self.assertEqual(len(rows), 12)
+        self.assertEqual(len(rows), 13)
         introduced = {"activity.breakdown/1": 1, "activity.groups/1": 2}
         for entry in contracts:
             self.assertEqual(set(entry), {"slot", "minor", "queries"})
@@ -287,6 +290,19 @@ class AuthorPackage(unittest.TestCase):
                     self.assertTrue(item["label"])
                     self.assertTrue(item["example"])
 
+    def test_widget_guide_uses_only_activity_counts(self):
+        guide = (CRATE.parents[1] / "docs/extension-author.md").read_text(encoding="utf-8")
+        draft = guide.split("## Design a session widget\n", 1)[1].split("<<'JSON'\n", 1)[1].split("\nJSON", 1)[0]
+        package = self.report(author("compose", "-", data=draft.encode()))
+        data = json.dumps(package).encode()
+        self.assertEqual(self.report(author("draft", "-", data=data)), json.loads(draft))
+        preview = self.report(author("review", "-", data=data))["preview"]
+        self.assertEqual(preview["features"], ["session.widget/1", "activity.counts/1"])
+        self.assertEqual(preview["permissions"], ["activity.counts.render/1"])
+        messages, tools = preview["contributions"][0]["example"]["views"]
+        self.assertEqual(messages["rows"][0], {"label": "Reply share", "count": 1, "of": 2, "percent": 50.0})
+        self.assertEqual(tools["rows"][0], {"label": "Outcomes", "count": 3})
+
     def test_legacy_planner_can_be_checked_but_cannot_be_authored(self):
         path = CRATE / "examples/studio.json"
         api = self.report(author("describe"))
@@ -393,6 +409,11 @@ class AuthorPackage(unittest.TestCase):
                             {"id": "tools", "kinds": ["PostToolUse", "PostToolUseFailure"]},
                             {"id": "messages", "kinds": ["UserPromptSubmit", "AgentMessage"]},
                         ]}
+                    if query == "activity.counts/1":
+                        item["widget"] = {"title": "Replies", "placements": ["tab"], "views": [
+                            {"name": "Conversation", "rows": [{"label": "Share", "count": ["AgentMessage"],
+                                                               "of": ["UserPromptSubmit", "AgentMessage"]}]}
+                        ]}
                     manifest = {
                         "schema": 1, "id": "example.qa", "version": "1.0.0",
                         "requires": {"extensions": 1, "features": [slot["slot"], query]},
@@ -403,6 +424,9 @@ class AuthorPackage(unittest.TestCase):
                     self.assertEqual(result["query"], query)
                     self.assertTrue(result["label"])
                     self.assertTrue(result["example"])
+                    if "widget" in item:
+                        self.assertEqual(result["example"]["views"][0]["rows"][0],
+                                         {"label": "Share", "count": 1, "of": 2, "percent": 50.0})
                     if "rules" in item:
                         sample = result["example"]
                         self.assertEqual(sample["display"], "counts")

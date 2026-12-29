@@ -1259,7 +1259,8 @@ scope is `selection`. The `overview.metric/1` slot uses the current
 window's Overview across all computers, including local marks.
 The `sessions.view/1` slot selects a host-defined filter in the current
 window. The `session.inspector/1` slot selects host-rendered counters
-for the selected session in that window. The `teams.phase/1` slot shows
+for the selected session in that window. A [session widget](#session-widgets)
+chooses rows, event sets and views for a card and a tab. The `teams.phase/1` slot shows
 [phase progress](extension-author.md#add-a-teams-phase-card) for a single
 published phase in **Teams → Layers**. The package receives no rows,
 paths, task titles, subagent names or computer identities.
@@ -1276,6 +1277,7 @@ paths, task titles, subagent names or computer identities.
 | `session.subagents/1` | `session.subagents.render/1` | Subagent activity in the side panel |
 | `activity.breakdown/1` | `activity.breakdown.render/1` | Activity breakdown in the side panel |
 | `activity.groups/1` | `activity.groups.render/1` | Author-defined groups of Activity event kinds |
+| `activity.counts/1` | `activity.counts.render/1` | Counts and ratios in a `session.widget/1` contribution |
 
 Prefer inferred requirements. When relying on an additional guarantee of
 a particular slot, an author can raise its floor with
@@ -1339,12 +1341,42 @@ A compatible update or rollback still starts disabled. A rollback to a
 copy with an unmet minimum is blocked. Profiles keep pinning exact bytes.
 A kit must pass all checks before review.
 
-**Before downgrading** to a client without these slots, `requires.minimum`
+**Before downgrading** to a client without these slots (including `session.widget/1`), `requires.minimum`
 or the `percentage` display mode, remove any package using declarations
 the older client cannot parse, including in its rollback version. Older hosts validate
 the entire local package list, including disabled packages and previous
 versions. If an older host cannot open that list, use a compatible version
 to remove unsupported packages.
+
+### Session widgets
+
+Open **Settings → Extensions → Package examples**. Review the
+[Tool outcomes](../client/src/extensions/examples/tool-outcomes-widget.json)
+or [Message mix](../client/src/extensions/examples/message-mix-widget.json)
+manifest, install it, then enable it. Open a current parent session.
+The first row appears under **Plan & agents**. **Widgets** shows every
+row. Use a button or the **Widget commands** menu beside the tabs to
+switch views. The package ID identifies the source even if titles repeat.
+The choice is local to the current session view. It never writes to the
+session or to an extension's store.
+
+The author selects counts and denominators from the documented Activity
+kinds. A percentage uses the sum of the selected counters divided by
+the sum of the denominator counters. Display up to one decimal place.
+A zero denominator gives **No data**. While waiting for a verified current
+observation, the UI shows a dash. All widgets and existing Activity cards
+share one scan of at most the last 256 loaded positions. The host filters
+out inherited entries and mismatched runs or conversations. It never
+fetches additional history to fill a row. A final assistant reply on a
+Stop event counts as an agent message, exactly as in Activity.
+
+The widget grant covers local display only. A package that also declares
+a retained Activity projection must obtain that projection's separate
+permission. A retained request binds the complete manifest digest. The
+request envelope allows up to 136 KiB for the escaped manifest, selection
+and cursor. The desktop still limits the reply to 4 KiB. No widget data
+or new series appear in the report. See the [author guide](extension-author.md#design-a-session-widget)
+for the descriptor, preview and constraints.
 
 ### Trust and storage
 
@@ -1357,10 +1389,10 @@ never enrolls a public network source or updates packages automatically.
 
 The [desktop store](../client/src-tauri/src/settings/extension_packages/storage.rs)
 holds up to 16 packages in `extension-packages-v1.json` in the client data
-directory. The base package budget is 64 KiB. Each current or rollback
-manifest containing [review rules](extension-boards.md#package-defined-review-rules)
-adds 2 KiB, up to 128 KiB total. The incident policy has a separate
-reservation. Single input manifests still have a 64 KiB limit.
+directory. The store reserves 64 KiB for metadata and up to 64 KiB per
+current and rollback manifest, at most 33 × 64 KiB before the separate
+incident policy reservation. All slots share the same size rules.
+Single input manifests still have a 64 KiB limit.
 Replay has a different file. Native work runs off the UI thread.
 Changes acquire a writer lock and recheck the store revision, package ID,
 installed digest and any reviewed replacement before atomic publication.

@@ -498,7 +498,9 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
                     }
                 }
                 "sessions.view/1" => assert_eq!(rule["coverage"], "filteredSessions"),
-                "session.inspector/1" => assert_eq!(rule["coverage"], "selectedSession"),
+                "session.inspector/1" | "session.widget/1" => {
+                    assert_eq!(rule["coverage"], "selectedSession")
+                }
                 "teams.phase/1" => assert_eq!(rule["coverage"], "selectedTeamPhase"),
                 "workspace.page/1" => assert_eq!(rule["coverage"], "localProviderBoard"),
                 "session.tab/1" => {
@@ -508,6 +510,19 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
                 other => panic!("missing scope check for {other}"),
             }
             let option = &variants[count];
+            let widget = entry["query"] == "activity.counts/1";
+            assert_eq!(
+                rule["widget"],
+                if widget { "required" } else { "forbidden" }
+            );
+            assert_eq!(option["properties"].get("widget").is_some(), widget);
+            assert_eq!(
+                option["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("widget")),
+                widget
+            );
             assert_eq!(
                 option["properties"].get("workflow").is_some(),
                 entry["query"] == "board.tasks/1"
@@ -520,7 +535,7 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
     }
     assert_eq!(count, variants.len());
     assert_eq!(count, api["queries"].as_array().unwrap().len());
-    for name in ["first", "update", "board", "workflow"] {
+    for name in ["first", "update", "board", "workflow", "widget"] {
         let example = &api["examples"][name];
         fs::write(dir.join("draft.json"), example.to_string()).unwrap();
         let package = run(dir, &["compose", "draft.json"], 0);
@@ -554,6 +569,66 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
         report["update"]["new"]["digest"],
         report["preview"]["digest"]
     );
+}
+
+#[test]
+fn widget_draft_drives_offline_preview_review_and_submission() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let api = run(dir, &["describe"], 0);
+    let mut draft = api["examples"]["widget"].clone();
+    let save = |name: &str, data: &Value| fs::write(dir.join(name), data.to_string()).unwrap();
+    save("draft", &draft);
+    let first = run(dir, &["compose", "draft"], 0);
+    assert_eq!(
+        first,
+        serde_json::from_str::<Value>(include_str!(
+            "../crates/extension-contract/examples/widget.json"
+        ))
+        .unwrap()
+    );
+    save("first", &first);
+    let dev = run(dir, &["dev", "first"], 0);
+    assert_eq!(dev["synthetic"], true);
+    assert_eq!(dev["permissions"], json!(["activity.counts.render/1"]));
+    let widget = &dev["contributions"][0];
+    assert_eq!(widget["widget"], draft["contributes"][0]["widget"]);
+    let views = &widget["example"]["views"];
+    assert_eq!(
+        views[0]["rows"][0],
+        json!({"label":"Failure rate","count":1,"of":3,"percent":33.3})
+    );
+    assert_eq!(views[1]["rows"][0], json!({"label":"Messages","count":2}));
+    draft["version"] = json!("1.1.0");
+    draft["contributes"][0]["widget"]["views"][0]["rows"][0] =
+        json!({"label":"Failed stops","count":["StopFailure"],"of":["Stop","StopFailure"]});
+    save("draft", &draft);
+    let next = run(dir, &["compose", "draft"], 0);
+    save("next", &next);
+    let proposal = run(dir, &["submit", "next", "--previous", "first"], 0);
+    assert_eq!(proposal["manifest"], next);
+    let review = run(dir, &["review", "first", "next"], 0);
+    assert_eq!(proposal["review"], review);
+    assert_eq!(
+        review["handoff"]["grants"][0]["permission"],
+        "activity.counts.render/1"
+    );
+    assert_eq!(review["update"]["permissionsAdded"], json!([]));
+    assert_eq!(
+        review["update"]["widgetChanged"]["new"],
+        draft["contributes"][0]["widget"]
+    );
+    assert_eq!(
+        review["preview"]["contributions"][0]["example"]["views"][0]["rows"][0],
+        json!({"label":"Failed stops","count":0,"of":0,"percent":null})
+    );
+    for bad in [Value::Null, json!(["Stop"]), json!(["private-input"])] {
+        draft["contributes"][0]["widget"]["views"][0]["rows"][0]["of"] = bad;
+        save("draft", &draft);
+        let error = run(dir, &["compose", "draft"], 1);
+        assert_eq!(error["path"], "$.contributes[0].widget");
+        assert!(!error.to_string().contains("private-input"));
+    }
 }
 
 #[test]

@@ -313,6 +313,48 @@ fn sixteen_mixed_workflows_fit_with_both_versions_and_publisher_metadata() {
     );
 }
 
+#[test]
+fn independent_session_widgets_round_trip_and_fit_with_rollback() {
+    const FIRST: &str =
+        include_str!("../../../../src/extensions/examples/tool-outcomes-widget.json");
+    const SECOND: &str =
+        include_str!("../../../../src/extensions/examples/message-mix-widget.json");
+    let temp = TempDir::new().unwrap();
+    let store = Packages::new(temp.path(), false);
+    let mut revision = 0;
+    for text in [FIRST, SECOND] {
+        let install = package(text, revision, None);
+        let enable = json!({
+            "action":"enable", "revision":revision + 1,
+            "id":install["id"], "current":install["digest"]
+        });
+        let saved = change(&store, install).unwrap();
+        assert_eq!(saved["packages"][revision as usize / 2]["enabled"], false);
+        change(&store, enable).unwrap();
+        revision += 2;
+    }
+    let reloaded = Packages::new(temp.path(), false).read().unwrap();
+    assert_eq!(reloaded.packages.len(), 2);
+    assert!(reloaded.packages.iter().all(|p| p.enabled));
+    let mut full: Value = serde_json::from_str(FIRST).unwrap();
+    let views: Vec<_> = (0..4)
+        .map(|i| {
+            let rows: Vec<_> = (0..4)
+                .map(|j| {
+                    json!({
+                        "label": format!("{j}{}", "🌙".repeat(63)),
+                        "count": ["PostToolUseFailure"],
+                        "of": ["PostToolUse", "PostToolUseFailure"]
+                    })
+                })
+                .collect();
+            json!({"name":format!("View {i}"), "rows":rows})
+        })
+        .collect();
+    full["contributes"][0]["widget"]["views"] = json!(views);
+    assert!(full_store_size(full) > 2 * LIMIT);
+}
+
 fn full_store_size(mut full: Value) -> usize {
     let temp = TempDir::new().unwrap();
     let store = Packages::new(temp.path(), false);

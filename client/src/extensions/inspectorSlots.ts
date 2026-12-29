@@ -1,10 +1,12 @@
 import { tr, trNoop } from "../i18n";
 import type { ActivityRules } from "./activityRules";
+import { LEGACY_OUTCOME_DISPLAY } from "./legacyToolOutcomes";
+import { toolFailureLabel } from "./legacyToolOutcomesLabels";
+export { toolFailureExplanation } from "./legacyToolOutcomesLabels";
 
 export const activityDisplayNames = {
-  bars: trNoop("Bars"), counts: trNoop("Counts"), percentage: trNoop("Tool failure rate"),
+  bars: trNoop("Bars"), counts: trNoop("Counts"), [LEGACY_OUTCOME_DISPLAY]: toolFailureLabel,
 } satisfies Record<ActivityRules["display"], string>;
-export const toolFailureExplanation = trNoop("The rate counts failed tool calls among successful and failed calls in this window. It excludes starts and other events.");
 
 // One inert table serves review, search, ordering and card rendering.
 // The native contract separately checks each slot, query and permission.

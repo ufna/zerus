@@ -123,8 +123,7 @@ impl Request {
 
     fn input(&self, manifest: &Manifest, operation: &Operation) -> Read<Vec<u8>> {
         let mut input = json!({
-            "schema":2, "name":self.name, "session_id":self.session_id,
-            "package_json":serde_json::to_string(manifest).map_err(|_| UNAVAILABLE)?
+            "schema":2, "name":self.name, "session_id":self.session_id
         });
         match operation {
             Operation::Page(cursor) => {
@@ -137,8 +136,14 @@ impl Request {
             }
             Operation::Job(job) => input["view"] = job.view(self),
         }
+        // Preserve the renderer-controlled envelope limit separately from
+        // the pinned manifest read by the native package store.
+        if serde_json::to_vec(&input).map_err(|_| UNAVAILABLE)?.len() > LIMIT {
+            return Err(UNAVAILABLE);
+        }
+        input["package_json"] = json!(serde_json::to_string(manifest).map_err(|_| UNAVAILABLE)?);
         let bytes = serde_json::to_vec(&input).map_err(|_| UNAVAILABLE)?;
-        if bytes.len() > LIMIT {
+        if bytes.len() > zerus_extension_contract::ACTIVITY_REQUEST_BYTES {
             return Err(UNAVAILABLE);
         }
         Ok(bytes)
@@ -485,6 +490,47 @@ mod tests {
         control(&store, &request, Action::Enable);
         request["revision"] = json!(2);
         (dir, store, request)
+    }
+
+    #[test]
+    fn large_mixed_manifest_keeps_the_complete_digest_binding() {
+        let widget: Value = serde_json::from_str(include_str!(
+            "../../../../src/extensions/examples/message-mix-widget.json"
+        ))
+        .unwrap();
+        let mut package: Value = serde_json::from_str(GROUPED).unwrap();
+        package["requires"]["features"] = json!([
+            "session.inspector/1",
+            "session.widget/1",
+            "activity.groups/1",
+            "activity.counts/1"
+        ]);
+        package["permissions"] = json!(["activity.groups.render/1", "activity.counts.render/1"]);
+        package["contributes"]
+            .as_array_mut()
+            .unwrap()
+            .push(widget["contributes"][0].clone());
+        let views: Vec<_> = (0..4)
+            .map(|i| {
+                let rows: Vec<_> = (0..4)
+                    .map(|j| {
+                        json!({
+                            "label":format!("{j}{}", "🌙".repeat(63)), "count":["AgentMessage"]
+                        })
+                    })
+                    .collect();
+                json!({"name":format!("View {i}"), "rows":rows})
+            })
+            .collect();
+        package["contributes"][1]["widget"]["views"] = json!(views);
+        let (_dir, store, input) = fixture(&package.to_string());
+        let request = Request::parse(input).unwrap();
+        let manifest = request.granted(&store).unwrap();
+        let bytes = request.input(&manifest, &Operation::Page(None)).unwrap();
+        assert!(bytes.len() > LIMIT);
+        let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+        let text = envelope["package_json"].as_str().unwrap();
+        assert_eq!(Preview::parse(text).unwrap().digest, request.digest);
     }
 
     #[test]

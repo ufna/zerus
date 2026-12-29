@@ -4,7 +4,7 @@ import { platform } from "../../../store/shortcuts";
 import { openPriority, setPage } from "../../../store/ui";
 import { AppearanceSection } from "./Appearance";
 import { providerAdapters } from "../../../extensions/providerAdapters";
-import { extensionCatalog } from "../../../extensions/extensionCatalog";
+import { extensionCatalog, widgetExamples } from "../../../extensions/extensionCatalog";
 import { ExtensionsSection } from "./Extensions";
 import { extensionOptions, optionIds } from "../../../extensions/options";
 import { extensionIds, extensions, extensionsReady, featureContract } from "../../../extensions/registry";
@@ -99,6 +99,8 @@ export const SECTIONS: readonly Section[] = [
       { ...topic(trNoop("Features and versions"), "catalog-versions"), visible: () => packages.supported() },
       topic(trNoop("Activity breakdown"), "extension-packages", trNoop("Activity example")),
       topic(trNoop("Activity groups"), "extension-packages", trNoop("Groups example")),
+      topic(trNoop("Session widgets"), "extension-packages",
+        widgetExamples.flatMap(({ manifest, widget }) => [manifest.id, widget.title]).join(" ")),
       topic(trNoop("Saved Activity snapshot"), "extension-packages"),
       topic(trNoop("Providers"), "provider-adapters"),
       topic(trNoop("Provider adapters"), "provider-adapters", trNoop("Plugins and integrations")),

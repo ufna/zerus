@@ -16,6 +16,23 @@ fn library(profile: &Value) -> String {
 }
 
 #[test]
+fn widget_profile_exports_only_the_matching_reviewed_grant() {
+    let scratch = Scratch::new("widget-profile");
+    let settings = Settings::open(scratch.0.join("settings.json"), None);
+    let mut profile = linked_profile();
+    profile["packages"][0]["permissions"] = json!(["activity.counts.render/1"]);
+    let next = json!({(LIST):"", (LINKED):library(&profile)});
+    assert!(apply(&settings, json!({(LIST):"", (LINKED):""}), next).is_ok());
+    assert!(settings
+        .extension_profile_for_export(&profile.to_string())
+        .is_some());
+    profile["packages"][0]["permissions"] = json!(["activity.groups.render/1"]);
+    assert!(settings
+        .extension_profile_for_export(&profile.to_string())
+        .is_none());
+}
+
+#[test]
 fn schema_selects_one_exact_library_and_both_guard_the_review() {
     let scratch = Scratch::new("profile-libraries");
     let path = scratch.0.join("settings.json");

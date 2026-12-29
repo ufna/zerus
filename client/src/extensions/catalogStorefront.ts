@@ -19,6 +19,7 @@ const slots = {
   "overview.metric/1": trNoop("Overview metrics"),
   "sessions.view/1": trNoop("Session views"),
   "session.inspector/1": trNoop("Session side panel"),
+  "session.widget/1": trNoop("Session widgets"),
   "teams.phase/1": trNoop("Team phases"),
   "workspace.page/1": trNoop("Workspace pages"),
   "session.tab/1": trNoop("Session tabs"),

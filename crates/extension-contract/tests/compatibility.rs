@@ -59,6 +59,11 @@ fn advertised_queries_match_host_admission_and_grants() {
             if item.query != "activity.groups/1" {
                 contribution.as_object_mut().unwrap().remove("rules");
             }
+            if item.query == "activity.counts/1" {
+                let widget: Value =
+                    serde_json::from_str(include_str!("../examples/widget.json")).unwrap();
+                contribution["widget"] = widget["contributes"][0]["widget"].clone();
+            }
             manifest["requires"]["features"] = json!([slot.slot, item.query]);
             manifest["permissions"] = json!([item.permission]);
             let text = manifest.to_string();
@@ -72,7 +77,7 @@ fn advertised_queries_match_host_admission_and_grants() {
             Preview::parse(&text).unwrap();
         }
     }
-    assert_eq!(seen.len(), 12);
+    assert_eq!(seen.len(), 13);
 }
 
 fn minimum(text: &str, value: Value) -> String {

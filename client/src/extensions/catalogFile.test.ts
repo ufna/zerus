@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
+import messageMix from "./examples/message-mix-widget.json";
 import exampleText from "./examples/catalogs/kiln.json?raw";
 import {
   catalogBlockReason, forgetRepository, MAX_CATALOG_BYTES, previewRecovery, readCatalogFile, readRepositoryCatalog,
@@ -104,6 +105,19 @@ it("forwards the original file once, keeps native digests and returns manifest-o
   invoke.mockResolvedValueOnce(withdrawalsOnly);
   expect((await readCatalogFile(JSON.stringify(withdrawalsOnly))).packages).toEqual([]);
   expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it("preserves the widget declaration and exposes only its exact grant for a file listing", async () => {
+  const invoke = setup();
+  const item = preview("orbit.mix", "1.0.0", messageMix as PackageManifest);
+  const file = { ...catalog, packages: [item] };
+  invoke.mockResolvedValueOnce(file);
+  const result = await readCatalogFile(JSON.stringify(file));
+  expect(result.packages).toEqual([{ text: JSON.stringify(item.manifest), item, reference: packageReference(item) }]);
+  invoke.mockResolvedValueOnce({ ...file, packages: [
+    { ...item, manifest: { ...item.manifest, permissions: [...item.manifest.permissions, "activity.groups.render/1"] } },
+  ] });
+  await expect(readCatalogFile("{}")).rejects.toThrow("Invalid extension catalog");
 });
 
 it("keeps explicit slot floor bytes and digests only on available package manifests", async () => {

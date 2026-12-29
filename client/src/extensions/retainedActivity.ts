@@ -4,6 +4,7 @@ import { inTauri } from "../bridge";
 import type { ActivityBreakdown } from "./activityBreakdown";
 import { validActivityRules } from "./activityRules";
 import { extensionsPaused } from "./diagnostics";
+import { LEGACY_OUTCOME_DISPLAY, legacyOutcomeGroups, retainedOutcomes, type LegacyOutcomes } from "./legacyToolOutcomes";
 import { packages, validPackageId } from "./packages";
 
 export type RetainedSelection = { name: string; session_id: string; run_id: string; conversation_id: string };
@@ -15,7 +16,7 @@ export type Report = {
   partial: boolean;
   groups?: Record<string, number>;
   ungrouped?: number;
-  outcomes?: { successful: number; failed: number };
+  outcomes?: LegacyOutcomes<number>;
   breakdown?: Omit<ActivityBreakdown, "truncated">;
 };
 
@@ -29,7 +30,7 @@ export type RetainedSource = {
   revision: number;
   digest: string;
   groups?: string[];
-  outcomes?: { successful: string; failed: string };
+  outcomes?: LegacyOutcomes<string>;
   breakdown: boolean;
 };
 
@@ -51,13 +52,9 @@ function source(selection: RetainedSelection, id: string): RetainedSource | unde
     if (c.query === "activity.groups/1") {
       if (groups || !validActivityRules(c.rules) || !manifest.permissions.includes("activity.groups.render/1")) return;
       groups = c.rules.groups.map(group => group.id);
-      if (c.rules.display === "percentage") {
-        // The validator requires exactly these two singleton event groups.
-        // An author's names and declaration order carry no meaning.
-        const successful = c.rules.groups.find(g => g.kinds[0] === "PostToolUse");
-        const failed = c.rules.groups.find(g => g.kinds[0] === "PostToolUseFailure");
-        if (!successful || !failed) return;
-        outcomes = { successful: successful.id, failed: failed.id };
+      if (c.rules.display === LEGACY_OUTCOME_DISPLAY) {
+        outcomes = legacyOutcomeGroups(c.rules.groups);
+        if (!outcomes) return;
       }
     } else {
       if (breakdown || !manifest.permissions.includes("activity.breakdown.render/1")) return;
@@ -113,13 +110,7 @@ export function retainedCounts(target: RetainedSource, page: unknown, extra: rea
     totals.groups = add(target.groups, page.groups, valid - page.ungrouped, prev?.groups);
     if (!totals.groups) return;
     totals.ungrouped = (prev?.ungrouped ?? 0) + page.ungrouped;
-    if (target.outcomes) {
-      // Recompute from the verified cumulative totals. Never average pages.
-      totals.outcomes = {
-        successful: totals.groups[target.outcomes.successful],
-        failed: totals.groups[target.outcomes.failed],
-      };
-    }
+    if (target.outcomes) totals.outcomes = retainedOutcomes(target.outcomes, totals.groups);
   }
   if (target.breakdown) {
     totals.breakdown = add(categories, page.breakdown, valid, prev?.breakdown);

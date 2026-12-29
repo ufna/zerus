@@ -271,6 +271,7 @@ fi
                 'client/core/tests/support/fake_hgs_launcher.rs',
                 'crates/extension-contract/examples/studio.json',
                 'crates/extension-contract/examples/workflow.json',
+                'crates/extension-contract/examples/widget.json',
                 'services/mobile/relay/src/voice_video.rs',
                 'services/mobile/relay/src/voice_rejection.rs',
             ):

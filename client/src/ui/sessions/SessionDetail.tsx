@@ -1,3 +1,5 @@
+import { WidgetCommands } from "./WidgetCommands";
+import { createWidgetSession, WidgetContext } from "./widgetSession";
 import { handlerFor, shortcutTooltip } from "../../store/shortcuts";
 import { SessionEffort } from "./SessionEffort";
 import { shortSessionId } from "./session-address";
@@ -281,6 +283,7 @@ createRoot(() => createEffect(() => { if (!tabs().find((t) => t.id === detailTab
 
 export function SessionDetail() {
   mountSessionWorkspaces();
+  const widgets = createWidgetSession();
   // A reply shown in Activity or Terminal for a second is read (Qt's checkViewedReply).
   followViewedReplies();
   const [available, setAvailable] = createSignal(900);
@@ -335,6 +338,7 @@ export function SessionDetail() {
     onCleanup(stop);
   });
   return (
+    <WidgetContext.Provider value={widgets}>
     <section class="detail" aria-label={tr("Session")}>
       {/* Qt's drop overlay (SessionFileDrop): what a drop on this panel does. */}
       <Show when={drops.hint()}>{(text) => <div class="drop-overlay" aria-hidden="true"><span>{text()}</span></div>}</Show>
@@ -350,6 +354,7 @@ export function SessionDetail() {
                   </button>
                 )}</For>
                 <span class="grow" />
+                <WidgetCommands />
                 <Show when={!inspectorOpen()}><button class="icon-btn small" data-cmd="show-side-panel" aria-label={tr("Show side panel")} data-tip={inspectorHint(tr("Show side panel"))} data-tip-pos="left" onClick={() => setInspectorOpen(true)}><Icon name="panel-right" size={15} /></button></Show>
               </div>
               <div class="tab-body">
@@ -391,5 +396,6 @@ export function SessionDetail() {
         {/* The composer's questions and Clear session, also from the header on another tab; the field takes the focus back. */}
         <ComposerDialogsSlot onClosed={() => { if (document.activeElement === document.body) document.querySelector<HTMLTextAreaElement>(".cmp-editor")?.focus(); }} />
     </section>
+    </WidgetContext.Provider>
   );
 }

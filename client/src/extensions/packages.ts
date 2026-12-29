@@ -7,6 +7,7 @@ import { tr } from "../i18n";
 import { validActivityRules, type ActivityRules } from "./activityRules";
 import { extensionsPaused, packageAttempt } from "./diagnostics";
 import { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
+import { validWidget, type Widget } from "./widgetContract";
 export { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 
 // Local schema 1 offers only display slots. The native validator owns
@@ -36,6 +37,7 @@ export type PackageContribution = { id: string; scope: "selection" } & (
   | { slot: "overview.metric/1"; query: MetricQuery }
   | { slot: "sessions.view/1"; query: "sessions.background/1" }
   | { slot: "teams.phase/1"; query: "teams.progress/1" }
+  | { slot: "session.widget/1"; query: "activity.counts/1"; widget: Widget }
   | { slot: "session.inspector/1"; query: Exclude<InspectorQuery, "activity.groups/1"> }
   | { slot: "session.inspector/1"; query: "activity.groups/1"; rules: ActivityRules }
 );
@@ -164,13 +166,13 @@ const native: PackagePort = {
 // untrusted package text, permissions, digests and durable state.
 const capabilityList = (value: unknown, limit: number) => Array.isArray(value) &&
   value.length > 0 && value.length <= limit &&
-  value.every(name => typeof name === "string" && /^[a-z][a-z.-]{0,62}\/1$/.test(name));
+  [...value].every(name => typeof name === "string" && /^[a-z][a-z.-]{0,62}\/1$/.test(name));
 
 export const validMinor = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff;
 export const validPackageSlot = (value: unknown): value is PackageContribution["slot"] =>
   value === "overview.metric/1" || value === "session.inspector/1" || value === "sessions.view/1" ||
-  value === "teams.phase/1" || isBoardSlot(value);
+  value === "teams.phase/1" || value === "session.widget/1" || isBoardSlot(value);
 export function isSlotMismatch(value: unknown): value is SlotMismatch {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3 ||
       !["slot", "required", "supported"].every(key => Object.hasOwn(value, key))) return false;
@@ -189,22 +191,31 @@ export function projectionPermission(slot: string, query: string): string | unde
   if (typeof query !== "string") return;
   if (slot === "overview.metric/1" && metricLabel(query as MetricQuery)) return query.replace("/1", ".read/1");
   if (slot === "session.inspector/1" && inspectorLabel(query as InspectorQuery)) return query.replace("/1", ".render/1");
+  if (slot === "session.widget/1" && query === "activity.counts/1") return "activity.counts.render/1";
   if (slot === "teams.phase/1" && query === "teams.progress/1") return "teams.progress.render/1";
   if (slot === "workspace.page/1" && query === "board.tasks/1") return "board.tasks.render/1";
   if (slot === "session.tab/1" && query === "board.assigned/1") return "board.assigned.render/1";
   if (slot === "sessions.view/1" && query === "sessions.background/1") return "sessions.view.render/1";
 }
 
-function validRequirements({ requires, contributes }: PackageManifest) {
+function validRequirements({ requires, contributes, permissions }: PackageManifest) {
   if (!requires || requires.extensions !== 1 || !capabilityList(requires.features, 8) ||
       !Object.hasOwn(requires, "extensions") || !Object.hasOwn(requires, "features")) return false;
+  // Match the exact ordered grants for both local reviews and catalogs.
+  // The contribution ID also identifies a widget's local command.
+  const slots = [...new Set(contributes.map(c => c.slot))];
+  const queries = contributes.map(c => c.query);
+  const features = [...slots, ...queries];
+  if (new Set(contributes.map(c => c.id)).size !== contributes.length || new Set(queries).size !== queries.length ||
+      requires.features.length !== features.length || features.some((v, i) => v !== requires.features[i]) ||
+      permissions.length !== contributes.length ||
+      contributes.some((c, i) => projectionPermission(c.slot, c.query) !== permissions[i])) return false;
   if (!Object.hasOwn(requires, "minimum")) return Object.keys(requires).length === 2;
   const { minimum } = requires;
   if (Object.keys(requires).length !== 3 || !Array.isArray(minimum) || !minimum.length ||
       minimum.length > contributes.length) return false;
   // An ordered subset of distinct slots, even if a slot contributes
   // several queries. Never materialize defaults in the signed manifest.
-  const slots = [...new Set(contributes.map(c => c?.slot))];
   let previous = -1;
   for (const bound of minimum) {
     if (!bound || typeof bound !== "object" || Array.isArray(bound) || Object.keys(bound).length !== 2 ||
@@ -217,21 +228,15 @@ function validRequirements({ requires, contributes }: PackageManifest) {
   return true;
 }
 
-function validProjection(c: PackageContribution, manifest: PackageManifest) {
-  if (c?.scope !== "selection") return false;
+function validProjection(c: PackageContribution) {
+  if (c?.scope !== "selection" || !validPackageLabel(c.id)) return false;
+  if (c.slot === "session.widget/1") return Object.keys(c).length === 5 && validWidget(c.widget);
+  if ("widget" in c) return false;
   // Only the host chooses a board binding. Reject extra target or action fields.
   if ("workflow" in c && (c.query !== "board.tasks/1" || !validBoardWorkflow(c.workflow))) return false;
   if ("engine" in c && (c.query !== "board.tasks/1" || !c.workflow || !c.engine || !validBoardEngine(c.engine, c.workflow))) return false;
-  if (isBoardSlot(c.slot) && (Object.keys(c).length !== ("engine" in c ? 6 : "workflow" in c ? 5 : 4) || !validPackageLabel(c.id))) return false;
-  if (c.query === "activity.groups/1") {
-    return c.slot === "session.inspector/1" && validActivityRules(c.rules) &&
-      manifest.permissions.includes("activity.groups.render/1") &&
-      manifest.requires.features.includes(c.slot) && manifest.requires.features.includes(c.query);
-  }
-  if ("rules" in c) return false;
-  const grant = projectionPermission(c.slot, c.query);
-  return grant !== undefined && manifest.permissions.includes(grant) &&
-    manifest.requires.features.includes(c.slot) && manifest.requires.features.includes(c.query);
+  if (c.query === "activity.groups/1") return Object.keys(c).length === 5 && validActivityRules(c.rules);
+  return Object.keys(c).length === ("engine" in c ? 6 : "workflow" in c ? 5 : 4);
 }
 
 export function checkPreview(value: PackagePreview) {
@@ -241,7 +246,7 @@ export function checkPreview(value: PackagePreview) {
       typeof value.digest !== "string" || !/^[a-f0-9]{64}$/.test(value.digest) ||
       !capabilityList(m.permissions, 4) ||
       !Array.isArray(m.contributes) || !m.contributes.length || m.contributes.length > 4 ||
-      !validRequirements(m) || !m.contributes.every(c => validProjection(c, m)))
+      ![...m.contributes].every(validProjection) || !validRequirements(m))
     throw "storage";
   return value;
 }

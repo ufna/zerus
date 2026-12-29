@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use zerus_extension_contract::{
     requirements, slot_contracts, ActivityRules, Contribution, Engine, Error, Manifest, Preview,
-    SlotRequirement, Workflow, ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
+    SlotRequirement, Widget, Workflow, ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
 };
 
 #[path = "author_api.rs"]
@@ -29,6 +29,8 @@ const WORKFLOW_HINT: &str =
     "Only board.tasks/1 accepts workflow. Set api to board.workflow/1 and maxRounds to 1–8. Give 1–12 stages unique id labels. Set each onReturn to its own or an earlier stage ID.";
 const ENGINE_HINT: &str =
     "This legacy planner is read-only. Use a board or workflow for a new extension. Keep the original manifest to verify its digest.";
+const WIDGET_HINT: &str =
+    "Only activity.counts/1 takes widget. Supply title, distinct placements (inspector or tab) and 1–4 uniquely named views with 1–4 uniquely labelled rows each. Use 1–64 visible characters per text. In count and optional of use 1–8 distinct activity kinds. Include every count kind in of.";
 
 type Result<T> = std::result::Result<T, Value>;
 
@@ -52,6 +54,13 @@ fn malformed_workflow(item: &Value) -> bool {
     item.get("workflow").is_some_and(|value| {
         serde_json::from_value::<Workflow>(value.clone())
             .map_or(true, |workflow| json!(workflow) != *value)
+    })
+}
+
+fn malformed_widget(item: &Value) -> bool {
+    item.get("widget").is_some_and(|value| {
+        serde_json::from_value::<Widget>(value.clone())
+            .map_or(true, |widget| json!(widget) != *value)
     })
 }
 
@@ -124,6 +133,9 @@ fn malformed_path(text: &str) -> Option<String> {
         if malformed_workflow(item) {
             return Some(format!("$.contributes[{i}].workflow"));
         }
+        if malformed_widget(item) {
+            return Some(format!("$.contributes[{i}].widget"));
+        }
         if malformed_engine(item) {
             return Some(format!("$.contributes[{i}].engine"));
         }
@@ -173,6 +185,13 @@ fn contribution_issue(items: &[Contribution]) -> Option<Value> {
             }) {
                 return Some(field("engine", ENGINE_HINT));
             }
+            if item.widget.is_some() != (item.query == Widget::QUERY)
+                || item.widget.as_ref().is_some_and(|w| w.validate().is_err())
+            {
+                let mut issue = field("widget", WIDGET_HINT);
+                issue["allowedKinds"] = json!(ACTIVITY_KINDS);
+                return Some(issue);
+            }
             if item.query == "activity.groups/1"
                 && item
                     .rules
@@ -200,6 +219,8 @@ fn diagnose(text: &str, error: Error) -> Value {
             let path = path.as_deref().unwrap_or("$");
             let hint = if path.ends_with(".workflow") {
                 WORKFLOW_HINT
+            } else if path.ends_with(".widget") {
+                WIDGET_HINT
             } else if path.ends_with(".engine") {
                 ENGINE_HINT
             } else {
@@ -216,7 +237,7 @@ fn diagnose(text: &str, error: Error) -> Value {
         return issue(
             "invalid",
             "$",
-            "Use JSON objects for the manifest, requirements, contributions, rules, groups, workflows, stages, engines and views.",
+            "Use JSON objects for the manifest, requirements, contributions, rules, groups, workflows, stages, engines, widgets, views and rows.",
         );
     }
     if value["schema"] != 1 {
@@ -364,6 +385,42 @@ const EVENTS: &[&str] = &[
     "Interrupt",
 ];
 
+// Round percentages for the bounded fixture to tenths, with ties rounded up.
+fn percentage(count: usize, total: usize) -> Option<f64> {
+    (total != 0).then(|| ((count * 1000 + total / 2) / total) as f64 / 10.0)
+}
+
+fn widget_example(widget: &Widget) -> Value {
+    let sum = |kinds: &[String]| {
+        EVENTS
+            .iter()
+            .filter(|event| kinds.iter().any(|kind| kind == **event))
+            .count()
+    };
+    let views = widget
+        .views
+        .iter()
+        .map(|view| {
+            let rows = view
+                .rows
+                .iter()
+                .map(|row| {
+                    let count = sum(&row.count);
+                    let mut result = json!({"label":row.label,"count":count});
+                    if let Some(of) = &row.of {
+                        let total = sum(of);
+                        result["of"] = json!(total);
+                        result["percent"] = json!(percentage(count, total));
+                    }
+                    result
+                })
+                .collect::<Vec<_>>();
+            json!({"name":view.name,"rows":rows})
+        })
+        .collect::<Vec<_>>();
+    json!({"title":widget.title,"placements":widget.placements,"views":views})
+}
+
 fn grouped_example(rules: &ActivityRules, events: &[&str]) -> Value {
     let mut matched = 0;
     let mut failed = 0;
@@ -383,15 +440,16 @@ fn grouped_example(rules: &ActivityRules, events: &[&str]) -> Value {
         json!({"display":rules.display, "groups":groups, "ungrouped":events.len() - matched});
     if rules.display == "percentage" {
         // The validator guarantees exactly two single-kind outcome groups.
-        // Round the bounded fixture to tenths, with ties rounded up.
-        let percent =
-            (matched != 0).then(|| ((failed * 1000 + matched / 2) / matched) as f64 / 10.0);
-        sample["failurePercent"] = json!(percent);
+        sample["failurePercent"] = json!(percentage(failed, matched));
     }
     sample
 }
 
-fn synthetic_sample(query: &str, rules: Option<&ActivityRules>) -> Result<(&'static str, Value)> {
+fn synthetic_sample(
+    query: &str,
+    rules: Option<&ActivityRules>,
+    widget: Option<&Widget>,
+) -> Result<(&'static str, Value)> {
     Ok(match query {
         "overview.attention/1" => ("Needs attention", json!(2)),
         "overview.offline/1" => ("Sessions without current data", json!(1)),
@@ -425,6 +483,7 @@ fn synthetic_sample(query: &str, rules: Option<&ActivityRules>) -> Result<(&'sta
         "activity.groups/1" if let Some(rules) = rules => {
             ("Activity groups", grouped_example(rules, EVENTS))
         }
+        Widget::QUERY if let Some(widget) = widget => ("Activity counts", widget_example(widget)),
         _ => {
             return Err(issue(
                 "incompatible",
@@ -436,8 +495,11 @@ fn synthetic_sample(query: &str, rules: Option<&ActivityRules>) -> Result<(&'sta
 }
 
 fn example(item: &Contribution) -> Result<Value> {
-    let (label, sample) = synthetic_sample(&item.query, item.rules.as_ref())?;
+    let (label, sample) = synthetic_sample(&item.query, item.rules.as_ref(), item.widget.as_ref())?;
     let mut output = json!({"id":item.id, "slot":item.slot, "query":item.query,"scope":item.scope, "label":label, "example":sample});
+    if let Some(widget) = &item.widget {
+        output["widget"] = json!(widget);
+    }
     if let Some(workflow) = &item.workflow {
         use zerus_extension_contract::board::{process::Process, Action};
         // Simulate one return using the same evaluator as a real board. A
@@ -565,6 +627,11 @@ fn diff(old: &Preview, new: &Preview) -> Result<Value> {
     let after = new_items.iter().find_map(|item| item.engine.as_ref());
     if before != after {
         report["engineChanged"] = json!({"old":before, "new":after});
+    }
+    let before = old_items.iter().find_map(|item| item.widget.as_ref());
+    let after = new_items.iter().find_map(|item| item.widget.as_ref());
+    if before != after {
+        report["widgetChanged"] = json!({"old":before, "new":after});
     }
     Ok(report)
 }

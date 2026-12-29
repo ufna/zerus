@@ -7,6 +7,7 @@ import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
 import fleet from "./examples/fleet-review.json";
 import inspector from "./examples/inspector.json";
+import messageMix from "./examples/message-mix-widget.json";
 import type { InstalledPackage, PackageManifest, PackagePreview, PackageSnapshot } from "./packages";
 import {
   comparePackage, matchesPackage, normalizePackages, packageReference, PROFILE_PACKAGE_PERMISSIONS,
@@ -21,6 +22,7 @@ const previews: PackagePreview[] = [
   { manifest: groups as PackageManifest, digest: "ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6" },
   { manifest: phase as PackageManifest, digest: "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224" },
   { manifest: board as PackageManifest, digest: "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c" },
+  { manifest: messageMix as PackageManifest, digest: "946638568efb016dcc8e61b1ce0265799399d12b1070b8146c46dca1d86573b3" },
 ];
 const first = previews[0];
 const ref = packageReference(first);

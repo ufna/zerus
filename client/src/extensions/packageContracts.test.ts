@@ -6,6 +6,7 @@ import workflowBoard from "../../../crates/extension-contract/examples/workflow.
 import sample from "./examples/inspector.json";
 import activity from "./examples/activity.json";
 import grouped from "./examples/activity-groups.json";
+import messageMix from "./examples/message-mix-widget.json";
 import type { PackageManifest } from "./packages";
 import { readPackageContracts, requiredMinor, type SlotContract } from "./packageContracts";
 
@@ -42,7 +43,12 @@ const tab: SlotContract = {
     { query: "board.assigned/1", since: 0, permission: "board.assigned.render/1" },
   ],
 };
-const contracts = [overview, views, inspector, phases, page, tab];
+const widgets: SlotContract = {
+  slot: "session.widget/1", minor: 0, queries: [
+    { query: "activity.counts/1", since: 0, permission: "activity.counts.render/1" },
+  ],
+};
+const contracts = [overview, views, inspector, phases, page, tab, widgets];
 function setup() {
   const invoke = vi.fn().mockResolvedValue(contracts);
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
@@ -71,6 +77,7 @@ it("uses the highest contributed query minimum and explicit floor independently 
   expect(requiredMinor(sample as PackageManifest, inspector)).toBe(0);
   expect(requiredMinor(activity as PackageManifest, inspector)).toBe(1);
   expect(requiredMinor(grouped as PackageManifest, inspector)).toBe(2);
+  expect(requiredMinor(messageMix as PackageManifest, widgets)).toBe(0);
   const rate = outcomes as PackageManifest;
   expect(requiredMinor(rate, inspector)).toBe(3);
   expect(requiredMinor(rate, overview)).toBe(0);
@@ -102,6 +109,7 @@ it("rejects malformed, ambiguous or unknown contracts as a whole without retry o
   const row = inspector.queries[0];
   for (const bad of [null, [], {}, Array(17).fill(overview), [overview, overview], [null], [[]],
     [{ ...page, queries: tab.queries }], [{ ...tab, queries: page.queries }],
+    [{ ...widgets, queries: inspector.queries }], [{ ...inspector, queries: widgets.queries }],
     [{ ...tab, queries: [{ ...tab.queries[0], permission: page.queries[0].permission }] }],
     [overview, { ...views, url: "hidden" }], [{ ...views, slot: "sessions.view/2" }],
     [{ ...views, queries: [] }], [{ ...inspector, queries: [row, row] }], [{ ...views, queries: Array(33).fill(row) }],

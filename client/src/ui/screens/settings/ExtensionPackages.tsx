@@ -4,7 +4,8 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCle
 import { Portal } from "solid-js/web";
 import { catalogBlockReason, type CatalogEdition, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import { extensionsPaused } from "../../../extensions/diagnostics";
-import { catalogText, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
+import { catalogText, verifyCatalogPackage, widgetExamples, type CatalogPackage } from "../../../extensions/extensionCatalog";
+import { ACTIVITY_WINDOW_LIMIT } from "../../../extensions/activityBreakdown";
 import { offerOrigin, packageImpact, reviewListing, type PackageOrigin } from "../../../extensions/packageImpact";
 import { profileLibraries } from "../../../extensions/profileManager";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
@@ -13,7 +14,7 @@ import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { BoardWorkflowPreview } from "../BoardWorkflowPreview";
 import { ExtensionCard } from "./ExtensionCard";
 import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote, useWithdrawalCheck } from "./CatalogFile";
-import { PackageCompatibility, mismatchLabel, packageFeature } from "./PackageCompatibility";
+import { PackageCompatibility, mismatchLabel, packageFeature, widgetLocations } from "./PackageCompatibility";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { ImpactDetails, PackagePreviewPanel, PackageSource } from "./PackageImpact";
 import { permissionLabel } from "./ProfilePackages";
@@ -24,6 +25,8 @@ import background from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activityDisplayNames, packageCards, toolFailureExplanation } from "../../../extensions/inspectorSlots";
+import { LEGACY_OUTCOME_DISPLAY } from "../../../extensions/legacyToolOutcomes";
+import { toolFailureCompatibility } from "../../../extensions/legacyToolOutcomesLabels";
 import {
   MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, boardWorkflow, isBoardSlot, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
@@ -74,7 +77,7 @@ function updateDraft(manifest: PackageManifest): PackageManifest {
 }
 
 function contributionSummary(manifest: PackageManifest) {
-  return manifest.contributes.map(c => packageFeature(c.slot, c.query)).join(", ");
+  return manifest.contributes.map(c => c.slot === "session.widget/1" ? c.widget.title : packageFeature(c.slot, c.query)).join(", ");
 }
 
 function hasBoard(item: PackagePreview | null) {
@@ -111,6 +114,32 @@ function Capabilities(props: { item: PackagePreview }) {
     <Show when={hasBoard(props.item)}>
       <p>{tr("Zerus keeps these records separate from Tasks. The package cannot read them or your messages.")}</p>
     </Show>
+    <Show when={manifest().contributes.find(c => c.slot === "session.widget/1")} keyed>{({ id, widget }) => <>
+      <p><strong><bdi>{widget.title}</bdi></strong> — {widgetLocations(widget)}</p>
+      <p>{tr("Zerus counts up to %1 recent entries already loaded in Activity for the selected session. It skips inherited entries. The package receives no session text.", ACTIVITY_WINDOW_LIMIT)}</p>
+      <Show when={widget.placements.includes("inspector")}>
+        <p>{tr("The side panel shows the first row of each view.")}</p>
+      </Show>
+      <Show when={widget.placements.includes("tab")}>
+        <p>{tr("The Widgets tab shows every row.")}</p>
+      </Show>
+      <Show when={widget.views.length > 1}>
+        <p>{tr("The local command %1 switches between views.", id)}</p>
+      </Show>
+      <For each={widget.views}>{view => <>
+        <p><strong><bdi>{view.name}</bdi></strong></p>
+        <dl class="pkg-rules">
+          <For each={view.rows}>{row =>
+            <div><dt><bdi>{row.label}</bdi></dt><dd><code dir="ltr">
+              {row.of ? tr("%1 out of %2", row.count.join(" + "), row.of.join(" + ")) : row.count.join(" + ")}
+            </code></dd></div>
+          }</For>
+        </dl>
+      </>}</For>
+      <Show when={widget.views.some(v => v.rows.some(row => row.of))}>
+        <p>{tr("Percentages show “No data” when the total is zero.")}</p>
+      </Show>
+    </>}</Show>
     <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1")}>
       <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
       <ul class="pkg-capabilities"><For each={manifest().contributes}>{c => c.slot === "session.inspector/1" && <li>{inspectorLabel(c.query)}</li>}</For></ul>
@@ -128,7 +157,7 @@ function Capabilities(props: { item: PackagePreview }) {
             <div><dt><code>{group.id}</code></dt><dd><code>{group.kinds.join(", ")}</code></dd></div>
           }</For>
         </dl>
-        <Show when={rule().display === "percentage"}><p>{tr(toolFailureExplanation)}</p></Show>
+        <Show when={rule().display === LEGACY_OUTCOME_DISPLAY}><p>{tr(toolFailureExplanation)}</p></Show>
       </>}</Show>
     </Show>
   </>;
@@ -451,6 +480,11 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
               <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(inspector, null, 2))}>{tr("Side panel example")}</button>
               <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(activity, null, 2))}>{tr("Activity example")}</button>
               <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(groups, null, 2))}>{tr("Groups example")}</button>
+              <For each={widgetExamples}>{({ manifest, widget }) =>
+                <button class="btn small" disabled={busy()} onClick={() => showJson(JSON.stringify(manifest, null, 2))}>
+                  {tr("%1 widget example", widget.title)}
+                </button>
+              }</For>
             </Actions>
           </details>
         </Show>
@@ -486,8 +520,11 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           </Details>
           <Show when={["install", "update"].includes(r().change.action)}>
             <Switch>
-              <Match when={groupRules(r().item.manifest)?.display === "percentage"}>
-                <p class="notice pkg-version-warning">{tr("Clients without side panel API 1.3 cannot open the package list while a package or its rollback copy uses the tool failure rate.")}</p>
+              <Match when={r().item.manifest.contributes.some(c => c.slot === "session.widget/1")}>
+                <p class="notice pkg-version-warning">{tr("Earlier clients cannot open the package list while a package or its rollback copy includes a session widget.")}</p>
+              </Match>
+              <Match when={groupRules(r().item.manifest)?.display === LEGACY_OUTCOME_DISPLAY}>
+                <p class="notice pkg-version-warning">{tr(toolFailureCompatibility)}</p>
               </Match>
               <Match when={r().item.manifest.requires.minimum}>
                 <p class="notice pkg-version-warning">{tr("Earlier clients cannot open the package list while a package or its rollback copy declares a minimum API version.")}</p>

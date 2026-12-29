@@ -1,5 +1,17 @@
 # Activity extensions
 
+## Show a session widget
+
+A [session widget](extension-author.md#design-a-session-widget) can show
+counts and percentages in the inspector, a session tab or both. Its
+`activity.counts/1` query uses the current Activity window. The inspector
+shows the first row of the selected view and the tab shows every row.
+The package's local command cycles through its views. A percentage with
+no qualifying events has no value.
+
+Retained and saved reports below apply to Activity breakdown and Activity
+groups. A widget render grant never authorizes a history read.
+
 ## Read a report
 
 Open **Plan & agents** and choose the package in **Activity breakdown**
@@ -36,7 +48,7 @@ partial totals. Reaching the end covers only the retained range.
 
 ## Count tool failures
 
-The [tool outcomes example](../crates/extension-contract/examples/tool-outcomes.json)
+The [legacy tool outcomes example](../crates/extension-contract/examples/tool-outcomes.json)
 uses `activity.groups/1` with `display: "percentage"`. It requires
 Inspector API 1.3 or later and `activity.groups.render/1`. The two
 singleton groups select `PostToolUse` and `PostToolUseFailure`. The host

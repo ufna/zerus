@@ -1,6 +1,8 @@
 import { batch, createMemo, createSignal, For, Index, Show } from "solid-js";
 import { activityKinds, validActivityRules, type ActivityRules } from "../../../extensions/activityRules";
 import { activityDisplayNames, toolFailureExplanation } from "../../../extensions/inspectorSlots";
+import { defaultLegacyOutcomeGroups, LEGACY_OUTCOME_DISPLAY } from "../../../extensions/legacyToolOutcomes";
+import { toolFailureReplacement } from "../../../extensions/legacyToolOutcomesLabels";
 import type { PackageManifest } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
 import { TextInput } from "../../lib/TextField";
@@ -19,13 +21,10 @@ export function ActivityRuleEditor(props: Props) {
   const [groups, setGroups] = createSignal(contribution.rules.groups);
   // Switching display modes never discards edits. Retain the package's own
   // group IDs and order if it already separates the two outcomes.
-  const replaceGroups = () => display() === "percentage" &&
-    !validActivityRules({ display: "percentage", groups: groups() });
+  const replaceGroups = () => display() === LEGACY_OUTCOME_DISPLAY &&
+    !validActivityRules({ display: LEGACY_OUTCOME_DISPLAY, groups: groups() });
   const draft = createMemo<ActivityRules>(() => ({
-    display: display(), groups: replaceGroups() ? [
-      { id: "successes", kinds: ["PostToolUse"] },
-      { id: "failures", kinds: ["PostToolUseFailure"] },
-    ] : groups(),
+    display: display(), groups: replaceGroups() ? defaultLegacyOutcomeGroups() : groups(),
   }));
   const [index, select] = createSignal(0);
   const [removing, confirmRemove] = createSignal(false);
@@ -70,16 +69,16 @@ export function ActivityRuleEditor(props: Props) {
     <div class="rule-head">
       <bdi class="ell" title={props.manifest.id}>{props.manifest.id}</bdi>
       <div role="group" aria-label={tr("Display")}>
-        <For each={["bars", "counts", "percentage"] as const}>{mode =>
+        <For each={["bars", "counts", LEGACY_OUTCOME_DISPLAY] as const}>{mode =>
           <button type="button" class="btn small" aria-pressed={display() === mode}
             onClick={() => { confirmRemove(false); setDisplay(mode); }}>{tr(activityDisplayNames[mode])}</button>
         }</For>
       </div>
     </div>
-    <Show when={display() !== "percentage"} fallback={<>
+    <Show when={display() !== LEGACY_OUTCOME_DISPLAY} fallback={<>
       <p>{tr(toolFailureExplanation)}</p>
       <Show when={replaceGroups()}>
-        <p class="notice">{tr("Applying this mode replaces the current groups with successful and failed tool calls.")}</p>
+        <p class="notice">{tr(toolFailureReplacement)}</p>
       </Show>
     </>}>
       <div class="rule-choices" role="group" aria-label={tr("Activity groups")}>

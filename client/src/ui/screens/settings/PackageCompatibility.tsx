@@ -1,8 +1,9 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { supportsVersion, type ApiVersion } from "../../../extensions/apiVersions";
-import { TOOL_FAILURE_RATE_MINOR } from "../../../extensions/activityRules";
+import { LEGACY_OUTCOME_DISPLAY, TOOL_FAILURE_RATE_MINOR } from "../../../extensions/legacyToolOutcomes";
 import { activityDisplayNames } from "../../../extensions/inspectorSlots";
 import { readPackageContracts, requiredMinor, type SlotContract } from "../../../extensions/packageContracts";
+import type { Widget } from "../../../extensions/widgetContract";
 import {
   inspectorLabel, metricLabel, type InspectorQuery, type MetricQuery, type PackageManifest, type SlotMismatch,
 } from "../../../extensions/packages";
@@ -18,8 +19,13 @@ export function packageSlotName(slot: string) {
     case "workspace.page/1": return tr("Workspace pages");
     case "session.tab/1": return tr("Session tabs");
     case "session.inspector/1": return tr("Session side panel");
+    case "session.widget/1": return tr("Session widgets");
     default: return slot;
   }
+}
+
+export function widgetLocations(widget: Widget) {
+  return widget.placements.map(p => p === "inspector" ? tr("Session side panel") : tr("Widgets tab")).join(", ");
 }
 
 const version = (slot: string, minor: number) => slot.split("/")[1] + "." + minor;
@@ -37,6 +43,7 @@ function purpose(slot: string) {
     case "workspace.page/1": return tr("Create and review tasks on a separate local board.");
     case "session.tab/1": return tr("See board tasks linked to the selected computer and conversation.");
     case "session.inspector/1": return tr("Follow the plan and the work of agents.");
+    case "session.widget/1": return tr("Show counts and percentages from the selected session’s loaded Activity");
   }
 }
 
@@ -48,6 +55,7 @@ export function packageFeature(slot: string, query: string) {
     case "workspace.page/1": return tr("Local task board");
     case "session.tab/1": return tr("Linked board tasks");
     case "session.inspector/1": return inspectorLabel(query as InspectorQuery);
+    case "session.widget/1": return tr("Activity counts");
   }
 }
 
@@ -61,7 +69,8 @@ function SupportedFeatures(props: { rows: SlotContract[] }) {
             <div class="pc-heading">
               <Icon size={16} name={row.slot === "overview.metric/1" ? "layout-dashboard" :
                 row.slot === "sessions.view/1" ? "list-tree" : row.slot === "teams.phase/1" ? "users" :
-                row.slot === "workspace.page/1" ? "layers" : row.slot === "session.tab/1" ? "link" : "panel-right"} />
+                row.slot === "workspace.page/1" ? "layers" : row.slot === "session.tab/1" ? "link" :
+                row.slot === "session.widget/1" ? "activity" : "panel-right"} />
               <strong>{packageSlotName(row.slot)}</strong>
               <span class="pc-version" title={tr("Available here %1", version(row.slot, row.minor))}>
                 <span class="sr-only">{tr("Available here %1", version(row.slot, row.minor))}</span>
@@ -75,7 +84,7 @@ function SupportedFeatures(props: { rows: SlotContract[] }) {
               <span>{tr("since %1", version(row.slot, item.since))}</span>
             </li>
             <Show when={item.query === "activity.groups/1" && row.minor >= TOOL_FAILURE_RATE_MINOR}>
-              <li><span>{tr(activityDisplayNames.percentage)}</span>
+              <li><span>{tr(activityDisplayNames[LEGACY_OUTCOME_DISPLAY])}</span>
                 <span>{tr("since %1", version(row.slot, Math.max(item.since, TOOL_FAILURE_RATE_MINOR)))}</span>
               </li>
             </Show>

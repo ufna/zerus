@@ -3,7 +3,7 @@ import { sourceAttempt } from "./diagnostics";
 import type { ManagedConfig } from "./managedSource";
 import type { CatalogPackage } from "./extensionCatalog";
 import {
-  checkPreview, isSlotMismatch, projectionPermission, validPackageId, validPackageLabel, validPublisherKey,
+  checkPreview, isSlotMismatch, validPackageId, validPackageLabel, validPublisherKey,
   validPublisherSequence, type CatalogProof, type InstalledPackage, type PackagePreview, type PackageSnapshot,
   type RepositoryProof, type SlotMismatch,
 } from "./packages";
@@ -75,19 +75,10 @@ function entry(item: PackagePreview): CatalogFileEntry {
   if (!exact(item, "manifest", "digest")) invalid();
   const { manifest } = checkPreview(item);
   if (!exact(manifest, "schema", "id", "version", "requires", "contributes", "permissions")) invalid();
-  const ids = new Set<string>(), slots = new Set<string>(), queries = new Set<string>();
-  const permissions: string[] = [];
   for (const c of manifest.contributes) {
-    if (!exact(c, "id", "slot", "query", "scope", ...(c.query === "activity.groups/1" ? ["rules"] : [])) ||
-        !validPackageLabel(c.id) || ids.has(c.id) || queries.has(c.query)) invalid();
-    ids.add(c.id);
-    slots.add(c.slot);
-    queries.add(c.query);
-    permissions.push(projectionPermission(c.slot, c.query) ?? invalid());
+    const fields = c.query === "activity.groups/1" ? ["rules"] : c.query === "activity.counts/1" ? ["widget"] : [];
+    if (!exact(c, "id", "slot", "query", "scope", ...fields)) invalid();
   }
-  const features = [...slots, ...queries];
-  if (features.length !== manifest.requires.features.length || features.some((v, i) => v !== manifest.requires.features[i]) ||
-      permissions.length !== manifest.permissions.length || permissions.some((v, i) => v !== manifest.permissions[i])) invalid();
   return { text: JSON.stringify(manifest), item, reference: packageReference(item) };
 }
 

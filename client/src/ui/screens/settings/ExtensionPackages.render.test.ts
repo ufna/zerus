@@ -5,11 +5,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { bus } from "../../../store/notices";
 import * as sidePanel from "../../../store/inspector";
 import { restoreSettings, setSetting } from "../../../store/settings";
-import { page, setPage } from "../../../store/ui";
+import { detailTab, page, setDetailTab, setPage } from "../../../store/ui";
 import * as bridge from "../../../bridge";
 import { catalogPackageFor, extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import activity from "../../../extensions/examples/activity.json";
 import groups from "../../../extensions/examples/activity-groups.json";
+import messageMix from "../../../extensions/examples/message-mix-widget.json";
+import toolOutcomes from "../../../extensions/examples/tool-outcomes-widget.json";
 import outcomes from "../../../../../crates/extension-contract/examples/tool-outcomes.json";
 import phaseProgress from "../../../../../crates/extension-contract/examples/phase-progress.json";
 import board from "../../../../../crates/extension-contract/examples/board.json";
@@ -34,7 +36,9 @@ const editedDigest = "9".repeat(64);
 const phase = { manifest: phaseProgress as PackageManifest, digest: "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224" };
 const boardPackage = { manifest: board as PackageManifest, digest: "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c" };
 const workflowPackage = { manifest: workflow as PackageManifest, digest: "46fd5a2f55f1963667bae6ffc4c451345aed3a1000987451df83d7463cda92a8" };
-const examples = [cards, counts, grouped, phase, boardPackage, workflowPackage];
+const messages = { manifest: messageMix as PackageManifest, digest: "6".repeat(64) };
+const tools = { manifest: toolOutcomes as PackageManifest, digest: "7".repeat(64) };
+const examples = [cards, counts, grouped, phase, boardPackage, workflowPackage, messages, tools];
 const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
 const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
 let dispose: () => void;
@@ -623,6 +627,79 @@ it("reviews exactly the selected-session counts, installs disabled and shows the
   button("Disable").click();
   await vi.waitFor(() => expect(activePackages()).toEqual([]));
   expect(mutations.map(m => m.action)).toEqual(["install", "enable", "disable"]);
+});
+
+it.each([messageMix, toolOutcomes])("reviews $id as a local widget, installs disabled and shows every view", async manifest => {
+  const { mutations } = await mount();
+  const { id, widget } = manifest.contributes[0];
+  button("Import JSON…").click();
+  expect([...host.querySelectorAll(".pkg-examples button")].map(b => b.textContent)).toContain(widget.title + " widget example");
+  button(widget.title + " widget example").click();
+  const input = host.querySelector("textarea")!.value;
+  expect(JSON.parse(input)).toEqual(manifest);
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  const details = host.querySelector("dialog .pkg-details")!;
+  expect(details.querySelector(".pkg-placement")?.textContent).toContain("Session side panel, Widgets tab");
+  expect(details.querySelector(".pkg-placement strong")?.textContent).toBe(widget.title);
+  expect(details.querySelector(".pkg-permissions code")?.textContent).toBe("activity.counts.render/1");
+  expect(details.textContent).toContain("The local command " + id + " switches between views.");
+  expect(details.textContent).toContain("The package receives no session text.");
+  expect(details.textContent).toContain("256 recent entries already loaded in Activity");
+  expect(details.textContent).not.toContain("retained history");
+  expect(details.textContent).not.toContain("Unchanged permissions");
+  const views = [...details.querySelectorAll(".pkg-rules")];
+  expect(views.map(view => view.previousElementSibling?.textContent)).toEqual(widget.views.map(v => v.name));
+  for (const [i, view] of widget.views.entries()) {
+    expect([...views[i].querySelectorAll("dt")].map(el => el.textContent)).toEqual(view.rows.map(r => r.label));
+    expect([...views[i].querySelectorAll("dd")].map(el => el.textContent)).toEqual(view.rows.map(r =>
+      r.of ? r.count.join(" + ") + " out of " + r.of.join(" + ") : r.count.join(" + ")));
+  }
+  expect(mutations).toEqual([]);
+  button("Install").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(mutations).toMatchObject([{ action: "install", id: manifest.id, text: input }]);
+  expect(activePackages()).toEqual([]);
+  button("Enable").click();
+  await vi.waitFor(() => expect(activePackages()).toEqual([manifest]));
+});
+
+it("searches unlisted widget text and event kinds without reading or previewing packages again", async () => {
+  await mount([{ ...installed, ...tools }, { ...installed, ...messages }], true);
+  const input = host.querySelector<HTMLInputElement>(".extension-tools input")!;
+  for (const [query, id] of [
+    ["tool outcomes", toolOutcomes.id], ["Failure count", toolOutcomes.id], ["PostToolUse", toolOutcomes.id],
+    ["Message mix", messageMix.id], ["Total messages", messageMix.id], ["AgentMessage", messageMix.id],
+  ]) {
+    input.value = query;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect([...host.querySelectorAll(".pkg-installed")].map(el => el.getAttribute("data-package-id"))).toEqual([id]);
+  }
+  expect(ipc.invoke).toHaveBeenCalledOnce();
+});
+
+it("allows only current widget links to navigate to their declared session surfaces", async () => {
+  const old = page(), tab = detailTab();
+  const notice = () => bus.notices().find(n => n.key === "extension-package-change");
+  try {
+    setPage("settings");
+    setDetailTab("activity");
+    await setSetting("client/extensionPackageNotices", true, { persist: false });
+    await mount([{ ...installed, ...messages }]);
+    button("Enable").click();
+    await vi.waitFor(() => expect(notice()?.actions?.map(action => action.label)).toEqual(["Widgets", "Plan & agents"]));
+    const stale = notice()!.actions![0];
+    button("Disable").click();
+    await vi.waitFor(() => expect(notice()?.text).toBe("Package disabled."));
+    await stale.run();
+    expect(detailTab()).toBe("activity");
+    expect(page()).toBe("settings");
+    button("Enable").click();
+    await vi.waitFor(() => expect(notice()?.actions).toHaveLength(2));
+    await notice()!.actions![0].run();
+    expect(detailTab()).toBe("widgets");
+    expect(page()).toBe("sessions");
+  } finally { setDetailTab(tab); setPage(old); }
 });
 
 it("reviews only loaded Activity counts and keeps the device comparison manageable after removal", async () => {

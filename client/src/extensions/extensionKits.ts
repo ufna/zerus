@@ -28,7 +28,8 @@ function decode(text: string) {
 
 // Preserve raw objects for the two authoritative parsers. Re-encoding a
 // parsed value would hide duplicate keys, numeric spellings and byte counts.
-// Bound nesting before JSON.parse. The deepest schema 1 array is group kinds.
+// Bound nesting before JSON.parse. The deepest schema 1 arrays are
+// packages[].contributes[].widget.views[].rows[].count and .of.
 function sections(text: string) {
   if (typeof text !== "string" || !fits(text, MAX_KIT_BYTES)) throw invalid();
   const stack: { start: number; keys?: Set<string> }[] = [];
@@ -48,7 +49,7 @@ function sections(text: string) {
       keys.add(key);
       if (stack.length === 1) field = key;
     } else if (c === "{" || c === "[") {
-      if (stack.length >= 9) throw invalid();
+      if (stack.length >= 11) throw invalid();
       stack.push({ start: i, keys: c === "{" ? new Set() : undefined });
     } else if (c === "}" || c === "]") {
       const frame = stack.pop();
