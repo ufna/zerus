@@ -82,7 +82,7 @@ fn confirmed_message() {
     match env::var("RESIDENT_FIXTURE_PHASE").unwrap().as_str() {
         "refuse" => {
             assert_eq!(
-                native::submit(&Admission(Vec::new()), &target, token, TEXT),
+                native::submit(&Admission(Vec::new(), None), &target, token, TEXT),
                 Err(native::SendFailure::NotOffered)
             );
             assert!(!native::submitted(&target, token, TEXT));
@@ -90,7 +90,7 @@ fn confirmed_message() {
         "send" => {
             assert_eq!(native::observe(&target), Ok(1));
             assert!(!native::submitted(&target, token, TEXT));
-            native::submit(&Admission(Vec::new()), &target, token, TEXT).unwrap();
+            native::submit(&Admission(Vec::new(), None), &target, token, TEXT).unwrap();
             assert!(native::submitted(&target, token, TEXT));
         }
         "recover" => {
@@ -99,7 +99,7 @@ fn confirmed_message() {
             assert!(!native::submitted(&target, Uuid::new_v4(), TEXT));
             // An accidental second entry with the very same UUID must
             // still produce no additional keys.
-            let _ = native::submit(&Admission(Vec::new()), &target, token, TEXT);
+            let _ = native::submit(&Admission(Vec::new(), None), &target, token, TEXT);
         }
         _ => panic!("unknown resident fixture phase"),
     }
@@ -183,7 +183,7 @@ fn confirmed_interrupt() {
         // executable cannot run the guest to settle an immediate refusal.
         assert!(s.review().unwrap() == review);
         assert_eq!(
-            native::interrupt(&Admission(Vec::new()), &target, token, "1793000000.5"),
+            native::interrupt(&Admission(Vec::new(), None), &target, token, "1793000000.5"),
             Err(native::SendFailure::NotOffered)
         );
         return;
@@ -250,11 +250,21 @@ fn confirmed_relay_message() {
     };
     assert_eq!(review.target, target);
     assert_eq!(review.token, token);
-    assert_eq!(review.id, "example.relay-desk");
-    assert_eq!(
-        review.text,
-        "Review the handoff in the latest commit and report any required changes here."
-    );
+    if review.id == "example.review-loop" {
+        assert!(review.reply);
+        assert!(["latest", "revised"].iter().any(|which| {
+            review.text == format!(
+                "Review the {which} commit. Use code 1 to approve or 2 to request changes. Reply using hgs extension resident reply {token} CODE"
+            )
+        }));
+    } else {
+        assert_eq!(review.id, "example.relay-desk");
+        assert!(!review.reply);
+        assert_eq!(
+            review.text,
+            "Review the handoff in the latest commit and report any required changes here."
+        );
+    }
     let mut store = super::Store::open(&super::store::path(&home.join("state")))
         .unwrap()
         .unwrap();
@@ -279,4 +289,16 @@ fn confirm_delivery(store: &mut super::Store, s: &super::Entry, review: super::R
     };
     let result = super::send_with_confirmation(store, s, review, confirm, |_, _| Ok(()));
     assert_eq!(result, if interrupt { Err("unknown") } else { Ok(()) });
+}
+
+/// A native agent can ask the test executable to prove its own process
+/// ancestry without handling a message, prior receipt or desktop consent.
+#[test]
+#[ignore = "read-only child of an isolated official Codex fixture"]
+fn prove_reply_origin() {
+    let target: Target =
+        serde_json::from_str(&env::var("RESIDENT_ORIGIN_TARGET").unwrap()).unwrap();
+    let launch = native::reply_launch(&target).expect("live original agent");
+    assert!(native::reply_origin(&target, &launch));
+    println!("verified-resident-origin");
 }

@@ -114,7 +114,10 @@ fn poll(store: &mut Store, s: Entry, epoch: &str, stop: &AtomicBool) -> Result<D
     if let Some(offer) = &s.pending {
         // A combined snapshot cannot be trusted across an observation gap.
         // An admitted send was already handled above and is never replayed.
-        if s.grants.watch.is_some() && (set_changed || s.observed != status || s.epoch != epoch) {
+        if ((s.grants.watch.is_some() || s.grants.reply)
+            && (set_changed || s.observed != status || s.epoch != epoch))
+            || (s.grants.reply && native::reply_launch(&s.target).as_deref() != s.reply_launch())
+        {
             super::finish(store, &s, super::Outcome::Refused, false)?;
             return Ok(SAMPLE);
         }

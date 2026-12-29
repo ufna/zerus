@@ -92,6 +92,19 @@ struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     watch: Option<Vec<Observation>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reply: Option<bool>,
+    #[serde(
+        rename = "replyCode",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reply_code: Option<std::num::NonZeroU16>,
     page: Surface,
     tab: Surface,
     #[serde(deserialize_with = "nullable_object")]
@@ -573,6 +586,31 @@ impl Follow {
 }
 
 impl Entry {
+    fn valid_reply(&self) -> bool {
+        let Some(granted) = self.reply else {
+            return self.reply_code.is_none();
+        };
+        granted
+            && self.follow.is_none()
+            && self.target.name.starts_with("codex/")
+            && self.pending.as_ref().is_none_or(|p| {
+                p.start.is_none()
+                    && p.interrupt.is_none()
+                    && p.text
+                        .strip_suffix(&format!(
+                            " Reply using hgs extension resident reply {} CODE",
+                            p.token
+                        ))
+                        .is_some_and(|body| label(body, 400) && body.trim() == body)
+            })
+            && self
+                .last
+                .as_ref()
+                .is_none_or(|r| r.start.is_none() && r.interrupt.is_none())
+            && (self.reply_code.is_none()
+                || self.last.as_ref().is_some_and(|r| r.outcome == "accepted"))
+    }
+
     fn watch_targets(&self) -> impl Iterator<Item = &Target> {
         self.watch.iter().flatten().map(|item| &item.target)
     }
@@ -650,6 +688,7 @@ impl Entry {
                         || (self.follow.is_none() && target.name.starts_with("codex/")))
             })
             && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
+            && self.valid_reply()
             && self
                 .watch
                 .as_ref()
@@ -748,6 +787,7 @@ fn execute(
                     && e.id == entry.id
                     && e.sha256 == entry.sha256
                     && e.target == entry.target
+                    && e.reply == entry.reply
                     && e.watch_targets().eq(entry.watch_targets())
             })
             .ok_or("stale")?;
@@ -837,6 +877,9 @@ fn execute(
     if entry.watch.is_some() {
         review["watch"] = json!(entry.watch_targets().collect::<Vec<_>>());
     }
+    if entry.reply == Some(true) {
+        review["reply"] = json!(true);
+    }
     exchange(json!({"op":op,"pin":entry.pin,"review":review}))
 }
 
@@ -844,7 +887,8 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
     use crate::native_text::render;
     let source = if matches!(review, Review::Start(..) | Review::Follow(_)) {
         text!("Source session")
-    } else if entry.watch.is_some() && matches!(review, Review::Send(_)) {
+    } else if (entry.watch.is_some() || entry.reply.is_some()) && matches!(review, Review::Send(_))
+    {
         text!("Recipient")
     } else {
         text!("Session")
@@ -924,6 +968,9 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
             ]);
         }
         Review::Send(message) => {
+            if entry.reply == Some(true) {
+                lines.extend([String::new(), render(&text!("The recipient can return one numeric code to this extension. No conversation text is shared."))]);
+            }
             lines.extend([String::new(), render(&text!("Message")), message.to_owned()]);
         }
         Review::Interrupt {

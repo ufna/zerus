@@ -19,6 +19,7 @@ fn initial() -> Entry {
             conversation_id: Uuid::new_v4().to_string(),
         },
         grants: Grants {
+            reply: false,
             watch: None,
             observe: true,
             review: true,
@@ -39,6 +40,8 @@ fn initial() -> Entry {
         admitted: false,
         launch: None,
         last: None,
+        response: None,
+        reply_binding: None,
         follow: None,
         turn: None,
         spent_turn: None,
@@ -704,4 +707,88 @@ fn a_status_set_cannot_route_messages_or_generate_them_without_an_action() {
     let entry = db.list().unwrap().remove(0);
     assert!(!entry.enabled);
     assert_eq!(entry.view(None)["watch"][0]["status"], "fault");
+}
+
+#[test]
+fn replies_need_a_reviewed_message_and_its_original_accepted_journal_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store::path(dir.path());
+    let mut entry = watching();
+    assert!(json!(entry.grants).get("session.reply/1").is_none());
+    assert!(entry.view(None).get("reply").is_none());
+    entry.grants.reply = true;
+    for key in [
+        "session.start.review/1",
+        "session.interrupt.review/1",
+        "session.send.review/1",
+    ] {
+        let mut bad = json!(entry.grants);
+        bad[key] = json!(key != "session.send.review/1");
+        assert!(!serde_json::from_value::<Grants>(bad).unwrap().valid());
+    }
+    let mut output = entry.output.clone();
+    output.intent = Some(protocol::Intent {
+        kind: protocol::Kind::Send,
+        text: "Review".into(),
+    });
+    assert_eq!(entry.apply(output.clone(), true, false), Err("grant"));
+    assert_eq!(entry.apply(output, false, true), Err("grant"));
+    let token = Uuid::new_v4();
+    let text = reply::prompt("Review".into(), token).unwrap();
+    entry.pending = Some(Offer {
+        token,
+        text: text.clone(),
+        start: None,
+        interrupt: None,
+    });
+    assert_eq!(entry.validate(), Err("store"));
+    entry.reply_binding = Some(reply::Binding::new("ab".repeat(32), &text));
+    entry.validate().unwrap();
+    assert!(entry.review().unwrap().reply);
+    assert_eq!(
+        Admission::for_entry(&entry).reply_launch(),
+        entry.reply_launch()
+    );
+    let mut tampered = entry.clone();
+    tampered.pending.as_mut().unwrap().token = Uuid::new_v4();
+    assert_eq!(tampered.validate(), Err("store"));
+    Store::install(&path, &entry, BYTES).unwrap();
+    let mut store = open(&path);
+    let mut admitted = entry.clone();
+    admitted.admitted = true;
+    assert_eq!(
+        reply::locate(vec![entry.clone()], token, |_, _| true).err(),
+        Some("reply")
+    );
+    assert_eq!(
+        reply::locate(vec![admitted.clone()], token, |_, _| true).err(),
+        Some("busy")
+    );
+    assert_eq!(
+        reply::locate(vec![admitted.clone()], token, |_, _| false).err(),
+        Some("reply")
+    );
+    store.save(&entry, &mut admitted).unwrap();
+    assert!(store.accepted_message(&admitted, token).is_err());
+    store.accept(&admitted).unwrap();
+    assert_eq!(store.accepted_message(&admitted, token), Ok(text.clone()));
+    let mut changed = admitted.clone();
+    changed.reply_binding = Some(reply::Binding::new(
+        "ab".repeat(32),
+        &text.replace("Review", "Other"),
+    ));
+    assert!(store.accepted_message(&changed, token).is_err());
+    assert!(store.accepted_message(&admitted, Uuid::new_v4()).is_err());
+    for variant in 0..6 {
+        let mut other = admitted.clone();
+        match variant {
+            0 => other.pin.generation = Uuid::new_v4(),
+            1 => other.reply_binding.as_mut().unwrap().launch = "cd".repeat(32),
+            2 => other.target.run_id = Uuid::new_v4().to_string(),
+            3 => other.grants.watch.as_mut().unwrap().reverse(),
+            4 => other.sha256 = "ff".repeat(32),
+            _ => other.grants.reply = false,
+        }
+        assert!(store.accepted_message(&other, token).is_err());
+    }
 }

@@ -23,6 +23,10 @@ const target = { name: "codex/example/one", sessionId: uuid(1), runId: uuid(2), 
 const row = { ...target, computer: "", state: "running" } as Session;
 const pin = { generation: uuid(4), revision: 1 };
 const proposal = { token: uuid(5), text: "zerus://session?example" };
+const replySuffix = ` Reply using hgs extension resident reply ${proposal.token} CODE`;
+const ask = { token: proposal.token, text: `Review <patch>.${replySuffix}` };
+const sent = { token: uuid(9), outcome: "accepted" } as const;
+const disclosure = "The recipient can return one numeric code to this extension. No conversation text is shared.";
 const interruption = { token: uuid(5), text: "Superseded <job>", interrupt: "1793000000.1234567" };
 const interrupted = { token: interruption.token, outcome: "accepted", interrupt: interruption.interrupt } as const;
 const start = { folder: "/example/project", account: "example-account", tag: `service-${proposal.token}` };
@@ -82,6 +86,98 @@ afterEach(async () => {
   ui.setPage("sessions");
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it("discloses a one-code reply for a single recipient and sends only the reviewed pin and token", async () => {
+  const native = setup().mockResolvedValue(reply({ reply: true, pending: ask }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  const review = screen.querySelector(".resident-review")!;
+  expect(review.querySelector("dt")?.textContent).toBe("Recipient");
+  expect(review.querySelector("dd")?.textContent).toBe(target.name);
+  expect(review.textContent).toContain(ask.text);
+  expect(review.textContent).toContain(disclosure);
+  expect(review.querySelector("patch, a")).toBeNull();
+  native.mockClear().mockResolvedValue(reply({ reply: true, status: "busy", last: { ...sent, token: ask.token } }));
+  button("Review and send…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "approve", pin, token: ask.token },
+  });
+  expect(screen.querySelector(".resident-card > p")?.textContent).toBe("Waiting for the recipient to reply.");
+  native.mockResolvedValue(reply({ reply: true, last: { ...sent, token: ask.token }, replyCode: 65535 }));
+  await residents.refresh();
+  expect(screen.querySelector(".resident-card > p")?.textContent).toBe("The recipient returned code 65535.");
+  expect(screen.querySelector(".resident-view")?.textContent).not.toContain("65535");
+});
+
+it("preserves the previous code outside the guest view on a second review in Russian", async () => {
+  const catalog = (await import("../i18n.ru.json")).default;
+  vi.spyOn(i18n, "tr").mockImplementation((source, ...args) => i18n.translateWithCatalog(catalog, "ru", source, ...args));
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  const service = { reply: true as const, last: sent, watch: [watch(1)] };
+  const native = setup().mockResolvedValue(reply(service));
+  const tab = mount(ResidentTab);
+  await settle();
+  expect(tab.textContent).toContain("Ждём ответа от получателя.");
+  native.mockResolvedValue(reply({ ...service, replyCode: 2 }));
+  await residents.refresh();
+  expect(tab.textContent).toContain("Получатель передал код 2.");
+  native.mockResolvedValue(reply({ ...service, replyCode: 2, pending: ask }));
+  await residents.refresh();
+  expect(tab.querySelector(".resident-card > p")?.textContent).toBe("В ответ на предыдущее сообщение получатель передал код 2.");
+  expect(tab.querySelector(".resident-review dd")?.textContent).toBe(target.name);
+  expect(tab.querySelector(".resident-review")?.textContent)
+    .toContain("Получатель может передать расширению один числовой код. Текст переписки не передаётся.");
+  expect(tab.textContent).not.toContain("Ждём ответа от получателя.");
+});
+
+it("never infers reply authority from message text or shows live waiting for an unavailable recipient", async () => {
+  const native = setup().mockResolvedValue(reply({ pending: ask }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  expect(screen.textContent).not.toContain(disclosure);
+  const service = { reply: true, last: sent } as const;
+  for (const patch of [
+    { last: sent }, { ...service, pending: ask }, { ...service, status: "paused" },
+    { ...service, status: "fault" }, { ...service, status: "fault", enabled: false },
+    { ...service, status: "waiting" }, { ...service, status: "offline" },
+  ] as const) {
+    native.mockResolvedValue(reply(patch));
+    await residents.refresh();
+    expect(screen.textContent).not.toContain("Waiting for the recipient to reply.");
+  }
+  native.mockResolvedValue(reply(service));
+  await residents.refresh();
+  expect(screen.textContent).toContain("Waiting for the recipient to reply.");
+  native.mockRejectedValueOnce("busy");
+  await residents.refresh();
+  expect(screen.textContent).not.toContain("Waiting for the recipient to reply.");
+});
+
+it("requires a matching message token, recipient, reply grant and accepted receipt for a numeric code", () => {
+  const parse = (patch: object) => residentEntries({ entries: [{ ...item, ...patch }] })[0];
+  for (const value of [null, undefined, false, 1, "true"]) {
+    expect(() => parse({ reply: value })).toThrow();
+  }
+  for (const value of [null, undefined, false, 0, -1, 1.5, 65536, "1"]) {
+    expect(() => parse({ reply: true, last: sent, replyCode: value })).toThrow();
+  }
+  for (const fields of [
+    { last: sent, replyCode: 1 }, { reply: true, replyCode: 1 },
+    { reply: true, replyCode: 1, last: { ...sent, outcome: "refused" } },
+    { reply: true, replyCode: 1, last: { ...sent, outcome: "unknown" } },
+  ]) expect(() => parse(fields)).toThrow();
+  for (const fields of [
+    { target: { ...target, name: "claude/example/one" } }, { last: interrupted }, { last: launched }, active, ready,
+    { pending: { ...ask, start } }, { pending: { ...ask, interrupt: interruption.interrupt } },
+  ]) expect(() => parse({ reply: true, ...fields })).toThrow();
+  for (const text of [
+    "Review", replySuffix, " " + replySuffix, "Review " + replySuffix, ask.text + "!",
+    ask.text.replace(ask.token, uuid(6)), ask.text.replace("CODE", "1"), "ж".repeat(201) + replySuffix,
+  ]) expect(() => parse({ reply: true, pending: { ...ask, text } })).toThrow();
+  const valid = { reply: true, last: sent, replyCode: 1, pending: { ...ask, text: "ж".repeat(200) + replySuffix } };
+  expect(parse(valid)).toMatchObject(valid);
 });
 
 it("keeps status-only sessions on the primary tab and sends no renderer-selected identities", async () => {

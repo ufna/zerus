@@ -24,6 +24,8 @@ export interface Resident {
   target: Target;
   status: Status;
   watch?: Observation[];
+  reply?: true;
+  replyCode?: number;
   page: Surface;
   tab: Surface;
   pending: { text: string; token: string; start?: Start; interrupt?: string } | null;
@@ -53,13 +55,33 @@ function exactTarget({ name, sessionId, runId, conversationId }: Target): Target
   return { name: sessionName(name), sessionId, runId, conversationId };
 }
 
-// Only the primary session can receive messages. The extra rows are one
-// ordered snapshot of local status observations, never independent routes.
-function observations({ watch, target, status, pending, last, ...entry }: Resident): Observation[] {
-  if (!Array.isArray(watch) || watch.length < 1 || watch.length > 3
-    || ["follow", "start", "interrupt", "worktree"].some(key => key in entry)
+// Both observation sets and replies require an ordinary message recipient.
+// Validate the original shapes before projecting away any extra fields.
+function checkMessageScope({ target, pending, last, ...entry }: Resident) {
+  if (["follow", "start", "interrupt", "worktree"].some(key => key in entry)
     || (pending && Object.keys(pending).length !== 2) || (last && Object.keys(last).length !== 2)
     || Object.keys(target).length !== 4 || !target.name.startsWith("codex/")) throw Error("invalid");
+}
+
+function replyState(entry: Resident) {
+  const { pending, replyCode } = entry;
+  if (entry.reply !== true) throw Error("invalid");
+  if (pending) {
+    const suffix = ` Reply using hgs extension resident reply ${pending.token} CODE`;
+    if (!pending.text.endsWith(suffix)) throw Error("invalid");
+    const body = serviceText(pending.text.slice(0, -suffix.length), 400);
+    if (body.trim() !== body) throw Error("invalid");
+  }
+  if (!("replyCode" in entry)) return { reply: true } as const;
+  if (entry.last?.outcome !== "accepted" || typeof replyCode !== "number"
+    || !Number.isInteger(replyCode) || replyCode < 1 || replyCode > 65535) throw Error("invalid");
+  return { reply: true, replyCode } as const;
+}
+
+// Only the primary session can receive messages. The extra rows are one
+// ordered snapshot of local status observations, never independent routes.
+function observations({ watch, target, status }: Resident): Observation[] {
+  if (!Array.isArray(watch) || watch.length < 1 || watch.length > 3) throw Error("invalid");
   const seen = [target];
   const live = (state: Status) => liveStatuses.some(value => value === state);
   return watch.map(row => {
@@ -200,6 +222,7 @@ export function residentEntries(value: unknown): Resident[] {
       || typeof admitted !== "boolean" || (admitted && !pending)
       || ((pending?.interrupt || last?.interrupt) && ("follow" in entry || !target.name.startsWith("codex/")))
       || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))) throw Error("invalid");
+    if ("watch" in entry || "reply" in entry) checkMessageScope(entry);
     seen.add(pin.generation);
     return {
       id, sha256, enabled, status, admitted,
@@ -210,6 +233,7 @@ export function residentEntries(value: unknown): Resident[] {
       last: receipt(last),
       ...("follow" in entry && { follow: followState(entry) }),
       ...("watch" in entry && { watch: observations(entry) }),
+      ...(("reply" in entry || "replyCode" in entry) && replyState(entry)),
     };
   });
 }
