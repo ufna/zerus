@@ -129,15 +129,19 @@ def run(args, repo):
         ref = result_ref(args.token)
         return dict(status="present" if observe(repo, ref, args.commit) else "unconfirmed",
                     resultRef=ref, commit=args.commit)
-    raw = packet(repo, args.ref, args.commit)
+    writing = args.action == "prepare"
+    inspecting = args.action == "inspect-reference"
+    raw = packet(repo, args.ref, args.commit, reference=inspecting or args.reference,
+                 preparing=writing)
     if args.action == "packet":
         return raw
     digest = hashlib.sha256(raw).hexdigest()
-    ref = result_ref(args.token)
     doc = json.loads(raw)
-    writing = args.action == "prepare"
-    if writing and args.expect_sha256 != digest:
+    if (writing or inspecting) and args.expect_sha256 != digest:
         raise ReviewError("wrong_packet")
+    if inspecting:
+        return dict(doc, sha256=digest, status="available")
+    ref = result_ref(args.token)
     reviewer = proof(repo, args, digest)
     result = dict(status="checked", resultRef=ref, reviewerRun=reviewer,
                   sha256=digest, base=doc["base"], commit=args.commit, tree=doc["tree"])
@@ -151,7 +155,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--describe", action="store_true")
     sub = parser.add_subparsers(dest="action")
-    for action in ["packet", "check", "prepare", "status"]:
+    for action in ["packet", "inspect-reference", "check", "prepare", "status"]:
         command = sub.add_parser(action, allow_abbrev=False)
         if action != "status":
             command.add_argument("ref", help="full base ref, e.g. refs/heads/main")
@@ -159,17 +163,25 @@ def main():
         if action in ("check", "prepare"):
             command.add_argument("--module-sha256", required=True)
             command.add_argument("--generation", required=True)
-        if action != "packet":
+        if action in ("packet", "check", "prepare"):
+            command.add_argument("--reference", action="store_true",
+                                 help="use a Git tree reference instead of embedded file contents")
+        if action in ("check", "prepare", "status"):
             command.add_argument("--token", required=True)
-        if action == "prepare":
+        if action in ("inspect-reference", "prepare"):
             command.add_argument("--expect-sha256", required=True)
     args = parser.parse_args()
     if args.describe and args.action is None:
         print(json.dumps({
             "version": 1, "id": "example.revision-desk", "maxPacketBytes": 1024,
-            "commands": {"packet": "REF COMMIT", "check": "REF COMMIT PINS",
-                         "prepare": "REF COMMIT PINS --expect-sha256 SHA256",
+            "commands": {"packet": "REF COMMIT [--reference]",
+                         "inspect-reference": "REF COMMIT --expect-sha256 SHA256",
+                         "check": "REF COMMIT PINS [--reference]",
+                         "prepare": "REF COMMIT PINS --expect-sha256 SHA256 [--reference]",
                          "status": "COMMIT --token UUID"},
+            "reference": {"kind": "revision-desk.git-tree/1",
+                          "scope": "First-parent tree change in the same trusted local repository. "
+                                   "Inspect the objects before replying. No merge preparation."},
             "pins": "--module-sha256 SHA256 --generation UUID --token UUID",
             "requires": "hgs extension resident verify-match via JSON stdin for check and prepare",
             "writes": ["prepare"], "resultRef": "refs/revision-desk/<token>",

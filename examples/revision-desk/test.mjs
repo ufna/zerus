@@ -9,10 +9,14 @@ assert.deepEqual(WebAssembly.Module.exports(module).map(({ name }) => name).sort
 const [init, receipt, act, snapshot, reply, changed] = [0, 3, 4, 7, 8, 9];
 const statuses = ["Waiting", "Idle", "Busy", "Offline"];
 const initial = "Not requested", pending = "Awaiting confirmation", stale = "Changed";
-const changes = "Changes requested", approved = "Approved for sent copy", unsupported = "Unsupported reply";
+const reference = process.argv[3] === "--reference";
+const changes = "Changes requested", unsupported = "Unsupported reply";
+const approved = reference ? "Approved for reference" : "Approved for sent copy";
 const labels = ["Request review", "Request changes", "Request another review"];
-const review = "Review only the included text. Use code 1 to approve this copy or 2 to request changes.";
-const revise = "Revise the text using the feedback I shared. Use code 1 when ready or 2 if blocked.";
+const review = reference
+  ? "Review the referenced Git tree change from base to commit in your authorized local repository. Verify the reference digest and inspect the objects. Use code 1 only after review or 2 for changes or unavailable objects."
+  : "Review only the included text. Use code 1 to approve this copy or 2 to request changes.";
+const revise = `Revise the ${reference ? "Git change" : "text"} using the feedback I shared. Use code 1 when ready or 2 if blocked.`;
 
 // Each event runs in a new worker. Only the serialized state survives.
 let cursor = 0;

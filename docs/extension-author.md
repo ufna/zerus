@@ -17,12 +17,30 @@ or publisher key.
 You can also [share an offline catalog](#share-an-offline-catalog) or
 [delegate a separate release](#delegate-a-release) through your own channel.
 
-For a task board with its own review rules, try
-`hgs extension create ember.workflow workflow`. See [routing a returned
-task](extension-boards.md#package-defined-review-rules) for the draft, API
-requirement and a reproducible comparison with Agent Teams.
-For independent review assignments and custom board views,
-[declare a team engine](#declare-a-team-engine).
+## Choose what to build
+
+Start with the command for your intended result. These discovery commands
+do not install packages, grant permissions or send messages.
+
+| Result | Discover the API | What the author controls |
+| --- | --- | --- |
+| Data package | `hgs extension describe` | Select built-in queries and views. Zerus computes the values. The package executes no code. |
+| [Task board](extension-boards.md#package-defined-review-rules) | `hgs extension board --describe` | Use `hgs extension create ember.workflow workflow` to configure stage routing on the host's board model. The board has separate records from project Tasks. |
+| [Offline metric](executable-extensions.md) | `hgs extension run --describe` | Calculate a result in WebAssembly from two counts supplied for one invocation. The module has no session access. |
+| [Local service preview](resident-services.md) | `hgs extension resident --describe` | Run a WebAssembly service with private state, timers, a page and a session tab. It can observe up to four selected local Codex runs. Each proposed session effect requires native desktop confirmation. |
+
+For code, check `supported` on the intended computer. Stop if the command
+is missing or the value is not `true`. Only data packages follow the
+catalog submission steps below. Metrics and services use separate local
+installation paths.
+
+For a service, start with the [synthetic lab](extension-service-lab.md).
+Run `hgs extension service --describe` for the guest interface and limits.
+The lab and resident preview require x86-64 or arm64 Linux. Version 1
+allows 2 KiB of private state encoded as 4,096 hex characters and up to
+12 rows and four actions per view. Before targeting a real session, check
+the resident description for grant combinations. For example, a single
+installation cannot both start a session and receive a reply.
 
 ## Work with an AI agent
 

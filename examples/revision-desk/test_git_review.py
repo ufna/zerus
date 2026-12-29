@@ -50,7 +50,7 @@ class CompanionTests(unittest.TestCase):
         return self.cli("rev-parse", "HEAD")
 
     def options(self, action):
-        return SimpleNamespace(action=action, commit=self.oid, ref=self.ref, token=self.token,
+        return SimpleNamespace(action=action, commit=self.oid, ref=self.ref, token=self.token, reference=False,
                                module_sha256=self.module, generation=self.generation,
                                expect_sha256=self.digest)
 
@@ -67,6 +67,70 @@ class CompanionTests(unittest.TestCase):
         with self.assertRaisesRegex(ReviewError, "packet_too_large"):
             size(fit + 1)
 
+    def test_reference_checks_both_local_snapshots_and_exposes_no_contents(self):
+        private = b"private sample" * 100000
+        self.cli("switch", "candidate")
+        self.file.write_bytes(private)
+        self.cli("commit", "--amend", "-am", "Internal title")
+        candidate = self.cli("rev-parse", "HEAD")
+        with self.assertRaisesRegex(ReviewError, "packet_too_large"):
+            packet(self.repo, self.ref, candidate)
+        reference = packet(self.repo, self.ref, candidate, reference=True)
+        self.assertLessEqual(len(reference), 1024)
+        doc = json.loads(reference)
+        self.assertEqual(set(doc), {"kind", "repo", "ref", "base", "commit", "tree"})
+        self.assertEqual(doc["kind"], "revision-desk.git-tree/1")
+        self.assertNotIn(b"private", reference)
+        self.assertNotIn(b"Internal title", reference)
+        self.assertNotIn(b"seats.txt", reference)
+        args = self.options("inspect-reference")
+        args.commit = candidate
+        with self.assertRaisesRegex(ReviewError, "wrong_packet"):
+            tool.run(args, self.repo)
+        args.expect_sha256 = hashlib.sha256(reference).hexdigest()
+        self.assertEqual(tool.run(args, self.repo)["status"], "available")
+        for tip in [self.base, candidate]:
+            oid = self.cli("rev-parse", tip + ":seats.txt")
+            blob = self.repo / ".git" / "objects" / oid[:2] / oid[2:]
+            saved = blob.with_suffix(".missing")
+            blob.rename(saved)
+            try:
+                with self.assertRaisesRegex(ReviewError, "missing_object"):
+                    tool.run(args, self.repo)
+            finally:
+                saved.rename(blob)
+
+    def test_reference_allows_first_parent_comparison_but_never_prepares_a_merge(self):
+        tree = self.cli("rev-parse", "candidate^{tree}")
+        candidate = self.cli("commit-tree", tree, "-p", self.base, "-p", self.oid, "-m", "Merge")
+        with self.assertRaisesRegex(ReviewError, "not_direct_child"):
+            packet(self.repo, self.ref, candidate)
+        ref = packet(self.repo, self.ref, candidate, reference=True)
+        args = self.options("prepare")
+        args.reference, args.commit = True, candidate
+        args.expect_sha256 = hashlib.sha256(ref).hexdigest()
+        with patch.object(tool, "proof") as request, self.assertRaisesRegex(ReviewError, "not_direct_child"):
+            tool.run(args, self.repo)
+        request.assert_not_called()
+        swapped = self.cli("commit-tree", tree, "-p", self.oid, "-p", self.base, "-m", "Other")
+        with self.assertRaisesRegex(ReviewError, "not_direct_child"):
+            packet(self.repo, self.ref, swapped, reference=True)
+
+    def test_reference_binds_repository_and_mode_before_any_effect(self):
+        args = self.options("prepare")
+        args.reference = True
+        with patch.object(tool, "proof") as request, self.assertRaisesRegex(ReviewError, "wrong_packet"):
+            tool.run(args, self.repo)
+        request.assert_not_called()
+        raw = packet(self.repo, self.ref, self.oid, reference=True)
+        args.expect_sha256 = hashlib.sha256(raw).hexdigest()
+        other = self.root / "different"
+        self.repo.rename(other)
+        with patch.object(tool, "proof") as request, self.assertRaisesRegex(ReviewError, "wrong_packet"):
+            tool.run(args, other)
+        request.assert_not_called()
+        self.assertFalse(tool.observe(other, self.result, self.oid))
+
     def test_sha256_and_linked_dirty_checkout(self):
         self.repo = self.root / "sha256"
         self.repo.mkdir()
@@ -77,6 +141,8 @@ class CompanionTests(unittest.TestCase):
         (linked / "draft.txt").write_bytes(b"private")
         (linked / "seats.txt").write_bytes(b"draft")
         self.assertEqual(packet(linked, self.ref, self.oid), self.raw)
+        self.assertEqual(packet(linked, self.ref, self.oid, reference=True),
+                         packet(self.repo, self.ref, self.oid, reference=True))
         tool.prepare(linked, self.doc, self.result)
         self.assertTrue(tool.observe(self.repo, self.result, self.oid))
         self.assertEqual(self.cli("rev-parse", self.ref), self.base)

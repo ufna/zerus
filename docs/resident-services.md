@@ -587,6 +587,10 @@ on timeout. Retain the exact selected generation when refreshing.
   from the original journal or exact native receipt. An unknown outcome
   prevents further proposals from this generation. Never resend it.
 
+For Git changes, the [Revision desk reference variant](../examples/revision-desk/git-review.md#local-git-reference)
+can use the same text channel. A reviewer must already be authorized to read
+the repository. The grant never gives the guest or recipient access to Git.
+
 ## Execution and storage
 
 One off-actor thread per background runtime samples up to four installations.

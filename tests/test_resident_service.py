@@ -937,7 +937,7 @@ while (home / "hold-conversation").exists():
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 
-    def relay_pair(self, service=RELAY):
+    def relay_pair(self, service=RELAY, *, reference=False):
         self.env["XDG_RUNTIME_DIR"] = str(self.root)
         _, reviewer, target, log, _, _ = self.prepare()
         # The reviewer already holds its own log open. The producer gets a
@@ -953,7 +953,8 @@ while (home / "hold-conversation").exists():
         self.assertNotEqual(producer["pid"], reviewer["pid"])
         example = {RELAY: "relay-desk", LOOP: "review-loop", DESK: "revision-desk"}[service]
         module = self.root / f"{example}.wasm"
-        subprocess.run(["sh", test_pause.REPO / "examples" / example / "build.sh", module],
+        subprocess.run(["sh", test_pause.REPO / "examples" / example / "build.sh", module,
+                        *(["--reference"] if reference else [])],
                        check=True, env=self.env, cwd=self.root, timeout=20)
         grants = {"session.observe/1": True, "session.send.review/1": True}
         if service in (LOOP, DESK):
@@ -1132,12 +1133,12 @@ while (home / "hold-conversation").exists():
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 
-    def scripted_pair(self, service):
+    def scripted_pair(self, service, *, reference=False):
         prefix, marker, _ = test_resident_input.SCRIPT.partition("        while data := os.read(")
         self.assertTrue(marker)
         script = prefix + LOOP_READER.replace("__HGS__", repr(str(HGS)))
         with patch.object(test_resident_input, "SCRIPT", script):
-            spec, reviewer, producer, log, other = self.relay_pair(service)
+            spec, reviewer, producer, log, other = self.relay_pair(service, reference=reference)
         for record in (reviewer, producer):
             self.wait((self.root / (record["conversation_id"] + ".reply")).is_socket)
         receipt_locator.settle(HGS, self.env)
@@ -1351,8 +1352,12 @@ while (home / "hold-conversation").exists():
         self.assertEqual(entry["tab"], dict(entry["page"], actions=[]))
         return entry
 
-    def desk_offer(self, spec, ready, action):
+    def desk_offer(self, spec, ready, action, *, reference=False):
         recipient, _, prompt = DESK_REQUESTS[action]
+        if reference:
+            prompt = ("Review the referenced Git tree change from base to commit in your authorized "
+                      "local repository. Verify the reference digest and inspect the objects. "
+                      "Use code 1 only after review or 2 for changes or unavailable objects.")
         pending = self.call("act", pin=ready["pin"], id=action)[DESK]
         token = str(uuid.UUID(pending["pending"]["token"]))
         text = f"{prompt} Reply using hgs extension resident reply {token} CODE"
@@ -1786,6 +1791,14 @@ print(int(amount))
 
     @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
     def test_revision_desk_prepares_the_matched_git_commit(self):
+        self.trial_git_commit(reference=False)
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_revision_desk_reviews_large_change_by_reference(self):
+        self.trial_git_commit(reference=True)
+
+    def trial_git_commit(self, *, reference):
+        mode = ["--reference"] if reference else []
         self.isolate_git()
         (self.bin / "hgs").symlink_to(HGS)
         # Neither scripted session works in the operator's Git repository.
@@ -1807,6 +1820,11 @@ print(int(amount))
         heading.write_text("Seats by region\n")
         updated = "North 18\nSouth 43\nTotal 61\n"
         seats.write_text(updated)
+        if reference:
+            report = repo / "report.txt"
+            payload = b"Private object payload\n" * 50000
+            report.write_bytes(payload)
+            git("add", "report.txt")
         git("commit", "-am", "Update the seat report")
         candidate = git("rev-parse", "HEAD")
         tree = git("rev-parse", "HEAD^{tree}")
@@ -1831,15 +1849,19 @@ print(int(amount))
                 self.assertEqual(result.stdout, b"")
             return result.stdout
 
-        raw = run("packet", ref, candidate)
+        raw = run("packet", ref, candidate, *mode)
         packet = json.loads(raw)
         self.assertEqual((packet["base"], packet["commit"], packet["tree"]), (base, candidate, tree))
         snapshot = document(raw.decode("utf-8"))
-        spec, reviewer, _, log, other = self.scripted_pair(DESK)
+        if reference:
+            self.assertLessEqual(len(raw), 1024)
+            self.assertNotIn(b"Private object payload", raw)
+            run("packet", ref, candidate, refuse=True)
+        spec, reviewer, _, log, other = self.scripted_pair(DESK, reference=reference)
         self.call("install", **spec)
         with self.supervisor():
             ready = self.desk_sample(spec, "Not requested", action=1)
-            pending, review = self.desk_offer(spec, ready, 1)
+            pending, review = self.desk_offer(spec, ready, 1, reference=reference)
             # Retain exactly the request and document chosen before submission.
             token = pending["pending"]["token"]
             module = pending["sha256"]
@@ -1850,7 +1872,7 @@ print(int(amount))
             def verify(op, *, commit=candidate, request=token, expected=sha256,
                        installed=module, instance=generation, refuse=False):
                 args = [op, ref, commit, "--module-sha256", installed, "--generation", instance,
-                        "--token", request]
+                        "--token", request, *mode]
                 if op == "prepare":
                     args += ["--expect-sha256", expected]
                 output = run(*args, refuse=refuse)
@@ -1859,6 +1881,13 @@ print(int(amount))
 
             self.loop_send(reviewer, pending, review, snapshot=snapshot)
             sent = self.desk_sample(spec, "Awaiting result")
+            if reference:
+                # The local reader has independent repository access. This
+                # verifies availability, never a claim of human inspection.
+                read = json.loads(run("inspect-reference", ref, candidate, "--expect-sha256", sha256))
+                self.assertEqual(read, dict(packet, status="available", sha256=sha256))
+                run("inspect-reference", ref, sibling, "--expect-sha256", sha256, refuse=True)
+                self.assertEqual(git("cat-file", "-s", candidate + ":report.txt"), str(len(payload)))
             self.agent_reply(reviewer, token, 1, error=None)
             held = self.desk_sample(spec, "Awaiting result")
             self.assertEqual(held["last"], dict(sent["last"], comparison="held"))
@@ -1866,7 +1895,7 @@ print(int(amount))
             verify("check", refuse=True)
             verify("prepare", refuse=True)
             self.compare_review(held, raw)
-            approved = self.desk_sample(spec, "Approved for sent copy")
+            approved = self.desk_sample(spec, "Approved for reference" if reference else "Approved for sent copy")
             self.assertEqual(approved["replyCode"], 1)
             self.assertEqual(approved["last"], dict(held["last"], comparison="matched"))
 
@@ -1887,7 +1916,7 @@ print(int(amount))
             verify("check", instance=str(uuid.uuid4()), refuse=True)
             verify("check", installed="0" * 64, refuse=True)
             # The other direct child has the same tree and a different message.
-            changed = run("packet", ref, sibling)
+            changed = run("packet", ref, sibling, *mode)
             verify("check", commit=sibling, refuse=True)
             verify("prepare", commit=sibling, expected=hashlib.sha256(changed).hexdigest(), refuse=True)
             verify("prepare", expected="0" * 64, refuse=True)
@@ -1914,7 +1943,7 @@ print(int(amount))
         message = snapshot_message(review["text"], snapshot)
         self.assertEqual(log.read_bytes(), b"\x1b[200~" + message.encode() + b"\x1b[201~\r")
         self.assertEqual(other.read_bytes(), b"")
-        capture = os.environ.get("ZERUS_TREE_CAPTURE")
+        capture = os.environ.get("ZERUS_REFERENCE_CAPTURE" if reference else "ZERUS_TREE_CAPTURE")
         if capture:
             stages = dict(pending=pending, held=held, approved=approved)
             report = {key: dict(entries=[value]) for key, value in stages.items()}
@@ -2184,6 +2213,109 @@ print(int(amount))
                     created=created), error="review")
         self.assertEqual(log.read_bytes(), b"")
 
+    def shift_spec(self, target, *, trap_on_observation=False):
+        source = test_pause.REPO / "examples/shift-service"
+        script = source / "build.sh"
+        if trap_on_observation:
+            # Run the real initializer, then trap inside the guest on observation.
+            # Keep the byte ABI, module checks and supervisor unchanged.
+            script = shutil.copy(script, self.root)
+            shutil.copy(source / "shift.c", self.root / "original.c")
+            (self.root / "shift.c").write_text("""
+#define zerus_step_v1 shift_step
+#include "original.c"
+#undef zerus_step_v1
+int zerus_step_v1(const uint8_t *input, uint32_t length, char *output, uint32_t capacity) {
+    if (length >= 16 && le32(input + 4) == OBSERVE)
+        __builtin_trap();
+    return shift_step(input, length, output, capacity);
+}
+""")
+        shift = self.root / "shift.wasm"
+        subprocess.run(["sh", script, shift], check=True, env=self.env, cwd=self.root, timeout=20)
+        return dict(id="broken.observer" if trap_on_observation else "shift.desk",
+                    module=str(shift), sha256=digest(shift), target=target,
+                    grants={"session.observe/1": True, "session.send.review/1": not trap_on_observation})
+
+    def test_coexistence_keeps_proposals_and_restart_rules_separate(self):
+        before = digest(HGS)
+        spec, _, _, reviewer, producer = self.relay_pair(DESK)
+        shift = self.shift_spec(spec["target"])
+        self.call("install", **spec)
+        self.call("install", **shift)
+        with self.supervisor():
+            waiting = self.until(lambda s, _: s["pending"])
+            ready = self.desk_sample(spec, "Not requested", action=1)
+            desk = self.call("act", pin=ready["pin"], id=1)[DESK]
+            self.assertNotEqual(desk["pending"]["token"], waiting["pending"]["token"])
+            # Use a valid Shift desk review with only the other service's token.
+            review = dict(id=shift["id"], sha256=shift["sha256"], target=shift["target"],
+                          text=waiting["pending"]["text"], token=desk["pending"]["token"])
+            self.call("approve", pin=waiting["pin"], review=review, error="review")
+
+            # Reinstall the same Shift desk module on the same target while
+            # Revision desk still has a request awaiting confirmation.
+            revoked = self.call("revoke", pin=waiting["pin"])
+            self.assertEqual(revoked[DESK]["pending"], desk["pending"])
+            remaining = self.call("retire", pin=revoked["shift.desk"]["pin"])
+            self.assertEqual(set(remaining), {DESK})
+            replacement = self.call("install", **shift)["shift.desk"]
+            self.assertNotEqual(replacement["pin"]["generation"], waiting["pin"]["generation"])
+            self.call("reject", pin=waiting["pin"], error="stale")
+            new = self.until(lambda s, _: s["pending"])
+            self.assertNotEqual(new["pending"]["token"], waiting["pending"]["token"])
+            self.assertIsNone(new["last"])
+            self.assertEqual(self.call()[DESK]["pending"], desk["pending"])
+
+        with self.supervisor():
+            # Only the single-target proposal survives an observation gap.
+            resumed = self.until(lambda s, _: s["status"] == "idle" and s["pin"] != new["pin"])
+            self.assertEqual(resumed["pending"], new["pending"])
+            refused = self.desk_sample(spec, "Refused")
+            self.assertEqual(refused["last"], dict(token=desk["pending"]["token"], outcome="refused",
+                                                   recipient="primary"))
+            self.call("reject", pin=desk["pin"], error="stale")
+            self.call("reject", pin=resumed["pin"])
+            rejected = self.until(lambda s, _: s["last"] and s["status"] == "idle")
+            self.assertEqual(rejected["last"], dict(token=new["pending"]["token"], outcome="refused"))
+            self.call("act", pin=rejected["pin"], id=3)
+            retry = self.until(lambda s, _: s["pending"])
+            self.assertNotEqual(retry["pending"]["token"], resumed["pending"]["token"])
+            self.assertEqual(retry["page"]["rows"][-1]["value"], "Refused")
+            self.assertEqual(self.call()[DESK]["last"], refused["last"])
+            revoked = self.call("revoke", pin=refused["pin"])
+            remaining = self.call("retire", pin=revoked[DESK]["pin"])
+            self.assertEqual(remaining["shift.desk"]["pending"], retry["pending"])
+        self.assertEqual((reviewer.read_bytes(), producer.read_bytes()), (b"", b""))
+        self.assertEqual(digest(HGS), before)
+
+    def test_coexistence_isolates_a_guest_trap_across_restart(self):
+        spec, _, _, reviewer, producer = self.relay_pair(DESK)
+        broken = self.shift_spec(spec["target"], trap_on_observation=True)
+        self.call("install", **spec)
+        self.call("install", **broken)
+        with self.supervisor():
+            self.wait(lambda: self.call()[broken["id"]]["status"] == "fault")
+            fault = self.call()[broken["id"]]
+            self.assertTrue(fault["enabled"])
+            self.assertIsNone(fault["pending"])
+            self.wait(lambda: self.call()[DESK]["status"] == "idle")
+            desk = self.call("act", pin=self.call()[DESK]["pin"], id=1)[DESK]
+            self.assertIsNotNone(desk["pending"])
+            self.assertEqual(self.call()[broken["id"]], fault)
+
+        with self.supervisor():
+            self.wait(lambda: self.call()[DESK]["last"] is not None)
+            resumed = self.call()
+            self.assertEqual(resumed[DESK]["last"], dict(token=desk["pending"]["token"],
+                                                         outcome="refused", recipient="primary"))
+            # An enabled but faulted service retains its last view and revision.
+            self.assertEqual(resumed[broken["id"]], fault)
+            revoked = self.call("revoke", pin=fault["pin"])
+            self.call("retire", pin=revoked[broken["id"]]["pin"])
+            self.desk_sample(spec, "Refused")
+        self.assertEqual((reviewer.read_bytes(), producer.read_bytes()), (b"", b""))
+
     def test_trial(self):
         before = digest(HGS)
         self.env["XDG_RUNTIME_DIR"] = str(self.root)
@@ -2191,11 +2323,7 @@ print(int(amount))
         self.assertEqual(self.call(), {})
         db = self.root / "state/resident-services-v1/services.sqlite3"
         self.assertFalse(db.exists())
-        shift = self.root / "shift.wasm"
-        subprocess.run(["sh", test_pause.REPO / "examples/shift-service/build.sh", shift],
-                       check=True, env=self.env, cwd=self.root, timeout=20)
-        spec = dict(id="shift.desk", module=str(shift), sha256=digest(shift), target=target,
-                    grants={"session.observe/1": True, "session.send.review/1": True})
+        spec = self.shift_spec(target)
         self.call("install", error="digest", **dict(spec, sha256="0" * 64))
         self.call("install", error="target", **dict(spec, target=dict(target, runId=str(uuid.uuid4()))))
         self.assertFalse(db.exists())

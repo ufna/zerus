@@ -255,9 +255,9 @@ fn totals(total: u8) -> String {
     format!("North 18\nSouth 42\nTotal {total}\n")
 }
 
-// The private Git trial permits just this two-file packet. Only the repository
-// identity and Git object IDs vary between runs. Check the original bytes too,
-// so extra fields, duplicate keys and alternate encodings cannot pass.
+// The private Git trial permits a two-file packet or a tree reference.
+// Only the repository identity and object IDs vary. Check the original
+// bytes too, so extra fields, duplicate keys and alternate encodings cannot pass.
 fn git_packet(sample: &[u8]) -> bool {
     let Ok(packet) = serde_json::from_slice::<serde_json::Value>(sample) else {
         return false;
@@ -269,6 +269,15 @@ fn git_packet(sample: &[u8]) -> bool {
         {
             return false;
         }
+    }
+    if packet["kind"] == "revision-desk.git-tree/1" {
+        let expected = serde_json::json!({
+            "base":packet["base"], "commit":packet["commit"],
+            "kind":"revision-desk.git-tree/1", "ref":"refs/heads/main",
+            "repo":packet["repo"], "tree":packet["tree"],
+        });
+        return sample
+            == format!("{}\n", serde_json::to_string_pretty(&expected).unwrap()).as_bytes();
     }
     let expected = format!(
         r#"{{
@@ -373,9 +382,16 @@ fn confirm_relay(op: &str) {
     } else if desk {
         assert!(review.reply && snapshot.is_some());
         assert_eq!(review.compare.unwrap().get(), 1);
-        assert_eq!(review.text,format!(
-            "Review only the included text. Use code 1 to approve this copy or 2 to request changes. Reply using hgs extension resident reply {token} CODE"
-        ));
+        let text = &snapshot.as_ref().unwrap().text;
+        let prompt = if git_packet(text.as_bytes()) && text.contains("revision-desk.git-tree/1") {
+            "Review the referenced Git tree change from base to commit in your authorized local repository. Verify the reference digest and inspect the objects. Use code 1 only after review or 2 for changes or unavailable objects."
+        } else {
+            "Review only the included text. Use code 1 to approve this copy or 2 to request changes."
+        };
+        assert_eq!(
+            review.text,
+            format!("{prompt} Reply using hgs extension resident reply {token} CODE")
+        );
     } else if review.id == "example.review-loop" {
         assert!(review.reply);
         assert!(["latest", "revised"].iter().any(|which| {
