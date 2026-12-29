@@ -1,0 +1,709 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zerus — Session search | Interactive prototype</title>
+<style>
+:root{
+ color-scheme:dark;--page:#11161c;--pane:#171c22;--rail:#1b222a;--tile:#1c242c;--high:#222c36;--line:#303a45;--divider:#28313b;
+ --text:#e5eaf0;--soft:#c3ceda;--muted:#9cabbc;--dim:#8494a7;--mint:#82e0c3;--green:#253f39;--selected:#203833;--amber:#f3c477;--blue:#95c4ef;--lilac:#c2aff8;
+ --rail-w:56px;--side:clamp(395px,35vw,452px);
+ font:13px/1.48 "Noto Sans",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;display:grid;grid-template-rows:40px minmax(0,1fr) 36px;height:100vh;height:100dvh;background:var(--page);color:var(--text);overflow:hidden}
+body,button,select{user-select:none}input,.selectable{user-select:text}
+button,input,select{font:inherit;color:inherit;background:none;border:0;min-width:0;padding:0}
+button,select{cursor:pointer}button{border-radius:6px;display:inline-flex;align-items:center;justify-content:center;gap:6px;line-height:1.35}
+button:hover{background:#ffffff0b;color:var(--text)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:1px}
+button:disabled{opacity:.42;pointer-events:none}
+[hidden]{display:none!important}
+svg{display:block;flex-shrink:0;vertical-align:middle}
+h1,h2,h3,p{margin:0}b,strong,h1,h2,h3{font-weight:620}small{font-size:11.5px}
+.row{display:flex;align-items:center;gap:8px;min-width:0}
+.grow{flex:1}
+.muted{color:var(--muted)}.good{color:var(--mint)}.warn{color:var(--amber)}
+.clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.icon{color:var(--muted);height:28px;width:28px;flex-shrink:0}
+.demo{background:#242b33;border-bottom:1px solid #36404a;padding:0 12px 0 16px;gap:10px;font-size:12px}
+.demo .brand{gap:7px}.demo .brand svg{color:#e3eaf0}
+.sep{height:15px;width:1px;background:#424c57}
+.select{position:relative;display:flex;align-items:center}
+.select select{height:27px;border:1px solid #45505e;appearance:none;background:var(--rail);padding:0 28px 0 9px;border-radius:6px;font-size:12px}
+.select svg{position:absolute;right:9px;pointer-events:none;color:var(--soft)}
+.demo .icon{border:1px solid #45505e;width:27px;height:27px}
+.workspace{display:grid;grid-template-columns:var(--rail-w) var(--side) minmax(0,1fr);min-height:0}
+.rail{display:flex;flex-direction:column;align-items:center;gap:7px;padding:13px 0 9px;background:var(--rail);border-right:1px solid var(--divider);color:#97a9bd;overflow:hidden}
+.rail>div{display:grid;place-items:center;min-height:34px;width:39px;border-radius:9px;position:relative}
+.rail .active,.rail .add{background:#223f38;color:var(--mint)}
+.rail .active:before{content:"";position:absolute;left:-9px;top:7px;height:20px;border-radius:3px;background:var(--mint);width:3px}
+.rail .symbol{margin-bottom:5px;color:#edc16f}
+.rail .counter{position:absolute;font-size:10px;font-weight:650;background:#eebd69;top:-2px;right:-1px;line-height:16px;min-width:16px;text-align:center;border-radius:100px;color:#1b2025;border:1px solid var(--rail)}
+.sidebar{position:relative;display:flex;flex-direction:column;min-width:0;background:var(--pane);border-right:1px solid var(--line);min-height:0}
+.controls{flex:none;padding:9px 12px 0}
+.title{height:28px;gap:16px;margin:0 3px 9px;color:var(--dim)}h1{font-size:16px;color:var(--text);letter-spacing:-.24px}
+.query{display:flex;align-items:center;gap:8px;background:#13181e;height:35px;border:1px solid #3c4855;border-radius:8px;color:var(--muted);padding:0 4px 0 10px}
+.query:focus-within{border-color:var(--mint);box-shadow:0 0 0 2px #82e0c319}
+#query{outline:none;flex:1;color:var(--text);font-size:13px}
+#query::placeholder{color:var(--dim)}
+#findHere{color:var(--muted);font-size:12px;padding:4px 6px}
+kbd{font:inherit;font-size:11px;color:var(--muted);border:1px solid #43505c;border-radius:4px;padding:1px 5px}
+.target{margin:6px 0 0;gap:6px;font-size:12px;background:#1f332f;border:1px solid #38594f;border-radius:7px;min-height:33px;padding:3px 4px 3px 9px;color:var(--mint)}
+.target b{font-weight:550;min-width:0}
+.target button{font-size:11.5px;flex:none;color:var(--mint);padding:4px 6px;margin-left:auto}
+.target button:hover{background:#36574f}
+.sessionRow{padding:10px 12px;width:100%;margin-top:5px;text-align:left;justify-content:flex-start;gap:9px}
+.sessionRow[aria-current=true]{background:var(--selected);color:var(--mint)}
+.sessionRow b,.sessionRow small{display:block}
+.sessionRow small{color:var(--muted);margin-top:3px}
+.sessionListTitle{margin:14px 10px 3px;color:var(--muted);font-size:12px}
+body.scoped .hostfilters{display:none}
+body.scoped .filters{max-height:min(460px,100dvh - 250px)}
+body.scoped .group{margin-top:8px}
+body.scoped .result{padding-left:12px}
+@media(max-width:890px){#findHere kbd{display:none}}
+.scopes{display:flex;align-items:stretch;gap:4px;padding-top:10px;position:relative}
+.scopes button{flex:1 0 auto;min-height:31px;font-size:12px;white-space:nowrap;color:var(--soft);border:1px solid transparent;padding:0 7px}
+.scopes button[aria-pressed=true],.scopes button[aria-expanded=true]{background:var(--green);color:var(--mint);border-color:#477366;font-weight:600}
+.scopes button:active{transform:translateY(1px)}
+#more{gap:4px}
+.hostfilters{display:flex;color:var(--muted);justify-content:space-between;align-items:center;gap:5px;margin:6px 0 0;font-size:11.5px}
+.hostfilters .row{justify-content:center;flex:1;gap:6px;height:30px}
+.hostfilters .live{color:var(--mint);background:var(--green);border:1px solid #5b9989;border-radius:6px}
+.hostfilters .row:nth-child(2){color:var(--amber)}.hostfilters .row:nth-child(3){color:var(--lilac)}
+.summary{justify-content:space-between;height:40px;border-bottom:1px solid var(--divider);font-size:11.6px;color:var(--muted);gap:4px;padding:0 1px 0 4px;font-variant-numeric:tabular-nums}
+#coverage{font-size:11.5px;padding:6px;gap:5px;flex-shrink:0}
+.list{flex:1;min-height:0;overflow:auto;padding:0 10px 12px;scroll-padding:5px}
+*{scrollbar-width:thin;scrollbar-color:#40505f transparent}
+.group{margin-top:5px}.group+.group{border-top:1px solid var(--divider);padding-top:4px}
+.grouphead{font-size:13px;width:100%;height:37px;gap:6px;justify-content:flex-start;padding:0 6px}
+.grouphead strong{letter-spacing:-.12px}.grouphead .muted{font-size:11px}
+.machine{border-radius:4px;color:#ccdbaf;background:#354334;font-size:11.5px;line-height:19px;padding:0 7px;display:inline-block;font-weight:500;flex:none}
+.machine.mac{background:#353c53;color:#c5ccf4}
+.result{display:block;text-align:left;width:100%;border:1px solid transparent;border-radius:8px;position:relative;padding:7px 10px 8px 22px;line-height:1.47}
+.result.chosen{background:#20352f;border-color:#41675d}
+.result.chosen:before{content:"";position:absolute;background:var(--mint);width:3px;left:0;top:10px;bottom:10px;border-radius:2px}
+.by{font-size:11.6px;gap:6px;font-weight:570;line-height:18px}
+.by time{margin-left:auto;font-size:11px;color:#9eafbf;font-variant-numeric:tabular-nums;font-weight:400}
+.mine{color:var(--blue)}.reply{color:var(--mint)}.tool,.output{color:var(--lilac)}.peer,.log,.unknown{color:var(--amber)}
+.result p{margin-top:3px;color:#cdd7e1;font-size:12.6px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.result.chosen p{color:#e8f3ef}
+mark{background:#59482f;color:#ffe1a9;border-radius:3px;padding:0 1px}
+.chosen mark,.match mark{background:#72572f;color:#ffe4ae}
+.repeat{margin:3px 0 6px 22px;font-size:12px;color:var(--lilac);padding:4px 8px;background:#2c293f}
+.empty{padding:42px 12px 20px;display:grid;justify-items:center;gap:10px;color:var(--muted);text-align:center}
+.empty b{font-size:14px;color:var(--text)}
+.empty p{max-width:29ch;line-height:1.6}
+.morelink{color:var(--mint);font-size:12.5px;padding:6px 10px}
+.pop{background:#202832;border:1px solid #3a4755;box-shadow:0 12px 44px #05090fb3,0 1px 5px #0e11188a;border-radius:11px;z-index:5;overflow:auto;overscroll-behavior:contain}
+.filters{position:absolute;width:min(314px,100%);right:0;top:calc(100% + 6px);max-height:min(460px,100dvh - 245px);padding:6px}
+.filters button{width:100%;white-space:normal;text-align:left;justify-content:flex-start;gap:11px;padding:8px 10px;color:var(--soft);font-size:12.8px}
+.filters button[aria-pressed=true]{color:var(--mint);background:#253f39}
+.filters button:hover{background:#303d4a}
+.filters button .grow{min-width:0}.filters button small{color:var(--muted);display:block;font-weight:400;margin-top:3px;line-height:1.32}
+.filters .key{color:var(--muted);font-size:12px;align-self:flex-start;padding-top:1px;flex:none}
+.filters .cut{margin:4px;border-top:1px solid #37434f}
+
+.detail{display:flex;flex-direction:column;background:#13191f;min-height:0;min-width:0}
+.dhead{padding:16px 21px 0;background:#171e25;border-bottom:1px solid var(--line)}
+.dhead h2{font-size:16px;letter-spacing:-.24px}
+.sub{font-size:12px;margin:6px 0 0;gap:7px;color:var(--muted)}
+.tabs{gap:24px;color:var(--muted);font-size:12px;margin-top:8px;overflow:hidden}
+.tabs span{line-height:38px;white-space:nowrap}
+.tabs span:first-child{color:var(--mint);border-bottom:2px solid var(--mint);font-weight:600}
+.context{margin:0 12px;flex-shrink:0;height:46px;color:var(--muted);gap:5px;border-bottom:1px solid var(--divider);font-size:12px}
+.context .index{font-variant-numeric:tabular-nums;padding-right:2px}
+.context>svg{margin:0 4px 0 10px}
+.context .morelink{gap:5px}
+.stream{flex:1;min-height:0;overflow:auto;padding:17px 22px 24px}
+.msg{max-width:900px;margin:0 auto 18px;font-size:13px;color:var(--soft);padding:5px 13px 10px;overflow-wrap:anywhere;line-height:1.62}
+.msg .by{margin-bottom:7px;font-size:12px;gap:8px}
+.msg .by time{margin-left:3px}
+.msg.match{background:#1b2b29;border:1px solid #3a5b52;border-radius:10px;padding:13px 16px}
+.msg.match .by:after{content:"Search result";font-size:11px;color:#a6c5bd;font-weight:450;margin-left:auto}
+.msg pre{margin:11px 0 4px;padding:12px;background:#141a20;border:1px solid #303a45;border-radius:7px;font:12px/1.65 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.msg p{white-space:pre-line}
+.fold{height:31px;color:var(--muted);font-size:12px;margin:0 10px 20px;gap:9px}
+.fold:before,.fold:after{content:"";flex:1;height:1px;background:var(--divider)}
+.foot{border-top:1px solid #333e49;background:#1a222b;font-size:11.5px;padding:0 13px;color:var(--muted);gap:7px;font-variant-numeric:tabular-nums}
+.foot .row{gap:6px}.foot .sep{margin:0 5px}
+.devices{width:calc(var(--rail-w) + var(--side) - 13px);padding-right:16px}
+.taskchip{height:25px;background:#203530;border:1px solid #3e665a;padding:0 10px;border-radius:14px;color:var(--mint);font-size:11.6px;gap:7px}
+.taskchip:hover,.taskchip[aria-expanded=true]{background:#2b493e;border-color:#629a87;color:#a6f1d8}
+.taskchip.warn{color:var(--amber);background:#382f21;border-color:#685332}
+.taskchip .divider{height:11px;border-left:1px solid currentColor;opacity:.38;margin:0 1px}
+.pop.indexer{position:fixed;bottom:40px;left:clamp(8px,calc(var(--rail-w) + var(--side) + 7px),100vw - 460px);width:min(450px,100vw - 16px);max-height:calc(100dvh - 92px);border-color:#41505e}
+.pophead{display:flex;align-items:center;gap:8px;padding:12px 14px 12px 17px;border-bottom:1px solid #36424d}
+.pophead h3{font-size:14px}.pophead .icon{height:24px;width:24px}
+.count{font-size:11px;line-height:19px;padding:0 6px;border-radius:5px;background:#34424f;color:#ccd5e1}
+.progressBox{padding:15px 17px}
+.progressBox .label{font-size:13px;font-weight:600}
+#time{font-size:12.3px;font-weight:520}
+.track{margin:13px 0 8px;height:5px;border-radius:4px;background:#3a4651;overflow:hidden}
+.track i{display:block;width:var(--ratio);height:100%;border-radius:4px;background:var(--mint);transition:width .25s}
+.track.limited i{background:var(--amber)}
+.track.scan i{width:36%;animation:scan 2s infinite alternate ease-in-out}
+@keyframes scan{to{transform:translateX(180%)}}
+.metric{font-size:11.8px;color:#b1bfce;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.explain{color:var(--soft);margin-top:11px;font-size:12.5px;line-height:1.55}
+.moreinfo{color:var(--mint);font-size:12px;padding:4px 5px;margin-left:-5px}
+.actionline{margin-top:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.actionline:empty{display:none}
+.outline,.primary{padding:6px 11px;font-size:12px;border:1px solid #4a5967;color:var(--text);font-weight:500;min-height:30px}
+.primary{color:#102d25;background:var(--mint);border-color:transparent;font-weight:600}
+.primary:hover{background:#a2e8d1;color:#102d25}
+.info{background:#182029;padding:10px 12px;border-radius:7px;margin:9px 0 2px;color:var(--muted);font-size:12px}
+.info .row{padding:2px 0}.info b{font-weight:500;color:var(--soft);margin-left:auto}
+.macrow{padding:13px 17px;border-top:1px solid #36424d}
+.macrow .row{gap:8px}
+.macrow .outline{padding:4px 9px;min-height:28px}
+.macrow .explain{margin:5px 0 0;font-size:12px;color:#b4c1ce}
+.notice{position:absolute;z-index:2;bottom:13px;left:50%;transform:translateX(-50%);white-space:nowrap;box-shadow:0 3px 14px #0006;color:#aeffdf;padding:8px 14px;font-size:12px;background:#24453c;border-radius:20px;border:1px solid #477964}
+.notice:hover{background:#2c4943}
+#back{display:none}
+@media(max-width:980px){
+ :root{--side:370px;--rail-w:48px}.foot .usage,.devices .aux{display:none}
+ .context .morelink{font-size:0;gap:0}.tabs{gap:18px}
+ .dhead,.stream{padding-inline:13px}
+}
+@media(max-width:800px){
+ :root{--rail-w:0px;--side:clamp(336px,46vw,380px)}
+ .rail{display:none}.workspace{grid-template-columns:var(--side) minmax(0,1fr)}
+ .controls{padding-inline:9px}.scopes{gap:1px}.scopes button{font-size:11.8px;padding-inline:5px}
+ .devices{width:auto}.devices .grow,.devices .version{display:none}
+ .foot{gap:10px}.indexer.pop{left:auto;right:9px}
+}
+@media(max-width:680px){
+ :root{--side:100%}.workspace{grid-template-columns:minmax(0,1fr)}
+ .demo{gap:7px;padding-inline:11px}.demo .aux,.foot .devices,.demo .sep{display:none}
+ .demo .brand{font-size:12px}.demo .brand svg{width:18px}
+ .demo select{max-width:145px}.detail{display:none}
+ body.reading .detail{display:flex}body.reading .sidebar{display:none}#back{display:inline-flex}
+ .controls{padding-inline:12px}.title{margin-bottom:5px}
+ .context{margin-inline:8px}.pop.indexer{left:50%;transform:translateX(-50%);right:auto;max-height:calc(100dvh - 95px)}
+ .progressBox,.macrow{padding:13px}.progressBox .label,.macrow b{font-size:12.3px}
+ .msg{padding:6px;margin-bottom:12px}.stream{padding:12px}
+ .filters{max-height:calc(100dvh - 237px)}.foot{padding:0 9px}
+}
+@media(max-width:360px){.scopes button{padding-inline:3px;font-size:11px}.controls{padding-inline:8px}.taskchip{padding-inline:7px;font-size:11px}.pophead{padding:10px}.progressBox .row,.macrow .row{gap:5px;flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header class="demo row">
+  <span class="row brand"><span id="brand"></span><b>Zerus</b></span><i class="sep"></i><span class="muted aux">Session search prototype</span>
+  <div class="grow"></div>
+  <label for="scenario" class="muted">Demo<span class="aux"> state</span></label>
+  <span class="select"><select id="scenario">
+    <option value="scan">Discovering files</option><option value="run" selected>Indexing</option>
+    <option value="paused">Pass paused</option><option value="stall">No progress</option>
+    <option value="capacity">Storage limit</option><option value="offline">Offline</option>
+    <option value="partial">Partial coverage</option><option value="ready">Up to date</option>
+  </select><i data-icon="chevron-down"></i></span>
+  <button class="icon" id="reset" title="Reset demo" aria-label="Reset demo" data-icon="rotate-ccw"></button>
+</header>
+<main class="workspace">
+  <aside class="rail" id="rail" aria-hidden="true"></aside>
+  <section class="sidebar" aria-label="Session search">
+    <div class="controls">
+      <div class="title row"><h1 class="grow">Sessions</h1><i data-icon="plus"></i><i data-icon="panel-right-close"></i><i data-icon="ellipsis"></i></div>
+      <div class="query"><i data-icon="search"></i><input id="query" value="huawei" spellcheck="false" maxlength="256" placeholder="Search all sessions" aria-label="Search all sessions"><button id="clear" class="icon" aria-label="Reset search" title="Reset search (Esc)" data-icon="x"></button></div>
+      <div id="target" class="target row" hidden>
+        <i data-icon="terminal"></i><b id="targetName" class="clip"></b><span id="targetPc"></span>
+        <button id="global" title="Search all sessions (Ctrl+Shift+F)">All sessions <i data-icon="arrow-right"></i></button>
+      </div>
+      <div class="hostfilters" id="hostfilters" aria-hidden="true"></div>
+      <div class="scopes" role="group" aria-label="Search in">
+        <button data-scope="chat" title="My messages and agent replies to me">Conversation</button>
+        <button data-scope="mine" title="Only my own messages">Mine</button>
+        <button data-scope="reply" title="Only agent replies to me">Replies</button>
+        <button id="more" aria-controls="filters" aria-haspopup="dialog" aria-expanded="false"></button>
+        <section class="filters pop" id="filters" role="dialog" aria-label="More search filters" hidden></section>
+      </div>
+      <div class="summary row"><span id="summary" class="clip" role="status"></span><button id="coverage" aria-controls="indexer" aria-expanded="false"></button></div>
+      <button id="added" class="notice" aria-live="polite" hidden></button>
+    </div>
+    <div id="list" class="list" aria-label="Matching messages"></div>
+  </section>
+  <section class="detail" aria-label="Activity">
+    <div class="dhead">
+      <div class="row"><button id="back" class="icon" data-icon="chevron-left" aria-label="Back to results"></button><i data-icon="terminal"></i><h2 class="clip" id="name"></h2><span id="badge"></span><div class="grow"></div><button id="findHere" aria-label="Find in this session" title="Find in this session" aria-keyshortcuts="Control+f Meta+f"><i data-icon="search"></i><kbd>Ctrl F</kbd></button><i class="muted" data-icon="ellipsis"></i></div>
+      <div class="row sub" id="project"></div>
+      <div class="tabs row"><span>Activity</span><span>Terminal</span><span>Processes</span><span>Git</span></div>
+    </div>
+    <div class="row context"><i data-icon="search"></i><span id="position" class="index"></span>
+      <button class="icon" id="prev" title="Previous match" aria-label="Previous match" data-icon="arrow-up"></button>
+      <button class="icon" id="next" title="Next match" aria-label="Next match" data-icon="arrow-down"></button>
+      <div class="grow"></div><button id="context" class="morelink"></button>
+    </div>
+    <div class="stream" id="stream"></div>
+  </section>
+</main>
+<footer class="foot row">
+  <div class="devices row"><i data-icon="monitor"></i><span id="devices"></span><i class="sep aux"></i><span class="aux">74 sessions</span><span class="grow"></span><span class="version">Dev</span></div>
+  <button id="task" class="taskchip" aria-controls="indexer" aria-haspopup="dialog" aria-expanded="false"></button>
+  <span class="grow"></span><span class="usage row"><i data-icon="gauge"></i> Context 32%</span>
+</footer>
+<section class="pop indexer" id="indexer" role="dialog" aria-label="Search index details" hidden>
+  <div class="pophead"><i data-icon="layers" class="muted"></i><h3 id="popTitle" class="grow">Background tasks</h3><button class="icon" id="close" aria-label="Close details" data-icon="x"></button></div>
+  <div id="progress"></div>
+</section>
+<script>
+"use strict";
+/* Icons from the Zerus desktop set, generated from lucide-solid 1.55.0.
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+const icons={"bell":"<path d=\"M10.268 21a2 2 0 0 0 3.464 0\"/><path d=\"M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326\"/>","zap":"<path d=\"M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z\"/>","pause":"<rect x=\"14\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\"/><rect x=\"5\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\"/>","archive":"<rect width=\"20\" height=\"5\" x=\"2\" y=\"3\" rx=\"1\"/><path d=\"M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8\"/><path d=\"M10 12h4\"/>","monitor":"<rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><line x1=\"8\" x2=\"16\" y1=\"21\" y2=\"21\"/><line x1=\"12\" x2=\"12\" y1=\"17\" y2=\"21\"/>","folder":"<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>","user-round-cog":"<path d=\"m14.305 19.53.923-.382\"/><path d=\"m15.228 16.852-.923-.383\"/><path d=\"m16.852 15.228-.383-.923\"/><path d=\"m16.852 20.772-.383.924\"/><path d=\"m19.148 15.228.383-.923\"/><path d=\"m19.53 21.696-.382-.924\"/><path d=\"M2 21a8 8 0 0 1 10.434-7.62\"/><path d=\"m20.772 16.852.924-.383\"/><path d=\"m20.772 19.148.924.383\"/><circle cx=\"10\" cy=\"8\" r=\"5\"/><circle cx=\"18\" cy=\"18\" r=\"3\"/>","settings":"<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>","plus":"<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>","search":"<path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/>","ellipsis":"<circle cx=\"12\" cy=\"12\" r=\"1\"/><circle cx=\"19\" cy=\"12\" r=\"1\"/><circle cx=\"5\" cy=\"12\" r=\"1\"/>","chevron-down":"<path d=\"m6 9 6 6 6-6\"/>","chevron-right":"<path d=\"m9 18 6-6-6-6\"/>","chevron-left":"<path d=\"m15 18-6-6 6-6\"/>","git-branch":"<path d=\"M15 6a9 9 0 0 0-9 9V3\"/><circle cx=\"18\" cy=\"6\" r=\"3\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/>","terminal":"<path d=\"M12 19h8\"/><path d=\"m4 17 6-6-6-6\"/>","check-check":"<path d=\"M18 6 7 17l-5-5\"/><path d=\"m22 10-7.5 7.5L13 16\"/>","check":"<path d=\"M20 6 9 17l-5-5\"/>","panel-right-close":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M15 3v18\"/><path d=\"m8 9 3 3-3 3\"/>","list-todo":"<path d=\"M13 5h8\"/><path d=\"M13 12h8\"/><path d=\"M13 19h8\"/><path d=\"m3 17 2 2 4-4\"/><rect x=\"3\" y=\"4\" width=\"6\" height=\"6\" rx=\"1\"/>","inbox":"<polyline points=\"22 12 16 12 14 15 10 15 8 12 2 12\"/><path d=\"M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z\"/>","clock":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6l4 2\"/>","play":"<path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\"/>","x":"<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>","triangle-alert":"<path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/>","circle-alert":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" x2=\"12\" y1=\"8\" y2=\"12\"/><line x1=\"12\" x2=\"12.01\" y1=\"16\" y2=\"16\"/>","message-square-reply":"<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/><path d=\"m10 8-3 3 3 3\"/><path d=\"M17 14v-1a2 2 0 0 0-2-2H7\"/>","layers":"<path d=\"M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z\"/><path d=\"M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12\"/><path d=\"M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17\"/>","file-text":"<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/>","users":"<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><path d=\"M16 3.128a4 4 0 0 1 0 7.744\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.87\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/>","circle-question-mark":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3\"/><path d=\"M12 17h.01\"/>","arrow-right":"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>","arrow-down":"<path d=\"M12 5v14\"/><path d=\"m19 12-7 7-7-7\"/>","arrow-up":"<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>","eye":"<path d=\"M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>","eye-off":"<path d=\"M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49\"/><path d=\"M14.084 14.158a3 3 0 0 1-4.242-4.242\"/><path d=\"M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143\"/><path d=\"m2 2 20 20\"/>","message-square":"<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/>","square-terminal":"<path d=\"m7 11 2-2-2-2\"/><path d=\"M11 13h4\"/><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" ry=\"2\"/>","gauge":"<path d=\"m12 14 4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/>","wifi-off":"<path d=\"M12 20h.01\"/><path d=\"M8.5 16.429a5 5 0 0 1 7 0\"/><path d=\"M5 12.859a10 10 0 0 1 5.17-2.69\"/><path d=\"M19 12.859a10 10 0 0 0-2.007-1.523\"/><path d=\"M2 8.82a15 15 0 0 1 4.177-2.643\"/><path d=\"M22 8.82a15 15 0 0 0-11.288-3.764\"/><path d=\"m2 2 20 20\"/>","layout-dashboard":"<rect width=\"7\" height=\"9\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"5\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"9\" x=\"14\" y=\"12\" rx=\"1\"/><rect width=\"7\" height=\"5\" x=\"3\" y=\"16\" rx=\"1\"/>","loader-circle":"<path d=\"M21 12a9 9 0 1 1-6.219-8.56\"/>","rotate-ccw":"<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/>","refresh-cw":"<path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\"/><path d=\"M8 16H3v5\"/>"};
+icons.person='<circle cx="12" cy="8" r="4"/><path d="M4.5 21v-1a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v1"/>';
+const logo="<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\" width=\"100px\" height=\"100px\" aria-hidden=\"true\">\n  <g fill=\"currentColor\" transform=\"translate(50 50) scale(1.06) translate(-50 -50)\">\n    <path transform=\"translate(56 30) scale(.88) translate(-56 -30)\" d=\"M39 9 C54 3 70 13 77 29 C72 25 69 24 72 32 C81 44 77 58 65 65 C70 51 65 36 52 28 C40 21 30 25 22 34 C25 21 38 15 51 19 C57 21 56 16 51 13 C47 11 43 10 39 9 Z\"/>\n    <path transform=\"rotate(120 50 50) translate(56 30) scale(.88) translate(-56 -30)\" d=\"M39 9 C54 3 70 13 77 29 C72 25 69 24 72 32 C81 44 77 58 65 65 C70 51 65 36 52 28 C40 21 30 25 22 34 C25 21 38 15 51 19 C57 21 56 16 51 13 C47 11 43 10 39 9 Z\"/>\n    <path transform=\"rotate(240 50 50) translate(56 30) scale(.88) translate(-56 -30)\" d=\"M39 9 C54 3 70 13 77 29 C72 25 69 24 72 32 C81 44 77 58 65 65 C70 51 65 36 52 28 C40 21 30 25 22 34 C25 21 38 15 51 19 C57 21 56 16 51 13 C47 11 43 10 39 9 Z\"/>\n  </g>\n</svg>\n";
+const $=id=>document.getElementById(id);
+function icon(id,size=15) {return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[id]+'</svg>'}
+const safe=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+
+document.querySelectorAll('[data-icon]').forEach(n=>n.innerHTML=icon(n.dataset.icon));
+$('brand').innerHTML=logo.replaceAll('100px','18px');
+$('rail').innerHTML='<div class="symbol">'+logo.replaceAll('100px','25px')+'</div>'+
+ ['plus','inbox','folder','monitor','users','layout-dashboard','message-square','list-todo','settings'].map((n,i)=>
+ (i===8?'<span class="grow"></span>':'')+'<div class="'+(i===1?'active':i===0?'add':'')+'">'+icon(n,i===0?22:20)+(i===1?'<span class="counter">3</span>':'')+'</div>').join('');
+$('hostfilters').innerHTML=['inbox','bell','zap','pause','archive','monitor','folder'].map((n,i)=>'<div class="row '+(i===0?'live':'')+'">'+icon(n,14)+(['74','3','13','33'][i]||'')+'</div>').join('');
+
+// Only synthetic messages are used. Sender and recipient are explicit fixture data.
+const groups=[
+ {name:'backup-route-test',pc:'arch',project:'Network',branch:'route-check'},
+ {name:'office-failover',pc:'mac',project:'Network',branch:'uplink-test'}
+];
+const roles={
+ mine:['My message','person'], reply:['Agent reply','message-square-reply'],
+ tool:['Tool call','square-terminal'],output:['Tool output','terminal'],peer:['Agent message','users'],
+ log:['Log entry','file-text'],unknown:['Unknown origin','circle-question-mark']
+};
+const options=[
+ ['all','All activity','layers','Include every available source','All'],
+ ['tool','Tool calls','square-terminal','Commands and tool arguments','Calls'],
+ ['output','Tool output','terminal','Results returned by tools','Output'],
+ ['peer','Between agents','users','Delegated requests and replies','Agents'],
+ ['log','Logs and events','file-text','Status changes and recorded diagnostics','Logs'],
+ ['unknown','Unknown origin','circle-question-mark','Unverified sender or recipient','Unknown']
+];
+const entries=[
+ ['a',0,'reply','03:02','Huawei is now the backup route. Ethernet stays primary, even after a restart.'],
+ ['b',0,'mine','02:59','Keep Huawei as a fallback. Can you check that the setting survives a reboot?'],
+ ['c',0,'mine','02:53','Why did traffic switch to the Huawei modem last night?'],
+ ['d',1,'reply','Yesterday 18:25','The Huawei link passed both failover tests. The office router is back on Ethernet.'],
+ ['e',1,'mine','Yesterday 18:20','Test the Huawei link before the next rollout.'],
+ ...Array.from({length:10},(_,i)=>['run'+i,0,'tool','02:57:'+String(58-i*5).padStart(2,'0'),'ip route show table all dev huawei-backup']),
+ ['o1',0,'output','02:58','default via 192.0.2.1 dev huawei-backup metric 600'],
+ ['p1',0,'peer','02:55','From network-check to route-audit — confirm the Huawei interface metric.'],
+ ['p2',1,'peer','Yesterday 18:24','From route-audit to network-check — Huawei interface is reachable.'],
+ ['log1',1,'log','Yesterday 18:22','Interface huawei-backup changed state from idle to connected.'],
+ ['log2',0,'log','02:54','Health check for the Huawei uplink timed out.'],
+ ['unk',1,'unknown','Yesterday 18:15','Huawei fallback profile imported from an older session.'],
+ ['f',0,'reply','Dec 24 11:10','I saved the original Huawei route in the rollback configuration.'],
+ ['g',1,'mine','Dec 23 09:20','Add Huawei to the list of backup links.'],
+ ['h',1,'reply','Dec 23 09:22','Huawei is listed as the second uplink.'],
+].map(([id,group,type,time,text],n)=>({id,group,type,time,text,extra:n>=21}));
+const chat = e=>e.type==='mine'||e.type==='reply';
+const includes=(e,key)=>key==='all'||(key==='chat'?chat(e):e.type===key);
+const scopes=['chat','mine','reply'];
+let scope='chat', selected='a', rows=[], collapsed=new Set(), expand=false, showContext=true, openButton;
+// Keep the opened session independent of the current list of matches.
+let currentSession=0, pinnedSession=null;
+let phase='run',macIssue=true, macRetry=false,details=false,review=false, fresh=false, showNew=false, start=0,base=62, dynamic=false,interval, retryTimer;
+const query=()=>$('query').value.trim().toLowerCase();
+function order(t){
+ const day=t.startsWith('Dec 23')?0:t.startsWith('Dec 24')?1:t.startsWith('Yesterday')?2:3;
+ return day*86400+t.match(/\d\d:\d\d(:\d\d)?/)[0].split(':').reduce((s,n,i)=>s+Number(n)*[3600,60,1][i],0);
+}
+function marked(str){
+ let t=String(str),q=query(),from=0,pos=0,html='';
+ if(!q)return safe(t);
+ const lower=t.toLowerCase();
+ while((pos=lower.indexOf(q,from))>=0){
+  html+=safe(t.slice(from,pos))+'<mark>'+safe(t.slice(pos,pos+q.length))+'</mark>';
+  from=pos+q.length;
+ }
+ return html+safe(t.slice(from));
+}
+const badge=pc=>'<span class="machine '+pc+'">'+pc+'</span>';
+function matches(filter=scope,withNew=showNew){
+ return entries.filter(e=>(pinnedSession===null||pinnedSession===e.group)&&(!e.extra||withNew)&&includes(e,filter)&&e.text.toLowerCase().includes(query())&&(phase!=='offline'||e.group!==1));
+}
+function role(e){
+ return '<div class="by row '+e.type+'">'+icon(roles[e.type][1],14)+roles[e.type][0]+'<time>'+e.time+'</time></div>';
+}
+function setScope(value){
+ scope=value;expand=false;collapsed.clear();selected='';hidePanels();
+ render();$('list').scrollTop=0;
+}
+function drawFilter(){
+ for(const b of document.querySelectorAll('[data-scope]')) b.setAttribute('aria-pressed',String(b.dataset.scope===scope));
+ const opt=options.find(o=>o[0]===scope);
+ $('more').setAttribute('aria-pressed',String(!!opt));
+ $('more').innerHTML=(opt?opt[4]:'More')+icon('chevron-down',13);
+ $('more').title=opt?opt[1]:'Technical sources and all activity';
+ $('filters').innerHTML=options.map(([id,label,ico,hint],i)=>
+  (i===1||i===5?'<div class="cut"></div>':'')+
+  '<button data-choice="'+id+'" aria-pressed="'+(id===scope)+'">'+icon(ico,17)+'<span class="grow"><b>'+label+'</b><small>'+hint+'</small></span><span class="key">'+(id===scope?icon('check'):(query().length>=2?matches(id).length:''))+'</span></button>').join('');
+}
+function showAvailable(added,eligible){
+ $('added').hidden=!(added>0&&eligible);
+ $('added').innerHTML=icon('refresh-cw',14)+'Show '+added+' new match'+(added===1?'':'es');
+ $('list').style.paddingBottom=$('added').hidden?'12px':'64px';
+}
+function render(){
+ drawFilter();
+ const searching=query().length>=2, all=searching?matches():[];
+ const pinned=groups[pinnedSession], idle=!pinned&&!query();
+ document.body.classList.toggle('scoped',!!pinned);
+ $('clear').hidden=!$('query').value&&!pinned;
+ $('target').hidden=!pinned;
+ $('targetName').textContent=pinned?.name||'';
+ $('targetPc').innerHTML=pinned?badge(pinned.pc):'';
+ $('query').placeholder=pinned?'Search this session':'Search all sessions';
+ $('query').setAttribute('aria-label',pinned?'Search only '+pinned.name+' on '+pinned.pc:'Search all sessions');
+ document.querySelector('.scopes').hidden=idle;
+ document.querySelector('.summary').hidden=idle;
+ $('list').setAttribute('aria-label',idle?'Sessions':'Matching messages');
+ const n=all.length, count=new Set(all.map(e=>e.group)).size;
+ $('summary').textContent=!searching?'Type 2+ characters to search':n+' match'+(n===1?'':'es')+(count&&!pinned?' in '+count+' session'+(count===1?'':'s'):'');
+ const added=matches(scope,true).length-n;
+ showAvailable(added, fresh&&!showNew&&searching);
+ rows=[];let html='';
+ for(const [i,g] of groups.entries()){
+  const items=all.filter(e=>e.group===i).sort((a,b)=>order(b.time)-order(a.time));
+  if(!items.length) continue;
+  const closed=collapsed.has(i);
+  html+='<div class="group">';
+  if(!pinned)html+='<button class="grouphead" data-group="'+i+'" aria-expanded="'+!closed+'">'+icon(closed?'chevron-right':'chevron-down',14)+'<strong class="clip">'+g.name+'</strong><span class="muted">'+items.length+'</span><span class="grow"></span>'+badge(g.pc)+'</button>';
+  if(!closed){
+   const repeats=items.filter(e=>e.type==='tool');
+   for(const e of items){
+    if(e.type==='tool'&&!expand&&e!==repeats[0])continue;
+    rows.push(e);
+    html+='<button class="result" data-id="'+e.id+'">'+role(e)+'<p>'+marked(e.text)+'</p></button>';
+    if(e===repeats[0]&&repeats.length>1)html+='<button class="repeat" id="repeat" aria-expanded="'+expand+'">'+icon(expand?'chevron-down':'chevron-right',13)+(expand?'Collapse identical calls':'Show all '+repeats.length+' identical calls')+'</button>';
+   }
+  }
+  html+='</div>';
+ }
+ if(idle){
+  html='<div class="sessionListTitle">Network</div>'+groups.map((g,i)=>
+   '<button class="sessionRow" data-session="'+i+'" aria-current="'+(i===currentSession)+'">'+icon('terminal',17)+
+   '<span class="grow"><b>'+g.name+'</b><small>'+g.branch+'</small></span>'+badge(g.pc)+'</button>').join('');
+ }else if(!n){
+  const outside=matches('all').length;
+  html='<div class="empty">'+icon('search',25)+'<b>'+(!searching?'Search session history':pinned&&phase==='offline'&&pinned.pc==='mac'?'This computer is offline':pinned?'No matches in this session':scope==='all'?'No matches in available history':'No matches in this filter')+'</b>'+
+  (!searching?'<p>Try Huawei, Ethernet or backup.</p>':outside?'<button class="morelink" data-choice="all">Show all '+outside+' matches '+icon('arrow-right',14)+'</button>':
+   pinned?'<button class="morelink" data-global>Search all sessions '+icon('arrow-right',14)+'</button>':
+   phase!=='ready'?'<p>Some history is still missing.</p><button class="morelink" id="emptyDetails">Check coverage</button>':'<p>Try another phrase.</p>')+'</div>';
+ }
+ $('list').innerHTML=html;
+ if(!rows.some(e=>e.id===selected))selected=rows[0]?.id||'';
+ preview(); drawStatus();
+}
+function selectHit(id,open=true){
+ selected=id;
+ if(open)document.body.classList.add('reading');
+ hidePanels();preview();
+ $('list').querySelector('.chosen')?.scrollIntoView({block:'nearest'});
+}
+function message(e,active=false){
+ const mono=['tool','output','log'].includes(e.type);
+ return '<article class="msg '+(active?'match':'')+'">'+role(e)+(mono?'<pre>':'<p class="selectable">')+(active?marked(e.text):safe(e.text))+(mono?'</pre>':'</p>')+'</article>';
+}
+function preview(){
+ const pos=rows.findIndex(e=>e.id===selected),e=rows[pos];
+ $('list').querySelectorAll('[data-id]').forEach(b=>{
+  const yes=b.dataset.id===selected;
+  b.classList.toggle('chosen',yes);b.setAttribute('aria-current',String(yes));
+ });
+ $('prev').disabled=pos<=0;$('next').disabled=pos<0||pos+1>=rows.length;
+ const grouped=e?.type==='tool'&&!expand?matches().filter(r=>r.type==='tool'&&r.group===e.group&&r.text===e.text).length:0;
+ $('position').textContent=grouped>1?'Latest of '+grouped+' calls':e?'Row '+(pos+1)+' of '+rows.length:'No result selected';
+ $('context').hidden=!e;
+ $('context').innerHTML=icon(showContext?'eye-off':'eye',14)+(showContext?'Hide context':'Show context');
+ if(e)currentSession=e.group;
+ const g=groups[currentSession];
+ $('name').textContent=g.name;$('badge').innerHTML=badge(g.pc);
+ $('project').innerHTML=icon('folder',14)+g.project+'<i class="sep"></i>'+icon('git-branch',13)+g.branch;
+ document.querySelector('.context').hidden=!e;
+ const history=entries.filter(a=>a.group===currentSession&&(!a.extra||showNew)&&chat(a));
+ if(!e){
+  $('stream').innerHTML=history.sort((a,b)=>order(a.time)-order(b.time)).map(a=>message(a)).join('');
+  $('stream').scrollTop=$('stream').scrollHeight;
+  return;
+ }
+ const earlier=history.filter(a=>order(a.time)<order(e.time)).sort((a,b)=>order(b.time)-order(a.time))[0];
+ const later=history.filter(a=>order(a.time)>order(e.time)).sort((a,b)=>order(a.time)-order(b.time))[0];
+ $('stream').innerHTML=(showContext&&earlier?message(earlier):'')+message(e,true)+(showContext&&later?message(later):'')+
+ (showContext?'<div class="row fold">'+icon('clock',13)+'Saved activity</div>':'');
+ $('stream').scrollTop=0;
+}
+
+const working=()=>['scan','run'].includes(phase);
+function drawStatus(){
+ const running=working(),done=phase==='ready'||phase==='partial';
+ const coverage=$('coverage');
+ const pc=groups[pinnedSession]?.pc;
+ const ready=pc==='arch'?done||phase==='offline':pc==='mac'?!macIssue&&phase!=='offline':phase==='ready';
+ coverage.className=ready?'good':'warn';
+ coverage.innerHTML=icon(ready?'check-check':'circle-alert',13)+(ready?'Up to date':pc==='mac'&&phase==='offline'?'mac offline':'Partial results')+icon('chevron-down',12);
+ coverage.title=ready?'All available sources searched':'See coverage for '+(pc||'arch and mac');
+ $('devices').textContent=phase==='offline'?'1 of 2 online':'2 computers online';
+ $('task').hidden=phase==='ready';$('task').className='taskchip'+(running?'':' warn');
+ const status={scan:'Finding histories',run:'Indexing',paused:'Paused',stall:'No progress',capacity:'Storage limit',offline:'mac offline',partial:'4 unavailable',ready:'Up to date'}[phase];
+ $('task').innerHTML=icon(running?'loader-circle':done?'circle-alert':phase==='paused'?'pause':'triangle-alert',14)+
+ (running?'Background tasks 1':'Search index')+'<span class="divider"></span><span id="chiptext">'+(running?'Search index '+(phase==='scan'?'…':percent()+'%'):status)+'</span>';
+ $('popTitle').textContent=running?'Background tasks':'Search coverage';
+}
+function percent(){return Math.min(100,Math.floor(base+(dynamic?(Date.now()-start)/1000*.36:0)))}
+function drawPanel(){
+ const done=phase==='ready'||phase==='partial'||phase==='offline';
+ const p=percent(), time=phase==='run'?eta(p):'';
+ const label={scan:'Discovering histories',run:'Indexing history',paused:'Indexing paused',stall:'No recent progress',capacity:'Index at capacity',ready:'Up to date',offline:'Up to date',partial:'Up to date'}[phase];
+ const reason={
+  scan:'Checking which saved histories have changed. An estimate will appear when the size and read speed are known.',
+  run:'Catching up on new messages and older archives. You can keep searching while this runs.',
+  paused:'The two-minute background pass ended with 122 files still queued. Continue from the saved position or resume on your next search.',
+  stall:'The worker has reported no progress for 45 seconds. Checking its status before offering a restart.',
+  capacity:'The index reached its storage limit. Older messages may be missing from results. Your original histories are unchanged.',
+  ready:'All available histories on this computer have been checked.',
+  partial:'Available history on arch is searchable.',
+  offline:'Available history on arch is searchable.'
+ }[phase];
+ const action=phase==='paused'?['continue','Continue indexing']:phase==='stall'?['check','Check status']:null;
+ let html='<div class="progressBox"><div class="row">'+badge('arch')+'<span class="label grow">'+label+'</span>'+
+ (phase==='run'?'<span class="good" id="time">'+time+'</span>':done?'<span class="good">'+icon('check',16)+'</span>':phase==='scan'?'<small class="muted">Estimating…</small>':'<small class="warn">No estimate</small>')+'</div>';
+ if(!done&&phase!=='capacity'){
+  html+='<div id="bar" role="progressbar" aria-label="Indexing known history bytes" class="track '+(phase==='scan'?'scan':phase==='run'?'':'limited')+'" '+(phase==='scan'?'':'aria-valuenow="'+p+'"')+'><i id="fill" style="--ratio:'+p+'%"></i></div>';
+  html+='<div class="row metric" id="metric">'+metric(p)+'</div>';
+ }
+ html+='<p class="explain">'+reason+'</p>';
+ if(!done)html+='<div class="actionline"><button class="moreinfo" id="details" aria-expanded="'+details+'">'+icon(details?'chevron-down':'chevron-right',13)+(phase==='capacity'?'Storage details':'Index details')+'</button><span class="grow"></span>'+
+ (action?'<button class="primary" data-action="'+action[0]+'">'+action[1]+'</button>':'')+'</div>';
+ if(details&&!done)html+='<div class="info">'+(phase==='capacity'?'<div class="row">Local index<b>1 GiB of 1 GiB</b></div><div class="row">Recovery<b>Free up index capacity</b></div>':
+  '<div class="row">Current stage<b>'+(phase==='scan'?'Discovering files':phase==='run'?'Reading transcripts':phase==='paused'?'Waiting for next pass':'Checking worker')+'</b></div><div class="row">Last progress<b>'+(phase==='run'?'Just now':phase==='paused'?'2 min ago':phase==='scan'?'Just now':'45 s ago')+'</b></div>'+
+  (phase==='scan'?'':(phase==='run'?'<div class="row">Recent read speed<b>66 MiB/s</b></div>':'')+'<p class="explain">Progress measures bytes in this batch. The estimate can change as new history arrives.</p>'))+'</div>';
+ html+='</div>';
+ const offline=phase==='offline',issue=macIssue||offline;
+ html+='<div class="macrow"><div class="row">'+badge('mac')+
+ (issue?'<span class="warn">'+icon(offline?'wifi-off':'triangle-alert',15)+'</span>':'')+'<b class="grow">'+(offline?'Computer offline':macRetry?'Checking sources…':issue?'4 sources unavailable':'Up to date')+'</b>'+
+ (issue?'<button class="outline" id="review" aria-expanded="'+review+'">'+(review?'Close':'Review')+'</button>':'<span class="good">'+icon('check',16)+'</span>')+'</div>'+
+ (issue?'<p class="explain">'+(offline?'Results from mac are missing.':macRetry?'Checking the four affected histories again.':'Indexing finished. Waiting will not fill these gaps.')+'</p>':'');
+ if(review&&issue)html+='<div class="info">'+(offline?'Reconnect mac to include its history.':'<div class="row">Missing transcript files<b>3</b></div><div class="row">Incomplete activity history<b>1</b></div><p class="explain">Restore missing files before retrying. Available messages stay searchable.</p>')+
+ '<div class="actionline"><button class="outline" data-action="retry" '+(macRetry?'disabled':'')+'>'+icon('refresh-cw',14)+(offline?'Reconnect':'Retry unavailable sources')+'</button></div></div>';
+ $('progress').innerHTML=html+'</div>';
+}
+function eta(p){
+ const remaining=Math.ceil((100-p)/.36/15)*15;
+ if(remaining>150)return 'About '+Math.round(remaining/60)+' min left';
+ return remaining>60?'About 2 min left':remaining===60?'About 1 min left':remaining<=15?'Finishing…':'About '+remaining+' s left';
+}
+function metric(p){
+ if(phase==='scan')return '1,329 files found<span class="grow"></span>Counting bytes…';
+ return '<b>'+p+'% of this batch</b><span class="grow"></span>'+(p*.18).toFixed(1)+' of 18 GiB read';
+}
+function tick(){
+ if(!dynamic||phase!=='run')return;
+ const p=percent();
+ if(p===100){
+  clearInterval(interval);
+  const wasOpen=!$('indexer').hidden;
+  dynamic=false;phase=macIssue?'partial':'ready';fresh=true;
+  $('scenario').value=phase;
+  details=false;
+  // Do not replace the result list under the pointer when indexing ends.
+  drawStatus();
+  const added=matches(scope,true).length-matches().length;
+  showAvailable(added,query().length>=2);
+  if(wasOpen)drawPanel();
+  return;
+ }
+ if($('chiptext'))$('chiptext').textContent='Search index '+p+'%';
+ if($('indexer').hidden)return;
+ $('time').textContent=eta(p);$('fill').style.setProperty('--ratio',p+'%');
+ $('bar').setAttribute('aria-valuenow',p);$('metric').innerHTML=metric(p);
+}
+function applyScenario(s,keep=false){
+ clearInterval(interval);clearTimeout(retryTimer);macRetry=false;
+ const resume=keep&&phase==='paused'&&s==='run', wasHidden=$('indexer').hidden;
+ phase=s;details=false;review=false;
+ if(!keep||s==='partial')macIssue=!['ready','offline'].includes(s);
+ if(s==='ready')macIssue=false;
+ fresh=['ready','partial'].includes(s);
+ showNew=false;
+ start=Date.now();base=s==='paused'||resume?48:62;dynamic=s==='run';
+ $('scenario').value=phase;render();if(!keep||!wasHidden)showIndex($('coverage'),false);
+ if(s==='scan')interval=setTimeout(()=>{
+  phase='run';start=Date.now();base=0;dynamic=true;$('scenario').value=phase;drawStatus();
+  if(!$('indexer').hidden)drawPanel();
+  interval=setInterval(tick,1000);
+ },7000);
+ else if(dynamic)interval=setInterval(tick,1000);
+}
+function hidePanels(){
+ $('filters').hidden=true;$('indexer').hidden=true;
+ for(const id of ['more','task','coverage'])$(id).setAttribute('aria-expanded','false');
+}
+function showIndex(from,focus=true){
+ hidePanels();openButton=from;drawPanel();$('indexer').hidden=false;
+ for(const id of ['task','coverage'])$(id).setAttribute('aria-expanded','true');
+ if(focus)$('close').focus({preventScroll:true});
+}
+function showOptions(){
+ hidePanels();openButton=$('more');$('filters').hidden=false;
+ $('more').setAttribute('aria-expanded','true');
+ $('filters').querySelector('[aria-pressed=true], button').focus({preventScroll:true});
+}
+
+$('more').onclick=()=>$('filters').hidden?showOptions():hidePanels();
+for(const id of ['task','coverage'])$(id).onclick=()=> $('indexer').hidden?showIndex($(id)):hidePanels();
+$('close').onclick=()=>{hidePanels();openButton?.focus({preventScroll:true})};
+$('scenario').onchange=e=>applyScenario(e.target.value);
+$('reset').onclick=()=>{pinnedSession=null;currentSession=0;scope='chat';$('query').value='huawei';selected='a';collapsed.clear();expand=false;showContext=true;document.body.classList.remove('reading');applyScenario('run')};
+$('progress').onclick=e=>{
+ const b=e.target.closest('button');
+ if(!b)return;
+ if(b.id==='details'){details=!details;drawPanel();$('details').focus({preventScroll:true})}
+ if(b.id==='review'){review=!review;drawPanel();$('review').focus({preventScroll:true});if(review)$('indexer').scrollTop=$('indexer').scrollHeight}
+ if(b.dataset.action==='continue')applyScenario('run',true);
+ if(b.dataset.action==='check')applyScenario('paused',true);
+ if(b.dataset.action==='retry'){
+  const offline=phase==='offline';
+  macRetry=true;drawPanel();
+  retryTimer=setTimeout(()=>{
+   macRetry=false;
+   if(offline){applyScenario('partial',true);return}
+   review=false;
+   if(phase==='partial'){applyScenario('ready',true);return}
+   macIssue=false;drawPanel();
+  },850);
+ }
+};
+function changeQuery(){
+ hidePanels();collapsed.clear();selected='';expand=false;showNew=fresh;render();$('list').scrollTop=0;
+}
+function findIn(session){
+ hidePanels();document.body.classList.remove('reading');
+ pinnedSession=session;
+ collapsed.clear();render();
+ $('query').focus({preventScroll:true});$('query').select();
+ $('list').querySelector('.chosen')?.scrollIntoView({block:'nearest'});
+}
+function resetSearch(){
+ pinnedSession=null;scope='chat';$('query').value='';
+ document.body.classList.remove('reading');
+ changeQuery();
+ $('list').querySelector('[aria-current=true]')?.focus({preventScroll:true});
+}
+$('findHere').onclick=()=>findIn(currentSession);
+$('global').onclick=()=>findIn(null);
+$('findHere').querySelector('kbd').textContent=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ F':'Ctrl F';
+$('query').oninput=changeQuery;
+$('clear').onclick=()=>{resetSearch();$('query').focus()};
+$('added').onclick=()=>{showNew=true;render();$('list').querySelector('.chosen')?.scrollIntoView({block:'nearest'})};
+$('prev').onclick=()=>jump(-1);$('next').onclick=()=>jump(1);
+$('context').onclick=()=>{showContext=!showContext;preview()};
+$('back').onclick=()=>document.body.classList.remove('reading');
+function jump(step){
+ const i=rows.findIndex(e=>e.id===selected),next=rows[i+step];
+ if(next)selectHit(next.id);
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');
+ if(b?.hasAttribute('data-global'))findIn(null);
+ if(b?.dataset.session){
+  currentSession=Number(b.dataset.session);render();
+  document.body.classList.add('reading');
+  $('list').querySelector('[aria-current=true]')?.focus({preventScroll:true});
+ }
+ if(b?.dataset.scope)setScope(b.dataset.scope);
+ if(b?.dataset.choice){setScope(b.dataset.choice);$('more').focus({preventScroll:true})}
+ if(b?.dataset.id)selectHit(b.dataset.id);
+ if(b?.dataset.group){
+  const i=Number(b.dataset.group);collapsed.has(i)?collapsed.delete(i):collapsed.add(i);
+  render();$('list').querySelector('[data-group="'+i+'"]')?.focus({preventScroll:true});
+ }
+ if(b?.id==='repeat'){expand=!expand;render();$('repeat')?.focus({preventScroll:true})}
+ if(b?.id==='emptyDetails')showIndex($('coverage'));
+});
+document.addEventListener('pointerdown',e=>{
+ if(!e.target.closest('.pop,#more,#coverage,#task,#scenario'))hidePanels();
+});
+document.addEventListener('keydown',e=>{
+ if(e.isComposing||e.defaultPrevented)return;
+ if(e.key==='Escape'){
+  if($('query').value||pinnedSession!==null){e.preventDefault();resetSearch()}
+  else if(!$('indexer').hidden||!$('filters').hidden){hidePanels();openButton?.focus({preventScroll:true})}
+  else document.body.classList.remove('reading');
+  return;
+ }
+ if(!e.altKey&&(e.metaKey||e.ctrlKey)&&(e.code==='KeyF'||e.key.toLowerCase()==='f')){
+  e.preventDefault();findIn(e.shiftKey?null:currentSession);return;
+ }
+ if(e.target.tagName==='SELECT'||e.metaKey||e.ctrlKey||e.altKey)return;
+ const direction=e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0;
+ if(!$('filters').hidden&&direction){
+  const list=[...$('filters').querySelectorAll('button')];e.preventDefault();
+  list[(list.indexOf(document.activeElement)+direction+list.length)%list.length].focus();return;
+ }
+ if(!$('indexer').hidden)return;
+ if(direction&&rows.length&&($('query')===e.target||e.target.closest('.result'))){
+  e.preventDefault();jump(direction);if(e.target!==$('query'))$('list').querySelector('.chosen')?.focus({preventScroll:true})
+ }
+ if(e.key==='Enter'&&e.target===$('query')&&rows.length)selectHit(selected);
+});
+const params=new URLSearchParams(location.search);
+const firstState=params.get('state');
+if(params.get('scope')&&[...scopes,...options.map(x=>x[0])].includes(params.get('scope')))scope=params.get('scope');
+applyScenario([...$('scenario').options].some(o=>o.value===firstState)?firstState:'run');
+if(params.get('panel')==='filters')showOptions();
+else if(params.get('panel')==='none'||(innerWidth<950&&!params.has('panel')))hidePanels();
+if(params.get('in')==='session')findIn(currentSession);
+</script>
+</body></html>
