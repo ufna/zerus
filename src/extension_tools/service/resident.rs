@@ -63,6 +63,43 @@ struct Grants {
         skip_serializing_if = "std::ops::Not::not"
     )]
     worktree: bool,
+    #[serde(
+        rename = "session.follow.message.review/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    message: bool,
+}
+
+impl Grants {
+    fn valid(&self) -> bool {
+        self.observe
+            && (!(self.follow || self.worktree) || self.start)
+            && (!self.message || self.follow)
+    }
+}
+
+// Derived struct deserializers also accept positional arrays. In requests
+// each capability must be granted by name, independent of field order.
+fn named<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<T, D::Error> {
+    struct Named<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            map: M,
+        ) -> std::result::Result<T, M::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(Named(std::marker::PhantomData))
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -139,6 +176,7 @@ enum Request {
         sha256: String,
         module: PathBuf,
         target: Target,
+        #[serde(deserialize_with = "named")]
         grants: Grants,
     },
     List {},
@@ -156,6 +194,7 @@ enum Request {
     },
     Follow {
         pin: Pin,
+        #[serde(deserialize_with = "named")]
         review: follow::Review,
     },
     Reject {
@@ -201,8 +240,7 @@ impl Entry {
         if !valid_id(&self.id)
             || !super::super::delivery::hex(&self.sha256, 64)
             || !valid_target(&self.target)
-            || !self.grants.observe
-            || ((self.grants.follow || self.grants.worktree) && !self.grants.start)
+            || !self.grants.valid()
             || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
             || self.pin.revision == 0
@@ -240,7 +278,7 @@ impl Entry {
                 p.token.is_nil()
                     || !valid_message(&p.text)
                     || match &p.start {
-                        None => !self.grants.review,
+                        None => !self.send_allowed(),
                         Some(plan) => {
                             !self.grants.start
                                 || plan.worktree.is_some() != self.grants.worktree
@@ -278,9 +316,10 @@ impl Entry {
         let mut view = json!({"id":self.id,"sha256":self.sha256,"target":self.target,"pin":self.pin,
             "enabled":self.enabled,"status":status,"page":self.output.page,"tab":self.output.tab,
             "pending":self.pending,"admitted":self.admitted,"last":self.last});
-        if self.enabled {
-            if let Some(link) = &self.follow {
-                view["follow"] = link.view();
+        if let Some(link) = &self.follow {
+            // After a message settles, the worktree receipt lives here.
+            if self.enabled || link.has_creation_receipt() {
+                view["follow"] = link.view(&self.grants);
             }
         }
         view
@@ -288,6 +327,15 @@ impl Entry {
 
     fn following(&self) -> bool {
         matches!(self.follow, Some(follow::Link::Active { .. }))
+    }
+
+    fn send_allowed(&self) -> bool {
+        match &self.follow {
+            Some(follow::Link::Active { message, .. }) => {
+                matches!(message, Some(follow::Message::Available))
+            }
+            _ => self.grants.review,
+        }
     }
 
     fn starting(&self) -> bool {
@@ -309,9 +357,12 @@ impl Entry {
         self.pending = if let Some(intent) = output.intent.take() {
             if !valid_message(&intent.text)
                 || !allow_offer
-                || self.following()
+                || self.pending.is_some()
                 || match intent.kind {
-                    protocol::Kind::Send => !self.grants.review,
+                    protocol::Kind::Send => {
+                        !self.send_allowed()
+                            || (self.following() && (!action || self.observed != 1))
+                    }
                     protocol::Kind::Start => !self.grants.start || !action || self.observed != 1,
                 }
                 || self.cursor == 0
@@ -331,8 +382,11 @@ impl Entry {
                 ),
                 protocol::Kind::Send => None,
             };
-            // The one handover slot belongs to the most recent receipt only.
-            self.follow = None;
+            // A newer source proposal supersedes a candidate. Never detach
+            // a followed target from its creation and one-message limit.
+            if !self.following() {
+                self.follow = None;
+            }
             Some(Offer {
                 token,
                 start,
@@ -364,7 +418,7 @@ fn install(
     if !valid_target(&target) {
         return Err("target");
     }
-    if !grants.observe || ((grants.follow || grants.worktree) && !grants.start) {
+    if !grants.valid() {
         return Err("grant");
     }
     if native::observe(&target)? == 3 {
@@ -422,18 +476,34 @@ fn invoke(
 }
 
 fn approve(store: &mut Store, s: &Entry, review: Review) -> Result<()> {
+    check_send(store, s, &review)?;
+    let proof = consent::Desktop::capture()?;
+    send_with_confirmation(store, s, review, || proof.current(), settle)
+}
+
+fn check_send(store: &Store, s: &Entry, review: &Review) -> Result<()> {
     if s.admitted
         || s.fault
         || !s.enabled
         || review.start.is_some()
-        || !s.grants.review
+        || !s.send_allowed()
         || !store.running(s)
         || s.observed != 1
-        || s.review()? != review
+        || s.review()? != *review
     {
         return Err("review");
     }
-    let proof = consent::Desktop::capture()?;
+    Ok(())
+}
+
+fn send_with_confirmation(
+    store: &mut Store,
+    s: &Entry,
+    review: Review,
+    confirm: impl Fn() -> Result<()>,
+    reconcile: impl FnOnce(&mut Store, &Entry) -> Result<()>,
+) -> Result<()> {
+    check_send(store, s, &review)?;
     if native::observe(&s.target)? != 1 {
         return Err("target");
     }
@@ -441,12 +511,12 @@ fn approve(store: &mut Store, s: &Entry, review: Review) -> Result<()> {
     // through the physical send. No database lock is held during the send.
     let mut next = s.clone();
     next.admitted = true;
-    proof.current()?;
+    confirm()?;
     if !store.running(s) {
         return Err("stale");
     }
     store.save(s, &mut next)?;
-    if proof.current().is_err() || !store.running(&next) {
+    if confirm().is_err() || !store.running(&next) {
         return Err("unknown");
     }
     let offer = review;
@@ -460,7 +530,7 @@ fn approve(store: &mut Store, s: &Entry, review: Review) -> Result<()> {
     }
     // Never call the writer from resume. Settlement can also be performed by
     // the background worker after client cancellation, timeout or restart.
-    settle(store, &next).map_err(|_| "unknown")
+    reconcile(store, &next).map_err(|_| "unknown")
 }
 
 fn finish(store: &mut Store, s: &Entry, outcome: Outcome, disable: bool) -> Result<()> {
@@ -480,6 +550,14 @@ fn finish_with_session(
         if let Some(target) = &created {
             next.follow = follow::candidate(s, target)?;
         }
+    }
+    if let Some(follow::Link::Active { message, .. }) = &mut next.follow {
+        if !matches!(message, Some(follow::Message::Available)) {
+            return Err("store");
+        }
+        *message = Some(follow::Message::Spent(Box::new(
+            next.last.take().ok_or("store")?,
+        )));
     }
     next.last = Some(Receipt {
         token,
@@ -521,10 +599,12 @@ fn finish_with_session(
 
 fn outcome(store: &Store, s: &Entry) -> Result<Outcome> {
     let p = s.pending.as_ref().ok_or("pending")?;
-    if store.accepted(s)? || native::submitted(&s.target, p.token, &p.text) {
-        Ok(Outcome::Accepted)
-    } else {
-        Ok(Outcome::Unknown)
+    match store.journal_state(s)? {
+        Some(true) => Ok(Outcome::Accepted),
+        Some(false) if native::submitted(&s.target, p.token, &p.text) => Ok(Outcome::Accepted),
+        // A missing reservation cannot attest delivery, even if a terminal
+        // receipt survives. Do not trap revocation in a permanent busy state.
+        Some(false) | None => Ok(Outcome::Unknown),
     }
 }
 

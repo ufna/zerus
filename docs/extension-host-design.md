@@ -201,8 +201,15 @@ the original reservation and installation lease at every owned Git step,
 then holds the owner records, directory, links and new ref through spawn.
 Only the original helper executes these operations. Recovery reads both
 receipts and cannot repeat either operation. The extension cannot pick a
-folder or branch, remove files or transfer ownership. Independent folder
-leases, sending to the new run and stopping a turn still need qualification.
+folder or branch, remove files or transfer ownership.
+
+The [Code review guest](../examples/review-service) combines these operations
+with a separate one-message grant. After a confirmed transfer and a new idle
+action, the guest can propose its assignment through the existing send
+intent. The active link owns one opportunity and preserves the creation
+receipt after settlement. No task, reviewer role, scheduling decision or
+retry policy enters the host. Independent folder leases and stopping a turn
+still need qualification.
 
 ### Operations to prove
 
@@ -219,7 +226,8 @@ clients demonstrate a shared need.
 | Trial | Send a message | Native review of exact destination and bytes, fresh target verification and durable request ID. A missing receipt is unknown. Reconcile against the original without resending. |
 | Linux trial | Start a session | `session.start.review/1` permits a reviewed blank local Codex in the source folder and account. The host shows the observed session name or an unresolved outcome. |
 | Linux trial | Separate checkout | `session.worktree.review/1` requires start and binds every proposal to the source commit and generated sibling. Revocation keeps both folder and branch. |
-| Linux trial | Follow a creation | `session.follow.review/1` requires a separate native decision, original launch allocation and confirmed conversation. One-way, status only. |
+| Linux trial | Follow a creation | `session.follow.review/1` requires a separate native decision, original launch allocation and confirmed conversation. One-way, status only by default. |
+| Linux trial | Propose one message after the switch | `session.follow.message.review/1` requires follow. The switch discloses this option. A separate native decision binds the text and exact recipient. Every outcome consumes the opportunity. |
 | Later | Stop a turn | Separate confirmation for that run and turn. Record acknowledgement and observed exit separately. Never infer that its processes have exited. |
 | Later | Use a working folder | Explicit lease bound to verified checkout ownership and lifetime. Release does not imply removal. Keep drafts and existing worktree protections. |
 

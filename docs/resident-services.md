@@ -167,15 +167,55 @@ authorize a transfer. The host checks the launch and reservation again
 on review. Any newer proposal replaces the opportunity.
 
 A separate native confirmation switches this installation once. One
-revision change replaces the target, withdraws send and start permissions,
+revision change replaces the target, withdraws the source's send and start permissions,
 cancels the old timer and removes old actions and rows. Guest private
 state survives. The next sample has a cursor gap. Subsequent status events
 use kind 5 with value 1 (idle), 2 (busy) or 3 (offline), including after
-restart. Timers, private actions and both views still work. Any new send
-or start intent is refused. No name, identifier, transcript or folder
+restart. Timers, private actions and both views still work. By default,
+the guest can only observe the new run. It cannot start another session.
+No name, identifier, transcript or folder
 crosses the guest boundary. A different run or conversation under the
 same name is offline. Revoking the service ends observation and leaves
 both sessions running. To change the original scope, review a new installation.
+
+## Propose one message after switching
+
+The [Code review example](../examples/review-service/README.md) opens a
+blank session, switches observation and offers a review assignment. Its
+WebAssembly code chooses when to offer the action and what to ask. Zerus
+owns the destination, the review window and the submission receipt.
+
+Check `followMessage` in `hgs extension resident --describe`. Install with
+named grants like these for a reviewer in a separate working folder.
+
+```json
+{"session.observe/1":true,"session.send.review/1":false,
+ "session.start.review/1":true,"session.worktree.review/1":true,
+ "session.follow.review/1":true,"session.follow.message.review/1":true}
+```
+
+1. Review the blank launch. Its purpose never becomes a prompt.
+2. Check both sessions in the switch dialog. With the new grant, the dialog
+   also discloses the right to propose one message. No text is sent.
+3. After event 5 reports idle, a user or tool can invoke a guest action.
+   The guest can now return one ordinary `send` intent with the exact text
+   (one line, at most 512 UTF-8 bytes). A status event or timer cannot
+   propose this message. The guest cannot supply a destination.
+4. Review the text and recipient in the desktop. Closing the confirmation
+   leaves the proposal pending. Declining consumes the opportunity. Only
+   confirmation for the current proposal, generation, original run and
+   conversation can submit it. Other users of that session can still type
+   independently, so this need not be the first message in its history.
+
+For tools, `follow.message: true` identifies this option. While active,
+`pending` contains the proposed text and token, if any. Once accepted,
+refused or unknown, `last` holds the message receipt and `follow.creation`
+holds the previous launch receipt, including any worktree. No second
+proposal is possible. The service keeps observing the same run while
+enabled. After revocation, a retained `follow.creation` is history only.
+If the helper disappears after reservation, the host reconciles the
+original once, without retyping the message. A missing reservation settles
+as unknown. Inspect the conversation before taking further action.
 
 ## API for tools
 
@@ -187,9 +227,11 @@ on timeout. Retain the exact selected generation when refreshing.
 
 * `install` requires all fields shown above. Observation is mandatory.
   Set `session.send.review/1` to false for an observation-only module.
-  The optional `session.start.review/1`, `session.worktree.review/1` and
-  `session.follow.review/1` default to false. Both optional placement and
-  follow require start. Existing message intents without a kind retain their send semantics. If reverting
+  The optional `session.start.review/1`, `session.worktree.review/1`,
+  `session.follow.review/1` and `session.follow.message.review/1` default to
+  false. Placement and follow require start. The one-message grant requires
+  follow. Use a JSON object for grants. Positional arrays are refused.
+  Existing message intents without a kind retain their send semantics. If reverting
   to a preview that predates a grant, revoke and retire installations
   using that grant first, including transferred installations. Older readers reject unknown fields in active rows.
   Unknown fields and mismatched targets or digests fail closed.
@@ -231,7 +273,8 @@ fresh snapshot with a cursor gap. Intermediate changes between samples can
 be missed. The API cannot reconstruct session history. No application
 version comparison controls compatibility. The guest export is
 `zerus_step_v1`, with independently versioned grants for observation, sends,
-starts, worktree placement and one-way transfer.
+starts, worktree placement, one-way transfer and a single reviewed message
+after transfer.
 
 The private `resident-services-v1` directory in the local state root holds
 the SQLite database and locks. Module, private state, timer and proposal
@@ -271,6 +314,9 @@ service and substitutes a different run under the same name. It does not automat
 a native user gesture. The worktree trials use temporary Git repositories
 and the existing test-only direct Git runner for the anchored commands.
 They cover local edits, damaged ownership evidence and partial checkout.
+The Code review trials use separate source and child input logs, verify
+explicit refusal and simulate loss of confirmation after reservation and
+loss of the helper reply after delivery.
 The opt-in load trial uses 20,000 saved sessions
 and one active fixture. Report CLI and catalog latency separately. This
 trial does not measure 20,000 simultaneous live agents.

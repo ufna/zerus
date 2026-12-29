@@ -135,9 +135,14 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
                 "placement":"All start intents use a new managed sibling worktree at the reviewed source HEAD. Requires a local Git root.",
                 "review":"Desktop confirmation before creating the branch or folder. Revoke never removes them."},
             "follow":{"grant":"session.follow.review/1","default":false,"requires":"session.start.review/1",
-                "review":"Desktop only. Replace the source with its last verified creation. Observe only.",
+                "review":"Desktop only. Replace the source with its last verified creation. Observation only by default.",
                 "event":{"kind":5,"value":{"1":"idle","2":"busy","3":"offline"}},
-                "result":"No message or start grants on the created session. Revoke stops observation."},
+                "result":"No source rights carry over. Revoke stops observation."},
+            "followMessage":{"grant":"session.follow.message.review/1","default":false,
+                "requires":"session.follow.review/1","event":"act on a followed idle run",
+                "intent":{"kind":"send","text":"Message for the created conversation"},
+                "review":"Review the transfer with message enabled, then confirm the exact text and recipient separately.",
+                "result":"One proposal. Acceptance, refusal or unknown consumes it. The launch receipt moves to follow.creation."},
             "discovery":"hgs extension service --describe"
         });
         return super::author::print_output(&spec.to_string(), true);

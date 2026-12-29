@@ -109,6 +109,7 @@ fn the_webview_cannot_submit_a_review_a_module_or_ambient_confirmation() {
         json!({"op":"start","pin":pin(),"token":TOKEN,"worktree":worktree_starter()["pending"]["start"]["worktree"]}),
         json!({"op":"follow","pin":pin(),"token":TOKEN,"review":{}}),
         json!({"op":"follow","pin":pin(),"token":TOKEN,"confirmed":true}),
+        json!({"op":"follow","pin":pin(),"token":TOKEN,"message":true}),
         json!({"op":"follow","pin":pin(),"token":TOKEN,"created":ready()["follow"]["target"]}),
         json!({"op":"follow","pin":pin(),"token":TOKEN,"target":entry()["target"]}),
         json!({"op":"act","pin":pin(),"id":1.5}),
@@ -618,6 +619,157 @@ fn follow_reviews_both_exact_sessions_and_never_retries_an_unknown_result() {
             ]
         );
     }
+}
+
+#[test]
+fn a_message_grant_is_bound_to_the_switch_and_sending_requires_a_separate_exact_review() {
+    let mut source = ready();
+    source["follow"]["message"] = json!(true);
+    let mut switched = active();
+    switched["follow"]["message"] = json!(true);
+    let mut calls = Vec::new();
+    execute(
+        follow(),
+        |wire| {
+            calls.push(wire);
+            list(if calls.len() == 1 { &source } else { &switched })
+        },
+        |entry, review| {
+            assert!(matches!(review, Review::Follow(_)));
+            let body = dialog_body(entry, review);
+            assert!(body.contains("propose one message"));
+            assert!(body.contains("requires your separate approval"));
+            assert!(body.contains("cannot start more sessions"));
+            assert!(!body.contains("cannot send messages"));
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        calls,
+        [
+            json!({"op":"list"}),
+            json!({"op":"follow","pin":pin(),"review":{
+                "id":source["id"],"sha256":source["sha256"],"target":source["target"],
+                "token":TOKEN,"created":switched["target"],"message":true
+            }})
+        ]
+    );
+
+    switched["pending"] = json!({"token":OTHER,"text":MESSAGE});
+    calls.clear();
+    let request =
+        serde_json::from_value(json!({"op":"approve","pin":pin(),"token":OTHER})).unwrap();
+    let result = execute(
+        request,
+        |wire| {
+            calls.push(wire);
+            if calls.len() == 1 {
+                list(&switched)
+            } else {
+                Err("unknown")
+            }
+        },
+        |entry, review| {
+            assert!(matches!(review, Review::Send(MESSAGE)));
+            let body = dialog_body(entry, review);
+            for field in ["name", "sessionId", "runId", "conversationId"] {
+                assert!(body.contains(switched["target"][field].as_str().unwrap()));
+                assert!(!body.contains(source["target"][field].as_str().unwrap()));
+            }
+            assert!(body.ends_with(&MESSAGE.replace('%', "%%")));
+            Ok(true)
+        },
+    );
+    assert_eq!(result.err(), Some("unknown"));
+    assert_eq!(
+        calls,
+        [
+            json!({"op":"list"}),
+            json!({"op":"approve","pin":pin(),"review":{
+                "id":switched["id"],"sha256":switched["sha256"],"target":switched["target"],
+                "token":OTHER,"text":MESSAGE
+            }})
+        ]
+    );
+}
+
+#[test]
+fn only_one_message_can_coexist_with_the_exact_followed_creation() {
+    let mut item = active();
+    item["follow"]["message"] = json!(true);
+    item["last"]["worktree"] = json!({"folder":"/project-work-aaaaaaaa","branch":"work-aaaaaaaa"});
+    let proposal = json!({"text":MESSAGE,"token":OTHER});
+    let mut waiting = ready();
+    waiting["follow"] = json!({"state":"waiting"});
+    for mut candidate in [waiting, ready()] {
+        candidate["follow"]["message"] = json!(true);
+        assert!(list(&candidate).is_ok());
+        candidate["pending"] = proposal.clone();
+        assert!(list(&candidate).is_err());
+    }
+    for invalid in [Value::Null, json!(false), json!("true"), json!(1)] {
+        let mut malformed = item.clone();
+        malformed["follow"]["message"] = invalid;
+        assert!(list(&malformed).is_err());
+    }
+    item["pending"] = starter()["pending"].clone();
+    item["pending"]["token"] = json!(OTHER);
+    item["pending"]["start"]["tag"] = json!(format!("service-{OTHER}"));
+    assert!(list(&item).is_err());
+    item["pending"] = entry()["pending"].clone();
+    assert!(list(&item).is_err());
+    item["pending"] = proposal.clone();
+    assert!(list(&item).is_ok());
+    item["admitted"] = json!(true);
+    assert!(list(&item).is_ok());
+    item["admitted"] = json!(false);
+    item["pending"] = Value::Null;
+    item["follow"]["creation"] = item["last"].take();
+    assert!(list(&item).is_err());
+    for outcome in ["accepted", "refused", "unknown"] {
+        item["last"] = json!({"token":OTHER,"outcome":outcome});
+        assert_eq!(
+            serde_json::to_value(list(&item).unwrap()).unwrap()["entries"][0],
+            item
+        );
+    }
+    for (field, value) in [
+        (
+            "/pending",
+            json!({"token":uuid::Uuid::from_u128(42).to_string(),"text":"again"}),
+        ),
+        ("/last/token", json!(TOKEN)),
+        ("/last", ready()["last"].clone()),
+        ("/follow/creation", Value::Null),
+        (
+            "/follow/creation",
+            json!([TOKEN, "accepted", true, item["target"]["name"]]),
+        ),
+        ("/follow/creation/token", json!(OTHER)),
+        ("/follow/creation/outcome", json!("unknown")),
+        ("/follow/creation/session", json!("codex/example/other")),
+        ("/follow/creation/worktree/branch", json!("work-bbbbbbbb")),
+    ] {
+        let mut invalid = item.clone();
+        *invalid.pointer_mut(field).unwrap() = value;
+        assert!(list(&invalid).is_err(), "{field}");
+    }
+    let mut revoked = item.clone();
+    revoked["enabled"] = json!(false);
+    revoked["status"] = json!("fault");
+    assert_eq!(
+        serde_json::to_value(list(&revoked).unwrap()).unwrap()["entries"][0],
+        revoked
+    );
+    revoked["last"] = revoked["follow"]
+        .as_object_mut()
+        .unwrap()
+        .remove("creation")
+        .unwrap();
+    assert!(list(&revoked).is_err());
+    item["follow"].as_object_mut().unwrap().remove("message");
+    assert!(list(&item).is_err());
 }
 
 #[test]

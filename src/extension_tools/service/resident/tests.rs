@@ -23,6 +23,7 @@ fn initial() -> Entry {
             review: true,
             start: false,
             follow: false,
+            message: false,
             worktree: false,
         },
         enabled: true,
@@ -95,7 +96,7 @@ fn admitted_recovery_is_exact_and_never_uses_an_original_writer() {
         let mut changed = admitted.clone();
         changed.pending.as_mut().unwrap().text.push('x');
         assert!(original.accept(&changed).is_err());
-        assert!(original.accepted(&changed).is_err());
+        assert_eq!(original.journal_state(&changed), Ok(None));
         if accepted {
             original.accept(&admitted).unwrap();
         }
@@ -219,8 +220,7 @@ fn a_start_requires_its_own_reservation_even_with_both_grants() {
     assert!(receipt.start && receipt.outcome == Outcome::Unknown && receipt.session.is_none());
 }
 
-#[test]
-fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
+fn followed(message: Option<follow::Message>) -> Entry {
     let mut entry = initial();
     let token = Uuid::new_v4();
     let source = entry.target.clone();
@@ -235,9 +235,19 @@ fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
     });
     entry.grants.review = false;
     entry.follow = Some(follow::Link::Active {
-        source: source.clone(),
+        source,
         launch: Uuid::new_v4(),
+        message,
     });
+    entry
+}
+
+#[test]
+fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
+    let mut entry = followed(None);
+    let Some(follow::Link::Active { source, .. }) = entry.follow.clone() else {
+        unreachable!()
+    };
     assert!(entry.validate().is_ok());
     let view = entry.view(Some(&entry.epoch));
     assert_eq!(view["follow"], json!({"state":"active"}));
@@ -265,6 +275,84 @@ fn read_only_follow_cannot_start_send_or_restore_an_old_parent_control() {
     entry.enabled = false;
     assert!(entry.validate().is_ok());
     assert!(entry.view(None).get("follow").is_none());
+}
+
+#[test]
+fn a_message_for_the_new_run_needs_named_rights_and_an_explicit_idle_action() {
+    let mut source = initial();
+    source.grants.review = false;
+    source.grants.start = true;
+    source.grants.message = true;
+    assert_eq!(source.validate(), Err("store"));
+    source.grants.follow = true;
+    source.validate().unwrap();
+    assert_eq!(propose(&mut source, "Review"), Err("grant"));
+    for array in [
+        json!([true, false, true, true, true]),
+        json!([true, false, true, true, false, true]),
+    ] {
+        let install = json!({"op":"install","id":source.id,"sha256":source.sha256,
+            "target":source.target,"module":"sample.wasm","grants":array});
+        assert!(serde_json::from_value::<Request>(install).is_err());
+    }
+
+    let mut child = followed(Some(follow::Message::Available));
+    let mut output = child.output.clone();
+    output.intent = Some(protocol::Intent {
+        kind: protocol::Kind::Send,
+        text: "Review".into(),
+    });
+    assert_eq!(child.apply(output, true, false), Err("grant"));
+    for status in [0, 2, 3] {
+        child.observed = status;
+        assert_eq!(propose(&mut child, "Review"), Err("grant"));
+    }
+    child.observed = 1;
+    propose(&mut child, "Review").unwrap();
+    assert_eq!(propose(&mut child, "Replace"), Err("grant"));
+    assert_eq!(child.review().unwrap().text, "Review");
+    child.validate().unwrap();
+}
+
+#[test]
+fn every_message_outcome_consumes_the_opportunity_and_preserves_launch_evidence() {
+    for result in [Outcome::Accepted, Outcome::Refused, Outcome::Unknown] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store::path(dir.path());
+        let mut s = followed(Some(follow::Message::Available));
+        let creation = json!(s.last);
+        propose(&mut s, "Review").unwrap();
+        let token = s.review().unwrap().token;
+        Store::install(&path, &s, BYTES).unwrap();
+        let mut db = open(&path);
+        if result == Outcome::Refused {
+            update(&mut db, Request::Reject { pin: s.pin }).unwrap();
+        } else {
+            let mut admitted = s.clone();
+            admitted.admitted = true;
+            db.save(&s, &mut admitted).unwrap();
+            if result == Outcome::Accepted {
+                db.accept(&admitted).unwrap();
+            } else {
+                // Simulate the original helper exiting and losing its reservation.
+                let raw = rusqlite::Connection::open(path.join("services.sqlite3")).unwrap();
+                assert_eq!(raw.execute("DELETE FROM journal", []).unwrap(), 1);
+            }
+            update(&mut open(&path), Request::Revoke { pin: admitted.pin }).unwrap();
+        }
+        let mut entry = open(&path).list().unwrap().remove(0);
+        let reply = entry.view(None);
+        assert_eq!(
+            reply["follow"],
+            json!({"state":"active","message":true,"creation":creation})
+        );
+        assert_eq!(reply["last"], json!({"outcome":result,"token":token}));
+        assert!(entry.following() && !entry.send_allowed());
+        assert_eq!(propose(&mut entry, "Again"), Err("grant"));
+        entry.last.as_mut().unwrap().token =
+            serde_json::from_value(creation["token"].clone()).unwrap();
+        assert_eq!(entry.validate(), Err("store"));
+    }
 }
 
 #[test]

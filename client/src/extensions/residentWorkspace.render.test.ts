@@ -3,6 +3,7 @@ import * as core from "@tauri-apps/api/core";
 import { createComponent, createRoot, createSignal, type Component } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
+import * as i18n from "../i18n";
 import * as ui from "../store/ui";
 import * as visibility from "../store/visibility";
 import { Rail } from "../ui/components/Rail";
@@ -32,6 +33,13 @@ const launched = { token: launch.token, outcome: "accepted", start: true, sessio
 const ready = { last: launched, follow: { state: "ready", target: created } } as const;
 const active = {
   last: launched, follow: { state: "active" }, target: created, pin: { ...pin, revision: 2 },
+} as const;
+const messageReady = { ...ready, follow: { ...ready.follow, message: true } } as const;
+const switched = { ...active, follow: { ...active.follow, message: true }, last: { ...launched, worktree } } as const;
+const message = { text: "Review <patch> for me.", token: uuid(9) };
+const settled = {
+  ...switched, follow: { ...switched.follow, creation: switched.last },
+  last: { token: message.token, outcome: "accepted" },
 } as const;
 const switchButton = () => button("Review and switch…");
 const item: Resident = {
@@ -496,6 +504,118 @@ it("moves the tab to the exact new run once and keeps only private service actio
   expect(button("Hold")).toBeUndefined();
   expect(button("Revoke access…")?.disabled).toBe(false);
   expect(tab.textContent).toContain("Service stopped");
+});
+
+it("reviews a one-message switch and then the exact proposal separately", async () => {
+  const native = setup().mockResolvedValue(reply(messageReady));
+  const screen = mount(ResidentScreen);
+  await settle();
+  const review = screen.querySelector("aside")!;
+  expect(review.textContent).toContain("propose one message");
+  expect(review.textContent).toContain("requires your separate approval");
+  expect(review.textContent).toContain("cannot start more sessions");
+  expect(review.textContent).not.toContain("cannot send messages");
+  native.mockClear().mockResolvedValue(reply(switched));
+  switchButton()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "follow", pin, token: launched.token } });
+  expect(screen.textContent).toContain("propose one message for your approval");
+  expect(screen.textContent).not.toContain("Read-only access");
+  expect(button("Review and send…")).toBeUndefined();
+  native.mockResolvedValue(reply({ ...switched, pending: message, status: "busy" }));
+  await residents.refresh();
+  expect(button("Review and send…")?.disabled).toBe(true);
+  native.mockResolvedValue(reply({ ...switched, pending: message }));
+  await residents.refresh();
+  const proposal = screen.querySelector("aside")!;
+  expect(proposal.textContent).toContain(message.text);
+  expect(proposal.textContent).toContain(created.name);
+  expect(proposal.textContent).toContain("After you send or reject");
+  expect(proposal.querySelector("patch")).toBeNull();
+  expect(button("Review and start…")).toBeUndefined();
+  expect(switchButton()).toBeUndefined();
+  native.mockClear().mockResolvedValue(reply({ ...switched, pending: message, admitted: true }));
+  const send = button("Review and send…")!;
+  send.click();
+  send.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", {
+    request: { op: "approve", pin: switched.pin, token: message.token },
+  });
+  expect(screen.textContent).toContain("Awaiting receipt");
+  expect(button("Reject")).toBeUndefined();
+  for (const [outcome, text] of [
+    ["accepted", "Last message accepted"], ["refused", "Last message declined"], ["unknown", "Delivery unknown"],
+  ] as const) {
+    native.mockResolvedValue(reply({ ...settled, last: { ...settled.last, outcome } }));
+    await residents.refresh();
+    expect(screen.textContent).toContain(text);
+    expect(screen.textContent).toContain("Read-only access");
+    expect(screen.textContent).toContain(worktree.folder);
+    expect(screen.textContent).not.toContain("may still exist");
+    expect(button("Review and send…")).toBeUndefined();
+    expect(button("Revoke access…")?.disabled).toBe(false);
+  }
+});
+
+it("keeps the worktree and delivery status as history when access ends during submission", async () => {
+  const native = setup().mockResolvedValue(reply({ ...switched, pending: message, admitted: true }));
+  const screen = mount(ResidentScreen);
+  await settle();
+  native.mockClear().mockResolvedValue(reply({
+    ...settled, enabled: false, status: "fault", last: { ...settled.last, outcome: "unknown" },
+  }));
+  button("Revoke access…")!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "revoke", pin: switched.pin } });
+  expect([...screen.querySelectorAll(".resident-worktree dd")].map(d => d.textContent))
+    .toEqual([worktree.folder, worktree.branch]);
+  expect(screen.textContent).toContain("Revoking access did not remove the worktree or branch");
+  expect(screen.textContent).toContain("Delivery unknown");
+  expect(screen.textContent).toContain("Disabled");
+  expect(screen.querySelector(".resident-observation")).toBeNull();
+  expect(screen.querySelector("article button")).toBeNull();
+  expect(() => residentEntries(reply({ ...switched, enabled: false, status: "fault" }))).toThrow();
+});
+
+it("explains the one-message limit in Russian on the exact session tab", async () => {
+  const catalog = (await import("../i18n.ru.json")).default;
+  vi.spyOn(i18n, "tr").mockImplementation((source, ...args) => i18n.translateWithCatalog(catalog, "ru", source, ...args));
+  const native = setup().mockResolvedValue(reply(messageReady));
+  const [selected, select] = createSignal(row);
+  vi.spyOn(ui, "selected").mockImplementation(selected);
+  const tab = mount(ResidentTab);
+  await settle();
+  expect(tab.textContent).toContain("Отправку нужно будет подтвердить отдельно");
+  select({ ...row, ...created });
+  native.mockResolvedValue(reply(switched));
+  await residents.refresh();
+  expect(tab.textContent).toContain("может предложить одно сообщение");
+  native.mockResolvedValue(reply({ ...switched, pending: message }));
+  await residents.refresh();
+  expect(tab.textContent).toContain("После отправки или отклонения сообщения");
+  expect(tab.textContent).toContain(message.text);
+  native.mockResolvedValue(reply(settled));
+  await residents.refresh();
+  expect(tab.textContent).toContain("Только просмотр статуса сессии");
+});
+
+it("rejects contradictory message scopes and substitutions for a consumed creation", () => {
+  const waiting = { state: "waiting", message: true } as const;
+  expect(residentEntries(reply({ ...ready, follow: waiting }))[0].follow).toEqual(waiting);
+  for (const patch of [
+    { ...ready, follow: waiting, pending: message }, { ...messageReady, pending: message },
+    { ...active, pending: message }, { ...switched, pending: proposal },
+    { ...switched, pending: { ...message, start: { ...start, tag: `service-${message.token}` } } },
+    { ...settled, last: { ...settled.last, token: launched.token } },
+    { ...settled, last: launched }, { ...settled, last: null }, { ...settled, pending: { ...message, token: uuid(4) } },
+    { ...settled, follow: { state: "active", creation: launched } },
+    { ...messageReady, follow: { ...messageReady.follow, creation: launched } },
+    ...[false, null, undefined, "true", 1].map(message => ({ ...active, follow: { state: "active", message } })),
+    ...[null, undefined, {}, { ...launched, other: true }, { ...launched, outcome: "unknown" },
+      { ...launched, session: target.name }, { ...launched, worktree: { ...worktree, branch: "unknown" } },
+    ].map(creation => ({ ...settled, follow: { ...settled.follow, creation } })),
+  ]) expect(() => residentEntries({ entries: [{ ...item, ...patch }] })).toThrow();
 });
 
 it("discards a stale switch and never replays an uncertain confirmation", async () => {

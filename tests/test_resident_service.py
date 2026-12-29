@@ -2,8 +2,9 @@
 
 Set HGS_TEST_BIN to the Linux CLI. Optionally point ZERUS_PULSE_WASM at a second
 author's observation-only guest and ZERUS_RESIDENT_CAPTURE at a new JSON file.
-Set ZERUS_RESIDENT_TEST_BIN to the matching Rust test binary to exercise a
-confirmed blank start and a separate read-only handover in the private fixture.
+Set ZERUS_RESIDENT_TEST_BIN to the matching Rust test binary for blank starts,
+handovers and separately reviewed messages. ZERUS_REVIEW_CAPTURE optionally
+names a new JSON file for the approved review's five CLI snapshots.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -18,13 +19,17 @@ import time
 import unittest
 import uuid
 
+import receipt_locator
 import test_pause
 from test_resident_input import ResidentHarness, TEST_BIN
 
 HGS = test_pause.HGS
 STARTER = "example.starter"
+REVIEW = "example.review"
+REVIEW_TEXT = "Review the latest commit for regressions and report your findings here."
 CONFIRMED_START = "extension_tools::service::resident::fixture::confirmed_start"
 CONFIRMED_FOLLOW = "extension_tools::service::resident::fixture::confirmed_follow"
+CONFIRMED_REVIEW = "extension_tools::service::resident::fixture::confirmed_review_message"
 
 
 def digest(path):
@@ -79,22 +84,27 @@ class ResidentTrial(ResidentHarness):
             time.sleep(.10)
         self.fail(f"Services did not advance: {entries}")
 
-    def starter_spec(self, target):
-        module = self.root / "starter.wasm"
-        subprocess.run(["sh", test_pause.REPO / "examples/session-starter/build.sh", module],
+    def starter_spec(self, target, service=STARTER):
+        example = {STARTER: "session-starter", REVIEW: "review-service"}[service]
+        module = self.root / f"{example}.wasm"
+        subprocess.run(["sh", test_pause.REPO / "examples" / example / "build.sh", module],
                        check=True, env=self.env, cwd=self.root, timeout=20)
-        return dict(id=STARTER, module=str(module), sha256=digest(module), target=target,
+        return dict(id=service, module=str(module), sha256=digest(module), target=target,
                     grants={"session.observe/1": True, "session.send.review/1": False,
                             "session.start.review/1": True})
 
-    def starter_idle(self):
-        return self.until(lambda entry, _: entry["status"] == "idle", STARTER)
+    def starter_idle(self, service=STARTER):
+        return self.until(lambda entry, _: entry["status"] == "idle", service)
 
-    def confirm(self, op, request, *, expect_target_error=False):
-        test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW}[op]
+    def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False):
+        test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW}[op]
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
         env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
         env.pop("RESIDENT_FIXTURE_EXPECT_TARGET", None)
+        env.pop("RESIDENT_FIXTURE_LOST_CONFIRMATION", None)
+        if lose_confirmation:
+            self.assertEqual(op, "approve")
+            env["RESIDENT_FIXTURE_LOST_CONFIRMATION"] = "1"
         if expect_target_error:
             self.assertEqual(op, "start")
             env["RESIDENT_FIXTURE_EXPECT_TARGET"] = "1"
@@ -105,13 +115,15 @@ class ResidentTrial(ResidentHarness):
         self.assertIn("1 passed", result.stdout)
 
     def propose_start(self, spec):
-        idle = self.starter_idle()
+        service = spec["id"]
+        idle = self.starter_idle(service)
         self.assertIsNone(idle["pending"])
         self.assertEqual(idle["page"]["actions"], [{"id": 1, "label": "Prepare session"}])
-        entry = self.call("act", pin=idle["pin"], id=1)[STARTER]
+        entry = self.call("act", pin=idle["pin"], id=1)[service]
         pending = entry["pending"]
         self.assertEqual(set(pending), {"token", "text", "start"})
-        self.assertEqual(pending["text"], "Open a blank Codex session for a second opinion.")
+        purpose = "code review" if service == REVIEW else "a second opinion"
+        self.assertEqual(pending["text"], f"Open a blank Codex session for {purpose}.")
         token = str(uuid.UUID(pending["token"]))
         start = pending["start"]
         fields = {"folder", "account", "tag", "directory"}
@@ -133,7 +145,7 @@ class ResidentTrial(ResidentHarness):
         self.assert_directory(start["directory"], self.project)
         self.assertFalse(entry["admitted"])
         self.assertEqual(entry["page"]["actions"], [])
-        return dict(pin=entry["pin"], review=dict(id=STARTER, sha256=spec["sha256"],
+        return dict(pin=entry["pin"], review=dict(id=service, sha256=spec["sha256"],
                                                   target=spec["target"], **pending))
 
     def assert_directory(self, directory, path):
@@ -147,7 +159,7 @@ class ResidentTrial(ResidentHarness):
     def git(self, *args, cwd=None):
         return test_pause.GitContext.git(self, *args, cwd=cwd or self.project)
 
-    def worktree_source(self, *, repository=True, reftable=False):
+    def worktree_source(self, *, repository=True, reftable=False, service=STARTER):
         self.env = {k: v for k, v in self.env.items() if not k.startswith("GIT_")}
         self.env.update(XDG_RUNTIME_DIR=str(self.root), GIT_CONFIG_NOSYSTEM="1",
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
@@ -166,7 +178,7 @@ class ResidentTrial(ResidentHarness):
             self.git("commit", "-m", "Review base")
         _, record, target, log, _, _ = self.prepare()
         (self.bin / "hgs").symlink_to(HGS)
-        spec = self.starter_spec(target)
+        spec = self.starter_spec(target, service)
         spec["grants"]["session.worktree.review/1"] = True
         return spec, record, log
 
@@ -175,6 +187,24 @@ class ResidentTrial(ResidentHarness):
         if record.get("layout") == "id":
             return state / "sessions" / (record["session_id"] + ".json")
         return state / (hashlib.sha256(record["name"].encode()).hexdigest() + ".json")
+
+    @contextmanager
+    def changed_binding(self, record, **changes):
+        path = self.binding_path(record)
+        saved = json.loads(path.read_bytes())
+        self.assertEqual(saved["run_id"], record["run_id"])
+        staging = path.with_suffix(".tmp-fixture")
+
+        def publish(value):
+            staging.write_bytes(encoded(value))
+            staging.chmod(0o600)
+            staging.replace(path)
+
+        try:
+            publish(dict(saved, **changes))
+            yield
+        finally:
+            publish(saved)
 
     @unittest.skipUnless(shutil.which("git"), "requires Git")
     def test_reftable_is_refused_before_a_worktree_offer(self):
@@ -648,23 +678,12 @@ while (home / "hold-conversation").exists():
         # run may change either view, even when the session name survives.
         with self.supervisor():
             following("idle")
-            path = self.binding_path(new)
-            saved = json.loads(path.read_bytes())
-            self.assertEqual(saved["run_id"], created["runId"])
-
-            def publish(**changes):
-                staging = path.with_suffix(".tmp-fixture")
-                staging.write_bytes(encoded(dict(saved, **changes)))
-                staging.chmod(0o600)
-                staging.replace(path)
-
             try:
-                publish(phase="working", activity="busy")
-                following("busy")
-                publish(run_id=str(uuid.uuid4()))
-                following("offline")
+                with self.changed_binding(new, phase="working", activity="busy"):
+                    following("busy")
+                with self.changed_binding(new, run_id=str(uuid.uuid4())):
+                    following("offline")
             finally:
-                publish()
                 save_source(record)
             idle = following("idle")
             revoked = self.call("revoke", pin=idle["pin"])[STARTER]
@@ -672,6 +691,125 @@ while (home / "hold-conversation").exists():
             self.call("follow", pin=revoked["pin"], review=review, error="revoked")
         self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 2)
         self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN and shutil.which("git"), "requires Git and matching Rust test binary")
+    def test_reviewed_message_reaches_only_the_child_once(self):
+        self.trial_reviewed_message("accepted")
+
+    @unittest.skipUnless(TEST_BIN and shutil.which("git"), "requires Git and matching Rust test binary")
+    def test_reviewed_message_decline_is_final(self):
+        self.trial_reviewed_message("refused")
+
+    @unittest.skipUnless(TEST_BIN and shutil.which("git"), "requires Git and matching Rust test binary")
+    def test_reviewed_message_no_replay_after_lost_confirmation(self):
+        self.trial_reviewed_message("unknown")
+
+    def trial_reviewed_message(self, outcome):
+        spec, record, source_log = self.worktree_source(service=REVIEW)
+        # The source already has its log open. Give the second scripted
+        # Codex its own file so a wrong-terminal delivery cannot pass.
+        child_log = self.root / "child-resident-input-log"
+        script = (self.bin / "codex").read_text()
+        self.script("codex", script.replace("resident-input-log", child_log.name))
+        spec["grants"]["session.follow.message.review/1"] = True
+        self.call("install", error="grant", **spec)
+        spec["grants"]["session.follow.review/1"] = True
+        self.call("install", **spec)
+        with self.supervisor():
+            request = self.propose_start(spec)
+            launch = request["review"]
+            (self.root / "resident-fixture.json").write_bytes(
+                encoded([spec["target"], launch["token"], record["pid"]]))
+            self.confirm("start", request)
+            ready = self.until(lambda s, _: (s.get("follow") or {}).get("state") == "ready", REVIEW)
+            self.wait(child_log.is_file)
+            created = ready["follow"]["target"]
+            self.assertEqual(ready["follow"], dict(state="ready", message=True, target=created))
+            self.assertEqual(ready["last"]["worktree"]["folder"], launch["start"]["worktree"]["folder"])
+            link = dict(id=REVIEW, sha256=spec["sha256"], token=launch["token"],
+                        target=spec["target"], created=created)
+            self.call("follow", pin=ready["pin"], review=link, error="review")
+            self.confirm("follow", dict(pin=ready["pin"], review=dict(link, message=True)))
+            active = self.starter_idle(REVIEW)
+            self.assertEqual(active["target"], created)
+            self.assertEqual(active["follow"], dict(state="active", message=True))
+            self.assertIsNone(active["pending"])
+            self.assertEqual(active["page"]["actions"], [{"id": 2, "label": "Prepare message"}])
+            pending = self.call("act", pin=active["pin"], id=2)[REVIEW]
+            token = str(uuid.UUID(pending["pending"]["token"]))
+            self.assertNotEqual(token, launch["token"])
+            self.assertEqual(pending["pending"], dict(token=token, text=REVIEW_TEXT))
+            review = dict(id=REVIEW, sha256=spec["sha256"], target=created, **pending["pending"])
+            for change in (dict(text="Changed"), dict(target=spec["target"]),
+                           dict(target=dict(created, runId=str(uuid.uuid4())))):
+                self.call("approve", pin=pending["pin"], review=dict(review, **change), error="review")
+            self.call("approve", pin=pending["pin"], review=review, error="consent")
+            if outcome == "accepted":
+                # A process under the same name must not receive the proposal,
+                # even if it retains the session and conversation IDs.
+                with self.changed_binding(self.binding(created["name"]), run_id=str(uuid.uuid4())):
+                    offline = self.until(lambda s, _: s["status"] == "offline", REVIEW)
+                    self.call("approve", pin=offline["pin"], review=review, error="review")
+                self.starter_idle(REVIEW)
+            self.assertEqual(child_log.read_bytes(), b"")
+            self.assertEqual(source_log.read_bytes(), b"")
+
+        with self.supervisor():
+            fresh = self.starter_idle(REVIEW)
+            self.assertEqual(fresh["pending"], pending["pending"])
+            self.call("approve", pin=pending["pin"], review=review, error="stale")
+            delivery = self.root / "state/input_receipts" / f"{token}.json"
+            self.assertFalse(delivery.exists())
+            expected = b""
+            if outcome == "accepted":
+                # The input writer waits for the private receipt index to be ready.
+                receipt_locator.settle(HGS, self.env)
+                self.confirm("approve", dict(pin=fresh["pin"], review=review))
+                self.wait(lambda: b"\r" in child_log.read_bytes())
+                expected = b"\x1b[200~" + REVIEW_TEXT.encode() + b"\x1b[201~\r"
+                receipt = json.loads(delivery.read_bytes())
+                for key, value in dict(origin="extension", transport="terminal", status="submitted",
+                                       request_id=token, name=created["name"], text=REVIEW_TEXT,
+                                       extension_session_id=created["sessionId"], run_id=created["runId"],
+                                       conversation_id=created["conversationId"]).items():
+                    self.assertEqual(receipt[key], value, key)
+            elif outcome == "unknown":
+                self.confirm("approve", dict(pin=fresh["pin"], review=review), lose_confirmation=True)
+            else:
+                self.call("reject", pin=fresh["pin"])
+            # A terminal submission is enough for the receipt. The scripted
+            # child only logs input, so it may still be waiting to acknowledge.
+            statuses = {"idle", "busy"} if outcome == "accepted" else {"idle"}
+            settled = self.until(lambda s, _: s["status"] in statuses and not s["pending"], REVIEW)
+            self.assertEqual(settled["follow"], dict(state="active", message=True, creation=ready["last"]))
+            self.assertEqual(settled["last"], dict(token=token, outcome=outcome))
+            self.assertEqual(child_log.read_bytes(), expected)
+
+        with self.supervisor():
+            restored = self.until(lambda s, _: s["status"] in statuses, REVIEW)
+            self.assertEqual(restored["follow"], settled["follow"])
+            self.assertEqual(restored["last"], settled["last"])
+            self.assertIsNone(restored["pending"])
+            for view in (restored["page"], restored["tab"]):
+                self.assertEqual(view["actions"], [])
+                self.assertEqual(view["rows"][-1], dict(label="Message", value=outcome.title()))
+            self.call("approve", pin=fresh["pin"], review=review, error="stale")
+            self.call("approve", pin=restored["pin"], review=review, error="review")
+            self.call("act", pin=restored["pin"], id=2, error="command")
+            revoked = self.call("revoke", pin=restored["pin"])[REVIEW]
+            self.assertFalse(revoked["enabled"])
+            self.assertEqual(revoked["follow"], restored["follow"])
+            self.assertEqual(revoked["last"], restored["last"])
+            self.assertEqual(self.call("retire", pin=revoked["pin"]), {})
+        self.assertEqual(delivery.exists(), outcome == "accepted")
+        self.assertEqual(source_log.read_bytes(), b"")
+        self.assertEqual(child_log.read_bytes(), expected)
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 2)
+        capture = os.environ.get("ZERUS_REVIEW_CAPTURE")
+        if outcome == "accepted" and capture:
+            stages = dict(ready=ready, active=active, pending=pending, settled=settled, restored=restored)
+            with open(capture, "x") as f:
+                json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 
     @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
     def test_recovered_creation_cannot_authorize_a_resumed_process(self):
@@ -693,20 +831,10 @@ while (home / "hold-conversation").exists():
         marker = json.loads((state / "launches" / (new["launch_id"] + ".json")).read_bytes())
         self.assertEqual(marker["initial_run_id"], created["runId"])
         self.assertEqual(marker["session_id"], created["sessionId"])
-        path = self.binding_path(new)
-        saved = json.loads(path.read_bytes())
-        staging = path.with_suffix(".tmp-fixture")
-
-        def publish(value):
-            staging.write_bytes(encoded(value))
-            staging.chmod(0o600)
-            staging.replace(path)
-
         # A resume carries forward launch, session, name and conversation.
         # The new process cannot receive an old offer after a service restart.
-        try:
-            publish(dict(saved, run_id=str(uuid.uuid4()), startup_kind="resume",
-                         expected_id=created["conversationId"]))
+        with self.changed_binding(new, run_id=str(uuid.uuid4()), startup_kind="resume",
+                                  expected_id=created["conversationId"]):
             with self.supervisor():
                 current = self.starter_idle()
                 self.assertNotIn("follow", current)
@@ -715,8 +843,6 @@ while (home / "hold-conversation").exists():
                 self.call("follow", pin=current["pin"], review=dict(
                     id=STARTER, sha256=spec["sha256"], target=target, token=token,
                     created=created), error="review")
-        finally:
-            publish(saved)
         self.assertEqual(log.read_bytes(), b"")
 
     def test_trial(self):
