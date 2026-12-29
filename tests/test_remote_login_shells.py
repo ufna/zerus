@@ -499,7 +499,10 @@ sys.stdout.write(result.stdout);sys.stderr.write(result.stderr);sys.exit(result.
 
         def table(name):
             found = re.search(r'const ' + name + r': &\[&str\] = &\[(.*?)\];', source, re.S)
-            return re.findall(r'"([a-z_-]+)"', found.group(1))
+            # The team entry is conditional. Its cfg feature name is not
+            # a verb and the literal fallback still names the same command.
+            entries = re.sub(r'#\[cfg\([^\]]*\)\]', '', found.group(1))
+            return re.findall(r'"([a-z_-]+)"', entries)
 
         person_only = table('PERSON_ONLY_FORWARDED')
         self.assertEqual(sorted(person_only), ['preview', 'question-routing', 'task', 'team'])
