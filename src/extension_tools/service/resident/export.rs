@@ -85,14 +85,12 @@ fn original(s: &Entry, token: Uuid, sha256: &str, prompt: &str) -> Result<Docume
     Document::from_message(prompt, sha256, &message).ok_or("receipt")
 }
 
-pub(super) fn confirmed(
+fn evidence(
     store: &Store,
     s: &Entry,
     token: Uuid,
     sha256: &str,
-    folder: &Folder,
-    confirm: impl Fn() -> Result<()>,
-) -> Result<()> {
+) -> Result<(String, String, Document)> {
     let last = s.last.as_ref().ok_or("review")?;
     if !s.enabled
         || s.fault
@@ -108,6 +106,46 @@ pub(super) fn confirmed(
     let epoch = store.active().ok_or("paused")?;
     let prompt = store.matched_message(s, token)?;
     let doc = original(s, token, sha256, &prompt)?;
+    Ok((epoch, prompt, doc))
+}
+
+/// Read-only observation for independent consumers. Expose only fields the
+/// list already shows, after rechecking the private evidence. The response
+/// conveys no authority for a subsequent write, here or in another process.
+pub(super) fn verify_match(
+    store: &Store,
+    generation: Uuid,
+    token: Uuid,
+    sha256: &str,
+) -> Result<serde_json::Value> {
+    let s = store
+        .list()?
+        .into_iter()
+        .find(|s| s.pin.generation == generation)
+        .ok_or("stale")?;
+    let (epoch, prompt, _) = evidence(store, &s, token, sha256)?;
+    store.recheck_match(&s, token, &prompt)?;
+    if store.active().as_ref() != Some(&epoch) {
+        return Err("stale");
+    }
+    let recipient = s.last.as_ref().ok_or("review")?.recipient;
+    Ok(serde_json::json!({
+        "apiVersion": 1, "id": s.id, "moduleSha256": s.sha256, "generation": generation,
+        "token": token, "snapshotSha256": sha256, "recipient": recipient,
+        "replyCode": s.response.as_ref().ok_or("receipt")?.code,
+        "target": s.destination(recipient)?, "matched": true
+    }))
+}
+
+pub(super) fn confirmed(
+    store: &Store,
+    s: &Entry,
+    token: Uuid,
+    sha256: &str,
+    folder: &Folder,
+    confirm: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let (epoch, prompt, doc) = evidence(store, s, token, sha256)?;
     let dir = folder.reopen().ok_or("destination")?;
     let staged = Staged::new(dir, &doc).map_err(|_| "destination")?;
     // The historical receipt binds both launch identities. Saving it needs

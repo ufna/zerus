@@ -316,6 +316,31 @@ mod tests {
     }
 
     #[test]
+    fn verification_accepts_only_receipt_selectors_and_never_takes_a_folder_or_code() {
+        let valid = json!({"op":"verify-match","generation":Uuid::new_v4(),
+            "token":Uuid::new_v4(),"sha256":"e1".repeat(32)});
+        assert!(serde_json::from_value::<Request>(valid.clone()).is_ok());
+        for field in [
+            "folder",
+            "replyCode",
+            "verified",
+            "target",
+            "text",
+            "document",
+            "matched",
+        ] {
+            let mut value = valid.clone();
+            value[field] = json!(1);
+            assert!(serde_json::from_value::<Request>(value).is_err());
+        }
+        for field in ["generation", "token", "sha256"] {
+            let mut value = valid.clone();
+            value.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<Request>(value).is_err());
+        }
+    }
+
+    #[test]
     fn copy_link_and_revocation_are_serialized_even_when_revoke_skips_the_lease() {
         let dir = tempfile::tempdir().unwrap();
         let root = store::path(dir.path());
@@ -333,6 +358,11 @@ mod tests {
             pin: matched.pin.clone(),
         };
         let _lease = store.lease(&matched).unwrap();
+        store.recheck_match(&matched, token, &prompt).unwrap();
+        assert_eq!(
+            store.recheck_match(&matched, token, "other"),
+            Err("receipt")
+        );
         let db = rusqlite::Connection::open(root.join("services.sqlite3")).unwrap();
         for (tamper, restore) in [
             (
@@ -346,6 +376,10 @@ mod tests {
         ] {
             db.execute(tamper, []).unwrap();
             assert_eq!(
+                store.recheck_match(&matched, token, &prompt),
+                Err("receipt")
+            );
+            assert_eq!(
                 store.publish_copy(&matched, token, &prompt, || panic!("invalid proof")),
                 Err("receipt")
             );
@@ -358,6 +392,7 @@ mod tests {
             })
             .unwrap();
         super::super::update(&mut other, revoke()).unwrap();
+        assert_eq!(store.recheck_match(&matched, token, &prompt), Err("stale"));
         assert_eq!(
             store.publish_copy(&matched, token, &prompt, || panic!("revoked")),
             Err("stale")

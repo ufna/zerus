@@ -349,6 +349,12 @@ enum Request {
         grants: Grants,
     },
     List {},
+    #[serde(rename = "verify-match")]
+    VerifyMatch {
+        generation: Uuid,
+        token: Uuid,
+        sha256: String,
+    },
     Act {
         pin: Pin,
         id: u32,
@@ -1126,6 +1132,14 @@ pub(super) fn request() -> Result<Value> {
             grants,
         } => install(&root, id, &module, sha256, target, grants)?,
         Request::List {} => {}
+        Request::VerifyMatch {
+            generation,
+            token,
+            sha256,
+        } => {
+            let store = Store::open(&root)?.ok_or("stale")?;
+            return export::verify_match(&store, generation, token, &sha256);
+        }
         other => update(&mut Store::open(&root)?.ok_or("stale")?, other)?,
     }
     let entries = (|| {

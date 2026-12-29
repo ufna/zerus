@@ -451,6 +451,22 @@ impl Store {
         Self::matched(&self.db, entry, token)
     }
 
+    fn check_match(db: &Connection, entry: &Entry, token: uuid::Uuid, prompt: &str) -> Result<()> {
+        load(db, entry)?;
+        if Self::matched(db, entry, token)? != prompt {
+            return Err("receipt");
+        }
+        Ok(())
+    }
+
+    /// One SQLite snapshot after the terminal receipt read. Do not take a
+    /// worker lease, reserve a delivery or block revocation for an observer.
+    pub fn recheck_match(&self, entry: &Entry, token: uuid::Uuid, prompt: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction().map_err(|_| "busy")?;
+        Self::check_match(&tx, entry, token, prompt)?;
+        tx.commit().map_err(|_| "store")
+    }
+
     /// Revoke can invalidate an unadmitted generation without taking its
     /// lease. Serialize the single no-replace link with that invalidation.
     /// Staging and both syncs happen outside the transaction.
@@ -463,10 +479,7 @@ impl Store {
     ) -> Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(|_| "busy")?;
-        load(&tx, entry)?;
-        if Self::matched(&tx, entry, token)? != prompt {
-            return Err("receipt");
-        }
+        Self::check_match(&tx, entry, token, prompt)?;
         publish()?;
         tx.commit().map_err(|_| "unknown")
     }

@@ -9,6 +9,11 @@ The local Wasm example decides the steps and interprets the replies.
 Zerus checks both sessions and compares bytes. Each send requires a
 separate action and desktop confirmation.
 
+For a complete small Git change, follow the
+[Git review walkthrough](git-review.md). The optional companion checks
+the exact committed change and can prepare a result ref on explicit request.
+Zerus never executes the companion.
+
 ## Build and test offline
 
 Use Clang with a wasm32 backend, wasm-ld and Node. From the repository

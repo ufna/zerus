@@ -265,11 +265,23 @@ of further changes. This tests one blob in a synthetic tree. A blob
 digest alone cannot approve a tree, a commit or a merge. A different tip
 after a lost response can still mean unknown.
 
-Before adding an SDK operation for existing work, bind a separate native
-confirmation to repository identity, the full reviewed result, destination
-and expected old tip. Test a real checkout with uncommitted changes and
-concurrent writers. Keep role names, retry limits, task state and choice
-of the next participant in guests.
+The [Revision desk companion](../examples/revision-desk/git-review.md)
+consumes the same text channel for one small, complete change. It reads
+raw Git objects and binds a single child commit, tree, base tip, branch,
+repository identity, message and every changed regular file. It refuses
+unsupported or oversize changes. The host offers one general read,
+[`verify-match`](resident-services.md#check-a-match-from-an-independent-tool),
+so tools can recheck private evidence without receiving text. A list
+projection cannot detect a missing terminal receipt.
+
+The operator can separately run the trusted companion to create one
+absent result ref if the base still matches. This uses the operator's Git
+access. It gives the guest no repository access. The evidence read and
+external Git command cannot be atomic with revocation. Keep autonomous
+publication out of this path. Before any host-managed repository effect,
+require a separate native confirmation, revocable admission, destination
+identity and recovery after a lost response. Keep roles, code meanings,
+retry limits, task state and choice of the next participant in providers.
 
 ### Operations to prove
 
