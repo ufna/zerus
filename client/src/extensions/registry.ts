@@ -101,8 +101,8 @@ export const extensions = {
   "session.claude-loops": {
     slot: "session.inspector",
     required: { major: 1, minor: 0 },
-    label: trNoop("Claude loops in the side panel"),
-    hint: trNoop("Show scheduled Claude jobs in Plan & agents. Hiding them leaves the jobs running."),
+    label: trNoop("Scheduled tasks in the side panel"),
+    hint: trNoop("Show Claude loops and recorded ChatGPT tasks in Plan & agents. Hiding them leaves the jobs running."),
   },
   "session.goal": {
     slot: "session.inspector",

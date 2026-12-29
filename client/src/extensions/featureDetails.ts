@@ -31,7 +31,7 @@ export function featureDetails(id: ExtensionId): Details {
     case "session.processes":
       return { location: tr("Sessions"), requirement: tr("Turn on the Processes tab in Settings under Processes.") };
     case "session.claude-loops":
-      return { location: tr("Plan & agents"), requirement: tr("Open a live Claude session with scheduled jobs.") };
+      return { location: tr("Plan & agents"), requirement: tr("Open a live Claude session with scheduled jobs or a Codex session with ChatGPT tasks.") };
     case "session.goal":
       return { location: tr("Plan & agents"), requirement: tr("Appears when the session has a goal.") };
     case "session.plan":

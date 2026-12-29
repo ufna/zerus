@@ -45,6 +45,10 @@ import { OpenCodeContextActions } from "./OpenCodeContextActions";
 import "../styles/inspector.css";
 import { InspectorQueue } from "./InspectorQueue";
 import { claudeLoopRows } from "./claude-loops";
+import { sessionTasks } from "./ChatGPTTasks";
+import { activity } from "../../store/session";
+import { setLinkedPosition } from "../../store/linkedPosition";
+import { clearSearchPreview } from "../../store/searchSelection";
 import { useNow } from "../../store/latest";
 import { terminal } from "../../store/terminal";
 
@@ -149,6 +153,13 @@ function PlanAgents() {
     return { working, total: children.length, attention: children.filter(child => child.state === "attention").length };
   };
   const jobs = (at: number) => claudeLoopRows(s(), inspection(), online() && !subagentOpen(), at);
+  const visitTask = (rowId: string) => {
+    const row = s();
+    if (!row?.runId || !row.conversationId || subagentOpen() || activity.target()?.id !== row.key) return;
+    clearSearchPreview();
+    setDetailTab("activity");
+    setLinkedPosition({ key: row.key, run: row.runId, conversation: row.conversationId, rowId, expires: Date.now() + 15000 });
+  };
   const handoff = (id: string) => {
     notify("info", tr("Ask Claude in Terminal to run CronDelete for job %1.", id), true);
     terminal.opened();
@@ -156,8 +167,13 @@ function PlanAgents() {
   };
   // Key by part so moving a card keeps its owner, timers and disclosure.
   const parts: Record<PlanPart, () => JSX.Element> = {
-    loops: () => <Show when={s()?.agent === "claude" && online() && !subagentOpen()}>
-      <inspectorCards.loops jobs={jobs} available={!!s() && hasTerminal(s()!, detailsFromInspection(inspection()))} handoff={handoff} />
+    loops: () => <Show when={!subagentOpen()}>
+      <Show when={s()?.agent === "claude" && online()}>
+        <inspectorCards.loops jobs={jobs} available={!!s() && hasTerminal(s()!, detailsFromInspection(inspection()))} handoff={handoff} />
+      </Show>
+      <Show keyed when={s()?.agent === "codex" && !s()?.archiveId && s()?.key}>
+        {key => <inspectorCards.automations read={() => s()?.key === key ? sessionTasks(s()!, inspection(), activity.events()) : new Map()} visit={visitTask} />}
+      </Show>
     </Show>,
     main: () => <Card id="plan-main" title={tr("Main agent")} aside={<span class="accent">{s() ? captionText(s()!.caption) : tr("Not reported")}</span>}>
       <Row icon="activity" label={tr("status")}>{s() ? captionText(s()!.caption) : tr("Not reported")}</Row>

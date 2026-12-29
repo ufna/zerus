@@ -13,6 +13,10 @@ const CACHE_BYTES: u64 = 128 * 1024;
 // before deduplication, independently for body hydration and visible replies.
 const CANDIDATES: usize = 300;
 const RAW_BYTES: u64 = 4 * 1024 * 1024;
+// Recorded jobs have their own budget. They never evict a message or cause a
+// longer history scan when both ordinary message windows are already full.
+const JOBS: usize = 32;
+const JOB_BYTES: u64 = 512 * 1024;
 const MAX_GAPS: usize = 8;
 
 #[derive(Serialize, Deserialize)]
@@ -20,6 +24,8 @@ struct Hit {
     end: u64,
     len: u32,
     body: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    job: bool,
     digest: String,
 }
 
@@ -37,7 +43,14 @@ struct Index {
 
 pub(super) struct Page {
     pub(super) messages: Vec<Value>,
+    pub(super) automations: Vec<Value>,
     pub(super) window: Value,
+}
+
+#[derive(Default)]
+struct Projection {
+    messages: Vec<Value>,
+    automations: Vec<Value>,
 }
 
 pub(super) fn directory() -> Option<PathBuf> {
@@ -70,10 +83,18 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
-    fn messages(&self, bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
-        line_messages(self.agent, self.id, bytes)
-            .into_iter()
-            .filter(|m| own(m, self.since))
+    fn decode(&self, bytes: &[u8]) -> (Vec<Value>, Option<Value>) {
+        let Ok(event) = serde_json::from_slice::<Value>(bytes) else {
+            return Default::default();
+        };
+        if self.agent == "codex" && bytes.len() <= 64 * 1024 {
+            if let Some(task) = automation::snapshot(&event, self.id, self.since) {
+                return (vec![], Some(task));
+            }
+        }
+        let mut messages = event_messages(self.agent, self.id, &event);
+        messages.retain(|m| own(m, self.since));
+        (messages, None)
     }
 }
 
@@ -112,7 +133,7 @@ impl Index {
                 .iter()
                 .all(|gap| gap.start < gap.end && gap.end <= self.size)
             && self.gaps.windows(2).all(|pair| pair[0].end < pair[1].start)
-            && self.hits.len() <= 2 * CANDIDATES
+            && self.hits.len() <= 2 * CANDIDATES + JOBS
             && self.hits.iter().all(|h| {
                 h.end <= self.size
                     && h.end >= u64::from(h.len)
@@ -144,13 +165,14 @@ impl Index {
         self.hits.sort_unstable_by_key(|hit| hit.end);
         self.hits.dedup_by_key(|hit| hit.end);
         self.hits.reverse();
-        let mut counts = [0; 2];
-        let mut bytes = [0; 2];
+        let mut counts = [0; 3];
+        let mut bytes = [0; 3];
         self.hits.retain(|hit| {
-            let i = usize::from(hit.body);
+            let i = if hit.job { 2 } else { usize::from(hit.body) };
             counts[i] += 1;
             bytes[i] += u64::from(hit.len);
-            counts[i] <= CANDIDATES && bytes[i] <= RAW_BYTES
+            counts[i] <= [CANDIDATES, CANDIDATES, JOBS][i]
+                && bytes[i] <= [RAW_BYTES, RAW_BYTES, JOB_BYTES][i]
         });
         self.hits.reverse();
     }
@@ -190,11 +212,15 @@ impl Index {
             if pos <= lo {
                 continue;
             }
-            if let Some(message) = source.messages(&line).next() {
+            let (messages, job) = source.decode(&line);
+            if !messages.is_empty() || job.is_some() {
                 self.hits.push(Hit {
                     end: pos,
                     len: n as u32,
-                    body: message["type"] == "UserMessageBody",
+                    body: messages
+                        .first()
+                        .is_some_and(|m| m["type"] == "UserMessageBody"),
+                    job: job.is_some(),
                     digest: hash(&line),
                 });
                 if self.hits.len() > 4 * CANDIDATES {
@@ -210,7 +236,7 @@ impl Index {
         }
         // Older gaps cannot improve a full, contiguous suffix.
         let mut counts = [0; 2];
-        for hit in self.hits.iter().rev() {
+        for hit in self.hits.iter().rev().filter(|h| !h.job) {
             counts[usize::from(hit.body)] += 1;
             if counts.iter().all(|n| *n >= CANDIDATES) {
                 self.gaps.retain(|g| g.end >= hit.end);
@@ -220,13 +246,19 @@ impl Index {
         Ok(())
     }
 
-    fn project(&self, file: &mut File, source: &Source) -> Option<Vec<Value>> {
+    fn project(&self, file: &mut File, source: &Source) -> Option<Projection> {
         let mut rows: Vec<Value> = Vec::new();
+        let mut automations = Vec::new();
         let mut replies = std::collections::HashMap::<String, usize>::new();
         let mut budget = 2 * RAW_BYTES;
+        let mut job_budget = JOB_BYTES;
         for (i, hit) in self.hits.iter().enumerate() {
             let len = u64::from(hit.len);
-            budget = budget.checked_sub(len)?;
+            if hit.job {
+                job_budget = job_budget.checked_sub(len)?;
+            } else {
+                budget = budget.checked_sub(len)?;
+            }
             let start = hit.end - len;
             let prefix = usize::from(start > 0);
             let bytes = read_at(file, start.saturating_sub(1), len as usize + prefix).ok()?;
@@ -237,7 +269,14 @@ impl Index {
             {
                 return None;
             }
-            for mut message in source.messages(line) {
+            let (messages, job) = source.decode(line);
+            if job.is_some() != hit.job {
+                return None;
+            }
+            if let Some(task) = job {
+                automations.push(task);
+            }
+            for mut message in messages {
                 message["transcript_end"] = json!(hit.end);
                 if source.agent == "codex"
                     && i > 0
@@ -277,7 +316,14 @@ impl Index {
                 rows.push(message);
             }
         }
-        Some(rows)
+        // Most recent observation per ID, in transcript order, newest first.
+        let mut seen = std::collections::HashSet::new();
+        automations.reverse();
+        automations.retain(|row| seen.insert(string(row, "id").to_owned()));
+        Some(Projection {
+            messages: rows,
+            automations,
+        })
     }
 }
 
@@ -328,10 +374,11 @@ pub(super) fn page(
     );
     let fingerprint = hash(
         format!(
-            "{key}:{}:{}:{}",
+            "{key}:{}:{}:{}{}",
             identity.device,
             identity.inode,
-            hash(first)
+            hash(first),
+            if agent == "codex" { ":jobs-1" } else { "" }
         )
         .as_bytes(),
     );
@@ -349,7 +396,7 @@ pub(super) fn page(
             return Err("Activity index changed".into());
         }
     }
-    let (index, messages, changed) = loop {
+    let (index, projection, changed) = loop {
         let warm = existing.is_some();
         let mut index = existing.take().unwrap_or_else(|| Index {
             source: fingerprint.clone(),
@@ -368,7 +415,7 @@ pub(super) fn page(
             index.modified = modified;
         }
         if backfill.is_some() {
-            break (index, vec![], changed);
+            break (index, Projection::default(), changed);
         }
         if let Some(rows) = index.project(file, &source) {
             break (index, rows, changed);
@@ -399,7 +446,11 @@ pub(super) fn page(
         "unscanned_through":before,
         "pending":saved && before.is_some()
     });
-    Ok(Page { messages, window })
+    Ok(Page {
+        messages: projection.messages,
+        automations: projection.automations,
+        window,
+    })
 }
 
 /// Advance only the selected generation, without inspecting the session or
@@ -570,6 +621,83 @@ mod tests {
         assert_eq!(done.window["partial"], false);
         assert_eq!(done.messages, warm.messages);
         assert_eq!(cold.read().messages, warm.messages);
+    }
+
+    #[test]
+    fn codex_automation_snapshots_are_bounded_private_and_do_not_displace_messages() {
+        let f = Fixture::new();
+        let thread = &f.record["conversation_id"];
+        let job = |id: &str| {
+            json!({"type":"event_msg","payload":{
+            "type":"item_completed","thread_id":thread,"completed_at_ms":1750000000000_i64,
+            "item":{"type":"McpToolCall","server":"codex_apps","tool":"automations.create",
+            "status":"completed","arguments":{"prompt":"PRIVATE_ARGS"},
+            "result":{"isError":false,"structuredContent":{"isError":false,"structuredContent":{
+                "success":true,"automation_id":id,"automation":{"id":id,"title":"Review notes",
+                "prompt":"PRIVATE_PROMPT","is_enabled":true,"schedule_status":"active",
+                "schedule":"BEGIN:VEVENT\nDTSTART:20261230T100000\nEND:VEVENT",
+                "next_run_time":"2026-12-30T10:00:00+03:00"}}}}}}})
+        };
+        let one = job("Automation_one");
+        let append = |value: &Value| f.append(&(value.to_string() + "\n"));
+        for (pointer, value) in [
+            ("/payload/thread_id", json!("foreign")),
+            ("/payload/type", json!("item_started")),
+            ("/payload/item/server", json!("other")),
+            ("/payload/item/tool", json!("automations.peek")),
+            ("/payload/item/status", json!("failed")),
+            ("/payload/item/result/isError", json!(true)),
+            (
+                "/payload/item/result/structuredContent/isError",
+                json!(true),
+            ),
+            (
+                "/payload/item/result/structuredContent/structuredContent/automation_id",
+                json!("Automation_two"),
+            ),
+            (
+                "/payload/item/result/structuredContent/structuredContent/success",
+                json!(false),
+            ),
+        ] {
+            let mut bad = one.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            append(&bad);
+        }
+        assert!(f.read().automations.is_empty());
+        f.append(&reply("first", "Public reply"));
+        append(&one);
+        let page = f.read();
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.automations.len(), 1);
+        assert_eq!(page.automations[0]["status"], "scheduled");
+        assert_eq!(page.automations[0]["repeating"], false);
+        assert_eq!(page.automations[0]["next_ms"], 1798614000000_i64);
+        assert!(!page.automations[0].to_string().contains("PRIVATE"));
+        for n in 0..JOBS + 10 {
+            append(&job(&format!("Automation_{n}")));
+        }
+        let mut update = job("Automation_40");
+        let item = &mut update["payload"]["item"];
+        item["tool"] = json!("automations.update");
+        let task = &mut item["result"]["structuredContent"]["structuredContent"]["automation"];
+        task["schedule_status"] = json!("paused");
+        task["schedule"] = json!("BEGIN:VEVENT\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT");
+        task["is_enabled"] = json!(false);
+        append(&update);
+        let latest = f.read();
+        assert_eq!(latest.automations.len(), JOBS - 1);
+        assert_eq!(latest.automations[0]["status"], "paused");
+        assert_eq!(latest.automations[0]["repeating"], true);
+        assert_eq!(latest.messages, page.messages);
+        assert_eq!(latest.automations, f.read().automations);
+        for file in fs::read_dir(f.root.path().join("offsets")).unwrap() {
+            let data = fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!data.contains("Review notes") && !data.contains("Automation_"));
+        }
+        let mut inspection = json!({});
+        recent(&f.record, &mut inspection).unwrap();
+        assert_eq!(inspection["codex_automations"], json!(latest.automations));
     }
 
     #[test]

@@ -4802,6 +4802,23 @@ in-progress and completed items. Tool failures and Stop do not complete tasks.
 There are up to 100 items per list and 65 lists, with truncation disclosed.
 Old data shows **Last recorded**; unavailable history is not reconstructed.
 
+Codex replies can include a ChatGPT task. Activity shows a bell and a
+disclosure for the task ID. A successful native Automations create or update
+on the same thread can supply the title, scheduled time, recurrence and last
+recorded status. Times use the viewer's local UTC offset. Opening the card
+shows when the observation was made. Zerus never infers completion from a
+past date, polls the account, or changes the task. An unavailable observation
+leaves the ID accessible. Code examples and copied Markdown retain the source.
+
+**Plan & agents** groups recent references by ID under **ChatGPT tasks**.
+**Show message** jumps to the latest corresponding reply in the current
+Activity window. The inspector also shows recorded tasks whose reply has
+left that window. The existing **Scheduled tasks** position and visibility
+setting covers both ChatGPT tasks and Claude loops. This is a session view,
+not an account-wide task list. The local transcript index keeps positions
+and fingerprints for up to 32 recent successful calls within its scan window,
+with an independent 512 KiB read budget. It stores no prompts or task titles.
+
 Goals remain independent of turn state. Codex uses `goals_1.sqlite`, Claude uses
 `goal_status` in the exact transcript, and Kimi uses native `goal.create/update/clear`
 wire events. DeepSeek exposes its native phase and continuation permission.

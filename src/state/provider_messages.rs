@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 
+mod automation;
 mod index;
 pub(super) use index::backfill;
 
@@ -70,6 +71,7 @@ pub(super) fn first_line(file: &mut File, agent: &str, id: &str) -> Result<Vec<u
 
 /// The public messages one transcript line contributes: Claude's thinking and
 /// assistant replies of the exact conversation, never private reasoning.
+#[cfg(test)]
 fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
     let Ok(event) = serde_json::from_slice::<Value>(line) else {
         return vec![];
@@ -229,6 +231,9 @@ pub(super) fn recent(record: &Value, output: &mut Value) -> Result<(Vec<Value>, 
     let page = index::page(record, &mut file, &first, since, cache.as_deref(), None)?;
     if output.is_object() {
         output["provider_window"] = page.window;
+        if !page.automations.is_empty() {
+            output["codex_automations"] = Value::Array(page.automations);
+        }
     }
     let mut messages = page.messages;
     let mut unavailable = chain.unavailable;

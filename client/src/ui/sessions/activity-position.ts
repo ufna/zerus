@@ -7,6 +7,8 @@ import type { ActivityEvent } from "../../types";
 export interface ActivityPosition {
   following: boolean;
   exact?: boolean;
+  /** An in-window link can also target a provider reply without a journal seq. */
+  rowId?: string;
   anchors: readonly ReadingAnchor[];
   /** Read immediately before the visible row if it has left the new tail. */
   after?: number;
@@ -39,7 +41,8 @@ export function activityAnchorSeq(events: readonly ActivityEvent[], anchors: rea
 }
 
 /** External links never highlight a neighboring message. */
-export function exactActivityRow(events: readonly ActivityEvent[], rows: readonly string[], seq?: number) {
+export function exactActivityRow(events: readonly ActivityEvent[], rows: readonly string[], seq?: number, rowId?: string) {
+  if (rowId !== undefined) return rows.includes("item-" + rowId) ? "item-" + rowId : undefined;
   if (seq === undefined) return;
   const event = events.find(e => seqOf(e) === seq);
   if (!event) return;
