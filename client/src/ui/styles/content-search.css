@@ -6,7 +6,7 @@
 .content-search-list { flex: 1; min-height: 0; overflow: auto; margin-top: 0; }
 .content-search-row { position: absolute; inset: 0 0 auto; width: 100%; }
 .search-preview { display: contents; }
-.search-preview-body { white-space: pre-wrap; font: inherit; line-height: 1.6; overflow-wrap: anywhere; }
+.search-preview-body { white-space: pre-wrap; font: inherit; line-height: 1.6; overflow-wrap: anywhere; scroll-margin-top: 72px; }
 
 .search-pin, .search-filters, .search-filters button, .search-pin button, .search-partial {
   display: flex; align-items: center; gap: 4px; min-width: 0; font-size: var(--fs-xs);
@@ -39,6 +39,8 @@
 .search-index-task .row:first-child { font-size: var(--fs-sm); color: var(--z-color-text); }
 .search-index-task > .row:first-child > span:last-child { color: var(--z-color-accent); }
 .search-issues { font-size: var(--fs-xs); color: var(--z-color-muted); max-height: 84px; overflow-y: auto; }
-.search-navigation { flex: none; gap: 7px; color: var(--z-color-muted); font-size: var(--fs-sm); padding: 5px 0; border-bottom: 1px solid var(--z-color-divider); }
-.search-context { color: var(--z-color-text-2); white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; font-size: var(--fs-sm); }
-.search-context b { display: block; color: var(--z-color-muted); margin-bottom: 5px; }
+.search-navigation { position: sticky; top: 0; z-index: 2; background: var(--z-color-surface); flex: none; gap: 7px; color: var(--z-color-muted); font-size: var(--fs-sm); padding: 5px 0; border-bottom: 1px solid var(--z-color-divider); }
+.search-context { flex: none; padding: 6px 12px; color: var(--z-color-text-2); line-height: 1.5; border-inline-start: 2px solid var(--z-color-divider); }
+.search-context header { gap: 10px; font-size: var(--fs-sm); color: var(--activity-agent); margin-bottom: 3px; }
+.search-context.is-mine header { color: var(--activity-user); }
+.search-context > div { white-space: pre-wrap; overflow-wrap: anywhere; }

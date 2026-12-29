@@ -2483,9 +2483,19 @@ folders, branches and models immediately. From two characters, content search
 reads public Codex, Claude and Kimi messages and saved tool events on each host,
 and DeepSeek messages through a running native host ([DeepSeek](#deepseek)).
 Project, machine and state filters narrow these results. The all-sessions view
-includes archives. Expand a session group to see its matches. Results open the
-recorded message. **Back to latest activity** returns to the live timeline.
-Internal reasoning and system instructions are excluded.
+includes archives. Expand a session group to see its matches. Opening a result
+highlights the match and shows up to two public messages before it and two
+after it, with authors and times. The filter selects matches. The surrounding
+conversation can include both sides even under **Mine** or **Replies**.
+Choose **Hide context** to focus on the match and **Show context** to restore
+the excerpts. **Back to latest activity** returns to the live timeline.
+
+The desktop requests bounded excerpts from hosts advertising
+`content-search-context-v1` using `hgs search --indexed --query TEXT --context`.
+Each excerpt includes up to 1,024 characters. A partial history, a provider
+that returns only matches or a busy host can leave fewer neighbours available.
+On older hosts Zerus can show context when the loaded Activity contains a
+unique exact match. Internal reasoning and system instructions are excluded.
 
 Search stays available while the index updates. On supported computers,
 verified matches appear first. Zerus adds matches from a bounded scan of

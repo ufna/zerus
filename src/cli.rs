@@ -196,7 +196,7 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs [@host] settings <session> --json model and effort for this session (JSON stdin)
        hgs [@host] recovery get | set | action   automatic recovery policy (JSON stdin for writes)
        hgs [@host] search --query <text> [--limit N]   search saved session contents
-       hgs [@host] search --indexed --query <text> [--limit 1..100] [--cursor C] [--scope JSON]   content-search-query-v1 content-search-scope-v1
+       hgs [@host] search --indexed --query <text> [--limit 1..100] [--cursor C] [--scope JSON] [--context]   content-search-query-v1 content-search-scope-v1 content-search-context-v1
        hgs [@host] search --indexed --query <text> [--index-preview | --index-supplement]   content-search-progressive-v1
        hgs [@host] search --index-status | --index-resume | --index-step | --index-discover | --index-catchup   bounded index diagnostics (JSON stdin for step)
        hgs [@host] schedules {<session>|--session-id ID} [--json]   native DeepSeek Schedule tasks (JSON stdin changes)

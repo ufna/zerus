@@ -35,9 +35,24 @@ it("uses the exact loaded message for context and skips child, peer and tool rec
   const events = [{ type: "UserPromptSubmit", detail: "earlier" }, { type: "AgentMessage", agent_id: "child", detail: "foreign" },
     { type: "AgentMessage", message_id: "match", detail: "result" }, { type: "PostToolUse", detail: "tool" },
     { type: "UserPromptSubmit", origin: "peer_message", detail: "peer" }, { type: "UserPromptSubmit", detail: "later" }];
-  expect(searchContext(events, item)).toEqual({ before: { mine: true, text: "earlier" }, after: { mine: true, text: "later" } });
+  expect(searchContext(events, item)).toEqual({ before: [{ mine: true, text: "earlier" }], after: [{ mine: true, text: "later" }] });
   expect(searchContext(events.slice(3), item)).toBeUndefined();
   expect(searchContext([...events, events[2]], item)).toBeUndefined();
+});
+
+it("keeps verified history around an old excerpt even when Activity is empty", () => {
+  const context = { before: [{ mine: true, at: 1, text: "ask" }], after: [{ mine: false, at: 3, text: "answer" }] };
+  const item = { ...hit({ type: "AgentMessage", detail: "…result…" }, true), context };
+  expect(searchContext([], item)).toBe(context);
+  expect(searchContext([{ type: "AgentMessage", message_id: "m", detail: "different" }], item)).toBe(context);
+});
+
+it("limits the legacy Activity fallback to two messages per side in reading order", () => {
+  const events = ["one", "two", "three", "match", "four", "five", "six"]
+    .map((detail, i) => ({ type: "AgentMessage", detail, message_id: String(i), at: i }));
+  const context = searchContext(events, { ...hit(events[3]), message_id: "3" });
+  expect(context?.before.map(row => row.text)).toEqual(["two", "three"]);
+  expect(context?.after.map(row => row.text)).toEqual(["four", "five"]);
 });
 
 it("renders a sanitized tool result as a tool rather than an agent reply", () => {

@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 pub(in crate::state) struct Scope {
     pub filter: Filter,
     pub target: Option<Identity>,
+    /// Optional display data never changes matching or cursor identity.
+    #[serde(skip)]
+    pub context: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]

@@ -17,6 +17,36 @@ pub const INVALID: &str = "Invalid search response; update hgs on this machine."
 const MARKER: &str = "hgs [@host] search --query";
 const INDEX_MARKER: &str = "content-search-query-v1";
 
+/// Display-only data. Never forward a neighbour's event, native handles,
+/// attachment metadata or actions from a remote host to the renderer.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ContextRow {
+    mine: bool,
+    at: f64,
+    text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Context {
+    before: Vec<ContextRow>,
+    after: Vec<ContextRow>,
+}
+
+fn read_context<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Context>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    // Discard a malformed optional preview without hiding the match.
+    if ["before", "after"].iter().any(|side| value[*side].as_array().is_none_or(|rows| rows.len() > 2)) {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<Context>(value).ok().filter(|context| {
+        !(context.before.is_empty() && context.after.is_empty())
+            && context.before.iter().chain(&context.after).all(|row| {
+                (0.0..=8.64e12).contains(&row.at)
+                    && !row.text.trim().is_empty() && row.text.chars().count() <= 1025
+            })
+    }))
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Hit {
     pub name: String,
@@ -33,6 +63,8 @@ pub struct Hit {
     pub category: String,
     pub snippet: String,
     pub event: Value,
+    #[serde(default, deserialize_with = "read_context", skip_serializing_if = "Option::is_none")]
+    pub context: Option<Context>,
     #[serde(default)]
     pub content_truncated: bool,
     #[serde(default)]
@@ -170,11 +202,15 @@ fn decode_results(query: &str, value: Value) -> Result<Reply, ReadError> {
         reply.contents_unavailable |= fallback.contents_unavailable;
         let primary = std::mem::replace(&mut reply.results, fallback.results);
         for hit in primary {
-            if !reply
-                .results
-                .iter()
-                .any(|existing| same_hit(existing, &hit))
-            {
+            if let Some(fresh) = reply.results.iter_mut().find(|row| same_hit(row, &hit)) {
+                if fresh.context.is_none()
+                    && fresh.role == hit.role && fresh.at == hit.at
+                    && fresh.event["source"] == hit.event["source"]
+                    && fresh.event["detail"] == hit.event["detail"]
+                {
+                    fresh.context = hit.context;
+                }
+            } else {
                 reply.results.push(hit);
             }
         }
@@ -472,13 +508,20 @@ fn execute(
     })
 }
 
+struct Capabilities {
+    indexed: bool,
+    scoped: bool,
+    progressive: bool,
+    context: bool,
+}
+
 // Older hgs builds can interpret an unknown verb as a launch.
 fn capabilities(
     hgs: &Path,
     request: &Invocation,
     computer: &ComputerId,
     cancel: &AtomicBool,
-) -> Result<(bool, bool, bool), ReadError> {
+) -> Result<Capabilities, ReadError> {
     let mut help = request.clone();
     help.args.truncate(usize::from(!computer.is_local()));
     help.args.push("--help".into());
@@ -487,8 +530,12 @@ fn capabilities(
             code: 0, stdout, ..
         } if String::from_utf8_lossy(&stdout).contains(MARKER) => {
             let text = String::from_utf8_lossy(&stdout);
-            Ok((text.contains(INDEX_MARKER), text.contains(SCOPE_MARKER),
-                text.contains("content-search-progressive-v1")))
+            Ok(Capabilities {
+                indexed: text.contains(INDEX_MARKER),
+                scoped: text.contains(SCOPE_MARKER),
+                progressive: text.contains("content-search-progressive-v1"),
+                context: text.contains("content-search-context-v1"),
+            })
         }
         Exit::Code { code: 0, .. } => Err(ReadError::Unsupported),
         exit => {
@@ -505,7 +552,7 @@ pub fn index_status(
 ) -> Result<IndexStatus, ReadError> {
     let cancel = AtomicBool::new(false);
     let mut request = invocation(computer, "index")?;
-    if !capabilities(hgs, &request, computer, &cancel)?.1 {
+    if !capabilities(hgs, &request, computer, &cancel)?.scoped {
         return Err(ReadError::Unsupported);
     }
     request.args.truncate(usize::from(!computer.is_local()) + 1);
@@ -565,7 +612,7 @@ pub fn read_progressive(
 ) -> Result<Reply, ReadError> {
     let mut request = invocation(computer, query)?;
     let encoded = scope.map(Scope::encode).transpose()?;
-    let (indexed, scoped, progressive) = capabilities(hgs, &request, computer, cancel)?;
+    let Capabilities { indexed, scoped, progressive, context } = capabilities(hgs, &request, computer, cancel)?;
     if indexed {
         request
             .args
@@ -577,6 +624,9 @@ pub fn read_progressive(
         } else if scope.is_some_and(|s| s.target.is_some()) {
             return Err(ReadError::Unsupported);
         }
+    }
+    if context {
+        request.args.push("--context".into());
     }
     let staged = indexed && scoped && progressive && preview.is_some();
     if staged {
@@ -619,6 +669,23 @@ mod tests {
     use serde_json::json;
     fn hit() -> Value {
         json!({"name":"claude/demo/sample","run_id":"run-one","conversation_id":"conversation-one","archive_id":"","message_id":"m1","at":10,"role":"assistant","snippet":"needle","event":{"type":"AgentMessage","detail":"needle","attachments":[{"unsafe":"ignored"}]}})
+    }
+    #[test]
+    fn neighbours_are_optional_bounded_text_only_and_stay_with_the_exact_hit() {
+        let mut old = hit();
+        old["context"] = json!({"before":[{"mine":true,"at":2,"text":"question","action":"private"}],"after":[]});
+        let reply = decode("needle", indexed(vec![old.clone()], json!({"query":"needle","results":[hit()]}))).unwrap();
+        assert_eq!(json!(reply.results[0].context), json!({"before":[{"mine":true,"at":2.0,"text":"question"}],"after":[]}));
+        let mut revised = hit();
+        revised["event"]["detail"] = json!("edited needle");
+        let reply = decode("needle", indexed(vec![old.clone()], json!({"query":"needle","results":[revised]}))).unwrap();
+        assert!(reply.results[0].context.is_none());
+        for bad in [json!([{"mine":false,"at":2,"text":"x".repeat(1026)}]),
+            json!([{}, {}, {}]), json!([{"type":"PreToolUse","detail":"tool"}])] {
+            old["context"]["after"] = bad;
+            let reply = decode("needle", indexed(vec![old.clone()], Value::Null)).unwrap();
+            assert!(reply.results[0].context.is_none());
+        }
     }
     #[test]
     fn exact_qt_argv_and_timeouts_validate_before_a_child_can_start() {

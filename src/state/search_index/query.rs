@@ -4,6 +4,8 @@ use super::*;
 use regex::RegexBuilder;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod context;
+
 const QUERY_ABI: &str = "content-search-query-v1";
 const CANDIDATE_BUDGET: usize = 512;
 const INDEX_REPLY_BYTES: usize = 2 << 20;
@@ -76,13 +78,25 @@ fn bounded_fallback(query: &str, limit: usize, maps: bool, scope: &search::Scope
         return Err("Invalid legacy search response".into());
     };
     let mut bytes = 2;
+    let mut contexts = Vec::new();
+    if scope.context {
+        contexts.extend(results.iter_mut().map(|hit| hit.as_object_mut().and_then(|row| row.remove("context"))));
+    }
     let keep = results
         .iter()
         .take_while(|hit| {
-            bytes += serde_json::to_vec(hit).map_or(FALLBACK_REPLY_BYTES + 1, |v| v.len() + 1);
-            bytes <= FALLBACK_REPLY_BYTES
+            let size = serde_json::to_vec(hit).map_or(FALLBACK_REPLY_BYTES + 1, |v| v.len() + 1);
+            if bytes + size > FALLBACK_REPLY_BYTES { return false; }
+            bytes += size;
+            true
         })
         .count();
+    for (hit, context) in results.iter_mut().take(keep).zip(contexts) {
+        if let Some(context) = context {
+            hit["context"] = context;
+            search::context::fit(hit, &mut bytes, FALLBACK_REPLY_BYTES);
+        }
+    }
     if keep < results.len() {
         results.truncate(keep);
         reply["truncated"] = json!(true);
@@ -143,6 +157,10 @@ impl Store {
                 .start_cursor(query, limit)
                 .map_err(|e| e.to_string())?,
         });
+        let upper = if scope.context {
+            self.index.connection().query_row("SELECT COALESCE(MAX(id),0) FROM messages", [], |r| r.get(0)).unwrap_or(0)
+        } else { 0 };
+        let mut sources = Vec::new();
         let mut results = Vec::new();
         let mut activity = Vec::new();
         let mut scan = *budget;
@@ -244,7 +262,7 @@ impl Store {
             }) {
                 continue;
             }
-            let proof = activity::Candidate::new(results.len(), key, &before, &hit);
+            let proof = activity::Candidate::new(results.len(), key.clone(), &before, &hit);
             let Some(mut hit) = search::indexed_hit(pattern.clone(), hit, record) else {
                 continue;
             };
@@ -266,9 +284,11 @@ impl Store {
                 }
                 activity.push(proof);
             }
+            sources.push(key);
             results.push(hit);
         }
-        let proof = match self.prove_activity(&activity, &verified, budget, &mut progress, cancel) {
+        let proof = match self.prove_activity(&activity, &verified, budget, &mut progress, cancel,
+            scope.context.then_some(&mut results[..])) {
             Ok(proof) => proof,
             Err(error) if matches!(error, activity_pages::ReadError::Paused | activity_pages::ReadError::Revoked)
                 || cancel.load(Ordering::Relaxed) || Instant::now() >= budget.deadline => {
@@ -299,6 +319,27 @@ impl Store {
                     Ok(())
                 })?;
             }
+        }
+        if scope.context {
+            let mut reads = search::context::Reads {
+                bytes: budget.bytes.saturating_sub(progress.bytes),
+                records: budget.records.saturating_sub(progress.records),
+                deadline: budget.deadline,
+            };
+            let db = self.index.connection();
+            if let Ok(tx) = db.unchecked_transaction() {
+                for (key, hit) in sources.iter().zip(&mut results) {
+                    if !reads.available() || cancel.load(Ordering::Relaxed) { break; }
+                    if let Ok(window) = context::transcript(&tx, key, extensions.get(key), hit, &mut reads, upper) {
+                        window.attach(hit);
+                    }
+                }
+            }
+            for hit in &mut results {
+                search::context::fit(hit, &mut bytes, INDEX_REPLY_BYTES);
+            }
+            progress.bytes = budget.bytes - reads.bytes;
+            progress.records = budget.records - reads.records;
         }
         let mut gaps = std::collections::BTreeSet::new();
         for candidate in activity.into_iter().rev() {

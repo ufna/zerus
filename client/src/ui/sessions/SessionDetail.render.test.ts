@@ -19,6 +19,8 @@ vi.mock("../../i18n", async (original) => {
 vi.mock("@tauri-apps/api/core", async (original) => {
   const core = await original<typeof import("@tauri-apps/api/core")>();
   return { ...core, convertFileSrc: (path: string, protocol = "asset") => `${protocol}://localhost/${path}`, invoke: (command: string, args?: Record<string, unknown>) => {
+    // Background index maintenance is independent of the composer's IPC.
+    if (command === "content_search_index") return Promise.reject(new Error("No replay index"));
     if (transport.composer) return Promise.resolve(transport.composer(command, args));
     if (transport.enablesTeams && (command === "teams_hidden" || command === "teams_follow")) return Promise.resolve(undefined);
     return core.invoke(command, args);
@@ -2530,6 +2532,32 @@ describe("a shown tool search hit (zerus-tso9j, zerus-2r73y)", () => {
     return () => host.querySelector(".search-preview .act-tool-detail");
   };
   afterEach(() => clearSearchPreview());
+
+  it("shows saved conversation context around only the selected hit, even outside loaded Activity", async () => {
+    const row = fixtureRow();
+    const key = await open(row);
+    const preview = { key, run: row.run_id!, conversation: row.conversation_id!, query: "needle" };
+    const hit = { ...toolHit(row, "saved needle"), context: {
+      before: [{ mine: false, at: 1_793_000_000, text: "prior needle" }, { mine: true, at: 1_793_000_123, text: "my request" }],
+      after: [{ mine: false, at: 1_793_000_423, text: "reply after" }],
+    } };
+    setSearchPreview({ ...preview, hit }); await flush();
+    const context = () => [...host.querySelectorAll(".search-context")];
+    expect(context().map(node => node.querySelector("b")!.textContent)).toEqual(["Agent reply", "My message", "Agent reply"]);
+    expect(context()[1].querySelector(".act-time")!.textContent).toBeTruthy();
+    expect(host.querySelector(".search-preview")!.textContent).toMatch(/prior needle.*my request.*saved needle.*reply after/s);
+    expect(host.querySelectorAll(".search-preview mark")).toHaveLength(1);
+    const toggle = () => host.querySelector<HTMLButtonElement>(".search-navigation button[aria-expanded]")!;
+    expect(toggle().textContent).toBe("Hide context");
+    toggle().click(); await flush();
+    expect(context()).toHaveLength(0);
+    expect(toggle().textContent).toBe("Show context");
+    toggle().click(); await flush();
+    expect(context()).toHaveLength(3);
+    setSearchPreview({ ...preview, hit: { ...toolHit(row, "another needle"), message_id: "other" } }); await flush();
+    expect(context()).toHaveLength(0);
+    expect(toggle()).toBeNull();
+  });
 
   it("keeps all four Activity buttons mounted when returning from search to the live end", async () => {
     const row = fixtureRow();

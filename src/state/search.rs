@@ -11,6 +11,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::time::Duration;
 
+pub(super) mod context;
 mod history;
 mod skip;
 mod scope;
@@ -33,12 +34,18 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     let mut limit = 80;
     let mut indexed = false;
     let mut phase = None;
+    let mut context = false;
     let mut scope = None;
     let mut cursor = None;
     let mut index = 0;
     while index < args.len() {
         if matches!(args[index].as_str(), "--index-preview" | "--index-supplement") && phase.is_none() {
             phase = Some(args[index].as_str());
+            index += 1;
+            continue;
+        }
+        if args[index] == "--context" && !context {
+            context = true;
             index += 1;
             continue;
         }
@@ -72,7 +79,8 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if phase.is_none() && search_index::request_worker(&root()) && cursor.is_none() {
         search_index::wait_small(&root());
     }
-    let scope = scope.unwrap_or_default();
+    let mut scope = scope.unwrap_or_default();
+    scope.context = context;
     let value = if indexed {
         search_index::indexed(query, limit, cursor, &scope, phase)?
     } else {
@@ -98,7 +106,7 @@ pub(super) fn legacy(query: &str, limit: usize, maps: bool, scope: &Scope) -> Re
         limit,
         MAX_TOTAL_BYTES.saturating_sub((sources.bytes + sources.metadata_io) as u64),
         &mut cache,
-        scope.filter,
+        scope,
     )?;
     if !sources.complete {
         reply["truncated"] = json!(true);
@@ -239,7 +247,7 @@ impl Search {
         Some(id)
     }
 
-    fn transcript(&mut self, record: &Value, path: &Path, cache: &mut skip::Cache) {
+    fn transcript(&mut self, record: &Value, path: &Path, cache: &mut skip::Cache, context: bool) {
         if self.bytes_left == 0 {
             self.truncated = true;
             return;
@@ -285,6 +293,7 @@ impl Search {
                 && string(hit, "archive_id") == string(record, "archive_id")
         };
         let mut matched = BTreeSet::new();
+        let mut window = context::Stream::default();
         loop {
             let start = if let Some(plan) = &mut plan {
                 match plan.skip(&mut reader) {
@@ -332,13 +341,21 @@ impl Search {
                         let id = string(&event, "message_id");
                         // Match the indexed provider ID bound.
                         let track = indexed && (1..=512).contains(&id.len());
+                        if context && track {
+                            window.revise(id);
+                        }
                         if track && matched.remove(id) {
                             self.results.retain(|hit| {
                                 hit["message_id"] != id || hit["source"] != event["source"]
                                     || !same_target(hit)
                             });
                         }
-                        if let Some(id) = self.accept(record, event, role).filter(|_| track) {
+                        let neighbour = context.then(|| context::Row::from_event(&event, role)).flatten();
+                        let accepted = self.accept(record, event, role);
+                        if context {
+                            window.observe(neighbour, accepted.as_deref(), &self.results, same_target);
+                        }
+                        if let Some(id) = accepted.filter(|_| track) {
                             matched.insert(id);
                             // Keep only IDs that can still affect this page.
                             if matched.len() > self.limit * 2 {
@@ -362,6 +379,7 @@ impl Search {
                 plan.ignore(start, &reader);
             }
         }
+        window.finish(&mut self.results, same_target);
         if plan.is_some_and(|plan| !cache.finish(plan, reader.get_ref().get_ref())) {
             self.results.retain(|hit| !same_target(hit));
             self.unavailable(record);
@@ -406,7 +424,7 @@ impl Search {
 
 #[cfg(test)]
 fn search(directory: &Path, bindings: Vec<Value>, query: &str, limit: usize) -> Result<Value> {
-    search_with_bytes(directory, bindings, query, limit, MAX_TOTAL_BYTES, &mut skip::Cache::default(), Filter::All)
+    search_with_bytes(directory, bindings, query, limit, MAX_TOTAL_BYTES, &mut skip::Cache::default(), &Scope::default())
 }
 
 fn search_with_bytes(
@@ -416,14 +434,14 @@ fn search_with_bytes(
     limit: usize,
     bytes: u64,
     cache: &mut skip::Cache,
-    filter: Filter,
+    scope: &Scope,
 ) -> Result<Value> {
     let pattern = RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
         .build()
         .map_err(|error| error.to_string())?;
     let mut search = Search {
-        filter, pattern,
+        filter: scope.filter, pattern,
         results: Vec::new(),
         limit,
         bytes_left: bytes,
@@ -454,7 +472,7 @@ fn search_with_bytes(
             match questions::wire_paths(record) {
                 Ok(paths) if !paths.is_empty() => {
                     for path in paths {
-                        search.transcript(record, &path, cache);
+                        search.transcript(record, &path, cache, scope.context);
                     }
                 }
                 _ => search.unavailable(record),
@@ -464,7 +482,7 @@ fn search_with_bytes(
             if transcript.is_empty() {
                 search.unavailable(record);
             } else {
-                search.transcript(record, Path::new(transcript), cache);
+                search.transcript(record, Path::new(transcript), cache, scope.context);
             }
         }
         let available = match &mut journal {
@@ -510,6 +528,9 @@ fn search_with_bytes(
                 role,
             );
         }
+    }
+    if let (true, Ok(Some(reader))) = (scope.context, journal) {
+        context::journal_windows(&reader, &bindings, &mut search);
     }
     search.truncated |= enrich_archive_results(&mut search.results);
     Ok(
@@ -868,6 +889,61 @@ mod tests {
             output.push(b'\n');
         }
         std::fs::write(path, output).unwrap();
+    }
+
+    #[test]
+    fn transcript_context_is_public_local_to_the_match_and_independent_of_the_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("history.jsonl");
+        let row = |id: &str, kind: &str, body: &str| json!({"type":"event_msg","timestamp":2,
+            "payload":{"type":kind,"id":id,"message":body}});
+        let mut rows = vec![
+            row("1","user_message","prompt"), row("2","agent_message","old answer"),
+            row("3","user_message","<zerus-message>private envelope"),
+            row("4","agent_message","needle"), row("5","agent_message","needle"),
+            row("6","user_message","# AGENTS.md instructions hidden"),
+            row("7","user_message","follow up"), row("8","agent_message",&"🙂".repeat(1500)),
+            row("2","agent_message","correction"),
+        ];
+        rows.extend((0..200).map(|i| row(&format!("later-{i}"), "agent_message", "later")));
+        json_lines(&path, &rows);
+        let scope = Scope { filter: Filter::Reply, context: true, target: None };
+        let reply = search_with_bytes(temp.path(), vec![record(&path)], "needle", 5,
+            MAX_TOTAL_BYTES, &mut skip::Cache::default(), &scope).unwrap();
+        assert_eq!(reply["results"].as_array().unwrap().len(), 1);
+        let context = &reply["results"][0]["context"];
+        assert_eq!(context["before"], json!([{"mine":true,"at":2.0,"text":"prompt"}]));
+        assert_eq!(context["after"][0]["text"], "follow up");
+        assert_eq!(context["after"][1]["text"], "🙂".repeat(1024) + "…");
+        assert!(search(temp.path(), vec![record(&path)], "needle", 5).unwrap()["results"][0].get("context").is_none());
+    }
+
+    #[test]
+    fn journal_context_uses_exact_sequence_and_skips_non_chat_and_foreign_events() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Connection::open(temp.path().join("events.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+            CREATE INDEX events_session ON events(name,conversation,seq);").unwrap();
+        for (conversation, payload) in [
+            ("earlier",json!({"type":"UserPromptSubmit","detail":"before"})),
+            ("other",json!({"type":"AgentMessage","detail":"wrong conversation"})),
+            ("earlier",json!({"type":"PostToolUse","detail":"needle","tool":"Read"})),
+            ("earlier",json!({"type":"AgentMessage","detail":"child","agent_id":"child"})),
+            ("earlier",json!({"type":"AgentMessage","detail":"hidden","display":"private"})),
+            ("earlier",json!({"type":"Stop","detail":"after","attachments":["private"]})),
+            ("conversation",json!({"type":"Stop","detail":"post-clear"})),
+        ] {
+            db.execute("INSERT INTO events(name,conversation,payload) VALUES('codex/docs',?,?)",
+                rusqlite::params![conversation,payload.to_string()]).unwrap();
+        }
+        let scope = Scope { context:true, ..Scope::default() };
+        let mut binding = record(&temp.path().join("unused"));
+        binding["cleared_conversations"] = json!(["earlier"]);
+        let reply = search_with_bytes(temp.path(), vec![binding], "needle", 5,
+            MAX_TOTAL_BYTES, &mut skip::Cache::default(), &scope).unwrap();
+        assert_eq!(reply["results"][0]["context"], json!({
+            "before":[{"mine":true,"at":0.0,"text":"before"}],
+            "after":[{"mine":false,"at":0.0,"text":"after"}]}));
     }
 
     #[test]
