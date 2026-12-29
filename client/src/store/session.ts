@@ -1,8 +1,9 @@
 import { priorities } from "./catalogStart";
 import { desktopService } from "./desktopService";
 import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
-import { activityPort, composerTab, inspectSubagentActivity, processesFollow, processesShown } from "../bridge";
-import { applyBatch, catalog, computerConnected, computerFresh, computerOffline, onReplaced, orderedRows, setDraftKeys } from "./catalog";
+import { activityPort, composerTab, inTauri, inspectSubagentActivity, processesFollow, processesShown } from "../bridge";
+import { applyBatch, catalog, computerConnected, computerFresh, computerOffline, onReplaced, orderedRows, rowId, setDraftKeys } from "./catalog";
+import { localHistoryChanged } from "./searchIndex";
 import { delivering, liveDraftKey } from "./draftKeys";
 import { composer, draftKey } from "./composer";
 import { sessionModels, bindModelNotice } from "./sessionModels";
@@ -85,6 +86,10 @@ function receiveDrafts(b: Batch) {
 
 /** Applies one batch from the bridge: its rows and their grouping are one reactive update. */
 export function receive(b: Batch) {
+  if (inTauri() && (b.replaces.some((r) => !r.computer) || b.removes.some((r) => !r.computer)
+    || b.activity.some((a) => !a.computer && a.kind === "event")
+    || b.upserts.some((r) => !r.computer && (r.row.updated_at ?? undefined) !== catalog.rows[rowId("", r.key)]?.updatedAt)))
+    localHistoryChanged();
   priorities.apply(b);
   batch(() => {
     if (b.desktop_service) desktopService.apply(b.desktop_service);

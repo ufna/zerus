@@ -1,7 +1,7 @@
 import { searchFilter, searchMetadata, searchPin } from "./searchScope";
 import { monitorIndex, searchMachines } from "./searchIndex";
 import { batch, createEffect, createMemo, createRoot, createSignal, on } from "solid-js";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { inTauri } from "../bridge";
 import { catalog, computerFresh, orderedRows } from "./catalog";
 import { archive, archivedSession, fleet } from "./archive";
@@ -40,10 +40,12 @@ export { identityMatches, metadataMatches } from "./content-search-model";
 
 export const { contentSearch, searchItems, searchStatus, searchSummary, expandCalls, toggleGroup, activateSearchItem, searchCursor, setSearchCursor } = createRoot(() => {
   const contentSearch = createContentSearch({
-    async read(computer, query, generation, scope) {
+    async read(computer, query, generation, scope, publish) {
       if (!inTauri()) throw new Error(tr("Contents search needs the desktop app."));
+      const preview = new Channel<SearchReply>();
+      preview.onmessage = publish;
       try {
-        return await invoke<SearchReply>("content_search", { computer, query, generation, scope });
+        return await invoke<SearchReply>("content_search", { computer, query, generation, scope, preview });
       } finally {
         const name = hosts().find((host) => host.computer === computer)?.machine;
         if (name !== undefined) monitorIndex(computer, name);

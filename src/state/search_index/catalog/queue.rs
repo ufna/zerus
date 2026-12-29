@@ -80,9 +80,17 @@ impl Store {
     fn capacity_replay_page(&self) -> rusqlite::Result<bool> {
         let db = self.index.connection();
         let tx = db.unchecked_transaction()?;
-        let after: String = tx.query_row(
+        let replay: String = tx.query_row(
             "SELECT value FROM meta WHERE key='capacity_replay'", [], |r| r.get(0),
         )?;
+        let repair = replay == "done";
+        let (marker, after) = if repair {
+            ("tail_repair_v1", tx.query_row(
+                "SELECT value FROM meta WHERE key='tail_repair_v1'", [], |r| r.get(0),
+            )?)
+        } else {
+            ("capacity_replay", replay)
+        };
         if after == "done" {
             return Ok(false);
         }
@@ -90,20 +98,36 @@ impl Store {
             "SELECT source FROM input_cursors WHERE source>? ORDER BY source LIMIT 32",
         )?.query_map([&after], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if after.is_empty() {
+        if !repair && after.is_empty() {
             // New evictions after this transaction must remain visible.
             tx.execute("UPDATE totals SET evicted=0,catalog_ready=0 WHERE id=1", [])?;
+            tx.execute("UPDATE meta SET value='done' WHERE key='tail_repair_v1'", [])?;
         }
         for key in &keys {
-            tx.execute("UPDATE input_cursors SET cursor=json_set(cursor,
-                '$.chunk_version',0,'$.incomplete',json('true'),'$.seq',0) WHERE source=?", [key])?;
-            tx.execute("DELETE FROM activity_heads WHERE source=?", [key])?;
+            if repair {
+                // Resume at the original verified boundary, including the
+                // skip flag. Never reactivate a retired or missing source.
+                let affected: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM input_cursors c JOIN sources s ON s.id=c.source
+                     WHERE c.source=? AND s.active=1 AND s.unavailable=1
+                     AND json_extract(cursor,'$.incomplete')=1
+                     AND json_extract(cursor,'$.offset') < json_extract(cursor,'$.stamp.len'))",
+                    [key], |r| r.get(0),
+                )?;
+                if !affected {
+                    continue;
+                }
+            } else {
+                tx.execute("UPDATE input_cursors SET cursor=json_set(cursor,
+                    '$.chunk_version',0,'$.incomplete',json('true'),'$.seq',0) WHERE source=?", [key])?;
+                tx.execute("DELETE FROM activity_heads WHERE source=?", [key])?;
+            }
             tx.execute("UPDATE sources SET complete=0,unavailable=0 WHERE id=? AND active=1", [key])?;
             tx.execute("UPDATE catalog_queue SET done=0,fallback=1 WHERE id IN
                 (SELECT id FROM catalog_queue INDEXED BY catalog_source WHERE source=? ORDER BY id LIMIT 16)", [key])?;
         }
         let next = if keys.len() == 32 { &keys[31] } else { "done" };
-        tx.execute("UPDATE meta SET value=? WHERE key='capacity_replay'", [next])?;
+        tx.execute("UPDATE meta SET value=? WHERE key=?", [next, marker])?;
         tx.commit()?;
         Ok(next != "done")
     }

@@ -17,13 +17,19 @@ enum SourceProof {
     Unavailable,
 }
 
-pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>, scope: &search::Scope) -> Result<Value> {
+pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>, scope: &search::Scope, phase: Option<&str>) -> Result<Value> {
     if query.chars().count() < 2 || !(1..=100).contains(&limit) {
         return Err("Indexed search requires 2..256 characters and a limit of 1..100".into());
     }
     let prefix = scope.cursor_prefix()?;
     let cursor = cursor.map(|c| c.strip_prefix(&prefix).ok_or("Search scope changed")).transpose()?;
-    lower_own_priority();
+    let preview = phase == Some("--index-preview");
+    if !preview {
+        lower_own_priority();
+    }
+    if phase == Some("--index-supplement") {
+        return bounded_fallback(query, limit, true, scope);
+    }
     let state = root();
     let mut store = match Store::open(&state.join("content-search-v1")) {
         Ok(store) => store,
@@ -31,8 +37,8 @@ pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>, sc
         Err(_) => return Err("Search index unavailable; start a new search".into()),
     };
     let cancel = AtomicBool::new(false);
-    // One independently owned worker advances discovery and ingestion after
-    // this request ends. A cursor never changes its insertion high-water.
+    // Let the first paint use verified hits even while history is changing.
+    // The desktop requests the same bounded fresh scan separately.
     let budget = Budget {
         files: 128,
         directory_entries: 2000,
@@ -54,7 +60,11 @@ pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>, sc
         || (cursor.is_none() && !prefix.is_empty() && !reply["next_cursor"].is_null())
         || scope.target.is_some()
     {
-        reply["fallback"] = bounded_fallback(query, limit, true, scope)?;
+        if preview {
+            reply["supplement"] = json!(true);
+        } else {
+            reply["fallback"] = bounded_fallback(query, limit, true, scope)?;
+        }
         reply["truncated"] = json!(true);
     }
     Ok(reply)

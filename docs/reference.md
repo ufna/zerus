@@ -2487,19 +2487,21 @@ includes archives. Expand a session group to see its matches. Results open the
 recorded message. **Back to latest activity** returns to the live timeline.
 Internal reasoning and system instructions are excluded.
 
-Open **Search index** in the bottom bar to check each computer separately.
-It shows the current phase, files remaining, elapsed time and unavailable
-histories. An estimate appears once the remaining size and processing rate
-are known. Each pass runs for up to two minutes. If work remains, choose
-**Continue indexing** or run another search to resume. **Partial results**
-opens the same details.
+Search stays available while the index updates. On supported computers,
+verified matches appear first. Zerus adds matches from a bounded scan of
+fresh history as they arrive. Open **Partial results** to check each
+computer's progress, remaining files and unavailable histories. A zero
+count during catch-up applies only to the searched subset.
 
-The local search cache grows on demand up to 1 GiB per state directory.
-The host can report that it is indexing, has evicted older entries at capacity,
-has partial history or cannot open the index. The latest search starts a
-bounded background catch-up if one is needed. A previously full 64 MiB cache
-can recover in place over several searches. During catch-up a zero count
-applies only to the searched subset. Eviction affects searchable copies only.
+The desktop batches local history changes and updates the index quietly.
+Each pass runs for up to two minutes. Pending passes continue automatically
+while progress is measurable. **Continue indexing** requests a manual pass
+and shows its progress in the bottom bar.
+
+The search cache grows on demand from a 1 GiB budget up to 4 GiB per state
+directory, depending on free space. Existing caches stay readable if free
+space falls. At capacity, eviction affects searchable copies only. A larger
+budget lets Zerus recover previously evicted entries in the background.
 See the [index limits and recovery protocol](../crates/content-search/README.md).
 
 The unindexed `hgs search --query TEXT` scan and the indexed search's fallback

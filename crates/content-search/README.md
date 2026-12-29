@@ -201,10 +201,15 @@ the source adapter may later add overlapping fragments with exact original
 message identities. An unconsumed source cursor or skipped text never establishes
 complete coverage.
 The caller supplies cancellation, monotonic deadline, byte/file/row budgets and
-idle CPU/I/O priority. Indexing runs only on demand with bounded catch-up; the
-future G1 owner may call the same component without adding another daemon.
+idle CPU/I/O priority. The desktop coalesces local history changes and requests
+finite catch-up passes through the same single worker as the CLI. A pass with
+no measurable progress does not authorize an endless retry.
 
-The database grows on demand up to a hard 1 GiB page cap per state directory.
+The database grows on demand. The adapter starts with a 1 GiB page cap per
+state directory and adds 1 GiB for each 16 GiB free, up to 4 GiB total.
+Reopening with less free space preserves the existing file size as a floor.
+The first expansion of a previously evicted cache reuses the bounded replay
+protocol. An ordinary later eviction does not trigger a replay loop.
 Normal writes stop 8 MiB below this ceiling so the next startup migration can
 allocate pages. Before a worker slice, less than 4 MiB of headroom under the
 normal limit triggers a separate, bounded eviction step. A query opening an
@@ -228,6 +233,12 @@ The old transcript stamp and offset survive until the existing source check
 permits a rewind. Each page commits with its resume key. Ordinary evictions
 at the new cap never start a replay loop. The switch to compact storage
 rearms replay once if the previous format already evicted documents.
+
+An oversized transcript record limits coverage. The worker keeps consuming
+the source until it reaches the end, including normal records after a skipped
+line. A one-time repair pages through 32 cursors per transaction to requeue
+active, unavailable histories left incomplete before EOF. It preserves file
+identity, the offset and the skip flag for verification before reading.
 
 ### Compact postings and online conversion
 
@@ -300,9 +311,18 @@ invalidate a continuation. Omitting scope preserves all-activity search.
 The candidate, proof and reply budgets still apply. Categories are display
 metadata and provide no sender authentication or permissions.
 
+The help marker `content-search-progressive-v1` allows the desktop to split
+an indexed first page into `--index-preview` and `--index-supplement`.
+The preview returns verified matches without waiting for a worker. When
+`supplement` is true the client requests the same bounded fresh scan with the
+same query and scope. The client merges both channels with the normal overlap
+checks. Both reads share one cancellation permit and the renderer replaces
+only that computer's preview in the current generation. Older peers keep
+the combined query. Neither phase starts a worker.
+
 `hgs search --index-status` returns the last pass and current worker state.
 A lock probe distinguishes a running pass from a stale report. The optional
 remaining byte count covers at most 500 pending paths with known cursor
-lengths. No request walks history files for an estimate. A search or
+lengths. No request walks history files for an estimate. A combined search or
 `hgs search --index-resume` requests another normal finite pass. Completion
 does not establish that unavailable or evicted sources are searchable.

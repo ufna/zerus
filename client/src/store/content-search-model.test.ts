@@ -8,10 +8,10 @@ const host = (n: number, online = true) => ({ computer: `host-${n}`, machine: `m
 const hit = (id: string): SearchHit => ({ name: "claude/demo/sample", run_id: "run-one", conversation_id: "conversation-one", archive_id: "", message_id: id, at: 10, role: "assistant", snippet: "needle", event: { type: "AgentMessage", detail: "needle" }, content_truncated: false, session: null, group: "" });
 function fixture() {
   vi.useFakeTimers();
-  const calls: { computer: string; query: string; generation: number; resolve(reply: SearchReply): void; reject(error: string): void }[] = [];
+  const calls: { computer: string; query: string; generation: number; preview(reply: SearchReply): void; resolve(reply: SearchReply): void; reject(error: string): void }[] = [];
   const cancelled: number[] = [];
   const search = createContentSearch({ firstGeneration: 1, cancel: (token) => cancelled.push(token),
-    read: (computer, query, generation) => new Promise((resolve, reject) => calls.push({ computer, query, generation, resolve, reject })) });
+    read: (computer, query, generation, _, preview) => new Promise((resolve, reject) => calls.push({ computer, query, generation, preview, resolve, reject })) });
   const answer = (index: number, results: SearchHit[] = [hit(String(index))], extra = {}) => calls[index].resolve({ query: calls[index].query, results, truncated: false, unavailable_sessions: 0, ...extra });
   return { search, calls, cancelled, answer };
 }
@@ -72,6 +72,37 @@ describe("bounded public-content search", () => {
     expect(rows.map((r) => [r.id, r.matched])).toEqual([["metadata:k", "Run ID: run-one"], ["k\nm1", "Run ID: run-one"]]);
     expect(searchTooltip(rows[1])).toBe("claude/demo/sample\nDemo\nworkstation\nSession ID: conversation-one\nRun ID: run-one\nneedle");
     expect(searchTooltip({ session: row, matched: "Child session ID: child-one" })).toBe("claude/demo/sample\nDemo\nworkstation\nSession ID: conversation-one\nRun ID: run-one\nChild session ID: child-one");
+  });
+  it("publishes indexed hits immediately and replaces only the matching preview", async () => {
+    const f = fixture(), hosts = [{ ...host(0), computer: "" }, host(1)];
+    const preview = (i: number, id: string) => f.calls[i].preview({
+      query: f.calls[i].query, results: [hit(id)], truncated: true, unavailable_sessions: 1,
+    });
+    const ids = () => f.search.hits().map((h) => h.hit.message_id);
+    f.search.configure("before", hosts, true);
+    await vi.advanceTimersByTimeAsync(350);
+    preview(0, "early");
+    f.answer(1, [hit("remote")]); await tick();
+    expect(ids()).toEqual(["early", "remote"]);
+    expect(f.search.busy()).toBe(true);
+    f.answer(0, [hit("fresh"), hit("early")]); await tick();
+    preview(0, "late");
+    expect(ids()).toEqual(["fresh", "early", "remote"]);
+    expect(f.search.errors()).toEqual([]);
+    expect(f.search.limited()).toBe(false);
+    f.search.configure("other", hosts, true);
+    await vi.advanceTimersByTimeAsync(150);
+    f.search.configure("new", hosts, true);
+    preview(2, "stale");
+    f.answer(2); await tick();
+    expect(ids()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(150);
+    preview(3, "verified");
+    f.calls[3].reject("fresh scan failed"); await tick();
+    expect(ids()).toEqual(["verified"]);
+    expect(f.search.limited()).toBe(true);
+    expect(f.search.errors()).toContain("machine-0: fresh scan failed");
+    f.search.dispose();
   });
   it("starts local content early and keeps its hits and notices while waiting for remote reads", async () => {
     const f = fixture(), local = { ...host(0), computer: "" };

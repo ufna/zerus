@@ -38,6 +38,16 @@ const INPUT_BYTES: usize = 64 << 10;
 const RECORD_BYTES: usize = 1 << 20;
 const READ_BYTES: usize = 2 << 20;
 
+// Keep the original small-disk budget. Allow one additional GiB per
+// 16 GiB free, with room for SQLite's rollback journal. A later drop in
+// free space must never strand an existing database above its page limit.
+fn storage_budget(free: u64, current: u64) -> u64 {
+    let tiers = (free / (16 << 30)).min(3);
+    (DEFAULT_FILE_BYTES * (1 + tiers))
+        .max(current)
+        .min(zerus_content_search::MAX_FILE_BYTES)
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
@@ -222,7 +232,9 @@ impl Store {
         let db = Connection::open_with_flags(&path, flags).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         crate::sqlite_file::bind_private(&db, &path, identity).map_err(|e| e.to_string())?;
-        let index = Index::new(db, DEFAULT_FILE_BYTES).map_err(|e| e.to_string())?;
+        let current = path.metadata().map_err(|e| e.to_string())?.len();
+        let cap = storage_budget(fs2::available_space(&canonical).unwrap_or(0), current);
+        let index = Index::new(db, cap).map_err(|e| e.to_string())?;
         let parent = crate::platform::canonical(directory.parent().ok_or("Invalid index path")?)
             .map_err(|e| e.to_string())?;
         let legacy = format!("{:x}", Sha256::digest(parent.to_string_lossy().as_bytes()));
@@ -257,6 +269,26 @@ impl Store {
                 [], |r| r.get(0),
             )
         }).map_err(|e| e.to_string())?;
+        let db = index.connection();
+        // Existing databases may have stopped mid-record. Mark a bounded
+        // repair once. Only an old eviction warrants replaying whole inputs.
+        zerus_content_search::metadata(db, "tail_repair_v1", || {
+            db.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM input_cursors)
+                THEN '' ELSE 'done' END", [], |r| r.get(0))
+        }).map_err(|e| e.to_string())?;
+        if cap >= 2 * DEFAULT_FILE_BYTES && zerus_content_search::metadata(db, "growth_v1", || {
+            Ok("pending".to_owned())
+        }).map_err(|e| e.to_string())? == "pending" {
+            let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            if tx.execute("UPDATE meta SET value='done' WHERE key='growth_v1' AND value='pending'", [])
+                .map_err(|e| e.to_string())? == 1
+            {
+                tx.execute("UPDATE meta SET value='' WHERE key='capacity_replay' AND value='done'
+                    AND EXISTS(SELECT 1 FROM totals WHERE id=1 AND evicted=1)", [])
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         index.finish_schema().map_err(|e| e.to_string())?;
         Ok(Self {
             directory: directory.to_owned(),
@@ -465,7 +497,9 @@ impl Store {
         let _ = self.index.source_progress(
             &key,
             complete && journal_complete && snapshots_complete && !cursor.incomplete,
-            unavailable || (journal_complete && cursor.incomplete),
+            // A skipped record limits coverage, but its unread suffix still
+            // belongs in the worker queue until the transcript reaches EOF.
+            unavailable || (complete && journal_complete && cursor.incomplete),
         );
         progress.targets += 1;
         Ok(Flow::Next)
