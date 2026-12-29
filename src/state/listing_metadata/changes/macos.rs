@@ -12,7 +12,12 @@ const PATH_BYTES: usize = 4096;
 const SINGLE_QUIET: Duration = Duration::from_millis(32);
 const QUIET: Duration = Duration::from_millis(70);
 const BURST: Duration = Duration::from_millis(320);
-const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
+const MEMBERSHIP_BUDGET: Duration = Duration::from_secs(2);
+// A busy event daemon can take several seconds to return even a single
+// marker. Do not start a second stream and discard a completed scan in
+// that interval. No individual writer or reader waits for this deadline.
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(8);
+const SCAN_POLL: Duration = Duration::from_millis(160);
 const CREATE_NO_DEFER: u32 = 0x2;
 const CREATE_FILE_EVENTS: u32 = 0x10;
 const CREATE_WATCH_ROOT: u32 = 0x4;
@@ -254,6 +259,11 @@ pub(in crate::state::listing_metadata) struct Changes {
 }
 
 impl Changes {
+    // Allow tests that require a particular staging interleaving to
+    // observe the real marker even on a busy host.
+    #[cfg(test)]
+    pub const TEST_DELIVERY: Duration = DELIVERY_TIMEOUT;
+
     pub fn new(root: &Path) -> anyhow::Result<Option<Self>> {
         let mut namespaces = BTreeSet::new();
         namespaces.insert(root.to_path_buf());
@@ -368,6 +378,21 @@ impl Changes {
         self.wait_for_bindings(Duration::from_millis(200), None, false);
     }
 
+    // Called after committing the scan cursor and releasing the writer.
+    // Only the next bounded drain may consume an event or establish a cut.
+    pub fn wait_for_scan_delivery(&self) {
+        let Some(started) = self.barrier_started else { return };
+        if !self.pending.contains(&self.marker) {
+            return;
+        }
+        let remaining = DELIVERY_TIMEOUT.saturating_sub(started.elapsed());
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let delivered = Arc::clone(&state.delivered);
+        drop(delivered.wait_timeout_while(state, remaining.min(SCAN_POLL), |s| {
+            !s.restart && s.events.is_empty()
+        }));
+    }
+
     pub fn finish_burst(&self, stage_timeout: bool) {
         // The worker has already seen several distinct bindings.
         // Use the ordinary quiet interval immediately and stop within
@@ -383,7 +408,7 @@ impl Changes {
         if !self.pending.contains(&self.marker) {
             return;
         }
-        let stop = started + DELIVERY_TIMEOUT - Duration::from_millis(200);
+        let stop = started + MEMBERSHIP_BUDGET - Duration::from_millis(200);
         let poll = Duration::from_millis(160);
         let mut until = started + poll;
         let mut checked = 0;

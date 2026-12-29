@@ -1690,10 +1690,10 @@ fn try_point(
 impl Background {
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn await_points(&mut self, count: usize) -> &mut Vec<Key> {
-        let until = Instant::now() + Duration::from_secs(3);
+        let until = Instant::now() + changes::Changes::TEST_DELIVERY;
         let batch = self.changes.as_mut().unwrap().point_barrier(STEP_ENTRIES, until).unwrap();
         assert!(batch.caught_up && !batch.restart && batch.keys.len() == count);
-        self.next_point_budget = Some(Duration::from_secs(2));
+        self.next_point_budget = Some(changes::Changes::TEST_DELIVERY);
         let pass = self.prepared.as_ref().map_or(PointPass::Initial, |p| p.pass);
         &mut self.prepared.insert(Prepared::new(batch, pass)).batch.keys
     }
@@ -2309,6 +2309,8 @@ impl Background {
         self.keep_census_wal(&store);
         #[cfg(unix)]
         let before = store.census_files();
+        #[cfg(target_os = "macos")]
+        let mut awaiting_delivery = false;
         store.db.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> anyhow::Result<Stats> {
             let until = Instant::now() + Duration::from_millis(50);
@@ -2567,6 +2569,8 @@ impl Background {
                             continue;
                         }
                         if !caught_up {
+                            #[cfg(target_os = "macos")]
+                            { awaiting_delivery = true; }
                             break;
                         }
                         let dirs = directories(&store)?;
@@ -2585,6 +2589,8 @@ impl Background {
                             continue;
                         }
                         if !caught_up || directories(&store)? != dirs || gap_stamp(&store)? != gap {
+                            #[cfg(target_os = "macos")]
+                            { awaiting_delivery = !caught_up; }
                             break;
                         }
                         #[cfg(target_os = "macos")]
@@ -2664,6 +2670,16 @@ impl Background {
                 #[cfg(unix)]
                 if !stats.done && stats.entries != 0 && self.census_reader.is_some() {
                     self.census_pager = before.and_then(|files| store.park_census(&files));
+                } else {
+                    drop(store);
+                }
+                #[cfg(target_os = "macos")]
+                if awaiting_delivery {
+                    // The marker is the only remaining work. Avoid repeatedly
+                    // reopening the database while the native queue is empty.
+                    if let Some(changes) = &self.changes {
+                        changes.wait_for_scan_delivery();
+                    }
                 }
                 Ok(stats)
             }

@@ -228,6 +228,7 @@ def run(args, fixture):
     (metadata / "enabled").unlink(missing_ok=True)
     (metadata / "disabled").unlink()
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
+    started = time.monotonic()
     with scale["counted_worker"](args.hgs, env, root, 120, prepared=True) as (worker, log), \
          live["process"](fixture, [args.hgs, "desktop", "serve", "--background"]) as (service, _):
         children = [worker, service]
@@ -236,9 +237,19 @@ def run(args, fixture):
         live["wait_for"](lambda: all(p.is_file() for p in paths), children)
         with closing(sqlite3.connect(paths[0].as_uri() + "?mode=ro", uri=True)) as db, \
              closing(sqlite3.connect(paths[1].as_uri() + "?mode=ro", uri=True)) as index:
+            startup = {}
+
             def warm():
+                # The first accounting sample only proves the worker started.
+                # A non-null cut follows an actual committed publication.
+                if "publication_ms" not in startup:
+                    report = scale["last_counter"](log, scale["WORKER_ACCOUNTING"])
+                    if report and report["cut"]:
+                        startup["publication_ms"] = round(1000 * (time.monotonic() - started), 1)
                 row = catalog_row(db, "run:" + binding["run_id"])
-                return row and row[0] == args.saved + 1 and row[1]
+                if row and row[0] == args.saved + 1 and row[1]:
+                    startup.setdefault("catalog_ms", round(1000 * (time.monotonic() - started), 1))
+                    return "publication_ms" in startup
             live["wait_for"](warm, children, 180)
             live["index_position"](fixture, {anchor: binding}, "idle")
             time.sleep(1)
@@ -250,11 +261,15 @@ def run(args, fixture):
             seen = {}
             for i in range(args.rounds):
                 before = work()
+                cpu = live["process_cpu"](worker)
                 result = trial(args, fixture, db, index, children, args.saved + 2 + i, seen, i % 2 == 1)
                 for _ in range(7):
                     time.sleep(.1)
                     check_visible(db, seen)
                 result["work"] = scale["counter_delta"](before, work())
+                result["worker_cpu_ms"] = round(1000 * (live["process_cpu"](worker) - cpu))
+                if i == 0:
+                    result["startup"] = dict(startup, worker_cpu_ms=round(1000 * cpu), work=before)
                 print(json.dumps(result), flush=True)
             for _ in range(10 * args.settle):
                 time.sleep(.1)

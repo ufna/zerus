@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE.parents[1] / "tests"))
 from test_listing_index import ListingIndex
 
 scale = runpy.run_path(str(HERE / "watch-scale.py"))
+process_cpu = runpy.run_path(str(HERE / "live-status.py"))["process_cpu"]
 
 
 def sample(state, expected):
@@ -55,6 +56,7 @@ def trial(root, cli, rounds, overlap, fence):
     expected = {fixture.saved(i)[1].name for i in range(8)}
     marker = state / "listing-metadata/.hgs-display-barrier"
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
+    fence.wait(timeout=55)
     with scale["counted_worker"](cli, env, root, 15) as (worker, log):
         def wait():
             start = time.monotonic()
@@ -73,6 +75,9 @@ def trial(root, cli, rounds, overlap, fence):
             return {k: result[k] for k in ("censuses", "clones", "cloned_rows")}
 
         initial = wait()
+        initial["worker_cpu_ms"] = round(1000 * process_cpu(worker))
+        if rounds == 0:
+            return dict(initial=initial)
         time.sleep(2)
         before = counts()
         samples = []
@@ -98,21 +103,27 @@ def trial(root, cli, rounds, overlap, fence):
             time.sleep(1.3)
         after = counts()
         fence.wait(timeout=55)
-        expected.add(fixture.saved(8 + rounds)[1].name)
+        addition = fixture.saved(8 + rounds)[1]
+        expected.add(addition.name)
         final = wait()
+        # A current directory witness must also exclude a deleted source,
+        # even if its creation and removal callbacks arrive together.
+        addition.unlink()
+        expected.remove(addition.name)
+        removed = wait()
         return dict(initial=initial, samples=samples, work=scale["counter_delta"](before, after),
-                    final_addition=final)
+                    final_addition=final, final_deletion=removed)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hgs", type=Path, required=True)
     parser.add_argument("--control", type=Path)
-    parser.add_argument("--rounds", type=int, default=14)
+    parser.add_argument("--rounds", type=int, default=14, help="Heartbeat count, or zero for startup only")
     parser.add_argument("--overlap", action="store_true", help="add a binding 240 ms after each Mac marker")
     args = parser.parse_args()
-    if not 1 <= args.rounds <= 20 or (args.overlap and sys.platform != "darwin"):
-        parser.error("Use 1–20 rounds. Overlap requires macOS.")
+    if not 0 <= args.rounds <= 20 or (args.overlap and (not args.rounds or sys.platform != "darwin")):
+        parser.error("Use 0–20 rounds. Overlap requires macOS and at least one heartbeat.")
     binaries = {"candidate": args.hgs}
     if args.control:
         binaries["control"] = args.control
