@@ -240,9 +240,22 @@ fn slow_scan_waits_for_a_real_marker_and_never_renews_its_deadline() {
     feed.pending.insert(feed.marker.clone());
     feed.after = 10;
     assert!(!feed.drain(256).unwrap().caught_up);
-    let before = Instant::now();
-    feed.wait_for_scan_delivery();
-    assert!(before.elapsed() >= SCAN_POLL);
+    // Darwin may still report creation of the temporary root. A queued
+    // notification must wake the worker and remain available to drain.
+    let mut slept = false;
+    for _ in 0..4 {
+        let before = Instant::now();
+        feed.wait_for_scan_delivery();
+        let elapsed = before.elapsed();
+        let batch = feed.drain(256).unwrap();
+        assert!(!batch.caught_up && !batch.restart && batch.keys.is_empty());
+        if batch.entries == 0 {
+            assert!(elapsed >= SCAN_POLL);
+            slept = true;
+            break;
+        }
+    }
+    assert!(slept);
     assert_eq!(feed.barrier_started, Some(start));
     feed.inject_at(&feed.marker, EVENT_RENAMED);
     feed.wait_for_scan_delivery();
