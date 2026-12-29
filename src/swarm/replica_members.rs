@@ -6,13 +6,17 @@
 //! verified observation it came from, a changed observation retires the
 //! completions recorded under the old one, and a member's entry goes at the
 //! membership change itself.
-use super::store::{replace, LockedStore, Peer};
-use crate::config::Config;
+use super::store::{replace, Peer};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::{collections::BTreeMap, path::Path};
+#[cfg(feature = "bundled-workflows")]
+use {
+    super::store::LockedStore,
+    crate::config::Config,
+    serde_json::Value,
+    std::{collections::BTreeSet, path::PathBuf},
+};
 
 pub const FILE: &str = "replica-members.json";
 /// A file larger than this is damaged and read as empty.
@@ -86,6 +90,7 @@ pub enum Incomplete {
     Malformed,
 }
 
+#[cfg(feature = "bundled-workflows")]
 impl Incomplete {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -103,12 +108,14 @@ impl Incomplete {
 
 /// One project's outcome: complete, or why not and whether its readable
 /// documents were exchanged all the same.
+#[cfg(feature = "bundled-workflows")]
 pub type Outcome = std::result::Result<(), (Incomplete, bool)>;
 
 /// What a verified hello showed of a member. Records are written only for
 /// this exact observation: a changed computer, store, protocol or schema
 /// retires the completions of the old one, and an outcome that arrives for
 /// an observation that is no longer the member's is refused.
+#[cfg(feature = "bundled-workflows")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Observed {
     pub node: String,
@@ -118,6 +125,7 @@ pub struct Observed {
     pub store: Option<String>,
 }
 
+#[cfg(feature = "bundled-workflows")]
 impl Observed {
     /// What the hello `identity` (verified to come from `node`) says. Only a
     /// hello without the replica key proves the member shares no tasks.
@@ -142,12 +150,14 @@ impl Observed {
 }
 
 /// Now, in milliseconds.
+#[cfg(feature = "bundled-workflows")]
 pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+#[cfg(feature = "bundled-workflows")]
 fn path(config: &Config) -> PathBuf {
     config.dir.join("swarm").join(FILE)
 }
@@ -166,6 +176,7 @@ fn read_at(path: &Path) -> BTreeMap<String, Member> {
 /// cutover write here. It fails closed: anything not positively known as
 /// complete keeps it open. Shared by the cutover status and the first
 /// floor's bootstrap gate (C3 activation), so both read one definition.
+#[cfg(feature = "bundled-workflows")]
 pub fn open_reason(
     record: Option<&Member>,
     project: &str,
@@ -209,6 +220,7 @@ pub fn open_reason(
 
 /// Every member's entry, read without the lock. A missing, oversized or
 /// damaged file reads as none; nothing at the path makes the read wait.
+#[cfg(feature = "bundled-workflows")]
 pub fn read(config: &Config) -> BTreeMap<String, Member> {
     read_at(&path(config))
 }
@@ -217,6 +229,7 @@ pub fn read(config: &Config) -> BTreeMap<String, Member> {
 /// certificate reuse, desktop-u on #1471): a missing file is no entries, but
 /// a damaged, oversized, unreadable or irregular one is an error, never an
 /// empty record set that would compare as "nothing changed".
+#[cfg(feature = "bundled-workflows")]
 pub fn read_strict(
     config: &Config,
 ) -> std::result::Result<BTreeMap<String, Member>, super::Unread> {
@@ -246,6 +259,7 @@ pub fn prune(path: &Path, peers: &BTreeMap<String, Peer>) -> Result<()> {
 /// Changes the member behind `alias` under the catalog lock, only while its
 /// enrolment is still `node`; `projects` are the projects this computer
 /// still holds or knows alive. False when nothing was written.
+#[cfg(feature = "bundled-workflows")]
 fn update(
     config: &Config,
     alias: &str,
@@ -288,6 +302,7 @@ fn update(
 /// Records what a verified hello showed of the member behind `alias`, only
 /// while `observed.node` is still its enrolment. Any change from the last
 /// observation retires the project completions recorded under it.
+#[cfg(feature = "bundled-workflows")]
 pub fn seen(config: &Config, alias: &str, observed: &Observed, at: u64) -> Result<bool> {
     update(config, alias, &observed.node, None, |member| {
         if !observed.holds(member) {
@@ -305,6 +320,7 @@ pub fn seen(config: &Config, alias: &str, observed: &Observed, at: u64) -> Resul
 /// Records projects' outcomes for the member behind `alias` in one write,
 /// only while its enrolment and its recorded observation are still exactly
 /// `observed`: an outcome begun under another observation is refused.
+#[cfg(feature = "bundled-workflows")]
 pub fn exchanged(
     config: &Config,
     alias: &str,
@@ -342,6 +358,7 @@ pub fn exchanged(
 /// Records that no verified hello came from the member behind `alias`:
 /// every project known here is incomplete for the observation recorded for
 /// its current enrolment (never complete for another).
+#[cfg(feature = "bundled-workflows")]
 pub fn unreachable(
     config: &Config,
     alias: &str,
@@ -373,7 +390,7 @@ pub fn unreachable(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled-workflows"))]
 mod tests {
     //! review-n and desktop-u on #1432: records are bound to the exact
     //! verified observation and go with the membership.

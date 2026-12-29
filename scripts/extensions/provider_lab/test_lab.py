@@ -181,6 +181,77 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(fresh(receipt(dict(op="start", id="start", target=self.a))),
                          {"status": "absent"})
 
+    def test_revocation_preserves_receipts_and_freezes_new_results(self):
+        session = self.start()
+        first = dict(op="send", id="first", session=session, text="one")
+        pending = dict(first, id="pending", text="two")
+        self.assertEqual(self.call(first), {"status": "confirmed"})
+        self.assertTrue(self.host.result(self.gen, session, "first", 7))
+        self.assertEqual(self.call(pending), {"status": "confirmed"})
+        self.assertTrue(self.host.observe(self.gen, session, "pending", 1, "turn_started"))
+        cursor = self.call({"op": "snapshot"})["cursor"]
+        self.host.partition("west")
+        self.assertEqual(self.host.revoke(self.gen), "pending")
+        self.assertFalse(self.host.result(self.gen, session, "pending", 8))
+        self.host.partition("west", offline=False)
+        self.assertEqual(self.host.revoke(self.gen), "revoked")
+        replacement = self.host.trust(self.review)
+        self.restart()
+        self.assertTrue(self.host.result(self.gen, session, "first", 7))
+        self.assertFalse(self.host.result(self.gen, session, "first", 8))
+        for code in (8, 9):
+            self.assertFalse(self.host.result(self.gen, session, "pending", code))
+        self.assertEqual(self.call(receipt(first)), lab.refused("disabled"))
+        self.assertEqual(self.host.connect(replacement)(receipt(pending)), {"status": "absent"})
+        rows = self.host.db.execute("SELECT id,status,result,late_result FROM requests "
+                                    "WHERE gen=? AND op='send' ORDER BY id", (self.gen,))
+        self.assertEqual(list(map(tuple, rows)), [("first", "confirmed", 7, None),
+                                                 ("pending", "confirmed", None, 8)])
+        self.assertEqual(self.host.row("SELECT active FROM sessions WHERE handle=?", session)[0],
+                         "pending")
+        self.assertIsNotNone(self.host.row("SELECT 1 FROM observations WHERE session=?", session))
+        self.assertEqual(self.host.row("SELECT cursor FROM grants WHERE generation=?", self.gen)[0],
+                         cursor)
+
+    def test_result_rechecks_expiry_and_target_fence(self):
+        for case in ("expiry", "fence"):
+            with self.subTest(case=case):
+                review = replace(self.review, package=case + ".sample", expires=self.host.now + 1)
+                gen = self.host.trust(review)
+                call = self.host.connect(gen)
+                target = call({"op": "targets"})["targets"][0]
+                session = call(dict(op="start", id="a", target=target))["session"]
+                call(dict(op="send", id="b", session=session, text="sample"))
+                if case == "expiry":
+                    self.host.advance(1)
+                else:
+                    with self.host.db:
+                        self.host.db.execute("UPDATE targets SET fenced=1 WHERE gen=?", (gen,))
+                self.assertFalse(self.host.result(gen, session, "b", 7))
+                self.assertEqual(self.host.row("SELECT cursor FROM grants WHERE generation=?",
+                                               gen)[0], 2)
+
+    def test_existing_request_rows_survive_the_late_result_upgrade(self):
+        session = self.start()
+        send = dict(op="send", id="first", session=session, text="sample")
+        self.call(send)
+        self.assertTrue(self.host.result(self.gen, session, "first", 7))
+        self.host.db.executescript("""
+            ALTER TABLE requests RENAME TO prior;
+            CREATE TABLE requests (
+              gen TEXT, id TEXT, input TEXT, op TEXT, session TEXT, at INTEGER,
+              status TEXT, result INTEGER, cancelled INTEGER DEFAULT 0, PRIMARY KEY(gen, id)
+            );
+            INSERT INTO requests SELECT gen,id,input,op,session,at,status,result,cancelled FROM prior;
+            DROP TABLE prior;
+        """)
+        self.restart()
+        self.assertEqual(self.call(receipt(send)), {"status": "confirmed", "result": 7})
+        self.assertEqual(self.call(dict(send, id="second")), {"status": "confirmed"})
+        self.assertEqual(self.host.revoke(self.gen), "revoked")
+        self.assertFalse(self.host.result(self.gen, session, "second", 9))
+        self.assertEqual(self.host.row("SELECT late_result FROM requests WHERE id='second'")[0], 9)
+
     def test_old_attempt_cannot_advance_replacement(self):
         session = self.start()
         send = dict(op="send", id="first", session=session, text="message")

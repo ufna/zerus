@@ -2792,19 +2792,15 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         }
     }
     let hint = agent_hint::start(&mut record, &event);
-    let started = kind == "SessionStart" && string(&event, "agent_id").is_empty();
-    let tasks = if started {
-        nonempty_env("HGS_AGENT").and_then(|agent| crate::tasks::session_context(&agent))
-    } else {
-        None
-    };
-    let task_text = tasks.as_ref().and_then(|value| value["hookSpecificOutput"]["additionalContext"].as_str());
+    // A compacted conversation invalidates a previous context marker
+    // even when this build cannot inject a new one.
     let advisor_agent = match string(&record, "agent") {
         "codex" if main_codex || proof == CodexProof::AdvisorOnly => "codex",
         "claude" if caller.foreground_claude() => "claude",
         "kimi" => "kimi",
         _ => "",
     };
+    #[cfg_attr(not(feature = "bundled-workflows"), allow(unused_variables))]
     let advisor_event = if cfg!(any(target_os = "linux", target_os = "macos"))
         && !background && !advisor_agent.is_empty() && record["conversation_id"] == sid {
         let reset_context = kind == "PostCompact"
@@ -2816,13 +2812,29 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         }
         advisor_context_event(advisor_agent, &event, acceptance_allowed)
     } else { None };
-    // An ordinary Codex PostToolUse cannot reset the advisor marker. Read
-    // the indexed setting first and require the original caller before any
-    // output, generated-context bookkeeping or marker change.
-    let advisor = advisor_event.and_then(|_| crate::tasks::advisor::turn_context(&root(), &record))
-        .filter(|_| proof != CodexProof::AdvisorOnly || external_agents::main_codex_hook(&record));
-    let chunks: Vec<_> = hint.into_iter().chain(task_text).chain(advisor.as_ref().map(|value| value.text.as_str())).collect();
-    output.context = chunks.join("\n\n");
+    #[cfg(feature = "bundled-workflows")]
+    let advisor_output = {
+        let started = kind == "SessionStart" && string(&event, "agent_id").is_empty();
+        let tasks = if started {
+            nonempty_env("HGS_AGENT").and_then(|agent| crate::tasks::session_context(&agent))
+        } else {
+            None
+        };
+        let task_text = tasks.as_ref().and_then(|value| value["hookSpecificOutput"]["additionalContext"].as_str());
+        // An ordinary Codex PostToolUse cannot reset the advisor marker. Read
+        // the indexed setting first and require the original caller before any
+        // output, generated-context bookkeeping or marker change.
+        let advisor = advisor_event.and_then(|_| crate::tasks::advisor::turn_context(&root(), &record))
+            .filter(|_| proof != CodexProof::AdvisorOnly || external_agents::main_codex_hook(&record));
+        let chunks: Vec<_> = hint.into_iter().chain(task_text).chain(advisor.as_ref().map(|value| value.text.as_str())).collect();
+        output.context = chunks.join("\n\n");
+        advisor.zip(advisor_event).map(|(advisor, event)| (advisor_agent, event, advisor.marker))
+    };
+    #[cfg(not(feature = "bundled-workflows"))]
+    let advisor_output: Option<(&str, &str, Value)> = {
+        output.context = hint.unwrap_or_default().to_owned();
+        None
+    };
     if !output.context.is_empty() {
         // This records generation. The native process still owns ingestion.
         record["generated_context"] = json!({"run_id":record["run_id"],
@@ -2835,7 +2847,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         sample.write_start_us = sample.elapsed();
     }
     let activity_only = matches!(kind, "PreToolUse" | "PostToolUse" | "Stop")
-        && !background && !main_start && !agy_confirmed_resume && advisor.is_none();
+        && !background && !main_start && !agy_confirmed_resume && advisor_output.is_none();
     storage::write_hook(&mut record, activity_only, timing.as_mut())?;
     if (kind == "SessionStart" && string(&event, "agent_id").is_empty()) || agy_confirmed_resume {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2844,7 +2856,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         }
         archive::confirm_restore(&mut record)?;
     }
-    if let Some((advisor, event)) = advisor.zip(advisor_event) {
+    if let Some((advisor_agent, event, marker)) = advisor_output {
         // The run lock serializes output with other tracking hooks. A failed
         // output leaves the exact rendered revision available at a later hook.
         let mut stdout = io::stdout().lock();
@@ -2853,7 +2865,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         } else {
             agent_hint::output_event(&mut stdout, &output.context, event)?;
         }
-        record["advisor_context"] = advisor.marker;
+        record["advisor_context"] = marker;
         let _ = write(&mut record);
         output.context.clear();
     }

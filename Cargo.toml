@@ -17,6 +17,14 @@ name = "linux-custody"
 path = "tests/linux_custody.rs"
 harness = false
 
+# Distribution builds include both products. The reduced CLI is used
+# only to qualify independent providers with no task or team implementation.
+# Build the binary and exercise it with scripts/extensions/qualify_cli.py.
+# In-crate tests and installers target the complete distribution.
+[features]
+default = ["bundled-workflows"]
+bundled-workflows = []
+
 [dependencies]
 anyhow = "1"
 aes-gcm = "0.10.3"

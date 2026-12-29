@@ -1,7 +1,7 @@
 Extension authoring (hgs guide extension)
 
-Data packages select built-in views. They cannot read messages or run code.
-Use fresh paths in an empty directory.
+Data packages use built-in views without reading messages or running code.
+Start in an empty directory.
 
   hgs extension describe
   hgs extension create ember.watch inspector > starter.json
@@ -9,31 +9,27 @@ Use fresh paths in an empty directory.
   hgs extension validate starter.json
   hgs extension schema --draft
 
-Expect apiVersion 1. Read sdk.starters, queries, activity, limits and examples.
-Check coverage and dataUse. Overview counts across all computers. Background
-respects Sessions filters. Inspector uses the selected session. Teams needs
-one live phase with Agent Teams preview on. Dev uses synthetic data.
-Validate returns grants, slot APIs and digest.
+Expect apiVersion 1. Check sdk.starters, limits, queries, coverage and dataUse.
+Overview spans computers. Background follows Sessions filters. Inspector uses
+one session. Teams needs a live preview phase. Dev simulates data. Validate
+lists grants, slot APIs and digest.
 
-For a counter or a ratio, start from describe.examples.widget. Read the
-widget limits. Choose Activity kinds, labels, placements and views in the
-draft. The command cycles views locally. Test with dev and compose below.
-No client change or stored history access is needed.
+For ratios or counts use describe.examples.widget. Set Activity kinds, labels,
+placements and views. Commands cycle views locally. Test with dev.
 
-Choose the runtime before drafting. Discovery grants no access.
+Choose a runtime. Discovery grants no access.
   hgs extension board --describe
   hgs extension run --describe
   hgs extension service --describe
   hgs extension resident --describe
 
-Board and workflow use the host's board model, separate from project Tasks.
-See hgs guide extension-runtime.
-Run computes one offline metric from two counts. See hgs guide extension-wasm.
-Service is a synthetic lab. Resident is a separate Linux preview with private
-state, up to four local Codex runs and native review for each effect.
-Stop when supported is false. Never install or deliver without authorization.
+Board uses its own tasks. See hgs guide extension-runtime.
+Run computes an offline metric. See hgs guide extension-wasm.
+Service simulates effects. Resident previews private state on Linux with
+up to four local Codex runs and native review per effect.
+Stop if unsupported. Install or deliver only with authorization.
 
-Save this UTF-8 draft as first.draft.json. Use your own namespace before sharing.
+Save first.draft.json as UTF-8. Use your own namespace before sharing.
   {"id":"ember.watch","version":"1.0.0","contributes":[{"id":"now","query":"overview.attention/1"}]}
 
 Use 1 to 4 distinct queries and unique contribution IDs. Compose derives

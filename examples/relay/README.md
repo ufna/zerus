@@ -19,6 +19,7 @@ remain experimental. Do not run downloaded packages with these tools.
 python3 -B -m unittest discover -s examples/relay
 python3 -B -m unittest discover -s scripts/extensions/provider_lab
 python3 -B examples/relay/qualify.py
+python3 -B examples/relay/qualify.py --worktree
 python3 -B scripts/extensions/provider_lab/owner.py
 python3 -B scripts/extensions/provider_lab/peer_trial.py
 ```
@@ -32,6 +33,19 @@ the provider. A pending request spans a schema upgrade, restart and
 rollback using the same example file. The lifecycle tests separately
 exercise two different immutable releases. Expect 30 jobs, 70 markers
 including five starts, a rejected late operation and Tide still available.
+
+With `--worktree`, the trusted runner creates its own temporary Git
+repository and a detached checkout pinned to a synthetic base. It checks
+the fixed program's output and records the request, source and artifact
+hashes. It verifies the candidate's parent, checks the committed bytes,
+then asks Git to verify the base and create a fresh result ref in one
+transaction. After a lost reply only a read of that ref is appropriate.
+The checkout, result ref and single-use attempt disappear with the fixture.
+
+This runner has the operator's OS permissions. It receives no command,
+path, ref name or repository from the guest. The experiment exercises
+conditional publication inside a module. It cannot grant an independent
+provider a lease on a user's project or merge into the user's branch.
 
 For a second physical marker owner, add `--ssh ALIAS` to qualify.py
 and peer_trial.py using a trusted, already configured SSH alias with

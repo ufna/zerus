@@ -2,6 +2,7 @@
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
+import { tr } from "../../i18n";
 import { ProviderView } from "./ProviderView";
 import type { View } from "./view";
 
@@ -28,6 +29,7 @@ function mount() {
   const command = vi.fn();
   const root = document.body.appendChild(document.createElement("div"));
   const stop = render(() => createComponent(ProviderView, {
+    tr,
     get view() { return view(); },
     get busy() { return busy(); },
     command,

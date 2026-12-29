@@ -34,7 +34,7 @@ def build(root, request_id):
     return {"request": request_id, "input": digest(source), "artifact": pin, "verified": True}
 
 
-def run(root, ssh, isolate):
+def run(root, ssh, isolate, *, worktree=False):
     frozen = host_hashes()
     package, other = "demo.relay", "sea.tide"
     program = Path(__file__).with_name("relay.py")
@@ -140,7 +140,11 @@ def run(root, ssh, isolate):
                 unexpected = []
                 step = sdk.step(token, unexpected)
                 require(not unexpected and step.get("waiting") == "build", "progress before build")
-                results["build"] = build(root, rid)
+                if worktree:
+                    from worktree_trial import build as worktree_build
+                    results["build"] = worktree_build(root, rid, build)
+                else:
+                    results["build"] = build(root, rid)
                 parked = True
             code = 1
             if phase == "review" and not returned:
@@ -170,6 +174,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ssh", help="trusted SSH alias for second marker owner")
     parser.add_argument("--trusted-portable", action="store_true", help="no Linux isolation")
+    parser.add_argument("--worktree", action="store_true",
+                        help="also test the trusted build runner in a disposable Git repository")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
-        print(json.dumps(run(Path(scratch), options.ssh, not options.trusted_portable), indent=2))
+        print(json.dumps(run(Path(scratch), options.ssh, not options.trusted_portable,
+                             worktree=options.worktree), indent=2))

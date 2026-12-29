@@ -39,9 +39,10 @@ mod sqlite_file;
 mod state;
 mod status;
 mod swarm;
-// Required bundled provider. All CLI surfaces resolve through this module.
+#[cfg(feature = "bundled-workflows")]
 #[path = "../extensions/tasks/cli/mod.rs"]
 mod tasks;
+#[cfg(feature = "bundled-workflows")]
 mod teams;
 #[cfg(all(test, unix))]
 mod test_process;
@@ -103,12 +104,14 @@ fn main() -> std::process::ExitCode {
         std::process::exit(2);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(feature = "bundled-workflows")]
     if let Err(error) = desktop::team_extension::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);
     }
     // The same for a task message child, with its own descriptor.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     if let Err(error) = desktop::task_message::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);

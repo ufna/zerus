@@ -20,6 +20,7 @@ mod stamps;
 mod startup;
 pub(crate) use startup::{Prefix, Startup};
 mod organization;
+#[cfg(feature = "bundled-workflows")]
 use crate::tasks::watch as tasks;
 mod workspaces;
 mod writer;
@@ -114,6 +115,7 @@ enum Input {
     /// A process inventory read finished on a worker.
     Processes(processes::Done),
     /// A task list read finished on a worker.
+    #[cfg(feature = "bundled-workflows")]
     Tasks(tasks::Done),
     /// An organization read finished on its worker.
     Organization(organization::Done),
@@ -232,6 +234,7 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             Ok(Input::Workspace(done)) => watch.workspaces.done(done),
             Ok(Input::WarmFolder(cwd, target)) => watch.workspaces.warm(cwd, target),
             Ok(Input::Processes(done)) => watch.processes_done(done),
+            #[cfg(feature = "bundled-workflows")]
             Ok(Input::Tasks(done)) => watch.tasks_done(done),
             Ok(Input::Organization(done)) => watch.organization_done(done),
             Ok(Input::DriveFolders(done)) => watch.drive_folders_done(done),
@@ -267,6 +270,7 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
         watch.resync_activity();
         watch.flush_git();
         watch.flush_processes();
+        #[cfg(feature = "bundled-workflows")]
         watch.flush_tasks();
         watch.flush_organization();
         watch.flush_drive_folders();
@@ -970,7 +974,9 @@ struct Watch<'a> {
     git_results: mpsc::Sender<Input>,
     processes: processes::Processes,
     processes_pool: Option<processes::Pool>,
+    #[cfg(feature = "bundled-workflows")]
     tasks: tasks::Tasks,
+    #[cfg(feature = "bundled-workflows")]
     tasks_pool: Option<tasks::Pool>,
     organization: organization::Organization,
     organization_pool: Option<organization::Pool>,
@@ -1074,7 +1080,9 @@ impl<'a> Watch<'a> {
             git_results,
             processes: processes::Processes::new(),
             processes_pool: None,
+            #[cfg(feature = "bundled-workflows")]
             tasks: tasks::Tasks::new(),
+            #[cfg(feature = "bundled-workflows")]
             tasks_pool: None,
             organization: organization::Organization::new(),
             organization_pool: None,
@@ -1117,6 +1125,9 @@ impl<'a> Watch<'a> {
     }
 
     fn hello(&mut self) {
+        let limits = protocol::Limits::default();
+        #[cfg(not(feature = "bundled-workflows"))]
+        let limits = protocol::Limits { tasks_subscriptions: 0, tasks_window: 0, ..limits };
         let hello = protocol::Hello {
             machine_id: crate::swarm::local_node_id(self.config).ok(),
             host: self.config.host().into(),
@@ -1124,10 +1135,15 @@ impl<'a> Watch<'a> {
             stream: uuid::Uuid::new_v4().to_string(),
             heartbeat_ms: protocol::HEARTBEAT_MS,
             max_frame_bytes: protocol::MAX_FRAME_BYTES,
-            topics: [topic::CATALOG, topic::CATALOG_PREVIEW, topic::CATALOG_META, topic::ACTIVITY, topic::GIT, topic::PROCESSES, topic::TASKS, topic::ORGANIZATION, topic::DRIVE_FOLDERS, topic::CATALOG_LZ4]
+            topics: [
+                topic::CATALOG, topic::CATALOG_PREVIEW, topic::CATALOG_META, topic::ACTIVITY, topic::GIT, topic::PROCESSES,
+                #[cfg(feature = "bundled-workflows")]
+                topic::TASKS,
+                topic::ORGANIZATION, topic::DRIVE_FOLDERS, topic::CATALOG_LZ4,
+            ]
                 .map(str::to_owned)
                 .to_vec(),
-            limits: protocol::Limits::default(),
+            limits,
         };
         self.out.put(&Body::Hello(hello));
         self.open_journal();
@@ -2641,6 +2657,7 @@ impl<'a> Watch<'a> {
             let jobs = self.processes.pulse(now);
             self.run_processes(jobs);
         }
+        #[cfg(feature = "bundled-workflows")]
         if !self.tasks.is_empty() {
             let jobs = self.tasks.pulse(now, stamps::files);
             self.run_tasks(jobs);
@@ -3189,6 +3206,7 @@ impl<'a> Watch<'a> {
 
     // ---- Tasks -------------------------------------------------------------
 
+    #[cfg(feature = "bundled-workflows")]
     fn subscribe_tasks(&mut self, project: Option<&str>, window: Option<u32>) {
         let job = match self.tasks.follow(project, window, Instant::now()) {
             Ok(job) => job,
@@ -3201,6 +3219,7 @@ impl<'a> Watch<'a> {
     }
 
     /// Hands reads to the task list worker, started with the first one.
+    #[cfg(feature = "bundled-workflows")]
     fn run_tasks(&mut self, jobs: impl IntoIterator<Item = tasks::Job>) {
         for job in jobs {
             let pool = self.tasks_pool.get_or_insert_with(|| {
@@ -3220,6 +3239,7 @@ impl<'a> Watch<'a> {
         }
     }
 
+    #[cfg(feature = "bundled-workflows")]
     fn tasks_done(&mut self, done: tasks::Done) {
         let key = done.key.clone();
         let config = self.config;
@@ -3231,6 +3251,7 @@ impl<'a> Watch<'a> {
 
     /// Sends changed task lists as paged snapshots unless the client is
     /// behind; the latest of each project goes out once it catches up.
+    #[cfg(feature = "bundled-workflows")]
     fn flush_tasks(&mut self) {
         if !self.tasks.pending() || self.out.writer.backlog() > DEFER_BYTES {
             return;
@@ -3435,6 +3456,7 @@ impl<'a> Watch<'a> {
                         self.git.unsubscribe(path);
                     }
                 } else if subscription.topic == topic::TASKS {
+                    #[cfg(feature = "bundled-workflows")]
                     if let Some(project) = &subscription.project {
                         self.tasks.unsubscribe(project);
                     }
@@ -3466,7 +3488,10 @@ impl<'a> Watch<'a> {
             topic::CATALOG | topic::CATALOG_META => return,
             topic::GIT => return self.subscribe_git(request.path.as_deref()),
             topic::PROCESSES => return self.subscribe_processes(request.session, request.interval_ms, request.refresh == Some(true)),
+            #[cfg(feature = "bundled-workflows")]
             topic::TASKS => return self.subscribe_tasks(request.project.as_deref(), request.window),
+            #[cfg(not(feature = "bundled-workflows"))]
+            topic::TASKS => return self.out.error("unsupported_topic", "Tasks are unavailable in this build", Some(topic::TASKS), None),
             topic::ORGANIZATION => return self.subscribe_organization(),
             topic::DRIVE_FOLDERS => return self.subscribe_drive_folders(),
             topic::ACTIVITY => {}
@@ -3963,6 +3988,7 @@ mod tests {
                 Input::Dropped => "<dropped>".into(),
                 Input::Git(done) => format!("<git {}>", done.path),
                 Input::Processes(done) => format!("<processes {}>", done.key),
+                #[cfg(feature = "bundled-workflows")]
                 Input::Tasks(done) => format!("<tasks {}>", done.key),
                 Input::Organization(_) => "<organization>".into(),
                 Input::DriveFolders(_) => "<drive_folders>".into(),

@@ -292,15 +292,7 @@ fn binding_unreadable() -> Problem {
         "Cannot verify an ancestor's saved session binding; this interim check cannot establish a person as caller.")
 }
 
-/// A saved binding's immutable identity: its launch ID, else its run ID.
-pub(crate) fn identity(record: &Value) -> String {
-    for key in ["launch_id", "run_id"] {
-        if let Some(id) = record[key].as_str().filter(|id| !id.is_empty()) {
-            return format!("{key}:{id}");
-        }
-    }
-    String::new()
-}
+pub(crate) use crate::caller::session_identity as identity;
 
 fn session_key(config: &Config, record: &Value) -> Result<SessionKey, Problem> {
     let session_id = identity(record);

@@ -70,6 +70,56 @@ user's OS rights. A completed wait carries a body-free delivery receipt.
 In particular, testing composition through that CLI cannot establish an
 autonomous, revocable provider principal.
 
+After expiry or a fence the lab keeps the first late result with the original
+request for operator reconciliation. It leaves the cursor and outstanding
+work unchanged. A retry of an already accepted result must match exactly.
+
+## What survives removal of the two implementations?
+
+The CLI has a build-only qualification mode. Distribution builds, installers
+and in-crate Rust tests use the default `bundled-workflows` feature. Never
+install the reduced binary or point it at a live home. It refuses to own
+the desktop service or synchronize a swarm. Its replica handshake reports
+unavailability so a peer cannot treat the missing writer as an empty store.
+It retains shared types, native session checks and legacy custody data.
+Unused helpers can produce compiler warnings in this build.
+
+On Linux, use a clean checkout, a recent desktop and a reusable Cargo
+target directory. The following test copies only committed files. The
+temporary binary name keeps Cargo from replacing a normal debug CLI.
+
+```bash
+set -euo pipefail
+root=$PWD
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+git archive HEAD -- . ':(top,exclude)src/teams' ':(top,exclude)src/desktop/teams' \
+  ':(top,exclude)extensions/tasks/cli' ':(top,exclude)extensions/agent-teams' \
+  | tar -xf - -C "$scratch"
+(
+  cd "$scratch"
+  sed -i '/^\[\[bin\]\]$/{n;s/^name = "hgs"$/name = "hgs-core-qualification"/;}' Cargo.toml
+  cargo build --locked --no-default-features --bin hgs-core-qualification
+)
+core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"
+python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
+for cli in "$core" "$HOME/.local/bin/hgs"; do
+  python3 -B scripts/extensions/teams_benchmark.py --hgs "$cli" \
+    --desktop "$HOME/.local/bin/hgs-tray" > "$scratch/$(basename "$cli").json"
+done
+cmp "$scratch/hgs-core-qualification.json" "$scratch/hgs.json"
+(cd client && npm exec -- vitest run src/ui/providers)
+```
+
+The CLI test checks command discovery, forwarding refusals, service startup,
+replication, the watch handshake and package validation. The trace compares
+two packages with different return paths. The UI test bundles the actual
+provider surface separately and checks its emitted imports, selection and
+command recovery. The shipping desktop still links Tasks and Teams. These
+checks do not qualify an unattended worker, replace the desktop background
+service or remove the built-in products from a distribution.
+
 ## Independent provider test
 
 1. Freeze CLI and desktop hashes per computer. Give a separate author only

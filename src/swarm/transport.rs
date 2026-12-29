@@ -1,6 +1,7 @@
+#[cfg(feature = "bundled-workflows")]
+use super::replica;
 use super::{
     catalog::{self, Catalog, Key, Operation},
-    replica,
     replica_members::Incomplete,
     service,
     session_ids::Twin,
@@ -255,10 +256,13 @@ pub fn hello(config: &Config, inventory: bool) -> Result<Value> {
     // writer this computer may have exchanged tasks with, whether or not it
     // is a peer), and the membership incarnation.
     // One more than a universe covers is enough to close it.
+    #[cfg(feature = "bundled-workflows")]
     let writers: Vec<String> =
         super::fence::catalog_machines(&store).into_iter().take(super::fence::MAX_NODES + 1).collect();
+    #[cfg(feature = "bundled-workflows")]
     let membership = store.membership();
     // The verified direct peers, for the fence's routes (C3c1).
+    #[cfg(feature = "bundled-workflows")]
     let peers: std::collections::BTreeSet<String> = store
         .data
         .peers
@@ -275,6 +279,13 @@ pub fn hello(config: &Config, inventory: bool) -> Result<Value> {
     // Business/fence hello never waits for a connector. Configured slots
     // require the separate bounded background capability observation.
     result["session_labels"] = super::session_labels::observe_absent(config).unwrap_or(Value::Null);
+    #[cfg(not(feature = "bundled-workflows"))]
+    {
+        // A missing key would let a peer exclude this computer from its
+        // cutover fence. Existing documents may still be here.
+        result["replica"] = json!({"unavailable": "task replication is unavailable in this build"});
+    }
+    #[cfg(feature = "bundled-workflows")]
     match replica::hello(config) {
         Ok(mut replica) => {
             replica["peers"] = json!(peers);
@@ -366,11 +377,13 @@ pub fn sync_peer(config: &Config, alias: &str) -> Result<Value> {
     // it, every project known here is incomplete for the member.
     let identity = match catalog_sync(config, alias) {
         Ok(identity) => identity,
-        Err((reason, error)) => {
-            replica::unreachable(config, alias, reason);
+        Err((_reason, error)) => {
+            #[cfg(feature = "bundled-workflows")]
+            replica::unreachable(config, alias, _reason);
             return Err(error);
         }
     };
+    #[cfg(feature = "bundled-workflows")]
     replica::sync_peer(config, alias, &identity)?;
     let mut local = LockedStore::load(config)?;
     if let Some(peer) = local.data.peers.get_mut(alias) {
@@ -687,6 +700,7 @@ pub fn sync(config: &Config) -> Result<Value> {
         }
     }
     let _ = super::session_labels::refresh_local(config, Instant::now() + Duration::from_secs(2));
+    #[cfg(feature = "bundled-workflows")]
     if let Err(error)=replica::CutoverScan::default().advance(config) {
         eprintln!("hgs swarm: the bounded task cutover pass remains pending: {error:#}");
     }
@@ -916,6 +930,7 @@ pub fn worker() -> Result<()> {
     }
     let mut schedule = Schedule::default();
     let mut placements = crate::state::placement::Scan::default();
+    #[cfg(feature = "bundled-workflows")]
     let mut cutover=replica::CutoverScan::default();
     loop {
         // An upgrade replaced this program: exit so that the service manager
@@ -933,6 +948,7 @@ pub fn worker() -> Result<()> {
                 }) {
                     eprintln!("hgs swarm: initial placement remains pending: {error:#}");
                 }
+                #[cfg(feature = "bundled-workflows")]
                 if let Err(error)=cutover.advance(&config) {
                     eprintln!("hgs swarm: the bounded task cutover pass remains pending: {error:#}");
                 }
@@ -1018,8 +1034,9 @@ impl Members for Live<'_> {
         let catalog = store.data.catalog.digest();
         let aliases = store.data.peers.keys().cloned().collect();
         drop(store);
-        let digest = catalog + &replica::fingerprint(self.0).unwrap_or_default();
-        Ok((digest, aliases))
+        #[cfg(feature = "bundled-workflows")]
+        let catalog = catalog + &replica::fingerprint(self.0).unwrap_or_default();
+        Ok((catalog, aliases))
     }
     fn now(&self) -> u64 {
         now()

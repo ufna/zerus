@@ -1,7 +1,9 @@
 //! The OpenCode server dispatches one Advisor command from its native tool
 //! executor. A shared server PID alone cannot identify the calling session.
 use super::*;
+#[cfg(feature = "bundled-workflows")]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(feature = "bundled-workflows")]
 use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 
@@ -31,6 +33,7 @@ pub(in crate::state) fn caller() -> Option<Value> {
 /// Open the one tool invocation's socket. The registered service's kernel
 /// peer must answer the challenge; a local shell cannot create that listener.
 /// The plugin only holds the matching challenge while its dedicated tool runs.
+#[cfg(feature = "bundled-workflows")]
 fn host_proves(socket: &str, pid: u32, challenge: &str) -> Option<()> {
     if !Path::new(socket).is_absolute() || socket.len() > 100 || challenge.len() != 64
         || !challenge.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -49,6 +52,14 @@ fn host_proves(socket: &str, pid: u32, challenge: &str) -> Option<()> {
     (answer == "accepted\n").then_some(())
 }
 
+// An already-running host may still advertise the previous installation's
+// tool. Reject its entire call, including any nested send or wait.
+#[cfg(not(feature = "bundled-workflows"))]
+pub(crate) fn dispatch(_: &[String]) -> Result<i32> {
+    Err("Advisor is unavailable in this build".into())
+}
+
+#[cfg(feature = "bundled-workflows")]
 pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
     let [nonce, pid, cwd, conversation, message, socket, command @ ..] = args else {
         return Err("Invalid OpenCode Advisor tool call".into());

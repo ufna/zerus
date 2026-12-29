@@ -368,15 +368,6 @@ fn refresh(root: &Path, budget: Budget) -> Result<Option<Cache>> {
     Ok(complete.then_some(cache))
 }
 
-fn identity(row: &Value) -> String {
-    for key in ["launch_id", "run_id"] {
-        if let Some(id) = row[key].as_str().filter(|id| !id.is_empty()) {
-            return format!("{key}:{id}");
-        }
-    }
-    String::new()
-}
-
 /// Only metadata needed by the selected task rows. A name-only reference
 /// includes aliases too, so Machines::resolve can detect conflicting names
 /// across current and historical records. Unknown IDs never adopt a reused name.
@@ -420,7 +411,7 @@ pub(crate) fn rows(root: &Path, wanted: &BTreeSet<(String, String)>) -> Result<V
     for row in cache.entries.into_values().filter_map(|entry| entry.row) {
         // Two distinct sources already prove ambiguity. Keep exact-name and
         // alias evidence separately so the resolver can see conflicts between them.
-        let mut needed = ids.get_mut(identity(&row).as_str()).is_some_and(keep);
+        let mut needed = ids.get_mut(crate::caller::session_identity(&row).as_str()).is_some_and(keep);
         if let Some(count) = names.get_mut(string(&row, "name")) {
             needed |= keep(&mut count[0]);
         }

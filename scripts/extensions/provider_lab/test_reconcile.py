@@ -123,10 +123,13 @@ class RecoveryTests(unittest.TestCase):
         for index in range(lab.WINDOW):
             self.host.exit(self.gen, self.start(str(index)))
         self.assertEqual(self.call({"op": "events", "after": 0}), {"gap": True})
+        cursor = self.call({"op": "snapshot"})["cursor"]
         self.assertEqual(self.host.revoke(self.gen), "revoked")
         replacement = self.host.trust(self.review)
         self.restart()
         self.assertEqual(self.host.reconcile(self.gen, item), {"status": "confirmed"})
+        self.assertEqual(self.host.row("SELECT cursor FROM grants WHERE generation=?", self.gen)[0],
+                         cursor)
         self.assertEqual(self.call({"op": "snapshot"}), lab.refused("disabled"))
         self.assertEqual(self.host.connect(replacement)({"op": "snapshot"})["sessions"], [])
 

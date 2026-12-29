@@ -127,6 +127,16 @@ pub(crate) fn person_request() -> Result<PersonRequest, String> {
     proven(&config, &record, now_ms)
 }
 
+/// A saved binding's immutable identity: its launch ID, else its run ID.
+pub(crate) fn session_identity(record: &Value) -> String {
+    for key in ["launch_id", "run_id"] {
+        if let Some(id) = record[key].as_str().filter(|id| !id.is_empty()) {
+            return format!("{key}:{id}");
+        }
+    }
+    String::new()
+}
+
 fn proven(
     config: &crate::config::Config,
     record: &Value,
@@ -164,7 +174,7 @@ fn proven(
     Ok(PersonRequest {
         machine,
         session: text(record, "name"),
-        session_id: crate::teams::caller::identity(record),
+        session_id: session_identity(record),
         run_id: text(record, "run_id"),
         conversation_id: text(record, "conversation_id"),
         request_id: request,

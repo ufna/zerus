@@ -1,13 +1,14 @@
 //! Public hgs CLI. tmux remains the terminal supervisor; durable agent identity belongs to state.
 use crate::{
     config::{self, Config},
-    desktop::team_extension,
     platform::{self, TabGuard},
     state::{
         self,
         backend::{DryRun, LaunchSpec, PaneField, Target, TerminalBackend},
     },
 };
+#[cfg(feature = "bundled-workflows")]
+use crate::desktop::team_extension;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::process::Command;
@@ -45,12 +46,23 @@ impl From<std::io::Error> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
+// Keep discovery and dispatch on the same build boundary. A connector
+// can use a literal help marker to decide whether it may offer a write.
+#[cfg(feature = "bundled-workflows")]
+macro_rules! workflow_help {
+    ($($text:expr),+) => { concat!($($text),+) };
+}
+#[cfg(not(feature = "bundled-workflows"))]
+macro_rules! workflow_help {
+    ($($text:expr),+) => { "" };
+}
+
 pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [-n tag] [-d] [--rc] [--dry-run] [-- args...]
        hgs extension --help             create, sign, publish and install extension packages
        hgs mobile-peers --json        guarded direct-peer discovery (mobile-peer ABI 1)
        Mobile peer catalog ABI: mobile-peer-catalog-v1
        hgs approval-log begin|finish|list|detail  local automatic-approval journal (JSON stdin)
-       hgs desktop serve|status [--json]   per-user background desktop service
+"#, workflow_help!(r#"       hgs desktop serve|status [--json]   per-user background desktop service
        hgs desktop revoke --json          revoke desktop writers before Qt rollback
        hgs desktop watch|request --json    private local desktop-v1 IPC
        hgs desktop feed --json             passive owner source data, no reader launch
@@ -111,7 +123,7 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
         Desktop catalog ABI: desktop-catalog-v1
         Desktop catalog changes ABI: desktop-catalog-changes-v1
         Desktop catalog relay ABI: desktop-catalog-relay-v1
-       hgs mobile-peer --json         guarded direct-peer native request from JSON stdin
+"#), r#"       hgs mobile-peer --json         guarded direct-peer native request from JSON stdin
        mobile-peer-send-outcome-v2
        mobile-peer-session-id-v1
        hgs voice codex-direct enable|disable|status  preview for new Codex sessions on Linux, macOS and Windows
@@ -140,7 +152,7 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs [@host] inspect <session> --current-read   with the reply and attention a read mark may acknowledge now
        hgs [@host] reference <session> --json [--archive ID] [--agent ID]   copy a session reference
        hgs self [--json]              the calling agent's own session reference
-       hgs [@host] guide [topic]      how agents message, wait for, launch and stop sessions and use tasks
+       hgs [@host] guide [topic]      how agents message, wait for, launch and stop sessions"#, workflow_help!(" and use tasks"), r#"
        hgs delegate [--agent A] [--to SESSION] [--file PATH]... [--edit PATH]... -- TASK   another model does a task in this folder
        hgs review [--agent A] [--to SESSION] [--focus TEXT] PATH...   another model reviews these files
        hgs inspect 'zerus://session?...'   resolve and inspect a referenced conversation
@@ -202,7 +214,7 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs [@host] schedules {<session>|--session-id ID} [--json]   native DeepSeek Schedule tasks (JSON stdin changes)
        hgs machine ls | set <alias> --json <profile> | remove <alias> | reset <alias>
        hgs machine resolve <alias>          effective SSH settings (no connection)
-       hgs swarm get | preview PEER | join PEER | sync | worker   shared project catalog
+       hgs swarm get"#, workflow_help!(" | preview PEER | join PEER | sync | worker"), r#"   shared project catalog
        hgs swarm assign-launch --json   assign an exact launch to its selected project
        hgs swarm session-project --json  read an exact session's logical project choices
        hgs swarm assign-session --json   move only the exact session's project grouping
@@ -294,8 +306,8 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        session-parent-v1
        session-parent-project-v1
        launch-parent-v1
-       child-startup-trust-v1
-       claimed-parent-v1
+"#, workflow_help!(r#"       child-startup-trust-v1
+"#), r#"       claimed-parent-v1
        hgs [@host] dirs [--hidden] [path]   directories as JSON (default: home)
        hgs [@host] dirs --create <path> [--request-id UUID]   create one folder (existing parent)
        hgs [@host] path-info --path <path>   whether a path exists, its kind and size (JSON schema 1); reads no content
@@ -312,8 +324,8 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs [@host] resume <session> --fresh [-d] [--expected-run-id ID]   same settings, new conversation
        hgs notify [--bell] <session> [text]   event for the tray (no tray = no-op)
        hgs project ls [--json] | add <name> <dir> | set <name> <dir> | rm <name>
-"#, crate::tasks::help!(), r#"       hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
-       hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
+"#, workflow_help!(crate::tasks::help!(), r#"       hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
+"#), r#"       hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
        hgs preview qwen|hermes on|off|status [--json]   per-computer agent preview switches
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
        hgs paste <session> <pane> [client]   the tmux C-v binding; not for hand use
@@ -698,6 +710,10 @@ fn help_text() -> Cow<'static, str> {
     } else {
         usage
     };
+    #[cfg(not(feature = "bundled-workflows"))]
+    return usage;
+
+    #[cfg(feature = "bundled-workflows")]
     match crate::tasks::help_marker() {
         Some(marker) => format!("{usage}\n{marker}\n").into(),
         None => usage,
@@ -761,18 +777,21 @@ pub(crate) struct VerifiedCodexInput(());
 
 #[cfg(not(windows))]
 pub(crate) fn dispatch_process(args: Vec<String>) -> Result<i32> {
+    #[cfg(feature = "bundled-workflows")]
     #[cfg(target_os = "linux")]
     if args == ["desktop", "verified-send", "--json"] {
         platform::prepare_environment();
         local_sessions()?;
         return crate::desktop::verified_send::dispatch(false).map_err(|err| Error::new(1, err.to_string()));
     }
+    #[cfg(feature = "bundled-workflows")]
     #[cfg(target_os = "linux")]
     if args == ["desktop", "verified-fresh-send", "--json"] {
         platform::prepare_environment();
         local_sessions()?;
         return crate::desktop::verified_send::dispatch(true).map_err(|err| Error::new(1, err.to_string()));
     }
+    #[cfg(feature = "bundled-workflows")]
     #[cfg(target_os = "macos")]
     if args == [zerus_client_core::run::rendezvous::ARG, "desktop", "verified-fresh-send", "--json"] {
         zerus_client_core::run::rendezvous::dispatch_args(args)
@@ -1610,12 +1629,18 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         "swarm" => crate::swarm::dispatch(&config, args, dry),
         "account" => crate::accounts::dispatch(&config, args, dry),
         "project" => project(&config, args, dry),
+        // An absent command must never fall through to generic program launch.
+        #[cfg(not(feature = "bundled-workflows"))]
+        "task" | "team" => Err(workflows_unavailable()),
+        #[cfg(feature = "bundled-workflows")]
         crate::tasks::COMMAND => crate::tasks::dispatch(&config, args, dry),
+        #[cfg(feature = "bundled-workflows")]
         team_extension::COMMAND
             if (guarded || explicit_client) && team_extension::mutation(args) =>
         {
             Err(local_team_writer())
         }
+        #[cfg(feature = "bundled-workflows")]
         team_extension::COMMAND => team_extension::dispatch(&config, args, dry),
         "preview" if (guarded || explicit_client) && crate::agy_preview::mutation(args) => {
             Err(local_preview_writer())
@@ -2420,7 +2445,10 @@ fn remote(
 /// unknown caller there (`parent`, `wait begin`), still forward.
 pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &[
     "task",
+    #[cfg(feature = "bundled-workflows")]
     team_extension::COMMAND,
+    #[cfg(not(feature = "bundled-workflows"))]
+    "team",
     "preview",
     "question-routing",
 ];
@@ -2475,6 +2503,12 @@ pub(crate) fn agent_caller() -> bool {
         || state::session_graph::caller_record().is_some()
 }
 
+#[cfg(not(feature = "bundled-workflows"))]
+fn workflows_unavailable() -> Error {
+    Error::new(1, "This qualification build has no bundled task or team provider")
+}
+
+#[cfg(feature = "bundled-workflows")]
 fn local_team_writer() -> Error {
     Error::new(
         1,
@@ -2623,6 +2657,15 @@ fn remote_via(
     {
         return Err(Error::new(1, "Activity summaries are local only"));
     }
+    #[cfg(not(feature = "bundled-workflows"))]
+    if routed_words(command, args).is_some_and(|(verb, _)| matches!(verb, "task" | "team")) {
+        return Err(workflows_unavailable());
+    }
+    #[cfg(not(feature = "bundled-workflows"))]
+    if routed_words(command, args).is_some_and(|(verb, _)| verb == "swarm") {
+        return Err(Error::new(1, "Remote swarm operations are unavailable in this build"));
+    }
+    #[cfg(feature = "bundled-workflows")]
     if routed_words(command, args).is_some_and(|(verb, words)| {
         verb == team_extension::COMMAND && team_extension::mutation(words)
     }) {
@@ -5030,7 +5073,7 @@ pub(crate) fn launch(
     // runs under `--run` as well: the host starts every root process as a new
     // process group, which ignores Ctrl+C together with everything it starts,
     // and only the supervisor turns Ctrl+C back on for its child (spec D11).
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
     let child_candidate = options.new_only && !experimental && !auto && options.model_server.is_none()
         && matches!(command, "codex" | "claude" | "kimi")
         && options.extra.len() <= 1 && options.extra.iter().all(|arg| !arg.starts_with('-'));
@@ -5147,7 +5190,7 @@ pub(crate) fn launch(
         return Ok(terminal().launch(&spec)?.code);
     }
     if options.detached {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
         let startup = allocation.as_ref().filter(|_| child_candidate && !parent.is_empty()).and_then(|allocation| {
             state::child_trust::Launch {
                 config, agent: &command_name, account: options.account.as_deref().unwrap_or(""),
@@ -5176,7 +5219,7 @@ pub(crate) fn launch(
                     eprintln!("hgs: cannot record launch {id}: {error}");
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
             if let Some(startup) = startup { startup.started(); }
             println!("hgs: started {session}");
         }

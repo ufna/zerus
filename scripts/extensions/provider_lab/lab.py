@@ -106,7 +106,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS live_sessions ON sessions(gen, live);
 CREATE TABLE IF NOT EXISTS requests (
   gen TEXT, id TEXT, input TEXT, op TEXT, session TEXT, at INTEGER,
-  status TEXT, result INTEGER, cancelled INTEGER DEFAULT 0, PRIMARY KEY(gen, id)
+  status TEXT, result INTEGER, cancelled INTEGER DEFAULT 0, late_result INTEGER,
+  PRIMARY KEY(gen, id)
 );
 CREATE INDEX IF NOT EXISTS usage ON requests(gen, at);
 CREATE INDEX IF NOT EXISTS unresolved ON requests(gen) WHERE status='unknown';
@@ -142,6 +143,11 @@ class Lab:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        # Older ledgers have confirmed requests that must survive this upgrade.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.row("SELECT 1 FROM pragma_table_info('requests') WHERE name='late_result'"):
+                self.db.execute("ALTER TABLE requests ADD COLUMN late_result INTEGER")
         self.crash = None
 
     def close(self):
@@ -211,6 +217,10 @@ class Lab:
             return "pending" if pending else "revoked"
 
     def _emit(self, gen, kind, session, rid):
+        # The operator can still reconcile an earlier reservation. Its proof
+        # belongs in the ledger even when the provider cursor is frozen.
+        if not self.active(gen):
+            return
         self.db.execute("UPDATE grants SET cursor=cursor+1 WHERE generation=?", (gen,))
         cursor = self.row("SELECT cursor FROM grants WHERE generation=?", gen)[0]
         self.db.execute("INSERT INTO events VALUES(?,?,?,?,?)", (gen, cursor, kind, session, rid))
@@ -313,7 +323,8 @@ class Lab:
                         gen, self.now - 3600)[0] >= g["hourly"]:
                 return refused("hourly")
             # This commit admits the operation. Later revocation stops new admissions.
-            self.db.execute("INSERT INTO requests VALUES(?,?,?,?,?,?,'unknown',NULL,0)",
+            self.db.execute("INSERT INTO requests(gen,id,input,op,session,at,status) "
+                            "VALUES(?,?,?,?,?,?,'unknown')",
                             (gen, rid, digest, op, session, self.now))
             if op == "start":
                 self.db.execute("INSERT INTO sessions VALUES(?,?,?,NULL,?,1)",
@@ -445,7 +456,7 @@ class Lab:
             return True
 
     def result(self, gen, session, rid, code):
-        """Trusted fixture delivery. The caller supplies the original session identity."""
+        """A trusted fixture can repeat an accepted result, even after revocation."""
         if type(code) is not int or not 1 <= code <= 255:
             return False
         with self.db:
@@ -456,9 +467,19 @@ class Lab:
                 return False
             if row["result"] is not None:
                 return row["result"] == code
-            if not self.db.execute("UPDATE sessions SET active=NULL WHERE gen=? AND handle=? "
-                                   "AND live=1 AND pending IS NULL AND active=?", (gen, session, rid)).rowcount:
+            target = self.row("SELECT t.fenced FROM sessions s JOIN targets t "
+                              "ON t.gen=s.gen AND t.handle=s.target "
+                              "WHERE s.gen=? AND s.handle=? AND s.live=1 "
+                              "AND s.pending IS NULL AND s.active=?", gen, session, rid)
+            if not target or row["late_result"] is not None:
                 return False
+            if target["fenced"] or not self.active(gen):
+                # The send was admitted earlier. Keep the first late code for
+                # the operator without completing work or notifying a provider.
+                self.db.execute("UPDATE requests SET late_result=? WHERE gen=? AND id=?",
+                                (code, gen, rid))
+                return False
+            self.db.execute("UPDATE sessions SET active=NULL WHERE handle=?", (session,))
             self.db.execute("UPDATE requests SET result=? WHERE gen=? AND id=?", (code, gen, rid))
             self.db.execute("DELETE FROM observations WHERE session=?", (session,))
             self._emit(gen, "result", session, rid)

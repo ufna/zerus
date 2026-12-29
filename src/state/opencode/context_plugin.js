@@ -110,7 +110,7 @@ export default {
         // Optional context must never fail an agent turn or echo lookup errors.
       }
     });
-    if (typeof ctx.tool?.transform === "function" && process.platform !== "win32") {
+    if (ctx.options.advisor !== false && typeof ctx.tool?.transform === "function" && process.platform !== "win32") {
       await ctx.tool.transform((editor) => {
         editor.add({
           name: "zerus_advisor",

@@ -15,7 +15,11 @@ const ABI: &str = "desktop-native-registration-v1";
 
 pub(super) fn entry(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str) {
+        #[cfg(not(feature = "bundled-workflows"))]
+        Some(ENTRY | native::mode::ENTRY) => Some(super::STARTUP_REFUSED),
+        #[cfg(feature = "bundled-workflows")]
         Some(ENTRY) => Some(native::serve(&args[1..])),
+        #[cfg(feature = "bundled-workflows")]
         Some(native::mode::ENTRY) => Some(native::mode::serve(&args[1..])),
         _ => None,
     }
