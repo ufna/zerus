@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zerus_client_core::text;
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase", try_from = "String")]
 pub(super) enum Comparison {
     Waiting,
@@ -65,23 +65,39 @@ impl Entry {
         )))
     }
 
-    fn held(&self, token: &str) -> Result<&Receipt> {
+    pub(super) fn comparison_receipt(&self, token: &str, state: Comparison) -> Result<&Receipt> {
         self.last
             .as_ref()
             .filter(|last| {
                 last.token == token
-                    && last.comparison == Some(Comparison::Held)
+                    && last.comparison == Some(state)
+                    && self.pending.is_none()
+                    && !self.admitted
                     && !matches!(self.status.as_str(), "fault" | "paused")
             })
             .ok_or("stale")
     }
 
-    fn refresh_hold<'a>(&self, list: &'a Reply, original: &Receipt) -> Result<&'a Entry> {
+    pub(super) fn receipt_recipient(&self, original: &Receipt) -> Result<&Target> {
+        match original.recipient {
+            Some(Recipient::Secondary) => self.secondary_target().ok_or("stale"),
+            _ => Ok(&self.target),
+        }
+    }
+
+    // A timer can advance the pin while either dialog is open. The
+    // installation check in refresh alone does not bind the last receipt.
+    pub(super) fn refresh_comparison<'a>(
+        &self,
+        list: &'a Reply,
+        original: &Receipt,
+    ) -> Result<&'a Entry> {
         let fresh = self.refresh(list)?;
-        let held = fresh.held(&original.token)?;
-        if held.recipient != original.recipient
-            || held.compare != original.compare
-            || held.snapshot_sha256 != original.snapshot_sha256
+        let last =
+            fresh.comparison_receipt(&original.token, original.comparison.ok_or("stale")?)?;
+        if last.recipient != original.recipient
+            || last.compare != original.compare
+            || last.snapshot_sha256 != original.snapshot_sha256
         {
             return Err("stale");
         }
@@ -132,17 +148,14 @@ pub(super) fn execute(
     pick: impl FnOnce() -> Result<snapshot::Selection>,
     confirm: impl FnOnce(&Entry, Review<'_>) -> Result<bool>,
 ) -> Result<Reply> {
-    let last = entry.held(token)?;
+    let last = entry.comparison_receipt(token, Comparison::Held)?;
     let digest = last.snapshot_sha256.as_deref().ok_or("stale")?;
     let selected = pick()?;
     let list = exchange(json!({"op":"list"}))?;
-    let current = entry.refresh_hold(&list, last)?;
+    let current = entry.refresh_comparison(&list, last)?;
     let check = Check {
         matches: selected.matches(digest),
-        recipient: match last.recipient {
-            Some(Recipient::Secondary) => current.secondary_target().ok_or("stale")?,
-            _ => &current.target,
-        },
+        recipient: current.receipt_recipient(last)?,
         digest,
     };
     if !confirm(current, Review::Compare(check))? {
@@ -152,7 +165,7 @@ pub(super) fn execute(
     // Neither the renderer nor this dialog supplies a verdict. The CLI
     // verifies the accepted message and hashes the rechecked bytes itself.
     let latest = exchange(json!({"op":"list"}))?;
-    let same = current.refresh_hold(&latest, last)?;
+    let same = current.refresh_comparison(&latest, last)?;
     let sample = selected.recheck()?;
     exchange(json!({"op":"compare","pin":same.pin,"token":token,"sample":sample}))
 }

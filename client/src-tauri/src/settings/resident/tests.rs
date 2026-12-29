@@ -1,6 +1,24 @@
 use super::*;
 
 mod compare;
+#[cfg(target_os = "linux")]
+mod export;
+
+fn execute_with_picker(
+    request: Request,
+    exchange: impl FnMut(Value) -> Result<Reply>,
+    pick: impl FnOnce() -> Result<snapshot::Selection>,
+    confirm: impl FnOnce(&Entry, Review<'_>) -> Result<bool>,
+) -> Result<Reply> {
+    execute_with_pickers(
+        request,
+        exchange,
+        pick,
+        #[cfg(target_os = "linux")]
+        || panic!("unexpected folder picker"),
+        confirm,
+    )
+}
 
 // All legacy actions must remain independent of native file selection.
 fn execute(

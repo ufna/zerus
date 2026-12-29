@@ -41,11 +41,15 @@ export interface Resident {
   last: Receipt | null;
   follow?: Follow;
 }
-type ReviewOp = "approve" | "snapshot" | "compare" | "start" | "follow" | "interrupt";
+type ReviewOp = "approve" | "snapshot" | "compare" | "export" | "start" | "follow" | "interrupt";
 export type ResidentChange = { op: "act"; id: number } | { op: ReviewOp | "reject" | "revoke" };
 type Request = { op: "list" } | { op: "act"; pin: Pin; id: number } |
   { op: ReviewOp; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
-type Issue = "unavailable" | "unknown" | "stale" | "busy" | "invalid";
+type Issue = "unavailable" | "unknown" | "copyUnknown" | "stale" | "busy" | "invalid";
+type CopyNotice = {
+  generation: string; token: string; digest: string;
+  result: "saved" | "exists" | "destination" | "receipt";
+};
 
 const uuid = (id: unknown) => typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
   && id !== "00000000-0000-0000-0000-000000000000";
@@ -315,6 +319,11 @@ export function residentViewIsCurrent(item: Resident) {
     && !(item.follow?.state === "active" && item.status === "waiting");
 }
 
+export function residentCanRequestCopy(item: Resident) {
+  return residentViewIsCurrent(item) && !item.admitted && !item.pending
+    && item.last?.comparison === "matched" && !!item.last.snapshotSha256;
+}
+
 // Never echo the proposal, target or guest labels as authority. Native code
 // reopens this exact generation and revision before confirming or applying.
 function requestFor(item: Resident, view: Surface, change: ResidentChange): Request | undefined {
@@ -322,6 +331,8 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   if (!enabled) return;
   if (change.op === "revoke") return { op: "revoke", pin };
   if (admitted || last?.outcome === "unknown" || !residentViewIsCurrent(item)) return;
+  if (change.op === "export") return last && residentCanRequestCopy(item)
+    ? { op: "export", pin, token: last.token } : undefined;
   if (last?.comparison === "waiting") return;
   if (last?.comparison === "held") return !pending && change.op === "compare"
     ? { op: "compare", pin, token: last.token } : undefined;
@@ -343,10 +354,19 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
 function createResidents(available: () => boolean, send: (request: Request) => Promise<unknown>) {
   const [entries, setEntries] = createSignal<Resident[]>([]);
   const [issue, setIssue] = createSignal<Issue>();
+  const [copy, setCopy] = createSignal<CopyNotice>();
   const [reading, setReading] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   let discovery: Promise<void> | undefined;
   let epoch = 0;
+
+  // The returned list may have a newer revision after the native dialogs.
+  // Keep feedback only for the same installation, receipt and sent text.
+  function copyResult(item: Resident) {
+    const notice = copy();
+    if (notice?.generation === item.pin.generation && notice.token === item.last?.token
+      && notice.digest === item.last.snapshotSha256) return notice.result;
+  }
 
   function apply(value: unknown) {
     const next = residentEntries(value);
@@ -360,7 +380,7 @@ function createResidents(available: () => boolean, send: (request: Request) => P
   }
   function reset() {
     epoch++;
-    batch(() => { setEntries([]); setIssue(undefined); });
+    batch(() => { setEntries([]); setIssue(undefined); setCopy(undefined); });
   }
   function refresh() {
     if (!available() || saving()) return;
@@ -389,11 +409,17 @@ function createResidents(available: () => boolean, send: (request: Request) => P
     if (!visible() || !can(item, view, action)) return;
     const request = requestFor(item, view, action)!;
     const generation = epoch;
+    const notice = request.op === "export" && item.last?.snapshotSha256
+      ? { generation: request.pin.generation, token: request.token, digest: item.last.snapshotSha256 } : undefined;
+    setCopy(undefined);
     setSaving(true);
     let cancelled = false;
     try {
       const result = await send(request);
-      if (available() && generation === epoch) apply(result);
+      if (available() && generation === epoch) {
+        apply(result);
+        if (notice) setCopy({ ...notice, result: "saved" });
+      }
     } catch (reason) {
       // Never replay an operation, even after an uncertain IPC result.
       // Document errors happen before admission. Keep the error on this
@@ -403,14 +429,20 @@ function createResidents(available: () => boolean, send: (request: Request) => P
         return "document";
       }
       cancelled = reason === "cancelled";
-      if (available() && generation === epoch && !cancelled)
-        setIssue(reason === "stale" || reason === "busy" || reason === "invalid" ? reason : "unknown");
+      if (available() && generation === epoch && !cancelled) {
+        if (notice && (reason === "exists" || reason === "destination" || reason === "receipt")) {
+          setCopy({ ...notice, result: reason });
+          return;
+        }
+        setIssue(reason === "stale" || reason === "busy" || reason === "invalid" ? reason
+          : request.op === "export" ? "copyUnknown" : "unknown");
+      }
     } finally {
       setSaving(false);
       if (generation !== epoch || cancelled) void refresh();
     }
   }
-  return { available, entries, issue, reading, saving, refresh, reset, can, change };
+  return { available, entries, issue, copyResult, reading, saving, refresh, reset, can, change };
 }
 
 export const residents = createResidents(

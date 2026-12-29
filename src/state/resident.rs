@@ -343,41 +343,40 @@ pub(crate) fn submitted_snapshot(target: &Target, token: Uuid, digest: &str) -> 
 }
 
 fn confirmed(target: &Target, token: Uuid, expected: Option<&str>, digest: Option<&str>) -> bool {
+    verified_text(target, token, digest).is_some_and(|text| expected.is_none_or(|s| s == text))
+}
+
+pub(crate) fn snapshot_receipt(target: &Target, token: Uuid, digest: &str) -> Option<String> {
+    verified_text(target, token, Some(digest))
+}
+
+fn verified_text(target: &Target, token: Uuid, digest: Option<&str>) -> Option<String> {
     let path = storage::root()
         .join("input_receipts")
         .join(format!("{token}.json"));
-    let Some(receipt) = private_bytes(&path, 256 << 10)
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
-        return false;
-    };
+    let receipt = private_bytes(&path, 256 << 10)
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())?;
     // On recovery, reconstruct the original request from receipt bytes
     // only after checking the exact delivery hash in the reservation.
-    let Some(text) = receipt["text"].as_str() else {
-        return false;
-    };
-    if expected.is_some_and(|s| s != text) {
-        return false;
-    }
-    let Some(request) = (match digest {
+    let text = receipt["text"].as_str()?;
+    let request = match digest {
         Some(_) => target.delivery_request(token, text, digest),
         None => target.request(token, text),
-    }) else {
-        return false;
-    };
+    }?;
     let input = Input {
         target: target.run(),
         request_id: &token.to_string(),
         digest: &format!("{:x}", Sha256::digest(request)),
     };
-    input.confirmed(&receipt)
+    (input.confirmed(&receipt)
         && receipt["origin"] == "extension"
         && receipt["sender"].is_null()
         && receipt["extension_session_id"] == target.session_id
         && receipt["delivery"].is_null()
         && receipt["transport"] == "terminal"
         && receipt["submitted_text"] == text
-        && receipt["attachments"].as_array().is_some_and(Vec::is_empty)
+        && receipt["attachments"].as_array().is_some_and(Vec::is_empty))
+    .then(|| text.to_owned())
 }
 
 #[cfg(test)]

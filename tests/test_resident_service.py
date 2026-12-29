@@ -10,7 +10,8 @@ ZERUS_RELAY_CAPTURE records the two-session handoff trial in a new JSON file.
 ZERUS_LOOP_CAPTURE records the two-round recipient reply trial in a new JSON file.
 ZERUS_DESK_CAPTURE and ZERUS_SNAPSHOT_CAPTURE record desk workflows without
 and with a feedback snapshot for the producer. ZERUS_COMPARE_CAPTURE records
-the changed-copy trial with a new review after the first comparison.
+the changed-copy trial with a new review after the first comparison. A sibling
+<capture-stem>-export.json records what the consumer read from the saved copy.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -18,8 +19,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -78,6 +81,7 @@ CONFIRMED_REVIEW = "extension_tools::service::resident::fixture::confirmed_revie
 CONFIRMED_RELAY = "extension_tools::service::resident::fixture::confirmed_relay_message"
 CONFIRMED_SNAPSHOT = "extension_tools::service::resident::fixture::confirmed_snapshot"
 CONFIRMED_COMPARE = "extension_tools::service::resident::fixture::confirmed_compare"
+CONFIRMED_EXPORT = "extension_tools::service::resident::fixture::confirmed_export"
 CONFIRMED_INTERRUPT = "extension_tools::service::resident::fixture::confirmed_interrupt"
 
 # Only the loop fixture replaces the terminal reader. The controller can ask
@@ -197,16 +201,26 @@ class ResidentTrial(ResidentHarness):
     def starter_idle(self, service=STARTER):
         return self.until(lambda entry, _: entry["status"] == "idle", service)
 
-    def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False):
+    def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False,
+                export_error=None, export_kill=None):
         test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW,
                 "interrupt": CONFIRMED_INTERRUPT, "snapshot": CONFIRMED_SNAPSHOT,
-                "compare": CONFIRMED_COMPARE}[op]
+                "compare": CONFIRMED_COMPARE, "export": CONFIRMED_EXPORT}[op]
         if op == "approve" and request["review"]["id"] in (RELAY, LOOP, DESK):
             test = CONFIRMED_RELAY
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
         env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
         env.pop("RESIDENT_FIXTURE_EXPECT_TARGET", None)
         env.pop("RESIDENT_FIXTURE_LOST_CONFIRMATION", None)
+        env.pop("RESIDENT_FIXTURE_EXPORT_ERROR", None)
+        env.pop("RESIDENT_FIXTURE_EXPORT_KILL", None)
+        if export_error:
+            self.assertEqual(op, "export")
+            env["RESIDENT_FIXTURE_EXPORT_ERROR"] = export_error
+        if export_kill:
+            self.assertEqual(op, "export")
+            self.assertIn(export_kill, ("before", "after"))
+            env["RESIDENT_FIXTURE_EXPORT_KILL"] = export_kill
         if lose_confirmation:
             self.assertIn(op, ("approve", "interrupt"))
             env["RESIDENT_FIXTURE_LOST_CONFIRMATION"] = "1"
@@ -216,6 +230,9 @@ class ResidentTrial(ResidentHarness):
         result = subprocess.run([Path(TEST_BIN).resolve(), "--exact", test, "--ignored", "--nocapture"],
                                 stdin=subprocess.DEVNULL, env=env, cwd=self.root, capture_output=True,
                                 text=True, pass_fds=(self.custody.writer,), timeout=30)
+        if export_kill:
+            self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+            return
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed", result.stdout)
 
@@ -1443,6 +1460,129 @@ while (home / "hold-conversation").exists():
         self.confirm("compare", request)
         self.call("compare", **request, error="stale")
 
+    def export_request(self, entry, folder):
+        current = self.call()[DESK]
+        self.assertEqual(current, entry)
+        last = current["last"]
+        return dict(pin=current["pin"], token=last["token"], sha256=last["snapshotSha256"], folder=folder)
+
+    def check_export_refused(self, entry, folder):
+        self.confirm("export", self.export_request(entry, folder), export_error="review")
+        self.assertEqual(list((self.root / "export").iterdir()), [])
+        self.assertEqual(self.call()[DESK], entry)
+
+    def check_matching_copy(self, approved, folder, state, source):
+        directory = self.root / "export"
+        token = approved["last"]["token"]
+        sha256 = approved["last"]["snapshotSha256"]
+        self.assertEqual(sha256, OTHER["sha256"])
+        output = directory / f"zerus-{sha256}.txt"
+
+        def save(*, error=None, kill=None):
+            self.confirm("export", self.export_request(approved, folder), export_error=error, export_kill=kill)
+            self.assertEqual(self.call()[DESK], approved)
+
+        def complete():
+            self.assertEqual(list(directory.iterdir()), [output])
+            mode = output.lstat().st_mode
+            self.assertTrue(stat.S_ISREG(mode))
+            self.assertEqual(stat.S_IMODE(mode), 0o600)
+            self.assertEqual(output.read_bytes(), OTHER["text"].encode())
+
+        self.call("export", **self.export_request(approved, folder), error="consent")
+        wrong_copy = dict(self.export_request(approved, folder), sha256=FIXED["sha256"])
+        self.confirm("export", wrong_copy, export_error="review")
+        self.assertEqual(list(directory.iterdir()), [])
+        # A visible match alone cannot replace the private comparison,
+        # accepted message or actual terminal submission.
+        with closing(sqlite3.connect(state)) as db:
+            def replace(query, old, new):
+                with db:
+                    self.assertEqual(db.execute(query, (new, token, old)).rowcount, 1)
+
+            for query, valid, invalid in (
+                    ("UPDATE compared_replies SET disposition=? WHERE token=? AND disposition=?", "matched", "changed"),
+                    ("UPDATE journal SET accepted=? WHERE token=? AND accepted=?", 1, 0)):
+                replace(query, valid, invalid)
+                try:
+                    save(error="receipt")
+                    self.assertEqual(list(directory.iterdir()), [])
+                finally:
+                    replace(query, invalid, valid)
+        receipt = self.root / "state/input_receipts" / f"{token}.json"
+        original = receipt.read_bytes()
+        altered = original.replace(b"Total 61", b"Total 62")
+        self.assertNotEqual(altered, original)
+        try:
+            receipt.write_bytes(altered)
+            save(error="receipt")
+        finally:
+            receipt.write_bytes(original)
+        self.assertEqual(list(directory.iterdir()), [])
+
+        # Replace the chosen folder after its identity was captured. Keep
+        # the original open and check both destinations for leaked files.
+        old = self.root / "old-export"
+        fd = os.open(directory, os.O_DIRECTORY)
+        try:
+            directory.rename(old)
+            directory.mkdir(mode=0o700)
+            save(error="destination")
+            self.assertEqual(os.listdir(fd), [])
+            self.assertEqual(list(directory.iterdir()), [])
+        finally:
+            os.close(fd)
+        directory.rmdir()
+        old.rename(directory)
+
+        # Another creator wins the name between selection and publication.
+        with output.open("xb") as competing:
+            competing.write(b"existing data")
+            competing.flush()
+            save(error="exists")
+            self.assertEqual(output.stat().st_ino, os.fstat(competing.fileno()).st_ino)
+            self.assertEqual(output.read_bytes(), b"existing data")
+        output.unlink()
+        output.symlink_to(source)
+        save(error="exists")
+        self.assertEqual(output.readlink(), source)
+        self.assertEqual(source.read_bytes(), b"North 18\nSouth 42\nTotal 62\n")
+        output.unlink()
+
+        save(kill="before")
+        self.assertEqual(list(directory.iterdir()), [])
+        save(kill="after")
+        complete()
+        output.unlink()
+        save()
+        complete()
+
+        # A separate consumer gets just one path and the approved digest.
+        consumer = """
+import hashlib, pathlib, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if hashlib.sha256(data).hexdigest() != sys.argv[2]:
+    sys.exit("digest mismatch")
+label, amount = data.splitlines()[-1].split()
+if label != b"Total":
+    sys.exit("missing total")
+print(int(amount))
+"""
+
+        def consume(path):
+            return subprocess.run([sys.executable, "-I", "-c", consumer, path, sha256], cwd=directory,
+                                  env=self.env, capture_output=True, text=True, timeout=8)
+
+        rejected = consume(source)
+        self.assertEqual((rejected.returncode, rejected.stderr.strip()), (1, "digest mismatch"))
+        accepted = consume(output)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertEqual(int(accepted.stdout), 61)
+        saved = output.stat()
+        return dict(token=token, file=output.name, sha256=digest(output), bytes=saved.st_size,
+                    mode=f"{stat.S_IMODE(saved.st_mode):04o}", producerTotal=62,
+                    consumerTotal=int(accepted.stdout), revision=approved["pin"]["revision"])
+
     def trial_revision_desk(self, *, snapshot, changed_receipt=False, changed_copy=False):
         if changed_copy:
             maker, checker = self.root / "maker", self.root / "checker"
@@ -1450,6 +1590,10 @@ while (home / "hold-conversation").exists():
                 folder.mkdir()
                 (folder / "seats.txt").write_text(FIRST["text"])
             source = maker / "seats.txt"
+            directory = self.root / "export"
+            directory.mkdir(mode=0o700)
+            identity = directory.stat()
+            destination = dict(path=str(directory), device=identity.st_dev, inode=identity.st_ino)
         spec, reviewer, producer, log, other = self.scripted_pair(DESK)
         self.call("install", **spec)
         with self.supervisor():
@@ -1463,6 +1607,8 @@ while (home / "hold-conversation").exists():
             changes = self.desk_sample(spec, "Changes requested", action=2)
             self.assertEqual(changes["replyCode"], 2)
             self.assertEqual(changes["last"], dict(review_sent["last"], comparison="skipped"))
+            if changed_copy:
+                self.check_export_refused(changes, destination)
             self.assertEqual(other.read_bytes(), b"")
             revision_pending, revision = self.desk_offer(spec, changes, 2)
             self.check_snapshot_refusals(revision_pending, revision)
@@ -1573,12 +1719,14 @@ while (home / "hold-conversation").exists():
             self.assertEqual(resumed["last"], held["last"])
             extra = {}
             if changed_copy:
+                self.check_export_refused(resumed, destination)
                 self.compare_review(resumed, source.read_bytes())
                 self.agent_reply(reviewer, last, 1, error=None)
                 self.agent_reply(reviewer, last, 2)
                 changed = self.desk_sample(spec, "Changes requested", "Ready", "Changed", action=3)
                 self.assertEqual(changed["last"], dict(held["last"], comparison="changed"))
                 self.assertNotIn("replyCode", changed)
+                self.check_export_refused(changed, destination)
                 self.assertEqual(log.read_bytes(), reviewer_bytes)
                 retry_pending, retry = self.desk_offer(spec, changed, 3)
                 current = document(source.read_text())
@@ -1601,6 +1749,10 @@ while (home / "hold-conversation").exists():
             approved = self.desk_sample(spec, "Changes requested", "Ready", "Approved for sent copy")
             self.assertEqual(approved["replyCode"], 1)
             self.assertEqual(approved["last"], dict(resumed["last"], comparison="matched"))
+            if changed_copy:
+                source.write_text("North 18\nSouth 42\nTotal 62\n")
+                received.unlink()
+                exported = self.check_matching_copy(approved, destination, state, source)
 
         with closing(sqlite3.connect(state)) as db:
             for (raw,) in db.execute("SELECT body FROM services UNION ALL SELECT review FROM journal"):
@@ -1616,6 +1768,10 @@ while (home / "hold-conversation").exists():
                           finalPending=final_pending, finalSent=final_sent, held=held, **extra, approved=approved)
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
+            if changed_copy:
+                report = Path(capture)
+                with report.with_name(f"{report.stem}-export.json").open("x") as f:
+                    json.dump(exported, f)
 
     def interrupt_source(self, *, grant=True):
         self.env["XDG_RUNTIME_DIR"] = str(self.root)

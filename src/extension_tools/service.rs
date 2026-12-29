@@ -133,6 +133,7 @@ pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
                 "maxBytes":zerus_client_core::send::snapshot::MAX_BYTES,
                 "value":"Boolean. A person can add one UTF-8 text file to a reviewed message in the native desktop. The guest cannot supply a path or read the document.",
                 "delivery":"Single-line JSON-quoted text and SHA-256 before the original prompt. Stored in the recipient session. No document bytes reach the guest. The optional compare grant can replace a reply with a difference event."},
+            "export":{"nativeOnly":true,"requires":"Current matched receipt and native destination confirmation. Create a new digest-named text file only. No guest operation or event."},
             "compare":{"grant":"session.reply.compare/1","default":false,
                 "requires":["session.observe/1","session.send.review/1","session.reply/1","session.send.text.review/1"],
                 "intent":{"kind":"send","compare":1,"text":"Review the included text. Use code 1 to accept this copy or 2 to request changes."},

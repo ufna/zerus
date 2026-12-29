@@ -316,6 +316,55 @@ mod tests {
     }
 
     #[test]
+    fn copy_link_and_revocation_are_serialized_even_when_revoke_skips_the_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = store::path(dir.path());
+        let s = accepted(&root);
+        let token = s.last.as_ref().unwrap().token;
+        let mut store = open(&root);
+        let mut held = reply_to(&s, CODE);
+        store.save_reply(&s, &mut held, token).unwrap();
+        let mut matched = held.clone();
+        matched.last.as_mut().unwrap().comparison = Some(Matched);
+        store.save_reply(&held, &mut matched, token).unwrap();
+        let prompt = store.matched_message(&matched, token).unwrap();
+        let mut other = open(&root);
+        let revoke = || Request::Revoke {
+            pin: matched.pin.clone(),
+        };
+        let _lease = store.lease(&matched).unwrap();
+        let db = rusqlite::Connection::open(root.join("services.sqlite3")).unwrap();
+        for (tamper, restore) in [
+            (
+                "UPDATE compared_replies SET code=1",
+                "UPDATE compared_replies SET code=65535",
+            ),
+            (
+                "UPDATE journal SET accepted=0",
+                "UPDATE journal SET accepted=1",
+            ),
+        ] {
+            db.execute(tamper, []).unwrap();
+            assert_eq!(
+                store.publish_copy(&matched, token, &prompt, || panic!("invalid proof")),
+                Err("receipt")
+            );
+            db.execute(restore, []).unwrap();
+        }
+        store
+            .publish_copy(&matched, token, &prompt, || {
+                assert_eq!(super::super::update(&mut other, revoke()), Err("busy"));
+                Ok(())
+            })
+            .unwrap();
+        super::super::update(&mut other, revoke()).unwrap();
+        assert_eq!(
+            store.publish_copy(&matched, token, &prompt, || panic!("revoked")),
+            Err("stale")
+        );
+    }
+
+    #[test]
     fn other_codes_skip_comparison_and_matching_releases_the_original_value_once() {
         for code in [CODE, NonZeroU16::MIN] {
             let dir = tempfile::tempdir().unwrap();

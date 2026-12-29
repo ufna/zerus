@@ -428,6 +428,49 @@ impl Store {
         Self::accepted(&self.db, entry, token)
     }
 
+    fn matched(db: &Connection, entry: &Entry, token: uuid::Uuid) -> Result<String> {
+        let response = entry.response.as_ref().ok_or("receipt")?;
+        if response.token != token {
+            return Err("receipt");
+        }
+        db.query_row(
+            "SELECT 1 FROM compared_replies WHERE token=? AND generation=?
+             AND code=? AND disposition='matched'",
+            params![
+                token.to_string(),
+                entry.pin.generation.to_string(),
+                response.code.get()
+            ],
+            |_| Ok(()),
+        )
+        .map_err(|_| "receipt")?;
+        Self::accepted(db, entry, token).map_err(|_| "receipt")
+    }
+
+    pub fn matched_message(&self, entry: &Entry, token: uuid::Uuid) -> Result<String> {
+        Self::matched(&self.db, entry, token)
+    }
+
+    /// Revoke can invalidate an unadmitted generation without taking its
+    /// lease. Serialize the single no-replace link with that invalidation.
+    /// Staging and both syncs happen outside the transaction.
+    pub fn publish_copy(
+        &self,
+        entry: &Entry,
+        token: uuid::Uuid,
+        prompt: &str,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(|_| "busy")?;
+        load(&tx, entry)?;
+        if Self::matched(&tx, entry, token)? != prompt {
+            return Err("receipt");
+        }
+        publish()?;
+        tx.commit().map_err(|_| "unknown")
+    }
+
     fn accepted(db: &Connection, entry: &Entry, token: uuid::Uuid) -> Result<String> {
         let bytes: Vec<u8> = db
             .query_row(

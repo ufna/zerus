@@ -221,6 +221,9 @@ const snapshotSha256 = "ab".repeat(32);
 const compareService = { ...pair, snapshot: true, compare: true } as const;
 const compareButton = () => button("Compare file…");
 const held = { ...sentFirst, snapshotSha256, compare: 1, comparison: "held" } as const;
+const matched = { ...compareService, last: { ...held, comparison: "matched" }, replyCode: 1 } as const;
+const saveCopy = () => button("Save matching copy…");
+const exportRequest = { request: { op: "export", pin, token: held.token } };
 
 it("accepts only a granted comparison code with a consistent sent copy and reply disposition", () => {
   const parse = (patch: object) => residentEntries({ entries: [{ ...item, ...patch }] })[0];
@@ -349,6 +352,106 @@ it("blocks comparisons when paused or revoked and never retries after an unknown
   expect(native).toHaveBeenCalledTimes(1);
   expect(screen.querySelector("[role=alert]")?.textContent).toContain("The result is unknown");
   expect(compareButton()?.disabled).toBe(true);
+});
+
+it("saves only by receipt on the service page and scopes feedback to that installation and token", async () => {
+  const native = setup().mockResolvedValue(reply(matched));
+  const screen = mount(ResidentScreen);
+  await settle();
+  const updated = { ...matched, pin: { ...pin, revision: 3 } };
+  native.mockClear().mockResolvedValue(reply(updated));
+  const save = saveCopy()!;
+  expect(save.closest(".resident-view")).toBeNull();
+  save.click();
+  save.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", exportRequest);
+  expect(screen.querySelector(".resident-actions [role=status]")?.textContent).toBe("Copy saved.");
+  for (const patch of [
+    { last: { ...matched.last, token: uuid(7) } },
+    { last: { ...matched.last, snapshotSha256: "cd".repeat(32) } },
+    { pin: { ...pin, generation: uuid(8) } },
+  ]) {
+    native.mockResolvedValue(reply({ ...matched, ...patch }));
+    await residents.refresh();
+    expect(screen.textContent).not.toContain("Copy saved.");
+    expect(saveCopy()?.disabled).toBe(false);
+  }
+});
+
+it("keeps the matched receipt on the session tab after cancellation and file errors", async () => {
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  const native = setup().mockResolvedValue(reply({ ...matched, secondary: watch(1, "offline") }));
+  const tab = mount(ResidentTab);
+  await settle();
+  const save = saveCopy()!;
+  save.focus();
+  const current = residents.entries()[0];
+  for (const [reason, warning] of [
+    ["exists", "left it unchanged"], ["destination", "Choose another folder"],
+    ["receipt", "sent text is unavailable"], ["cancelled", ""],
+  ]) {
+    native.mockClear().mockRejectedValueOnce(reason);
+    save.click();
+    await settle();
+    expect(native.mock.calls.map(call => call[1])).toEqual(reason === "cancelled"
+      ? [exportRequest, { request: { op: "list" } }] : [exportRequest]);
+    const alert = tab.querySelector("[role=alert]");
+    if (warning) expect(alert?.textContent).toContain(warning);
+    else expect(alert).toBeNull();
+    expect(residents.entries()[0]).toBe(current);
+    expect(residents.issue()).toBeUndefined();
+    expect(save.disabled).toBe(false);
+    expect(document.activeElement).toBe(save);
+  }
+});
+
+it("refuses export outside a current match, while another request is pending, or after a stale click", async () => {
+  const native = setup().mockResolvedValue(reply(matched));
+  mount(ResidentScreen);
+  await settle();
+  const old = residents.entries()[0];
+  native.mockClear().mockResolvedValue(reply({ ...matched, pending: askSecond }));
+  void residents.refresh();
+  saveCopy()!.click();
+  await settle();
+  expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", { request: { op: "list" } });
+  expect(residents.can(old, old.page, { op: "export" })).toBe(false);
+  for (const patch of [
+    { ...matched, pending: askSecond }, { ...matched, pending: askSecond, admitted: true },
+    { ...matched, status: "paused", secondary: watch(1, "paused") },
+    { ...matched, status: "fault", secondary: watch(1, "fault"), enabled: false },
+    { ...compareService, last: { ...sentFirst, snapshotSha256 }, replyCode: 1 },
+    { ...compareService, last: held }, { ...compareService, last: { ...held, comparison: "waiting" } },
+    { ...compareService, last: { ...held, comparison: "changed" } },
+    { ...compareService, last: { ...held, comparison: "skipped" }, replyCode: 2 },
+  ] as const) {
+    native.mockResolvedValue(reply(patch));
+    await residents.refresh();
+    expect(residents.issue()).toBeUndefined();
+    const current = residents.entries()[0];
+    expect(residents.can(current, current.page, { op: "export" })).toBe(false);
+    expect(saveCopy()).toBeUndefined();
+  }
+});
+
+it("requires a fresh review after a stale or uncertain save and never repeats the write", async () => {
+  vi.useFakeTimers();
+  const native = setup().mockResolvedValue(reply(matched));
+  const screen = mount(ResidentScreen);
+  await settle();
+  for (const reason of ["stale", "unknown", "unavailable", new Error("transport")]) {
+    native.mockClear().mockRejectedValueOnce(reason);
+    saveCopy()!.click();
+    await settle();
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(native).toHaveBeenCalledExactlyOnceWith("extension_resident", exportRequest);
+    expect(screen.querySelector("[role=alert]")?.textContent).toContain(reason === "stale"
+      ? "service changed" : "Check the folder and refresh before trying again");
+    expect(saveCopy()?.disabled).toBe(true);
+    await residents.refresh();
+    expect(saveCopy()?.disabled).toBe(false);
+  }
 });
 
 it("allows only a granted message snapshot and a digest on an accepted delivery", () => {

@@ -421,3 +421,54 @@ fn prove_reply_origin() {
     assert!(native::reply_origin(&target, &launch));
     println!("verified-resident-origin");
 }
+
+pub(super) fn kill_export(at: &str) {
+    if env::var("RESIDENT_FIXTURE_EXPORT_KILL").as_deref() == Ok(at) {
+        // SAFETY: this is the isolated ignored fixture process itself.
+        unsafe {
+            libc::raise(libc::SIGKILL);
+        }
+        panic!("fixture survived SIGKILL");
+    }
+}
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_export() {
+    let (target, key) = fixture();
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let bytes = fs::read(home.join("resident-export.json")).unwrap();
+    let super::Request::Export {
+        pin,
+        token,
+        sha256,
+        folder,
+    } = serde_json::from_slice(&bytes).unwrap()
+    else {
+        panic!("expected export")
+    };
+    assert_eq!(token, key);
+    assert_eq!(Path::new(&folder.path), home.join("export"));
+    let store = super::Store::open(&super::store::path(&home.join("state")))
+        .unwrap()
+        .unwrap();
+    let s = store.get(&pin).unwrap();
+    assert_eq!(s.target, target);
+    assert_eq!(s.id, "example.revision-desk");
+    let start = std::time::Instant::now();
+    let _lease = loop {
+        match store.lease(&s) {
+            Ok(lock) => break lock,
+            Err("busy") if start.elapsed().as_secs() < 2 => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            _ => panic!("fixture lease unavailable"),
+        }
+    };
+    store.get(&pin).unwrap();
+    let expected = env::var("RESIDENT_FIXTURE_EXPORT_ERROR").ok();
+    assert_eq!(
+        super::export::confirmed(&store, &s, token, &sha256, &folder, || Ok(())),
+        expected.as_deref().map_or(Ok(()), Err)
+    );
+}

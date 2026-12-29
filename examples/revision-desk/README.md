@@ -91,6 +91,10 @@ Try the changed-copy case with a disposable `seats.txt`.
 4. Both views show **Changed**. Once both sessions are idle you can
    request a fresh review at the same step. It gets a new request UUID.
    A confirmed match for that new request gives **Approved for sent copy**.
+5. Change the producer's total again, to 62. Choose **Save matching copy…**
+   in Zerus and select an empty folder. Confirm the filename. The copy
+   still contains 61. Verify its SHA-256 against the receipt before using
+   it. Saving to the same folder again leaves the existing file intact.
 
 The approval covers only the sent bytes. Choosing an older copy can
 match even if the producer's file has changed. Check the file you pick

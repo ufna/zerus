@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "linux")]
+pub mod destination;
+
 pub const MAX_BYTES: usize = 1024;
 // JSON quoting can double every byte. Reserve room for the original
 // reviewed prompt (including its reply suffix) and the digest label.
@@ -26,6 +29,19 @@ fn allowed(text: &str) -> bool {
 }
 
 impl Document {
+    /// Recover only an exact canonical envelope from the original private receipt.
+    pub fn from_message(prompt: &str, digest: &str, message: &str) -> Option<Self> {
+        if message.len() > MAX_MESSAGE_BYTES {
+            return None;
+        }
+        let (_, quoted) = message
+            .strip_suffix(prompt)?
+            .strip_suffix(' ')?
+            .split_once("): ")?;
+        let document = Self::new(serde_json::from_str(quoted).ok()?)?;
+        (document.sha256 == digest && document.message(prompt)? == message).then_some(document)
+    }
+
     pub fn new(text: String) -> Option<Self> {
         allowed(&text).then(|| Self {
             sha256: format!("{:x}", Sha256::digest(&text)),
@@ -63,6 +79,12 @@ mod tests {
     fn exact_bytes_round_trip_on_a_single_terminal_line() {
         let doc = Document::new("  Весна\r\n\t\"address\" \\\n".into()).unwrap();
         let msg = doc.message("Check this").unwrap();
+        let recover = |s: &str| Document::from_message("Check this", &doc.sha256, s);
+        assert_eq!(recover(&msg).unwrap().text, doc.text);
+        assert!(recover(&msg.replace("В", "\\u0412")).is_none());
+        assert!(recover(&format!(" {msg}")).is_none());
+        assert!(Document::from_message("Check this", &"f".repeat(64), &msg).is_none());
+        assert!(Document::from_message("this", &doc.sha256, &msg).is_none());
         assert!(!msg.chars().any(char::is_control));
         let (_, quoted) = msg
             .strip_suffix(" Check this")
