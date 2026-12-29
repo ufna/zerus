@@ -2073,12 +2073,14 @@ immediately to its right switches voice/video mode without starting capture;
 it is unavailable during capture or review. Under **Settings > Voice input >
 Sending recordings**, choose **Automatically** to send three seconds after
 finishing or **After review** to keep a preview until you click **Send**.
+With automatic voice sending, Space or **Finish** shows the recording in
+Activity with a three-second **Stop** button next to the waveform. Press
+**Stop** to return it to the editor or select the waveform to review the audio.
 Selecting another session during the countdown finishes it immediately and
 sends the message to the original session. **Stop**, Escape or opening the
 recording list first keeps a draft for review. Switching sessions leaves
 previews and stopped countdowns unsent. A check above the editor means the
-recording is ready for **Send**. A clock and remaining seconds indicate a
-scheduled send. The button next to the microphone shows the recording
+recording is ready for **Send**. The button next to the microphone shows the recording
 count. Open it to listen, review a transcript or
 remove a recording. Requesting a transcript can send audio to the selected
 speech service before you send the message.

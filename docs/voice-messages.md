@@ -89,10 +89,13 @@ Zerus still checks the recipient and provider and saves the delivery attempt
 before contacting the service.
 
 The automatic countdown starts after saving the draft and obtaining any required
-confirmation. The ring and remaining seconds appear inside **Stop** in the
-same place as **Send**. Clicking anywhere on the button, including the number,
-pressing Escape or starting playback leaves a preview without
-transmitting the audio. During capture, **Stop and preview** and Escape also
+confirmation. For one automatic voice recording, Space or **Finish** puts the
+waveform in Activity immediately. The ring and seconds appear inside **Stop**
+beside the waveform. The same row stays visible through submission and the
+host receipt. Video keeps its countdown in the editor.
+Clicking **Stop** or pressing Escape returns the recording to the editor
+without sending it. Playing or seeking during the countdown also stops the
+send and opens the draft player. During capture, **Stop and preview** and Escape also
 keep a preview. The trash button stops capture or the countdown before asking
 for confirmation. **Keep draft** retains a preview without restarting
 the timer. The time limit always keeps a preview.
@@ -129,8 +132,7 @@ The preview shortcut also stops a countdown.
 The button beside the microphone shows how many recordings are attached to
 this draft. Its tooltip and the list header include their total duration.
 The editor and toolbar keep the same layout. A check in the status line
-means the recording is attached and waiting for **Send**. A clock shows the
-same time left as **Stop**. Open the list to stop the countdown and review
+means the recording is attached and waiting for **Send**. Open the list to stop the countdown and review
 up to five clips above the editor. Each has
 playback, transcript and deletion controls. The list stays open when you
 cancel a deletion or remove one of several recordings. Removing the last
@@ -165,7 +167,7 @@ limit include recordings. Activity groups the complete receipt as one message.
 Older clients can read the transcript text and open the attached recordings. A receipt
 with incomplete metadata keeps the text visible.
 
-For a standalone recording, Activity shows the message on host acceptance. The elapsed time describes
+For a reviewed standalone recording, Activity shows the message on host acceptance. The elapsed time describes
 progress and never enables recovery. A missing provider requires a choice or
 refresh. When acceptance is unknown, Check queries the original request.
 Retry requires a verified refusal. Unconfirmed delivery of recognized text

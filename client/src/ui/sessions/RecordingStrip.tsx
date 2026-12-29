@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { attachmentMedia, voicePreview } from "../../bridge";
 import { tr } from "../../i18n";
 import { mediaPlayback } from "../../store/mediaPlayback";
@@ -41,7 +41,7 @@ export function Waveform(props: { values: number[] }) {
  * Only the selected recording is fetched, on demand, from its original owner. */
 export function RecordingStrip(props: {
   clip: VoiceClip; voice?: SessionVoice; target?: ReturnType<typeof cardTarget>;
-  number?: number; expanded?: boolean; onExpand?: (show: boolean) => void;
+  number?: number; expanded?: boolean; onExpand?: (show: boolean) => void; playAt?: number;
 }) {
   const [localExpanded, setLocalExpanded] = createSignal(false);
   const expanded = () => props.expanded ?? localExpanded();
@@ -87,6 +87,7 @@ export function RecordingStrip(props: {
       if (mine.current()) { clear(); setError(tr("Could not play recording: %1", String(failure))); }
     } finally { if (mine.current()) setLoading(false); }
   };
+  onMount(() => { if (props.playAt != null) void play(props.playAt); });
   const toggle = () => {
     props.voice?.stopCountdown();
     if (!props.clip.transcript) {

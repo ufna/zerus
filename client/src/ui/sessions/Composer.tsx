@@ -1,10 +1,11 @@
 import { continueList } from "../lib/list-edit";
 import { replaceText, textComposing } from "../lib/text-edit";
 import { TextArea } from "../lib/TextField";
-import { Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
+import { Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, useContext } from "solid-js";
 import { createVoice, voicePort, type VoiceClip } from "../../store/voice";
 import { RecordingList } from "./RecordingList";
 import { voiceControls } from "./VoiceMessage";
+import { VoiceFeed } from "./voice-draft";
 import { recordingHint, VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
 import { flag, num, text as settingText } from "../../store/settings";
@@ -145,6 +146,8 @@ export function Composer() {
   const hasAudio = () => clips().length > 0;
   const hasVideo = () => !!(voice.shown()?.video_preview && voice.shown()?.preview);
   const hasRecording = () => hasAudio() || hasVideo();
+  const feed = useContext(VoiceFeed);
+  const inActivity = () => feed?.inActivity(voice) && !shownSearchPreview();
   createEffect(() => {
     const current = voice.shown();
     // A keystroke can precede the IPC announcing an automatic countdown.
@@ -441,7 +444,7 @@ export function Composer() {
     const recording = voice.shown(), current = composer.status();
     if (!recording || current.error || current.text || historyHint()) return;
     if (recording.state === "recording") return { icon:recording.video_preview ? "video" : "mic", text:recordingHint(recording) };
-    if (!hasRecording()) return;
+    if (!hasRecording() || inActivity()) return;
     const issue = controls.issue();
     if (issue) return { icon:"circle-alert", text:issue, warning:true };
     if (recording.countdown != null && voice.sendSeconds()) {
@@ -635,7 +638,7 @@ export function Composer() {
               <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
                 onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
             </Show>
-            <Show when={hasRecording()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
+            <Show when={hasRecording() && !inActivity()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={hasRecording() || !composer.sendEnabled()}
               aria-busy={outboxReserved() || undefined} classList={{ "outbox-reserved": outboxReserved() }}
               title={v()?.waiting || (outboxReserved() ? tr("Sending…") : checking() ? checkingCaption()
                 : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
