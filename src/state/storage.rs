@@ -981,6 +981,7 @@ fn record_contents(record: &Value) -> Result<String> {
     Ok(contents)
 }
 
+#[cfg(unix)]
 pub(super) fn publish_record(
     path: &Path,
     record: &mut Value,

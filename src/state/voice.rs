@@ -274,11 +274,11 @@ impl Store {
         tx.commit().map_err(err)?;
         Ok(n == 1)
     }
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     fn insert(&mut self, job: &Value, digest: &str, audio: &[u8]) -> Result<Value> {
         self.insert_media(job, digest, audio, &[])
     }
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     fn insert_media(&mut self, job: &Value, digest: &str, audio: &[u8], video: &[u8]) -> Result<Value> {
         let tx = self
             .db
@@ -1426,7 +1426,7 @@ fn ensure_worker() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
@@ -1444,7 +1444,7 @@ mod tests {
     const ID: &str = "11111111-1111-4111-8111-111111111111";
     #[test]
     fn video_acceptance_keeps_one_durable_media_identity_and_audio_fallback() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let path = dir.path().join("private");
         let media = video::parse(&video::tests::request(), ID, 32_000).unwrap();
         let audio = wav(&vec![0; 32_000]);
@@ -1485,7 +1485,7 @@ mod tests {
     }
     #[test]
     fn video_schema_upgrade_preserves_audio_during_concurrent_openers() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let path = dir.path().join("private");
         let audio = wav(&[1, 0]);
         {
@@ -1529,7 +1529,7 @@ mod tests {
 
     #[test]
     fn waveform_backfill_is_bounded_revisioned_and_skips_malformed_audio() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let mut store = Store::open_at(&dir.path().join("private")).unwrap();
         let original = wav(&[1, 0, 2, 0]);
         for index in 0..6 {
@@ -1578,7 +1578,7 @@ mod tests {
 
     #[test]
     fn waveform_schema_upgrade_preserves_legacy_rows_with_concurrent_openers() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let path = dir.path().join("private");
         let audio = wav(&[1, 0]);
         {
@@ -1615,10 +1615,10 @@ mod tests {
     fn request() -> Value {
         json!({"action":"submit","request_id":ID,"expected_run_id":"run","expected_conversation_id":"conversation","speech":{"machine_id":ID,"profile_id":"fixture"},"audio":{"format":"pcm_s16le","sample_rate":16000,"channels":1,"data_base64":"AAAAAA=="}})
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn direct_offer_is_irreversible_even_after_restart_and_lost_receipt() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let path = dir.path().join("private");
         let mut store = Store::open_at(&path).unwrap();
         let mut value = job();
@@ -1704,7 +1704,7 @@ mod tests {
     }
     #[test]
     fn accept_is_atomic_persistent_and_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let audio = wav(&[0, 1, 2, 3]);
         {
             let mut store = Store::open_at(&dir.path().join("private")).unwrap();
@@ -1719,7 +1719,7 @@ mod tests {
     }
     #[test]
     fn cancellation_wins_against_late_asr_result() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let mut store = Store::open_at(&dir.path().join("private")).unwrap();
         let mut stale = store.insert(&job(), "fingerprint", &wav(&[0, 0])).unwrap();
         let mut cancelled = stale.clone();
@@ -1877,7 +1877,7 @@ mod tests {
     }
     #[test]
     fn restart_keeps_exact_native_payload_and_audio() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let mut interrupted = job();
         interrupted["native_payload"] = json!("{\"text\":\"Exact \\\\ input\"}");
         interrupted["boundary"] = json!({"journal_seq":12,"source_bytes":900});
@@ -1979,7 +1979,7 @@ mod tests {
     }
     #[test]
     fn history_changes_are_bounded_and_revisit_revised_rows() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let mut store = Store::open_at(&dir.path().join("private")).unwrap();
         for index in 0..125 {
             let mut v = job();
@@ -2005,7 +2005,7 @@ mod tests {
     }
     #[test]
     fn connection_reopen_preserves_live_wal_visibility() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let path = dir.path().join("private");
         let worker = Store::open_at(&path).unwrap();
         {
@@ -2023,10 +2023,11 @@ mod tests {
         assert_eq!(reopened.get(ID).unwrap().unwrap()["state"], "transcribing");
     }
 
+    #[cfg(unix)]
     #[test]
     fn parent_symlink_is_supported_but_database_symlink_is_rejected() {
         use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let target = dir.path().join("real");
         fs::create_dir(&target).unwrap();
         let alias = dir.path().join("alias");

@@ -11,7 +11,9 @@ const ISOLATION = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-E
 // built `dist` in release builds. A fixed port lets `tauri dev` find it.
 export default defineConfig({
   base: "./",
-  plugins: [solid()],
+  // Vitest has no HMR client. Its Windows runner cannot load Solid's
+  // virtual /@solid-refresh module as a drive-qualified file URL.
+  plugins: [solid({ hot: process.env.VITEST !== "true" })],
   clearScreen: false,
   server: {
     port: 1420,

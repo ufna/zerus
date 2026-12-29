@@ -1,6 +1,5 @@
 //! The voice driver end to end: a fake recorder, a fake `hgs` and a real
 //! draft store in a temporary folder.
-#![cfg(unix)]
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -71,6 +70,25 @@ fn state(state: State) -> impl FnMut(&Out) -> bool {
     move |out| matches!(out, Out::Shown { shown } if shown.state == state)
 }
 
+fn fake_hgs(folder: &Path) -> PathBuf {
+    let script = folder.join("hgs");
+    #[cfg(unix)]
+    {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        std::os::unix::fs::symlink(manifest.join("tests/support/fake_hgs_voice.py"), &script)
+            .unwrap();
+        script
+    }
+    #[cfg(windows)]
+    {
+        // The shared test launcher owns the Python child in a Windows job.
+        std::fs::write(script, include_bytes!("support/fake_hgs_voice.py")).unwrap();
+        let launcher = folder.join("hgs.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_fake-hgs-launcher"), &launcher).unwrap();
+        launcher
+    }
+}
+
 #[test]
 fn a_recording_is_saved_previewed_sent_once_and_cleared() {
     let folder = Folder(std::env::temp_dir().join(format!(
@@ -79,9 +97,7 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )));
     std::fs::create_dir_all(&folder.0).unwrap();
-    let hgs = folder.0.join("hgs");
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::os::unix::fs::symlink(manifest.join("tests/support/fake_hgs_voice.py"), &hgs).unwrap();
+    let hgs = fake_hgs(&folder.0);
     // One reply for every call: the providers and the accepted message
     // (the recording's ID is the second one the driver mints).
     std::fs::write(
@@ -342,9 +358,7 @@ fn a_voice_draft_under_the_name_key_moves_to_the_session_id_key() {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )));
     std::fs::create_dir_all(&folder.0).unwrap();
-    let hgs = folder.0.join("hgs");
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::os::unix::fs::symlink(manifest.join("tests/support/fake_hgs_voice.py"), &hgs).unwrap();
+    let hgs = fake_hgs(&folder.0);
     std::fs::write(
         folder.0.join("config.json"),
         json!({"help": "usage: hgs voice NAME --json\n", "reply": {"schema": 1, "features": [],

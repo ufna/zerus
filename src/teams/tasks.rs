@@ -375,7 +375,7 @@ pub(crate) fn retarget(
 }
 
 /// Package 10 clears the marker only if this exact team still owns it.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn clear_team_key(
     state: &Path,
     task: &TaskRef,

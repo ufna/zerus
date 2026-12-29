@@ -243,12 +243,12 @@ impl Store {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn fixture() -> (tempfile::TempDir, Store, Value, Value, Value, Vec<u8>) {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::platform::user_tempdir();
         let store = Store::open_at(&directory.path().join("voice")).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let target = json!({"agent":"codex","agent_home":"/synthetic/codex","account_id":"fixture","run_id":"run","conversation_id":"conversation"});

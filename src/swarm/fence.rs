@@ -2314,7 +2314,7 @@ printf '{{"node_id":"{PEER}"}}'
     }
 
     fn members(names: &[&str], links: &[(&str, &str)]) -> Members {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let mut configs = BTreeMap::new();
         let mut ids = BTreeMap::new();
         let mut swarm = None;
