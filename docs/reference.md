@@ -13432,8 +13432,17 @@ deferred rename requires the normal path.
 
 On Linux and macOS, when no binding key arrived but a directory stamp
 changed, the certified worker releases the writer gate before checking
-the roster on a pinned reader. Every 4,096 directory entries or source
-rows it can abandon a stale observation early. The next slice requires
+the roster on a pinned reader. The worker allows up to 262,144 directory
+entries and as many recorded sources within five seconds. Foreground
+checks retain the 65,536 entry and 250 ms limits. Each directory has
+its own list of complete, decoded 32-byte label stems or UUIDs padded
+to the same width. Matching consumes these names in the index's binary
+order. Worker checks include the file versions of hidden and visible
+sources. Unmatched names, a changed version or an exhausted budget
+cannot establish a match. See the [large roster trials](benchmarks/2026-12-29-presence-roster.md).
+
+The worker rechecks directory stamps every 4,096 directory entries or
+source rows and can abandon a stale observation early. The next slice requires
 normal writer admission and another native drain, including a fresh
 delivery barrier on macOS. Only a verified match for the same database, epoch,
 generation, revision and both sets of directory stamps can update the
@@ -13442,8 +13451,11 @@ New native keys and controls follow the ordinary update or restart path.
 If the macOS marker is late on the first empty drain, the worker can
 carry that verified roster check to its single retry. It releases the
 writer gate and waits up to 160 ms from the marker. With unchanged
-publication inputs it can keep waiting in 160 ms intervals until 1.8 s
-from the original marker. A binding event, a relevant control change,
+publication inputs it can keep waiting in 160 ms intervals until 7.8 s
+from the original marker, reserving 200 ms of the eight-second native
+delivery deadline. Time spent checking the roster does not consume
+the marker budget before the marker is sent. Neither the wait nor a
+matching input grants coverage. A binding event, a relevant control change,
 loss, a half-full queue or the marker wakes the worker. A missing or
 changed publication input prevents further waiting. The retry keeps
 its 40 ms budget. A second incomplete empty drain still requires a

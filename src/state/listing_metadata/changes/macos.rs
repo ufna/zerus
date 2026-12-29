@@ -12,7 +12,6 @@ const PATH_BYTES: usize = 4096;
 const SINGLE_QUIET: Duration = Duration::from_millis(32);
 const QUIET: Duration = Duration::from_millis(70);
 const BURST: Duration = Duration::from_millis(320);
-const MEMBERSHIP_BUDGET: Duration = Duration::from_secs(2);
 // A busy event daemon can take several seconds to return even a single
 // marker. Do not start a second stream and discard a completed scan in
 // that interval. No individual writer or reader waits for this deadline.
@@ -408,8 +407,11 @@ impl Changes {
         if !self.pending.contains(&self.marker) {
             return;
         }
-        let stop = started + MEMBERSHIP_BUDGET - Duration::from_millis(200);
-        let poll = Duration::from_millis(160);
+        // A large roster can itself take longer to check than the Watch
+        // idle interval. Give the original marker the same absolute deadline
+        // as a scan, even then. No poll restarts that clock.
+        let stop = started + DELIVERY_TIMEOUT - Duration::from_millis(200);
+        let poll = SCAN_POLL;
         let mut until = started + poll;
         let mut checked = 0;
         loop {
@@ -440,7 +442,7 @@ impl Changes {
             // holding the queue mutex or consuming any queued event.
             let Some(initial) = idle else { return };
             if !IdlePublication::observe(&self.root, Instant::now())
-                .is_some_and(|now| now.quiet_since(initial))
+                .is_some_and(|now| now.same_inputs(initial))
             {
                 return;
             }

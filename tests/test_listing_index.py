@@ -110,6 +110,17 @@ class ListingIndex(unittest.TestCase):
             else:
                 self.fail('private metadata worker did not release its resources after disable')
 
+    @contextmanager
+    def without_listing_worker(self):
+        # The idle worker keeps a Shared WAL connection between ticks,
+        # even with writer.lock held. Stop it and block relaunch while
+        # a test needs exclusive SQLite access or a frozen publication.
+        with (self.state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
+            fcntl.flock(launch, fcntl.LOCK_EX)
+            self.stop_listing_worker()
+            (self.state / 'listing-metadata' / 'disabled').unlink()
+            yield
+
     def call(self, *args, input=None):
         return subprocess.run([str(HGS),*args],input=input,env=self.env,capture_output=True,text=True,timeout=12)
 
@@ -1036,7 +1047,7 @@ class ListingIndex(unittest.TestCase):
         args = (str(HGS), "ls", "--json", "--local", "--no-archives")
 
         for cold_time, recover in [(2.6, True), (9.1, False)]:
-            with self.subTest(cold_time=cold_time, recover=recover):
+            with self.subTest(cold_time=cold_time, recover=recover), self.without_listing_worker():
                 with (cache / "writer.lock").open("rb") as gate, \
                         closing(sqlite3.connect(cache / "certified/index.sqlite3")) as certified:
                     fcntl.flock(gate, fcntl.LOCK_EX)
@@ -1089,7 +1100,7 @@ class ListingIndex(unittest.TestCase):
 
         @contextmanager
         def held_shared_database():
-            with (directory / "writer.lock").open("rb") as gate:
+            with self.without_listing_worker(), (directory / "writer.lock").open("rb") as gate:
                 # Leave Certified readable and prevent the worker changing the
                 # cut while the private connection holds Shared exclusively.
                 fcntl.flock(gate, fcntl.LOCK_EX)
@@ -1563,10 +1574,7 @@ class ListingIndex(unittest.TestCase):
         second_record, second_path = next((record, path) for record, path in records if record['name'] != published)
         args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '1', '--cursor', cursor)
 
-        with (self.state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
-            fcntl.flock(launch, fcntl.LOCK_EX)
-            self.stop_listing_worker()
-            (self.state / 'listing-metadata' / 'disabled').unlink()
+        with self.without_listing_worker():
             before = self.call(*args)
             self.assertEqual(before.returncode, 0, before.stderr)
             entries = set(self.state.iterdir())
