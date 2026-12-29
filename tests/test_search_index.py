@@ -138,6 +138,62 @@ class SearchIndex(unittest.TestCase):
                         dict(abi="content-search-index-v1", targets=[{**identity, "extra": "rejected"}])]:
             self.assertNotEqual(self.invoke("--index-step", request, check=False).returncode, 0)
 
+    def test_worker_keeps_reading_and_recovers_old_done_rows_after_oversized_records(self):
+        _, _, transcript = self.fixture()
+        head = transcript.read_bytes()
+        huge = json.dumps(dict(type="response_item", payload=dict(
+            type="function_call_output", output="x" * ((4 << 20) + 32)))).encode()
+        tail = head.replace(b"public-one", b"public-two").replace(b"needle public", b"following")
+        transcript.write_bytes(head + huge + b"\n" + tail)
+        path = self.state / "content-search-v1/index.sqlite3"
+
+        def run_worker():
+            subprocess.run([str(HGS), "__state", "content-search-worker"], env=self.env,
+                           capture_output=True, check=True, timeout=15)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT done FROM catalog_queue").fetchall(), [(1,)])
+                cursor = json.loads(db.execute("SELECT cursor FROM input_cursors").fetchone()[0])
+                self.assertEqual(cursor["offset"], transcript.stat().st_size)
+                self.assertFalse(cursor["skipping"])
+                self.assertTrue(cursor["incomplete"])
+                self.assertEqual(db.execute("SELECT count(*) FROM messages WHERE body LIKE '%following%'").fetchone()[0], 1)
+
+        for _ in range(10):
+            self.invoke("--index-catchup")
+            with closing(sqlite3.connect(path)) as db:
+                row = db.execute("SELECT cursor FROM input_cursors").fetchone()
+                if row and json.loads(row[0])["skipping"]:
+                    interrupted = row[0]
+                    break
+        else:
+            self.fail("Worker never reached the oversized line")
+        run_worker()
+        # Simulate the old queue completing a source after its first skipped
+        # block. Preserve its real file identity and verification samples.
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("DELETE FROM meta WHERE key='tail_repair_v1'")
+            db.execute("UPDATE input_cursors SET cursor=?", [interrupted])
+            db.commit()
+        self.assertTrue(self.invoke("--index-status")["catalog"]["replay_pending"])
+        run_worker()
+        self.assertFalse(self.invoke("--index-status")["catalog"]["replay_pending"])
+
+    def test_preview_uses_verified_hits_without_waiting_for_a_worker_or_scanning(self):
+        _, _, transcript = self.fixture()
+        self.warm_source()
+        flags = ["--indexed", "--query", "needle", "--scope", '{"filter":"chat"}']
+        first = self.invoke(flags + ["--index-preview"])
+        self.assertTrue(first["results"])
+        self.assertTrue(first["supplement"])
+        self.assertIsNone(first["fallback"])
+        self.assertFalse((self.state / "content-search-v1/worker-attempt.json").exists())
+        with transcript.open("ab") as out:
+            out.write(transcript.read_bytes().replace(b"public-one", b"public-two").replace(b"response", b"new response"))
+        supplement = self.invoke(flags + ["--index-supplement"])
+        self.assertEqual(len(supplement["results"]), 2)
+        self.assertNotEqual(self.invoke(["--query", "needle", "--index-preview"], check=False).returncode, 0)
+        self.assertNotEqual(self.invoke(flags + ["--cursor", "c", "--index-preview"], check=False).returncode, 0)
+
     def test_short_rows_stop_prefetch_and_oversized_rows_keep_the_next_message(self):
         identity, _, transcript = self.fixture()
         request = dict(abi="content-search-index-v1", targets=[identity])

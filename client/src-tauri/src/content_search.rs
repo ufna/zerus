@@ -80,6 +80,7 @@ pub async fn content_search(
     query: String,
     scope: Option<content_search::Scope>,
     generation: u64,
+    preview: tauri::ipc::Channel<content_search::Reply>,
 ) -> Result<content_search::Reply, String> {
     if crate::actions::blocked() {
         return Err(crate::screens::REPLAY_NEEDS_HGS.into());
@@ -90,12 +91,20 @@ pub async fn content_search(
     let pump = app.pump();
     let source = pump.archive_generation(&id);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut reply = content_search::read_scoped(
+        let mut reply = content_search::read_progressive(
             &zerus_client_core::default_hgs(),
             &id,
             &query,
             &permit.cancel,
             scope.as_ref(),
+            Some(&mut |mut early| {
+                if !permit.cancel.load(Ordering::Relaxed)
+                    && source == pump.archive_generation(&id)
+                    && pump.place_search_archives(&id, &mut early.results).is_ok()
+                {
+                    let _ = preview.send(early);
+                }
+            }),
         )
         .map_err(|error| error.to_string())?;
         if permit.cancel.load(Ordering::Relaxed) || source != pump.archive_generation(&id) {

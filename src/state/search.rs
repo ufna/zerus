@@ -32,10 +32,16 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     let mut query = None;
     let mut limit = 80;
     let mut indexed = false;
+    let mut phase = None;
     let mut scope = None;
     let mut cursor = None;
     let mut index = 0;
     while index < args.len() {
+        if matches!(args[index].as_str(), "--index-preview" | "--index-supplement") && phase.is_none() {
+            phase = Some(args[index].as_str());
+            index += 1;
+            continue;
+        }
         if args[index] == "--indexed" && !indexed {
             indexed = true;
             index += 1;
@@ -60,12 +66,15 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if !(1..=200).contains(&limit) {
         return Err("search limit must be between 1 and 200".into());
     }
-    if search_index::request_worker(&root()) && cursor.is_none() {
+    if phase.is_some() && (!indexed || cursor.is_some()) {
+        return Err("Progressive search requires an indexed first page".into());
+    }
+    if phase.is_none() && search_index::request_worker(&root()) && cursor.is_none() {
         search_index::wait_small(&root());
     }
     let scope = scope.unwrap_or_default();
     let value = if indexed {
-        search_index::indexed(query, limit, cursor, &scope)?
+        search_index::indexed(query, limit, cursor, &scope, phase)?
     } else {
         if cursor.is_some() {
             return Err("search cursors require --indexed".into());

@@ -270,9 +270,17 @@ impl Schedule {
             DiscoveryProgress::default()
         } else {
             let progress = store.discover_for_worker(state, cancel)?;
-            self.refresh = progress
-                .exhausted
-                .then(|| Instant::now() + Duration::from_secs(1));
+            self.refresh = if progress.exhausted {
+                // Root timestamps also change for unrelated journal traffic.
+                // Coalesce new walks while a large queue is being ingested.
+                // Never use the delay as evidence of complete coverage.
+                let catalog = store.catalog_status()?;
+                let busy = catalog["queued_paths"].as_u64().unwrap_or(0) > 500
+                    && catalog["pending_paths"].as_u64().unwrap_or(0) > 0;
+                Some(Instant::now() + Duration::from_secs(if busy { 10 } else { 1 }))
+            } else {
+                None
+            };
             progress
         };
         self.prepare_or_ingest(store, state, cancel)?;

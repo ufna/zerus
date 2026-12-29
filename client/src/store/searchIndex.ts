@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createSignal, untrack } from "solid-js";
+import { tr } from "../i18n";
 import type { SearchHost } from "./content-search-model";
 
 export interface IndexStatus {
@@ -11,6 +12,7 @@ export interface IndexStatus {
 }
 export interface IndexJob extends SearchHost {
   status?: IndexStatus; loading?: boolean; failed?: boolean; estimate?: number; finished?: boolean;
+  manual?: boolean; queried?: boolean; lastStart?: number; lastCheck?: number; beforePass?: string;
   sample?: { bytes: number; elapsed: number };
 }
 
@@ -22,6 +24,8 @@ export const working = (job: IndexJob) => job.online && !job.failed &&
 export function updateJob(job: IndexJob, status: IndexStatus): IndexJob {
   const { progress: p, catalog: c } = status;
   const next: IndexJob = { computer: job.computer, machine: job.machine, online: job.online, status,
+    manual: job.manual && (p.state === "starting" || p.state === "running"),
+    lastStart: job.lastStart, beforePass: job.beforePass, lastCheck: Date.now(),
     finished: p.state === "complete" && (working(job) || job.finished) };
   if (p.state !== "running" || !p.started || !p.remaining_bytes || p.elapsed_seconds == null ||
       c.discovery !== "complete" || c.decoder_pending || c.replay_pending || c.fts_migration_pending) return next;
@@ -41,8 +45,9 @@ export function updateJob(job: IndexJob, status: IndexStatus): IndexJob {
 const [jobs, setJobs] = createSignal<IndexJob[]>([]);
 const [machines, setMachines] = createSignal<SearchHost[]>([]);
 export const [indexOpen, setIndexOpen] = createSignal(false);
-export const visibleJobs = () => jobs().filter((job) => working(job) || job.loading ||
-  machines().some((host) => host.computer === job.computer) || indexOpen());
+// Routine work is silent. The result list opens the same details on demand.
+export const visibleJobs = () => jobs().filter((job) => job.manual || (indexOpen() &&
+  machines().some((host) => host.computer === job.computer)));
 export const resultJobs = () => jobs().filter((job) => machines().some((h) => h.computer === job.computer));
 const pending = new Map<string, boolean>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -51,9 +56,24 @@ const byId = (id: string) => untrack(jobs).find((job) => job.computer === id);
 const change = (id: string, fn: (job: IndexJob) => IndexJob) =>
   setJobs((old) => old.map((job) => job.computer === id ? fn(job) : job));
 
-function schedule(id: string, ms: number) {
+function schedule(id: string, ms: number, resume = false) {
   if (timers.has(id) || pending.has(id)) return;
-  timers.set(id, setTimeout(() => { timers.delete(id); enqueue(id, false); }, ms));
+  timers.set(id, setTimeout(() => { timers.delete(id); enqueue(id, resume); }, ms));
+}
+
+const checkpoint = (s?: IndexStatus) => s && JSON.stringify([s.catalog.pending_paths, s.catalog.queued_paths,
+  s.progress.remaining_bytes, s.coverage.messages, s.catalog.replay_pending, s.catalog.decoder_pending,
+  s.catalog.fts_migration_pending]);
+
+// Coalesce an initial catalog and incoming history changes. A stream of
+// events cannot postpone the first pass or start a second concurrent worker.
+let localDirty = false;
+export function localHistoryChanged() {
+  if (!byId("")) setJobs((old) => old.length < 32 ? [...old, { computer: "", machine: tr("This computer"), online: true }] : old);
+  localDirty = true;
+  const job = byId("");
+  if (job && !working(job) && !inFlight.has(""))
+    schedule("", Math.max(10_000, (job.lastStart ?? 0) + 60_000 - Date.now()), true);
 }
 function enqueue(id: string, resume: boolean) {
   if (!byId(id)?.online) return;
@@ -68,24 +88,43 @@ function drain() {
     pending.delete(id);
     if (!byId(id)?.online) continue;
     inFlight.add(id);
-    if (resume) change(id, (job) => ({ ...job, loading: true, failed: false }));
+    if (resume) {
+      if (!id) localDirty = false;
+      change(id, (job) => ({ ...job, loading: true, failed: false, lastStart: Date.now(), beforePass: checkpoint(job.status) }));
+    }
     void invoke<IndexStatus>("content_search_index", { computer: id, resume }).then((status) => {
+      const queried = byId(id)?.queried;
       change(id, (job) => updateJob(job, status));
       const job = byId(id);
-      if (job && working(job)) schedule(id, id ? 5500 : 3000);
+      if (!job) return;
+      if (working(job)) {
+        schedule(id, indexOpen() ? (id ? 5500 : 3000) : 15_000);
+      } else if (status.progress.state !== "unavailable") {
+        // Continue a finite pass only while it makes progress. A permanent
+        // source error or unsupported peer must never cause a retry loop.
+        const more = status.progress.state === "paused" || status.progress.state === "cold";
+        const fresh = !id && localDirty;
+        const stale = queried && !resume && status.catalog.discovery !== "complete";
+        const watching = !id || machines().some((m) => m.computer === id && m.online);
+        if (watching && (fresh || (more && checkpoint(status) !== job.beforePass) || stale))
+          schedule(id, Math.max(5000, (job.lastStart ?? 0) + 60_000 - Date.now()), true);
+      }
     }).catch(() => {
       change(id, (job) => ({ ...job, loading: false, failed: true }));
     }).finally(() => { inFlight.delete(id); drain(); });
   }
 }
-export const resumeIndex = (id: string) => enqueue(id, true);
+export const resumeIndex = (id: string) => {
+  change(id, (job) => ({ ...job, manual: true }));
+  enqueue(id, true);
+};
 export const retryIndex = (id: string) => enqueue(id, false);
 
 export function searchMachines(hosts: SearchHost[]) {
   setMachines(hosts);
   setJobs((old) => old.flatMap((job) => {
     const host = hosts.find((h) => h.computer === job.computer);
-    if (!host) return working(job) || job.loading || inFlight.has(job.computer) ? [job] : [];
+    if (!host) return !job.computer || working(job) || job.loading || inFlight.has(job.computer) ? [job] : [];
     return [{ ...job, ...host }];
   }));
   for (const host of hosts) if (!host.online && !byId(host.computer)) {
@@ -93,12 +132,16 @@ export function searchMachines(hosts: SearchHost[]) {
   }
 }
 
-// No polling at idle. A query may start a finite worker which can outlive
-// the result list. Coalesce successive keystrokes and stop when it settles.
+// No polling at idle. Keep a recent status across successive keystrokes.
 export function monitorIndex(computer: string, machine: string) {
+  if (!untrack(machines).some((m) => m.computer === computer && m.online)) return;
   if (!byId(computer)) {
     if (untrack(jobs).length >= 32) return;
     setJobs((old) => [...old, { computer, machine, online: true }]);
   } else change(computer, (job) => ({ ...job, finished: false }));
-  schedule(computer, 400);
+  const job = byId(computer);
+  if (job && Date.now() - (job.lastCheck ?? 0) > 10_000) {
+    change(computer, (job) => ({ ...job, queried: true }));
+    schedule(computer, 400);
+  }
 }

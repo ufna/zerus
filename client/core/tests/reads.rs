@@ -330,6 +330,42 @@ fn search_reply() -> Value {
 }
 
 #[test]
+fn content_search_publishes_verified_hits_before_supplement_and_honors_cancellation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use zerus_client_core::content_search::read_progressive;
+    let mut first = search_reply();
+    first["abi"] = json!("content-search-query-v1");
+    first["index_coverage"] = json!({"state":"partial"});
+    first["supplement"] = json!(true);
+    first["fallback"] = Value::Null;
+    let mut fresh = search_reply();
+    let mut latest = fresh["results"][0].clone();
+    latest["message_id"] = json!("message-two");
+    latest["at"] = json!(44);
+    fresh["results"].as_array_mut().unwrap().push(latest);
+    let fake = Fake::new(json!({
+        "--help":{"stdout":"hgs [@host] search --query content-search-query-v1 content-search-scope-v1 content-search-progressive-v1"},
+        "search --indexed --query needle --limit 100 --index-preview":{"stdout":first.to_string()},
+        "search --indexed --query needle --limit 100 --index-supplement":{"stdout":fresh.to_string()},
+    }));
+    let cancel = AtomicBool::new(false);
+    let mut previews = 0;
+    let reply = read_progressive(&fake.hgs, &ComputerId::local(), "needle", &cancel, None,
+        Some(&mut |early| {
+            previews += 1;
+            assert_eq!(fake.calls().len(), 2);
+            assert_eq!(early.results.len(), 1);
+            assert_eq!(early.results[0].event["type"], "AgentMessage");
+        })).unwrap();
+    assert_eq!(previews, 1);
+    assert_eq!(reply.results.len(), 2);
+    assert_eq!(reply.results[0].message_id, "message-two");
+    assert!(read_progressive(&fake.hgs, &ComputerId::local(), "needle", &cancel, None,
+        Some(&mut |_| cancel.store(true, Ordering::Relaxed))).is_err());
+    assert_eq!(fake.calls().len(), 5);
+}
+
+#[test]
 fn content_search_scopes_are_help_gated_and_exact_even_on_a_misbehaving_peer() {
     use std::sync::atomic::AtomicBool;
     use zerus_client_core::content_search::{index_status, read_scoped, Scope};

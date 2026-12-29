@@ -28,7 +28,7 @@ pub const PURGE_ROWS: usize = 32;
 pub const DEFAULT_FILE_BYTES: u64 = 1 << 30;
 const SCHEMA_RESERVE: u64 = 8 << 20;
 const MIN_FILE_BYTES: u64 = 1 << 20;
-const MAX_FILE_BYTES: u64 = DEFAULT_FILE_BYTES;
+pub const MAX_FILE_BYTES: u64 = 4 << 30;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

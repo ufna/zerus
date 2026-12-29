@@ -1,6 +1,17 @@
 use super::*;
 use std::cell::Cell;
 
+#[test]
+fn cache_budget_respects_free_space_and_existing_pages() {
+    let gib = 1u64 << 30;
+    assert_eq!(storage_budget(0, 0), gib);
+    assert_eq!(storage_budget(15 * gib, 0), gib);
+    assert_eq!(storage_budget(16 * gib, 0), 2 * gib);
+    assert_eq!(storage_budget(32 * gib, 0), 3 * gib);
+    assert_eq!(storage_budget(u64::MAX, 0), 4 * gib);
+    assert_eq!(storage_budget(0, 3 * gib + 4096), 3 * gib + 4096);
+}
+
 struct Fixture {
     temp: tempfile::TempDir,
     state: PathBuf,

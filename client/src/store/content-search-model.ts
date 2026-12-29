@@ -30,7 +30,8 @@ function coverageNotice(reply: SearchReply): string {
 export interface SearchHost { computer: string; machine: string; online: boolean }
 export interface FoundHit { computer: string; machine: string; hit: SearchHit }
 export interface SearchPort {
-  read(computer: string, query: string, generation: number, scope?: SearchScope): Promise<SearchReply>;
+  read(computer: string, query: string, generation: number, scope: SearchScope | undefined,
+    preview: (reply: SearchReply) => void): Promise<SearchReply>;
   cancel(through: number): void;
   later?(run: () => void, ms: number): () => void;
   firstGeneration?: number;
@@ -66,18 +67,41 @@ export function createContentSearch(port: SearchPort) {
       if (index < 0) break;
       const host = queue.splice(index, 1)[0], token = generation, text = query, request = scope;
       running.add(host.computer); current++;
-      void Promise.resolve().then(() => request ? port.read(host.computer, text, token, request) : port.read(host.computer, text, token)).then((reply) => {
+      // The final reply already merges verified index hits with fresh
+      // history. Replace only this computer's preview at the same position.
+      let settled = false;
+      const publish = (reply: SearchReply, final: boolean) => {
+        const old = hits();
+        const slot = old.findIndex((hit) => hit.computer === host.computer);
+        const kept = slot < 0 ? old.slice() : old.filter((hit) => hit.computer !== host.computer);
+        const room = SEARCH_HITS - kept.length;
+        if (final && reply.results.length > room) setLimited(true);
+        kept.splice(slot < 0 ? kept.length : slot, 0,
+          ...reply.results.slice(0, room).map((hit) => ({ computer: host.computer, machine: host.machine, hit })));
+        setHits(kept);
+      };
+      const preview = (reply: SearchReply) => {
+        if (!settled && token === generation && reply.query === query) publish(reply, false);
+      };
+      void Promise.resolve().then(() => port.read(host.computer, text, token, request, preview)).then((reply) => {
+        settled = true;
         if (token !== generation || reply.query !== query) return;
         if (reply.truncated && !reply.results.length && (reply.contents_unavailable || reply.unavailable_sessions)) partialZero = true;
-        const room = SEARCH_HITS - hits().length;
         batch(() => {
-          setLimited((old) => old || reply.truncated || reply.results.length > room);
+          setLimited((old) => old || reply.truncated);
           setUnavailable((old) => Math.min(1_000_000, old + reply.unavailable_sessions));
           if (reply.contents_unavailable || reply.unavailable_sessions) setErrors((old) => [...old, `${host.machine}: ${coverageNotice(reply)}`].slice(0, SEARCH_HOSTS));
-          setHits((old) => [...old, ...reply.results.slice(0, room).map((hit) => ({ computer: host.computer, machine: host.machine, hit }))]);
+          publish(reply, true);
         });
       }).catch((error) => {
-        if (token === generation && String(error) !== "superseded") setErrors((old) => [...old, `${host.machine}: ${String(error).slice(0, 240)}`].slice(0, SEARCH_HOSTS));
+        settled = true;
+        if (token !== generation) return;
+        if (String(error) === "superseded") {
+          setHits((old) => old.filter((hit) => hit.computer !== host.computer));
+          return;
+        }
+        setLimited(true);
+        setErrors((old) => [...old, `${host.machine}: ${String(error).slice(0, 240)}`].slice(0, SEARCH_HOSTS));
       }).finally(() => { running.delete(host.computer); if (token === generation) current--; drain(); updateBusy(); });
     }
     if (active && !localTimer && !timer && !queue.length && !current && !hits().length && partialZero && preparationRefreshes > 0) {

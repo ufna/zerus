@@ -136,7 +136,8 @@ impl Store {
             (paths, paths > 0, false)
         };
         let replay_pending: bool = self.index.connection()
-            .query_row("SELECT value<>'done' FROM meta WHERE key='capacity_replay'", [], |r| r.get(0))
+            .query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key IN ('capacity_replay','tail_repair_v1')
+                AND value<>'done')", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         let decoder_pending: bool = self
             .index

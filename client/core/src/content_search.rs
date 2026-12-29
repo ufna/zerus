@@ -478,7 +478,7 @@ fn capabilities(
     request: &Invocation,
     computer: &ComputerId,
     cancel: &AtomicBool,
-) -> Result<(bool, bool), ReadError> {
+) -> Result<(bool, bool, bool), ReadError> {
     let mut help = request.clone();
     help.args.truncate(usize::from(!computer.is_local()));
     help.args.push("--help".into());
@@ -487,7 +487,8 @@ fn capabilities(
             code: 0, stdout, ..
         } if String::from_utf8_lossy(&stdout).contains(MARKER) => {
             let text = String::from_utf8_lossy(&stdout);
-            Ok((text.contains(INDEX_MARKER), text.contains(SCOPE_MARKER)))
+            Ok((text.contains(INDEX_MARKER), text.contains(SCOPE_MARKER),
+                text.contains("content-search-progressive-v1")))
         }
         Exit::Code { code: 0, .. } => Err(ReadError::Unsupported),
         exit => {
@@ -549,9 +550,22 @@ pub fn read_scoped(
     cancel: &AtomicBool,
     scope: Option<&Scope>,
 ) -> Result<Reply, ReadError> {
+    read_progressive(hgs, computer, query, cancel, scope, None)
+}
+
+/// Keep one cancellation permit and one verified scope across both reads.
+/// Older peers still return the combined reply in a single request.
+pub fn read_progressive(
+    hgs: &Path,
+    computer: &ComputerId,
+    query: &str,
+    cancel: &AtomicBool,
+    scope: Option<&Scope>,
+    mut preview: Option<&mut dyn FnMut(Reply)>,
+) -> Result<Reply, ReadError> {
     let mut request = invocation(computer, query)?;
     let encoded = scope.map(Scope::encode).transpose()?;
-    let (indexed, scoped) = capabilities(hgs, &request, computer, cancel)?;
+    let (indexed, scoped, progressive) = capabilities(hgs, &request, computer, cancel)?;
     if indexed {
         request
             .args
@@ -564,7 +578,29 @@ pub fn read_scoped(
             return Err(ReadError::Unsupported);
         }
     }
-    let value = crate::reads::decode(&Read::Recovery, execute(hgs, &request, MAX_REPLY, cancel)?)?;
+    let staged = indexed && scoped && progressive && preview.is_some();
+    if staged {
+        request.args.push("--index-preview".into());
+    }
+    let mut value = crate::reads::decode(&Read::Recovery, execute(hgs, &request, MAX_REPLY, cancel)?)?;
+    if staged && value["supplement"] == true {
+        let mut first = decode(query, value.clone())?;
+        if let Some(scope) = scope {
+            first.results.retain(|hit| scope.accepts(hit));
+        }
+        if !first.results.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(send) = preview.as_mut() {
+                send(first);
+            }
+        }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ReadError::Superseded);
+        }
+        request.args.pop();
+        request.args.push("--index-supplement".into());
+        value["fallback"] = crate::reads::decode(&Read::Recovery,
+            execute(hgs, &request, MAX_REPLY, cancel)?)?;
+    }
     let mut reply = decode(query, value)?;
     if let Some(scope) = scope {
         if !scoped && scope.filter != "all" {
