@@ -121,7 +121,13 @@ impl IdlePublication {
 
     pub(crate) fn quiet_since(&self, verified: &Self) -> bool {
         self.checked.saturating_duration_since(verified.checked) < Duration::from_secs(2)
-            && self.inputs == verified.inputs
+            && self.same_inputs(verified)
+    }
+
+    // The marker wait has its own fixed deadline. Comparing observations
+    // there cannot extend the two-second lifetime of an idle Watch tick.
+    pub(super) fn same_inputs(&self, verified: &Self) -> bool {
+        self.inputs == verified.inputs
     }
 }
 
@@ -160,6 +166,9 @@ mod tests {
         assert!(sample(250).quiet_since(&verified));
         assert!(sample(1999).quiet_since(&verified));
         assert!(!sample(2000).quiet_since(&verified));
+        assert!(sample(3000).same_inputs(&verified));
+        fs::write(root.path().join("listing-metadata/index.sqlite3"), b"new contents").unwrap();
+        assert!(!sample(3100).same_inputs(&verified));
     }
 
     #[test]

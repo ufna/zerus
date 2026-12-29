@@ -2,12 +2,15 @@ use super::*;
 use super::accounting::{CensusReason, CloneReason, Started};
 mod decode;
 use anyhow::Context;
-use std::{collections::{BTreeMap, BTreeSet}, fs, io::Read, sync::Arc};
+use std::{collections::BTreeMap, fs, io::Read, sync::Arc};
 
 const STEP_BYTES: usize = 16 << 20;
 const STEP_ENTRIES: usize = 256;
 const STEP_ROWS: usize = 128;
 const MEMBERSHIP_ENTRIES: usize = 64 << 10;
+// Only the background reader can spend the larger budget. At 32 bytes
+// per exact stem this admits 256k entries in 8 MiB of key data.
+const WORKER_MEMBERSHIP_ENTRIES: usize = (8 << 20) / size_of::<Stem>();
 const READ_MEMBERSHIP_BUDGET: Duration = Duration::from_millis(250);
 const WORKER_MEMBERSHIP_BUDGET: Duration = Duration::from_secs(5);
 pub(super) const CONTROL_DIRS: [&str; 3] = ["renames", "name_routes", "labels"];
@@ -282,6 +285,23 @@ enum Membership {
     Worker,
 }
 
+// Each directory holds either canonical lower-case hex names or canonical
+// hyphenated UUIDs. Decoding the complete stem preserves both identity and
+// SQLite binary order within that directory. Never compare across directories.
+type Stem = [u8; 32];
+
+fn membership_stem(source: &str) -> anyhow::Result<(&str, Stem)> {
+    let (_, leaf) = Key::parts(source)?;
+    let stem = leaf.strip_suffix(".json").context("Invalid display source")?;
+    let mut bytes = [0; 32];
+    if stem.len() == 64 {
+        hex::decode_to_slice(stem, &mut bytes)?;
+    } else {
+        bytes[..16].copy_from_slice(uuid::Uuid::parse_str(stem)?.as_bytes());
+    }
+    Ok((leaf, bytes))
+}
+
 /// A certified generation has a recorded roster in `sources`, including rows
 /// hidden from `snapshots`. A timestamp change can come from publishing to an
 /// existing name. In that case confirm the roster of the affected namespaces.
@@ -321,21 +341,26 @@ fn recorded_membership_matches(
     if store.index != store::Index::Certified {
         return Ok(false);
     }
-    let until = Instant::now() + if mode == Membership::Worker {
-        WORKER_MEMBERSHIP_BUDGET
+    let (limit, budget) = if mode == Membership::Worker {
+        let limit = if cfg!(any(target_os = "linux", target_os = "macos")) {
+            WORKER_MEMBERSHIP_ENTRIES
+        } else {
+            MEMBERSHIP_ENTRIES
+        };
+        (limit, WORKER_MEMBERSHIP_BUDGET)
     } else {
-        READ_MEMBERSHIP_BUDGET
+        (MEMBERSHIP_ENTRIES, READ_MEMBERSHIP_BUDGET)
     };
+    let until = Instant::now() + budget;
     let until = storage::listing_scope::deadline().map_or(until, |deadline| until.min(deadline));
     // The worker has released the gate. Stop obsolete work in bounded
     // chunks so a queued replacement need not wait for every saved file.
     // This can only reject an observation. Keep the final check below.
     let interrupted = |count: usize| -> anyhow::Result<bool> {
-        Ok(count == MEMBERSHIP_ENTRIES || Instant::now() >= until
+        Ok(count >= limit || Instant::now() >= until
             || (mode == Membership::Worker && count != 0 && count.is_multiple_of(4096) && directories(store)? != current))
     };
     let mut affected = BTreeMap::new();
-    let mut names = BTreeSet::new();
     let mut entries = 0;
     for (folder, (old, new)) in storage::BINDING_DIRS.into_iter().zip(before.iter().zip(&after)) {
         if old == new {
@@ -360,7 +385,7 @@ fn recorded_membership_matches(
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error.into()),
         };
-        affected.insert(folder, parent);
+        let mut names = Vec::new();
         for entry in directory {
             if interrupted(entries)? {
                 return Ok(false);
@@ -371,9 +396,13 @@ fn recorded_membership_matches(
                 if !entry.file_type()?.is_file() {
                     return Ok(false);
                 }
-                names.insert(key.0);
+                names.push(membership_stem(&key.0)?.1);
             }
         }
+        // The sources primary key is unique. Consume one exact name per
+        // live source, including hidden rows. A duplicate also fails closed.
+        names.sort_unstable_by(|a, b| b.cmp(a));
+        affected.insert(folder, (parent, names));
     }
     let mut statement = store.db.prepare_cached(
         "SELECT substr(s.source,1,257),s.tombstone,substr(s.stamp,1,1025),
@@ -381,7 +410,7 @@ fn recorded_membership_matches(
                     p.generation=(SELECT generation FROM meta WHERE id=1)) ELSE 0 END
          FROM sources AS s ORDER BY s.source LIMIT ?1",
     )?;
-    let mut rows = statement.query(params![(MEMBERSHIP_ENTRIES + 1) as i64, mode == Membership::NewCut])?;
+    let mut rows = statement.query(params![(limit + 1) as i64, mode == Membership::NewCut])?;
     let mut recorded_entries = 0;
     while let Some(row) = rows.next()? {
         if interrupted(recorded_entries)? {
@@ -392,11 +421,12 @@ fn recorded_membership_matches(
         if row.get::<_, bool>(1)? {
             continue;
         }
-        let Some(parent) = Path::new(&source).parent().and_then(Path::to_str)
-            .and_then(|folder| affected.get(folder)) else {
+        let Some((parent, names)) = Path::new(&source).parent().and_then(Path::to_str)
+            .and_then(|folder| affected.get_mut(folder)) else {
             continue;
         };
-        if !names.remove(&source) {
+        let (name, stem) = membership_stem(&source)?;
+        if names.pop() != Some(stem) {
             return Ok(false);
         }
         // A continuation and a worker refresh cannot defer any version.
@@ -405,9 +435,6 @@ fn recorded_membership_matches(
             continue;
         }
         let stamp: Option<String> = row.get(2)?;
-        let key = Key(source);
-        key.validate()?;
-        let name = Path::new(&key.0).file_name().unwrap().to_str().unwrap();
         let Some(file) = checked(parent.open_existing_optional(name))? else {
             return Ok(false);
         };
@@ -415,10 +442,60 @@ fn recorded_membership_matches(
             return Ok(false);
         }
     }
-    for parent in affected.values() {
+    for (parent, names) in affected.values() {
+        if !names.is_empty() {
+            return Ok(false);
+        }
         checked(parent.verify_listing())?;
     }
-    Ok(names.is_empty() && directories(store)? == current && Instant::now() < until)
+    Ok(directories(store)? == current && Instant::now() < until)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn worker_membership_keeps_full_stems_and_versions_across_the_reader_limit() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open_index(tmp.path(), store::Index::Certified)?;
+    let root = &store.root.path;
+    for folder in storage::BINDING_DIRS {
+        fs::create_dir_all(root.join(folder))?;
+    }
+    let before = directories(&store)?;
+    // Equal stems in separate folders, and names differing only in the last byte.
+    for folder in storage::BINDING_DIRS {
+        for n in [2_u128, 1, u128::MAX] {
+            let stem = if folder.ends_with("sessions") {
+                uuid::Uuid::from_u128(n).to_string()
+            } else {
+                format!("{n:064x}")
+            };
+            let path = root.join(folder).join(format!("{stem}.json"));
+            fs::write(&path, "original")?;
+            let source = Key::at(root, &path).unwrap().0;
+            let stamp = store::version(&fs::File::open(&path)?)?;
+            store.db.execute("INSERT INTO sources(source,stamp,revision,tombstone) VALUES(?1,?2,1,0)",
+                params![source, stamp])?;
+        }
+    }
+    let matches = |mode| recorded_membership_matches(&store, &before, &directories(&store)?, mode);
+    assert!(matches(Membership::Read)?);
+    // Exercise both the SQL LIMIT and the row loop without creating 65k files.
+    store.db.execute("WITH RECURSIVE seq(i) AS (VALUES(100) UNION ALL
+        SELECT i+1 FROM seq WHERE i<99+?1)
+        INSERT INTO sources(source,revision,tombstone) SELECT printf('%064x.json',i),1,1 FROM seq",
+        [MEMBERSHIP_ENTRIES as i64])?;
+    assert!(!matches(Membership::Read)?);
+    assert!(matches(Membership::Worker)?);
+    let extra = root.join(format!("{:064x}.json", 100));
+    fs::write(&extra, "new binding over a tombstone")?;
+    assert!(!matches(Membership::Worker)?);
+    fs::remove_file(extra)?;
+    let last = root.join(format!("sessions/{}.json", uuid::Uuid::from_u128(u128::MAX)));
+    fs::write(&last, "changed version")?;
+    assert!(!matches(Membership::Worker)?);
+    fs::remove_file(last)?;
+    assert!(!matches(Membership::Worker)?);
+    Ok(())
 }
 
 pub(super) fn directories_at(root: &Directory) -> anyhow::Result<String> {

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import runpy
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -36,7 +37,8 @@ def sample(state, expected):
             stamp = json.loads(row[2])[0]
             if stamp[2] * 10**9 + stamp[3] != state.stat().st_mtime_ns:
                 return True, None
-            sources = cx.execute("SELECT source FROM snapshots WHERE generation=? LIMIT 32", (row[0],))
+            sources = cx.execute("SELECT source FROM snapshots WHERE generation=? LIMIT ?",
+                                 (row[0], len(expected) + 1))
             actual = {r[0] for r in sources}
             if actual != expected:
                 raise RuntimeError(f"Generation {row[0]}, revision {row[1]} has a current directory "
@@ -49,26 +51,30 @@ def sample(state, expected):
         raise
 
 
-def trial(root, cli, rounds, overlap, fence):
+def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle):
     fixture = ListingIndex()
     fixture.setUp(root=root)
     state = fixture.state
-    expected = {fixture.saved(i)[1].name for i in range(8)}
+    expected = {fixture.saved(i)[1].name for i in range(saved)}
     marker = state / "listing-metadata/.hgs-display-barrier"
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
-    fence.wait(timeout=55)
-    with scale["counted_worker"](cli, env, root, 15) as (worker, log):
+    timeout = 120 if saved > 10000 else 30
+    # A large fixture can still be delivering creation events on macOS
+    # when the new worker subscribes. Keep cold and settled trials separate.
+    time.sleep(settle)
+    fence.wait(timeout=timeout + 30)
+    with scale["counted_worker"](cli, env, root, timeout) as (worker, log):
         def wait():
             start = time.monotonic()
             unavailable = False
-            while time.monotonic() - start < 30 and worker.poll() is None:
+            while time.monotonic() - start < timeout and worker.poll() is None:
                 ready, cut = sample(state, expected)
                 unavailable |= ready is False
                 if cut:
                     return dict(ms=round(1000 * (time.monotonic() - start)), cut=cut,
                                 saw_unready=unavailable)
                 time.sleep(.07)
-            raise RuntimeError("No current directory witness in 30 seconds")
+            raise RuntimeError(f"No current directory witness in {timeout} seconds")
 
         def counts():
             result = scale["last_counter"](log, scale["WORKER_ACCOUNTING"])
@@ -82,11 +88,18 @@ def trial(root, cli, rounds, overlap, fence):
         before = counts()
         samples = []
         for i in range(rounds):
-            fence.wait(timeout=55)
+            fence.wait(timeout=timeout + 30)
             previous = marker.stat().st_mtime_ns if overlap else None
-            temp = state / ".tmp-presence"
-            temp.write_text(json.dumps(dict(idle_seconds=500 + i, locked=True, written_at=time.time())))
-            temp.replace(state / "desktop-presence.json")
+            cpu = process_cpu(worker)
+            presence = dict(idle_seconds=500 + i, locked=True)
+            if presence_command:
+                subprocess.run([cli, "presence", "set", "--json"], cwd=root, env=fixture.env,
+                               input=json.dumps(presence), text=True, check=True, timeout=15,
+                               stdout=subprocess.DEVNULL)
+            else:
+                temp = state / ".tmp-presence"
+                temp.write_text(json.dumps(presence | dict(written_at=time.time())))
+                temp.replace(state / "desktop-presence.json")
             if overlap:
                 deadline = time.monotonic() + 8
                 while marker.stat().st_mtime_ns == previous:
@@ -95,15 +108,16 @@ def trial(root, cli, rounds, overlap, fence):
                     time.sleep(.01)
                 time.sleep(.24)
                 ready, cut = sample(state, expected)
-                expected.add(fixture.saved(8 + i)[1].name)
+                expected.add(fixture.saved(saved + i)[1].name)
             result = wait()
+            result["worker_cpu_ms"] = round(1000 * (process_cpu(worker) - cpu))
             if overlap:
                 result["pending_before_addition"] = ready is True and cut is None
             samples.append(result)
             time.sleep(1.3)
         after = counts()
-        fence.wait(timeout=55)
-        addition = fixture.saved(8 + rounds)[1]
+        fence.wait(timeout=timeout + 30)
+        addition = fixture.saved(saved + rounds)[1]
         expected.add(addition.name)
         final = wait()
         # A current directory witness must also exclude a deleted source,
@@ -115,13 +129,34 @@ def trial(root, cli, rounds, overlap, fence):
                     final_addition=final, final_deletion=removed)
 
 
+def check_stable(result):
+    """Only the heartbeat interval must retain its cut. Real edits follow it."""
+    work = result["work"]
+    if work["censuses"] or work["clones"] or work["cloned_rows"]:
+        raise RuntimeError(f"Heartbeat rebuilt the candidate index: {work}")
+    for sample in result["samples"]:
+        if sample["saw_unready"] or sample["cut"] != result["initial"]["cut"]:
+            raise RuntimeError(f"Heartbeat interrupted the candidate index: {sample}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hgs", type=Path, required=True)
     parser.add_argument("--control", type=Path)
+    parser.add_argument("--saved", type=int, default=8, help="Saved bindings per private worker")
+    parser.add_argument("--settle", type=int, default=0, help="Seconds after creating the fixture before subscribing")
+    parser.add_argument("--presence-command", action="store_true", help="Publish with the actual CLI")
+    parser.add_argument("--require-stable", action="store_true",
+                        help="Fail if the candidate rebuilds or loses readiness during heartbeats")
     parser.add_argument("--rounds", type=int, default=14, help="Heartbeat count, or zero for startup only")
     parser.add_argument("--overlap", action="store_true", help="add a binding 240 ms after each Mac marker")
     args = parser.parse_args()
+    if not 1 <= args.saved <= 100000:
+        parser.error("Use 1–100000 saved bindings")
+    if not 0 <= args.settle <= 120:
+        parser.error("Use 0–120 seconds of fixture settling time")
+    if args.require_stable and (args.overlap or not args.rounds):
+        parser.error("--require-stable requires heartbeats without overlapping additions")
     if not 0 <= args.rounds <= 20 or (args.overlap and (not args.rounds or sys.platform != "darwin")):
         parser.error("Use 0–20 rounds. Overlap requires macOS and at least one heartbeat.")
     binaries = {"candidate": args.hgs}
@@ -132,7 +167,8 @@ def main():
     def run(label, cli):
         try:
             with tempfile.TemporaryDirectory(prefix="zmb-") as root:
-                return trial(Path(root).resolve(), cli.resolve(strict=True), args.rounds, args.overlap, fence)
+                return trial(Path(root).resolve(), cli.resolve(strict=True), args.rounds, args.overlap,
+                             fence, args.saved, args.presence_command, args.settle)
         except threading.BrokenBarrierError:
             raise
         except Exception as error:
@@ -145,7 +181,9 @@ def main():
     for task in results.values():
         if not isinstance(task.exception(), threading.BrokenBarrierError):
             task.result()
-    print(json.dumps({key: task.result() for key, task in results.items()}))
+    print(json.dumps({key: task.result() for key, task in results.items()}), flush=True)
+    if args.require_stable:
+        check_stable(results["candidate"].result())
 
 
 if __name__ == "__main__":

@@ -116,11 +116,11 @@ fn a_late_membership_marker_remains_queued_until_the_real_drain() {
     }
     fs::create_dir(root.path().join(coverage::DIRECTORY)).unwrap();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
-    let idle = IdlePublication::observe(root.path(), Instant::now()).unwrap();
+    let idle = IdlePublication::observe(root.path(), Instant::now() - Duration::from_secs(4)).unwrap();
 
-    // The first wait window has already expired. Only an unchanged set
-    // of inputs may let this wait continue. No real marker is written.
-    feed.barrier_started = Some(Instant::now() - Duration::from_millis(220));
+    // Both the first wait and the idle Watch interval have expired.
+    // The marker still has time if all inputs match. No real marker is written.
+    feed.barrier_started = Some(Instant::now() - Duration::from_secs(3));
     feed.pending.insert(feed.marker.clone());
     feed.inject_at(&feed.marker, EVENT_RENAMED); // stale id
     feed.inject_at(&root.path().join("desktop-presence.json"), EVENT_RENAMED);
