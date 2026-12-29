@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -427,6 +428,35 @@ class SearchIndex(unittest.TestCase):
         for channel in (changed, changed["fallback"]):
             self.assertEqual(channel["results"], [])
             self.assertEqual(channel["unavailable_sessions"], 1)
+
+    @unittest.skipUnless(sys.platform in ("linux", "darwin"), "Activity rollback journal reuse")
+    def test_archive_preview_requests_late_activity_without_rewalking_bindings(self):
+        identity, _, _ = self.archive_fixture()
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db:
+            db.executescript("""
+                PRAGMA journal_mode=TRUNCATE;
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+            """)
+
+            def append(message):
+                event = dict(type="Stop", detail=message, message_id=message, at=42)
+                with db:
+                    db.execute("INSERT INTO events(name,conversation,payload) VALUES(?,?,?)",
+                               (identity["name"], identity["conversation_id"], json.dumps(event)))
+
+            append("earlier")
+            self.warm_source(messages=2)
+            self.hold_worker_launch(self.state / "content-search-v1/index.sqlite3")
+            flags = ["--indexed", "--query", "latearrival"]
+            self.assertFalse(self.invoke(flags + ["--index-preview"]).get("supplement"))
+            append("latearrival")
+            discovery = self.invoke("--index-discover")["discovery"]
+            self.assertTrue(discovery["complete"])
+            self.assertEqual(discovery["entries"], 0)
+            self.assertTrue(self.invoke(flags + ["--index-preview"])["supplement"])
+            fresh = self.invoke(flags + ["--index-supplement"])
+            self.assertEqual([row["message_id"] for row in fresh["results"]], ["latearrival"])
 
     def test_activity_pages_keep_exact_prior_conversations_and_reject_retired_rows(self):
         identity, archive, transcript = self.archive_fixture()

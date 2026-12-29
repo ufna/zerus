@@ -132,6 +132,81 @@ fn live_history_keeps_fresh_legacy_fallback_after_cache_ingestion() {
     assert_eq!(fallback, 1);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn late_activity_keeps_archive_search_partial_without_rewalking_bindings() {
+    for mode in ["TRUNCATE", "WAL"] {
+        let (_temp, state, mut store) = fixture(true);
+        let path = fs::read_dir(state.join("archives"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let db = Connection::open(state.join("events.sqlite3")).unwrap();
+        db.execute_batch(&format!(
+            "PRAGMA journal_mode={mode};
+             CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+             CREATE INDEX events_session ON events(name,conversation,seq);"
+        ))
+        .unwrap();
+        let append = |id: &str| {
+            let event = json!({"type":"Stop","message_id":id,"detail":id,"at":7});
+            db.execute(
+                "INSERT INTO events(name,conversation,payload) VALUES(?,?,?)",
+                params![
+                    record["name"].as_str(),
+                    record["conversation_id"].as_str(),
+                    event.to_string()
+                ],
+            )
+            .unwrap();
+        };
+        append("original");
+        discover(&store, &state);
+        consume_until(&mut store, &state, |store| totals(store) == (0, 0));
+        let query = |store: &mut Store| {
+            store
+                .publish(
+                    &state,
+                    "latearrival",
+                    10,
+                    None,
+                    &budget(128),
+                    &AtomicBool::new(false),
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            query(&mut store)["index_coverage"]["state"],
+            "ready",
+            "{mode}"
+        );
+        append("latearrival");
+        assert_eq!(store.catalog_status().unwrap()["discovery"], "complete");
+        assert_ne!(
+            query(&mut store)["index_coverage"]["state"],
+            "ready",
+            "{mode}"
+        );
+        fs::write(state.join("desktop-presence.json"), "{}").unwrap();
+        discover(&store, &state);
+        consume_until(&mut store, &state, |store| totals(store) == (0, 0));
+        assert_ne!(
+            query(&mut store)["index_coverage"]["state"],
+            "ready",
+            "{mode}"
+        );
+        store
+            .index
+            .connection()
+            .execute("DELETE FROM meta WHERE key='catalog_activity'", [])
+            .unwrap();
+        assert_ne!(query(&mut store)["index_coverage"]["state"], "ready");
+    }
+}
+
 #[test]
 fn live_completion_leaves_legacy_fallback_indexes_untouched() {
     let (_temp, state, mut store) = fixture(false);
