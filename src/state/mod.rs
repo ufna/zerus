@@ -2743,7 +2743,6 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
             }
         }
         "exists" => {
-            archive::reconcile()?;
             let name = args.first().ok_or("missing session name")?;
             return Ok(if attempts::binding_exists(name)? {
                 0

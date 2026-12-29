@@ -3,33 +3,57 @@
 use super::*;
 use crate::desktop::fleet::FleetEvent;
 
-/// scripts/bench/live-status.py follows one local run across the Watch
-/// reader and the service commit. Report transitions only. The driver
-/// checks the committed row separately and uses the same host clock.
-pub(super) struct Live {
-    key: String,
-    busy: bool,
+/// The service starts before session-start.py knows its run keys. Each
+/// launch UUID selects just the first local delta for that trial. Both
+/// drivers verify the committed run separately on the same host clock.
+pub(super) enum Live {
+    Run { key: String, busy: bool },
+    Launches(BTreeMap<String, usize>),
 }
 
 impl Live {
     pub(super) fn enabled() -> Option<Self> {
         let run = std::env::var("ZERUS_DESKTOP_LIVE_PROFILE").ok()?;
+        if let Some(ids) = run.strip_prefix("launches:") {
+            return Self::launches(ids);
+        }
         let run = uuid::Uuid::parse_str(&run).ok()?;
-        Some(Self { key: format!("run:{run}"), busy: false })
+        Some(Self::Run { key: format!("run:{run}"), busy: false })
     }
 
-    fn transition(&mut self, computer: &str, body: &Body) -> Option<(i64, bool)> {
+    fn launches(ids: &str) -> Option<Self> {
+        let mut pending = BTreeMap::new();
+        for (i, id) in ids.split(',').enumerate() {
+            let key = uuid::Uuid::parse_str(id).ok()?.to_string();
+            if i >= 20 || pending.insert(key, i).is_some() {
+                return None;
+            }
+        }
+        Some(Self::Launches(pending))
+    }
+
+    fn observation(&mut self, computer: &str, body: &Body) -> Option<Value> {
         let Body::Delta(delta) = body else { return None };
         if !computer.is_empty() || delta.topic != watch::topic::CATALOG {
             return None;
         }
-        let item = delta.upsert.iter().find(|row| row.key == self.key)?;
-        let busy = match item.row["activity"].as_str()? {
-            "busy" => true,
-            "idle" => false,
-            _ => return None,
-        };
-        (std::mem::replace(&mut self.busy, busy) != busy).then_some((delta.cursor, busy))
+        match self {
+            Self::Run { key, busy: previous } => {
+                let item = delta.upsert.iter().find(|row| row.key == *key)?;
+                let busy = match item.row["activity"].as_str()? {
+                    "busy" => true,
+                    "idle" => false,
+                    _ => return None,
+                };
+                (std::mem::replace(previous, busy) != busy)
+                    .then(|| json!({"cursor": delta.cursor, "busy": busy}))
+            }
+            Self::Launches(pending) => {
+                // The driver waits for each committed launch before starting another.
+                let i = delta.upsert.iter().find_map(|item| pending.remove(item.row["launch_id"].as_str()?))?;
+                Some(json!({"launch": i}))
+            }
+        }
     }
 
     fn report(&mut self, event: &FleetEvent, start: Instant) {
@@ -38,12 +62,10 @@ impl Live {
         let Ok(at) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else { return };
         let Packet::Watch { computer, frame, .. } = &event.packet else { return };
         let Some(received) = event.received else { return };
-        let Some((cursor, busy)) = self.transition(computer, &frame.body) else { return };
-        let report = json!({
-            "cursor": cursor, "busy": busy, "end_us": at.as_micros(),
-            "queue_us": start.saturating_duration_since(received).as_micros(),
-            "write_us": end.saturating_duration_since(start).as_micros(),
-        });
+        let Some(mut report) = self.observation(computer, &frame.body) else { return };
+        report["end_us"] = json!(at.as_micros());
+        report["queue_us"] = json!(start.saturating_duration_since(received).as_micros());
+        report["write_us"] = json!(end.saturating_duration_since(start).as_micros());
         let _ = writeln!(std::io::stderr(), "ZERUS_DESKTOP_LIVE={report}");
     }
 }
@@ -170,8 +192,31 @@ impl Broker {
 }
 
 #[test]
+fn launch_probe_only_reports_the_first_local_delta_by_position() {
+    let ids = (0..21).map(|_| uuid::Uuid::new_v4().to_string()).collect::<Vec<_>>();
+    for invalid in [String::new(), "invalid".into(), ids.join(","), [ids[0].as_str(); 2].join(",")] {
+        assert!(Live::launches(&invalid).is_none());
+    }
+    let mut profile = Live::launches(&ids[..20].join(",")).unwrap();
+    let delta = |i: usize| Body::Delta(watch::Delta {
+        topic: watch::topic::CATALOG.into(),
+        cursor: 9,
+        upsert: vec![watch::CatalogItem {
+            key: "run:chosen".into(),
+            row: json!({"launch_id": ids[i]}),
+        }],
+        remove: Vec::new(),
+    });
+    assert_eq!(profile.observation("peer", &delta(1)), None);
+    assert_eq!(profile.observation("", &delta(20)), None);
+    assert_eq!(profile.observation("", &delta(1)), Some(json!({"launch":1})));
+    assert_eq!(profile.observation("", &delta(1)), None);
+    assert_eq!(profile.observation("", &delta(19)), Some(json!({"launch":19})));
+}
+
+#[test]
 fn live_probe_requires_a_transition_for_the_selected_local_run() {
-    let mut profile = Live { key: "run:chosen".into(), busy: false };
+    let mut profile = Live::Run { key: "run:chosen".into(), busy: false };
     let delta = |topic: &str, key: &str, activity: &str| Body::Delta(watch::Delta {
         topic: topic.into(),
         cursor: 9,
@@ -183,14 +228,14 @@ fn live_probe_requires_a_transition_for_the_selected_local_run() {
     });
     let busy = delta(watch::topic::CATALOG, "run:chosen", "busy");
     let idle = delta(watch::topic::CATALOG, "run:chosen", "idle");
-    assert_eq!(profile.transition("", &idle), None);
-    assert_eq!(profile.transition("peer", &busy), None);
-    assert_eq!(profile.transition("", &delta("other", "run:chosen", "busy")), None);
-    assert_eq!(profile.transition("", &delta(watch::topic::CATALOG, "run:other", "busy")), None);
-    assert_eq!(profile.transition("", &busy), Some((9, true)));
-    assert_eq!(profile.transition("", &busy), None);
-    assert_eq!(profile.transition("", &delta(watch::topic::CATALOG, "run:chosen", "unknown")), None);
-    assert_eq!(profile.transition("", &idle), Some((9, false)));
+    assert_eq!(profile.observation("", &idle), None);
+    assert_eq!(profile.observation("peer", &busy), None);
+    assert_eq!(profile.observation("", &delta("other", "run:chosen", "busy")), None);
+    assert_eq!(profile.observation("", &delta(watch::topic::CATALOG, "run:other", "busy")), None);
+    assert_eq!(profile.observation("", &busy), Some(json!({"cursor":9,"busy":true})));
+    assert_eq!(profile.observation("", &busy), None);
+    assert_eq!(profile.observation("", &delta(watch::topic::CATALOG, "run:chosen", "unknown")), None);
+    assert_eq!(profile.observation("", &idle), Some(json!({"cursor":9,"busy":false})));
 }
 
 #[test]
