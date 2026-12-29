@@ -100,6 +100,8 @@ mod platform;
 #[cfg(feature = "live")]
 mod processes;
 #[cfg(feature = "live")]
+mod provider_views;
+#[cfg(feature = "live")]
 mod pump;
 #[cfg(feature = "live")]
 mod readsync;
@@ -1828,6 +1830,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         settings::extension_packages::handoff::extension_team_handoff,
         settings::extension_packages::extension_packages_list,
         settings::resident::extension_resident,
+        provider_views::provider_views,
         settings::wasm_metrics::extension_wasm,
         settings::extension_packages::extension_package_contracts,
         settings::extension_packages::extension_package_preview,

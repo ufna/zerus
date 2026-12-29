@@ -1,0 +1,200 @@
+//! Explicit developer preview. The operator selects one local socket at startup.
+//! The webview never supplies a path, executable, session identity or native action.
+use serde_json::{json, Value};
+
+const FAILED: &str = "provider unavailable";
+
+fn hex(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    })
+}
+
+fn valid(request: &Value) -> bool {
+    let Some(fields) = request.as_object() else {
+        return false;
+    };
+    let Some(op) = request["op"].as_str() else {
+        return false;
+    };
+    if op == "list" {
+        return fields.len() == 1;
+    }
+    let id = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if !request["provider"]
+        .as_str()
+        .is_some_and(|s| s.len() <= 64 && s.split_once('.').is_some_and(|(a, b)| id(a) && id(b)))
+        || !fields.contains_key("selection")
+        || !match request["surface"].as_str() {
+            Some("page") => request["selection"].is_null(),
+            Some("tab") => hex(&request["selection"]),
+            _ => false,
+        }
+    {
+        return false;
+    }
+    match op {
+        "view" => fields.len() == 4,
+        "outcome" => fields.len() == 5 && hex(&request["token"]),
+        "command" => {
+            hex(&request["token"])
+                && request["id"]
+                    .as_str()
+                    .is_some_and(|s| id(&s.replace('.', "-")))
+                && (fields.len() == 6 && !fields.contains_key("value")
+                    || fields.len() == 7
+                        && request["value"].as_str().is_some_and(|s| {
+                            !s.is_empty()
+                                && s.trim() == s
+                                && s.chars().count() <= 96
+                                && !s.chars().any(|c| {
+                                    c.is_control()
+                                        || matches!(c,
+                                    '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' |
+                                    '\u{2060}'..='\u{206f}' | '\u{feff}')
+                                })
+                        }))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+mod local {
+    use super::*;
+    use std::{
+        io,
+        os::unix::fs::{FileTypeExt, MetadataExt},
+        path::PathBuf,
+        time::Duration,
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixStream,
+        sync::Semaphore,
+    };
+
+    static SLOTS: Semaphore = Semaphore::const_new(4);
+
+    async fn exchange(path: PathBuf, data: Vec<u8>) -> io::Result<Value> {
+        // SAFETY: geteuid has no arguments or preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let checked = path.clone();
+        tokio::task::spawn_blocking(move || {
+            let root = checked.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let dir = root.symlink_metadata()?;
+            let endpoint = checked.symlink_metadata()?;
+            if !checked.is_absolute()
+                || !dir.is_dir()
+                || dir.uid() != uid
+                || dir.mode() & 0o077 != 0
+                || !endpoint.file_type().is_socket()
+                || endpoint.uid() != uid
+            {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(())
+        })
+        .await??;
+        let mut socket = UnixStream::connect(path).await?;
+        if socket.peer_cred()?.uid() != uid {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        socket.write_u32(data.len() as u32).await?;
+        socket.write_all(&data).await?;
+        let size = socket.read_u32().await?;
+        if !(1..=65536).contains(&size) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut body = vec![0; size as usize];
+        socket.read_exact(&mut body).await?;
+        Ok(serde_json::from_slice(&body)?)
+    }
+
+    pub(super) async fn call(path: PathBuf, request: Value) -> Result<Value, &'static str> {
+        let _slot = SLOTS.try_acquire().map_err(|_| FAILED)?;
+        let data = serde_json::to_vec(&request).map_err(|_| FAILED)?;
+        if data.len() > 4096 {
+            return Err(FAILED);
+        }
+        tokio::time::timeout(Duration::from_secs(12), exchange(path, data))
+            .await
+            .map_err(|_| FAILED)?
+            .map_err(|_| FAILED)
+    }
+
+    #[tokio::test]
+    async fn private_framed_socket_and_response_bound() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let list = json!({"op":"list"});
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(call(path.clone(), list.clone()).await.is_err());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let server = tokio::spawn(async move {
+            for length in [2, 65537] {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0; client.read_u32().await.unwrap() as usize];
+                client.read_exact(&mut buf).await.unwrap();
+                assert_eq!(buf, br#"{"op":"list"}"#);
+                client.write_u32(length).await.unwrap();
+                if length == 2 {
+                    client.write_all(b"{}").await.unwrap();
+                }
+            }
+        });
+        assert_eq!(call(path.clone(), list.clone()).await.unwrap(), json!({}));
+        assert!(call(path, list).await.is_err());
+        server.await.unwrap();
+    }
+}
+
+#[tauri::command]
+pub async fn provider_views(request: Value) -> Result<Value, &'static str> {
+    if !valid(&request) {
+        return Err(FAILED);
+    }
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("ZERUS_PROVIDER_V1_SOCKET") {
+        return local::call(path.into(), request).await;
+    }
+    if request["op"] == "list" {
+        Ok(json!({"providers":[]}))
+    } else {
+        Err(FAILED)
+    }
+}
+
+#[test]
+fn accepts_only_bounded_display_requests() {
+    let mut tab = json!({"op":"command","provider":"org.item","surface":"tab","selection":"0".repeat(32),"token":"1".repeat(32),"id":"apply","value":"Edit"});
+    assert!(valid(&tab));
+    for field in [
+        "op",
+        "provider",
+        "surface",
+        "selection",
+        "token",
+        "id",
+        "value",
+    ] {
+        let mut invalid = tab.clone();
+        invalid[field] = json!("?\n");
+        assert!(!valid(&invalid));
+    }
+    tab["path"] = json!("fixture");
+    assert!(!valid(&tab));
+    assert!(!valid(&json!({"op":"list","command":"run"})));
+    assert!(valid(
+        &json!({"op":"view","provider":"org.item","surface":"page","selection":null})
+    ));
+}

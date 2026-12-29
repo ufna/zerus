@@ -1,0 +1,79 @@
+# Process provider author kit, trial 1
+
+Use one UTF-8 Python file up to 65,536 bytes, with the Python 3.9 standard
+library only. No imports from Zerus. The process gets a writable private
+working directory. Use the supplied pathlib.Path as a SQLite database
+or other checkpoint. Keep the directory below 16 MiB and 128 entries.
+No network, shell, credentials, subprocesses, symlinks or external files.
+Workers can be replaced at every call. Return a JSON object in five seconds.
+Activation, migrations and calls are serialized. Code must be trusted.
+This is a developer experiment. Agent operations here use fixture identities.
+
+## Scheduling
+
+Implement `step(path, call)`. Keep state and scheduling rules in your package.
+Return a small report of your choice. Up to four calls including at most
+one effect, 4 KiB per JSON frame. Each request is an exact dictionary.
+
+* `{"op":"targets"}` returns `{"targets":[...]}` in enrollment order.
+  Targets and sessions are opaque strings of 32 lowercase hex digits.
+* `{"op":"start","id":"a","target":"..."}` returns a new `session`
+  with `status:"confirmed"`. Choose unique request IDs matching
+  `[a-z0-9.-]{1,64}` for the whole installation.
+* `{"op":"send","id":"b","session":"...","text":"..."}` delivers
+  1 to 256 UTF-8 bytes to an idle session. Confirmation means delivery.
+* `{"op":"interrupt","id":"c","session":"...","expected":"b"}`
+  targets one exact active send.
+* Persist the full request before acting. Recover with
+  `{"op":"receipt","request":{...}}` containing the identical object.
+  Only `status:"absent"` allows submitting it. Wait on `unknown`.
+  Never resend to resolve uncertainty. A refusal has `status:"refused"`
+  and a reason. A confirmed send receipt can later contain `result`
+  (an integer from 1 through 255 whose meaning you choose) or
+  `cancelled:true` on interrupt or session exit. No result means wait.
+  A replacement session needs a new request ID. An idle exit can instead
+  appear as a session refusal. Handle that refusal explicitly. An absent
+  result key means no result yet.
+* `{"op":"events","after":0}` returns up to five events with
+  `seq,kind,session,id`, a cursor and `gap:false`. On `gap:true` use
+  `{"op":"snapshot"}` for `cursor` and `sessions` with `handle,active`
+  (nullable request ID). Recover outstanding receipts separately.
+
+## Optional methods
+
+Set module attribute `API = {"view":1, "command":1, "outcome":1, "migrate":1}`
+for the methods provided. Each receives `(path, event)` without a call port.
+
+* `view` receives `{"surface":"page","selection":null}` or
+  `{"surface":"tab","selection":"..."}`. The latter is a temporary
+  opaque 32-hex UI selection, with no authority. Return a stable object
+  under 64 KiB with only these fields.
+
+```json
+{"revision":1,"title":"Delivery","rows":[{"label":"Batch","value":"1"}],
+ "actions":[{"id":"next","label":"Next"},{"id":"edit","label":"Apply","input":"Name"}],
+ "graph":[{"id":"a","label":"Prepare","after":[]},{"id":"b","label":"Send","after":["a"]}]}
+```
+
+  Revision is a positive safe integer. Increment it on each change.
+  Up to 12 rows, eight actions and optionally 1 to 12 graph nodes.
+  All IDs use request ID syntax, unique in each collection. Each dependency
+  names a distinct visible node. No cycles. For paging, offer next and
+  previous actions and keep the cursor yourself. Use plain text, no controls,
+  invisible direction marks or formatting. Labels, title, input prompts
+  and form submissions have 1 to 96 Unicode characters without edge spaces.
+  Row values may have 0 to 256 characters.
+* `command` gets the same context plus `revision`, `id`, a unique
+  `request` (32 hex digits) and `value` only for an input. In one
+  transaction check revision, selection and offered action, apply your
+  change, and store the request and outcome. Return
+  `{"status":"applied"}`, `{"status":"stale"}` or `{"status":"refused"}`.
+  No effect here. Schedule work for a future step.
+* `outcome` takes only `{"request":"..."}`. Return the recorded status
+  or `{"status":"unknown"}` without executing a command. Keep unresolved
+  requests until settled. The preview retains 256 finalized tickets.
+* Coordinate the initial schema with the installer (default 1). The
+  provider initializes empty state at that version. `migrate` gets
+  `{"from":1,"to":2}` on a private copy. Move the state
+  transactionally and return `{"schema":2}`. The higher version must also
+  support the reverse direction, retaining receipts and pending work.

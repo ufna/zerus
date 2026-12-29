@@ -63,12 +63,11 @@ selection, view, sample and installation. The existing Inspector 1.3
 remains a compatibility path with its original permission.
 
 This proves only local data composition. A widget cannot run code,
-subscribe to raw events or launch an agent. The next test connects the
-[provider simulator](extension-provider-lab.md) to a generic, replaceable
-view model. Bind events to installation, selection and view revision.
-Use two providers with different private state and commands. Require
-each to replace its own view and survive restart without teaching the
-host their workflow. Keep native effects on their own authority path.
+subscribe to raw events or launch an agent. The [process trial](../examples/relay/README.md) connects two private
+stores to the same host renderer. Its commands bind activation, surface,
+selection, exact view and revision. Code running in this trial has no
+native effect port from the UI. The next test requires a real admission
+and result path independent of an agent acting as a waiter.
 
 ## Ownership today
 

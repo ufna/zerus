@@ -1,0 +1,79 @@
+import { invoke } from "@tauri-apps/api/core";
+import { createSignal } from "solid-js";
+import { validView, type View } from "./view";
+
+type Surface = { surface: "page"; selection: null } | { surface: "tab"; selection: string };
+export type Binding = Surface & { provider: string };
+type Pin = Binding & { token: string };
+type Receipt = { pin: Pin; status: "busy" | "stale" | "refused" | "unknown" | "applied" };
+type Unresolved = Surface & { token: string };
+type Snapshot = { token: string; view: View; unresolved?: Unresolved };
+
+function opaque(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
+function validUnresolved(value: unknown): value is Unresolved {
+  return !!value && typeof value === "object" && Object.keys(value).length === 3 &&
+    "token" in value && opaque(value.token) && "surface" in value && "selection" in value &&
+    ((value.surface === "page" && value.selection === null) ||
+     (value.surface === "tab" && opaque(value.selection)));
+}
+
+export async function readView(binding: Binding): Promise<Snapshot | undefined> {
+  try {
+    const data = await invoke<Partial<Snapshot>>("provider_views", { request: { op: "view", ...binding } });
+    if (!data || !opaque(data.token) || !validView(data.view)) return;
+    const snapshot = { token: data.token, view: data.view };
+    const count = Object.keys(data).length;
+    if (!Object.hasOwn(data, "unresolved")) return count === 2 ? snapshot : undefined;
+    if (count === 3 && validUnresolved(data.unresolved)) return { ...snapshot, unresolved: data.unresolved };
+  } catch { /* Do not show native paths or provider error text. */ }
+}
+
+// Keep only the last operation per discovered provider (at most four), even
+// across page and session changes. The recovery path never retains input and
+// cannot reconstruct the original command.
+function channel() {
+  const [last, setLast] = createSignal<Receipt>();
+  const busy = () => last()?.status === "busy";
+  const blocked = () => !!last() && last()?.status !== "applied";
+  async function submit(pin: Pin, action?: { id: string; value?: string }) {
+    setLast({ pin, status: "busy" });
+    const request = action ? { op: "command", ...pin, ...action } : { op: "outcome", ...pin };
+    try {
+      const data = await invoke<{ status: unknown }>("provider_views", { request });
+      if (data && Object.keys(data).length === 1 &&
+          (data.status === "applied" || data.status === "stale" || data.status === "refused")) {
+        setLast({ pin, status: data.status });
+        return;
+      }
+    } catch { /* IPC loss cannot establish that the action was refused. */ }
+    setLast({ pin, status: "unknown" });
+  }
+  return {
+    last, busy, blocked,
+    restore(pin: Pin) {
+      if (!busy() && last()?.status !== "unknown" && last()?.pin.token !== pin.token)
+        setLast({ pin, status: "unknown" });
+    },
+    refresh() {
+      if (last()?.status === "stale" || last()?.status === "refused") setLast(undefined);
+    },
+    command(pin: Pin, id: string, value?: string) {
+      if (blocked()) return;
+      void submit(pin, value === undefined ? { id } : { id, value });
+    },
+    check() {
+      const record = last();
+      if (record?.status === "unknown") void submit(record.pin);
+    },
+  };
+}
+
+const operations = new Map<string, ReturnType<typeof channel>>();
+export function providerOperations(provider: string) {
+  let state = operations.get(provider);
+  if (!state) operations.set(provider, state = channel());
+  return state;
+}

@@ -84,6 +84,7 @@ tauri-plugin-global-shortcut = { version = "2.3", optional = true }
 # so drafts reach the disk.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+tokio = { version = "1", default-features = false, features = ["net"] }
 # Close-only mutation custody remains held by helpers and their descendants.
 tempfile = "3"
 # Bound activation connect as well as write when an exiting GUI stops accepting.
@@ -96,7 +97,6 @@ ashpd = { version = "0.12.3", default-features = false, features = ["async-std"]
 futures-util = { version = "0.3", optional = true }
 # WebKitGTK video requests on the app's private loopback port.
 httparse = "1"
-tokio = { version = "1", default-features = false, features = ["net"] }
 # Replay builds also use the shared Unix spawn/endpoint gate for single-instance activation.
 zerus-client-core = { path = "../core" }
 gtk = "0.18"

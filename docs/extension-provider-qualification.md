@@ -51,6 +51,25 @@ could act outside the host. A private channel alone cannot confine it.
   requires verified lineage and fresh authority. A late reply cannot
   advance a replacement attempt.
 
+## What the process trial establishes
+
+[Relay and Tide](../examples/relay/README.md) cover independent storage,
+graph changes, selection lifetime, command recovery and optional remote
+test markers. A real team needs a provider principal at each owner. One
+operator decision should bind approved program, installation, project,
+computers, eligible accounts, operations, rate, concurrency and lifetime.
+Check that binding at admission, reserve before dispatch, and fence each
+owner before acknowledging revocation. A result must authenticate the
+producing computer and exact worker launch, original request, recipient
+installation and immutable body before advancing a provider cursor.
+A restarted worker requires explicit verified continuity or a fresh handle.
+
+A trusted script can already act for the agent running it with guarded
+sends and waits. That agent owns the wait. The script runs with the
+user's OS rights. A completed wait carries a body-free delivery receipt.
+In particular, testing composition through that CLI cannot establish an
+autonomous, revocable provider principal.
+
 ## Independent provider test
 
 1. Freeze CLI and desktop hashes per computer. Give a separate author only

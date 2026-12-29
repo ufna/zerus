@@ -31,8 +31,7 @@ python3 -B -m unittest discover -s scripts/extensions/provider_lab
 
 [The driver](../scripts/extensions/provider_lab/trial.py) creates a temporary
 directory, uses only the bundled fixtures and prints JSON. It never invokes
-an agent or connects to a computer. It prints the source hashes for both
-the model and channel. Each provider now runs in its own child process.
+an agent or connects to a computer. It prints the source hashes of the shared trial modules. Each provider now runs in its own child process.
 The portable run still gives trusted fixture code the user's OS rights.
 Never use these commands to run untrusted code.
 
@@ -54,7 +53,8 @@ of a real machine or measure model quality.
 The parent selects an active generation, checks the exact fixture bytes
 against the approved digest, stages those bytes and starts the child with
 a private socket and an empty environment. It derives the state directory
-from the installation generation. A fresh installation gets fresh state.
+from the installation generation, or uses the operator's private activation
+directory for a staged lifecycle. A fresh installation gets fresh state.
 The child knows no routing secret. The parent chooses the channel's
 principal and rechecks the grant at the start of each step and on each call.
 Only the parent controls the simulated clock, decisions, faults and results.
@@ -62,7 +62,8 @@ Only the parent controls the simulated clock, decisions, faults and results.
 The [channel](../scripts/extensions/provider_lab/channel.py) permits one
 step at a time. Each step has a fresh correlation token, up to four calls
 and at most one effect. Frames are length-prefixed UTF-8 JSON objects up to
-4 KiB. Invalid frames, a lost connection or a provider I/O deadline of five
+4 KiB. A separate display or migration reply can use up to 64 KiB.
+These methods have no effect port. Invalid frames, a lost connection or a provider I/O deadline of five
 seconds close that worker. The deadline does not preempt synchronous
 host database work. The original request stays authoritative on restart.
 
@@ -134,18 +135,33 @@ request unknown and keeps the session unavailable for further effects.
 Reusing an ID with different input is a conflict. The same effect request
 cannot retrieve a result without receipt permission.
 
+The operator can page unresolved requests and reconcile an exact request
+against evidence committed alongside the simulated effect. Abandoning a
+request permanently retires the handle and keeps its outcome unknown.
+A trusted source can post ordered turn and attention observations in
+events and snapshots 1.1. Attention grants no right to answer a prompt.
+
+## Exercise process-owned views and migration
+
+The [author kit](provider-sdk.md) defines the trial interface. The
+[Relay exercise](../examples/relay/README.md) runs separate products on
+one host, including a paged graph, revision checks, an update with an
+outstanding result, a reverse migration and a restart. The operator owns
+the scopes. The newer release implements both directions of a migration.
+An activation change invalidates all earlier action tickets. An unresolved
+command fences further admissions and version changes. Only outcome lookup
+can settle that command. Disabling an installation fences new effects
+before waiting for the worker. Checkpoint copies are bounded and serialized
+against writers. Portable mode leaves a worker able to finish private
+writes if its supervisor dies.
+
 ## What remains open
 
-This model uses one SQLite authority. Both simulated owners share a counter,
-so a disconnected owner cannot independently spend the same budget.
-Revocation blocks new admissions immediately and stays pending until every
-owner can acknowledge. There is no distributed protocol, live caller proof,
-installation or update path, UI or native permission broker here. The
-Linux experiment has no complete resource or syscall policy. Tests replace
-a terminated fixture process and reopen databases after injected host
-interruptions. They do not establish power-loss safety. Event pages are bounded. The request
-journal lasts only for the disposable trial.
-
-Before adopting this in a live product, test authenticated channels, real
-process failures and partitions, upgrade with pending effects, migration,
-rollback and the [independent provider test](extension-provider-qualification.md#independent-provider-test).
+The model has a single SQLite budget authority. The optional SSH marker
+trial uses separate owner journals and physical processes. Neither path
+has a production native permission broker, agent authentication or
+independent budget delegation across a network partition. Clock, result
+ingress and launch identities are supplied by the harness. Power loss,
+full OS confinement, source distribution and replacing the built-in
+service remain open in the
+[independent provider test](extension-provider-qualification.md#independent-provider-test).
