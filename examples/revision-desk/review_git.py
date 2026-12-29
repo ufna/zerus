@@ -145,7 +145,7 @@ def _object(repo, oid, kind):
     return payload[:-1]
 
 
-def _commit(repo, oid, parent=None):
+def _commit(repo, oid, parent=None, *, first_parent=False):
     raw = _object(repo, oid, b"commit")
     header, sep, message = raw.partition(b"\n\n")
     lines = header.split(b"\n")
@@ -155,7 +155,9 @@ def _commit(repo, oid, parent=None):
         raise ReviewError("invalid_commit")
     if parent is not None:
         parents = [line for line in lines if line.startswith(b"parent ")]
-        if parents != [b"parent " + parent] or lines[1:2] != parents:
+        if (len(parents) not in ((1, 2) if first_parent else (1,))
+                or parents[0] != b"parent " + parent or lines[1:1 + len(parents)] != parents
+                or any(not re.fullmatch(rb"parent [0-9a-f]{%d}" % len(oid), p) for p in parents)):
             raise ReviewError("not_direct_child")
     return tree, message
 
@@ -228,15 +230,52 @@ def _changes(repo, before, after):
     return sorted(changes, key=lambda change: change["path"])
 
 
-def packet(repo: Path, base_ref: str, candidate: str) -> bytes:
-    """Bind the whole review to one direct child of an exact local branch."""
+def _available(repo, *trees):
+    """Check both complete trees locally. Paths stay in Git, never in the request."""
+    blobs = set()
+    for tree in trees:
+        # A tree walk reads subtrees but can list blobs absent from a partial
+        # clone. Check the latter in one bounded batch with lazy fetch off.
+        listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", tree.decode(), limit=4 << 20)
+        for entry in listing.split(b"\0"):
+            if not entry:
+                continue
+            meta, tab, _ = entry.partition(b"\t")
+            fields = meta.split()
+            if (not tab or len(fields) != 3 or fields[1] != b"blob"
+                    or len(fields[2]) != len(tree) or not re.fullmatch(b"[0-9a-f]+", fields[2])):
+                raise ReviewError("unsupported_change")
+            blobs.add(fields[2])
+            if len(blobs) > 65536:
+                raise ReviewError("object_limit")
+    if blobs:
+        types = git(repo, "cat-file", "--batch-check=%(objecttype)",
+                    data=b"\n".join(sorted(blobs)) + b"\n", limit=1 << 20)
+        if types != b"blob\n" * len(blobs):
+            raise ReviewError("missing_object")
+
+
+def packet(repo: Path, base_ref: str, candidate: str, *, reference=False, preparing=False) -> bytes:
+    """Bind the whole review to pinned trees. Never switch modes implicitly."""
     _, identity = repository(repo)
     base = _base(repo, base_ref)
     if len(candidate) != len(base) or not re.fullmatch("[0-9a-f]+", candidate):
         raise ReviewError("invalid_commit")
     try:
         old, _ = _commit(repo, base)
-        tree, message = _commit(repo, candidate.encode(), base)
+        tree, message = _commit(repo, candidate.encode(), base, first_parent=reference and not preparing)
+        if reference:
+            if tree == old:
+                raise ReviewError("unsupported_change")
+            _available(repo, old, tree)
+            if _base(repo, base_ref) != base:
+                raise ReviewError("changed_base")
+            doc = dict(kind="revision-desk.git-tree/1", repo=identity, ref=base_ref,
+                       base=base.decode(), commit=candidate, tree=tree.decode())
+            raw = json.dumps(doc, sort_keys=True, indent=2).encode("ascii") + b"\n"
+            if len(raw) > 1024:
+                raise ReviewError("packet_too_large")
+            return raw
         document = {
             "changes": _changes(repo, old, tree),
             "message": _text(message),

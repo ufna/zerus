@@ -45,6 +45,10 @@ report must never authorize a decision on its replacement.
 
 ## Test provider replacement
 
+The [independent provider test](extension-provider-qualification.md)
+maps the fork's needs to host operations and provider decisions. An
+ordinary board routing comparison cannot establish replaceability.
+
 The old package scheduler varied routing, staffing and four fixed views.
 It could not own a different task model or replace native worker custody.
 Keep scheduling policy with the provider. The [host design](extension-host-design.md)

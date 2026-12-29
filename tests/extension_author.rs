@@ -367,6 +367,16 @@ fn an_agent_can_build_from_the_embedded_guide_without_an_account() {
     );
     let guide = text(&["guide", "extension"]);
     assert!(guide.contains("all computers"));
+    assert!(guide.contains("sdk.starters"));
+    assert!(!guide.contains("sdk.board.engine"));
+    for topic in ["board", "run", "service", "resident"] {
+        assert!(guide.contains(&format!("hgs extension {topic} --describe")));
+        let spec = run(dir, &[topic, "--describe"], 0);
+        assert_eq!(spec["apiVersion"], 1);
+        if topic != "board" {
+            assert!(spec["supported"].is_boolean());
+        }
+    }
     assert!(text(&["guide", "extension-submit"]).contains("tools/withdraw.py"));
     let draft = guide
         .lines()

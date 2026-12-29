@@ -9,9 +9,10 @@ The local Wasm example decides the steps and interprets the replies.
 Zerus checks both sessions and compares bytes. Each send requires a
 separate action and desktop confirmation.
 
-For a complete small Git change, follow the
-[Git review walkthrough](git-review.md). The optional companion checks
-the exact committed change and can prepare a result ref on explicit request.
+For Git, choose [embedded text or a local reference](git-review.md)
+before building. A reference requires a different guest build and a reviewer
+with independent access to the same repository. The optional companion
+checks the selected mode and can prepare a result ref on explicit request.
 Zerus never executes the companion.
 
 ## Build and test offline

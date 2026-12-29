@@ -1,0 +1,71 @@
+# Can an independent provider run a team?
+
+**Open qualification test.** The [host design](extension-host-design.md)
+owns the delivery plan. This map uses the [WhiteWh comparison](team-extension-design.md#why-a-second-engine-needs-its-own-records)
+as a source of requirements. The links describe one revision of the fork.
+They establish no runtime compatibility. Zerus still selects its
+[Teams service at compile time](../src/desktop/team_extension.rs).
+
+## Who owns each operation?
+
+| Provider responsibility in WhiteWh | Available in Zerus | Generic capability still to prove |
+| --- | --- | --- |
+| Persist [tasks and attempts](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/model.rs#L2438-L2592), migrate the [store](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/store.rs#L566-L588) | Boards have a [fixed schema](extension-boards.md#storage-and-recovery). Residents have [2 KiB of private state](../src/extension_tools/service/protocol.rs). | Isolated data per installation, stable identity across compatible updates, migration and recovery. Keep the [Tasks writer](extension-host-design.md#who-can-change-a-task) private. Optional links convey no authority. |
+| Schedule [dependencies](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/plan.rs#L331-L365), [review rounds](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/pipeline.rs#L396-L445) and [external waits](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/park.rs#L89-L124) | [Timers and sampled status](resident-services.md#execution-and-storage) can miss transitions. | Resumable lifecycle events, explicit gaps, fresh snapshots and authenticated results. Idle proves no completion. |
+| Choose [roles and model policy](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/catalog.rs#L20-L95), assign and replace workers | [Linux resident preview](resident-services.md) targets local Codex. [Grant validation](../src/extension_tools/service/resident.rs) excludes start with reply. | Compose observe, start, send, interrupt and result for separately authorized targets. The host resolves account and model eligibility, holds credentials and verifies launch identity. |
+| Route [remote reports](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/member_outbox.rs#L1-L23) and select the [project workspace](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/project_workspace.rs#L1-L35) | [Remote board sync](extension-boards.md#resume-on-another-computer) and [local checkout creation](resident-services.md#start-in-a-separate-worktree) are separate. | Bind each handle to its owning computer. Resolve session and checkout independently. Verify leases, transport identity and receipts at each owner. |
+| Design [graphs](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/client/src/ui/teams/TeamDesigner.tsx#L26-L64), participant tabs and a separate [Session Workflow](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/client/src/ui/sessions/WorkflowTab.tsx#L1-L36) | A [resident page and primary session tab](../client/src/extensions/residentWorkspace.ts) show bounded rows and actions. | Host-rendered navigation, paged lists, forms and graph edits with revision checks. Scope tab actions to the selected conversation. |
+| Choose [build brokers](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/broker.rs#L1-L27), [test runners](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/test_runners.rs#L1-L12) and [merge order](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/merge_queue.rs#L1-L10) | [Reviewed board builds](extension-boards.md#run-a-reviewed-build) handle one manifest recipe. [Revision desk](../examples/revision-desk/git-review.md) uses the operator's Git access. | Independently authorize execution, artifact access and publication. Bind jobs to immutable inputs and verified runner identities. A report receipt proves neither inspection nor artifact correctness. |
+
+## Contract v0 hypotheses
+
+These are design questions. No new API, standing permission or native
+executable is authorized here. A process running with the user's OS rights
+could act outside the host. A private channel alone cannot confine it.
+
+* Negotiate each operation by major and minimum minor version. Issue opaque
+  handles bound to publisher, digest, installation generation, project,
+  computer and permitted operation. The host authenticates the caller.
+  Expose no raw IPC, shell, credentials or caller-selected authority.
+* Test a scoped grant in a simulator first. Limit accounts, targets,
+  operations, concurrency, hourly effects and lifetime. Require one grant
+  decision per installation and scope, zero further prompts within those
+  bounds and refusal outside them. Current native confirmations remain required.
+* The owning computer rechecks authority and target, reserves a unique
+  request against exact input, then records the outcome. Reconcile only
+  that request. Never replay an effect on a lost response. Keep its
+  outcome unknown until proven otherwise.
+  Acknowledge revocation only after every affected owner fences new effects.
+  Show pending revocation while an owner is unreachable.
+* Page turn, attention, exit and result events by cursor. After a gap,
+  refresh state and recover outstanding results by request ID. Rebinding
+  requires verified lineage and fresh authority. A late reply cannot
+  advance a replacement attempt.
+
+## Independent provider test
+
+1. Freeze CLI and desktop hashes per computer. Give a separate author only
+   published contracts and tools. Install two unrelated providers together
+   with overlapping local IDs, different schemas and independent stores.
+   Record baseline Tasks and built-in Teams data. Repeat with the Teams
+   preview off and on. A build without either built-in is a separate test.
+2. Schedule 30 dependent tasks across Linux and macOS with a lead, two
+   implementers and a reviewer using both Claude and Codex. Edit a plan,
+   return a review, replace a worker, park for a build and verify its
+   artifact. Reject a stale tab action and a delayed report.
+3. Use a fixed corpus of 100 real changes. Require access to the complete
+   change in at least 95 cases. Refuse missing objects and changed heads.
+   Record which changes a reviewer actually inspected separately from
+   object availability, message delivery and publication.
+4. In disposable fixtures interrupt the provider, supervisor, agent and
+   transport before reservation, after reservation and after execution
+   before receipt. Revoke during a partition. Upgrade with a pending
+   request, migrate state, roll back, disable and remove one provider.
+5. Require unchanged host hashes and built-in records, no product-specific
+   host changes, no duplicate effects and no new admissions after confirmed
+   revocation. Verify history across restart and rollback, isolation of
+   the surviving provider and a confirmed, refused or visible unknown
+   outcome for each request. Preserve a redacted trace of versions, scope,
+   request IDs, cursors, decisions and receipts. Report untested cases
+   separately. Passing [board routing](team-extension-design.md#run-the-routing-comparison)
+   alone leaves this test open.

@@ -1,8 +1,17 @@
 # The extension host and the Tasks migration
 
-The release test is whether two unrelated team products can ship on one
-unchanged host. The [routing comparison](team-extension-design.md)
-measures a package workflow against native review rules. Independent replacement remains open.
+The [independent provider test](extension-provider-qualification.md#independent-provider-test)
+asks whether two unrelated team products can ship on one unchanged host.
+The [routing comparison](team-extension-design.md) measures a package
+workflow against native review rules. Independent replacement remains open.
+
+Keep the current resident grants stable while testing the
+[operation map](extension-provider-qualification.md). Additional recipient
+slots or workflow-specific permissions would leave basic composition
+unproven. In particular a resident cannot combine starting an agent and
+receiving a reply. Prove a provider-owned scheduler with opaque targets,
+durable results and revocation in a simulator before expanding live access.
+The test imposes no new rights on installed services.
 
 ## Ownership today
 
@@ -274,6 +283,13 @@ unsupported or oversize changes. The host offers one general read,
 so tools can recheck private evidence without receiving text. A list
 projection cannot detect a missing terminal receipt.
 
+For larger changes the [reference variant](../examples/revision-desk/git-review.md#local-git-reference)
+uses the same host contract. It sends a repository fingerprint and pinned
+Git identities. The reviewer independently checks local object availability
+and inspects the exact change. A successful availability check says nothing
+about the reviewer's work. First-parent comparisons of merges are read-only.
+There is no general attachment store or new grant.
+
 The operator can separately run the trusted companion to create one
 absent result ref if the base still matches. This uses the operator's Git
 access. It gives the guest no repository access. The evidence read and
@@ -314,9 +330,11 @@ clients demonstrate a shared need.
    hooks, first window and next page, stale menu targets and omitted Team
    contributions. Run domain tests outside the host. Include both source
    trees in installation and checks of privileged call sites.
-2. **Independent scheduler.** Run the Linux proof above before any additional
-   Tasks or Teams capability. Include crash, timeout, cancellation and grant
-   revocation. Test with synthetic data before real sessions.
+2. **Independent scheduler.** Run the [provider test](extension-provider-qualification.md)
+   first against simulated hosts. Use a provider with its own records, prove
+   that start, observation and explicit results compose across computers,
+   then test an interrupted grant, restart and rollback. Resolve execution
+   trust and authority before adapting any part to a live session.
 3. **Independent writers.** Move the Team integration behind a transaction
    owned by Tasks. Test unmarked, live, foreign, malformed and returned keys.
    Exercise pending cutover with an older peer, restart, reassignment and a

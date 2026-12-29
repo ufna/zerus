@@ -1,30 +1,38 @@
 Extension authoring (hgs guide extension)
 
-Use fresh paths in an empty directory. Data packages select built-in
-views. They cannot read messages or run code.
+Data packages select built-in views. They cannot read messages or run code.
+Use fresh paths in an empty directory.
 
+  hgs extension describe
   hgs extension create ember.watch inspector > starter.json
   hgs extension dev starter.json
   hgs extension validate starter.json
-  hgs extension describe
   hgs extension schema --draft
 
-Starters include overview (default), background, inspector, teams, board,
-workflow and studio. See sdk.board.engine.
-Dev previews synthetic data. Validate returns permissions, slot APIs and digest.
-Expect apiVersion 1. Read sdk, queries, activity, limits, examples.first and
-examples.update. Check coverage and dataUse before promising behavior.
-Overview covers all computers. Offline includes missing or stale reports.
-Background respects Sessions filters. Inspector uses the selected session.
-Teams shows progress for one selected phase with Agent Teams preview on.
-It needs a complete live snapshot and cannot read task text or edit the team.
+Expect apiVersion 1. Read sdk.starters, queries, activity, limits and examples.
+Check coverage and dataUse. Overview counts across all computers. Background
+respects Sessions filters. Inspector uses the selected session. Teams needs
+one live phase with Agent Teams preview on. Dev uses synthetic data.
+Validate returns grants, slot APIs and digest.
+
+Choose the runtime before drafting. Discovery grants no access.
+  hgs extension board --describe
+  hgs extension run --describe
+  hgs extension service --describe
+  hgs extension resident --describe
+
+Board and workflow use the host's board model, separate from project Tasks.
+See hgs guide extension-runtime.
+Run computes one offline metric from two counts. See hgs guide extension-wasm.
+Service is a synthetic lab. Resident is a separate Linux preview with private
+state, up to four local Codex runs and native review for each effect.
+Stop when supported is false. Never install or deliver without authorization.
 
 Save this UTF-8 draft as first.draft.json. Use your own namespace before sharing.
   {"id":"ember.watch","version":"1.0.0","contributes":[{"id":"now","query":"overview.attention/1"}]}
 
-Use 1 to 4 distinct queries and unique contribution IDs. Supply rules for
-activity.groups/1 only. Compose derives slots, scope, features and permissions.
-Use - for a single stdin input. Report missing queries with synthetic examples.
+Use 1 to 4 distinct queries and unique contribution IDs. Compose derives
+slots, scope, features and permissions. Use - for one stdin input.
 
   hgs extension compose first.draft.json > first.json
   hgs extension validate first.json
@@ -37,11 +45,7 @@ Keep the ID and API floors. Set version to 1.1.0 and append
   hgs extension review first.json next.json
   hgs extension submit next.json --previous first.json > proposal.json
 
-Check update.permissionsAdded and explain handoff.grants. Omit --previous on a
-first release. Submit prepares a local proposal. On exit 1 or 2 read stderr
-JSON. On 3 read stdout and stop. Never lower minimums to bypass a rejection.
-
-See hgs guide extension-submit for PRs and hgs guide extension-delivery for
-delegated signing, publication and installation. Keep keys out of chat.
-Run hgs guide extension-runtime for boards, team workflows and jobs.
-Read hgs guide extension-wasm for executable metrics.
+Check update.permissionsAdded and handoff.grants. Submit prepares a local
+proposal. Omit --previous on a first release. On exit 1 or 2 read stderr
+JSON. On 3 read stdout and stop. Keep keys out of chat.
+See hgs guide extension-submit and hgs guide extension-delivery.

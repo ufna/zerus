@@ -2,6 +2,20 @@
 // The host supplies two ordered statuses and verifies each recipient and reply.
 #include <stdint.h>
 
+// Separate binaries keep a text-only installation from asking its reviewer
+// to read a repository on the strength of the supplied document alone.
+#if GIT_REFERENCE
+#define APPROVAL "Approved for reference"
+#define REVIEW "Review the referenced Git tree change from base to commit in your authorized " \
+               "local repository. Verify the reference digest and inspect the objects. " \
+               "Use code 1 only after review or 2 for changes or unavailable objects."
+#define SUBJECT "Git change"
+#else
+#define APPROVAL "Approved for sent copy"
+#define REVIEW "Review only the included text. Use code 1 to approve this copy or 2 to request changes."
+#define SUBJECT "text"
+#endif
+
 enum Event { INIT = 0, RECEIPT = 3, ACTION = 4, SNAPSHOT = 7, REPLY = 8, CHANGED = 9 };
 enum Status { WAITING, IDLE, BUSY, OFFLINE };
 enum Stage { FIRST, REVISION, SECOND };
@@ -102,7 +116,7 @@ static void row(Output *out, const char *label, const char *value) {
 static void view(Output *out, const Desk *desk, int page) {
     static const char *const statuses[] = {"Waiting", "Idle", "Busy", "Offline"};
     static const char *const results[] = {"Not requested", "Awaiting confirmation", "Awaiting result",
-        "Approved for sent copy", "Changes requested", "Refused", "Unknown", "Unsupported reply", "Changed"};
+        APPROVAL, "Changes requested", "Refused", "Unknown", "Unsupported reply", "Changed"};
     static const char *const actions[] = {
         "{\"id\":1,\"label\":\"Request review\"}",
         "{\"id\":2,\"label\":\"Request changes\"}",
@@ -152,12 +166,11 @@ int zerus_step_v1(const uint8_t *input, uint32_t length, char *out, uint32_t cap
     if (event != ACTION) {
         append(&output, "null");
     } else if (desk.stage == REVISION) {
-        append(&output, "{\"kind\":\"send\",\"recipient\":\"secondary\",\"text\":\"Revise the text "
+        append(&output, "{\"kind\":\"send\",\"recipient\":\"secondary\",\"text\":\"Revise the " SUBJECT " "
                         "using the feedback I shared. Use code 1 when ready or 2 if blocked.\"}");
     } else {
         append(&output, "{\"kind\":\"send\",\"recipient\":\"primary\",\"compare\":1,"
-                        "\"text\":\"Review only the included text. "
-                        "Use code 1 to approve this copy or 2 to request changes.\"}");
+                        "\"text\":\"" REVIEW "\"}");
     }
     append(&output, "}");
     return output.length <= capacity ? (int)output.length : 0;
