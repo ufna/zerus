@@ -10,11 +10,13 @@ from typing import Optional
 
 # Each operation has its own (major, minor), independent of the app release.
 VERSIONS = {key: (1, 0) for key in
-            ("targets", "start", "send", "interrupt", "receipt", "events", "snapshot")}
+            ("targets", "start", "send", "interrupt", "events", "snapshot")}
+VERSIONS["receipt"] = (2, 0)  # Requires the complete original request.
+EFFECTS = ("start", "send", "interrupt")
 FIELDS = {
     "targets": (), "snapshot": (), "events": ("after",),
     "start": ("id", "target"), "send": ("id", "session", "text"),
-    "interrupt": ("id", "session", "expected"), "receipt": ("id",),
+    "interrupt": ("id", "session", "expected"),
 }
 WINDOW, PAGE = 16, 5
 
@@ -57,6 +59,13 @@ def valid_id(value):
 def valid_request(req):
     if not isinstance(req, dict):
         return False
+    # Unwrap once. A receipt must describe a complete effect, never another read.
+    if req.get("op") == "receipt":
+        if set(req) != {"op", "request"}:
+            return False
+        req = req["request"]
+        if not isinstance(req, dict) or req.get("op") not in EFFECTS:
+            return False
     op = req.get("op")
     if not isinstance(op, str) or op not in FIELDS or set(req) != {"op", *FIELDS[op]}:
         return False
@@ -193,8 +202,6 @@ class Lab:
         if op == "targets":
             return {"targets": [r[0] for r in self.db.execute(
                 "SELECT handle FROM targets WHERE gen=? ORDER BY rowid", (gen,))]}
-        if op == "receipt":
-            return self._receipt(gen, req["id"])
         if op == "snapshot":
             rows = self.db.execute("SELECT handle, active FROM sessions WHERE gen=? AND live=1 "
                                    "AND pending IS NULL", (gen,))
@@ -207,10 +214,12 @@ class Lab:
         return {"gap": False, "events": [dict(r) for r in rows],
                 "cursor": rows[-1]["seq"] if rows else after}
 
-    def _receipt(self, gen, rid, *, details=True):
+    def _receipt(self, gen, rid, digest, *, details):
         record = self.row("SELECT * FROM requests WHERE gen=? AND id=?", gen, rid)
         if not record:
             return {"status": "absent"}
+        if record["input"] != digest:
+            return refused("conflict")
         if record["status"] != "confirmed":
             return {"status": "unknown"}
         reply = {"status": "confirmed"}
@@ -226,26 +235,30 @@ class Lab:
         """The harness selects the installation. Messages cannot override it."""
         return lambda request: self._call(gen, request)
 
+    def active(self, gen):
+        return self.row("SELECT * FROM grants WHERE generation=? AND disabled=0 "
+                        "AND (expiry IS NULL OR expiry>?)", gen, self.now)
+
     def _call(self, gen, req):
         if not valid_request(req):
             return refused("input")
         op = req["op"]
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            g = self.row("SELECT * FROM grants WHERE generation=?", gen)
-            if not g or g["disabled"] or (g["expiry"] is not None and g["expiry"] <= self.now):
+            g = self.active(gen)
+            if not g:
                 return refused("disabled")
             if op not in json.loads(g["ops"]):
                 return refused("scope")
-            if op not in ("start", "send", "interrupt"):
+            lookup = op == "receipt"
+            if not lookup and op not in EFFECTS:
                 return self._read(gen, g["cursor"], req)
-            rid = req["id"]
-            digest = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
-            previous = self.row("SELECT input FROM requests WHERE gen=? AND id=?", gen, rid)
-            if previous:
-                if previous[0] != digest:
-                    return refused("conflict")
-                return self._receipt(gen, rid, details=False)
+            effect = req["request"] if lookup else req
+            rid = effect["id"]
+            digest = hashlib.sha256(json.dumps(effect, sort_keys=True).encode()).hexdigest()
+            previous = self._receipt(gen, rid, digest, details=lookup)
+            if lookup or previous["status"] != "absent":
+                return previous
             if op == "start":
                 target = req["target"]
                 session = opaque()
@@ -293,7 +306,7 @@ class Lab:
                 self._cancel(gen, session, req["expected"])
             self.db.execute("UPDATE requests SET status='confirmed' WHERE gen=? AND id=?", (gen, rid))
         self._stop("confirmed")
-        return self._receipt(gen, rid, details=False)
+        return self._receipt(gen, rid, digest, details=False)
 
     def _stop(self, phase):
         if self.crash == phase:

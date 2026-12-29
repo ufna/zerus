@@ -18,9 +18,10 @@ class Stub:
         op = request["op"]
         if op == "targets":
             return {"targets": ["east", "west"]}
-        key = request["id"]
         if op == "receipt":
-            return self.receipts.get(key, {"status": "absent"})
+            effect = request["request"]
+            return self.receipts.get(effect["id"], {"status": "absent"})
+        key = request["id"]
         if key in self.receipts:
             raise AssertionError(f"duplicate delivery: {key}")
         self.effects.append(request)
@@ -61,8 +62,11 @@ class CedarTest(unittest.TestCase):
 
     def test_crashes_before_and_after_delivery(self):
         pending = []
+        lookups = []
 
         def crash(request):
+            if request["op"] == "receipt":
+                lookups.append(request["request"])
             if request["op"] == "start":
                 pending.append(request)
                 if len(pending) == 2:
@@ -74,7 +78,8 @@ class CedarTest(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 cedar.step(self.path, crash)
         self.assertEqual(pending[0], pending[1])
-        cedar.step(self.path, self.stub)
+        cedar.step(self.path, crash)
+        self.assertEqual(lookups, pending)
         cedar.step(self.path, self.stub)
         self.assertEqual([r["id"] for r in self.stub.effects], ["start-1", "start-2"])
 

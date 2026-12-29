@@ -47,7 +47,7 @@ def step(path, call):
         return _summary(state)
 
     request = state["pending"]
-    reply = call({"op": "receipt", "id": request["id"]})
+    reply = call({"op": "receipt", "request": request})
     if reply["status"] == "absent":
         reply = call(request)
 
