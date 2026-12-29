@@ -251,6 +251,44 @@ fn confirmed_snapshot() {
     confirm_relay("snapshot");
 }
 
+fn totals(total: u8) -> String {
+    format!("North 18\nSouth 42\nTotal {total}\n")
+}
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_compare() {
+    let (target, key) = fixture();
+    let home = PathBuf::from(env::var_os("HOME").unwrap());
+    let bytes = fs::read(home.join("resident-compare.json")).unwrap();
+    let super::Request::Compare { pin, token, sample } = serde_json::from_slice(&bytes).unwrap()
+    else {
+        panic!("expected comparison")
+    };
+    assert_eq!(token, key);
+    assert!([60, 61]
+        .iter()
+        .any(|total| sample == totals(*total).as_bytes()));
+    let mut store = super::Store::open(&super::store::path(&home.join("state")))
+        .unwrap()
+        .unwrap();
+    let s = store.get(&pin).unwrap();
+    let _lease = store.lease(&s).unwrap();
+    assert_eq!(s.target, target);
+    assert_eq!(s.id, "example.revision-desk");
+    assert_eq!(s.slot(), Some(super::Recipient::Primary));
+    let secondary = s.grants.secondary.as_ref().unwrap();
+    assert_eq!(secondary.name, "codex/p/producer-fixture");
+    assert_ne!(scripted_pid(&home, secondary), scripted_pid(&home, &target));
+    let program = PathBuf::from(env::var_os("HGS_TEST_BIN").unwrap());
+    assert!(program.is_absolute());
+    let exe = fs::metadata("/proc/self/exe").unwrap();
+    let cli = fs::metadata(&program).unwrap();
+    assert!(cli.is_file() && (cli.dev(), cli.ino()) != (exe.dev(), exe.ino()));
+    super::super::sandbox::FIXTURE_CLI.set(program).unwrap();
+    super::compare::confirmed(&mut store, &s, token, &sample, || Ok(())).unwrap();
+}
+
 fn confirm_relay(op: &str) {
     let (target, token) = fixture();
     let home = PathBuf::from(env::var_os("HOME").unwrap());
@@ -284,9 +322,15 @@ fn confirm_relay(op: &str) {
         assert!(review.reply);
         assert_eq!(
             review.text,
-            format!("Revise the latest commit using the feedback I shared. Use code 1 when ready or 2 if blocked. Reply using hgs extension resident reply {token} CODE")
+            format!("Revise the text using the feedback I shared. Use code 1 when ready or 2 if blocked. Reply using hgs extension resident reply {token} CODE")
         );
-    } else if desk || review.id == "example.review-loop" {
+    } else if desk {
+        assert!(review.reply && snapshot.is_some());
+        assert_eq!(review.compare.unwrap().get(), 1);
+        assert_eq!(review.text,format!(
+            "Review only the included text. Use code 1 to approve this copy or 2 to request changes. Reply using hgs extension resident reply {token} CODE"
+        ));
+    } else if review.id == "example.review-loop" {
         assert!(review.reply);
         assert!(["latest", "revised"].iter().any(|which| {
             review.text == format!(
@@ -310,8 +354,8 @@ fn confirm_relay(op: &str) {
     assert_eq!(s.target, target);
     assert!(s.review().unwrap() == review);
     if let Some(document) = snapshot {
-        assert!(producer);
-        let expected = zerus_client_core::send::snapshot::Document::new(
+        let expected = if producer {
+            zerus_client_core::send::snapshot::Document::new(
             concat!(
                 "Private snapshot DS-42\r\n",
                 "North 18 + South 42 = 60. Replace \"Total 59\" with \"Total 60\" in seats.txt.\n",
@@ -319,7 +363,14 @@ fn confirm_relay(op: &str) {
                 "Keep the existing order and spelling. Update only the total, then check the diff. ",
                 "Reference: seats\\totals.\n"
             ).into()
-        ).unwrap();
+        ).unwrap()
+        } else {
+            assert!(desk);
+            assert!([59, 60, 61]
+                .iter()
+                .any(|total| document.text == totals(*total)));
+            zerus_client_core::send::snapshot::Document::new(document.text.clone()).unwrap()
+        };
         assert_eq!(document.text, expected.text);
         assert_eq!(document.sha256, expected.sha256);
         super::snapshot::send_with_confirmation(

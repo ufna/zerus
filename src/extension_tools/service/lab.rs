@@ -183,6 +183,7 @@ impl Installation {
         self.pending = if let Some(intent) = output.intent.take() {
             if intent.kind != protocol::Kind::Send
                 || intent.recipient.is_some()
+                || intent.compare.is_some()
                 || !self.grants.send
                 || self.cursor == 0
                 || self.last.as_ref().is_some_and(|r| r.outcome == "unknown")

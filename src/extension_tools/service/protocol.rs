@@ -58,6 +58,19 @@ pub(super) struct Intent {
         skip_serializing_if = "Option::is_none"
     )]
     pub recipient: Option<Recipient>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub compare: Option<std::num::NonZeroU16>,
+}
+
+// Only omission selects the legacy protocol. An explicit null is invalid.
+pub(super) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 /// A guest can name a slot, never a session or an index into a watch list.
@@ -145,6 +158,7 @@ pub(super) enum Event {
     Interruptible,
     Snapshot(Vec<u8>),
     Reply(std::num::NonZeroU16),
+    Changed,
 }
 
 fn frame(state: &str, cursor: u32, event: Event) -> Vec<u8> {
@@ -157,6 +171,7 @@ fn frame(state: &str, cursor: u32, event: Event) -> Vec<u8> {
         Event::Act(id) => (4, id),
         Event::FollowedStatus(status) => (5, status),
         Event::Interruptible => (6, 2),
+        Event::Changed => (9, 0),
         Event::Reply(code) => (8, u32::from(code.get())),
         Event::Snapshot(statuses) => {
             tail = statuses;
@@ -199,6 +214,10 @@ mod tests {
         assert_eq!(reply[4..8], 8u32.to_le_bytes());
         assert_eq!(reply[8..12], 65535u32.to_le_bytes());
         assert_eq!(reply[12..], legacy[12..]);
+        let changed = frame("ab", 4, Event::Changed);
+        assert_eq!(changed[4..8], 9u32.to_le_bytes());
+        assert_eq!(changed[8..12], 0u32.to_le_bytes());
+        assert_eq!(changed[12..], legacy[12..]);
     }
 
     #[test]

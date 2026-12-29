@@ -50,6 +50,14 @@ function receipt(item: Resident) {
   const recipient = item.last?.recipient === "secondary" ? item.secondary! : item;
   switch (item.last?.outcome) {
     case "accepted":
+      switch (item.last.comparison) {
+        case "held": return item.status === "fault" ? tr("Zerus received the reply without sharing it with the extension.") : undefined;
+        case "waiting": return item.status === "fault" ? tr("Last message accepted for delivery.")
+          : tr("No reply yet. Code %1 requires a file comparison.", item.last.compare!);
+        case "matched": return tr("The selected file matched the sent text. The extension received code %1.", item.replyCode!);
+        case "changed": return tr("The selected file differed from the sent text. The extension received only that result.");
+        case "skipped": return tr("The recipient returned code %1. No comparison was needed.", item.replyCode!);
+      }
       if (item.replyCode !== undefined) return item.pending
         ? tr("The recipient returned code %1 for the previous message.", item.replyCode)
         : tr("The recipient returned code %1.", item.replyCode);
@@ -100,7 +108,7 @@ function WorktreeFields(props: { folder: string; branch: string; base?: string }
   </>;
 }
 
-function SentText(props: { sha256: string }) {
+function SentText(props: { sha256: string; preview?: boolean }) {
   const [copied, setCopied] = createSignal<boolean>();
   const copy = async () => {
     try {
@@ -111,7 +119,9 @@ function SentText(props: { sha256: string }) {
     }
   };
   return <details onToggle={() => setCopied(undefined)}>
-    <summary>{tr("Sent text checksum")}</summary>
+    <summary>{tr("Sent text checksum")}
+      <Show when={props.preview}> <bdi dir="ltr">SHA-256 {props.sha256.slice(0, 12)}…</bdi></Show>
+    </summary>
     <code dir="ltr">{props.sha256}</code>
     <button type="button" class="btn small" onClick={copy} aria-live="polite">
       {copied() ? tr("Copied") : tr("Copy SHA-256")}
@@ -133,6 +143,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
   const launch = active?.creation ?? item.last;
   const approval: ResidentChange = { op: interrupt ? "interrupt" : start ? "start" : "approve" };
   const historical = !residentViewIsCurrent(item);
+  const comparison = item.last?.comparison;
   const [documentError, setDocumentError] = createSignal(false);
   let mounted = true;
   const can = (action: ResidentChange) => residents.can(item, view, action);
@@ -171,7 +182,8 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
       <Show when={view.rows.length}><dl><For each={view.rows}>{row =>
         <div><dt><bdi>{row.label}</bdi></dt><dd><bdi>{row.value}</bdi></dd></div>
       }</For></dl></Show>
-      <Show when={!historical && !item.pending && item.last?.outcome !== "unknown" && view.actions.length > 0}>
+      <Show when={!historical && !item.pending && item.last?.outcome !== "unknown"
+        && comparison !== "waiting" && comparison !== "held" && view.actions.length > 0}>
         <div class="resident-actions"><For each={view.actions}>{action => {
           const request = { op: "act", id: action.id } as const;
           return <button type="button" class="btn" disabled={!can(request)}
@@ -180,7 +192,7 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
       </Show>
     </section>
     <Show when={receipt(item)}>{message =>
-      <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>
+      <p role="status" classList={{ "resident-warning": item.last?.outcome === "unknown" || comparison === "changed" }}>
         <Show when={item.last?.recipient}>
           {tr("Last recipient")} <bdi>{lastRecipient.target.name}</bdi><br />
         </Show>
@@ -189,7 +201,25 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
         <Show when={item.last?.interrupt}>{marker => <> {tr("Turn started")} <bdi>{turnStart(marker())}</bdi></>}</Show>
       </p>
     }</Show>
-    <Show when={item.last?.snapshotSha256}>{sha => <SentText sha256={sha()} />}</Show>
+    <Show when={item.last?.snapshotSha256}>{sha =>
+      <Show when={comparison === "held" && item.status !== "fault"} fallback={<SentText sha256={sha()} preview={!!comparison} />}>
+        <aside class="resident-review">
+          <h4 aria-live="polite">{tr("Reply received, comparison pending")}</h4>
+          <dl><div><dt>{tr("Last recipient")}</dt><dd><bdi>{lastRecipient.target.name}</bdi></dd></div></dl>
+          <p>{tr("The extension gets the reply only if the file you choose matches the sent text. The file stays private.")}</p>
+          <SentText sha256={sha()} preview />
+          <Show when={!historical}>
+            <Show when={documentError()}>
+              <p role="alert" class="resident-warning">{tr("The file changed or could not be read. Choose a file again.")}</p>
+            </Show>
+            <div class="resident-actions resident-file-actions">
+              <button type="button" class="btn primary" disabled={!can({ op: "compare" })}
+                onClick={() => change({ op: "compare" })}>{tr("Compare file…")}</button>
+            </div>
+          </Show>
+        </aside>
+      </Show>
+    }</Show>
     <Show when={launch?.worktree}>{tree => <>
       <dl class="resident-worktree"><WorktreeFields {...tree()} /></dl>
       <p>{!item.enabled && launch?.outcome === "accepted"
@@ -243,7 +273,10 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
             <dl><div><dt>{tr("Recipient")}</dt><dd><bdi>{recipient.target.name}</bdi></dd></div></dl>
           </Show>
           <bdi>{pending().text}</bdi>
-          <Show when={item.reply && (!item.snapshot || item.admitted)}>
+          <Show when={pending().compare}>{code =>
+            <p>{tr("Reply code %1 requires a matching file before the extension can receive it.", code())}</p>
+          }</Show>
+          <Show when={!pending().compare && item.reply && (!item.snapshot || item.admitted)}>
             <p>{tr("The recipient can return one numeric code to this extension. No conversation text is shared.")}</p>
           </Show>
           <Show when={active && !item.admitted}>
@@ -278,6 +311,8 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
               : item.watch?.some(row => row.status === "offline") ? tr("Sending is unavailable while an observed session is offline.")
               : item.secondary && (item.status !== "idle" || item.secondary.status !== "idle")
               ? tr("Sending is available when both sessions are ready.")
+              : item.status === "idle" && pending().compare
+              ? tr("Choose a UTF-8 text file up to 1,024 bytes. The text may stay in session history. The extension cannot read the file.")
               : item.status === "idle" && item.snapshot
               ? tr("You can include text from one UTF-8 file up to 1,024 bytes. The text may stay in session history. The extension gets only a numeric reply.")
               : item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
@@ -287,11 +322,13 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
             <p role="alert" class="resident-warning">{tr("The file changed or could not be used. Choose a nonempty UTF-8 text file up to 1,024 bytes.")}</p>
           </Show>
           <div class="resident-actions" classList={{ "resident-file-actions": item.snapshot }}>
-            <button type="button" class="btn primary" disabled={!can(approval)}
-              onClick={() => change(approval)}>{interrupt ? tr("Review and interrupt…")
-                : start ? tr("Review and start…") : tr("Review and send…")}</button>
+            <Show when={!pending().compare}>
+              <button type="button" class="btn primary" disabled={!can(approval)}
+                onClick={() => change(approval)}>{interrupt ? tr("Review and interrupt…")
+                  : start ? tr("Review and start…") : tr("Review and send…")}</button>
+            </Show>
             <Show when={item.snapshot}>
-              <button type="button" class="btn" disabled={!can({ op: "snapshot" })}
+              <button type="button" class="btn" classList={{ primary: !!pending().compare }} disabled={!can({ op: "snapshot" })}
                 onClick={() => change({ op: "snapshot" })}>{tr("Send with text file…")}</button>
             </Show>
             <button type="button" class="btn" disabled={!can({ op: "reject" })}

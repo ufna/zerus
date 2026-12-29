@@ -1,5 +1,7 @@
 use super::*;
 
+mod compare;
+
 // All legacy actions must remain independent of native file selection.
 fn execute(
     request: Request,
@@ -1677,17 +1679,14 @@ fn snapshot_reader_accepts_only_small_regular_utf8_files_without_links() {
     use std::os::unix::fs::symlink;
     use zerus_client_core::send::snapshot::MAX_BYTES;
     let dir = tempfile::tempdir().unwrap();
-    let read = |name| snapshot::Selection::read(dir.path().join(name));
+    let read = |name| snapshot::Selection::read(dir.path().join(name))?.document();
     let path = dir.path().join("note");
     for bytes in [vec![], vec![0xff], vec![b'a', 0], vec![b'a'; MAX_BYTES + 1]] {
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(read("note").err(), Some("document"));
     }
     std::fs::write(&path, vec![b'a'; MAX_BYTES]).unwrap();
-    assert_eq!(
-        read("note").unwrap().recheck().unwrap().text.len(),
-        MAX_BYTES
-    );
+    assert_eq!(read("note").unwrap().text.len(), MAX_BYTES);
     symlink(&path, dir.path().join("link")).unwrap();
     symlink(dir.path(), dir.path().join("parent")).unwrap();
     assert!(std::process::Command::new("mkfifo")

@@ -25,6 +25,7 @@ pub(in super::super) fn proposed(slot: Recipient) -> Entry {
     };
     s.reply_binding = Some(reply::Binding::new(launch.repeat(32), &text));
     s.pending = Some(Offer {
+        compare: None,
         recipient: Some(slot),
         token,
         text,

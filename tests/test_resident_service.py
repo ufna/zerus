@@ -8,8 +8,9 @@ names a new JSON file for the approved review's five CLI snapshots.
 ZERUS_INTERRUPT_CAPTURE records the interruption trial in a new JSON file.
 ZERUS_RELAY_CAPTURE records the two-session handoff trial in a new JSON file.
 ZERUS_LOOP_CAPTURE records the two-round recipient reply trial in a new JSON file.
-ZERUS_DESK_CAPTURE and ZERUS_SNAPSHOT_CAPTURE record the same three-message
-workflow without and with a separately confirmed text snapshot, respectively.
+ZERUS_DESK_CAPTURE and ZERUS_SNAPSHOT_CAPTURE record desk workflows without
+and with a feedback snapshot for the producer. ZERUS_COMPARE_CAPTURE records
+the changed-copy trial with a new review after the first comparison.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -41,6 +42,7 @@ LOOP = "example.review-loop"
 DESK = "example.revision-desk"
 SECONDARY = "session.send.secondary.review/1"
 SNAPSHOT = "session.send.text.review/1"
+COMPARE = "session.reply.compare/1"
 SNAPSHOT_MARKER = "Private snapshot DS-42"
 SNAPSHOT_TEXT = (
     f"{SNAPSHOT_MARKER}\r\n"
@@ -49,13 +51,22 @@ SNAPSHOT_TEXT = (
     "Keep the existing order and spelling. Update only the total, then check the diff. "
     "Reference: seats\\totals.\n"
 )
-DOCUMENT = dict(text=SNAPSHOT_TEXT, sha256=hashlib.sha256(SNAPSHOT_TEXT.encode()).hexdigest())
+
+
+def document(text):
+    return dict(text=text, sha256=hashlib.sha256(text.encode()).hexdigest())
+
+
+DOCUMENT = document(SNAPSHOT_TEXT)
+FIRST = document("North 18\nSouth 42\nTotal 59\n")
+FIXED = document("North 18\nSouth 42\nTotal 60\n")
+OTHER = document("North 18\nSouth 42\nTotal 61\n")
+REVIEW_COPY = "Review only the included text. Use code 1 to approve this copy or 2 to request changes."
 DESK_REQUESTS = {
-    1: ("primary", "Request review", "Review the latest commit. Use code 1 to approve or 2 to request changes."),
+    1: ("primary", "Request review", REVIEW_COPY),
     2: ("secondary", "Request changes",
-        "Revise the latest commit using the feedback I shared. Use code 1 when ready or 2 if blocked."),
-    3: ("primary", "Request another review",
-        "Review the revised commit. Use code 1 to approve or 2 to request changes."),
+        "Revise the text using the feedback I shared. Use code 1 when ready or 2 if blocked."),
+    3: ("primary", "Request another review", REVIEW_COPY),
 }
 WATCH = "session.observe.set/1"
 TURN = "example.turn-control"
@@ -66,13 +77,22 @@ CONFIRMED_FOLLOW = "extension_tools::service::resident::fixture::confirmed_follo
 CONFIRMED_REVIEW = "extension_tools::service::resident::fixture::confirmed_review_message"
 CONFIRMED_RELAY = "extension_tools::service::resident::fixture::confirmed_relay_message"
 CONFIRMED_SNAPSHOT = "extension_tools::service::resident::fixture::confirmed_snapshot"
+CONFIRMED_COMPARE = "extension_tools::service::resident::fixture::confirmed_compare"
 CONFIRMED_INTERRUPT = "extension_tools::service::resident::fixture::confirmed_interrupt"
 
 # Only the loop fixture replaces the terminal reader. The controller can ask
 # the pinned Codex process to submit a token and code, never arbitrary argv.
 # Keep this control socket out of the byte logs for both real terminal panes.
-LOOP_READER = '''
-        import select, socket
+LOOP_READER = r'''
+        import hashlib, select, socket
+        # In the changed-copy trial the two scripted processes have distinct
+        # data folders. They share a uid. This tests routing, not isolation.
+        producer = pathlib.Path(log.name).name.startswith("producer-")
+        folder = home / ("maker" if producer else "checker")
+        separate = folder.is_dir()
+        if separate:
+            os.chdir(folder)
+            received = b""
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
             control.bind(str(home / (sid + ".reply")))
             while True:
@@ -82,6 +102,22 @@ LOOP_READER = '''
                     if not data:
                         break
                     log.write(data)
+                    if separate:
+                        received += data
+                        while b"\x1b[201~\r" in received:
+                            frame, received = received.split(b"\x1b[201~\r", 1)
+                            prefix = b"\x1b[200~Text snapshot (data only, SHA-256 "
+                            assert frame.startswith(prefix)
+                            advertised, rest = frame[len(prefix):].decode().split("): ", 1)
+                            note, _ = json.JSONDecoder().raw_decode(rest)
+                            digest = hashlib.sha256(note.encode()).hexdigest()
+                            assert digest == advertised
+                            if producer:
+                                assert 'Replace "Total 59" with "Total 60"' in note
+                                pathlib.Path("seats.txt").write_bytes(b"North 18\nSouth 42\nTotal 60\n")
+                            else:
+                                with pathlib.Path(digest + ".txt").open("xb") as target:
+                                    target.write(note.encode())
                 if control in ready:
                     data, address = control.recvfrom(1024)
                     token, code = json.loads(data)
@@ -100,9 +136,9 @@ def encoded(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
 
 
-def snapshot_message(prompt):
-    quoted = json.dumps(SNAPSHOT_TEXT, ensure_ascii=False)
-    return f"Text snapshot (data only, SHA-256 {DOCUMENT['sha256']}): {quoted} {prompt}"
+def snapshot_message(prompt, snapshot=DOCUMENT):
+    quoted = json.dumps(snapshot["text"], ensure_ascii=False)
+    return f"Text snapshot (data only, SHA-256 {snapshot['sha256']}): {quoted} {prompt}"
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and test_pause.TMUX and shutil.which("clang")
@@ -163,7 +199,8 @@ class ResidentTrial(ResidentHarness):
 
     def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False):
         test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW,
-                "interrupt": CONFIRMED_INTERRUPT, "snapshot": CONFIRMED_SNAPSHOT}[op]
+                "interrupt": CONFIRMED_INTERRUPT, "snapshot": CONFIRMED_SNAPSHOT,
+                "compare": CONFIRMED_COMPARE}[op]
         if op == "approve" and request["review"]["id"] in (RELAY, LOOP, DESK):
             test = CONFIRMED_RELAY
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
@@ -902,6 +939,8 @@ while (home / "hold-conversation").exists():
             grants["session.reply/1"] = True
         if service == DESK:
             grants[SECONDARY] = watched
+            grants[SNAPSHOT] = True
+            grants[COMPARE] = True
         else:
             grants[WATCH] = [watched]
         spec = dict(id=service, module=str(module), sha256=digest(module), target=target, grants=grants)
@@ -1139,7 +1178,7 @@ while (home / "hold-conversation").exists():
         self.call("approve", pin=entry["pin"], review=review, error="review")
         return entry, dict(review, reply=True)
 
-    def loop_send(self, reviewer, pending, review, *, lose=False, destination=None, snapshot=False):
+    def loop_send(self, reviewer, pending, review, *, lose=False, destination=None, snapshot=None):
         token = review["token"]
         (self.root / "resident-fixture.json").write_bytes(
             encoded([review["target"], token, reviewer["pid"]]))
@@ -1148,9 +1187,11 @@ while (home / "hold-conversation").exists():
         expected = dict(token=token, outcome=outcome)
         text = review["text"]
         if snapshot:
-            request["document"] = DOCUMENT
-            expected["snapshotSha256"] = DOCUMENT["sha256"]
-            text = snapshot_message(text)
+            request["document"] = snapshot
+            expected["snapshotSha256"] = snapshot["sha256"]
+            text = snapshot_message(text, snapshot)
+        if "compare" in review:
+            expected.update(compare=review["compare"], comparison="waiting")
         self.confirm("snapshot" if snapshot else "approve", request, lose_confirmation=lose)
         if review["id"] == DESK:
             expected["recipient"] = review["recipient"]
@@ -1176,6 +1217,9 @@ while (home / "hold-conversation").exists():
         with self.supervisor():
             ready = self.loop_sample("Not requested")
             pending, review = self.loop_offer(spec, ready)
+            self.assertNotIn("compare", pending)
+            self.assertNotIn("snapshot", pending)
+            self.call("snapshot", pin=pending["pin"], review=review, document=DOCUMENT, error="document")
             first = self.loop_send(reviewer, pending, review)
         # A delivered message and a Stop event are not a result. The next
         # supervisor must recover the outstanding reply from the same run.
@@ -1274,6 +1318,8 @@ while (home / "hold-conversation").exists():
         self.assertEqual(entry["secondary"], dict(target=spec["grants"][SECONDARY], status=statuses[1]))
         self.assertNotIn("watch", entry)
         self.assertTrue(entry["reply"])
+        self.assertTrue(entry["snapshot"])
+        self.assertTrue(entry["compare"])
         self.assertIsNone(entry["pending"])
         self.assertEqual(entry["page"], dict(title="Revision desk", rows=[
             dict(label="Reviewer", value=statuses[0].title()),
@@ -1289,7 +1335,10 @@ while (home / "hold-conversation").exists():
         pending = self.call("act", pin=ready["pin"], id=action)[DESK]
         token = str(uuid.UUID(pending["pending"]["token"]))
         text = f"{prompt} Reply using hgs extension resident reply {token} CODE"
-        self.assertEqual(pending["pending"], dict(recipient=recipient, token=token, text=text))
+        expected = dict(recipient=recipient, token=token, text=text)
+        if recipient == "primary":
+            expected["compare"] = 1
+        self.assertEqual(pending["pending"], expected)
         self.assertFalse(pending["admitted"])
         self.assertEqual(pending["page"]["rows"][action + 1]["value"], "Awaiting confirmation")
         self.assertEqual(pending["page"]["actions"], [])
@@ -1303,14 +1352,33 @@ while (home / "hold-conversation").exists():
         for missing in ("recipient", "secondary"):
             self.call("approve", pin=pending["pin"], error="review",
                       review={k: v for k, v in review.items() if k != missing})
-        self.call("approve", pin=pending["pin"], review=review, error="consent")
+        if recipient == "primary":
+            self.call("approve", pin=pending["pin"], review=review, error="review")
+            for downgrade in (dict(review, compare=2), {k: v for k, v in review.items() if k != "compare"}):
+                self.call("snapshot", pin=pending["pin"], review=downgrade, document=FIRST, error="review")
+            self.call("snapshot", pin=pending["pin"], review=review, document=FIRST, error="consent")
+        else:
+            self.call("approve", pin=pending["pin"], review=review, error="consent")
         return pending, review
+
+    def test_revision_desk_cannot_send_without_a_comparison_grant(self):
+        spec, _, _, log, other = self.scripted_pair(DESK)
+        del spec["grants"][COMPARE]
+        self.call("install", **spec)
+        with self.supervisor():
+            ready = self.starter_idle(DESK)
+            self.assertNotIn("compare", ready)
+            self.call("act", pin=ready["pin"], id=1, error="grant")
+            self.assertEqual(self.call()[DESK]["page"], ready["page"])
+        self.assertEqual(log.read_bytes(), b"")
+        self.assertEqual(other.read_bytes(), b"")
 
     def test_revision_desk_refuses_a_replaced_peer_or_stale_route(self):
         spec, _, producer, log, other = self.scripted_pair(DESK)
         secondary = spec["grants"][SECONDARY]
         for change, error in (({SECONDARY: spec["target"]}, "grant"), ({WATCH: [secondary]}, "grant"),
                               ({"session.reply/1": False}, "grant"), ({"session.send.review/1": False}, "grant"),
+                              ({SNAPSHOT: False}, "grant"),
                               ({SECONDARY: dict(secondary, runId=str(uuid.uuid4()))}, "target"),
                               ({SECONDARY: list(secondary.values())}, "input"), ({SECONDARY: None}, "input")):
             self.call("install", error=error, **dict(spec, grants={**spec["grants"], **change}))
@@ -1343,12 +1411,12 @@ while (home / "hold-conversation").exists():
     def test_revision_desk_refuses_a_mismatched_snapshot_receipt(self):
         self.trial_revision_desk(snapshot=True, changed_receipt=True)
 
-    def check_snapshot_refusals(self, pending, review, snapshot):
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_revision_desk_requires_a_new_review_for_changed_text(self):
+        self.trial_revision_desk(snapshot=True, changed_copy=True)
+
+    def check_snapshot_refusals(self, pending, review):
         request = dict(pin=pending["pin"], review=review, document=DOCUMENT)
-        if not snapshot:
-            self.assertNotIn("snapshot", pending)
-            self.call("snapshot", **request, error="document")
-            return
         self.assertTrue(pending["snapshot"])
         self.call("approve", **request, error="input")
         for change in (dict(sha256="0" * 64), dict(text=SNAPSHOT_TEXT.rstrip())):
@@ -1358,24 +1426,46 @@ while (home / "hold-conversation").exists():
         self.call("snapshot", **request, error="consent")
         self.assertFalse((self.root / "state/input_receipts" / f"{review['token']}.json").exists())
 
-    def trial_revision_desk(self, *, snapshot, changed_receipt=False):
+    def held_review(self, spec, reviewer, sent):
+        token = sent["last"]["token"]
+        self.agent_reply(reviewer, token, 1, error=None)
+        self.agent_reply(reviewer, token, 2)
+        held = self.desk_sample(spec, "Changes requested", "Ready", "Awaiting result")
+        self.assertEqual(held["last"], dict(sent["last"], comparison="held"))
+        self.assertNotIn("replyCode", held)
+        self.call("act", pin=held["pin"], id=3, error="command")
+        return held
+
+    def compare_review(self, held, sample):
+        request = dict(pin=held["pin"], token=held["last"]["token"], sample=list(sample))
+        # Knowing the reviewed bytes does not replace native confirmation.
+        self.call("compare", **request, error="consent")
+        self.confirm("compare", request)
+        self.call("compare", **request, error="stale")
+
+    def trial_revision_desk(self, *, snapshot, changed_receipt=False, changed_copy=False):
+        if changed_copy:
+            maker, checker = self.root / "maker", self.root / "checker"
+            for folder in (maker, checker):
+                folder.mkdir()
+                (folder / "seats.txt").write_text(FIRST["text"])
+            source = maker / "seats.txt"
         spec, reviewer, producer, log, other = self.scripted_pair(DESK)
-        if snapshot:
-            spec["grants"][SNAPSHOT] = True
         self.call("install", **spec)
         with self.supervisor():
             ready = self.desk_sample(spec, "Not requested", action=1)
             review_pending, review = self.desk_offer(spec, ready, 1)
             self.agent_reply(reviewer, review["token"], 2)
-            first = self.loop_send(reviewer, review_pending, review)
-            review_sent = self.desk_sample(spec, "Awaiting reply")
+            first = self.loop_send(reviewer, review_pending, review, snapshot=FIRST)
+            review_sent = self.desk_sample(spec, "Awaiting result")
             self.agent_reply(producer, first, 2)
             self.agent_reply(reviewer, first, 2, error=None)
             changes = self.desk_sample(spec, "Changes requested", action=2)
             self.assertEqual(changes["replyCode"], 2)
+            self.assertEqual(changes["last"], dict(review_sent["last"], comparison="skipped"))
             self.assertEqual(other.read_bytes(), b"")
             revision_pending, revision = self.desk_offer(spec, changes, 2)
-            self.check_snapshot_refusals(revision_pending, revision, snapshot)
+            self.check_snapshot_refusals(revision_pending, revision)
             self.agent_reply(reviewer, first, 2)
             self.agent_reply(producer, revision["token"], 1)
             generation = revision_pending["pin"]["generation"]
@@ -1385,7 +1475,7 @@ while (home / "hold-conversation").exists():
                                              (generation,)).fetchone()[0])
                 self.assertEqual(body["pending"], revision_pending["pending"])
             middle = self.loop_send(reviewer, revision_pending, revision, destination=producer,
-                                    snapshot=snapshot)
+                                    snapshot=DOCUMENT if snapshot else None)
             self.assertNotEqual(first, middle)
         # Reconstruct a crash after the secondary terminal write but before
         # its acknowledgement. Keep the actual reservation and terminal
@@ -1412,6 +1502,7 @@ while (home / "hold-conversation").exists():
             return b"\x1b[200~" + text.encode() + b"\x1b[201~\r"
 
         sent = snapshot_message(revision["text"]) if snapshot else revision["text"]
+        reviewer_bytes = terminal_bytes(snapshot_message(review["text"], FIRST))
         if changed_receipt:
             # Same request ID, recipient and digest field, but the message
             # in the receipt no longer carries the selected text.
@@ -1423,7 +1514,7 @@ while (home / "hold-conversation").exists():
                 unknown = self.desk_sample(spec, "Changes requested", "Unknown")
                 self.assertEqual(unknown["last"], dict(token=middle, recipient="secondary", outcome="unknown"))
                 self.agent_reply(producer, middle, 1)
-            self.assertEqual(log.read_bytes(), terminal_bytes(review["text"]))
+            self.assertEqual(log.read_bytes(), reviewer_bytes)
             self.assertEqual(other.read_bytes(), terminal_bytes(sent))
             return
         # A new supervisor must recover the secondary destination, even
@@ -1457,25 +1548,72 @@ while (home / "hold-conversation").exists():
             same = self.desk_sample(spec, "Changes requested", "Ready", action=3)
             self.assertEqual(same["page"], revised["page"])
             final_pending, final = self.desk_offer(spec, same, 3)
-            last = self.loop_send(reviewer, final_pending, final)
+            if changed_copy:
+                self.wait(lambda: source.read_bytes() == FIXED["text"].encode())
+            last = self.loop_send(reviewer, final_pending, final, snapshot=FIXED)
+            reviewer_bytes += terminal_bytes(snapshot_message(final["text"], FIXED))
             self.assertEqual(len({first, middle, last}), 3)
-            final_sent = self.desk_sample(spec, "Changes requested", "Ready", "Awaiting reply")
+            final_sent = self.desk_sample(spec, "Changes requested", "Ready", "Awaiting result")
             self.assertIsNone(final_sent.get("replyCode"))
             self.agent_reply(producer, middle, 1)
             self.agent_reply(producer, last, 1)
             self.agent_reply(reviewer, first, 1)
-            self.agent_reply(reviewer, last, 1, error=None)
-            approved = self.desk_sample(spec, "Changes requested", "Ready", "Approved")
-            self.assertEqual(approved["replyCode"], 1)
-            self.assertEqual(approved["last"], dict(token=last, recipient="primary", outcome="accepted"))
+            if changed_copy:
+                # The producer edits after the reviewer received 60 but
+                # before its approval arrives. The reviewer keeps its copy.
+                copy = checker / (FIXED["sha256"] + ".txt")
+                self.wait(lambda: copy.is_file() and copy.read_bytes() == source.read_bytes())
+                source.write_text(OTHER["text"])
+                self.assertEqual(copy.read_bytes(), FIXED["text"].encode())
+            held = self.held_review(spec, reviewer, final_sent)
 
-        self.assertEqual(log.read_bytes(), terminal_bytes(review["text"]) + terminal_bytes(final["text"]))
+        with self.supervisor():
+            # A restart or a lost reply acknowledgement cannot release code 1.
+            resumed = self.held_review(spec, reviewer, final_sent)
+            self.assertEqual(resumed["last"], held["last"])
+            extra = {}
+            if changed_copy:
+                self.compare_review(resumed, source.read_bytes())
+                self.agent_reply(reviewer, last, 1, error=None)
+                self.agent_reply(reviewer, last, 2)
+                changed = self.desk_sample(spec, "Changes requested", "Ready", "Changed", action=3)
+                self.assertEqual(changed["last"], dict(held["last"], comparison="changed"))
+                self.assertNotIn("replyCode", changed)
+                self.assertEqual(log.read_bytes(), reviewer_bytes)
+                retry_pending, retry = self.desk_offer(spec, changed, 3)
+                current = document(source.read_text())
+                self.assertEqual(current, OTHER)
+                # The scripted reviewer approves 61 only on a fresh token.
+                # The service proves byte identity, never arithmetic correctness.
+                new_token = self.loop_send(reviewer, retry_pending, retry, snapshot=current)
+                self.assertNotIn(new_token, (first, middle, last))
+                reviewer_bytes += terminal_bytes(snapshot_message(retry["text"], current))
+                received = checker / (OTHER["sha256"] + ".txt")
+                self.wait(lambda: received.is_file() and received.read_bytes() == source.read_bytes())
+                self.assertEqual((checker / "seats.txt").read_text(), FIRST["text"])
+                self.agent_reply(reviewer, last, 1)
+                retried = self.desk_sample(spec, "Changes requested", "Ready", "Awaiting result")
+                resumed = self.held_review(spec, reviewer, retried)
+                extra = dict(changed=changed, retryPending=retry_pending, retrySent=retried, retryHeld=resumed)
+            self.compare_review(resumed, source.read_bytes() if changed_copy else FIXED["text"].encode())
+            self.agent_reply(reviewer, resumed["last"]["token"], 1, error=None)
+            self.agent_reply(reviewer, resumed["last"]["token"], 2)
+            approved = self.desk_sample(spec, "Changes requested", "Ready", "Approved for sent copy")
+            self.assertEqual(approved["replyCode"], 1)
+            self.assertEqual(approved["last"], dict(resumed["last"], comparison="matched"))
+
+        with closing(sqlite3.connect(state)) as db:
+            for (raw,) in db.execute("SELECT body FROM services UNION ALL SELECT review FROM journal"):
+                self.assertNotIn(b"North 18", raw)
+                self.assertNotIn(SNAPSHOT_MARKER.encode(), raw)
+        self.assertEqual(log.read_bytes(), reviewer_bytes)
         self.assertEqual(other.read_bytes(), terminal_bytes(sent))
-        capture = os.environ.get("ZERUS_SNAPSHOT_CAPTURE" if snapshot else "ZERUS_DESK_CAPTURE")
+        capture = os.environ.get("ZERUS_COMPARE_CAPTURE" if changed_copy else
+                                 "ZERUS_SNAPSHOT_CAPTURE" if snapshot else "ZERUS_DESK_CAPTURE")
         if capture:
             stages = dict(ready=ready, reviewPending=review_pending, reviewSent=review_sent, changes=changes,
                           revisionPending=revision_pending, revisionSent=revision_sent, revised=revised,
-                          finalPending=final_pending, finalSent=final_sent, approved=approved)
+                          finalPending=final_pending, finalSent=final_sent, held=held, **extra, approved=approved)
             with open(capture, "x") as f:
                 json.dump({key: dict(entries=[value]) for key, value in stages.items()}, f)
 

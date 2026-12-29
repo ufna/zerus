@@ -16,6 +16,7 @@ type Observation = { target: Target; status: Status };
 type Recipient = "primary" | "secondary";
 type Receipt = {
   outcome: "accepted" | "refused" | "unknown"; token: string; recipient?: Recipient; snapshotSha256?: string;
+  compare?: number; comparison?: "waiting" | "held" | "matched" | "changed" | "skipped";
   start?: true; session?: string; worktree?: Worktree; interrupt?: string;
 };
 type Follow = { state: "waiting"; message?: true } | { state: "ready"; target: Target; message?: true }
@@ -31,15 +32,16 @@ export interface Resident {
   watch?: Observation[];
   reply?: true;
   snapshot?: true;
+  compare?: true;
   replyCode?: number;
   page: Surface;
   tab: Surface;
-  pending: { text: string; token: string; recipient?: Recipient; start?: Start; interrupt?: string } | null;
+  pending: { text: string; token: string; recipient?: Recipient; start?: Start; interrupt?: string; compare?: number } | null;
   admitted: boolean;
   last: Receipt | null;
   follow?: Follow;
 }
-type ReviewOp = "approve" | "snapshot" | "start" | "follow" | "interrupt";
+type ReviewOp = "approve" | "snapshot" | "compare" | "start" | "follow" | "interrupt";
 export type ResidentChange = { op: "act"; id: number } | { op: ReviewOp | "reject" | "revoke" };
 type Request = { op: "list" } | { op: "act"; pin: Pin; id: number } |
   { op: ReviewOp; pin: Pin; token: string } | { op: "reject" | "revoke"; pin: Pin };
@@ -68,9 +70,39 @@ function checkMessageScope({ target, pending, last, ...entry }: Resident) {
   if (["follow", "start", "interrupt", "worktree"].some(key => key in entry)
     || ("secondary" in entry && entry.reply !== true)
     || ("snapshot" in entry && (entry.snapshot !== true || entry.reply !== true))
-    || (pending && Object.keys(pending).length !== fields)
-    || (last && Object.keys(last).length !== fields + Number("snapshotSha256" in last))
+    || ("compare" in entry && (entry.compare !== true || entry.snapshot !== true))
+    || (pending && Object.keys(pending).length !== fields + Number("compare" in pending))
+    || (last && Object.keys(last).length !== fields + Number("snapshotSha256" in last) + ("compare" in last ? 2 : 0))
     || Object.keys(target).length !== 4 || !target.name.startsWith("codex/")) throw Error("invalid");
+}
+
+function validCode(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+// Neither the grant nor a text receipt by itself authorizes a comparison.
+// Check the state before projection so a malformed offer cannot become a plain send.
+function checkComparison({ compare, pending, last, replyCode }: Resident) {
+  if (pending && ("comparison" in pending || ("compare" in pending && (!compare || !validCode(pending.compare)))))
+    throw Error("invalid");
+  if (!last || !("compare" in last || "comparison" in last)) return;
+  if (!compare || !validCode(last.compare) || !last.snapshotSha256) throw Error("invalid");
+  switch (last.comparison) {
+    case "held":
+    case "waiting":
+      if (pending || replyCode !== undefined) throw Error("invalid");
+      break;
+    case "matched":
+      if (replyCode !== last.compare) throw Error("invalid");
+      break;
+    case "changed":
+      if (replyCode !== undefined) throw Error("invalid");
+      break;
+    case "skipped":
+      if (replyCode === undefined || replyCode === last.compare) throw Error("invalid");
+      break;
+    default: throw Error("invalid");
+  }
 }
 
 // Never infer a dual-scope recipient from position, message text or an earlier request.
@@ -93,8 +125,7 @@ function replyState(entry: Resident) {
     if (body.trim() !== body) throw Error("invalid");
   }
   if (!("replyCode" in entry)) return { reply: true } as const;
-  if (entry.last?.outcome !== "accepted" || typeof replyCode !== "number"
-    || !Number.isInteger(replyCode) || replyCode < 1 || replyCode > 65535) throw Error("invalid");
+  if (entry.last?.outcome !== "accepted" || !validCode(replyCode)) throw Error("invalid");
   return { reply: true, replyCode } as const;
 }
 
@@ -160,7 +191,7 @@ function proposal(pending: Resident["pending"], source: string, dual: boolean): 
     if (Object.keys(pending).length !== 3) throw Error("invalid");
     return { token, text, interrupt: turnMarker(pending.interrupt) };
   }
-  if (!("start" in pending)) return { token, text, ...recipient };
+  if (!("start" in pending)) return { token, text, ...recipient, ...(pending.compare && { compare: pending.compare }) };
   const start = pending.start;
   if (!source.startsWith("codex/") || !start || typeof start !== "object"
     || Array.isArray(start) || start.tag !== `service-${token}`)
@@ -187,7 +218,8 @@ function receipt(last: Resident["last"], dual = false, snapshot = false): Reside
     const { snapshotSha256 } = last;
     if (!snapshot || outcome !== "accepted" || typeof snapshotSha256 !== "string"
       || !/^[0-9a-f]{64}$/.test(snapshotSha256)) throw Error("invalid");
-    return { token, outcome, ...recipient, snapshotSha256 };
+    return { token, outcome, ...recipient, snapshotSha256,
+      ...(last.compare && { compare: last.compare, comparison: last.comparison }) };
   }
   if ("interrupt" in last) {
     if (Object.keys(last).length !== 3) throw Error("invalid");
@@ -258,8 +290,9 @@ export function residentEntries(value: unknown): Resident[] {
       || ((pending?.interrupt || last?.interrupt) && ("follow" in entry || !target.name.startsWith("codex/")))
       || (pending !== null && (!uuid(pending.token) || pending.token === last?.token || last?.outcome === "unknown"))) throw Error("invalid");
     const dual = "secondary" in entry;
-    if ("recipient" in entry || "snapshotSha256" in entry) throw Error("invalid");
-    if (dual || "watch" in entry || "reply" in entry || "snapshot" in entry) checkMessageScope(entry);
+    if ("recipient" in entry || "snapshotSha256" in entry || "comparison" in entry) throw Error("invalid");
+    if (dual || "watch" in entry || "reply" in entry || "snapshot" in entry || "compare" in entry) checkMessageScope(entry);
+    checkComparison(entry);
     seen.add(pin.generation);
     return {
       id, sha256, enabled, status, admitted,
@@ -269,6 +302,7 @@ export function residentEntries(value: unknown): Resident[] {
       pending: proposal(pending, target.name, dual),
       last: receipt(last, dual, entry.snapshot),
       ...(entry.snapshot && { snapshot: entry.snapshot }),
+      ...(entry.compare && { compare: entry.compare }),
       ...("follow" in entry && { follow: followState(entry) }),
       ...observations(entry),
       ...(("reply" in entry || "replyCode" in entry) && replyState(entry)),
@@ -288,6 +322,9 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
   if (!enabled) return;
   if (change.op === "revoke") return { op: "revoke", pin };
   if (admitted || last?.outcome === "unknown" || !residentViewIsCurrent(item)) return;
+  if (last?.comparison === "waiting") return;
+  if (last?.comparison === "held") return !pending && change.op === "compare"
+    ? { op: "compare", pin, token: last.token } : undefined;
   if (change.op === "follow" && item.follow?.state === "ready" && last?.start && !pending && status !== "waiting")
     return { op: "follow", pin, token: last.token };
   if (change.op === "reject" && pending) return { op: "reject", pin };
@@ -295,7 +332,7 @@ function requestFor(item: Resident, view: Surface, change: ResidentChange): Requ
     ? { op: "interrupt", pin, token: pending.token } : undefined;
   if (pending && status === "idle" && (!item.secondary || item.secondary.status === "idle")
     && !item.watch?.some(row => row.status !== "idle" && row.status !== "busy")) {
-    if (change.op === (pending.start ? "start" : "approve")) return { op: change.op, pin, token: pending.token };
+    if (!pending.compare && change.op === (pending.start ? "start" : "approve")) return { op: change.op, pin, token: pending.token };
     if (!pending.start && item.snapshot && item.reply && change.op === "snapshot")
       return { op: "snapshot", pin, token: pending.token };
   }
@@ -361,7 +398,7 @@ function createResidents(available: () => boolean, send: (request: Request) => P
       // Never replay an operation, even after an uncertain IPC result.
       // Document errors happen before admission. Keep the error on this
       // proposal only and refresh its pin before allowing a new selection.
-      if (request.op === "snapshot" && reason === "document") {
+      if ((request.op === "snapshot" || request.op === "compare") && reason === "document") {
         cancelled = true;
         return "document";
       }

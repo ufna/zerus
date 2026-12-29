@@ -2,7 +2,6 @@
 //! private stdio. No store, target, request metadata or grants reach Wasmi.
 use std::io::{self, Read, Write};
 use std::os::unix::fs::FileTypeExt;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use wasmi::{
@@ -23,13 +22,24 @@ const OUTPUT: usize = 114_688;
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_FRAME: usize = 8 + MAX_MODULE + MAX_IO;
 
+#[cfg(test)]
+pub(super) static FIXTURE_CLI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 type Reply = Result<Vec<u8>, &'static str>;
 
 pub(super) fn invoke(module: &[u8], input: &[u8]) -> Reply {
     if !(8..=MAX_MODULE).contains(&module.len()) || input.len() > MAX_IO {
         return Err("size");
     }
-    crate::self_exec::ensure().map_err(|_| "worker")?;
+    #[cfg(not(test))]
+    let program = {
+        crate::self_exec::ensure().map_err(|_| "worker")?;
+        std::path::Path::new("/proc/self/exe")
+    };
+    // libtest replaces the dispatcher. It must never invoke itself. Only
+    // the isolated terminal fixture supplies a separate CLI executable.
+    #[cfg(test)]
+    let program = FIXTURE_CLI.get().ok_or("worker")?.as_path();
     // The launcher is the sole waiter. Refuse inherited auto-reaping before
     // the bounded helper can use the PID of a child whose exit it must own.
     // SAFETY: query only, with initialized storage for the native ABI.
@@ -54,7 +64,7 @@ pub(super) fn invoke(module: &[u8], input: &[u8]) -> Reply {
         request_id: None,
     };
     let start = Instant::now();
-    let reply = run_isolated_joined(Path::new("/proc/self/exe"), &request, MAX_IO);
+    let reply = run_isolated_joined(program, &request, MAX_IO);
     if start.elapsed() >= TIMEOUT || matches!(reply, Ok(Exit::TimedOut)) {
         return Err("timeout");
     }

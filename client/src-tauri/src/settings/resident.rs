@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ffi::OsString;
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::time::Duration;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -13,7 +14,9 @@ use zerus_client_core::{
     text,
 };
 
+mod comparison;
 mod snapshot;
+use comparison::Comparison;
 
 static WORK: Semaphore = Semaphore::const_new(1);
 const UNAVAILABLE: &str = "unavailable";
@@ -41,6 +44,11 @@ pub(crate) enum Request {
         token: String,
     },
     Snapshot {
+        #[serde(deserialize_with = "object")]
+        pin: Pin,
+        token: String,
+    },
+    Compare {
         #[serde(deserialize_with = "object")]
         pin: Pin,
         token: String,
@@ -118,12 +126,18 @@ struct Entry {
     )]
     snapshot: bool,
     #[serde(
+        default,
+        deserialize_with = "only_true",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    compare: bool,
+    #[serde(
         rename = "replyCode",
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    reply_code: Option<std::num::NonZeroU16>,
+    reply_code: Option<NonZeroU16>,
     page: Surface,
     tab: Surface,
     #[serde(deserialize_with = "nullable_object")]
@@ -203,7 +217,7 @@ struct Observation {
     status: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Recipient {
     Primary,
@@ -240,6 +254,12 @@ fn present_watch<'de, D: serde::Deserializer<'de>>(
 struct Proposal {
     text: String,
     token: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    compare: Option<NonZeroU16>,
     #[serde(
         default,
         deserialize_with = "recipient",
@@ -420,6 +440,18 @@ struct Receipt {
     token: String,
     outcome: String,
     #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    compare: Option<NonZeroU16>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    comparison: Option<Comparison>,
+    #[serde(
         rename = "snapshotSha256",
         default,
         deserialize_with = "present",
@@ -545,6 +577,8 @@ impl Receipt {
         uuid(&self.token)
             && matches!(self.outcome.as_str(), "accepted" | "refused" | "unknown")
             && self.start != Some(false)
+            && self.compare.is_some() == self.comparison.is_some()
+            && (self.compare.is_none() || self.snapshot_sha256.is_some())
             && self.snapshot_sha256.as_deref().is_none_or(|digest| {
                 self.start.is_none()
                     && self.interrupt.is_none()
@@ -657,6 +691,27 @@ fn sha256(value: &str) -> bool {
 }
 
 impl Entry {
+    // While a dialog is open, a status sample can advance the pin. A fresh
+    // pin is valid only for the same installation, grants and destinations.
+    fn refresh<'a>(&self, list: &'a Reply) -> Result<&'a Entry> {
+        list.entries
+            .iter()
+            .find(|e| {
+                e.enabled
+                    && e.pin.generation == self.pin.generation
+                    && e.pin.revision >= self.pin.revision
+                    && e.id == self.id
+                    && e.sha256 == self.sha256
+                    && e.target == self.target
+                    && e.secondary_target() == self.secondary_target()
+                    && e.reply == self.reply
+                    && e.snapshot == self.snapshot
+                    && e.compare == self.compare
+                    && e.watch_targets().eq(self.watch_targets())
+            })
+            .ok_or("stale")
+    }
+
     fn valid_reply(&self) -> bool {
         let dual = self.secondary.is_some();
         if self
@@ -790,6 +845,7 @@ impl Entry {
             })
             && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
             && self.valid_reply()
+            && self.valid_comparison()
             && self.valid_scope()
             && [&self.page, &self.tab].into_iter().all(|s| {
                 label(&s.title, 80)
@@ -824,6 +880,7 @@ enum Review<'a> {
     Revoke,
     Send(&'a str),
     Snapshot(&'a str, &'a zerus_client_core::send::snapshot::Document),
+    Compare(comparison::Check<'a>),
     Start(&'a Start, &'a str),
     Interrupt {
         marker: &'a str,
@@ -854,6 +911,9 @@ fn execute_with_picker(
         Request::Snapshot { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "snapshot")))
         }
+        Request::Compare { pin, token } if pin.valid() && uuid(&token) => {
+            (pin, Some((token, "compare")))
+        }
         Request::Start { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "start")))
         }
@@ -880,24 +940,12 @@ fn execute_with_picker(
         // its revision while the dialog was open. Re-read only that same
         // installation and destination, then attempt one compare-and-set.
         let current = exchange(json!({"op":"list"}))?;
-        let same = current
-            .entries
-            .iter()
-            .find(|e| {
-                e.enabled
-                    && e.pin.generation == entry.pin.generation
-                    && e.pin.revision >= entry.pin.revision
-                    && e.id == entry.id
-                    && e.sha256 == entry.sha256
-                    && e.target == entry.target
-                    && e.secondary_target() == entry.secondary_target()
-                    && e.reply == entry.reply
-                    && e.snapshot == entry.snapshot
-                    && e.watch_targets().eq(entry.watch_targets())
-            })
-            .ok_or("stale")?;
+        let same = entry.refresh(&current)?;
         return exchange(json!({"op":"revoke","pin":same.pin}));
     };
+    if op == "compare" {
+        return comparison::execute(entry, &token, exchange, pick, confirm);
+    }
     if op == "follow" {
         // Only a validated Ready entry has both identities. The original
         // session need not be idle: no action is sent to either session.
@@ -965,14 +1013,15 @@ fn execute_with_picker(
                 if !entry.snapshot {
                     return Err("stale");
                 }
-                let selected = selection.insert(pick()?);
-                wire = selected
-                    .document
-                    .message(&proposal.text)
-                    .ok_or("document")?;
-                Review::Snapshot(&wire, &selected.document)
-            } else {
+                let selected = pick()?;
+                let document = selected.document()?;
+                let (_, doc) = selection.insert((selected, document));
+                wire = doc.message(&proposal.text).ok_or("document")?;
+                Review::Snapshot(&wire, doc)
+            } else if proposal.compare.is_none() {
                 Review::Send(&proposal.text)
+            } else {
+                return Err("stale");
             }
         }
         ("interrupt", "busy", None, Some(marker)) => Review::Interrupt {
@@ -1007,15 +1056,22 @@ fn execute_with_picker(
     if entry.reply == Some(true) {
         review["reply"] = json!(true);
     }
+    if let Some(code) = proposal.compare {
+        review["compare"] = json!(code);
+    }
     let mut command = json!({"op":op,"pin":entry.pin,"review":review});
-    if let Some(selected) = selection {
-        command["document"] = json!(selected.recheck()?);
+    if let Some((selected, document)) = selection {
+        selected.recheck()?;
+        command["document"] = json!(document);
     }
     exchange(command)
 }
 
 fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
     use crate::native_text::render;
+    if let Review::Compare(check) = review {
+        return check.body(entry).replace('%', "%%");
+    }
     let sending = matches!(review, Review::Send(_) | Review::Snapshot(..));
     let source = if matches!(review, Review::Start(..) | Review::Follow(_)) {
         text!("Source session")
@@ -1111,6 +1167,9 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
             if entry.reply == Some(true) {
                 lines.extend([String::new(), render(&text!("The recipient can return one numeric code to this extension. No conversation text is shared."))]);
             }
+            if let Some(note) = entry.comparison_note() {
+                lines.push(note);
+            }
             lines.extend([String::new(), render(&text!("Message")), message.to_owned()]);
         }
         Review::Interrupt {
@@ -1130,7 +1189,7 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
                 reason.to_owned(),
             ]);
         }
-        Review::Revoke => {}
+        Review::Revoke | Review::Compare(_) => {}
     }
     // The GTK text view takes literal text. Only rfd passes it as a format string.
     let body = lines.join("\n");
@@ -1161,6 +1220,11 @@ fn confirm(app: &tauri::AppHandle, entry: &Entry, review: Review<'_>) -> Result<
         Review::Snapshot(_, doc) => {
             return snapshot::confirm(app, entry, doc, dialog_body(entry, review))
         }
+        Review::Compare(check) if check.matches => (
+            text!("Share the reply with the extension?"),
+            text!("Share reply"),
+        ),
+        Review::Compare(_) => (text!("Report a difference?"), text!("Report difference")),
         Review::Interrupt { .. } => (text!("Interrupt this turn?"), text!("Interrupt turn")),
         Review::Revoke => (text!("Revoke"), text!("Revoke")),
     };
@@ -1260,7 +1324,7 @@ fn invocation(request: &Value) -> Result<Invocation> {
 fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Reply> {
     let failure = if matches!(
         request["op"].as_str(),
-        Some("approve" | "snapshot" | "start" | "follow" | "interrupt")
+        Some("approve" | "snapshot" | "compare" | "start" | "follow" | "interrupt")
     ) {
         "unknown"
     } else {
@@ -1317,14 +1381,22 @@ pub(crate) async fn extension_resident(
         // Match the Linux preview's desktop admission. No PATH lookup or
         // fallback to another installation between reading and confirming.
         let program = Path::new(home).join(".local/bin/hgs");
+        let comparing = matches!(request, Request::Compare { .. });
         execute_with_picker(
             request,
-            |req| exchange(&program, &env, req),
+            |req| {
+                // A comparison refreshes its pin after consent. Connectivity
+                // may have changed during that last read.
+                if req["op"] == "compare" && !send_allowed(&app, &program) {
+                    return Err("stale");
+                }
+                exchange(&program, &env, req)
+            },
             || {
                 if !send_allowed(&app, &program) {
                     return Err("stale");
                 }
-                snapshot::pick(&app)
+                snapshot::pick(&app, comparing)
             },
             |entry, review| {
                 guarded_confirmation(
