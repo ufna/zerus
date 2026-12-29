@@ -6,6 +6,7 @@ from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
+from queue import Empty
 import runpy
 import secrets
 import sqlite3
@@ -30,9 +31,14 @@ def heartbeat(state):
     time.sleep(.24)
 
 
-def launch(fixture, tag, token):
-    fixture.hgs("codex", "p", "--new", "-n", tag, "-d", "--launch-id", token)
+def launch(fixture, tag, token, executable):
+    fixture.hgs("codex", "p", "--new", "-n", tag, "-d", "--launch-id", token, executable=executable)
     return time.monotonic()
+
+
+def control_turn(number):
+    # Balance launch order and alternating presence writes in each block.
+    return "ABBABAAB"[number % 8] == "A"
 
 
 def catalog_row(db, key):
@@ -101,15 +107,34 @@ def check_visible(db, seen):
                            f"(missing={missing}, renamed={renamed}, source={source(db)})")
 
 
-def trial(args, fixture, db, index, children, count, seen, race):
+def service_times(event, wall, number):
+    queue = event["queue_us"] / 1000
+    write = event["write_us"] / 1000
+    end = event["end_us"] / 1000 - wall
+    watch = end - write - queue
+    if event.get("launch") != number or min(watch, queue, write) < 0:
+        raise RuntimeError("Unexpected launch delta or clock discontinuity")
+    return dict(watch=round(watch, 1), service_queue=queue, service_write=write, service_end=round(end, 1))
+
+
+def trial(args, fixture, db, index, children, seen, number, token, reports):
     state = fixture.root / "state"
     tag = "latency-" + secrets.token_hex(6)
     name = "codex/p/" + tag
-    token = str(uuid.uuid4())
+    count = args.saved + 2 + number
+    race = number % 2 == 1
     receipt = state / "launches" / (token + ".json")
     held = state / "held-receipt.json"
     saved = None
     result = {"heartbeat": race}
+    executable = args.hgs
+    if args.control_launcher:
+        # Vary dispatch relative to the 250 ms pulse, outside the timed interval.
+        time.sleep(.075 * (number // 4))
+        control = control_turn(number)
+        if control:
+            executable = args.control_launcher
+        result["launcher"] = "control" if control else "candidate"
     with window(args, fixture, tag, count) as (gui, messages), ThreadPoolExecutor(1) as pool:
         if gui:
             result["window_state"] = args.window_state
@@ -130,7 +155,7 @@ def trial(args, fixture, db, index, children, count, seen, race):
         wall = live["now"]()
         if gui:
             result["launch_ms"] = round(wall - result.pop("probe_start"), 1)
-        task = pool.submit(launch, fixture, tag, token)
+        task = pool.submit(launch, fixture, tag, token, executable)
         next_check = start
 
         def elapsed(at=None):
@@ -214,6 +239,12 @@ def trial(args, fixture, db, index, children, count, seen, race):
             raise
         if pressure:
             result.update(live["pressure_percent"](pressure, live["pressure_sample"]()))
+        if args.stages:
+            try:
+                report = reports.get(timeout=2)
+            except Empty as error:
+                raise RuntimeError("Missing Watch launch delta") from error
+            result.update(service_times(report, wall, number))
         return result
 
 
@@ -228,9 +259,11 @@ def run(args, fixture):
     (metadata / "enabled").unlink(missing_ok=True)
     (metadata / "disabled").unlink()
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
+    tokens = [str(uuid.uuid4()) for _ in range(args.rounds)]
+    profile = {"ZERUS_DESKTOP_LIVE_PROFILE": "launches:" + ",".join(tokens)} if args.stages else {}
     started = time.monotonic()
     with scale["counted_worker"](args.hgs, env, root, 120, prepared=True) as (worker, log), \
-         live["process"](fixture, [args.hgs, "desktop", "serve", "--background"]) as (service, _):
+         live["process"](fixture, [args.hgs, "desktop", "serve", "--background"], **profile) as (service, reports):
         children = [worker, service]
         live["wait_for"](lambda: json.loads(fixture.hgs("desktop", "status", "--json"))["running"], children)
         paths = [state / "desktop/state.sqlite3", metadata / "certified/index.sqlite3"]
@@ -259,10 +292,10 @@ def run(args, fixture):
                 return {k: report[k] for k in ("censuses", "clones", "cloned_rows")}
 
             seen = {}
-            for i in range(args.rounds):
+            for i, token in enumerate(tokens):
                 before = work()
                 cpu = live["process_cpu"](worker)
-                result = trial(args, fixture, db, index, children, args.saved + 2 + i, seen, i % 2 == 1)
+                result = trial(args, fixture, db, index, children, seen, i, token, reports)
                 for _ in range(7):
                     time.sleep(.1)
                     check_visible(db, seen)
@@ -281,7 +314,10 @@ def run(args, fixture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hgs", type=Path, required=True)
+    parser.add_argument("--control-launcher", type=Path,
+                        help="Alternate only the launch command in one warm service (8 or 16 rounds)")
     parser.add_argument("--gui", type=Path)
+    parser.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
     parser.add_argument("--window-state", choices=("delay", "ready", "opening"), default="delay",
                         help="Dispatch after two seconds, after the old roster is visible, or when the probe starts")
     parser.add_argument("--saved", type=int, default=8)
@@ -299,6 +335,10 @@ def main():
     if not 0 <= args.saved <= 100000 or not 1 <= args.rounds <= 20:
         parser.error("Use 0–100000 saved rows and 1–20 launches")
     args.hgs = args.hgs.resolve(strict=True)
+    if args.control_launcher:
+        if args.rounds not in (8, 16):
+            parser.error("Use 8 or 16 rounds to balance the two launchers")
+        args.control_launcher = args.control_launcher.resolve(strict=True)
     if args.gui:
         args.gui = args.gui.resolve(strict=True)
     tempfile.tempdir = "/private/tmp" if sys.platform == "darwin" else "/tmp"

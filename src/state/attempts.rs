@@ -97,6 +97,14 @@ pub(super) fn retryable(record: &Value, requested: Option<&str>) -> bool {
 
 pub(super) fn binding_exists(name: &str) -> Result<bool> {
     let _guard = lock(None)?;
+    // Lock acquisition recovers renames. Only a proven vacancy in both
+    // terminal layouts lets us skip the archive and binding inventories.
+    // A collision (or incomplete lookup) still needs reconciliation, which
+    // can retire a clean exit and free the label under this same lock.
+    if !storage::label_taken(name) {
+        return Ok(false);
+    }
+    archive::reconcile_locked(&live()?)?;
     if !storage::label_taken(name) {
         return Ok(false);
     }

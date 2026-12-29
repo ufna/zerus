@@ -10,6 +10,22 @@ bench = runpy.run_path(str(Path(__file__).with_name("session-start.py")))
 
 
 class SessionStart(unittest.TestCase):
+    def test_control_and_candidate_each_follow_both_presence_conditions(self):
+        order = [bench["control_turn"](i) for i in range(16)]
+        for offset in range(0, 16, 4):
+            block = order[offset:offset + 4]
+            self.assertEqual(sum(block[::2]), 1)
+            self.assertEqual(sum(block[1::2]), 1)
+
+    def test_watch_arrival_excludes_the_service_queue_and_write(self):
+        sample = dict(launch=2, end_us=1014250, write_us=3500, queue_us=750)
+        times = bench["service_times"]
+        self.assertEqual(times(sample, 1000, 2),
+                         dict(watch=10, service_queue=.75, service_write=3.5, service_end=14.2))
+        for invalid in [dict(sample, launch=1), dict(sample, write_us=-1), dict(sample, end_us=1003000)]:
+            with self.assertRaises(RuntimeError):
+                times(invalid, 1000, 2)
+
     def test_only_a_complete_prior_roster_can_release_a_ready_launch(self):
         signal = bench["window_signal"]
         started = dict(started=True, rows=2, at=1000)

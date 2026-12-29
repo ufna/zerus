@@ -877,7 +877,7 @@ class Harness(unittest.TestCase):
         path.write_text(text)
         path.chmod(0o755)
 
-    def hgs(self, *args, rc=0, cwd=None):
+    def hgs(self, *args, rc=0, cwd=None, executable=None):
         probe = getattr(self, "mac_pause_probe", None)
         env = dict(probe.environment(args, self.env, self.binding) if probe is not None else self.env)
         self._io_seq = getattr(self, '_io_seq', 0) + 1
@@ -887,7 +887,7 @@ class Harness(unittest.TestCase):
         safe = ''.join(ch if ch.isalnum() else '_' for ch in str(first))
         env['HGS_TEST_IO_REPORT'] = str(report_dir / f'{self._io_seq:04d}-{safe}')
         custody = getattr(self, "custody", None)
-        p = subprocess.run([str(HGS), *args], env=env,
+        p = subprocess.run([str(executable or HGS), *args], env=env,
                            capture_output=True, text=True, timeout=20, cwd=cwd,
                            pass_fds=(custody.writer,) if custody is not None else ())
         stalled = p.returncode != rc and args[:1] == ("pause",) and "did not exit after SIGTERM" in p.stderr
@@ -4634,6 +4634,32 @@ while True:
         for name, sid in ids.items():
             self.wait(lambda: self.binding(name).get("activity") == "idle")
             self.assertEqual(self.binding(name)["conversation_id"], sid)
+
+    def test_name_probe_keeps_a_saved_id_holder_without_a_label_file(self):
+        record, path = self.saved_v1()
+        record["session_id"] = str(uuid.uuid4())
+        path.write_text(json.dumps(record) + "\n")
+        name = record["name"]
+        session, held = self.move_to_id_layout(name)
+        self.assertFalse(path.exists())
+        self.hgs("__state", "exists", name)
+        self.hgs("claude", "p", "--new", "-n", "legacy", "-d", rc=1)
+        self.assertEqual(held()["session_id"], session)
+        self.assertFalse(path.exists())
+
+    def test_free_name_probe_skips_unrelated_exits_but_reconciles_a_collision(self):
+        record, path = self.saved_v1()
+        record.pop("paused")
+        record.update(conversation_state="ended", session_end={
+            "run_id": record["run_id"], "conversation_id": record["conversation_id"],
+            "reason": "prompt_input_exit",
+        })
+        path.write_text(json.dumps(record) + "\n")
+        self.hgs("__state", "exists", "claude/p/unused", rc=1)
+        self.assertTrue(path.exists())
+        self.hgs("__state", "exists", record["name"], rc=1)
+        self.assertFalse(path.exists())
+        self.assertEqual([row["conversation_id"] for row in self.archived()], [record["conversation_id"]])
 
     def test_legacy_ended_binding_without_exit_evidence_remains_saved(self):
         record, path = self.saved_v1()

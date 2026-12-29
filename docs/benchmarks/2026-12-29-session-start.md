@@ -220,3 +220,88 @@ The next client measurement should record completion of the initial
 catalog separately and compare launching during that load with
 launching after the client is ready. Keep tracking writer timeouts,
 source generation, host pressure and generation copies independently.
+
+## Free-name admission and delivery
+
+The launch command checked the archives and read every terminal binding
+before asking whether the requested name had an owner. In an isolated
+10,000 saved session fixture with one live anchor, tracing just the
+Arch Dev 6644 launcher gave 90,175 trace lines for a real launch and
+90,153 for a dry run. The same traces after the change gave 111 and 89.
+The filter was `strace -ttt -T -e trace=%file,getdents64,read,wait4,clock_nanosleep,fsync,fdatasync,flock`
+without following children. Use the counts for attribution only.
+
+The writer lock still recovers renames first. The same terminal
+occupancy check covers the routed label file and the ID layout. Only
+proven vacancy skips the archive and binding inventories. An occupied
+or uncertain name still takes the reconciliation path, followed by a
+second check because a clean exit may have released the name. The
+runner still checks replacement before writing. A lookup for a free
+name no longer archives unrelated exits. Listings still reconcile them.
+
+With 8, 1,000 and 10,000 saved label-path records, median dry-run
+latency on Arch went from 13.3, 31.4 and 213.3 ms to 9.8, 8.5 and
+8.9 ms respectively. Each size used eight trials per binary in the
+same private home. A large ID manifest, a bounded fallback scan of
+the ID layout, many outstanding launch receipts and repeated titles
+are separate costs outside this fixture.
+
+### Paired runs
+
+Run the candidate service and worker once and alternate the launch
+command within that same warm roster. The control was Dev 6646 on
+Arch and Dev 6644 on Mac. The candidate was built against Dev 6644.
+The intervening change left the Unix admission path unchanged.
+
+```sh
+python3 -B scripts/bench/session-start.py --hgs "$candidate" --control-launcher "$control" \
+  --saved 10000 --rounds 16 --settle 5 --stages
+```
+
+The order is ABBA BAAB twice, with A the control. Each block of four
+adds 0, 75, 150 or 225 ms before the trial to sample different pulse
+phases. Both arms include four presence writes. The optional profile
+uses up to 20 preselected launch UUIDs and reports only the trial
+number and timing for the first matching local catalog delta. A missed
+delta fails the staged run. The driver independently checks the
+receipt, original run key, name, visible generation and idle row.
+
+Medians in ms from dispatch, eight launches per arm. Watch is the
+time the desktop reader received the frame, reconstructed from the end
+timestamp and monotonic queue and write durations. Desktop is the first
+successful read of the visible row. Polling and host clock precision
+limit comparisons of nearby timestamps.
+
+| Host and launcher | CLI | Binding | Idle | Watch | Desktop | Desktop range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Arch control | 243 | 317 | 382 | 608 | 611 | 469–711 |
+| Arch candidate | 16 | 91 | 154 | 324 | 327 | 233–556 |
+| Mac control | 505 | 657 | 762 | 962 | 965 | 823–1,790 |
+| Mac candidate | 52 | 198 | 310 | 497 | 501 | 375–613 |
+
+All 32 launches retained their keys and generation at the checks.
+Candidate median service queue and write times were 0.24 and 0.67 ms
+on Arch, 0.15 and 0.92 ms on Mac. The slowest Mac write was 11.79 ms.
+The Mac index still lagged. Median certification took 2.76 s in the
+control and 3.28 s with the candidate. A current index was unnecessary
+for delivery of each verified launch. These small samples only support
+a speedup in admission and delivery.
+
+Arch host CPU PSI some ranged from 1.28–6.78% for the control and
+1.01–9.77% for the candidate. One-minute Mac load was 4.5–5.3 and
+4.4–5.2 respectively. In a separate pair of four-launch Arch candidate
+runs the busier interval (15–32% CPU PSI some) took 549–849 ms to
+the desktop. The quieter one (2–11%) took 294–314 ms. In independent
+Mac service runs in ABBA order with four launches each, median desktop
+delivery fell from 914 to 474 ms.
+
+### Window scope
+
+On Arch with the Dev 6646 client under Xvfb, the three ready-window
+candidate launches reached the selected badge in 574–917 ms. During
+opening the service had the row at 373–505 ms, while the probe saw the
+selected badge after 2.34–3.09 s. The probe requires the full expected
+row count. No exact triggering batch time was available for these three
+opening samples. A busy host reached 28% CPU and 35% memory PSI some
+in one ready trial. Measure the initial roster and selection separately
+before changing Watch cadence or the service write path.
