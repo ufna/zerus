@@ -85,6 +85,61 @@ fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+#[test]
+fn a_delivered_marker_does_not_cover_a_later_directory_stamp() {
+    let root = scratch();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    feed.start_barrier().unwrap();
+    let before = feed.barrier_dirs.clone().unwrap();
+    // Model the empty drain of the first marker without consuming any
+    // notification for the later addition.
+    feed.pending.clear();
+    feed.barrier_started = None;
+    feed.dirty = false;
+    assert!(feed.covers_directories(&before));
+    fs::create_dir(root.path().join("bindings")).unwrap();
+    let after = repair::directory_stamps(&feed.existing_namespaces[&feed.root], true).unwrap();
+    assert_ne!(before, after);
+    assert!(!feed.covers_directories(&after));
+    assert!(feed.dirty);
+    assert!(!feed.covers_directories(&before));
+}
+
+#[test]
+fn a_late_membership_marker_remains_queued_until_the_real_drain() {
+    let root = scratch();
+    let shared = root.path().join("listing-metadata");
+    let certified = shared.join(store::Index::CERTIFIED);
+    fs::create_dir_all(&certified).unwrap();
+    for folder in [&shared, &certified] {
+        fs::write(folder.join("index.sqlite3"), b"fixture").unwrap();
+    }
+    fs::create_dir(root.path().join(coverage::DIRECTORY)).unwrap();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    let idle = IdlePublication::observe(root.path(), Instant::now()).unwrap();
+
+    // The first wait window has already expired. Only an unchanged set
+    // of inputs may let this wait continue. No real marker is written.
+    feed.barrier_started = Some(Instant::now() - Duration::from_millis(220));
+    feed.pending.insert(feed.marker.clone());
+    feed.inject_at(&feed.marker, EVENT_RENAMED); // stale id
+    feed.inject_at(&root.path().join("desktop-presence.json"), EVENT_RENAMED);
+    let state = feed.state.clone();
+    let path = feed.marker.clone();
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        let mut state = state.lock().unwrap();
+        state.events.push_back(RawEvent { id: 1, path, flags: EVENT_RENAMED });
+        state.delivered.notify_one();
+    });
+    feed.wait_for_membership_marker(Some(&idle));
+    assert!(feed.pending.contains(&feed.marker));
+    let batch = feed.drain(256).unwrap();
+    late.join().unwrap();
+    assert!(batch.caught_up && !batch.restart && batch.keys.is_empty());
+    assert!(batch.entries >= 3);
+}
+
 fn collect(feed: &mut Changes, limit: usize, expected: usize) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     let until = Instant::now() + Duration::from_secs(5);

@@ -89,7 +89,7 @@ impl IdlePublication {
     // Capture before the verified read. A concurrent change must invalidate
     // the next poll even if that read saw the old snapshot. Never open a
     // second descriptor on a SQLite file or hold a transaction between ticks.
-    fn observe(root: &Path, now: Instant) -> Option<Self> {
+    pub(super) fn observe(root: &Path, now: Instant) -> Option<Self> {
         let mut inputs = Vec::with_capacity(32);
         for name in ["dsh", "opencode"]
             .into_iter()

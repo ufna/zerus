@@ -12,6 +12,7 @@ const PATH_BYTES: usize = 4096;
 const SINGLE_QUIET: Duration = Duration::from_millis(32);
 const QUIET: Duration = Duration::from_millis(70);
 const BURST: Duration = Duration::from_millis(320);
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const CREATE_NO_DEFER: u32 = 0x2;
 const CREATE_FILE_EVENTS: u32 = 0x10;
 const CREATE_WATCH_ROOT: u32 = 0x4;
@@ -248,6 +249,7 @@ pub(in crate::state::listing_metadata) struct Changes {
     pending: BTreeSet<PathBuf>,
     after: u64,
     barrier_started: Option<Instant>,
+    barrier_dirs: Option<String>,
     dirty: bool,
 }
 
@@ -343,6 +345,7 @@ impl Changes {
             pending: BTreeSet::new(),
             after: 0,
             barrier_started: None,
+            barrier_dirs: None,
             dirty: true,
         };
         if unsafe { FSEventStreamStart(stream) } == 0 {
@@ -372,19 +375,52 @@ impl Changes {
         self.wait_for_bindings(QUIET, Some(Instant::now() + Duration::from_millis(200)), stage_timeout);
     }
 
-    // Outside the writer gate, leave room for the last 40 ms drain within
-    // one idle poll. A late binding or loss wakes us just like the marker.
-    // Only the ordinary drain can prove delivery.
-    pub fn wait_for_membership_marker(&self) {
+    // A heartbeat can touch the binding directory while every binding is
+    // unchanged. Let the original marker catch up outside the writer gate.
+    // Reserve one poll for the single redrain. Only drain proves delivery.
+    pub fn wait_for_membership_marker(&self, idle: Option<&IdlePublication>) {
         let Some(started) = self.barrier_started else { return };
         if !self.pending.contains(&self.marker) {
             return;
         }
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let delivered = Arc::clone(&state.delivered);
-        let remaining = Duration::from_millis(160).saturating_sub(started.elapsed());
-        drop(delivered.wait_timeout_while(state, remaining, |s| !s.restart && s.events.is_empty())
-            .unwrap_or_else(|e| e.into_inner()));
+        let stop = started + DELIVERY_TIMEOUT - Duration::from_millis(200);
+        let poll = Duration::from_millis(160);
+        let mut until = started + poll;
+        let mut checked = 0;
+        loop {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let delivered = Arc::clone(&state.delivered);
+            let remaining = until.saturating_duration_since(Instant::now());
+            let (state, result) = delivered.wait_timeout_while(state, remaining, |s| {
+                if s.restart || s.events.len() >= QUEUE_EVENTS / 2 {
+                    return false;
+                }
+                for event in s.events.range(checked..) {
+                    if event.flags & EVENT_LOSS != 0 || self.requires_restart(event)
+                        || (event.path == self.marker && event.id > self.after)
+                        || Key::at(&self.root, &event.path).is_some()
+                    {
+                        return false;
+                    }
+                }
+                checked = s.events.len();
+                true
+            }).unwrap_or_else(|e| e.into_inner());
+            drop(state);
+            if !result.timed_out() || Instant::now() >= stop {
+                return;
+            }
+            // A writer can beat its FSEvents callback. Poll the same
+            // bounded publication inputs as the idle worker without
+            // holding the queue mutex or consuming any queued event.
+            let Some(initial) = idle else { return };
+            if !IdlePublication::observe(&self.root, Instant::now())
+                .is_some_and(|now| now.quiet_since(initial))
+            {
+                return;
+            }
+            until = stop.min(Instant::now() + poll);
+        }
     }
 
     fn wait_for_bindings(&self, first: Duration, stop: Option<Instant>, stage_timeout: bool) {
@@ -443,11 +479,24 @@ impl Changes {
         }
         let root = &self.existing_namespaces[&self.root];
         let index = checked(root.ensure_listing_metadata_child("listing-metadata"))?;
+        // A callback through this marker cannot cover a directory change
+        // that happened after we sent it, even if the queue is now empty.
+        self.barrier_dirs = Some(repair::directory_stamps(root, true)?);
         checked(index.signal_listing_barrier())?;
         checked(index.verify_listing())?;
         self.pending.insert(self.marker.clone());
         self.barrier_started = Some(Instant::now());
         Ok(())
+    }
+
+    /// A clone or census must not adopt a newer directory witness while
+    /// a binding from that directory is still on its way. Ask the next
+    /// bounded drain for a new marker and leave this scan unpublished.
+    pub fn covers_directories(&mut self, dirs: &str) -> bool {
+        if self.barrier_started.is_none() && self.barrier_dirs.as_deref() != Some(dirs) {
+            self.dirty = true;
+        }
+        !self.dirty && self.barrier_started.is_none()
     }
 
     /// Deliver through a fresh sentinel before relying on an empty
@@ -577,7 +626,7 @@ impl Changes {
                 self.barrier_started = None;
                 self.dirty = false;
                 batch.caught_up = true;
-            } else if started.elapsed() > Duration::from_secs(2) {
+            } else if started.elapsed() > DELIVERY_TIMEOUT {
                 return Err(unavailable("the native delivery barrier timed out"));
             }
         } else if self.dirty && queue_empty {
