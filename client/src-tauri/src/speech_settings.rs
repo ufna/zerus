@@ -266,7 +266,7 @@ fn spawn(app: &AppHandle, inner: &Arc<Inner>, later: Vec<Later>) {
 #[tauri::command]
 pub async fn codex_direct_voice(enabled: Option<bool>) -> Result<Option<bool>, String> {
     use zerus_client_core::{run::run, Exit, Invocation};
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+    if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Ok(None);
     }
     tauri::async_runtime::spawn_blocking(move || {

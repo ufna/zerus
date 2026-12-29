@@ -25,19 +25,21 @@ pub(super) fn codex_queue_empty(record: &Value) -> bool {
     codex_queue::has_earlier(record) == Ok(false)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) fn direct_ready(name: &str, run: &str, conversation: &str, first: bool) -> Result<Value> {
     let record = if first { checked_settings(name, run, "")? } else { checked_ready(name,run,conversation)? };
     // At the first prompt there is no transcript to open. Only the launch
     // supervisor supplies the thread, and the same account queue must be empty.
-    let earlier = if first {
-        let account = codex_tasks::history::HistoryRoot::open(&record)?;
+    let account = if first {
+        codex_tasks::history::HistoryRoot::open(&record)?
+    } else {
+        codex_queue::verified_history(&record)?
+    };
+    let earlier = {
         let pending = codex_sqlite::has_queued_input(account.path(), conversation,
             std::time::Instant::now() + Duration::from_millis(350))?;
         account.verify()?;
         pending
-    } else {
-        codex_queue::has_earlier(&record)?
     };
     if record["agent"] != "codex" || earlier {
         return Err("Waiting for the Codex queue".into());
@@ -1992,7 +1994,7 @@ fn checked_send_gate(record: &Value) -> std::result::Result<(), Gate> {
     terminal_gate_on(record, true, true, backend::current())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(in crate::state) fn checked_send_terminal(record: &Value) -> Result<()> {
     if codex_tasks::multiple(record) {
         return Err("Codex task settings cannot verify the selected native conversation".into());

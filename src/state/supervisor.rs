@@ -53,7 +53,7 @@ impl ChildStatus for Child {
 
 pub(super) struct Spawned<C = Child> {
     pub(super) child: C,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) record: Value,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) identity: Option<crate::platform::ProcessIdentity>,
@@ -98,7 +98,7 @@ pub(super) fn spawn_checked(
             let argv = if record["agent"] == "cursor" { cursor_argv = cursor::wrapped(argv)?; &cursor_argv[..] } else { argv };
             let mut command = crate::platform::agent_command(argv).map_err(|error| format!("{}: {error}",argv[0]))?;
             super::model_servers::prepare_child(&mut command,&record)?;
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             if record["codex_voice"]["run"] == run_id && argv.get(1).is_some_and(|v|v=="app-server") {
                 // Only the --remote display client owns the terminal. The
                 // server also logs tool errors to stderr, which would draw
@@ -128,7 +128,7 @@ pub(super) fn spawn_checked(
     write(&mut record)?;
     Ok(Spawned {
         child,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         record,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         identity,

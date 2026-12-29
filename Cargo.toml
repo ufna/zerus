@@ -62,8 +62,10 @@ zerus-file-lock = { path = "crates/file-lock", features = ["test-support"] }
 # Documents an older replica leaves, for the task index's tests.
 zerus-replica = { path = "crates/replica", features = ["test-support"] }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
@@ -78,6 +80,8 @@ zerus-freedesktop-notify = { path = "crates/freedesktop-notify" }
 zerus-client-core = { path = "client/core", default-features = false, features = ["macos-native-peer"] }
 
 [target.'cfg(windows)'.dependencies]
+socket2 = "0.6"
+subtle = "2.6"
 zerus-windows-private = { path = "services/mobile/windows-private" }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
@@ -109,6 +113,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
+    "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
     "Win32_System_Registry",
@@ -120,9 +126,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 
 [profile.release]
 strip = true

@@ -16,7 +16,7 @@ mod rejection;
 mod acceptance;
 mod first;
 pub(super) use first::eligible as first_eligible;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) mod direct;
 
 use crate::speech;
@@ -590,14 +590,14 @@ fn cancel_job(job: &mut Value) -> bool {
 fn direct_profile(record: &Value) -> Option<Value> {
     use crate::providers::voice::{self, Input};
     if voice::get(string(record, "agent")) != Some(Input::Codex) {return None;}
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     return direct::profile(record);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     None
 }
 
 pub(super) fn dispatch(args: &[String]) -> Result<i32> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if args.len()==2 && args[0]=="codex-direct" && args[1]!="--json" {
         return direct::configure(&args[1]);
     }
@@ -1149,9 +1149,9 @@ fn step(store: &Store, config: &crate::config::Config, mut job: Value) -> Result
         return Ok(());
     }
     if job["speech"].get("direct").is_some() {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         return direct::step(store, job);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         return Err("Direct audio is unsupported on this computer".into());
     }
     if job["state"] == "awaiting_conversation" {
