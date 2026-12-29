@@ -490,7 +490,9 @@ def accounting_delta(before, after):
         return change
     if not before.get("worker_started_at") or before["worker_started_at"] != after.get("worker_started_at"):
         raise RuntimeError("Listing worker changed during the measurement")
-    for group in ("clones", "censuses"):
+    for group in ("clones", "censuses", "feed_restarts"):
+        if group == "feed_restarts" and group not in before and group not in after:
+            continue
         old, new = before.get(group), after.get(group)
         if not isinstance(old, dict) or not isinstance(new, dict) or old.keys() - new.keys():
             raise RuntimeError("Missing worker counters")
@@ -810,7 +812,7 @@ def baseline_work(baseline):
     counts = baseline[2]
     if counts is None:
         return None
-    return {name: counts[name] for name in ("cloned_rows", "clones", "censuses") if name in counts}
+    return {name: counts[name] for name in ("cloned_rows", "clones", "censuses", "feed_restarts") if name in counts}
 
 
 def check_recovery(before, final, cpu, worker_cpu, replacements, revision_gap):

@@ -12,6 +12,13 @@ spec.loader.exec_module(watch_scale)
 
 
 class PointUpsertAccounting(unittest.TestCase):
+    def test_worker_samples_keep_restart_causes_only_when_reported(self):
+        counts = dict(censuses={"stream_start": 1}, clones={}, cloned_rows=0)
+        self.assertEqual(watch_scale.listing_work(dict(counts, cut=None)), counts)
+        before = watch_scale.listing_work(dict(counts, feed_restarts={}))
+        after = watch_scale.listing_work(dict(counts, feed_restarts={"control": 1}))
+        self.assertEqual(watch_scale.counter_delta(before, after)["feed_restarts"], {"control": 1})
+
     def test_deferred_full_walk_rejects_zero_executed_work(self):
         counts = {"point_upserts": 1, "full_walks": 0, "scheduled": {}, "coalesced": {}, "publication_retries": 1}
         self.assertTrue(watch_scale.point_upsert_passed(counts, 0))

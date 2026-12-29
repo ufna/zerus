@@ -11591,6 +11591,10 @@ the previous worker. Readiness always comes from a separate live check.
   by the final reason a smaller update could not be used.
 - `censuses` counts starts of fresh discovery, including the first native
   stream, coverage resets and unresolved writer settlements.
+- `feed_restarts` counts decisions to discard the native feed, grouped by
+  cause. A replacement census may start in a later slice. An expired
+  delivery barrier can instead produce a new `stream_start`. Older workers
+  do not provide this breakdown.
 - `cloned_rows` counts rows actually copied across committed slices.
   A restart can abandon a partial copy. A census can reuse source versions
   without copying a generation.
@@ -13393,12 +13397,27 @@ writer gate. Repeated events for one key can extend this wait up to
 320 ms from the first observation. A second distinct key within that
 window switches to a 70 ms quiet period and raises the limit once to
 640 ms from the same observation.
-Loss, a half-full queue or a change that requires a new census ends the
-wait immediately. The native queue skips the advisory `process-index`
+Loss, 128 queued events or a change that requires a new census ends the
+wait immediately. The queue holds at most 4,096 events and 1 MiB of
+path data, with a 4 KiB limit per path. Each step still drains at most
+256 events. Exceeding either queue limit requires a new census.
+The native queue skips the advisory `process-index`
 and `scan-cache` trees and the root Activity database `events.sqlite3` and its SQLite
 sidecars. Loss flags always reach the consumer. The delivery marker and
 the separate Activity journal reader are unchanged. See the
 [tool completion measurements](benchmarks/2026-12-21-mac-writers.md).
+
+On macOS a first page of more than 32 distinct bindings can include
+[late events for an unchanged catalog](benchmarks/2026-12-29-mac-feed.md).
+The certified worker checks a single directory on a pinned reader outside
+the writer gate. It allows one slice of up to 256 hints, 16 MiB of input,
+512 KiB of projected data and 160 ms checked between records. It compares
+freshly decoded data and current file versions against both the recorded
+sources and the visible snapshot. A change, missing file, control event,
+unverified cut or exhausted budget retains the original repair path.
+Only a completely matching page can be discarded. This step publishes
+nothing. The following drain must still confirm delivery through the native
+marker, and subsequent events for the same keys need their own checks.
 
 Watch helpers that project a page of saved sessions use the same bounded
 transcript cache as the listing thread. On macOS, reading model settings
@@ -13456,7 +13475,7 @@ from the original marker, reserving 200 ms of the eight-second native
 delivery deadline. Time spent checking the roster does not consume
 the marker budget before the marker is sent. Neither the wait nor a
 matching input grants coverage. A binding event, a relevant control change,
-loss, a half-full queue or the marker wakes the worker. A missing or
+loss, 128 queued events or the marker wakes the worker. A missing or
 changed publication input prevents further waiting. The retry keeps
 its 40 ms budget. A second incomplete empty drain still requires a
 census. See the
@@ -13529,7 +13548,7 @@ final coverage and source checks remain mandatory.
 
 On macOS, when two or more keys need a continuation, the worker releases the gate
 and lets the burst settle for 70 ms after the last binding event, up
-to 200 ms in total. Feed loss and a half-full queue end this wait early.
+to 200 ms in total. Feed loss or 128 queued events end this wait early.
 After a post-stage timeout the worker can also wake early if the expected
 marker arrives with a newer event ID and no binding events are queued.
 The next drain still has to process those events and check for loss.

@@ -58,6 +58,11 @@ fn a_native_watch_loss_or_new_namespace_requires_a_new_census() {
             batch.restart && !batch.caught_up,
             "lost native watch claimed caught-up"
         );
+        assert_eq!(batch.restart_reason, Some(if lost {
+            FeedRestart::RootChanged
+        } else {
+            FeedRestart::Namespace
+        }));
     }
 }
 

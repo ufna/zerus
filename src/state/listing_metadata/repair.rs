@@ -1,6 +1,8 @@
 use super::*;
-use super::accounting::{CensusReason, CloneReason, Started};
+use super::accounting::{CensusReason, CloneReason, FeedRestart, Started};
 mod decode;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+pub(super) mod replay;
 use anyhow::Context;
 use std::{collections::BTreeMap, fs, io::Read, sync::Arc};
 
@@ -42,6 +44,8 @@ struct Prepared {
     inputs: PointInputs,
     #[cfg(target_os = "macos")]
     synced: Option<coverage::SyncedCertificate>,
+    #[cfg(target_os = "macos")]
+    checked_burst: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -51,6 +55,8 @@ impl Prepared {
             batch, pass, inputs: PointInputs::default(),
             #[cfg(target_os = "macos")]
             synced: None,
+            #[cfg(target_os = "macos")]
+            checked_burst: false,
         }
     }
 }
@@ -116,7 +122,7 @@ fn prepared_inputs_still_require_the_current_route_leaf_and_read_budget() {
     let mut record = json!({"version":1,"name":name,"agent":"codex","phase":"interrupted","prompt":"original"});
     storage::atomic(&path, &record.to_string()).unwrap();
     let mut batch = changes::Batch {
-        entries: 1, keys: vec![key.clone()], caught_up: true, restart: false, rename: false,
+        entries: 1, keys: vec![key.clone()], caught_up: true, ..Default::default()
     };
     let mut inputs = PointInputs::read(&root, &batch);
     assert_eq!(inputs.bytes, fs::metadata(&path).unwrap().len() as usize);
@@ -240,6 +246,7 @@ pub(in crate::state) struct Stats {
     pub rows: usize,
     pub cloned_rows: usize,
     pub(super) started: Option<Started>,
+    pub(super) feed_restart: Option<FeedRestart>,
     pub(super) published_cut: Option<coverage::Cut>,
     pub seed_bytes: usize,
     pub wal_busy: bool,
@@ -1372,6 +1379,7 @@ fn extend_batch(batch: &mut changes::Batch, extra: changes::Batch) -> bool {
     batch.entries += extra.entries;
     batch.caught_up = extra.caught_up;
     batch.restart |= extra.restart;
+    batch.restart_reason = batch.restart_reason.or(extra.restart_reason);
     batch.rename |= extra.rename;
     if extra.entries == 0 {
         return false;
@@ -1408,11 +1416,11 @@ fn wait_for_launch_change(changes: &mut changes::Changes, batch: &mut changes::B
 #[test]
 fn burst_drains_stop_on_quiet_loss_or_budget_and_deduplicate_across_samples() {
     let events = |entries, key: &str| changes::Batch {
-        entries, keys: vec![Key(key.into())], restart: false, rename: false, caught_up: true,
+        entries, keys: vec![Key(key.into())], caught_up: true, ..Default::default()
     };
     let mut batch = events(1, "first");
     let mut samples = [events(2, "second"), events(1, "first"), events(3, "third"),
-        changes::Batch { entries: 0, keys: Vec::new(), restart: false, rename: false, caught_up: true }].into_iter();
+        changes::Batch { caught_up: true, ..Default::default() }].into_iter();
     settle_batch(&mut batch, |_, _| Ok(samples.next().unwrap())).unwrap();
     assert_eq!((batch.entries, batch.keys.len()), (7, 3));
     let mut batch = events(1, "first");
@@ -1871,6 +1879,8 @@ impl Background {
         self.next_census = reason;
         Ok(Stats {
             entries: batch.entries,
+            feed_restart: (reason == CensusReason::FeedRestart)
+                .then_some(batch.restart_reason.unwrap_or(FeedRestart::DeferredRename)),
             ..Stats::default()
         })
     }
@@ -1919,10 +1929,14 @@ impl Background {
                 changes.drain(limit)
             })?;
             #[cfg(target_os = "macos")]
-            if !batch.restart && !batch.caught_up && batch.entries < STEP_ENTRIES && !batch.keys.is_empty() {
+            if !batch.restart && !batch.caught_up && batch.entries < STEP_ENTRIES
+                && (1..=point::PROOF_ROWS as usize).contains(&batch.keys.len())
+            {
                 // A callback can include both the sentinel and newer
                 // bindings. Let a burst finish before competing with the
                 // remaining writers, within one time and input budget.
+                // A page already too large for a point update can start
+                // checking its files while the marker is in flight.
                 let until = Instant::now() + Duration::from_millis(60);
                 loop {
                     let extra = changes.point_barrier(STEP_ENTRIES - batch.entries, until)?;
@@ -1982,6 +1996,7 @@ impl Background {
             store.db.execute("DELETE FROM scan WHERE id=1", [])?;
             self.reset_feed();
             self.next_census = CensusReason::FeedRestart;
+            stats.feed_restart = batch.restart_reason;
             return Ok((false, true));
         }
         for key in batch.keys {
@@ -1995,6 +2010,10 @@ impl Background {
     fn step(&mut self, mode: RepairMode) -> anyhow::Result<Stats> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.prepare_idle()?;
+        #[cfg(target_os = "macos")]
+        if let Some(stats) = self.check_burst()? {
+            return Ok(stats);
+        }
         let store = match Store::open_for(
             &self.root, self.storage, false, #[cfg(unix)] self.census_pager.take(),
         ) {

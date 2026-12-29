@@ -51,7 +51,7 @@ def sample(state, expected):
         raise
 
 
-def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle):
+def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle, quiet_after):
     fixture = ListingIndex()
     fixture.setUp(root=root)
     state = fixture.state
@@ -78,7 +78,7 @@ def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle):
 
         def counts():
             result = scale["last_counter"](log, scale["WORKER_ACCOUNTING"])
-            return {k: result[k] for k in ("censuses", "clones", "cloned_rows")}
+            return scale["listing_work"](result)
 
         initial = wait()
         initial["worker_cpu_ms"] = round(1000 * process_cpu(worker))
@@ -87,7 +87,11 @@ def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle):
         time.sleep(2)
         before = counts()
         samples = []
+        prior = before
         for i in range(rounds):
+            if i == quiet_after:
+                # Keep the original worker, stream and files for the warm half.
+                time.sleep(30)
             fence.wait(timeout=timeout + 30)
             previous = marker.stat().st_mtime_ns if overlap else None
             cpu = process_cpu(worker)
@@ -115,6 +119,9 @@ def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle):
                 result["pending_before_addition"] = ready is True and cut is None
             samples.append(result)
             time.sleep(1.3)
+            current = counts()
+            result["work"] = scale["counter_delta"](prior, current)
+            prior = current
         after = counts()
         fence.wait(timeout=timeout + 30)
         addition = fixture.saved(saved + rounds)[1]
@@ -132,7 +139,7 @@ def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle):
 def check_stable(result):
     """Only the heartbeat interval must retain its cut. Real edits follow it."""
     work = result["work"]
-    if work["censuses"] or work["clones"] or work["cloned_rows"]:
+    if work["censuses"] or work["clones"] or work["cloned_rows"] or work.get("feed_restarts"):
         raise RuntimeError(f"Heartbeat rebuilt the candidate index: {work}")
     for sample in result["samples"]:
         if sample["saw_unready"] or sample["cut"] != result["initial"]["cut"]:
@@ -145,6 +152,7 @@ def main():
     parser.add_argument("--control", type=Path)
     parser.add_argument("--saved", type=int, default=8, help="Saved bindings per private worker")
     parser.add_argument("--settle", type=int, default=0, help="Seconds after creating the fixture before subscribing")
+    parser.add_argument("--quiet-after", type=int, help="Leave the same worker running for 30 seconds after N writes")
     parser.add_argument("--presence-command", action="store_true", help="Publish with the actual CLI")
     parser.add_argument("--require-stable", action="store_true",
                         help="Fail if the candidate rebuilds or loses readiness during heartbeats")
@@ -155,6 +163,8 @@ def main():
         parser.error("Use 1–100000 saved bindings")
     if not 0 <= args.settle <= 120:
         parser.error("Use 0–120 seconds of fixture settling time")
+    if args.quiet_after is not None and not 0 < args.quiet_after < args.rounds:
+        parser.error("--quiet-after needs at least one write before and after the pause")
     if args.require_stable and (args.overlap or not args.rounds):
         parser.error("--require-stable requires heartbeats without overlapping additions")
     if not 0 <= args.rounds <= 20 or (args.overlap and (not args.rounds or sys.platform != "darwin")):
@@ -168,7 +178,7 @@ def main():
         try:
             with tempfile.TemporaryDirectory(prefix="zmb-") as root:
                 return trial(Path(root).resolve(), cli.resolve(strict=True), args.rounds, args.overlap,
-                             fence, args.saved, args.presence_command, args.settle)
+                             fence, args.saved, args.presence_command, args.settle, args.quiet_after)
         except threading.BrokenBarrierError:
             raise
         except Exception as error:

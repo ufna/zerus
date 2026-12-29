@@ -43,6 +43,25 @@ pub(super) enum CensusReason {
     Incomplete,
 }
 
+// The first reason a native batch could no longer be trusted. A rejected
+// batch and the start of its replacement scan can be different steps.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FeedRestart {
+    UserDropped,
+    KernelDropped,
+    MustScan,
+    IdsWrapped,
+    RootChanged,
+    VolumeChanged,
+    CallbackLimit,
+    InvalidCallback,
+    QueueFull,
+    Namespace,
+    Control,
+    DeferredRename,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Started {
     Clone(CloneReason),
@@ -55,6 +74,8 @@ pub(super) struct Accounting {
     cloned_rows: u64,
     clones: BTreeMap<CloneReason, u64>,
     censuses: BTreeMap<CensusReason, u64>,
+    #[serde(default)]
+    feed_restarts: BTreeMap<FeedRestart, u64>,
 }
 
 impl Accounting {
@@ -64,11 +85,16 @@ impl Accounting {
             cloned_rows: 0,
             clones: BTreeMap::new(),
             censuses: BTreeMap::new(),
+            feed_restarts: BTreeMap::new(),
         }
     }
 
     pub(super) fn record(&mut self, stats: &repair::Stats) {
         self.cloned_rows = self.cloned_rows.saturating_add(stats.cloned_rows as u64);
+        if let Some(reason) = stats.feed_restart {
+            let count = self.feed_restarts.entry(reason).or_default();
+            *count = count.saturating_add(1);
+        }
         let count = match stats.started {
             Some(Started::Clone(reason)) => self.clones.entry(reason).or_default(),
             Some(Started::Census(reason)) => self.censuses.entry(reason).or_default(),
@@ -82,4 +108,28 @@ impl Accounting {
         sample["cut"] = serde_json::json!(cut);
         eprintln!("ZERUS_LISTING_ACCOUNTING={sample}");
     }
+}
+
+#[test]
+fn restarts_are_independent_of_scan_starts_and_use_only_known_labels() {
+    let mut old = serde_json::json!(Accounting::new());
+    old.as_object_mut().unwrap().remove("feed_restarts");
+    let mut counts: Accounting = serde_json::from_value(old).unwrap();
+    counts.record(&repair::Stats {
+        started: Some(Started::Census(CensusReason::StreamStart)),
+        feed_restart: Some(FeedRestart::KernelDropped),
+        ..Default::default()
+    });
+    counts.record(&repair::Stats {
+        feed_restart: Some(FeedRestart::QueueFull),
+        ..Default::default()
+    });
+    let mut status = serde_json::json!(counts);
+    assert_eq!(status["censuses"], serde_json::json!({"stream_start": 1}));
+    assert_eq!(
+        status["feed_restarts"],
+        serde_json::json!({"kernel_dropped": 1, "queue_full": 1})
+    );
+    status["feed_restarts"]["unexpected"] = 1.into();
+    assert!(serde_json::from_value::<Accounting>(status).is_err());
 }
