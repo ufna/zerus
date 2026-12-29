@@ -6,7 +6,8 @@ import { packages, validPackageId } from "./packages";
 import { serviceText, serviceViews, type Surface } from "./serviceViews";
 
 type Pin = { generation: string; revision: number };
-type Start = { folder: string; account: string; tag: string };
+type Worktree = { folder: string; branch: string };
+type Start = { folder: string; account: string; tag: string; worktree?: Worktree & { base: string } };
 type Target = { name: string; sessionId: string; runId: string; conversationId: string };
 type Follow = { state: "waiting" | "active" } | { state: "ready"; target: Target };
 export interface Resident {
@@ -20,7 +21,7 @@ export interface Resident {
   tab: Surface;
   pending: { text: string; token: string; start?: Start } | null;
   admitted: boolean;
-  last: { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string } | null;
+  last: { outcome: "accepted" | "refused" | "unknown"; token: string; start?: true; session?: string; worktree?: Worktree } | null;
   follow?: Follow;
 }
 export type ResidentChange = { op: "act"; id: number } | { op: "approve" | "start" | "follow" | "reject" | "revoke" };
@@ -44,6 +45,23 @@ function exactTarget({ name, sessionId, runId, conversationId }: Target): Target
   return { name: sessionName(name), sessionId, runId, conversationId };
 }
 
+function folderPath(value: unknown) {
+  const folder = serviceText(value, 1024);
+  if (!folder.startsWith("/") || (folder !== "/" && folder.slice(1).split("/").some(invalidPart))) throw Error("invalid");
+  return folder;
+}
+
+function worktree(value: Worktree | undefined, token: string, source?: string): Worktree {
+  const branch = `work-${token.slice(0, 8)}`;
+  if (!value || Array.isArray(value) || value.branch !== branch) throw Error("invalid");
+  const folder = folderPath(value.folder);
+  const suffix = `-${branch}`;
+  if (!folder.endsWith(suffix)) throw Error("invalid");
+  const original = folderPath(folder.slice(0, -suffix.length));
+  if (original === "/" || (source !== undefined && source !== original)) throw Error("invalid");
+  return { folder, branch };
+}
+
 // A malformed start must never fall back to a message. Keep only the fields
 // the person can review. The native host owns the exact directory identity.
 function proposal(pending: Resident["pending"], source: string): Resident["pending"] {
@@ -55,22 +73,35 @@ function proposal(pending: Resident["pending"], source: string): Resident["pendi
   if (!source.startsWith("codex/") || !start || typeof start !== "object"
     || Array.isArray(start) || start.tag !== `service-${token}`)
     throw Error("invalid");
-  const folder = serviceText(start.folder, 1024);
+  const folder = folderPath(start.folder);
   const account = serviceText(start.account, 128);
-  if (!folder.startsWith("/") || (folder !== "/" && folder.slice(1).split("/").some(invalidPart))
-    || account.startsWith("-")) throw Error("invalid");
-  return { token, text, start: { folder, account, tag: start.tag } };
+  if (account.startsWith("-")) throw Error("invalid");
+  const plan: Start = { folder, account, tag: start.tag };
+  if ("worktree" in start) {
+    const tree = worktree(start.worktree, token, folder);
+    const base = serviceText(start.worktree?.base, 64);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base) || /^0+$/.test(base)) throw Error("invalid");
+    plan.worktree = { ...tree, base };
+  }
+  return { token, text, start: plan };
 }
 
 function receipt(last: Resident["last"]): Resident["last"] {
   if (!last) return null;
   const { token, outcome } = last;
-  if (!("start" in last) && !("session" in last)) return { token, outcome };
+  if (!("start" in last) && !("session" in last) && !("worktree" in last)) return { token, outcome };
   if (last.start !== true) throw Error("invalid");
-  if (!("session" in last)) return { token, outcome, start: true };
-  const session = sessionName(last.session);
-  if (outcome !== "accepted" || !session.startsWith("codex/")) throw Error("invalid");
-  return { token, outcome, start: true, session };
+  const result: NonNullable<Resident["last"]> = { token, outcome, start: true };
+  if ("session" in last) {
+    const session = sessionName(last.session);
+    if (outcome !== "accepted" || !session.startsWith("codex/")) throw Error("invalid");
+    result.session = session;
+  }
+  if ("worktree" in last) {
+    if (outcome === "refused" || (outcome === "accepted" && !result.session)) throw Error("invalid");
+    result.worktree = worktree(last.worktree, token);
+  }
+  return result;
 }
 
 // Do not infer access from a launch receipt. Only the host can supply a

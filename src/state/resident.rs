@@ -3,6 +3,7 @@
 //! CLI writer holding a native Admission can pin a route and enter input.
 
 mod start;
+mod worktree;
 pub(crate) use start::Start;
 
 use super::{

@@ -90,10 +90,14 @@ class ResidentTrial(ResidentHarness):
     def starter_idle(self):
         return self.until(lambda entry, _: entry["status"] == "idle", STARTER)
 
-    def confirm(self, op, request):
+    def confirm(self, op, request, *, expect_target_error=False):
         test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW}[op]
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
         env = dict(self.env, RESIDENT_FIXTURE_TMUX=test_pause.TMUX, HGS_TEST_BIN=str(HGS))
+        env.pop("RESIDENT_FIXTURE_EXPECT_TARGET", None)
+        if expect_target_error:
+            self.assertEqual(op, "start")
+            env["RESIDENT_FIXTURE_EXPECT_TARGET"] = "1"
         result = subprocess.run([Path(TEST_BIN).resolve(), "--exact", test, "--ignored", "--nocapture"],
                                 stdin=subprocess.DEVNULL, env=env, cwd=self.root, capture_output=True,
                                 text=True, pass_fds=(self.custody.writer,), timeout=30)
@@ -110,21 +114,300 @@ class ResidentTrial(ResidentHarness):
         self.assertEqual(pending["text"], "Open a blank Codex session for a second opinion.")
         token = str(uuid.UUID(pending["token"]))
         start = pending["start"]
-        self.assertEqual(set(start), {"folder", "account", "tag", "directory"})
+        fields = {"folder", "account", "tag", "directory"}
+        if spec["grants"].get("session.worktree.review/1"):
+            fields.add("worktree")
+            checkout = start["worktree"]
+            self.assertEqual(set(checkout), {"folder", "branch", "base", "common",
+                                             "commonDirectory", "parentDirectory"})
+            self.assertEqual(checkout["branch"], "work-" + token[:8])
+            self.assertEqual(checkout["folder"], f"{self.project}-{checkout['branch']}")
+            self.assertEqual(checkout["base"], self.git("rev-parse", "HEAD"))
+            self.assertEqual(checkout["common"], str(self.project / ".git"))
+            self.assert_directory(checkout["commonDirectory"], self.project / ".git")
+            self.assert_directory(checkout["parentDirectory"], self.project.parent)
+        self.assertEqual(set(start), fields)
         self.assertEqual(start["folder"], str(self.project.resolve()))
         self.assertEqual(start["account"], "native-codex")
         self.assertEqual(start["tag"], "service-" + token)
-        directory = start["directory"]
-        self.assertEqual(directory["device"], self.project.stat().st_dev)
-        self.assertEqual(directory["inode"], self.project.stat().st_ino)
-        if directory["birth"] is not None:
-            seconds, nanos = directory["birth"]
-            self.assertIsInstance(seconds, int)
-            self.assertTrue(0 <= nanos < 1_000_000_000)
+        self.assert_directory(start["directory"], self.project)
         self.assertFalse(entry["admitted"])
         self.assertEqual(entry["page"]["actions"], [])
         return dict(pin=entry["pin"], review=dict(id=STARTER, sha256=spec["sha256"],
                                                   target=spec["target"], **pending))
+
+    def assert_directory(self, directory, path):
+        self.assertEqual(directory["device"], path.stat().st_dev)
+        self.assertEqual(directory["inode"], path.stat().st_ino)
+        if directory["birth"] is not None:
+            seconds, nanos = directory["birth"]
+            self.assertIsInstance(seconds, int)
+            self.assertTrue(0 <= nanos < 1_000_000_000)
+
+    def git(self, *args, cwd=None):
+        return test_pause.GitContext.git(self, *args, cwd=cwd or self.project)
+
+    def worktree_source(self, *, repository=True, reftable=False):
+        self.env = {k: v for k, v in self.env.items() if not k.startswith("GIT_")}
+        self.env.update(XDG_RUNTIME_DIR=str(self.root), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
+                        GIT_CEILING_DIRECTORIES=str(self.root))
+        if repository:
+            options = []
+            if reftable:
+                help_text = subprocess.run(["git", "init", "-h"], cwd=self.project, env=self.env,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+                if b"--ref-format" not in help_text.stdout:
+                    self.skipTest("Git lacks the reftable backend")
+                options.append("--ref-format=reftable")
+            self.git("init", "-b", "main", *options)
+            (self.project / "tracked").write_text("committed")
+            self.git("add", "tracked")
+            self.git("commit", "-m", "Review base")
+        _, record, target, log, _, _ = self.prepare()
+        (self.bin / "hgs").symlink_to(HGS)
+        spec = self.starter_spec(target)
+        spec["grants"]["session.worktree.review/1"] = True
+        return spec, record, log
+
+    def binding_path(self, record):
+        state = self.root / "state"
+        if record.get("layout") == "id":
+            return state / "sessions" / (record["session_id"] + ".json")
+        return state / (hashlib.sha256(record["name"].encode()).hexdigest() + ".json")
+
+    @unittest.skipUnless(shutil.which("git"), "requires Git")
+    def test_reftable_is_refused_before_a_worktree_offer(self):
+        spec, _, log = self.worktree_source(reftable=True)
+        self.assertEqual(self.git("rev-parse", "--show-ref-format"), "reftable")
+        self.call("install", **spec)
+        with self.supervisor():
+            idle = self.starter_idle()
+            self.call("act", pin=idle["pin"], id=1, error="target")
+            self.assertIsNone(self.call()[STARTER]["pending"])
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main")
+        self.assertEqual(list(self.root.glob(self.project.name + "-work-*")), [])
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(shutil.which("git"), "requires Git")
+    def test_worktree_requires_start_and_never_falls_back_to_shared_folder(self):
+        spec, _, log = self.worktree_source(repository=False)
+        invalid = {**spec["grants"], "session.start.review/1": False}
+        self.call("install", error="grant", **dict(spec, grants=invalid))
+        self.call("install", **spec)
+        with self.supervisor():
+            idle = self.starter_idle()
+            self.call("act", pin=idle["pin"], id=1, error="target")
+            self.assertIsNone(self.call()[STARTER]["pending"])
+        self.assertFalse((self.project / ".git").exists())
+        self.assertEqual(list(self.root.glob(self.project.name + "-work-*")), [])
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN and shutil.which("git"), "requires Git and matching Rust test binary")
+    def test_changed_head_or_occupied_destination_refuses_worktree_before_admission(self):
+        spec, record, log = self.worktree_source()
+        self.call("install", **spec)
+        with self.supervisor():
+            for change in ("head", "destination"):
+                with self.subTest(change=change):
+                    request = self.propose_start(spec)
+                    review = request["review"]
+                    tree = review["start"]["worktree"]
+                    path = Path(tree["folder"])
+                    self.assertFalse(path.exists())
+                    (self.root / "resident-fixture.json").write_bytes(
+                        encoded([spec["target"], review["token"], record["pid"]]))
+                    if change == "head":
+                        self.git("commit", "--allow-empty", "-m", "New base after review")
+                        self.assertNotEqual(self.git("rev-parse", "HEAD"), tree["base"])
+                    else:
+                        path.mkdir()
+                        (path / "local").write_text("keep")
+                    self.confirm("start", request, expect_target_error=True)
+                    self.assertEqual(self.call()[STARTER]["pin"], request["pin"])
+                    self.assertEqual(self.git("branch", "--list", tree["branch"]), "")
+                    if change == "head":
+                        self.assertFalse(path.exists())
+                    else:
+                        self.assertEqual(list(path.iterdir()), [path / "local"])
+                        self.assertEqual((path / "local").read_text(), "keep")
+                    self.call("reject", pin=request["pin"])
+        with closing(sqlite3.connect(self.root / "state/resident-services-v1/services.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM journal").fetchone()[0], 0)
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN and shutil.which("git"), "requires Git and matching Rust test binary")
+    def test_partial_worktree_is_retained_and_never_replayed(self):
+        spec, record, log = self.worktree_source()
+        spec["grants"]["session.follow.review/1"] = True
+        hook = self.project / ".git/hooks/post-checkout"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nprintf x >> review-local\nexit 7\n")
+        hook.chmod(0o700)
+        self.call("install", **spec)
+        with self.supervisor():
+            request = self.propose_start(spec)
+            review = request["review"]
+            token = review["token"]
+            tree = review["start"]["worktree"]
+            path = Path(tree["folder"])
+            self.assertFalse(path.exists())
+            (self.root / "resident-fixture.json").write_bytes(
+                encoded([spec["target"], token, record["pid"]]))
+            self.confirm("start", request)
+            # A partial checkout settles in the confirming process. Our
+            # private Rust test binary cannot self-exec a Wasm worker, so
+            # even a fault while notifying the guest must retain Unknown.
+            result = self.call()[STARTER]
+            self.assertEqual(result["last"], dict(token=token, outcome="unknown", start=True,
+                                                 worktree=dict(folder=str(path), branch=tree["branch"])))
+            self.assertFalse(result["admitted"])
+            self.assertIsNone(result.get("follow"))
+            self.assertIsNone(result["pending"])
+            self.assertEqual((path / "review-local").read_text(), "x")
+            self.call("start", **request, error="stale")
+        # A second installation proves the restarted supervisor actually
+        # resumed polling, even when the first guest could not be notified.
+        observer = "example.observer"
+        self.call("install", **dict(spec, id=observer, grants={
+            "session.observe/1": True, "session.send.review/1": False}))
+        with self.supervisor():
+            self.wait(lambda: self.call()[observer]["status"] == "idle")
+            restored = self.call()[STARTER]
+            self.assertEqual(restored["last"], result["last"])
+            self.assertEqual(restored["page"]["actions"], [])
+            self.assertEqual(restored["target"], spec["target"])
+            revoked = self.call("revoke", pin=restored["pin"])[STARTER]
+            self.assertEqual(list(self.call("retire", pin=revoked["pin"])), [observer])
+        self.assertEqual((path / "review-local").read_text(), "x")
+        self.assertEqual((path / "tracked").read_text(), "committed")
+        self.assertEqual(self.git("rev-parse", "refs/heads/" + tree["branch"]), tree["base"])
+        self.assertFalse((self.project / "review-local").exists())
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN and shutil.which("git"), "requires Git and matching Rust test binary")
+    def test_reviewed_worktree_launch_and_follow_preserve_both_folders(self):
+        spec, record, log = self.worktree_source()
+        spec["grants"]["session.follow.review/1"] = True
+        self.call("install", **spec)
+        tracked = self.project / "tracked"
+        tracked.write_text("staged")
+        self.git("add", "tracked")
+        tracked.write_text("in progress")
+        (self.project / "draft").write_text("source only")
+        with self.supervisor():
+            request = self.propose_start(spec)
+            review = request["review"]
+            start = review["start"]
+            tree = start["worktree"]
+            path = Path(tree["folder"])
+            self.call("start", **request, error="consent")
+            for change in (dict(base="1" * len(tree["base"])), dict(folder=str(self.root)),
+                           dict(branch="other"), dict(common=str(self.root)),
+                           dict(commonDirectory=dict(tree["commonDirectory"], inode=1)),
+                           dict(parentDirectory=dict(tree["parentDirectory"], inode=1))):
+                altered = dict(review, start=dict(start, worktree=dict(tree, **change)))
+                self.call("start", pin=request["pin"], review=altered, error="review")
+            self.assertFalse(path.exists())
+            self.assertEqual(self.git("branch", "--list", tree["branch"]), "")
+            self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 1)
+            (self.root / "resident-fixture.json").write_bytes(
+                encoded([spec["target"], review["token"], record["pid"]]))
+            self.confirm("start", request)
+            ready = self.until(lambda s, _: (s.get("follow") or {}).get("state") == "ready", STARTER)
+            self.assertEqual(ready["last"]["outcome"], "accepted")
+            self.assertEqual(ready["last"]["worktree"], dict(folder=str(path), branch=tree["branch"]))
+            self.assertEqual(ready["target"], spec["target"])
+            created = ready["follow"]["target"]
+            self.assertEqual(created["name"], ready["last"]["session"])
+            child = self.binding(created["name"])
+            self.assertEqual(child["cwd"], str(path))
+            self.assertEqual(child["run_id"], created["runId"])
+            self.assertEqual(self.git("branch", "--show-current", cwd=path), tree["branch"])
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=path), tree["base"])
+            self.assertEqual((path / "tracked").read_text(), "committed")
+            self.assertFalse((path / "draft").exists())
+            owner = child["worktree_owner"]
+            marker = Path(self.git("rev-parse", "--absolute-git-dir", cwd=path)) / "zerus-owner.json"
+            self.assertEqual(json.loads(marker.read_bytes()), owner)
+            self.assert_directory(owner["checkout_object"], path)
+            receipts = list((self.root / "state/worktree-cache").glob("owned-*.json"))
+            self.assertEqual([json.loads(f.read_bytes()) for f in receipts], [owner])
+            self.call("start", **request, error="stale")
+            link = dict(id=STARTER, sha256=spec["sha256"], token=review["token"],
+                        target=spec["target"], created=created)
+            self.confirm("follow", dict(pin=ready["pin"], review=link))
+            followed = self.starter_idle()
+            self.assertEqual(followed["target"], created)
+            self.assertEqual(followed["follow"], {"state": "active"})
+            (path / "tracked").write_text("review edit")
+        with self.supervisor():
+            active = self.starter_idle()
+            self.assertEqual(active["target"], created)
+            self.assertEqual(active["last"], ready["last"])
+            self.assertEqual(active["page"]["actions"], [])
+            revoked = self.call("revoke", pin=active["pin"])[STARTER]
+            self.assertEqual(self.call("retire", pin=revoked["pin"]), {})
+        self.assertEqual(self.binding(created["name"])["run_id"], created["runId"])
+        self.assertEqual(self.binding(record["name"])["run_id"], record["run_id"])
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual(self.git("show", ":tracked"), "staged")
+        self.assertEqual(tracked.read_text(), "in progress")
+        self.assertEqual((self.project / "draft").read_text(), "source only")
+        self.assertEqual(self.git("rev-parse", "refs/heads/" + tree["branch"]), tree["base"])
+        self.assertEqual((path / "tracked").read_text(), "review edit")
+        self.assertEqual(json.loads(marker.read_bytes()), owner)
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 2)
+        self.assertEqual(log.read_bytes(), b"")
+
+    @unittest.skipUnless(TEST_BIN and shutil.which("git"), "requires Git and matching Rust test binary")
+    def test_recovered_worktree_offer_requires_original_owner_and_launch_record(self):
+        spec, record, log = self.worktree_source()
+        spec["grants"]["session.follow.review/1"] = True
+        for conflict in ("marker", "session"):
+            with self.subTest(conflict=conflict):
+                self.call("install", **spec)
+                with self.supervisor():
+                    request = self.propose_start(spec)
+                    token = request["review"]["token"]
+                    (self.root / "resident-fixture.json").write_bytes(
+                        encoded([spec["target"], token, record["pid"]]))
+                    self.confirm("start", request)
+                    ready = self.until(lambda s, _: (s.get("follow") or {}).get("state") == "ready", STARTER)
+                created = ready["follow"]["target"]
+                child = self.binding(created["name"])
+                owner = child["worktree_owner"]
+                other = dict(owner, id=str(uuid.uuid4()))
+                # The folder, branch, session and run all remain the same.
+                # Change just one recorded owner while the service is down.
+                if conflict == "marker":
+                    path = Path(owner["metadata"]) / "zerus-owner.json"
+                    changed = other
+                else:
+                    path = self.binding_path(child)
+                    changed = dict(child, worktree_owner=other)
+                original = path.read_bytes()
+                try:
+                    path.write_bytes(encoded(changed))
+                    with self.supervisor():
+                        current = self.starter_idle()
+                        self.assertEqual(current["target"], spec["target"])
+                        self.assertEqual(current["last"], ready["last"])
+                        self.assertNotIn("follow", current)
+                        link = dict(id=STARTER, sha256=spec["sha256"], token=token,
+                                    target=spec["target"], created=created)
+                        self.call("follow", pin=current["pin"], review=link, error="review")
+                        revoked = self.call("revoke", pin=current["pin"])[STARTER]
+                        self.assertEqual(self.call("retire", pin=revoked["pin"]), {})
+                finally:
+                    path.write_bytes(original)
+                self.assertEqual(self.binding(created["name"])["run_id"], created["runId"])
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 3)
+        self.assertEqual(log.read_bytes(), b"")
 
     def test_start_requires_desktop_review(self):
         self.env["XDG_RUNTIME_DIR"] = str(self.root)
@@ -365,9 +648,7 @@ while (home / "hold-conversation").exists():
         # run may change either view, even when the session name survives.
         with self.supervisor():
             following("idle")
-            state = self.root / "state"
-            path = (state / "sessions" / (new["session_id"] + ".json") if new.get("layout") == "id"
-                    else state / (hashlib.sha256(name.encode()).hexdigest() + ".json"))
+            path = self.binding_path(new)
             saved = json.loads(path.read_bytes())
             self.assertEqual(saved["run_id"], created["runId"])
 
@@ -412,8 +693,7 @@ while (home / "hold-conversation").exists():
         marker = json.loads((state / "launches" / (new["launch_id"] + ".json")).read_bytes())
         self.assertEqual(marker["initial_run_id"], created["runId"])
         self.assertEqual(marker["session_id"], created["sessionId"])
-        path = (state / "sessions" / (created["sessionId"] + ".json") if new.get("layout") == "id"
-                else state / (hashlib.sha256(created["name"].encode()).hexdigest() + ".json"))
+        path = self.binding_path(new)
         saved = json.loads(path.read_bytes())
         staging = path.with_suffix(".tmp-fixture")
 

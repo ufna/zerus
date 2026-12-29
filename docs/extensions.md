@@ -28,7 +28,7 @@ drafts, [offline executable metrics](executable-extensions.md) and desktop
 activation. The [manager design review](extension-manager-ux.md) describes
 the discovery and permission changes.
 
-For a local Linux service with private state, timers, a session tab and native review of messages, blank Codex launches and read-only observation transfers, see the [resident author preview](resident-services.md). It has a separate installation and permission model.
+For a local Linux service with private state, timers, a session tab and native review of messages, blank Codex launches in shared or [separate working folders](resident-services.md#start-in-a-separate-worktree) and read-only observation transfers, see the [resident author preview](resident-services.md). It has a separate installation and permission model.
 
 ## What a person can change
 

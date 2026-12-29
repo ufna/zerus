@@ -46,6 +46,16 @@ function receipt(item: Resident) {
   }
 }
 
+function WorktreeFields(props: { folder: string; branch: string; base?: string }) {
+  return <>
+    <div><dt>{props.base ? tr("New worktree") : tr("Worktree location")}</dt><dd><bdi dir="ltr">{props.folder}</bdi></dd></div>
+    <div><dt>{tr("Branch")}</dt><dd><bdi dir="ltr">{props.branch}</bdi></dd></div>
+    <Show when={props.base}>{base =>
+      <div><dt>{tr("Base commit")}</dt><dd class="resident-commit"><bdi dir="ltr">{base()}</bdi></dd></div>
+    }</Show>
+  </>;
+}
+
 function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boolean }) {
   // Each card is keyed by its snapshot. Neither a late click nor a render
   // during native confirmation can substitute another target or proposal.
@@ -92,6 +102,12 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
         <Show when={item.last?.session}>{session => <> <bdi>{session()}</bdi></>}</Show>
       </p>
     }</Show>
+    <Show when={item.last?.worktree}>{tree => <>
+      <dl class="resident-worktree"><WorktreeFields {...tree()} /></dl>
+      <p>{item.last?.outcome === "unknown"
+        ? tr("The folder and branch may still exist. Revoking access will not remove them.")
+        : tr("Revoking access keeps the worktree and branch.")}</p>
+    </>}</Show>
     <Show when={item.follow?.state === "waiting"}>
       <p>{tr("Waiting for the new Codex session to start a conversation.")} <bdi>{item.last?.session}</bdi></p>
     </Show>
@@ -118,16 +134,26 @@ function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boole
           <h4>{item.admitted ? tr("Awaiting receipt") : tr("Proposed message")}</h4>
           <bdi>{pending().text}</bdi>
         </>}>{details => <>
-          <h4>{item.admitted ? tr("Checking launch status…") : tr("Start a new Codex session")}</h4>
+          <h4>{item.admitted ? tr("Checking launch status…") : details().worktree
+            ? tr("Start Codex in a new worktree") : tr("Start a new Codex session")}</h4>
           <p>{tr("Codex will start an empty local session with default settings. The purpose below will not be sent.")}</p>
           <dl>
             <div><dt>{tr("Purpose from the extension")}</dt><dd><bdi>{pending().text}</bdi></dd></div>
             <div><dt>{tr("Source session")}</dt><dd><bdi>{item.target.name}</bdi></dd></div>
             <div><dt>{tr("Account")}</dt><dd><bdi>{details().account}</bdi></dd></div>
-            <div><dt>{tr("Working folder")}</dt><dd><bdi>{details().folder}</bdi></dd></div>
+            <div><dt>{details().worktree ? tr("Source folder") : tr("Working folder")}</dt><dd><bdi dir="ltr">{details().folder}</bdi></dd></div>
+            <Show when={details().worktree}>{tree => <WorktreeFields {...tree()} />}</Show>
             <div><dt>{tr("Session tag")}</dt><dd><bdi>{details().tag}</bdi></dd></div>
           </dl>
-          <p class="resident-warning">{tr("Both sessions can change the same files. This does not grant the extension access to the new session.")}</p>
+          <Show when={details().worktree} fallback={
+            <p class="resident-warning">{tr("Both sessions can change the same files. This does not grant the extension access to the new session.")}</p>
+          }>
+            <p>{tr("Only committed files will be checked out. Uncommitted changes stay in the source folder.")} {tr("Starting the session does not grant the extension access to it.")}</p>
+            <p class="resident-warning">
+              {tr("Git may run checkout hooks and filters configured for this repository.")}{" "}
+              {tr("If the session fails to start, the folder and branch may remain. Revoking access will not remove them.")}
+            </p>
+          </Show>
         </>}</Show>
         <Show when={!historical && !item.admitted && item.last?.outcome !== "unknown"}>
           <Show when={!start || item.status !== "idle"}>

@@ -41,6 +41,18 @@ Open **Services** and choose **Session starter**. While the selected session
 is idle, press **Prepare session**. Review the folder and account carefully.
 Both sessions will share that folder. Decline to leave the workspace unchanged.
 
+## Give the reviewer a separate checkout
+
+Start the source session at a Git repository root with a commit. To leave
+uncommitted edits with the author, include `"session.worktree.review/1":true`
+in the installation grants alongside `"session.start.review/1":true`.
+Use the same Wasm file. Check `hgs extension resident --describe` for
+`worktree.grant` before installing. Verify the commit and new branch in
+**Local services** and confirm **Create worktree and start**. Git can run
+hooks and filters. A failed launch can leave files and a branch. Review
+the [worktree requirements and recovery rules](../../docs/resident-services.md#start-in-a-separate-worktree)
+before trying it. Revocation keeps the checkout.
+
 ## Follow the new session
 
 The install command above keeps observation on the original session. To

@@ -69,19 +69,23 @@ impl Link {
                     && !s.grants.start
                     && !s.grants.review
                     && !s.grants.follow
+                    && !s.grants.worktree
             }
             Self::Candidate(c) => {
                 let r = &c.review;
                 s.grants.follow
                     && s.grants.start
-                    && !c.launch.id.is_nil()
-                    && c.launch.id != last.token
+                    && c.launch.valid(last.token, s.grants.worktree)
                     && r.id == s.id
                     && r.sha256 == s.sha256
                     && r.target == s.target
                     && r.token == last.token
                     && valid_message(&r.text)
-                    && r.start.as_ref().is_some_and(|p| start::valid(p, r.token))
+                    && r.start.as_ref().is_some_and(|p| {
+                        start::valid(p, r.token)
+                            && p.worktree.is_some() == s.grants.worktree
+                            && start::Placement::from_plan(p) == last.worktree
+                    })
                     && last.session.as_ref() == Some(&c.created.name)
                     && distinct(&s.target, &c.created)
                     && uuid(&c.created.session_id)
@@ -110,7 +114,12 @@ impl Candidate {
     }
 
     fn observed(&self) -> Option<std::result::Result<Target, ()>> {
-        let target = match self.review.start.as_ref()?.original(self.launch.id)? {
+        let target = match self
+            .review
+            .start
+            .as_ref()?
+            .original(self.launch.id, self.launch.worktree)?
+        {
             Ok(t) => t,
             Err(()) => return Some(Err(())),
         };
@@ -226,6 +235,7 @@ fn transfer(
         review: false,
         start: false,
         follow: false,
+        worktree: false,
     };
     next.output.clear_views(&s.id);
     next.due = None;

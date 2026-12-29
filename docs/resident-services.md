@@ -68,7 +68,7 @@ purpose follows the message label limits. Omit the timer for this step.
 {"kind":"start","text":"Open a blank Codex session for a second opinion."}
 ```
 
-The host derives the local account and canonical directory from the exact
+By default the host derives the local account and canonical directory from the exact
 source run. It checks the live process's working directory and rejects a
 different account home or a model server override. The native dialog shows
 the purpose, source, tag, account and shared directory. Closing it leaves
@@ -93,6 +93,51 @@ a lost durable reservation or unresolved creation give unknown. No restart
 or revoke repeats the launch. Revocation does not stop a created session.
 The guest gets only the existing receipt code (1 accepted, 2 refused,
 3 unknown). The author lab rejects start intents.
+
+## Start in a separate worktree
+
+A reviewer can work on a committed revision while the author keeps editing.
+Check `worktree.grant` in `hgs extension resident --describe`. At installation,
+include the following permissions to require a separate checkout on every
+start from this installation.
+
+```json
+{"session.observe/1":true,"session.send.review/1":false,
+ "session.start.review/1":true,"session.worktree.review/1":true}
+```
+
+The module uses its existing `start` intent. It cannot change placement,
+choose a path, branch or revision, copy local edits or request cleanup.
+The default stays off for all installations. With the grant enabled there
+is no fallback to the source folder. The source must be the root of a
+local Git checkout with a commit. Git must report `files` for
+`git rev-parse --show-ref-format`. Opening the proposal reads metadata only.
+
+In **Local services**, check the source, destination, account, branch,
+full commit and purpose. Confirm **Create worktree and start** only for
+a trusted repository. Git can run checkout hooks and configured filters.
+Zerus starts a new branch at the reviewed commit in a sibling folder. The
+source index, edits and untracked files stay in the original checkout.
+The desktop serializes Local services requests during confirmation and
+creation. Other desktop features remain available.
+
+For tools, `pending.start.folder` remains the source. Its optional
+`worktree` object includes the new `folder`, `branch`, full commit `base`,
+`common` Git directory and opaque `commonDirectory` and `parentDirectory`
+identities. The desktop retains exact directory values outside JavaScript.
+A changed source, reused destination or changed HEAD before approval needs
+a fresh proposal. A separate private request ID links the original checkout
+receipt to the single launch. A checkout can add up to 315 seconds to
+the original five-minute observation window. A late or lost reply never
+causes automatic creation or launch.
+
+An accepted or uncertain worktree attempt shows `last.worktree.folder`
+and `last.worktree.branch`. On an unknown outcome, inspect both before
+taking any further action. Git can have created a branch and partial
+files even when the session never started. Revoking or retiring a module
+does not delete a checkout or branch. Normal Zerus worktree maintenance
+and its ownership checks still apply. Add the separate follow grant below
+to offer observation after a successful launch.
 
 ## Follow the created conversation
 
@@ -135,16 +180,16 @@ both sessions running. To change the original scope, review a new installation.
 ## API for tools
 
 Send one JSON object per process on stdin, at most 8,192 bytes. Success
-returns `{"entries":[...]}` on stdout, capped at 65,536 bytes including
+returns `{"entries":[...]}` on stdout, capped at 163,840 bytes including
 the newline. Failure exits nonzero. Read the short error code from stderr.
 Treat missing or malformed replies as uncertain. Never repeat an effect
 on timeout. Retain the exact selected generation when refreshing.
 
 * `install` requires all fields shown above. Observation is mandatory.
   Set `session.send.review/1` to false for an observation-only module.
-  The optional `session.start.review/1` and `session.follow.review/1`
-  default to false. Existing
-  message intents without a kind retain their send semantics. If reverting
+  The optional `session.start.review/1`, `session.worktree.review/1` and
+  `session.follow.review/1` default to false. Both optional placement and
+  follow require start. Existing message intents without a kind retain their send semantics. If reverting
   to a preview that predates a grant, revoke and retire installations
   using that grant first, including transferred installations. Older readers reject unknown fields in active rows.
   Unknown fields and mismatched targets or digests fail closed.
@@ -186,7 +231,7 @@ fresh snapshot with a cursor gap. Intermediate changes between samples can
 be missed. The API cannot reconstruct session history. No application
 version comparison controls compatibility. The guest export is
 `zerus_step_v1`, with independently versioned grants for observation, sends,
-starts and one-way transfer.
+starts, worktree placement and one-way transfer.
 
 The private `resident-services-v1` directory in the local state root holds
 the SQLite database and locks. Module, private state, timer and proposal
@@ -223,6 +268,9 @@ a background restart. It also reconstructs interrupted settlement with
 the original journal and with a lost reservation. The follow trial delays the
 provider's session start, verifies the separate confirmation, restarts the
 service and substitutes a different run under the same name. It does not automate
-a native user gesture. The opt-in load trial uses 20,000 saved sessions
+a native user gesture. The worktree trials use temporary Git repositories
+and the existing test-only direct Git runner for the anchored commands.
+They cover local edits, damaged ownership evidence and partial checkout.
+The opt-in load trial uses 20,000 saved sessions
 and one active fixture. Report CLI and catalog latency separately. This
 trial does not measure 20,000 simultaneous live agents.

@@ -1,6 +1,6 @@
 //! Native launch evidence. No paths, account names or session handles cross
 //! the guest boundary. Directory identity is part of the reviewed proposal.
-use super::{status, storage, Target};
+use super::{status, storage, worktree::Worktree, Target};
 use crate::state::{
     launch_observation::{observe_initial_launch, observe_local_launch, LaunchObservation},
     live_checkout::{DirectoryId, Pin},
@@ -18,10 +18,26 @@ pub(crate) struct Start {
     pub account: String,
     pub tag: String,
     pub directory: DirectoryId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
 }
 
 impl Start {
-    pub fn prepare(target: &Target, token: Uuid) -> Option<Self> {
+    pub fn prepare(target: &Target, token: Uuid, separate: bool) -> Option<Self> {
+        let mut plan = Self::source(target, token)?;
+        if separate {
+            plan.worktree = Some(Worktree::prepare(&plan.folder, token)?);
+        }
+        Some(plan)
+    }
+
+    pub fn destination(&self) -> &str {
+        self.worktree
+            .as_ref()
+            .map_or(&self.folder, |tree| &tree.folder)
+    }
+
+    fn source(target: &Target, token: Uuid) -> Option<Self> {
         let record = target.binding()?;
         if record["agent"] != "codex" || status(&record) != Some(1) {
             return None;
@@ -59,25 +75,32 @@ impl Start {
             account: account.into(),
             tag: format!("service-{token}"),
             directory,
+            worktree: None,
         })
     }
 
     pub fn hold(&self, target: &Target, token: Uuid) -> Option<Pin> {
         let pin = Pin::open(Path::new(&self.folder), true).ok()?;
-        (Self::prepare(target, token)?.eq(self) && pin.current()).then_some(pin)
+        let source = Self::source(target, token)?;
+        (source.directory == self.directory
+            && source.folder == self.folder
+            && source.account == self.account
+            && source.tag == self.tag
+            && pin.current())
+        .then_some(pin)
     }
 
     /// Some(Ok) proves an attributable creation. Some(Err) is a conflict
     /// or an ended launch. A transient absence may still settle later.
-    pub fn observed(&self, launch: Uuid) -> Option<Result<Target, ()>> {
-        self.read(launch, false)
+    pub fn observed(&self, launch: Uuid, request: Option<Uuid>) -> Option<Result<Target, ()>> {
+        self.read(launch, request, false)
     }
 
     /// The original session launch can be accepted before provider startup.
     /// Following its conversation additionally requires the allocated run
     /// and established live native metadata for this exact conversation.
-    pub fn original(&self, launch: Uuid) -> Option<Result<Target, ()>> {
-        let target = match self.read(launch, true)? {
+    pub fn original(&self, launch: Uuid, request: Option<Uuid>) -> Option<Result<Target, ()>> {
+        let target = match self.read(launch, request, true)? {
             Ok(t) => t,
             Err(()) => return Some(Err(())),
         };
@@ -92,7 +115,12 @@ impl Start {
         Some(Ok(target))
     }
 
-    fn read(&self, launch: Uuid, initial: bool) -> Option<Result<Target, ()>> {
+    fn read(
+        &self,
+        launch: Uuid,
+        request: Option<Uuid>,
+        initial: bool,
+    ) -> Option<Result<Target, ()>> {
         let id = launch.to_string();
         let deadline = Instant::now() + Duration::from_millis(150);
         let observe = if initial {
@@ -105,9 +133,7 @@ impl Start {
                 if row.launch_id != id
                     || row.agent != "codex"
                     || row.account != self.account
-                    || row.cwd != self.folder
-                    || DirectoryId::capture(Path::new(&self.folder)).ok().flatten()
-                        != Some(self.directory)
+                    || row.cwd != self.destination()
                 {
                     return Some(Err(()));
                 }
@@ -117,12 +143,32 @@ impl Start {
                         return None;
                     }
                 }
-                Some(Ok(Target {
+                let target = Target {
                     name: row.name,
                     session_id: row.session_id,
                     run_id: row.run_id,
                     conversation_id: row.conversation_id,
-                }))
+                };
+                match (&self.worktree, request) {
+                    (Some(tree), Some(request)) => {
+                        let Some(checkout) = tree.checkout(&self.folder, request, false) else {
+                            return Some(Err(()));
+                        };
+                        // During startup the first conversation is not always
+                        // published yet. Never bind a later conversation to
+                        // a different checkout with the same path.
+                        if !target.conversation_id.is_empty()
+                            && target.binding()?["worktree_owner"] != checkout.owner
+                        {
+                            return Some(Err(()));
+                        }
+                    }
+                    (None, None)
+                        if DirectoryId::capture(Path::new(&self.folder)).ok().flatten()
+                            == Some(self.directory) => {}
+                    _ => return Some(Err(())),
+                }
+                Some(Ok(target))
             }
             LaunchObservation::Ended { .. } | LaunchObservation::Mismatch { .. } => Some(Err(())),
             LaunchObservation::Absent { .. } if initial => Some(Err(())),

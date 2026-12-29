@@ -118,7 +118,14 @@ fn confirmed_start() {
         .unwrap();
     let s = store.get(&pin).unwrap();
     let lease = store.lease(&s).unwrap();
-    super::start::fixture(&mut store, &s, review, &lease, &program).unwrap();
+    let result = crate::state::repositories::with_direct_owned_git(|| {
+        super::start::fixture(&mut store, &s, review, &lease, &program)
+    });
+    if env::var("RESIDENT_FIXTURE_EXPECT_TARGET").as_deref() == Ok("1") {
+        assert_eq!(result, Err("target"));
+    } else {
+        result.unwrap();
+    }
 }
 
 #[test]

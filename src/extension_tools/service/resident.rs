@@ -57,6 +57,12 @@ struct Grants {
         skip_serializing_if = "std::ops::Not::not"
     )]
     follow: bool,
+    #[serde(
+        rename = "session.worktree.review/1",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    worktree: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -97,6 +103,8 @@ struct Receipt {
     start: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree: Option<start::Placement>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -194,7 +202,7 @@ impl Entry {
             || !super::super::delivery::hex(&self.sha256, 64)
             || !valid_target(&self.target)
             || !self.grants.observe
-            || (self.grants.follow && !self.grants.start)
+            || ((self.grants.follow || self.grants.worktree) && !self.grants.start)
             || self.follow.as_ref().is_some_and(|link| !link.valid(self))
             || self.pin.generation.is_nil()
             || self.pin.revision == 0
@@ -205,12 +213,24 @@ impl Entry {
             || (self.admitted && self.pending.is_none())
             || (!self.enabled && (self.due.is_some() || self.pending.is_some()))
             || self.launch.as_ref().is_some_and(|l| {
-                l.id.is_nil() || self.pending.as_ref().is_some_and(|p| p.token == l.id)
+                self.pending
+                    .as_ref()
+                    .is_none_or(|p| !l.valid(p.token, self.grants.worktree))
             })
             || self.launch.is_some() != (self.admitted && self.starting())
             || self.last.as_ref().is_some_and(|r| {
                 r.token.is_nil()
                     || (r.start && !self.grants.start && !self.following())
+                    || r.worktree.as_ref().is_some_and(|w| {
+                        !r.start
+                            || r.outcome == Outcome::Refused
+                            || (!self.grants.worktree && !self.following())
+                            || !w.valid(r.token)
+                    })
+                    || (r.start
+                        && r.outcome == Outcome::Accepted
+                        && !self.following()
+                        && self.grants.worktree != r.worktree.is_some())
                     || (r.start && r.outcome == Outcome::Accepted) != r.session.is_some()
                     || r.session
                         .as_deref()
@@ -221,7 +241,11 @@ impl Entry {
                     || !valid_message(&p.text)
                     || match &p.start {
                         None => !self.grants.review,
-                        Some(plan) => !self.grants.start || !start::valid(plan, p.token),
+                        Some(plan) => {
+                            !self.grants.start
+                                || plan.worktree.is_some() != self.grants.worktree
+                                || !start::valid(plan, p.token)
+                        }
                     }
                     || self.cursor == 0
                     || self.due.is_some()
@@ -301,7 +325,7 @@ impl Entry {
             let token = Uuid::new_v4();
             let start = match intent.kind {
                 protocol::Kind::Start => Some(
-                    native::Start::prepare(&self.target, token)
+                    native::Start::prepare(&self.target, token, self.grants.worktree)
                         .filter(|p| start::valid(p, token))
                         .ok_or("target")?,
                 ),
@@ -340,7 +364,7 @@ fn install(
     if !valid_target(&target) {
         return Err("target");
     }
-    if !grants.observe || (grants.follow && !grants.start) {
+    if !grants.observe || ((grants.follow || grants.worktree) && !grants.start) {
         return Err("grant");
     }
     if native::observe(&target)? == 3 {
@@ -462,6 +486,14 @@ fn finish_with_session(
         outcome,
         start: s.starting(),
         session: created.map(|t| t.name),
+        worktree: if outcome != Outcome::Refused && s.admitted {
+            s.pending
+                .as_ref()
+                .and_then(|p| p.start.as_ref())
+                .and_then(start::Placement::from_plan)
+        } else {
+            None
+        },
     });
     next.admitted = false;
     next.launch = None;

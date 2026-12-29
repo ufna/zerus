@@ -16,6 +16,8 @@ use zerus_client_core::{
 static WORK: Semaphore = Semaphore::const_new(1);
 const UNAVAILABLE: &str = "unavailable";
 const SEARCH_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+// Four bounded service views can each include a launch plan and a receipt.
+const MAX_REPLY: usize = 160 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -155,6 +157,35 @@ struct Start {
     // lossless round trip through JavaScript numbers.
     #[serde(skip_serializing, deserialize_with = "object")]
     directory: Directory,
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    worktree: Option<Worktree>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Worktree {
+    folder: String,
+    branch: String,
+    base: String,
+    // The renderer displays the checkout plan, never the Git metadata
+    // location or the native identities used to admit creation.
+    #[serde(skip_serializing)]
+    common: String,
+    #[serde(skip_serializing, deserialize_with = "object")]
+    common_directory: Directory,
+    #[serde(skip_serializing, deserialize_with = "object")]
+    parent_directory: Directory,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeReceipt {
+    folder: String,
+    branch: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -166,21 +197,61 @@ struct Directory {
     birth: Option<(i64, u32)>,
 }
 
+impl Directory {
+    fn valid(&self) -> bool {
+        self.birth.is_none_or(|(_, nanos)| nanos < 1_000_000_000)
+    }
+}
+
+fn absolute_folder(path: &str) -> bool {
+    label(path, 1024)
+        && path.starts_with('/')
+        && (path == "/"
+            || path[1..]
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | "..")))
+}
+
+// Both the launch plan and its receipt must use the generated sibling.
+// The receipt no longer carries the source path.
+fn worktree_source<'a>(folder: &'a str, branch: &str, token: &str) -> Option<&'a str> {
+    if branch != format!("work-{}", token.get(..8)?) || !absolute_folder(folder) {
+        return None;
+    }
+    let source = folder.strip_suffix(&format!("-{branch}"))?;
+    (source != "/" && absolute_folder(source)).then_some(source)
+}
+
 impl Start {
     fn valid(&self, token: &str) -> bool {
-        label(&self.folder, 1024)
-            && self.folder.starts_with('/')
-            && (self.folder == "/"
-                || self.folder[1..]
-                    .split('/')
-                    .all(|part| !matches!(part, "" | "." | "..")))
+        absolute_folder(&self.folder)
             && label(&self.account, 128)
             && !self.account.starts_with('-')
             && self.tag == format!("service-{token}")
-            && self
-                .directory
-                .birth
-                .is_none_or(|(_, nanos)| nanos < 1_000_000_000)
+            && self.directory.valid()
+            && self.worktree.as_ref().is_none_or(|tree| {
+                worktree_source(&tree.folder, &tree.branch, token) == Some(self.folder.as_str())
+                    && matches!(tree.base.len(), 40 | 64)
+                    && tree
+                        .base
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                    && !tree.base.bytes().all(|c| c == b'0')
+                    && absolute_folder(&tree.common)
+                    && tree.common_directory.valid()
+                    && tree.parent_directory.valid()
+            })
+    }
+
+    fn reviewed(&self) -> Value {
+        let mut plan = json!(self);
+        plan["directory"] = json!(self.directory);
+        if let Some(tree) = &self.worktree {
+            plan["worktree"]["common"] = json!(tree.common);
+            plan["worktree"]["commonDirectory"] = json!(tree.common_directory);
+            plan["worktree"]["parentDirectory"] = json!(tree.parent_directory);
+        }
+        plan
     }
 }
 
@@ -201,6 +272,12 @@ struct Receipt {
         skip_serializing_if = "Option::is_none"
     )]
     session: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    worktree: Option<WorktreeReceipt>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -333,6 +410,14 @@ impl Entry {
                             && r.outcome == "accepted"
                             && name.starts_with("codex/")
                             && session_name(name)
+                    })
+                    && r.worktree.as_ref().is_none_or(|tree| {
+                        r.start == Some(true)
+                            && matches!(
+                                (r.outcome.as_str(), &r.session),
+                                ("accepted", Some(_)) | ("unknown", None)
+                            )
+                            && worktree_source(&tree.folder, &tree.branch, &r.token).is_some()
                     })
             })
             && self.follow.as_ref().is_none_or(|follow| follow.valid(self))
@@ -477,8 +562,7 @@ fn execute(
         "token":proposal.token,"text":proposal.text,
     });
     if let Some(start) = &proposal.start {
-        review["start"] = json!(start);
-        review["start"]["directory"] = json!(start.directory);
+        review["start"] = start.reviewed();
     }
     exchange(json!({"op":op,"pin":entry.pin,"review":review}))
 }
@@ -519,14 +603,38 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
             ]);
         }
         Review::Start(start, purpose) => {
+            lines.push(String::new());
+            if let Some(tree) = &start.worktree {
+                lines.extend([
+                    format!("{}: {}", render(&text!("Source folder")), start.folder),
+                    format!("{}: {}", render(&text!("New worktree")), tree.folder),
+                    format!("{}: {}", render(&text!("Branch")), tree.branch),
+                    format!("{}: {}", render(&text!("Base commit")), tree.base),
+                ]);
+            } else {
+                lines.push(format!(
+                    "{}: {}",
+                    render(&text!("Working folder")),
+                    start.folder
+                ));
+            }
             lines.extend([
-                String::new(),
-                format!("{}: {}", render(&text!("Working folder")), start.folder),
                 format!("{}: {}", render(&text!("Account")), start.account),
                 format!("{}: {}", render(&text!("Session tag")), start.tag),
                 String::new(),
                 render(&text!("Codex will start an empty local session with default settings. The purpose below will not be sent.")),
-                render(&text!("Both sessions can change the same files. This does not grant the extension access to the new session.")),
+            ]);
+            if start.worktree.is_some() {
+                lines.extend([
+                    render(&text!("Only committed files will be checked out. Uncommitted changes stay in the source folder.")),
+                    render(&text!("Git may run checkout hooks and filters configured for this repository.")),
+                    render(&text!("If the session fails to start, the folder and branch may remain. Revoking access will not remove them.")),
+                    render(&text!("Starting the session does not grant the extension access to it.")),
+                ]);
+            } else {
+                lines.push(render(&text!("Both sessions can change the same files. This does not grant the extension access to the new session.")));
+            }
+            lines.extend([
                 String::new(),
                 render(&text!("Purpose from the extension")),
                 purpose.to_owned(),
@@ -549,7 +657,14 @@ fn confirm(app: &tauri::AppHandle, entry: &Entry, review: Review<'_>) -> Result<
             text!("Switch status updates to the new session"),
             text!("Switch session"),
         ),
-        Review::Start(..) => (text!("Start a new Codex session"), text!("Start session")),
+        Review::Start(start, _) => (
+            text!("Start a new Codex session"),
+            if start.worktree.is_some() {
+                text!("Create worktree and start")
+            } else {
+                text!("Start session")
+            },
+        ),
         Review::Send(_) => (text!("Send message"), text!("Send")),
         Review::Revoke => (text!("Revoke"), text!("Revoke")),
     };
@@ -632,10 +747,16 @@ fn invocation(request: &Value) -> Result<Invocation> {
     if bytes.len() > 8192 {
         return Err("invalid");
     }
+    let seconds = match request["op"].as_str() {
+        // A managed checkout may take 315s before the 75s launch window.
+        Some("start") if request["review"]["start"]["worktree"].is_object() => 420,
+        Some("start") => 100,
+        _ => 12,
+    };
     Ok(Invocation {
         args: vec!["extension".into(), "resident".into()],
         stdin: Some(bytes),
-        timeout: Duration::from_secs(if request["op"] == "start" { 100 } else { 12 }),
+        timeout: Duration::from_secs(seconds),
         request_id: None,
     })
 }
@@ -646,7 +767,7 @@ fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Repl
     } else {
         UNAVAILABLE
     };
-    match run_isolated_limited(program, &invocation(&request)?, env, 64 * 1024) {
+    match run_isolated_limited(program, &invocation(&request)?, env, MAX_REPLY) {
         Ok(Exit::Code {
             code: 0,
             stdout,
