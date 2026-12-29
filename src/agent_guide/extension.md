@@ -52,3 +52,10 @@ review.update.permissionsAdded and review.handoff.grants.
 Omit --previous on a first release. On exit 1 or 2 read stderr
 JSON. On 3 read stdout and stop. Keep keys out of chat.
 See hgs guide extension-submit and hgs guide extension-delivery.
+
+Process providers on Linux and macOS can collect worker results without
+a waiting session. Check hgs extension provider --describe on each owner.
+Use only a ticket assigned to this original worker. Submit one integer
+with hgs extension provider result --json on the worker computer. Keep
+operator keys private. The operator reads receipt after a lost reply.
+Never repeat work to recover a missing result. See docs/provider-results.md.

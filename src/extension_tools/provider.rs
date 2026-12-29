@@ -1,0 +1,490 @@
+//! Local, pull-based replies. A grant opens an inbox, never an input route.
+//! The operator supplies its own immutable send binding. Nothing here proves
+//! delivery, starts a process, changes a prompt or acknowledges a wait.
+use crate::{
+    sqlite_file,
+    state::provider_origin::{self, Origin},
+};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    fs,
+    io::Read,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::Path,
+    process::ExitCode,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS scopes(
+ grant_id TEXT PRIMARY KEY, key_hash TEXT NOT NULL, owner TEXT NOT NULL,
+ package TEXT NOT NULL, digest TEXT NOT NULL, project TEXT NOT NULL, generation TEXT NOT NULL,
+ expires INTEGER NOT NULL, remaining INTEGER NOT NULL, budget INTEGER NOT NULL,
+ revoked INTEGER NOT NULL DEFAULT 0, UNIQUE(package,project,generation)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS active_scope ON scopes(package,project) WHERE revoked=0;
+CREATE TABLE IF NOT EXISTS requests(
+ grant_id TEXT NOT NULL REFERENCES scopes(grant_id), request TEXT NOT NULL,
+ digest TEXT NOT NULL, launch TEXT NOT NULL, binding TEXT NOT NULL,
+ ticket TEXT NOT NULL UNIQUE, value INTEGER, late INTEGER, abandoned INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(grant_id,request)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pending ON requests(grant_id,launch) WHERE value IS NULL AND abandoned=0;
+";
+const HELP: &str = "hgs extension provider --describe
+hgs extension provider origin NAME --json
+hgs extension provider grant|expect|result|receipt|abandon|revoke --json
+Read one JSON object from standard input except for origin. Linux and macOS.
+This local result channel cannot start, message or stop a session.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    package: String,
+    sha256: String,
+    project: String,
+    generation: String,
+    expires: i64,
+    limit: u32,
+    key: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Control {
+    grant: String,
+    key: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    grant: String,
+    key: String,
+    request: String,
+    input_sha256: String,
+    #[serde(default)]
+    origin: Option<Origin>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    ticket: String,
+    value: u32,
+}
+
+fn now() -> Result<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .map_err(|_| "clock")
+}
+fn digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+fn id(s: &str) -> bool {
+    Uuid::parse_str(s).is_ok_and(|v| !v.is_nil() && v.to_string() == s)
+}
+fn fresh() -> String {
+    Uuid::new_v4().to_string()
+}
+fn hash(key: &str) -> String {
+    hex::encode(Sha256::digest(key.as_bytes()))
+}
+
+fn open(state: &Path, create: bool) -> Result<Connection> {
+    let dir = state.join("provider-inbox-v1");
+    if create {
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err("store"),
+        }
+    }
+    let m = fs::symlink_metadata(&dir).map_err(|_| "store")?;
+    // SAFETY: geteuid has no preconditions.
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+        return Err("store");
+    }
+    let path = dir.join("results.sqlite3");
+    if create {
+        sqlite_file::create(&path).map_err(|_| "store")?
+    }
+    for side in [
+        "results.sqlite3-journal",
+        "results.sqlite3-wal",
+        "results.sqlite3-shm",
+    ] {
+        let side = dir.join(side);
+        // A concurrent COMMIT may remove the rollback journal before this read.
+        match sqlite_file::private(&side) {
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err("store"),
+        }
+    }
+    let expected = sqlite_file::private(&path).map_err(|_| "store")?;
+    let db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| "store")?;
+    sqlite_file::bind_private(&db, &path, expected).map_err(|_| "store")?;
+    db.busy_timeout(Duration::from_secs(2))
+        .map_err(|_| "store")?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;").map_err(|_|"store")?;
+    Ok(db)
+}
+
+fn grant(db: &Connection, machine: &str, scope: Grant) -> Result<Value> {
+    if super::package_identity(&scope.package).is_err()
+        || !digest(&scope.sha256)
+        || !id(&scope.generation)
+        || !id(&scope.project)
+        || !(1..=10000).contains(&scope.limit)
+        || scope
+            .key
+            .as_ref()
+            .is_some_and(|k| !id(k) || Uuid::parse_str(k).map(|u| u.get_version_num()) != Ok(4))
+        || (scope.key.is_none() && scope.expires > now()? + 86400)
+        || scope.expires > 253402300799
+        || scope.expires <= now()?
+    {
+        return Err("scope");
+    }
+    db.execute_batch(SCHEMA).map_err(|_| "store")?;
+    db.execute(
+        "UPDATE scopes SET revoked=1 WHERE package=? AND project=? AND revoked=0 AND expires<=?",
+        params![scope.package, scope.project, now()?],
+    )
+    .map_err(|_| "store")?;
+    let grant = fresh();
+    let key = scope.key.unwrap_or_else(fresh);
+    db.execute(
+        "INSERT INTO scopes(grant_id,key_hash,owner,package,digest,project,generation,expires,remaining,budget)
+         VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+        params![grant,hash(&key),machine,scope.package,scope.sha256,scope.project,scope.generation,
+                scope.expires,scope.limit,scope.limit],
+    ).map_err(|_|"store")?;
+    // Only the original operator with the identical scope can recover a lost
+    // grant response. A retry never resets the unspent budget or its deadline.
+    let actual: String = db
+        .query_row(
+            "SELECT grant_id FROM scopes WHERE package=? AND project=? AND generation=? AND owner=?
+         AND key_hash=? AND digest=? AND expires=? AND budget=? AND revoked=0",
+            params![
+                scope.package,
+                scope.project,
+                scope.generation,
+                machine,
+                hash(&key),
+                scope.sha256,
+                scope.expires,
+                scope.limit
+            ],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| "store")?
+        .ok_or("generation")?;
+    Ok(json!({"grant":actual,"key":key,"owner":machine}))
+}
+
+// Latch observed expiry while holding the same transaction used for admission.
+// A clock correction cannot reopen an installation once it has been closed.
+fn closed(db: &Connection, grant: &str, revoked: bool, expires: i64) -> Result<bool> {
+    if revoked {
+        return Ok(true);
+    }
+    if now()? < expires {
+        return Ok(false);
+    }
+    db.execute("UPDATE scopes SET revoked=1 WHERE grant_id=?", [grant])
+        .map_err(|_| "store")?;
+    Ok(true)
+}
+
+fn control(db: &Connection, machine: &str, grant: &str, key: &str) -> Result<(bool, i64)> {
+    if !id(grant) || !id(key) {
+        return Err("authority");
+    }
+    db.query_row(
+        "SELECT revoked,expires FROM scopes WHERE grant_id=? AND key_hash=? AND owner=?",
+        params![grant, hash(key), machine],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(|_| "store")?
+    .ok_or("authority")
+}
+
+fn request(
+    db: &Connection,
+    machine: &str,
+    r: Request,
+    abandon: bool,
+    resolve: impl FnOnce(&Origin) -> Option<Origin>,
+) -> Result<Value> {
+    let (revoked, expires) = control(db, machine, &r.grant, &r.key)?;
+    if !id(&r.request) || !digest(&r.input_sha256) {
+        return Err("request");
+    }
+    let existing = db
+        .query_row(
+            "SELECT digest,binding,ticket,value,late,abandoned FROM requests WHERE grant_id=? AND request=?",
+            params![r.grant, r.request],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<u32>>(3)?,
+                    row.get::<_, Option<u32>>(4)?,
+                    row.get::<_,bool>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| "store")?;
+    if existing.as_ref().is_some_and(|e| e.0 != r.input_sha256) {
+        return Err("conflict");
+    }
+    if abandon {
+        let Some((_, _, _, value, _, _)) = existing else {
+            return Err("absent");
+        };
+        if value.is_some() {
+            return Err("settled");
+        }
+        db.execute(
+            "UPDATE requests SET abandoned=1 WHERE grant_id=? AND request=? AND value IS NULL",
+            params![r.grant, r.request],
+        )
+        .map_err(|_| "store")?;
+        return Ok(json!({"status":"abandoned","active":false}));
+    }
+    let Some(origin) = r.origin else {
+        let active = !closed(db, &r.grant, revoked, expires)?;
+        return Ok(match existing {
+            Some((_, _, _, _, late, true)) => {
+                json!({"status":"abandoned","active":false,"late":late})
+            }
+            Some((_, _, _, Some(value), _, _)) => {
+                json!({"status":"confirmed","value":value,"active":active})
+            }
+            Some((_, _, _, None, late, _)) if !active || late.is_some() => {
+                json!({"status":"closed","late":late,"active":false})
+            }
+            Some(_) => json!({"status":"waiting","active":true}),
+            None => json!({"status":"absent","active":active}),
+        });
+    };
+    if origin.machine_id != machine || resolve(&origin).as_ref() != Some(&origin) {
+        return Err("origin");
+    }
+    if closed(db, &r.grant, revoked, expires)? {
+        return Ok(json!({"status":"closed"}));
+    }
+    let binding = serde_json::to_string(&origin).map_err(|_| "origin")?;
+    if let Some((_, original, ticket, _, _, abandoned)) = existing {
+        let prior: Origin = serde_json::from_str(&original).map_err(|_| "store")?;
+        if abandoned || !prior.same_worker(&origin) {
+            return Err("conflict");
+        }
+        return Ok(json!({"ticket":ticket}));
+    }
+    let ticket = fresh();
+    if db
+        .execute(
+            "UPDATE scopes SET remaining=remaining-1 WHERE grant_id=? AND remaining>0",
+            [&r.grant],
+        )
+        .map_err(|_| "store")?
+        != 1
+    {
+        return Err("limit");
+    }
+    let inserted = db.execute(
+        "INSERT INTO requests(grant_id,request,digest,launch,binding,ticket) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(grant_id,launch) WHERE value IS NULL AND abandoned=0 DO NOTHING",
+        params![r.grant, r.request, r.input_sha256, origin.launch_id, binding, ticket],
+    ).map_err(|_| "store")?;
+    if inserted != 1 {
+        return Err("pending");
+    }
+    Ok(json!({"ticket":ticket}))
+}
+
+fn result(
+    db: &Connection,
+    machine: &str,
+    r: Reply,
+    caller: impl FnOnce() -> Option<Origin>,
+) -> Result<Value> {
+    if !id(&r.ticket) {
+        return Err("result");
+    }
+    let (raw, revoked, expires, accepted, late, grant): (String, bool, i64, Option<u32>, Option<u32>,String) = db
+        .query_row(
+            "SELECT binding,revoked OR abandoned,expires,value,late,grant_id FROM requests JOIN scopes USING(grant_id)
+        WHERE ticket=? AND owner=?",
+            params![r.ticket, machine],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| "store")?
+        .ok_or("result")?;
+    let expected: Origin = serde_json::from_str(&raw).map_err(|_| "store")?;
+    if expected.machine_id != machine
+        || !caller().is_some_and(|worker| expected.same_worker(&worker))
+    {
+        return Err("result");
+    }
+    let inactive = closed(db, &grant, revoked, expires)?;
+    if let Some(value) = accepted {
+        return if value == r.value {
+            Ok(json!({"status":"confirmed"}))
+        } else {
+            Ok(json!({"error":"conflict"}))
+        };
+    }
+    if inactive || late.is_some() {
+        db.execute(
+            "UPDATE requests SET late=? WHERE ticket=? AND late IS NULL AND value IS NULL",
+            params![r.value, r.ticket],
+        )
+        .map_err(|_| "store")?;
+        return Ok(json!({"status":"closed"}));
+    }
+    if db
+        .execute(
+            "UPDATE requests SET value=? WHERE ticket=? AND value IS NULL AND late IS NULL",
+            params![r.value, r.ticket],
+        )
+        .map_err(|_| "store")?
+        != 1
+    {
+        return Err("store");
+    }
+    Ok(json!({"status":"confirmed"}))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).map_err(|_| "input")
+}
+
+fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value> {
+    let mut db = open(state, op == "grant")?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| "busy")?;
+    let report = match op {
+        "grant" => grant(&tx, machine, decode(bytes)?)?,
+        "expect" | "receipt" | "abandon" => {
+            let r: Request = decode(bytes)?;
+            if r.origin.is_some() != (op == "expect") {
+                return Err("input");
+            }
+            request(&tx, machine, r, op == "abandon", |o| {
+                provider_origin::resolve_exact(&o.name, &o.session_id)
+            })?
+        }
+        "result" => result(&tx, machine, decode(bytes)?, provider_origin::caller)?,
+        "revoke" => {
+            let c: Control = decode(bytes)?;
+            control(&tx, machine, &c.grant, &c.key)?;
+            tx.execute("UPDATE scopes SET revoked=1 WHERE grant_id=?", [c.grant])
+                .map_err(|_| "store")?;
+            json!({"status":"revoked"})
+        }
+        _ => return Err("usage"),
+    };
+    tx.commit().map_err(|_| "unknown")?;
+    if report["error"] == "conflict" {
+        return Err("conflict");
+    }
+    Ok(report)
+}
+
+fn command(args: &[OsString]) -> Result<Value> {
+    if matches!(args,[cmd] if cmd=="--describe") {
+        return Ok(
+            json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
+            "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",
+            "optionalGrantKey":"persist a random UUIDv4 before issue to recover an identical active grant","limit":[1,10000],
+            "value":"unsigned 32-bit operator result","ids":"canonical lowercase non-nil UUIDs",
+            "digests":"lowercase SHA-256","activeFalse":"historical only","lostReply":"read receipt, never resend",
+            "commands":{"origin":["NAME"],"grant":["package","sha256","generation","project","expires","limit"],
+            "expect":["grant","key","request","input_sha256","origin"],"receipt":["grant","key","request","input_sha256"],
+            "abandon":["grant","key","request","input_sha256"],"revoke":["grant","key"],"result":["ticket","value"]},"sessionControl":false}),
+        );
+    }
+    if let [op, name, flag] = args {
+        if op == "origin" && flag == "--json" {
+            let origin =
+                provider_origin::resolve(name.to_str().ok_or("origin")?).ok_or("origin")?;
+            return serde_json::to_value(origin).map_err(|_| "origin");
+        }
+    }
+    let [op, flag] = args else {
+        return Err("usage");
+    };
+    let op = op.to_str().ok_or("usage")?;
+    if flag != "--json"
+        || !matches!(
+            op,
+            "grant" | "expect" | "receipt" | "abandon" | "revoke" | "result"
+        )
+    {
+        return Err("usage");
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "input")?;
+    if bytes.len() > 4096 {
+        return Err("input");
+    }
+    let state = provider_origin::root().ok_or("store")?;
+    let config = crate::config::Config::load().map_err(|_| "owner")?;
+    let machine = crate::state::session_graph::caller_machine(&config).map_err(|_| "owner")?;
+    execute(&state, &machine, op, &bytes)
+}
+pub(super) fn run(args: &[OsString]) -> ExitCode {
+    if matches!(args,[flag] if flag=="--help"||flag=="-h") {
+        return super::author::print_output(HELP, true);
+    }
+    match command(args) {
+        Ok(value)
+            if value["status"] == "closed" && !matches!(args.first(),Some(v) if v=="receipt") =>
+        {
+            eprintln!("{value}");
+            ExitCode::FAILURE
+        }
+        Ok(value) => super::author::print_output(&value.to_string(), true),
+        Err(error) => {
+            eprintln!("{}", json!({"error":error}));
+            ExitCode::from(if error == "usage" { 2 } else { 1 })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

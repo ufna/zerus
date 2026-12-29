@@ -66,8 +66,9 @@ This proves only local data composition. A widget cannot run code,
 subscribe to raw events or launch an agent. The [process trial](../examples/relay/README.md) connects two private
 stores to the same host renderer. Its commands bind activation, surface,
 selection, exact view and revision. Code running in this trial has no
-native effect port from the UI. The next test requires a real admission
-and result path independent of an agent acting as a waiter.
+native effect port from the UI. The [owner inbox](provider-results.md)
+can receive a result without an agent acting as a waiter. A separate
+operator still holds admission authority for launch and dispatch.
 
 ## Ownership today
 
