@@ -242,12 +242,27 @@ fn confirmed_review_message() {
 #[test]
 #[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
 fn confirmed_relay_message() {
+    confirm_relay("approve");
+}
+
+#[test]
+#[ignore = "only tests/test_resident_service.py creates this private tmux fixture"]
+fn confirmed_snapshot() {
+    confirm_relay("snapshot");
+}
+
+fn confirm_relay(op: &str) {
     let (target, token) = fixture();
     let home = PathBuf::from(env::var_os("HOME").unwrap());
-    let super::Request::Approve { pin, review } =
-        serde_json::from_slice(&fs::read(home.join("resident-approve.json")).unwrap()).unwrap()
-    else {
-        panic!("expected relay approval");
+    let bytes = fs::read(home.join(format!("resident-{op}.json"))).unwrap();
+    let (pin, review, snapshot) = match serde_json::from_slice(&bytes).unwrap() {
+        super::Request::Approve { pin, review } if op == "approve" => (pin, review, None),
+        super::Request::Snapshot {
+            pin,
+            review,
+            document,
+        } if op == "snapshot" => (pin, review, Some(document)),
+        _ => panic!("expected the exact fixture operation"),
     };
     assert_eq!(review.target, target);
     assert_eq!(review.token, token);
@@ -294,7 +309,39 @@ fn confirmed_relay_message() {
     assert!(!s.following());
     assert_eq!(s.target, target);
     assert!(s.review().unwrap() == review);
-    confirm_delivery(&mut store, &s, review);
+    if let Some(document) = snapshot {
+        assert!(producer);
+        let expected = zerus_client_core::send::snapshot::Document::new(
+            concat!(
+                "Private snapshot DS-42\r\n",
+                "North 18 + South 42 = 60. Replace \"Total 59\" with \"Total 60\" in seats.txt.\n",
+                "Expected labels:\n\tСевер\t18\n\tЮг\t42\n",
+                "Keep the existing order and spelling. Update only the total, then check the diff. ",
+                "Reference: seats\\totals.\n"
+            ).into()
+        ).unwrap();
+        assert_eq!(document.text, expected.text);
+        assert_eq!(document.sha256, expected.sha256);
+        super::snapshot::send_with_confirmation(
+            &mut store,
+            &s,
+            review,
+            document,
+            || Ok(()),
+            |_, admitted| {
+                // Save the real admitted image for the interrupted settlement trial.
+                fs::write(
+                    home.join("resident-admitted.json"),
+                    serde_json::to_vec(admitted).unwrap(),
+                )
+                .unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+    } else {
+        confirm_delivery(&mut store, &s, review);
+    }
 }
 
 fn confirm_delivery(store: &mut super::Store, s: &super::Entry, review: super::Review) {

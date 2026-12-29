@@ -13,12 +13,15 @@ use uuid::Uuid;
 pub(super) struct Binding {
     pub(super) launch: String,
     message_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) snapshot: Option<super::snapshot::Proof>,
 }
 
 impl Binding {
     pub(super) fn new(launch: String, text: &str) -> Self {
         Self {
             launch,
+            snapshot: None,
             message_sha256: format!("{:x}", Sha256::digest(text)),
         }
     }

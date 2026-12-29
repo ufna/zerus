@@ -73,5 +73,5 @@ pub(super) fn admit(
     }
     // Let the supervisor reconcile the original receipt under the same
     // generation lease. It never has authority to submit another Escape.
-    deliver(store, s, review, confirm, |_, _| Ok(()))
+    deliver(store, s, review, None, confirm, |_, _| Ok(()))
 }

@@ -141,7 +141,8 @@ reverting to an older reader.
 [Revision desk](../examples/revision-desk) asks the first participant for
 a review, the second for changes and the first for a final check. The
 module decides which action to offer after each answer. It never sees the
-review comments. Share feedback with the producer separately.
+review comments. Share them directly or [add a text snapshot](#send-a-text-snapshot)
+to the reviewed request.
 
 1. Discover `secondary` in `hgs extension resident --describe`. Keep the
    primary `target`. In addition to the three grants above, set
@@ -175,6 +176,48 @@ review comments. Share feedback with the producer separately.
 This grant cannot be combined with start, follow, worktree or interrupt.
 Retire installations using it before downgrading. Older binaries may
 refuse a registry containing unknown fields.
+
+## Send a text snapshot
+
+A person can include a short document in a pending message. For example,
+the reviewer can record a discrepancy in a text file. The person chooses
+that file when sending the request for changes to the producer. This works
+with one recipient or with two, without a shared folder or Git repository.
+
+1. Check `snapshot` and `supported` in `hgs extension resident --describe`.
+   Add `"session.send.text.review/1":true` to the installation grants.
+   This option requires `session.reply/1` and its prerequisites. Existing
+   installations keep their permissions. Retire the preview installation
+   before downgrading to a reader that does not understand these fields.
+2. Propose a normal send. The guest supplies no file, path, digest or
+   extra intent fields. The desktop and CLI list show `snapshot:true`
+   on eligible services. The ordinary send still works without a file.
+3. Choose **Send with text file…**. Select one nonempty local regular
+   UTF-8 file of up to 1,024 bytes. Avoid links, invisible formatting,
+   terminal controls and a byte order mark. The picker rejects empty
+   or whitespace-only content. The native reader requires Linux
+   `openat2` with `RESOLVE_NO_SYMLINKS` and access to `/proc/self/fd`.
+   Review the recipient, message, contents and SHA-256. Open **Details**
+   to check the exact JSON-quoted text before sending. Newlines and tabs are
+   escaped to keep the terminal input on one line. The digest covers
+   the original bytes, including line endings. A changed or replaced
+   source at the final file check requires a fresh selection. The writer
+   uses only the approved copy. Cancel leaves the proposal available.
+4. An accepted send carries `last.snapshotSha256` while it is the latest
+   receipt. The service journal binds the original proposal, the document
+   digest and the complete delivery digest. After interruption the host
+   can settle the reserved send against the original terminal receipt.
+   A missing or inconsistent receipt after uncertain delivery never
+   causes a resend. Inspect the recipient session if the outcome is unknown.
+
+**Data sharing.** The text becomes part of the selected agent's input,
+including its normal receipt and session history. Its configured provider
+may receive it. Review documents for sensitive data and untrusted
+instructions. The file name and path are omitted. The guest still sees
+only its ordinary delivery outcome and numeric reply. It cannot browse
+files, read the selected bytes or tell whether the person added a copy.
+A receipt identifies what Zerus submitted. It cannot establish that the
+recipient followed the instructions or reviewed a particular Git commit.
 
 ## Propose a blank session
 

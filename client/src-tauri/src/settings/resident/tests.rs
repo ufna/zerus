@@ -1,5 +1,14 @@
 use super::*;
 
+// All legacy actions must remain independent of native file selection.
+fn execute(
+    request: Request,
+    exchange: impl FnMut(Value) -> Result<Reply>,
+    confirm: impl FnOnce(&Entry, Review<'_>) -> Result<bool>,
+) -> Result<Reply> {
+    execute_with_picker(request, exchange, || panic!("unexpected picker"), confirm)
+}
+
 const TOKEN: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const OTHER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab";
 const MESSAGE: &str = "Run 50% of <this> %s %1 %n";
@@ -1442,6 +1451,253 @@ fn dual(recipient: &str) -> Value {
         "{MESSAGE} Reply using hgs extension resident reply {TOKEN} CODE"
     ));
     source
+}
+
+fn snapshot_request() -> Request {
+    serde_json::from_value(json!({"op":"snapshot","pin":pin(),"token":TOKEN})).unwrap()
+}
+
+#[test]
+fn snapshots_cannot_take_a_path_body_destination_or_authority_from_the_webview() {
+    for (field, value) in [
+        ("pin", json!([TOKEN, 4])),
+        ("path", json!("/tmp/unreviewed.txt")),
+        ("text", json!("unreviewed")),
+        (
+            "document",
+            json!({"text":"unreviewed","sha256":"a".repeat(64)}),
+        ),
+        ("recipient", json!("secondary")),
+        ("review", json!({})),
+        ("confirmed", json!(true)),
+    ] {
+        let mut req = json!({"op":"snapshot","pin":pin(),"token":TOKEN});
+        req[field] = value;
+        assert!(serde_json::from_value::<Request>(req).is_err());
+    }
+
+    let mut source = dual("secondary");
+    for bad in [Value::Null, json!(false), json!("yes")] {
+        source["snapshot"] = bad;
+        assert!(list(&source).is_err());
+    }
+    let mut ungranted = entry();
+    ungranted["snapshot"] = json!(true);
+    assert!(list(&ungranted).is_err());
+    source["snapshot"] = json!(true);
+    let digest = "a".repeat(64);
+    source["last"] =
+        json!({"outcome":"accepted","token":OTHER,"recipient":"primary","snapshotSha256":digest});
+    assert_eq!(json!(list(&source).unwrap())["entries"][0], source);
+    for bad in [
+        json!("A".repeat(64)),
+        json!("b".repeat(63)),
+        json!(1),
+        Value::Null,
+    ] {
+        let mut invalid = source.clone();
+        invalid["last"]["snapshotSha256"] = bad;
+        assert!(list(&invalid).is_err());
+    }
+    for outcome in ["refused", "unknown"] {
+        let mut invalid = source.clone();
+        invalid["last"]["outcome"] = json!(outcome);
+        assert!(list(&invalid).is_err());
+    }
+    source.as_object_mut().unwrap().remove("snapshot");
+    assert!(list(&source).is_err());
+}
+
+#[test]
+fn snapshots_require_fresh_grants_and_idle_recipients_before_picking() {
+    for (field, value) in [
+        ("/admitted", json!(true)),
+        ("/pin/revision", json!(5)),
+        ("/pending/token", json!(OTHER)),
+        ("/status", json!("busy")),
+        ("/secondary/status", json!("offline")),
+    ] {
+        let mut source = dual("secondary");
+        source["snapshot"] = json!(true);
+        *source.pointer_mut(field).unwrap() = value;
+        if field == "/pending/token" {
+            source["pending"]["text"] = json!(format!(
+                "{MESSAGE} Reply using hgs extension resident reply {OTHER} CODE"
+            ));
+        }
+        let result = execute(snapshot_request(), |_| list(&source), |_, _| panic!());
+        assert_eq!(result.err(), Some("stale"));
+    }
+    for source in [entry(), dual("primary"), starter(), working()] {
+        let result = execute(snapshot_request(), |_| list(&source), |_, _| panic!());
+        assert_eq!(result.err(), Some("stale"));
+    }
+    let mut source = dual("primary");
+    source["snapshot"] = json!(true);
+    let result = execute_with_picker(
+        snapshot_request(),
+        |req| {
+            assert_eq!(req, json!({"op":"list"}));
+            list(&source)
+        },
+        || Err("cancelled"),
+        |_, _| panic!(),
+    );
+    assert_eq!(result.err(), Some("cancelled"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_snapshot_previews_the_literal_wire_body_and_only_the_chosen_recipient_once() {
+    use crate::native_text::render;
+    use zerus_client_core::send::snapshot::Document;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("never-disclose-me.txt");
+    let contents = "North 18\r\nSouth 42\nTotal 60\t100% <ok>";
+    std::fs::write(&path, contents).unwrap();
+    let document = Document::new(contents.to_string()).unwrap();
+
+    for role in ["primary", "secondary", "single"] {
+        let mut source = dual(role);
+        source["snapshot"] = json!(true);
+        if role == "single" {
+            source.as_object_mut().unwrap().remove("secondary");
+            source["pending"]
+                .as_object_mut()
+                .unwrap()
+                .remove("recipient");
+        }
+        let mut regular = Value::Null;
+        execute(
+            approval(),
+            |wire| {
+                regular = wire;
+                list(&source)
+            },
+            |_, review| Ok(matches!(review, Review::Send(_))),
+        )
+        .unwrap();
+        assert_eq!(regular["op"], "approve");
+        assert!(regular.get("document").is_none());
+        let mut calls = vec![];
+        let result = execute_with_picker(
+            snapshot_request(),
+            |wire| {
+                calls.push(wire);
+                if calls.len() == 1 {
+                    list(&source)
+                } else {
+                    Err("unknown")
+                }
+            },
+            || snapshot::Selection::read(path.clone()),
+            |service, review| {
+                let expected = document
+                    .message(source["pending"]["text"].as_str().unwrap())
+                    .unwrap();
+                assert!(
+                    matches!(review, Review::Snapshot(message, doc) if message == expected && doc.text == contents)
+                );
+                let body = dialog_body(service, review);
+                assert!(body.contains(&expected));
+                assert!(!body.contains("never-disclose-me"));
+                let target = if role == "secondary" {
+                    &source["secondary"]["target"]
+                } else {
+                    &source["target"]
+                };
+                let first = body
+                    .split(&render(&text!("Other session (no message)")))
+                    .next()
+                    .unwrap();
+                assert!(first.contains(&render(&text!("Recipient"))));
+                for field in ["name", "runId", "conversationId", "sessionId"] {
+                    assert!(first.contains(target[field].as_str().unwrap()));
+                }
+                Ok(true)
+            },
+        );
+        assert_eq!(result.err(), Some("unknown"));
+        assert_eq!(
+            calls,
+            [
+                json!({"op":"list"}),
+                json!({"op":"snapshot","pin":pin(),"review":regular["review"],"document":document})
+            ]
+        );
+        assert!(!json!(list(&source).unwrap())
+            .to_string()
+            .contains("Total 60"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn decline_or_a_replaced_or_changed_file_never_submits_a_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("note");
+    let mut source = dual("secondary");
+    source["snapshot"] = json!(true);
+    for change in ["decline", "replace", "edit", "remove"] {
+        std::fs::write(&path, "original").unwrap();
+        let result = execute_with_picker(
+            snapshot_request(),
+            |req| {
+                assert_eq!(req, json!({"op":"list"}));
+                list(&source)
+            },
+            || snapshot::Selection::read(path.clone()),
+            |_, _| {
+                match change {
+                    "decline" => return Ok(false),
+                    "replace" => {
+                        std::fs::rename(&path, temp.path().join("old")).unwrap();
+                        std::fs::write(&path, "original").unwrap();
+                    }
+                    "edit" => std::fs::write(&path, "modified").unwrap(),
+                    _ => std::fs::remove_file(&path).unwrap(),
+                }
+                Ok(true)
+            },
+        );
+        assert_eq!(
+            result.err(),
+            Some(if change == "decline" {
+                "cancelled"
+            } else {
+                "document"
+            })
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn snapshot_reader_accepts_only_small_regular_utf8_files_without_links() {
+    use std::os::unix::fs::symlink;
+    use zerus_client_core::send::snapshot::MAX_BYTES;
+    let dir = tempfile::tempdir().unwrap();
+    let read = |name| snapshot::Selection::read(dir.path().join(name));
+    let path = dir.path().join("note");
+    for bytes in [vec![], vec![0xff], vec![b'a', 0], vec![b'a'; MAX_BYTES + 1]] {
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(read("note").err(), Some("document"));
+    }
+    std::fs::write(&path, vec![b'a'; MAX_BYTES]).unwrap();
+    assert_eq!(
+        read("note").unwrap().recheck().unwrap().text.len(),
+        MAX_BYTES
+    );
+    symlink(&path, dir.path().join("link")).unwrap();
+    symlink(dir.path(), dir.path().join("parent")).unwrap();
+    assert!(std::process::Command::new("mkfifo")
+        .arg(dir.path().join("fifo"))
+        .status()
+        .unwrap()
+        .success());
+    for name in ["link", "parent/note", ".", "fifo", "/dev/null"] {
+        assert_eq!(read(name).err(), Some("document"));
+    }
 }
 
 #[test]

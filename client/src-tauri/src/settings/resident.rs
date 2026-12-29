@@ -13,6 +13,8 @@ use zerus_client_core::{
     text,
 };
 
+mod snapshot;
+
 static WORK: Semaphore = Semaphore::const_new(1);
 const UNAVAILABLE: &str = "unavailable";
 const SEARCH_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -35,6 +37,11 @@ pub(crate) enum Request {
         pin: Pin,
     },
     Approve {
+        pin: Pin,
+        token: String,
+    },
+    Snapshot {
+        #[serde(deserialize_with = "object")]
         pin: Pin,
         token: String,
     },
@@ -104,6 +111,12 @@ struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     reply: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "only_true",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    snapshot: bool,
     #[serde(
         rename = "replyCode",
         default,
@@ -407,6 +420,13 @@ struct Receipt {
     token: String,
     outcome: String,
     #[serde(
+        rename = "snapshotSha256",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    snapshot_sha256: Option<String>,
+    #[serde(
         default,
         deserialize_with = "recipient",
         skip_serializing_if = "Option::is_none"
@@ -525,6 +545,12 @@ impl Receipt {
         uuid(&self.token)
             && matches!(self.outcome.as_str(), "accepted" | "refused" | "unknown")
             && self.start != Some(false)
+            && self.snapshot_sha256.as_deref().is_none_or(|digest| {
+                self.start.is_none()
+                    && self.interrupt.is_none()
+                    && self.outcome == "accepted"
+                    && sha256(digest)
+            })
             && self
                 .interrupt
                 .as_deref()
@@ -623,6 +649,13 @@ impl Follow {
     }
 }
 
+fn sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
 impl Entry {
     fn valid_reply(&self) -> bool {
         let dual = self.secondary.is_some();
@@ -638,7 +671,7 @@ impl Entry {
             return false;
         }
         let Some(granted) = self.reply else {
-            return !dual && self.reply_code.is_none();
+            return !dual && !self.snapshot && self.reply_code.is_none();
         };
         granted
             && self.follow.is_none()
@@ -667,6 +700,18 @@ impl Entry {
 
     fn secondary_target(&self) -> Option<&Target> {
         self.secondary.as_ref().map(|item| &item.target)
+    }
+
+    // Display the actual destination first. Preserve primary/secondary
+    // order on the wire, where the CLI rechecks both identities and the slot.
+    fn review_targets(&self, sending: bool) -> (&Target, Option<&Target>) {
+        match (
+            self.secondary_target(),
+            self.pending.as_ref().and_then(|p| p.recipient),
+        ) {
+            (Some(second), Some(Recipient::Secondary)) if sending => (second, Some(&self.target)),
+            (second, _) => (&self.target, second),
+        }
     }
 
     fn valid_scope(&self) -> bool {
@@ -716,11 +761,7 @@ impl Entry {
         let mut actions = std::collections::BTreeSet::new();
         self.pin.valid()
             && package_id(&self.id)
-            && self.sha256.len() == 64
-            && self
-                .sha256
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            && sha256(&self.sha256)
             && target.valid()
             && matches!(
                 self.status.as_str(),
@@ -743,6 +784,7 @@ impl Entry {
             })
             && self.last.as_ref().is_none_or(|r| {
                 r.valid()
+                    && (r.snapshot_sha256.is_none() || self.snapshot)
                     && (r.interrupt.is_none()
                         || (self.follow.is_none() && target.name.starts_with("codex/")))
             })
@@ -781,6 +823,7 @@ fn reply(bytes: &[u8]) -> Result<Reply> {
 enum Review<'a> {
     Revoke,
     Send(&'a str),
+    Snapshot(&'a str, &'a zerus_client_core::send::snapshot::Document),
     Start(&'a Start, &'a str),
     Interrupt {
         marker: &'a str,
@@ -790,9 +833,10 @@ enum Review<'a> {
     Follow(&'a Target),
 }
 
-fn execute(
+fn execute_with_picker(
     request: Request,
     mut exchange: impl FnMut(Value) -> Result<Reply>,
+    pick: impl FnOnce() -> Result<snapshot::Selection>,
     confirm: impl FnOnce(&Entry, Review<'_>) -> Result<bool>,
 ) -> Result<Reply> {
     let (pin, requested) = match request {
@@ -806,6 +850,9 @@ fn execute(
         Request::Revoke { pin } if pin.valid() => (pin, None),
         Request::Approve { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "approve")))
+        }
+        Request::Snapshot { pin, token } if pin.valid() && uuid(&token) => {
+            (pin, Some((token, "snapshot")))
         }
         Request::Start { pin, token } if pin.valid() && uuid(&token) => {
             (pin, Some((token, "start")))
@@ -845,6 +892,7 @@ fn execute(
                     && e.target == entry.target
                     && e.secondary_target() == entry.secondary_target()
                     && e.reply == entry.reply
+                    && e.snapshot == entry.snapshot
                     && e.watch_targets().eq(entry.watch_targets())
             })
             .ok_or("stale")?;
@@ -893,6 +941,8 @@ fn execute(
     {
         return Err("invalid");
     }
+    let mut selection = None;
+    let wire;
     let action = match (
         op,
         entry.status.as_str(),
@@ -900,7 +950,7 @@ fn execute(
         proposal.interrupt.as_deref(),
     ) {
         ("start", "idle", Some(start), None) => Review::Start(start, &proposal.text),
-        ("approve", "idle", None, None)
+        ("approve" | "snapshot", "idle", None, None)
             if entry
                 .secondary
                 .as_ref()
@@ -911,7 +961,19 @@ fn execute(
                     .flatten()
                     .all(|item| matches!(item.status.as_str(), "idle" | "busy")) =>
         {
-            Review::Send(&proposal.text)
+            if op == "snapshot" {
+                if !entry.snapshot {
+                    return Err("stale");
+                }
+                let selected = selection.insert(pick()?);
+                wire = selected
+                    .document
+                    .message(&proposal.text)
+                    .ok_or("document")?;
+                Review::Snapshot(&wire, &selected.document)
+            } else {
+                Review::Send(&proposal.text)
+            }
         }
         ("interrupt", "busy", None, Some(marker)) => Review::Interrupt {
             marker,
@@ -945,15 +1007,19 @@ fn execute(
     if entry.reply == Some(true) {
         review["reply"] = json!(true);
     }
-    exchange(json!({"op":op,"pin":entry.pin,"review":review}))
+    let mut command = json!({"op":op,"pin":entry.pin,"review":review});
+    if let Some(selected) = selection {
+        command["document"] = json!(selected.recheck()?);
+    }
+    exchange(command)
 }
 
 fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
     use crate::native_text::render;
+    let sending = matches!(review, Review::Send(_) | Review::Snapshot(..));
     let source = if matches!(review, Review::Start(..) | Review::Follow(_)) {
         text!("Source session")
-    } else if (entry.watch.is_some() || entry.reply.is_some()) && matches!(review, Review::Send(_))
-    {
+    } else if (entry.watch.is_some() || entry.reply.is_some()) && sending {
         text!("Recipient")
     } else {
         text!("Session")
@@ -976,16 +1042,7 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
             ),
         ]
     };
-    // Display the actual destination first. Preserve primary/secondary
-    // order on the wire, where the CLI rechecks both identities and the slot.
-    let sending = matches!(review, Review::Send(_));
-    let (selected, other) = match (
-        entry.secondary_target(),
-        entry.pending.as_ref().and_then(|p| p.recipient),
-    ) {
-        (Some(second), Some(Recipient::Secondary)) if sending => (second, Some(&entry.target)),
-        (second, _) => (&entry.target, second),
-    };
+    let (selected, other) = entry.review_targets(sending);
     lines.extend(target_lines(render(&source), selected));
     if let Some(other) = other {
         let label = if sending {
@@ -1050,7 +1107,7 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
                 purpose.to_owned(),
             ]);
         }
-        Review::Send(message) => {
+        Review::Send(message) | Review::Snapshot(message, _) => {
             if entry.reply == Some(true) {
                 lines.extend([String::new(), render(&text!("The recipient can return one numeric code to this extension. No conversation text is shared."))]);
             }
@@ -1075,8 +1132,13 @@ fn dialog_body(entry: &Entry, review: Review<'_>) -> String {
         }
         Review::Revoke => {}
     }
-    // rfd's GTK backend passes secondary text to GTK as a format string.
-    lines.join("\n").replace('%', "%%")
+    // The GTK text view takes literal text. Only rfd passes it as a format string.
+    let body = lines.join("\n");
+    if matches!(review, Review::Snapshot(..)) {
+        body
+    } else {
+        body.replace('%', "%%")
+    }
 }
 
 fn confirm(app: &tauri::AppHandle, entry: &Entry, review: Review<'_>) -> Result<bool> {
@@ -1096,6 +1158,9 @@ fn confirm(app: &tauri::AppHandle, entry: &Entry, review: Review<'_>) -> Result<
             },
         ),
         Review::Send(_) => (text!("Send message"), text!("Send")),
+        Review::Snapshot(_, doc) => {
+            return snapshot::confirm(app, entry, doc, dialog_body(entry, review))
+        }
         Review::Interrupt { .. } => (text!("Interrupt this turn?"), text!("Interrupt turn")),
         Review::Revoke => (text!("Revoke"), text!("Revoke")),
     };
@@ -1195,7 +1260,7 @@ fn invocation(request: &Value) -> Result<Invocation> {
 fn exchange(program: &Path, env: &[(&str, &str)], request: Value) -> Result<Reply> {
     let failure = if matches!(
         request["op"].as_str(),
-        Some("approve" | "start" | "follow" | "interrupt")
+        Some("approve" | "snapshot" | "start" | "follow" | "interrupt")
     ) {
         "unknown"
     } else {
@@ -1252,9 +1317,15 @@ pub(crate) async fn extension_resident(
         // Match the Linux preview's desktop admission. No PATH lookup or
         // fallback to another installation between reading and confirming.
         let program = Path::new(home).join(".local/bin/hgs");
-        execute(
+        execute_with_picker(
             request,
             |req| exchange(&program, &env, req),
+            || {
+                if !send_allowed(&app, &program) {
+                    return Err("stale");
+                }
+                snapshot::pick(&app)
+            },
             |entry, review| {
                 guarded_confirmation(
                     review,

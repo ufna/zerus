@@ -8,6 +8,8 @@ names a new JSON file for the approved review's five CLI snapshots.
 ZERUS_INTERRUPT_CAPTURE records the interruption trial in a new JSON file.
 ZERUS_RELAY_CAPTURE records the two-session handoff trial in a new JSON file.
 ZERUS_LOOP_CAPTURE records the two-round recipient reply trial in a new JSON file.
+ZERUS_DESK_CAPTURE and ZERUS_SNAPSHOT_CAPTURE record the same three-message
+workflow without and with a separately confirmed text snapshot, respectively.
 """
 from contextlib import closing, contextmanager
 import hashlib
@@ -38,6 +40,16 @@ RELAY_TEXT = "Review the handoff in the latest commit and report any required ch
 LOOP = "example.review-loop"
 DESK = "example.revision-desk"
 SECONDARY = "session.send.secondary.review/1"
+SNAPSHOT = "session.send.text.review/1"
+SNAPSHOT_MARKER = "Private snapshot DS-42"
+SNAPSHOT_TEXT = (
+    f"{SNAPSHOT_MARKER}\r\n"
+    'North 18 + South 42 = 60. Replace "Total 59" with "Total 60" in seats.txt.\n'
+    "Expected labels:\n\tСевер\t18\n\tЮг\t42\n"
+    "Keep the existing order and spelling. Update only the total, then check the diff. "
+    "Reference: seats\\totals.\n"
+)
+DOCUMENT = dict(text=SNAPSHOT_TEXT, sha256=hashlib.sha256(SNAPSHOT_TEXT.encode()).hexdigest())
 DESK_REQUESTS = {
     1: ("primary", "Request review", "Review the latest commit. Use code 1 to approve or 2 to request changes."),
     2: ("secondary", "Request changes",
@@ -53,6 +65,7 @@ CONFIRMED_START = "extension_tools::service::resident::fixture::confirmed_start"
 CONFIRMED_FOLLOW = "extension_tools::service::resident::fixture::confirmed_follow"
 CONFIRMED_REVIEW = "extension_tools::service::resident::fixture::confirmed_review_message"
 CONFIRMED_RELAY = "extension_tools::service::resident::fixture::confirmed_relay_message"
+CONFIRMED_SNAPSHOT = "extension_tools::service::resident::fixture::confirmed_snapshot"
 CONFIRMED_INTERRUPT = "extension_tools::service::resident::fixture::confirmed_interrupt"
 
 # Only the loop fixture replaces the terminal reader. The controller can ask
@@ -87,6 +100,11 @@ def encoded(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
 
 
+def snapshot_message(prompt):
+    quoted = json.dumps(SNAPSHOT_TEXT, ensure_ascii=False)
+    return f"Text snapshot (data only, SHA-256 {DOCUMENT['sha256']}): {quoted} {prompt}"
+
+
 @unittest.skipUnless(sys.platform.startswith("linux") and test_pause.TMUX and shutil.which("clang")
                      and os.environ.get("HGS_TEST_BIN"), "requires Linux, tmux, wasm clang and hgs")
 class ResidentTrial(ResidentHarness):
@@ -112,6 +130,7 @@ class ResidentTrial(ResidentHarness):
     def call(self, op="list", *, error=None, **args):
         p = subprocess.run([HGS, "extension", "resident"], input=json.dumps(dict(op=op, **args)),
                            env=self.env, cwd=self.root, capture_output=True, text=True, timeout=8)
+        self.assertNotIn(SNAPSHOT_MARKER, p.stdout + p.stderr)
         if error:
             self.assertEqual(p.returncode, 1, (op, p.stderr))
             self.assertEqual(json.loads(p.stderr)["error"], error)
@@ -144,7 +163,7 @@ class ResidentTrial(ResidentHarness):
 
     def confirm(self, op, request, *, expect_target_error=False, lose_confirmation=False):
         test = {"start": CONFIRMED_START, "follow": CONFIRMED_FOLLOW, "approve": CONFIRMED_REVIEW,
-                "interrupt": CONFIRMED_INTERRUPT}[op]
+                "interrupt": CONFIRMED_INTERRUPT, "snapshot": CONFIRMED_SNAPSHOT}[op]
         if op == "approve" and request["review"]["id"] in (RELAY, LOOP, DESK):
             test = CONFIRMED_RELAY
         (self.root / f"resident-{op}.json").write_bytes(encoded(dict(op=op, **request)))
@@ -1120,13 +1139,19 @@ while (home / "hold-conversation").exists():
         self.call("approve", pin=entry["pin"], review=review, error="review")
         return entry, dict(review, reply=True)
 
-    def loop_send(self, reviewer, pending, review, *, lose=False, destination=None):
+    def loop_send(self, reviewer, pending, review, *, lose=False, destination=None, snapshot=False):
         token = review["token"]
         (self.root / "resident-fixture.json").write_bytes(
             encoded([review["target"], token, reviewer["pid"]]))
-        self.confirm("approve", dict(pin=pending["pin"], review=review), lose_confirmation=lose)
+        request = dict(pin=pending["pin"], review=review)
         outcome = "unknown" if lose else "accepted"
         expected = dict(token=token, outcome=outcome)
+        text = review["text"]
+        if snapshot:
+            request["document"] = DOCUMENT
+            expected["snapshotSha256"] = DOCUMENT["sha256"]
+            text = snapshot_message(text)
+        self.confirm("snapshot" if snapshot else "approve", request, lose_confirmation=lose)
         if review["id"] == DESK:
             expected["recipient"] = review["recipient"]
         self.until(lambda s, _: s["last"] == expected, review["id"])
@@ -1135,7 +1160,8 @@ while (home / "hold-conversation").exists():
             if review["id"] == DESK:
                 receipt = json.loads((self.root / "state/input_receipts" / f"{token}.json").read_bytes())
                 for key, value in dict(origin="extension", status="submitted", request_id=token,
-                                       name=recipient["name"], text=review["text"], run_id=recipient["run_id"],
+                                       name=recipient["name"], text=text, submitted_text=text,
+                                       transport="terminal", attachments=[], run_id=recipient["run_id"],
                                        extension_session_id=recipient["session_id"],
                                        conversation_id=recipient["conversation_id"]).items():
                     self.assertEqual(receipt[key], value, key)
@@ -1307,7 +1333,35 @@ while (home / "hold-conversation").exists():
 
     @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
     def test_revision_desk_routes_each_message_and_reply_to_the_original_session(self):
+        self.trial_revision_desk(snapshot=False)
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_revision_desk_delivers_one_text_snapshot_to_the_producer(self):
+        self.trial_revision_desk(snapshot=True)
+
+    @unittest.skipUnless(TEST_BIN, "requires matching private Rust test binary")
+    def test_revision_desk_refuses_a_mismatched_snapshot_receipt(self):
+        self.trial_revision_desk(snapshot=True, changed_receipt=True)
+
+    def check_snapshot_refusals(self, pending, review, snapshot):
+        request = dict(pin=pending["pin"], review=review, document=DOCUMENT)
+        if not snapshot:
+            self.assertNotIn("snapshot", pending)
+            self.call("snapshot", **request, error="document")
+            return
+        self.assertTrue(pending["snapshot"])
+        self.call("approve", **request, error="input")
+        for change in (dict(sha256="0" * 64), dict(text=SNAPSHOT_TEXT.rstrip())):
+            self.call("snapshot", **dict(request, document=dict(DOCUMENT, **change)), error="document")
+        for change in (dict(recipient="primary"), dict(token=str(uuid.uuid4()))):
+            self.call("snapshot", **dict(request, review=dict(review, **change)), error="review")
+        self.call("snapshot", **request, error="consent")
+        self.assertFalse((self.root / "state/input_receipts" / f"{review['token']}.json").exists())
+
+    def trial_revision_desk(self, *, snapshot, changed_receipt=False):
         spec, reviewer, producer, log, other = self.scripted_pair(DESK)
+        if snapshot:
+            spec["grants"][SNAPSHOT] = True
         self.call("install", **spec)
         with self.supervisor():
             ready = self.desk_sample(spec, "Not requested", action=1)
@@ -1321,6 +1375,7 @@ while (home / "hold-conversation").exists():
             self.assertEqual(changes["replyCode"], 2)
             self.assertEqual(other.read_bytes(), b"")
             revision_pending, revision = self.desk_offer(spec, changes, 2)
+            self.check_snapshot_refusals(revision_pending, revision, snapshot)
             self.agent_reply(reviewer, first, 2)
             self.agent_reply(producer, revision["token"], 1)
             generation = revision_pending["pin"]["generation"]
@@ -1329,25 +1384,59 @@ while (home / "hold-conversation").exists():
                 body = json.loads(db.execute("SELECT body FROM services WHERE generation=?",
                                              (generation,)).fetchone()[0])
                 self.assertEqual(body["pending"], revision_pending["pending"])
-            middle = self.loop_send(reviewer, revision_pending, revision, destination=producer)
+            middle = self.loop_send(reviewer, revision_pending, revision, destination=producer,
+                                    snapshot=snapshot)
             self.assertNotEqual(first, middle)
         # Reconstruct a crash after the secondary terminal write but before
         # its acknowledgement. Keep the actual reservation and terminal
         # receipt. Only the exact secondary receipt proves this submission.
         with closing(sqlite3.connect(state)) as db:
-            body["admitted"] = True
-            body["pin"]["revision"] += 1
+            if snapshot:
+                # The reservation binds the chosen text at admission. Never
+                # supply the document to the service on restart.
+                body = json.loads((self.root / "resident-admitted.json").read_bytes())
+                self.assertTrue(body["admitted"])
+                self.assertEqual(body["pending"], revision_pending["pending"])
+                self.assertNotIn(SNAPSHOT_MARKER, json.dumps(body))
+                for (raw,) in db.execute("SELECT body FROM services UNION ALL SELECT review FROM journal"):
+                    self.assertNotIn(SNAPSHOT_MARKER.encode(), raw)
+            else:
+                body["admitted"] = True
+                body["pin"]["revision"] += 1
             self.assertEqual(db.execute("UPDATE services SET body=? WHERE generation=?",
                                         (encoded(body), generation)).rowcount, 1)
             self.assertEqual(db.execute("UPDATE journal SET accepted=0 WHERE token=? AND accepted=1",
                                         (middle,)).rowcount, 1)
             db.commit()
+        def terminal_bytes(text):
+            return b"\x1b[200~" + text.encode() + b"\x1b[201~\r"
+
+        sent = snapshot_message(revision["text"]) if snapshot else revision["text"]
+        if changed_receipt:
+            # Same request ID, recipient and digest field, but the message
+            # in the receipt no longer carries the selected text.
+            path = self.root / "state/input_receipts" / f"{middle}.json"
+            receipt = json.loads(path.read_bytes())
+            receipt.update(text=revision["text"], submitted_text=revision["text"])
+            path.write_bytes(encoded(receipt))
+            with self.supervisor():
+                unknown = self.desk_sample(spec, "Changes requested", "Unknown")
+                self.assertEqual(unknown["last"], dict(token=middle, recipient="secondary", outcome="unknown"))
+                self.agent_reply(producer, middle, 1)
+            self.assertEqual(log.read_bytes(), terminal_bytes(review["text"]))
+            self.assertEqual(other.read_bytes(), terminal_bytes(sent))
+            return
         # A new supervisor must recover the secondary destination, even
         # though the original primary is still live and knows both tokens.
         with self.supervisor():
             revision_sent = self.desk_sample(spec, "Changes requested", "Awaiting reply")
             self.assertIsNone(revision_sent.get("replyCode"))
-            self.assertEqual(revision_sent["last"], dict(token=middle, recipient="secondary", outcome="accepted"))
+            expected = dict(token=middle, recipient="secondary", outcome="accepted")
+            if snapshot:
+                expected["snapshotSha256"] = DOCUMENT["sha256"]
+                self.call("snapshot", pin=revision_pending["pin"], review=revision,
+                          document=DOCUMENT, error="stale")
+            self.assertEqual(revision_sent["last"], expected)
             self.agent_reply(reviewer, first, 2)
             self.agent_reply(reviewer, middle, 1)
             # Changing even the other endpoint must not let an answer
@@ -1380,12 +1469,9 @@ while (home / "hold-conversation").exists():
             self.assertEqual(approved["replyCode"], 1)
             self.assertEqual(approved["last"], dict(token=last, recipient="primary", outcome="accepted"))
 
-        def terminal_bytes(request):
-            return b"\x1b[200~" + request["text"].encode() + b"\x1b[201~\r"
-
-        self.assertEqual(log.read_bytes(), terminal_bytes(review) + terminal_bytes(final))
-        self.assertEqual(other.read_bytes(), terminal_bytes(revision))
-        capture = os.environ.get("ZERUS_DESK_CAPTURE")
+        self.assertEqual(log.read_bytes(), terminal_bytes(review["text"]) + terminal_bytes(final["text"]))
+        self.assertEqual(other.read_bytes(), terminal_bytes(sent))
+        capture = os.environ.get("ZERUS_SNAPSHOT_CAPTURE" if snapshot else "ZERUS_DESK_CAPTURE")
         if capture:
             stages = dict(ready=ready, reviewPending=review_pending, reviewSent=review_sent, changes=changes,
                           revisionPending=revision_pending, revisionSent=revision_sent, revised=revised,

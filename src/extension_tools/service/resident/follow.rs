@@ -100,6 +100,7 @@ impl Link {
                     && distinct(source, &s.target)
                     && creation.start
                     && creation.recipient.is_none()
+                    && creation.snapshot_sha256.is_none()
                     && creation.interrupt.is_none()
                     && creation.outcome == Outcome::Accepted
                     && creation.session.as_ref() == Some(&s.target.name)
@@ -300,6 +301,7 @@ fn transfer(
     next.turn = None;
     next.spent_turn = None;
     next.grants = Grants {
+        snapshot: false,
         secondary: None,
         reply: false,
         watch: None,

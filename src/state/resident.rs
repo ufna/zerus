@@ -87,10 +87,29 @@ impl Target {
     }
 
     fn request(&self, token: Uuid, text: &str) -> Option<Vec<u8>> {
+        self.delivery_request(token, text, None)
+    }
+
+    fn delivery_request(
+        &self,
+        token: Uuid,
+        text: &str,
+        delivery_sha256: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        // Only a native admission for the entire snapshot message can
+        // exceed the ordinary 512-byte prompt limit.
+        if let Some(expected) = delivery_sha256 {
+            if text.len() > zerus_client_core::send::snapshot::MAX_MESSAGE_BYTES
+                || format!("{:x}", Sha256::digest(text)) != expected
+            {
+                return None;
+            }
+        } else if text.len() > 512 {
+            return None;
+        }
         if !self.valid()
             || token.is_nil()
             || text.is_empty()
-            || text.len() > 512
             || text.trim() != text
             || text.chars().any(char::is_control)
             || zerus_client_core::send::is_terminal_command(text)
@@ -288,7 +307,9 @@ pub(crate) fn submit(
     token: Uuid,
     text: &str,
 ) -> Result<(), SendFailure> {
-    let request = target.request(token, text).ok_or(SendFailure::NotOffered)?;
+    let request = target
+        .delivery_request(token, text, permit.delivery_sha256())
+        .ok_or(SendFailure::NotOffered)?;
     let approved = Approved {
         permit,
         target,
@@ -306,7 +327,7 @@ pub(crate) fn submit(
         storage::in_id_layout(&record),
     );
     input::submit_resident(&approved, &record)?;
-    submitted(target, token, text)
+    confirmed(target, token, Some(text), permit.delivery_sha256())
         .then_some(())
         .ok_or(SendFailure::Unknown)
 }
@@ -314,15 +335,34 @@ pub(crate) fn submit(
 /// A positive match is a terminal submission, not a model response. Missing,
 /// malformed, pending or foreign receipts can never authorize another send.
 pub(crate) fn submitted(target: &Target, token: Uuid, text: &str) -> bool {
-    let Some(request) = target.request(token, text) else {
-        return false;
-    };
+    confirmed(target, token, Some(text), None)
+}
+
+pub(crate) fn submitted_snapshot(target: &Target, token: Uuid, digest: &str) -> bool {
+    confirmed(target, token, None, Some(digest))
+}
+
+fn confirmed(target: &Target, token: Uuid, expected: Option<&str>, digest: Option<&str>) -> bool {
     let path = storage::root()
         .join("input_receipts")
         .join(format!("{token}.json"));
     let Some(receipt) = private_bytes(&path, 256 << 10)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
     else {
+        return false;
+    };
+    // On recovery, reconstruct the original request from receipt bytes
+    // only after checking the exact delivery hash in the reservation.
+    let Some(text) = receipt["text"].as_str() else {
+        return false;
+    };
+    if expected.is_some_and(|s| s != text) {
+        return false;
+    }
+    let Some(request) = (match digest {
+        Some(_) => target.delivery_request(token, text, digest),
+        None => target.request(token, text),
+    }) else {
         return false;
     };
     let input = Input {
@@ -336,7 +376,6 @@ pub(crate) fn submitted(target: &Target, token: Uuid, text: &str) -> bool {
         && receipt["extension_session_id"] == target.session_id
         && receipt["delivery"].is_null()
         && receipt["transport"] == "terminal"
-        && receipt["text"] == text
         && receipt["submitted_text"] == text
         && receipt["attachments"].as_array().is_some_and(Vec::is_empty)
 }
@@ -622,6 +661,36 @@ mod tests {
             write(&path, &receipt);
             assert!(submitted(&target, token, text));
             assert!(!submitted(&target, token, "Changed"));
+            // An internally consistent terminal receipt for a different
+            // file and the very same UUID cannot settle the reservation.
+            let wire = |c: &str| {
+                zerus_client_core::send::snapshot::Document::new(c.repeat(900))
+                    .unwrap()
+                    .message(text)
+                    .unwrap()
+            };
+            let original = format!("{:x}", Sha256::digest(wire("x")));
+            for content in ["x", "y"] {
+                let message = wire(content);
+                let digest = format!("{:x}", Sha256::digest(&message));
+                assert!(target.request(token, &message).is_none());
+                let bytes = target
+                    .delivery_request(token, &message, Some(&digest))
+                    .unwrap();
+                let mut other = receipt.clone();
+                other["text"] = json!(message);
+                other["submitted_text"] = json!(message);
+                other["digest"] = json!(format!("{:x}", Sha256::digest(bytes)));
+                write(&path, &other);
+                assert!(submitted_snapshot(&target, token, &digest));
+                assert_eq!(
+                    submitted_snapshot(&target, token, &original),
+                    content == "x"
+                );
+                other["attachments"] = json!([{"name":"unreviewed"}]);
+                write(&path, &other);
+                assert!(!submitted_snapshot(&target, token, &digest));
+            }
             for (key, value) in [
                 ("origin", Value::Null),
                 ("sender", json!({"session_id":"other"})),

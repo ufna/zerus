@@ -26,6 +26,11 @@ Use the [resident services preview](../../docs/resident-services.md)
 with the background service running. Check for `supported: true` and
 the `secondary` grant in `hgs extension resident --describe`.
 
+To include a short file with a reviewed send, check `snapshot.grant`
+in the same description and add `"session.send.text.review/1":true,`
+before `"session.reply/1"` in the install command below. The same
+compiled guest works with either set of grants.
+
 Set `REVIEWER` and `PRODUCER` to distinct local Codex sessions with
 established conversations. Use disposable work, verify both sessions can
 access the intended commit and make sure both can run the installed
@@ -65,7 +70,12 @@ command with its own UUID and replaces `CODE` with the number in the table.
 An idle session can still owe a reply. A reply alone never sends another
 message.
 
-**Share the feedback yourself** before choosing **Request changes**.
+When requesting changes, share the comments directly or use
+**Send with text file…** if you granted that option. For example, save
+`North 18 plus South 42 gives 60. Fix the total in seats.txt.` to a
+local text file. Check the recipient, quoted contents and digest in the
+[native confirmation](../../docs/resident-services.md#send-a-text-snapshot).
+The copy becomes part of the producer's session input.
 The guest sees status bytes and numeric replies only. It cannot copy
 review comments, inspect files, pin commits or verify that the producer
 made a change. Check the revision before sending it back for review.

@@ -15,7 +15,7 @@ fn dual() -> Entry {
     entry
 }
 
-fn proposed(slot: Recipient) -> Entry {
+pub(in super::super) fn proposed(slot: Recipient) -> Entry {
     let mut s = dual();
     let token = Uuid::new_v4();
     let text = reply::prompt("Check the change".to_owned(), token).unwrap();
