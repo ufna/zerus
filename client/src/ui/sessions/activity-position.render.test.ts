@@ -628,6 +628,67 @@ it("replays only the active group's finished results and retires old previews wi
   expect(view.loadOlder).not.toHaveBeenCalled();
 });
 
+it("keeps a link, a voice note and its transcript in one card when the terminal echo arrives", async () => {
+  const request = "00000000-0000-4000-8000-000000000022";
+  const scope = { conversation_id:"conversation", run_id:"run" };
+  vi.spyOn(ui, "selected").mockReturnValue({ key: "first-" + serial, runId: scope.run_id,
+    conversationId: scope.conversation_id, agent: "codex", state: "running" } as Session);
+  const view = mount(false, () => ({ ...scope, archive_id:null, computer:"", name:"codex/example/test" }));
+  const fetch = vi.spyOn(bridge, "attachmentMedia").mockResolvedValue(new ArrayBuffer(128));
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const copy = vi.spyOn(bridge, "copyVerbatim").mockResolvedValue();
+  const caption = "https://example.invalid/support/35", words = "Посмотри комментарии пользователя";
+  const name = `zerus-voice-${request}-${new TextEncoder().encode(words).length}-${"1e".repeat(16)}.wav`;
+  const detail = `${caption}\n\nVoice 1\n${words}`;
+  const raw = detail + `\n\nRead the attached file at "/fixture/attachments/message-A123/01-${name}"`;
+  const at = 1_793_000_021;
+  const receipt = { ...scope, message_id: request, source: "hgs_delivery", type: "UserPromptSubmit",
+    codex_terminal: true, at, detail, submitted_text: raw, attachments: [
+      { request_id: request, index: 0, name, reference: "", bytes: 128044, mime: "audio/wav" },
+    ] };
+  view.setSummary({ ...scope, agent:"codex", attachment_messages:[receipt] });
+  await settle();
+  view.setRows([...events(1), { run_id: scope.run_id, type:"UserPromptSubmit", seq:22, at:at + .5,
+    codex_activity_turn:"native-turn", detail:raw, message_text:raw, message_text_truncated:false }]);
+  await settle();
+  const cards = view.host.querySelectorAll(".act-msg.k-user");
+  expect(cards).toHaveLength(1);
+  const card = cards[0];
+  expect(card.querySelectorAll(".recording-strip .vp-btn")).toHaveLength(1);
+  expect(card.querySelector(".vm-text")?.textContent).toBe(words);
+  expect(card.querySelector("a")?.textContent).toBe(caption);
+  expect(card.textContent).not.toMatch(/Voice 1|Read the attached file|\.wav|\/fixture/);
+  expect(fetch).not.toHaveBeenCalled();
+  const toggle = card.querySelector<HTMLButtonElement>(".vm-tbtn")!;
+  toggle.click();
+  await settle();
+  expect(card.querySelector(".vm-text")).toBeNull();
+  card.querySelector<HTMLButtonElement>(".act-copy")!.click();
+  expect(copy).toHaveBeenCalledWith(caption + "\n\n" + words);
+  toggle.click();
+  await settle();
+  expect(card.querySelector(".vm-text")?.textContent).toBe(words);
+  card.querySelector<HTMLButtonElement>(".vp-btn")!.click();
+  await settle();
+  expect(fetch).toHaveBeenCalledWith("", expect.objectContaining({request_id:request,index:0,conversation_id:"conversation"}), false);
+  expect(play).toHaveBeenCalledOnce();
+});
+
+it.each([["a".repeat(241)], ["first", "second"]])("starts long notes and series collapsed (%#)", async (...words) => {
+  const id = "00000000-0000-4000-8000-000000000022";
+  const view = mount();
+  const detail = words.map((word, i) => `Voice ${i+1}\n${word}`).join("\n\n");
+  const attachments = words.map((word, index) => ({ request_id:id, index, mime:"audio/wav", bytes:96044,
+    name:`zerus-voice-${id.slice(0,-1)}${index}-${word.length}-${"1e".repeat(16)}.wav` }));
+  view.setRows([...events(1), { type:"UserPromptSubmit", detail, at:1793000021, seq:22, attachments }]);
+  await settle();
+  const toggles = view.host.querySelectorAll<HTMLButtonElement>(".recording-strip .vm-tbtn");
+  expect(toggles).toHaveLength(words.length);
+  expect(view.host.querySelector(".vm-text")).toBeNull();
+  toggles[0].click();
+  expect(view.host.querySelector(".vm-text")?.textContent).toBe(words[0]);
+});
+
 it("plays a mixed video only on demand in its original text and file row", async () => {
   const id = "00000000-0000-4000-8000-000000000022";
   const scope = { conversation_id:"conversation", run_id:"run" };

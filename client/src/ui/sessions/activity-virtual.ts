@@ -3,6 +3,7 @@ import { markdownTree, type Inline, type MarkdownBlock } from "./markdown";
 import { tr } from "../../i18n";
 import type { ActivityItem, TranscriptItem } from "./types";
 import { TOOL_OUTPUT, outputKey, shownOutput } from "./tool-output";
+import { forMessageCopy } from "./composed-message";
 
 export const activityTexts = new WeakMap<HTMLDivElement, () => string>();
 export const activityAll = new WeakMap<HTMLDivElement, boolean>();
@@ -100,6 +101,7 @@ export function activityText(items: TranscriptItem[], expanded: Record<string, b
       item.sender, item.at, item.route.role === "child" ? item.route.parent : item.route.child, item.route.preview,
       item.route.reference, expanded[item.id] ? item.route.text : undefined,
     ]);
+    item = forMessageCopy(item);
     const body = item.replies?.length
       ? item.replies.map((reply) => lines([tr("Question"), reply.question, tr("Your answer"), reply.answer])).join("\n")
       : item.kind === "user" || item.kind === "receipt" ? item.body : item.body ? markdownText(item.body) : undefined;

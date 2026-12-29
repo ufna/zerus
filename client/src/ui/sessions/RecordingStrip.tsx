@@ -41,10 +41,13 @@ export function Waveform(props: { values: number[] }) {
  * Only the selected recording is fetched, on demand, from its original owner. */
 export function RecordingStrip(props: {
   clip: VoiceClip; voice?: SessionVoice; target?: ReturnType<typeof cardTarget>;
-  number?: number; expanded?: boolean; onExpand?: (show: boolean) => void; playAt?: number;
+  number?: number; expanded?: boolean; onExpand?: (show: boolean) => void; playAt?: number; showCaption?: boolean;
 }) {
-  const [localExpanded, setLocalExpanded] = createSignal(false);
-  const expanded = () => props.expanded ?? localExpanded();
+  // Keep short notes readable in Activity. Longer or multi-clip messages
+  // start compact, and a manual toggle always wins for this recording.
+  const [localExpanded, setLocalExpanded] = createSignal<boolean>();
+  const expanded = () => props.expanded ?? localExpanded() ?? (!!props.showCaption
+    && props.clip.transcript.length <= 240 && props.clip.transcript.split("\n", 4).length <= 3);
   const setExpanded = (show: boolean) => props.onExpand ? props.onExpand(show) : setLocalExpanded(show);
   const [playing, setPlaying] = createSignal(false);
   const [loading, setLoading] = createSignal(false);

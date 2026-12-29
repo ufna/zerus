@@ -730,7 +730,12 @@
     background: color-mix(in srgb, var(--z-color-accent) 9%, var(--z-color-surface));
     border: 1px solid color-mix(in srgb, var(--z-color-accent) 22%, transparent);
   }
-  .act-body .recording-strip { margin-top: 6px; }
+  .act-body .recording-strip:not(:first-child) { margin-top: 6px; }
+  .act-body .recording-strip .vm-text {
+    margin: 6px 2px 2px;
+    padding: 7px 2px 0;
+    border-top: 1px solid color-mix(in srgb, var(--z-color-accent) 18%, transparent);
+  }
   .recording-line { display: flex; align-items: center; gap: 6px; }
   .recording-line .vp-btn { width: 36px; height: 36px; flex: none; }
   .recording-line .vp-wave { height: 32px; min-width: 12px; flex: 1; margin: 0 4px; }

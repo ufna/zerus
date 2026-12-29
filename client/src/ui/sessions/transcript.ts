@@ -10,6 +10,7 @@ import { tr, trNoop } from "../../i18n";
 import { ownMessageText, ownMessageTruncated, restoreOwnMessages } from "./full-own-text";
 import { CODEX_QUEUE_RECEIPT, CODEX_QUEUE_SOURCE, mergeCodexQueueReceipts, taskQueueState, type QueueReceiptEvent } from "./codex-queue-receipts";
 import { mergeVoiceHistory, voiceWindow } from "./voice-history";
+import { recordingEchoMatches, terminalFileName } from "./composed-message";
 import { earlierInputRefusal } from "./send-error";
 import { advisorOutcomeLabel } from "./advisor-view";
 
@@ -169,7 +170,7 @@ function echoMatchesFiles(text: string, files: ActivityEvent["attachments"]): bo
     const name = typeof file?.name === "string" ? file.name : "";
     const reference = typeof file?.reference === "string" ? file.reference : "";
     const mime = typeof file?.mime === "string" ? file.mime : "";
-    const filename = `${String(index + 1).padStart(2, "0")}-${name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100)}`;
+    const filename = terminalFileName(name, index);
     const path = echo.path.replaceAll("\\", "/");
     return echo.reference === reference && (echo.kind === "Image") === mime.startsWith("image/")
       && /(?:^|\/)attachments\/message-[A-Za-z0-9]+\/[^/]+$/.test(path) && path.split("/").at(-1) === filename;
@@ -1303,7 +1304,9 @@ function groupCodexActivity(items: TranscriptItem[], events: readonly ActivityEv
     if (original?.kind !== "user" || (files && !original.attachments?.length)) return;
     if (receipt && (original.body !== receipt.detail || original.outbox || original.local?.uncertain
       || original.local?.error || original.receiptUnconfirmed || original.attachments?.length !== receipt.attachments?.length
-      || original.attachments?.some((file, i) => file.request_id !== request || file.index !== i))) return;
+      || original.attachments?.some((file, i) => file.request_id !== request || file.index !== i)
+      || (!echoMatchesFiles(String(receipt.submitted_text), receipt.attachments)
+        && !recordingEchoMatches(original, receipt)))) return;
     groups.set(original.id, { ...original,
       codexBusyMatch: { body: native.body, bodyTruncated: native.bodyTruncated, at: native.at },
     });
@@ -1355,15 +1358,15 @@ function groupCodexActivity(items: TranscriptItem[], events: readonly ActivityEv
     const unique = new Map<ActivityEvent, string | undefined>();
     for (const event of prompts) {
       if (!event.codex_activity_turn || !Number.isSafeInteger(event.seq) || event.seq! <= 0 || event.message_text_truncated !== false
-        || event.codex_client_id || event.codex_terminal_request_id || event.attachment_request_id || event.attachments?.length) continue;
+        || event.codex_client_id || event.codex_terminal_request_id || event.request_id || event.message_id
+        || event.attachment_request_id || event.attachments?.length) continue;
       const receipt = copies.get(ownMessageText(event));
       if (!receipt || eventAt(event) < eventAt(receipt) || eventAt(event) - eventAt(receipt) > TERMINAL_ECHO_SECONDS) continue;
       unique.set(receipt, unique.has(receipt) ? undefined : eventKey(event));
     }
     for (const [receipt, nativeId] of unique) {
       const request = receipt.message_id!;
-      if (nativeId && !requests.has(request) && !discarded?.has(request)
-        && echoMatchesFiles(String(receipt.submitted_text), receipt.attachments)) group(request, nativeId, true, receipt);
+      if (nativeId && !requests.has(request) && !discarded?.has(request)) group(request, nativeId, true, receipt);
     }
   }
   return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;

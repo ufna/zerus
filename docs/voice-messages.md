@@ -164,6 +164,11 @@ video. The regular message queue or direct send receives one request with
 the text, transcript sections, files and original WAVs or MP4.
 The 64 KiB text limit includes transcripts. The 32 files and 20 MiB combined
 limit include recordings. Activity groups the complete receipt as one message.
+When Codex echoes the same submission, Activity keeps the original card
+with its text, files and player. A short transcript for a single voice note
+appears below the player. Use the transcript button to collapse it or to
+open a longer transcript or an individual transcript in a series.
+Copying the message includes the text and transcripts without generated labels.
 Older clients can read the transcript text and open the attached recordings. A receipt
 with incomplete metadata keeps the text visible.
 
