@@ -34,7 +34,9 @@ impl Progress {
             _ => Window::Open,
         };
         self.exposed.clear();
-        self.launches.clear();
+        // Unlike a status sample, a confirmed addition can predate this
+        // walk. Keep it across pending admissions until a complete result
+        // consumes the guard. The launch roster bounds this set.
         self.launch_version = None;
     }
 
@@ -337,7 +339,7 @@ impl Watch<'_> {
         let Ok(mut listing) = result else {
             return self.finish_listing(result, pages);
         };
-        // A walk that began before a confirmed launch must not remove it.
+        // The index can still be catching up with a confirmed launch.
         // Retry with sampling closed so a real exit can still be published.
         if self.reject_stale_launches(&listing) {
             return self.finish_listing(Err(crate::state::WatchCut::retry_listing()), pages);

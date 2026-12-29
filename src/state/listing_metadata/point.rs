@@ -272,7 +272,7 @@ pub(super) fn retain(
     store: &Store,
     cut: &Cut,
     previous: Option<&Cut>,
-    overlay: Option<&Key>,
+    overlay: Option<&str>,
 ) -> anyhow::Result<usize> {
     let previous_slot = previous.map(|cut| certificate_slot(store, cut)).transpose()?;
     let older: Option<usize> = if let Some(previous) = previous {
@@ -297,7 +297,7 @@ pub(super) fn retain(
     if let Some(previous) = previous {
         store.db.execute(
             "INSERT INTO point_cuts VALUES(1,?1,?2,?3,?4,?5)",
-            params![previous.epoch, previous.generation, previous.high_water, previous_slot, overlay.map(|key| &key.0)],
+            params![previous.epoch, previous.generation, previous.high_water, previous_slot, overlay],
         )?;
     }
     if overlay.is_none() {
@@ -368,23 +368,39 @@ pub(super) struct Version {
     pub stamp: String,
 }
 
+// Revision zero is never a visible source revision. Encode the absence of
+// a single added binding explicitly in the existing bounded history. A
+// missing version or a damaged seed must never be treated as an insertion.
+pub(super) const ABSENT: &str = "absent";
+
+pub(super) enum Predecessor {
+    Replaced(Vec<Version>),
+    Added(String),
+}
+
 /// Reconstruct every closed interval of the preceding publication. Missing
 /// evidence is a hard failure, even if the damaged row is outside this page.
 pub(super) fn predecessor(
     store: &Store, epoch: &str, generation: i64, old: i64, current: i64,
-) -> anyhow::Result<Vec<Version>> {
+) -> anyhow::Result<Predecessor> {
     let count = current.checked_sub(old).filter(|n| (1..=PROOF_ROWS).contains(n))
         .ok_or_else(|| anyhow::anyhow!("Display snapshot cut changed"))?;
     anyhow::ensure!(available(store)?, "Display snapshot cut changed");
-    let source: String = store.db.query_row(
-        "SELECT overlay FROM point_cuts WHERE position=1 AND epoch=?1 AND generation=?2 AND revision=?3",
+    let overlay: String = store.db.query_row(
+        "SELECT overlay FROM point_cuts WHERE position=1 AND epoch=?1 AND generation=?2 AND revision=?3
+            AND length(CAST(overlay AS BLOB)) BETWEEN 1 AND 257",
         params![epoch, generation, old],
         |row| row.get(0),
     ).optional()?.ok_or_else(|| anyhow::anyhow!("Display snapshot cut was retired"))?;
+    // A legacy reader requires an exact match between the first source
+    // and the overlay. It will reject a new marker before returning any
+    // page, including a page that would not encounter the inserted key.
+    let addition = overlay.strip_prefix('+');
+    let source = addition.unwrap_or(&overlay);
     let cut = Cut { epoch: epoch.to_owned(), generation, high_water: old, database: store.object()? };
     anyhow::ensure!(store.matches_certificate(&cut), "Retained display certificate is unavailable");
     let mut statement = store.db.prepare_cached(
-        "SELECT v.source,v.seed,v.stamp,v.until_revision FROM point_versions v
+        "SELECT v.source,v.seed,v.stamp,v.until_revision,v.from_revision,v.bytes FROM point_versions v
           JOIN snapshots s ON s.generation=v.generation AND s.source=v.source
           JOIN source_changes c ON c.revision=v.until_revision AND c.source=v.source
           WHERE v.until_revision>?1 AND v.until_revision<=?2 AND v.generation=?3 AND v.from_revision<=?1
@@ -396,13 +412,27 @@ pub(super) fn predecessor(
     let mut bytes = 0;
     while let Some(row) = query.next()? {
         let version = Version { source: row.get(0)?, seed: row.get(1)?, stamp: row.get(2)? };
-        bytes += (version.source.len() + version.seed.len() + version.stamp.len() + 64) as i64;
-        anyhow::ensure!(bytes <= PROOF_BYTES && versions.len() < count as usize
+        let charge = (version.source.len() + version.seed.len() + version.stamp.len() + 64) as i64;
+        bytes += charge;
+        anyhow::ensure!(bytes <= PROOF_BYTES && row.get::<_, i64>(5)? == charge && versions.len() < count as usize
             && row.get::<_, i64>(3)? == old + versions.len() as i64 + 1
             && (versions.is_empty() == (source == version.source))
             && !versions.iter().any(|v: &Version| v.source == version.source), "Invalid retained display interval");
+        let from: i64 = row.get(4)?;
+        if addition.is_some() {
+            anyhow::ensure!(count == 1 && from == 0 && version.seed == ABSENT && version.stamp.is_empty(),
+                "Invalid retained display insertion");
+        } else {
+            anyhow::ensure!(from > 0 && version.seed != ABSENT && !version.stamp.is_empty(),
+                "Invalid retained display version");
+        }
         versions.push(version);
     }
     anyhow::ensure!(versions.len() == count as usize, "Retained display row is missing");
-    Ok(versions)
+    if let Some(source) = addition {
+        Key::parts(source)?;
+        Ok(Predecessor::Added(source.to_owned()))
+    } else {
+        Ok(Predecessor::Replaced(versions))
+    }
 }

@@ -591,6 +591,27 @@ fn preserve_full_parent_decoration_only_for_unchanged_links_and_liveness() {
 }
 
 #[test]
+fn launch_between_walks_survives_pending_admission_and_one_stale_roster() {
+    held_walk(|watch, _| {
+        watch.catalog_job = None;
+        let mut added = row(3, "idle");
+        added["session_id"] = json!(uuid::Uuid::new_v4());
+        added["launch_id"] = json!(uuid::Uuid::new_v4());
+        let key = catalog::key(&added);
+        watch.append_launches(vec![added], 42, &Default::default());
+        assert!(watch.sent.contains_key(&key));
+        watch.walk_live.begin();
+        watch.settle_listing(Err(crate::state::WatchCut::retry_listing()), 0);
+        watch.walk_live.begin();
+        let previous = listing(vec![row(1, "idle"), row(2, "idle")]);
+        assert!(watch.reject_stale_launches(&previous));
+        assert!(watch.slots.contains_key(&key));
+        watch.walk_live.begin();
+        assert!(!watch.reject_stale_launches(&previous));
+    })
+}
+
+#[test]
 fn an_older_walk_cannot_remove_a_just_delivered_launch_and_the_retry_can_observe_exit() {
     held_walk(|watch, _| {
         let key = watch.rows[1].0.clone();

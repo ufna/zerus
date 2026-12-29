@@ -325,7 +325,7 @@ impl WatchWalk {
             return Err(PublicationPending::Listing(STALE).into());
         };
         check_disable_marker(root)?;
-        if !current.follows_within(original, 1)
+        if store.membership_writes()? != self.original.writes || !current.follows_within(original, 1)
             || current.generation == original.generation
                 && current.high_water > original.high_water.saturating_add(1)
         {
@@ -569,7 +569,13 @@ impl WatchCut {
         {
             return Ok(SavedChange::Rebuild);
         }
-        let old = point::predecessor(&store, &cut.cut.epoch, cut.cut.generation, self.revision(), cut.revision())?;
+        let point::Predecessor::Replaced(old) =
+            point::predecessor(&store, &cut.cut.epoch, cut.cut.generation, self.revision(), cut.revision())?
+        else {
+            // A valid insertion already invalidated the saved roster via
+            // writes. Never project one as a replacement even on a mismatch.
+            return Ok(SavedChange::Rebuild);
+        };
         let mut candidates = Vec::with_capacity(old.len());
         for (index, old) in old.into_iter().enumerate() {
             let key = Key(old.source);

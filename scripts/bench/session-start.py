@@ -53,15 +53,36 @@ def frame_times(event, wall):
     if batch := event.get("batch"):
         for key in ("received", "decoded", "applying"):
             result[key] = round(batch[key] - wall, 1)
+    if "totals" in event:
+        result["to_frame"] = event["totals"]
     return result
+
+
+def window_signal(event, result, state, expected):
+    """Wait for the requested stage before sending a launch to the CLI."""
+    if event.get("started"):
+        result["initial_rows"] = event.get("rows")
+        if state != "delay" and "at" not in event:
+            raise RuntimeError("The client lacks the window readiness probe")
+        result["probe_start"] = event.get("at", live["now"]())
+        return state != "ready"
+    if "ready" in event and state == "ready" and "probe_start" in result:
+        if event["rows"] != expected - 1 or not result["probe_start"] <= event["complete"] <= event["ready"]:
+            raise RuntimeError("Unexpected pre-launch catalog")
+        result["catalog_ms"] = event["complete"] - result["probe_start"]
+        result["ready_ms"] = event["ready"] - result["probe_start"]
+        result["to_ready"] = event["totals"]
+        return True
+    raise RuntimeError("Unexpected pre-launch window signal")
 
 
 def window(args, fixture, tag, count):
     if not args.gui:
         return nullcontext((None, None))
+    phase = "" if args.window_state == "delay" else ":" + args.window_state
     return live["process"](fixture, [args.gui], ZERUS_CLIENT_HGS=str(args.hgs),
                            ZERUS_CLIENT_DESKTOP_SERVICE="1", ZERUS_CLIENT_PERF="live-status",
-                           ZERUS_CLIENT_PERF_LABEL=f"{tag}:{count}:select")
+                           ZERUS_CLIENT_PERF_LABEL=f"{tag}:{count}:select{phase}")
 
 
 def check_visible(db, seen):
@@ -72,8 +93,12 @@ def check_visible(db, seen):
     rows = db.execute(f"""SELECT r.key, json_extract(r.json, '$.name')
         FROM desktop_catalog_sources s JOIN desktop_catalog_rows r ON r.generation=s.visible
         WHERE s.computer='' AND r.key IN ({placeholders})""", tuple(seen))
-    if dict(rows) != seen:
-        raise RuntimeError("A delivered launch disappeared or changed identity")
+    current = dict(rows)
+    if current != seen:
+        missing = len(seen) - len(current)
+        renamed = sum(seen[key] != name for key, name in current.items())
+        raise RuntimeError(f"A delivered launch disappeared or changed identity "
+                           f"(missing={missing}, renamed={renamed}, source={source(db)})")
 
 
 def trial(args, fixture, db, index, children, count, seen, race):
@@ -87,8 +112,14 @@ def trial(args, fixture, db, index, children, count, seen, race):
     result = {"heartbeat": race}
     with window(args, fixture, tag, count) as (gui, messages), ThreadPoolExecutor(1) as pool:
         if gui:
-            live["wait_for"](lambda: not messages.empty() and messages.get_nowait().get("started"), [gui], 30)
-            time.sleep(2)
+            result["window_state"] = args.window_state
+            startup_pressure = live["pressure_sample"]() if sys.platform == "linux" else None
+            live["wait_for"](lambda: not messages.empty() and
+                             window_signal(messages.get_nowait(), result, args.window_state, count), [gui], 60)
+            if args.window_state == "delay":
+                time.sleep(2)
+            if startup_pressure:
+                result["startup_pressure"] = live["pressure_percent"](startup_pressure, live["pressure_sample"]())
         if race:
             heartbeat(state)
         result["load"] = round(os.getloadavg()[0], 1)
@@ -97,6 +128,8 @@ def trial(args, fixture, db, index, children, count, seen, race):
         pressure = live["pressure_sample"]() if sys.platform == "linux" else None
         start = time.monotonic()
         wall = live["now"]()
+        if gui:
+            result["launch_ms"] = round(wall - result.pop("probe_start"), 1)
         task = pool.submit(launch, fixture, tag, token)
         next_check = start
 
@@ -234,12 +267,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hgs", type=Path, required=True)
     parser.add_argument("--gui", type=Path)
+    parser.add_argument("--window-state", choices=("delay", "ready", "opening"), default="delay",
+                        help="Dispatch after two seconds, after the old roster is visible, or when the probe starts")
     parser.add_argument("--saved", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--settle", type=int, default=10, help="Seconds to check the final roster after all launches")
     parser.add_argument("--hold-receipt-ms", type=int, default=0,
                         help="Withhold the fixture receipt until this long after the idle binding appears")
     args = parser.parse_args()
+    if args.window_state != "delay" and not args.gui:
+        parser.error("--window-state requires --gui")
     if not 0 <= args.settle <= 120:
         parser.error("Use 0–120 seconds of final observation")
     if not 0 <= args.hold_receipt_ms <= 2000:

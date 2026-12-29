@@ -1,27 +1,53 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot } from "solid-js";
 import { catalog, orderedRows } from "../store/catalog";
+import { grouping } from "../store/organization";
 import { revealRow, selectedKey, setPage, setSelectedKey, setStateFilter, setStripMode } from "../store/ui";
 import { badgeKind } from "../ui/sessions/SessionCard";
 import { timeLiveBatches } from "./liveBatch";
 
-// Only scripts/bench/live-status.py sets this native mode. No row identity
+// Only the live status and launch benchmarks set this mode. No row identity
 // leaves the webview. Wall time is shared with the hook driver on this host.
 export function observeLiveStatus(label: string) {
-  const parsed = /^(latency-[0-9a-f]{12})(?::([1-9][0-9]{0,6}))?(:select)?$/.exec(label);
+  const parsed = /^(latency-[0-9a-f]{12})(?::([1-9][0-9]{0,6}))?(:select)?(?::(ready|opening))?$/.exec(label);
   if (!parsed) return;
   const tag = parsed[1];
   const expected = Number(parsed[2] ?? 0);
   const timing = timeLiveBatches();
+  const totals = () => ({ ...timing.totals(), loaded: grouping().loaded, headers: grouping().headers.length });
   setPage("sessions");
   setStateFilter("all");
   setStripMode(false);
   const report = (data: object) => void invoke("perf_log", { line: "live-status " + JSON.stringify(data) });
-  report({ started: true });
+  const launch = parsed[4];
+  if (launch && (!parsed[3] || expected < 2)) return;
+  report({ started: true, rows: catalog.order.length, at: Date.now() });
   createRoot(() => {
     let key: string | undefined;
     let last: string | undefined;
     let generation = 0;
+    if (launch === "ready") {
+      let reported = false;
+      createEffect(() => {
+        if (reported || catalog.order.length !== expected - 1) return;
+        const complete = Date.now();
+        const show = (previous?: number) => {
+          if (reported || catalog.order.length !== expected - 1) return;
+          const visible = !document.hidden && Array.from(document.querySelectorAll(".sp-scroll .vrow .sbadge")).some(el => {
+            const box = el.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 &&
+              el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+          });
+          if (visible && previous !== undefined) {
+            reported = true;
+            report({ ready: Date.now(), complete, rows: catalog.order.length, totals: totals() });
+            return;
+          }
+          if (Date.now() - complete < 30000) requestAnimationFrame(() => show(visible ? Date.now() : undefined));
+        };
+        requestAnimationFrame(() => show());
+      });
+    }
     createEffect(() => {
       // The visible prefix can arrive well before the last startup page.
       // Only gate initial readiness. Report any later row loss to the driver.
@@ -55,7 +81,8 @@ export function observeLiveStatus(label: string) {
         const hit = el && shown && el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
         const visible = (!parsed[3] || selected) && !document.hidden && matches && hit;
         if (visible && first !== undefined) {
-          report({ seq, status, selected, batch, applied, first, frame: Date.now(), rows: catalog.order.length });
+          report({ seq, status, selected, batch, applied, first, frame: Date.now(), rows: catalog.order.length,
+            totals: launch ? totals() : undefined });
         } else if (Date.now() - applied < 10000) {
           const time = visible ? Date.now() : undefined;
           requestAnimationFrame(() => check(time));

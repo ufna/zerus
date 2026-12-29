@@ -621,7 +621,7 @@ pub(crate) fn launched_rows(ids: &[uuid::Uuid]) -> Option<(Vec<Value>, u64)> {
     Some((confirmed, shape))
 }
 
-fn original_launch(folder: &Path, id: uuid::Uuid, row: &Value) -> bool {
+pub(super) fn original_launch(folder: &Path, id: uuid::Uuid, row: &Value) -> bool {
     let launch = string(row, "launch_id");
     let run = string(row, "run_id");
     let valid = |s: &str| uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s);

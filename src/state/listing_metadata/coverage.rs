@@ -125,6 +125,12 @@ impl CertificateObservation {
 }
 
 impl Store {
+    // On the certified companion only, an in-place addition advances
+    // writes so existing readers also invalidate saved-row replacements.
+    pub fn membership_writes(&self) -> anyhow::Result<i64> {
+        Ok(self.db.query_row("SELECT writes FROM meta WHERE id=1", [], |row| row.get(0))?)
+    }
+
     fn witness_name(&self, cut: &Cut) -> anyhow::Result<&'static str> {
         Ok(match self.index {
             store::Index::Shared => "cut.json",
@@ -358,7 +364,7 @@ impl Store {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn point_fence(
-        &self, cut: &Cut, stamps: &std::collections::BTreeMap<&str, &str>,
+        &self, cut: &Cut, stamps: &std::collections::BTreeMap<&str, &str>, addition: Option<&str>,
     ) -> anyhow::Result<Option<PublicationFence>> {
         let Some(witness) = self.witness(cut).filter(|w| w.cut == *cut) else {
             return Ok(None);
@@ -373,7 +379,7 @@ impl Store {
             return Ok(None);
         }
         if current == &old {
-            return Ok(Some(position));
+            return Ok(addition.is_none().then_some(position));
         }
         // A prompt can settle twice before the next drain. Bound the
         // stamp-only read separately from the 32 distinct display rows.
@@ -381,7 +387,7 @@ impl Store {
         let Some(count @ 1..=MAX_SETTLEMENTS) = current.writes.checked_sub(old.writes) else {
             return Ok(None);
         };
-        if count == 1 && stamps.len() == 1 {
+        if count == 1 && stamps.len() == 1 && addition.is_none() {
             let (key, stamp) = stamps.first_key_value().unwrap();
             let settled: bool = shared.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL)",
@@ -396,6 +402,25 @@ impl Store {
             || shared.db.query_row("SELECT floor FROM source_change_state WHERE id=1", [], |row| row.get::<_, i64>(0))? > through
         {
             return Ok(None);
+        }
+        // A new name has no certified predecessor. Even one write must
+        // have a journal entry, and the final writer projection must
+        // agree with the independently read binding.
+        if let Some(seed) = addition {
+            if stamps.len() != 1 {
+                return Ok(None);
+            }
+            let (key, stamp) = stamps.first_key_value().unwrap();
+            let settled: bool = shared.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sources s JOIN source_changes c
+                    ON c.source=s.source AND c.revision=s.revision
+                 WHERE s.source=?1 AND s.stamp=?2 AND s.seed=?3 AND s.revision=?4
+                   AND c.seed=s.seed AND s.tombstone=0 AND s.issue IS NULL)",
+                params![key, stamp, seed, revision], |row| row.get(0),
+            )?;
+            if !settled {
+                return Ok(None);
+            }
         }
         // A hook may write one key twice. Require every settlement in order
         // and the latest one for each key to match the observed file.
@@ -473,7 +498,7 @@ impl Store {
         directory: &Directory,
         fence: Option<PublicationFence>,
         previous: Option<&Cut>,
-        overlay: Option<&Key>,
+        overlay: Option<&str>,
         #[cfg(target_os = "macos")] retry: Option<&mut Option<SyncedCertificate>>,
     ) -> anyhow::Result<Cut> {
         let cut = self

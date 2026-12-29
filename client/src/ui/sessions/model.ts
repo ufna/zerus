@@ -247,6 +247,7 @@ const projectIds = createMemo(() => Array.from(projectRows().keys()), undefined,
 });
 const perProject = createMemo(mapArray(projectIds, projectView));
 const relations = createMemo(() => new Map(perProject().map(view => [view.id, view])));
+const allFlat = createMemo(() => perProject().every(group => group.flat()));
 export const hasParents = createMemo(() => perProject().some(group => group.parents()));
 /** A listed row's parent key: set only when its parent row is listed too (a child session). */
 export const parentKeyOf = createMemo(() => lookupParent(hasParents(), computer => machineCards[computer]?.machine_id));
@@ -291,13 +292,17 @@ function listScope(byProject = false) {
   const agentTeams = agentTeamMembership(orderedRows, (s) => machineCards[s.computer]?.machine_id);
   // Team placement can depend on the project selection. Ordinary groups
   // are independent and can be filtered after their cards have been built.
-  const independent = byProject && !agentTeams.size && grouping().loaded && grouping().headers.length > 1;
+  const headings = grouping().loaded && grouping().headers.length > 1;
+  // Before organization arrives, or with only one project, groupRows
+  // follows membership order and ignores collapse. Ordinary cards can
+  // still reuse the completed blocks as the next page arrives.
+  const independent = byProject && !agentTeams.size && (headings || (!rosterKey && allFlat()));
   const projects = independent ? [] : projectFilter();
   const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() });
   const matchesRow = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
   const visible = byProject && !independent && (f === "active" || f === "background") ? blockVisibility(orderedRowBlocks, matchesRow) : matchesRow;
   return {
-    independent, agentTeams, grouping: grouping(), members: independent ? new Map<string, Session[]>() : agentTeamProjects(listedMembers(), agentTeams, visible, projects),
+    independent, headings, agentTeams, grouping: grouping(), members: independent ? new Map<string, Session[]>() : agentTeamProjects(listedMembers(), agentTeams, visible, projects),
     visible, online, projects,
     connected: (s: Session) => computerConnected(s.computer),
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,
@@ -341,7 +346,7 @@ function listSection(build: () => Row[]) {
 type ProjectInput = ListInput & ReturnType<typeof listScope>;
 function showAll(input: ProjectInput) {
   return input.filter === "all" && !input.query && !input.hosts.length && !input.accounts.length && !input.speed
-    && !input.folder && !input.grouping.headers[0].collapsed;
+    && !input.folder && (!input.headings || !input.grouping.headers[0].collapsed);
 }
 
 // Flat projects have no cross-block parent or team placement. Apply the
@@ -351,7 +356,7 @@ function showAll(input: ProjectInput) {
 function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
                      tree?: { length: number; parts: () => Row[][] }) {
   const { inputs: blocks, totals } = view;
-  const header = input.grouping.headers[0];
+  const header = input.headings ? input.grouping.headers[0] : undefined;
   const counts = () => {
     const c = totals();
     return { attention: c.headerAttention, unread: c.unread, working: c.headerWorking };
@@ -365,7 +370,7 @@ function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
       appendFlatCards(out, rows, { compact: compactSection() }, false);
       return out;
     })));
-    const heading = createMemo(() => [projectHeader(header, blocks().reduce((n, b) => n + b.rows.length, 0), counts)]);
+    const heading = createMemo(() => header ? [projectHeader(header, blocks().reduce((n, b) => n + b.rows.length, 0), counts)] : []);
     const summary = createMemo(() => {
       const c = totals();
       return { shown: c.shown, attention: c.shownAttention, working: c.headerWorking };
@@ -376,12 +381,13 @@ function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
     const listed = visibleBlock(rows, input.visible);
     const section = listSection(() => {
       const out: Row[] = [];
-      appendFlatCards(out, listed(), input, header.collapsed);
+      appendFlatCards(out, listed(), input, !!header?.collapsed);
       return out;
     });
     return { listed, section };
   }));
   const heading = createMemo(() => {
+    if (!header) return [];
     const total = parts().reduce((n, part) => n + part.listed().length, 0);
     return total ? [projectHeader(header, total, counts)] : [];
   });
@@ -465,10 +471,10 @@ const sections = createMemo(() => {
   const input = { ...scope, headerCounts: countBlocks, compact: () => false };
   const plain = !scope.selected && !scope.agentTeams.size;
   if (!scope.independent) return { scope, single: listSection(() => {
-    const flat = plain && perProject().every(group => group.flat());
+    const flat = plain && allFlat();
     return groupRows({ ...input, flat });
   }) };
-  const groups = scope.grouping.headers.map(header => {
+  const groups = !scope.headings ? perProject().map(view => ({ id: view.id, ...flatSection(view, input) })) : scope.grouping.headers.map(header => {
     const current = createMemo(() => relations().get(header.id));
     const project = { ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true };
     const section = createMemo(() => {
@@ -509,7 +515,7 @@ const visibleList = createMemo(() => {
   const groups = wanted.size ? model.groups.filter(group => wanted.has(group.id)) : model.groups;
   const combined = wanted.size ? combinedRows(groups.flatMap(group => group.parts())) : model.all();
   const out = combined.rows();
-  const rows = withCreations(out, { ...model.scope, projects });
+  const rows = withCreations(out, { ...model.scope, projects, members: model.scope.headings ? model.scope.members : listedMembers() });
   // An adopted creation can temporarily add a card outside the filters.
   return rows === out ? { rows, groups, parts: combined.parts } : { rows };
 });

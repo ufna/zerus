@@ -36,6 +36,220 @@ fn write(fixture: &Fixture, record: &Value) {
     .unwrap();
 }
 
+fn launch(fixture: &mut Fixture) -> Value {
+    let name = fixture.add(fixture.names.len());
+    let mut row = live(fixture, &name);
+    row["launch_id"] = json!(uuid::Uuid::new_v4());
+    row["startup_kind"] = json!("new");
+    row["run_identity_version"] = json!(1);
+    let folder = launches::folder_in(&fixture.state);
+    fs::create_dir_all(&folder).unwrap();
+    let receipt = json!({
+        "initial_run_id":row["run_id"], "launch_id":row["launch_id"],
+        "session_id":row["session_id"], "name":name,
+    });
+    let path = folder.join(format!("{}.json", string(&row, "launch_id")));
+    storage::atomic(&path, &receipt.to_string()).unwrap();
+    row
+}
+
+#[test]
+fn launch_coalesces_startup_and_keeps_the_exact_predecessor_until_the_first_update() {
+    let mut fixture = Fixture::new(8);
+    fixture.publish(0);
+    let cut = fixture.reader().active_cut().unwrap().unwrap();
+    let applied = WatchCut::observe(&fixture.state).unwrap();
+    let walking = WatchWalk::start(&fixture.state, WatchAdmission::Initial).unwrap();
+    let names = fixture.names.clone();
+    let mut row = launch(&mut fixture);
+    let mut starting = row.clone();
+    starting["conversation_id"] = json!("");
+    starting["phase"] = json!("unknown");
+    starting["activity"] = json!("unknown");
+    write(&fixture, &starting);
+    fixture.stage_next_point();
+    let first = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert!(first.continuing && !first.complete && first.started.is_none());
+    assert_eq!(fixture.reader().active_cut().unwrap().unwrap(), cut);
+    write(&fixture, &starting);
+    write(&fixture, &row);
+    let added = fixture.publish_point(&cut);
+    assert!(matches!(applied.saved_change(&fixture.state).unwrap(), watch::SavedChange::Rebuild));
+    let Err(error) = walking.finish(&fixture.state) else { panic!("pre-insertion walk was accepted") };
+    assert!(publication_pending(&error));
+
+    let reader = fixture.reader();
+    let old = pages::Cursor::after_cut(&cut, "");
+    let mut cursor = Some(old.clone());
+    let mut seen = BTreeSet::new();
+    while let Some(after) = cursor {
+        let page = reader.page_limit(Some(&after), 1).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert!(!page.fresh);
+        assert!(seen.insert(string(&page.rows[0].1["record"], "name").to_owned()));
+        cursor = page.next;
+    }
+    assert_eq!(seen, names);
+    let page = reader.page_limit(None, 128).unwrap();
+    assert!(page.fresh);
+    assert_eq!(page.rows.len(), names.len() + 1);
+    let value = page.rows.iter().find(|(_, v)| v["record"]["name"] == row["name"]).unwrap();
+    for field in ["session_id", "launch_id", "run_id", "conversation_id"] {
+        assert_eq!(value.1["record"][field], row[field]);
+    }
+    drop(reader);
+    row["phase"] = json!("working");
+    row["activity"] = json!("busy");
+    write(&fixture, &row);
+    fixture.publish_point(&added);
+    let reader = fixture.reader();
+    assert!(reader.page_limit(Some(&old), 1).is_err());
+    let prior = reader.page_limit(Some(&pages::Cursor::after_cut(&added, "")), 128).unwrap();
+    assert!(prior.rows.iter().any(|(_, v)| v["record"]["name"] == row["name"]
+        && v["record"]["activity"] == "idle"));
+}
+
+#[test]
+fn a_launch_into_an_empty_generation_requires_explicit_absence_history() {
+    let mut fixture = Fixture::new(0);
+    fixture.publish(0);
+    let cut = fixture.reader().active_cut().unwrap().unwrap();
+    let row = launch(&mut fixture);
+    write(&fixture, &row);
+    fixture.publish_point(&cut);
+    let old = pages::Cursor::after_cut(&cut, "");
+    let page = fixture.reader().page_limit(Some(&old), 1).unwrap();
+    assert!(page.rows.is_empty() && page.next.is_none() && !page.fresh);
+    let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+    // Older readers compare the first source to the literal overlay
+    // before reading any page. Their Watch takes Rebuild on changed writes.
+    let legacy: (bool, i64) = writer.db.query_row(
+        "SELECT v.source=c.overlay,m.writes FROM point_cuts c,point_versions v,meta m WHERE c.position=1",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!(legacy, (false, 1));
+    for sql in ["UPDATE point_versions SET seed='broken'", "DELETE FROM point_versions"] {
+        assert_eq!(writer.db.execute(sql, []).unwrap(), 1);
+        assert!(fixture.reader().page_limit(Some(&old), 1).is_err());
+    }
+}
+
+#[test]
+fn launches_charge_the_ordinary_listing_roster_limit_and_renew_the_active_proof() {
+    let mut fixture = Fixture::new(1);
+    fixture.publish(0);
+    let reader = pages::Reader::open_unpaged(&fixture.state).unwrap();
+    let original = reader.admit(None).unwrap();
+    let mut cut = original.clone();
+    for step in 1..=point::PROOF_ROWS + 1 {
+        let row = launch(&mut fixture);
+        write(&fixture, &row);
+        cut = fixture.publish_point(&cut);
+        if step == 3 {
+            reader.verify_end(&original).unwrap();
+        }
+        if step == 4 {
+            let error = reader.verify_end(&original).unwrap_err();
+            assert!(publication_pending(&error));
+        }
+    }
+    assert_eq!(cut.high_water, original.high_water + point::PROOF_ROWS + 1);
+    assert_eq!(fixture.reader().page_limit(None, 128).unwrap().rows.len(), fixture.names.len());
+}
+
+#[test]
+fn launch_without_complete_identity_membership_or_writer_proof_reconciles() {
+    for case in ["pin", "receipt", "duplicate", "tombstone", "unsettled", "journal", "projection", "seed", "mixed"] {
+        let mut fixture = Fixture::new(3);
+        let (generation, _) = fixture.publish(0);
+        let first = fixture.names.first().unwrap().clone();
+        let mut row = launch(&mut fixture);
+        let path = fixture.binding(string(&row, "name"));
+        let key = Key::at(&fixture.state, &path).unwrap();
+        match case {
+            "pin" => row[pins::FIELD] = Value::Null,
+            "receipt" => row["launch_id"] = json!(uuid::Uuid::new_v4()),
+            "duplicate" => {
+                let old: Value = serde_json::from_slice(&fs::read(fixture.binding(&first)).unwrap()).unwrap();
+                row["conversation_id"] = old["conversation_id"].clone();
+            }
+            "tombstone" => {
+                let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+                writer.db.execute("INSERT INTO sources(source,revision,tombstone) VALUES(?1,1,1)", [&key.0]).unwrap();
+            }
+            "mixed" => fixture.replace_prompt(&first, "separate change"),
+            _ => (),
+        }
+        if case == "unsettled" {
+            storage::atomic(&path, &row.to_string()).unwrap();
+        } else {
+            write(&fixture, &row);
+        }
+        let damage = match case {
+            "journal" => Some("DELETE FROM source_changes"),
+            "projection" => Some("UPDATE sources SET seed=NULL"),
+            "seed" => Some("UPDATE source_changes SET seed=NULL"),
+            _ => None,
+        };
+        if let Some(sql) = damage {
+            let writer = Store::open(&fixture.state).unwrap();
+            assert_eq!(writer.db.execute(sql, []).unwrap(), 1);
+        }
+        fixture.stage_next_point();
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(matches!(step.started, Some(accounting::Started::Clone(_))), "{case}: {step:?}");
+        assert!(step.published_cut.is_none_or(|cut| cut.generation > generation));
+    }
+}
+
+#[test]
+fn a_failed_launch_commit_leaves_no_membership_or_absence_evidence() {
+    let mut fixture = Fixture::new(1);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let row = launch(&mut fixture);
+    write(&fixture, &row);
+    fixture.stage_next_point();
+    fixture.work.as_mut().unwrap().before_point_commit =
+        Some(Box::new(|| anyhow::bail!("Abort launch publication")));
+    let error = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work)
+        .unwrap_err();
+    assert!(error.to_string().contains("Abort launch publication"));
+    let reader = fixture.reader();
+    assert_eq!(reader.active_cut().unwrap().unwrap(), original);
+    assert!(!reader.covers(&original));
+    let kept: (i64, i64, i64, i64) = reader.db.query_row(
+        "SELECT writes,(SELECT count(*) FROM point_versions),(SELECT count(*) FROM sources),
+            (SELECT count(*) FROM snapshots) FROM meta WHERE id=1",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).unwrap();
+    assert_eq!(kept, (0, 0, 1, 1));
+}
+
+#[test]
+fn a_second_binding_after_staging_a_launch_must_join_the_reconciliation() {
+    let mut fixture = Fixture::new(2);
+    let (generation, _) = fixture.publish(0);
+    let row = launch(&mut fixture);
+    write(&fixture, &row);
+    let late = "codex/example/late";
+    let path = fixture.binding(late);
+    fixture.stage_next_point();
+    fixture.work.as_mut().unwrap().before_point_commit = Some(Box::new(move || {
+        let value = json!({"version":1,"name":late,"agent":"codex","phase":"interrupted",
+            "conversation_id":uuid::Uuid::new_v4(),"activity":"idle"});
+        checked(storage::atomic(&path, &value.to_string()))
+    }));
+    let (published, _) = fixture.publish(generation);
+    assert!(published > generation);
+    let reader = fixture.reader();
+    assert_eq!(reader.membership_writes().unwrap(), 0);
+    let page = reader.page_limit(None, 128).unwrap();
+    assert_eq!(page.rows.len(), 4);
+    assert!(page.rows.iter().any(|(_, v)| v["record"]["name"] == late));
+    assert!(page.rows.iter().any(|(_, v)| v["record"]["name"] == row["name"]));
+}
+
 #[test]
 fn live_changes_require_the_same_public_session_and_process() {
     let mut fixture = Fixture::new(0);
@@ -302,10 +516,10 @@ fn an_incomplete_or_unrelated_shared_burst_cannot_certify_a_point() {
         let stamp = shared.source_stamp(&key).unwrap().unwrap();
         let stamps = BTreeMap::from([(key.0.as_str(), stamp.as_str())]);
         let reader = fixture.reader();
-        assert!(reader.point_fence(&cut, &stamps).unwrap().is_some());
+        assert!(reader.point_fence(&cut, &stamps, None).unwrap().is_some());
         assert_eq!(shared.db.execute(damage, []).unwrap(), 1);
         assert!(
-            reader.point_fence(&cut, &stamps).unwrap().is_none(),
+            reader.point_fence(&cut, &stamps, None).unwrap().is_none(),
             "{damage}"
         );
     }
@@ -330,7 +544,7 @@ fn live_stamp_budget_is_independent_of_the_display_row_limit() {
             let stamp = reader.source_stamp(&key).unwrap().unwrap();
             let stamps = BTreeMap::from([(key.0.as_str(), stamp.as_str())]);
             assert_eq!(
-                reader.point_fence(&cut, &stamps).unwrap().is_some(),
+                reader.point_fence(&cut, &stamps, None).unwrap().is_some(),
                 step == 64
             );
         }
@@ -364,7 +578,7 @@ fn a_legacy_certificate_still_allows_reads_but_cannot_anchor_a_burst() {
     .unwrap();
     let stamp = reader.source_stamp(&key).unwrap().unwrap();
     let stamps = BTreeMap::from([(key.0.as_str(), stamp.as_str())]);
-    assert!(reader.point_fence(&cut, &stamps).unwrap().is_none());
+    assert!(reader.point_fence(&cut, &stamps, None).unwrap().is_none());
 }
 
 #[test]

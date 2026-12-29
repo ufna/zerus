@@ -22,7 +22,13 @@ it("attributes timings only to matching rows during synchronous application", ()
     expect(timing.observation("\nrun:2")).toEqual(stamp);
     expect(timing.observation("\nrun:1")).toBeUndefined();
     expect(timing.observation("remote\nrun:2")).toBeUndefined();
+    clock.mockReturnValue(74);
     timing.end();
+    timing.end();
+    timing.begin(emptyBatch());
+    timing.end();
+    expect(timing.totals()).toEqual({ batches: 1, rows: 2, decodeMs: 2, waitMs: 8,
+      applyMs: 54, longestMs: 54, long: 1 });
     expect(timing.observation("remote\nrun:1")).toBeUndefined();
   } finally {
     clock.mockRestore();
