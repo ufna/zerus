@@ -14,6 +14,48 @@ exercises opaque targets, durable results, revocation and two independent
 providers. It adds no rights to installed services. Prove isolation,
 identity, recovery and the remote protocol before expanding live access.
 
+## Keep product rules outside the host
+
+The current interfaces have different audiences. The compiled
+[desktop registry](../client/src/extensions/registry.ts) has twelve kinds
+of placement. The public [data contract](../crates/extension-contract/src/contracts.rs)
+lists six, with twelve allowed placement and query pairs. A public page
+currently accepts only a task board and a public session tab only its
+assignments. These are useful constrained templates. Counting the slots
+alone overstates what a new author can build.
+
+For example, the [native percentage rule](../crates/extension-contract/src/activity.rs)
+and its [renderer](../client/src/extensions/activityRules.ts) know a specific
+formula for tool failures. A new ratio over the same visible counts should
+not require another host formula. Similarly the
+[resident preview](../src/extension_tools/service/resident.rs) names a
+second recipient, a message after follow and particular reply modes, yet
+one installation cannot combine start and reply. Preserve the existing
+contracts and their safety checks for current consumers. Freeze new
+workflow-specific variants.
+
+Use three questions when evaluating a proposed integration.
+
+| Question | Zerus owns | Extension owns |
+| --- | --- | --- |
+| What can it see? | Reviewed scope, opaque targets, bounded redacted snapshots and changes, cursor and gap handling | Interpretation, counters, product state, scheduling and retries after a known refusal |
+| Where can it appear? | Registered placements, safe rendering and routing a command to the current installation, selection and view revision | Page, tab or card content, labels and what a command means |
+| What can it change? | Admission, authority, durable request and outcome, interruption and revocation | When to propose an operation, how to handle its result and what happens next |
+
+Placement grants no data access. Receiving a command grants no authority to
+act on a session. A new native effect still needs its own narrow operation.
+Do not expose an unrestricted shell, store or internal event bus. Provider
+adapters that own process supervision or credentials remain trusted native
+components until those responsibilities have a tested boundary.
+
+**Next composition check.** Give two providers the same approved histogram
+of Activity kinds, with no text or paths. Let each implement a different
+ratio and its own local `toggle` command. Use the same command from a
+session inspector, a session tab and the command list. Change the selection,
+redraw and disable one provider. Reject old actions and keep the other
+provider working. Require no provider-specific change to the host. This
+would test the UI boundary that the offline scheduling trial leaves open.
+
 ## Ownership today
 
 | Owner | Production code and limits |

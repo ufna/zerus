@@ -102,7 +102,7 @@ def step(path, call):
 
         if "blocked" not in state and state["completed"] < 30:
             if "pending" in state:
-                reply = call({"op": "receipt", "id": state["pending"]["id"]})
+                reply = call({"op": "receipt", "request": state["pending"]})
                 if reply["status"] == "absent":
                     reply = call(state["pending"])
             else:

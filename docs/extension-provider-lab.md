@@ -21,7 +21,8 @@ access nor loads installed packages.
 
 ## Reproduce the trial
 
-Run from the root of a trusted source checkout with Python 3.9 or later.
+Run from the root of a trusted source checkout on Linux or macOS with
+Python 3.9 or later.
 
 ```sh
 python3 -B scripts/extensions/provider_lab/trial.py --trace
@@ -30,9 +31,10 @@ python3 -B -m unittest discover -s scripts/extensions/provider_lab
 
 [The driver](../scripts/extensions/provider_lab/trial.py) creates a temporary
 directory, uses only the bundled fixtures and prints JSON. It never invokes
-an agent or connects to a computer. The two providers are ordinary trusted
-Python in this test process. Do not substitute untrusted code. A function
-boundary offers no isolation from the operating system.
+an agent or connects to a computer. It prints the source hashes for both
+the model and channel. Each provider now runs in its own child process.
+The portable run still gives trusted fixture code the user's OS rights.
+Never use these commands to run untrusted code.
 
 | Fixture | Independent state | Expected outcome |
 | --- | --- | --- |
@@ -46,6 +48,38 @@ host database and checks that the provider resumes through its original
 receipt. Expect 100 unique effects and two trust decisions. The driver
 supplies synthetic result codes. It does not import data, test the health
 of a real machine or measure model quality.
+
+## Process boundary
+
+The parent selects an active generation, checks the exact fixture bytes
+against the approved digest, stages those bytes and starts the child with
+a private socket and an empty environment. It derives the state directory
+from the installation generation. A fresh installation gets fresh state.
+The child knows no routing secret. The parent chooses the channel's
+principal and rechecks the grant at the start of each step and on each call.
+Only the parent controls the simulated clock, decisions, faults and results.
+
+The [channel](../scripts/extensions/provider_lab/channel.py) permits one
+step at a time. Each step has a fresh correlation token, up to four calls
+and at most one effect. Frames are length-prefixed UTF-8 JSON objects up to
+4 KiB. Invalid frames, a lost connection or a provider I/O deadline of five
+seconds close that worker. The deadline does not preempt synchronous
+host database work. The original request stays authoritative on restart.
+
+For an additional mount and namespace trial on Arch Linux with system
+Python and Bubblewrap, run
+
+```sh
+python3 -B scripts/extensions/provider_lab/trial.py --isolate --trace
+ZERUS_LAB_BWRAP=1 python3 -B -m unittest discover -s scripts/extensions/provider_lab
+```
+
+This mode requires the Arch loader layout, user namespaces and the
+requested Bubblewrap options. There is no automatic fallback. It mounts
+the runtime and staged files read-only, gives each child its own writable
+state directory and uses a separate network namespace. The check for a
+hidden host marker and a writable private checkpoint runs only in this
+mode. Neither mode qualifies third-party code for installation.
 
 ## Try a different scheduler
 
@@ -62,15 +96,16 @@ before calling a provider. The caller cannot select its principal in a
 message. A decision creates a fresh generation pinned to a qualified package,
 digest, project, operation set, targets, session and rolling hourly limits,
 and optional expiry on a synthetic clock. Negotiate each requested operation by its
-own major and minimum minor. The following experimental shapes are all
-version 1.0. No Zerus application version appears in the negotiation.
+own major and minimum minor. The experimental receipt operation requires
+version 2.0. The remaining operations use 1.0. No Zerus application version
+appears in the negotiation.
 
 | Request fields | Response |
 | --- | --- |
 | `op=targets` | Ordered opaque handles for the approved computer and account pairs. |
 | `op=start`, `id`, `target` | Confirmed with a new session handle, refused or unknown. |
 | `op=send`, `id`, `session`, `text` | Delivery status only. The session remains occupied until explicit settlement. |
-| `op=receipt`, `id` | Absent, unknown or confirmed. A confirmed send may also carry a result or cancellation. A disabled installation is refused. |
+| `op=receipt`, `request` | Provide the exact saved effect. A bare ID is invalid. Changed input under the same ID conflicts. Otherwise get absent, unknown or confirmed, with any result or cancellation. |
 | `op=interrupt`, `id`, `session`, `expected` | Interrupt only the named active request. A late interrupt cannot affect its replacement. |
 | `op=events`, `after` | Up to five events and a cursor, or an explicit gap outside the latest 16 events. |
 | `op=snapshot` | Current cursor and bounded settled session bindings, including active request IDs. After a gap, also recover each outstanding receipt independently. |
@@ -80,7 +115,7 @@ Example requests for a channel already bound by the driver
 ```python
 target = call({"op": "targets"})["targets"][0]
 request = {"op": "start", "id": "start-1", "target": target}
-status = call({"op": "receipt", "id": request["id"]})
+status = call({"op": "receipt", "request": request})
 if status["status"] == "absent":
     status = call(request)
 ```
@@ -105,9 +140,10 @@ This model uses one SQLite authority. Both simulated owners share a counter,
 so a disconnected owner cannot independently spend the same budget.
 Revocation blocks new admissions immediately and stays pending until every
 owner can acknowledge. There is no distributed protocol, live caller proof,
-installation or update path, UI, native permission broker or sandbox here.
-The interruption tests inject exceptions and reopen a database. They do
-not establish power-loss safety. Event pages are bounded. The request
+installation or update path, UI or native permission broker here. The
+Linux experiment has no complete resource or syscall policy. Tests replace
+a terminated fixture process and reopen databases after injected host
+interruptions. They do not establish power-loss safety. Event pages are bounded. The request
 journal lasts only for the disposable trial.
 
 Before adopting this in a live product, test authenticated channels, real

@@ -8,10 +8,15 @@ import tempfile
 import unittest
 
 if __package__:
-    from . import lab, trial
+    from . import lab, tide, trial
 else:
     import lab
+    import tide
     import trial
+
+
+def receipt(request):
+    return {"op": "receipt", "request": request}
 
 
 class AdmissionTests(unittest.TestCase):
@@ -37,7 +42,8 @@ class AdmissionTests(unittest.TestCase):
         return self.call(dict(op="start", id="start", target=self.a))["session"]
 
     def test_scoped_decision_and_versions(self):
-        for name, version in (("role", (1, 0)), ("send", (2, 0)), ("send", (1, 1))):
+        for name, version in (("role", (1, 0)), ("send", (2, 0)), ("send", (1, 1)),
+                              ("receipt", (1, 0))):
             with self.assertRaises(ValueError):
                 lab.negotiate({name: version})
         other = self.host.trust(replace(self.review, project="other"))
@@ -46,7 +52,8 @@ class AdmissionTests(unittest.TestCase):
         session = self.start()
         self.assertEqual(foreign(dict(op="send", session=session, id="s", text="test")),
                          lab.refused("session"))
-        self.assertEqual(foreign(dict(op="receipt", id="start")), {"status": "absent"})
+        self.assertEqual(foreign(receipt(dict(op="start", id="start", target=self.a))),
+                         {"status": "absent"})
         for obj in (dict(op="start", id="bad", target=self.a, account="other"),
                     dict(op="send", id="s", text="a", session=session, generation=other),
                     dict(op="send", id="s", text="é" * 129, session=session),
@@ -65,9 +72,63 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(call(send), {"status": "confirmed"})
         self.assertTrue(self.host.result(gen, session, "s", 77))
         self.assertEqual(call(send), {"status": "confirmed"})
-        self.assertEqual(call(dict(op="receipt", id="s")), lab.refused("scope"))
+        self.assertEqual(call(receipt(send)), lab.refused("scope"))
         self.assertEqual(call(dict(op="events", after=0)), lab.refused("scope"))
         self.assertEqual(call(dict(send, text="changed")), lab.refused("conflict"))
+
+    def test_receipt_requires_one_complete_effect(self):
+        start = dict(op="start", id="start", target=self.a)
+        self.start()
+        for invalid in (dict(op="receipt", id="start"), dict(receipt(start), id="start"),
+                        receipt(None), receipt(receipt(start)), receipt(dict(op="targets")),
+                        receipt(dict(op="start", id="start")), receipt(dict(start, extra=True)),
+                        receipt(dict(start, target="bad"))):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.call(invalid), lab.refused("input"))
+        self.assertEqual(self.call(receipt(dict(start, id="absent"))), {"status": "absent"})
+        self.assertEqual(self.host.row("SELECT count(*) FROM requests")[0], 1)
+
+    def test_receipt_checks_exact_input_after_restart(self):
+        start = dict(op="start", id="start", target=self.a)
+        session = self.call(start)["session"]
+        send = dict(op="send", id="s", session=session, text="original")
+        self.call(send)
+        self.assertTrue(self.host.result(self.gen, session, "s", 77))
+        self.call(dict(send, id="next"))
+        interrupt = dict(op="interrupt", id="stop", session=session, expected="next")
+        self.call(interrupt)
+        self.restart()
+        for changed in (dict(start, target=self.b), dict(send, text="changed"),
+                        dict(send, session=self.b), dict(start, id="s"),
+                        dict(interrupt, expected="s")):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.call(receipt(changed)), lab.refused("conflict"))
+        self.assertEqual(self.call(receipt(start))["session"], session)
+        reordered = dict(reversed(list(send.items())))
+        self.assertEqual(self.call(receipt(reordered)), {"status": "confirmed", "result": 77})
+        self.assertEqual(self.call(receipt(interrupt)), {"status": "confirmed"})
+        self.assertEqual(self.host.row("SELECT count(*) FROM requests")[0], 4)
+
+    def test_provider_recovers_pending_send_after_restart(self):
+        path = self.root / "tide"
+        tide.step(path, self.call)
+        self.host.crash = "confirmed"
+        with self.assertRaises(lab.Interrupted):
+            tide.step(path, self.call)
+        self.restart()
+        seen = []
+
+        def recover(request):
+            seen.append(request)
+            return self.call(request)
+
+        self.assertEqual(tide.step(path, recover)["completed"], 0)
+        self.assertEqual([req["op"] for req in seen], ["receipt"])
+        pending = seen[0]["request"]
+        self.assertTrue(self.host.result(self.gen, pending["session"], pending["id"], 1))
+        self.assertEqual(tide.step(path, recover)["healthy"], 1)
+        self.assertEqual(seen, [receipt(pending), receipt(pending)])
+        self.assertEqual(self.host.row("SELECT count(*) FROM requests")[0], 2)
 
     def test_trust_survives_restart_and_elapsed_time_until_disabled(self):
         gen = self.host.trust(replace(self.review, package="other.sample", expires=None))
@@ -117,7 +178,8 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.call(request), lab.refused("disabled"))
         fresh = self.host.connect(self.host.trust(self.review))
         self.assertEqual(fresh(request), lab.refused("session"))
-        self.assertEqual(fresh(dict(op="receipt", id="start")), {"status": "absent"})
+        self.assertEqual(fresh(receipt(dict(op="start", id="start", target=self.a))),
+                         {"status": "absent"})
 
     def test_old_attempt_cannot_advance_replacement(self):
         session = self.start()
@@ -126,7 +188,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.call(dict(send, id="next")), lab.refused("busy"))
         interrupt = dict(op="interrupt", id="stop", session=session, expected="first")
         self.assertEqual(self.call(interrupt)["status"], "confirmed")
-        self.assertTrue(self.call(dict(op="receipt", id="first"))["cancelled"])
+        self.assertTrue(self.call(receipt(send))["cancelled"])
         self.assertFalse(self.host.result(self.gen, session, "first", 1))
         self.call(dict(send, id="next"))
         self.assertEqual(self.call(dict(interrupt, id="late")), lab.refused("stale"))
@@ -147,7 +209,8 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.call(dict(op="events", after=0)), {"gap": True})
         snapshot = self.call(dict(op="snapshot"))
         self.assertEqual(snapshot["sessions"], [dict(handle=session, active=None)])
-        self.assertEqual(self.call(dict(op="receipt", id="send-0"))["result"], 1)
+        first_send = dict(op="send", id="send-0", text="message", session=session)
+        self.assertEqual(self.call(receipt(first_send))["result"], 1)
         cursor = snapshot["cursor"]
         for i in range(4):
             rid = f"more-{i}"
@@ -183,7 +246,8 @@ class AdmissionTests(unittest.TestCase):
             self.restart()
             call = self.host.connect(gen)
             status = "confirmed" if phase == "confirmed" else "unknown"
-            self.assertEqual(call(dict(op="receipt", id="m")), {"status": status})
+            self.assertEqual(call(receipt(message)), {"status": status})
+            self.assertEqual(call(receipt(dict(message, text="changed"))), lab.refused("conflict"))
             self.assertEqual(call(message), {"status": status})
             self.assertEqual(call(dict(message, id="different")),
                              lab.refused("busy" if phase == "confirmed" else "unsettled"))

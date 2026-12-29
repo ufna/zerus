@@ -8,15 +8,18 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from . import cedar, lab, tide
+    from . import channel, lab
 else:
-    import cedar
+    import channel
     import lab
-    import tide
 
 
-def digest(module):
-    return sha256(Path(module.__file__).read_bytes()).hexdigest()
+def digest(path):
+    return sha256(Path(path).read_bytes()).hexdigest()
+
+
+def host_hashes():
+    return {Path(m.__file__).name: digest(m.__file__) for m in (lab, channel)}
 
 
 def require(ok, message):
@@ -24,13 +27,14 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def trial(root):
-    host_hash = digest(lab)
-    providers = {"forest.cedar": cedar, "sea.tide": tide}
-    requirements = {name: (1, 0) for name in ("targets", "start", "send", "receipt")}
+def trial(root, isolate=False):
+    hashes = host_hashes()
+    here = Path(__file__).parent
+    providers = {"forest.cedar": here / "cedar.py", "sea.tide": here / "tide.py"}
+    requirements = {"targets": (1, 0), "start": (1, 0), "send": (1, 0), "receipt": (2, 0)}
     operations = lab.negotiate(requirements)
     targets = (("west", "codex-fixture"), ("east", "claude-fixture"))
-    generation, paths, reports, trace = {}, {}, {}, []
+    generation, workers, reports, trace = {}, {}, {}, []
     with ExitStack() as stack:
         def open_host():
             host = lab.Lab(root / "host.db")
@@ -42,7 +46,6 @@ def trial(root):
             review = lab.Review(name, digest(provider), "orchard", targets,
                                 operations, parallel=4, per_hour=100)
             generation[name] = host.trust(review)
-            paths[name] = root / generation[name]
             trace.append(dict(package=name, decision="trust", digest=review.digest,
                               operations=requirements, machines=targets, project=review.project,
                               parallel=review.parallel, perHour=review.per_hour,
@@ -54,31 +57,28 @@ def trial(root):
                 if reports.get(name, {}).get("status") == "done":
                     continue
                 gen = generation[name]
-                channel = host.connect(gen)
+                if name not in workers:
+                    workers[name] = channel.Worker(host, root, gen, provider, isolate)
+                    stack.callback(workers[name].close)
                 effects = []
-
-                def call(request):
-                    if request["op"] in ("start", "send", "interrupt"):
-                        effects.append(request.copy())
-                        require(len(effects) <= 1, "too many effects per step")
-                        # Lose a single response after the owner's durable commit.
-                        if not lost and name == "forest.cedar" and request["op"] == "send":
-                            host.crash = "confirmed"
-                    return channel(request)
-
                 try:
-                    reports[name] = provider.step(paths[name], call)
+                    # Lose the first response after a send is durably confirmed.
+                    host.crash = "confirmed" if not lost and name == "forest.cedar" and host.row(
+                        "SELECT count(*) FROM sessions WHERE gen=?", gen)[0] == 4 else None
+                    reports[name] = workers[name].step(host, effects)
                     require(reports[name]["status"] != "blocked", "unexpected refusal")
                 except lab.Interrupted as error:
-                    require(not lost and error.args == ("confirmed",), "unexpected interruption")
+                    require(not lost and error.args == ("confirmed",) and len(effects) == 1
+                            and name == "forest.cedar" and effects[0]["op"] == "send",
+                            "unexpected interruption")
                     lost = True
                     host.close()
                     host = open_host()
-                    channel = host.connect(gen)
+                    del workers[name]
                     trace.append(dict(package=name, lostReply=effects[0]["id"]))
                 for request in effects:
                     rid = request["id"]
-                    answer = channel({"op": "receipt", "id": rid})
+                    answer = host.connect(gen)({"op": "receipt", "request": request})
                     require(answer["status"] == "confirmed", "missing durable receipt")
                     event = dict(package=name, tick=tick, op=request["op"], id=rid,
                                  status=answer["status"])
@@ -103,20 +103,22 @@ def trial(root):
         require(host.row("SELECT count(*) FROM requests")[0] == len(effects), "reservation count")
         decisions = host.row("SELECT count(*) FROM grants")[0]
         require(decisions == len(providers), "extra trust decisions")
-        require(host_hash == digest(lab), "host source changed")
+        require(hashes == host_hashes(), "host source changed")
         for name in providers:
             require(host.revoke(generation[name]) == "revoked", "revoke")
             trace.append(dict(package=name, decision="revoked"))
-    return dict(synthetic=True, hostSha256=host_hash, trustDecisions=decisions,
+    return dict(synthetic=True, execution="bubblewrap" if isolate else "trusted-child",
+                hostSources=hashes, trustDecisions=decisions,
                 effects=len(unique), lostReplies=int(lost), providers=reports), trace
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trace", action="store_true", help="include synthetic request IDs")
+    parser.add_argument("--isolate", action="store_true", help="require Linux Bubblewrap")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="provider-lab-") as tmp:
-        summary, events = trial(Path(tmp))
+        summary, events = trial(Path(tmp), args.isolate)
     if args.trace:
         summary["trace"] = events
     print(json.dumps(summary, indent=2))

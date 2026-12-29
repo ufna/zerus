@@ -16,15 +16,21 @@ class TideTest(unittest.TestCase):
 
     def test_lost_returns_and_delayed_results(self):
         receipts = {}
+        sent = {}
 
         def call(request):
             op = request["op"]
             if op == "targets":
                 return {"targets": ["east", "west"]}
-            key = request["id"]
             if op == "receipt":
+                effect = request["request"]
+                key = effect["id"]
+                if key in sent:
+                    self.assertEqual(effect, sent[key])
                 return receipts.get(key, {"status": "absent"})
+            key = request["id"]
             self.assertNotIn(key, receipts)
+            sent[key] = request.copy()
             receipts[key] = {"status": "confirmed"}
             if op == "start":
                 receipts[key]["session"] = "session/" + request["target"]
