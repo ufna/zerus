@@ -142,7 +142,9 @@ fn a_late_membership_marker_remains_queued_until_the_real_drain() {
 
 fn collect(feed: &mut Changes, limit: usize, expected: usize) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    let until = Instant::now() + Duration::from_secs(5);
+    // On a previously quiet stream the first callback supplies the key
+    // and only then does drain send the marker. Bound both deliveries.
+    let until = Instant::now() + 2 * DELIVERY_TIMEOUT;
     while Instant::now() < until {
         let batch = feed.drain(limit).unwrap();
         assert!(batch.entries <= limit && !batch.restart);
@@ -150,7 +152,11 @@ fn collect(feed: &mut Changes, limit: usize, expected: usize) -> BTreeSet<String
         if batch.caught_up && keys.len() == expected {
             return keys;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        if feed.barrier_started.is_some() {
+            feed.wait_for_scan_delivery();
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     let queued = feed.state.lock().unwrap().events.len();
     panic!(
@@ -221,6 +227,45 @@ fn a_stale_sentinel_cannot_complete_a_later_barrier() {
         assert_eq!(feed.state.lock().unwrap().events.front().unwrap().id, id);
         assert_eq!(feed.drain(256).unwrap().caught_up, complete);
     }
+}
+
+#[test]
+fn slow_scan_waits_for_a_real_marker_and_never_renews_its_deadline() {
+    let root = scratch();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    // Simulate a daemon that is already three seconds behind. Do not send
+    // a real marker, so the stream cannot complete the barrier on its own.
+    let start = Instant::now() - Duration::from_secs(3);
+    feed.barrier_started = Some(start);
+    feed.pending.insert(feed.marker.clone());
+    feed.after = 10;
+    assert!(!feed.drain(256).unwrap().caught_up);
+    let before = Instant::now();
+    feed.wait_for_scan_delivery();
+    assert!(before.elapsed() >= SCAN_POLL);
+    assert_eq!(feed.barrier_started, Some(start));
+    feed.inject_at(&feed.marker, EVENT_RENAMED);
+    feed.wait_for_scan_delivery();
+    let stale = feed.drain(256).unwrap();
+    assert!(!stale.caught_up && !stale.restart && stale.entries > 0);
+    assert_eq!(feed.barrier_started, Some(start));
+
+    let binding = root.path().join(format!("bindings/{:064x}.json", 1));
+    feed.inject_at(&binding, EVENT_REMOVED);
+    feed.state.lock().unwrap().events.push_back(RawEvent {
+        id: 11, path: feed.marker.clone(), flags: EVENT_RENAMED,
+    });
+    feed.wait_for_scan_delivery();
+    let next = feed.drain(1).unwrap();
+    assert!(!next.caught_up && !next.restart && next.keys.len() == 1);
+    assert!(feed.drain(256).unwrap().caught_up);
+
+    feed.pending.insert(feed.marker.clone());
+    feed.barrier_started = Some(Instant::now() - DELIVERY_TIMEOUT);
+    feed.wait_for_scan_delivery();
+    assert!(feed.drain(256).is_err());
+    feed.inject(EVENT_MUST_SCAN);
+    assert!(feed.drain(256).unwrap().restart);
 }
 
 #[test]

@@ -13445,7 +13445,7 @@ from the original marker. A binding event, a relevant control change,
 loss, a half-full queue or the marker wakes the worker. A missing or
 changed publication input prevents further waiting. The retry keeps
 its 40 ms budget. A second incomplete empty drain still requires a
-census and the two-second delivery timeout remains in force. See the
+census. See the
 [50,000-row collision tests](benchmarks/2026-12-26-watch-follow-up.md),
 [cache replacement trials](benchmarks/2026-12-28-live-recheck.md#unrelated-cache-replacements)
 and [presence heartbeat trials](benchmarks/2026-12-29-mac-membership.md).
@@ -13457,6 +13457,16 @@ native marker records the directory stamps just before it is sent.
 A pending census or clone can publish only after delivery through a
 marker matching its final directories. A later directory change leaves
 the scan pending for another bounded drain.
+
+When a scan has processed its dirty sources and only [native delivery](benchmarks/2026-12-29-mac-scan-delivery.md)
+remains, it commits the cursor and releases the writer gate. It waits
+up to 160 ms on the callback queue before opening the database again.
+Queued events and stream loss wake it immediately. Only the next drain
+can confirm delivery. An outstanding marker has eight seconds from its
+original send before an incomplete drain fails and discards the feed.
+Polling and stale marker events never renew that deadline. The longer
+deadline does not extend the membership wait, point transaction or
+foreground reader budgets.
 
 On macOS before taking the gate the worker can spend up to 60 ms collecting
 further keys through FSEvents markers. The stream requests immediate
