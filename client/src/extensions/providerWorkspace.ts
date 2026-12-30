@@ -1,9 +1,9 @@
-import { mountProviderGroups } from "./providerSessionGroups";
+import { clearProviderFocus, focusedProvider, mountProviderGroups } from "./providerSessionGroups";
 import { invoke } from "@tauri-apps/api/core";
-import { createEffect, createSignal, lazy, onMount } from "solid-js";
+import { createEffect, createSignal, lazy, on, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr, trNoop } from "../i18n";
-import { page, setPage, subagentOpen } from "../store/ui";
+import { detailTab, page, selected, setPage, subagentOpen } from "../store/ui";
 import type { Session } from "../ui/sessions/types";
 import { extensionsPaused } from "./diagnostics";
 
@@ -31,8 +31,8 @@ async function discover() {
   } catch { /* Older hosts and ordinary builds have no preview. */ }
 }
 
-// Local comparison only. The IPC selection is a new random handle, unrelated
-// to these fields, for each lifetime of the selected session.
+// Local comparison only. The IPC selection comes from an exact operator
+// binding or a fresh random handle. Never send these fields to the guest.
 export function providerSelection(row?: Session) {
   if (visible() && row && !row.archiveId && row.state !== "archived" && row.conversationId && row.runId && !subagentOpen())
     return JSON.stringify([row.computer, row.key, row.sessionId, row.conversationId, row.runId]);
@@ -55,6 +55,9 @@ export const providerWorkspace = {
   mount() {
     mountProviderGroups(localProviders);
     onMount(() => void discover());
+    createEffect(on(() => detailTab() === route && visible() && providerSelection(selected()), current => {
+      if (!current || !focusedProvider(selected())) clearProviderFocus();
+    }, { defer: true }));
     createEffect(() => { if (page() === route && !visible()) setPage("sessions"); });
   },
 } as const;

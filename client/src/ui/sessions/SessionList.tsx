@@ -411,10 +411,13 @@ function selectSession(key: string, e?: MouseEvent) {
 
 
 export function openSessionGroup(key: string, group?: SessionGroupMember) {
-  const tab = group?.destination?.();
-  if (!tab) return;
-  selectSession(key);
-  setDetailTab(tab);
+  // Publish the destination and its selected session together.
+  batch(() => {
+    const tab = group?.destination?.();
+    if (!tab) return;
+    selectSession(key);
+    setDetailTab(tab);
+  });
 }
 
 type ScopeChoice = { id: string; label: string; count: number; provider?: string; bindings?: string[] };

@@ -231,6 +231,23 @@ No guest effect port or view command is available in this call.
 Groups stay within the current project. A member can nest under the
 primary only when both are roots. Native parent links, archived parent
 containers, filters and catalog assignments keep their meaning. The
-card opens the provider's ordinary tab with an opaque display selection.
-This is a convenience for navigation. The selection cannot target a
-send. The developer socket and Linux operator are still required.
+card opens the provider's ordinary tab by default.
+
+### Member tabs
+
+With [`memberTabs`](provider-sdk.md#optional-methods) the operator adds a
+`selection` to each projected member. Its wire form is `member.` followed
+by 32 lowercase hex digits. It binds the activation, group ID, private
+start handle and confirmed origin. Polling, relabeling or reordering
+the same member keeps the selection stable. No table of past selections
+is needed. Opening the strip selects that member. Ordinary tabs retain
+their temporary random selections.
+
+The operator resolves the selection against the current read-only roster
+under the installation lease for a view and again for a command. The
+provider receives its own handle. The desktop cannot pass a handle,
+session name or machine identity in a display request. An offer for a
+different member, revision or activation cannot authorize a change.
+Outcome lookup uses the original ticket even after a handover. This is
+display context only. A selection cannot target a send. The developer
+socket and Linux operator are still required.

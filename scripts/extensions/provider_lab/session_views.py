@@ -5,6 +5,7 @@ can request pages, tabs and session groups. They cannot select programs,
 issue notifications, pump effects, alter a grant or choose the state path.
 """
 from contextlib import ExitStack, closing, contextmanager
+from hashlib import sha256
 import json
 import re
 
@@ -86,8 +87,11 @@ def _group_label(value):
 
 
 def _project_groups(host, report):
-    views._check(type(report) is dict and set(report) == {"groups"}
+    views._check(type(report) is dict and set(report) in ({"groups"}, {"groups", "memberTabs"})
                  and type(report["groups"]) is list and len(report["groups"]) <= 16)
+    if "memberTabs" in report:
+        views._check(type(report["memberTabs"]) is int and report["memberTabs"] == 1)
+    bindings = {}
     groups, ids, handles = [], set(), set()
     for group in report["groups"]:
         views._check(type(group) is dict and set(group) == {"id", "label", "members"}
@@ -103,10 +107,20 @@ def _project_groups(host, report):
             views._check(handle not in handles and type(primary) is bool and not (primary and has_primary))
             handles.add(handle)
             has_primary |= primary
-            members.append(dict(label=_group_label(member["label"]), primary=primary,
-                                **_member_origin(host, handle)))
+            origin = _member_origin(host, handle)
+            item = dict(label=_group_label(member["label"]), primary=primary, **origin)
+            if "memberTabs" in report:
+                # Bind to this installation's confirmed start and placement.
+                # Presentation changes (labels, ordering) keep the same tab.
+                data = [host.generation, group["id"], handle, origin]
+                digest = sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode())
+                selection = views.MEMBER_PREFIX + digest.hexdigest()[:32]
+                views._check(selection not in bindings)
+                item["selection"] = selection
+                bindings[selection] = handle
+            members.append(item)
         groups.append(dict(id=group["id"], label=label, members=members))
-    return groups
+    return groups, bindings
 
 
 class SessionViews:
@@ -123,24 +137,21 @@ class SessionViews:
                     raise channel.ProtocolError("invalid display registry")
                 self.registry[name] = (host.root, host.cli, project, host.generation)
 
-    def _groups(self, host, name, generation, acquired):
+    def _projection(self, host, name, generation):
         views._check(_valid_uuid(generation))
-        if not acquired:
-            # Only an active, matching registration can report contention.
-            return {"status": "busy", "generation": generation}
         display = _Display(host)
         key = (name, generation)
-        groups = []
+        projection = ([], {})
         if key not in self._unsupported_groups:
             try:
                 report = display.invoke(generation, "groups", {})
             except channel.UnsupportedMethod:
                 self._unsupported_groups.add(key)
             else:
-                groups = _project_groups(host, report)
+                projection = _project_groups(host, report)
         if not display.active(generation):
-            return {"status": "unavailable"}
-        return {"generation": generation, "groups": groups}
+            return None
+        return projection
 
     def request(self, req):
         if req == {"op": "list"}:
@@ -160,7 +171,7 @@ class SessionViews:
             with self._access(host, req) as acquired:
                 if req["op"] == "groups" and not _Display(host).active(generation):
                     return {"status": "unavailable"}
-                if not acquired and req["op"] == "command":
+                if req["op"] == "command" and (not acquired or host.unsettled()):
                     # No command was admitted. Consume only this offer. A
                     # concurrent or lost earlier admission needs an outcome.
                     if host._has("view_tickets"):
@@ -175,16 +186,27 @@ class SessionViews:
                 if generation != host.generation or _identity(host) != (name, project):
                     raise channel.ProtocolError("stale installation")
                 if req["op"] == "groups":
-                    return self._groups(host, name, generation, acquired)
-                if req["op"] == "command" and host.unsettled():
-                    return {"status": "stale"}
+                    if not acquired:
+                        # Only an active, matching registration can report contention.
+                        views._check(_valid_uuid(generation))
+                        return {"status": "busy", "generation": generation}
+                    projection = self._projection(host, name, generation)
+                    if projection is None:
+                        return {"status": "unavailable"}
+                    return {"generation": generation, "groups": projection[0]}
                 if req["op"] == "outcome" and host._has("view_tickets"):
                     # This installation has one package and project for life.
                     # Never call a successor to resolve an earlier generation.
                     archived = _archived(host, req)
                     if archived:
                         return archived
-                return views.Views(_Display(host), project, [name]).request(req)
+
+                def resolve_member(selection):
+                    # The handle map is private and lasts only for this check.
+                    projection = self._projection(host, name, generation)
+                    return projection[1].get(selection) if projection is not None else None
+
+                return views.Views(_Display(host), project, [name], resolve_member=resolve_member).request(req)
 
     @staticmethod
     @contextmanager

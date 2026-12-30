@@ -130,6 +130,29 @@ class Workflow(unittest.TestCase):
         return dict(label=label, primary=primary, machine=self.test.machine,
                     launch=row["request"], run=binding["run_id"], conversation=binding["conversation_id"])
 
+    def crew_tabs(self, request, batch, group):
+        report = request({"op": "groups", "provider": self.page["provider"]})
+        tabs = {}
+        for member in report["groups"][0]["members"]:
+            selection = member.pop("selection")
+            self.assertRegex(selection, r"^member\.[0-9a-f]{32}$")
+            tabs[member["label"]] = selection
+        self.assertEqual(len(set(tabs.values())), len(group["members"]))
+        self.assertEqual(report, dict(generation=batch.generation, groups=[group]))
+        return tabs
+
+    def edit_job(self, request, tabs, label, number, value):
+        tab = dict(self.page, surface="tab", selection=tabs[label])
+        offer = request(dict(tab, op="view"))
+        self.assertEqual(offer["view"]["title"], "Foundry / " + label)
+        edit, = (a for a in offer["view"]["actions"] if a["label"] == f"Change job {number}")
+        pin = dict(tab, token=offer["token"])
+        change = dict(pin, op="command", id=edit["id"], value=value)
+        self.assertEqual(request(dict(change, selection=tabs["Reviewer"])), {"status": "stale"})
+        self.assertEqual(request(change), {"status": "applied"})
+        self.assertEqual(request(change), {"status": "stale"})
+        return dict(pin, op="outcome")
+
     def task_record(self):
         # The reduced host has no task commands. Its qualification supplies
         # a separate full CLI solely to populate and read the private fixture.
@@ -197,7 +220,10 @@ class Workflow(unittest.TestCase):
             self.member(batch, "start-worker-b", "Worker B"),
             self.member(batch, "start-reviewer", "Reviewer"),
         ])
-        self.assertEqual(request(crew), dict(generation=batch.generation, groups=[batch_group]))
+        tabs = self.crew_tabs(request, batch, batch_group)
+        effects = batch.audit()
+        check_edit = self.edit_job(request, tabs, "Worker A", 3, "8")
+        self.assertEqual(batch.audit(), effects)
         self.assertEqual(request(probes), dict(generation=tide.generation, groups=[tide_group]))
         v2 = self.root / "upgrade.py"
         v2.write_bytes(path.read_bytes().replace(b'"title": "Foundry"', b'"title": "Foundry 2"'))
@@ -213,14 +239,17 @@ class Workflow(unittest.TestCase):
         self.assertEqual(request({"op": "list"})["providers"], ["demo.tide"])
         self.assertEqual(request(crew), {"status": "unavailable"})
         upgraded = self.views([batch]).request
-        self.assertEqual(upgraded(crew), dict(generation=batch.generation, groups=[batch_group]))
+        updated_tabs = self.crew_tabs(upgraded, batch, batch_group)
+        self.assertTrue(set(updated_tabs.values()).isdisjoint(tabs.values()))
+        self.assertEqual(upgraded(check_edit), {"status": "applied"})
         fresh = upgraded(dict(self.page, op="view"))
         self.assertEqual(fresh["view"]["title"], "Foundry 2")
         self.drive(batch, lambda r: r["status"] == "build")
         self.assertEqual(self.updates.rollback(batch, digest(path)), "active")
         self.assertEqual(upgraded(crew), {"status": "unavailable"})
         restored = self.views([batch]).request
-        self.assertEqual(restored(crew), dict(generation=batch.generation, groups=[batch_group]))
+        prior_tabs = self.crew_tabs(restored, batch, batch_group)
+        self.assertTrue(set(prior_tabs.values()).isdisjoint([*tabs.values(), *updated_tabs.values()]))
         pause = batch.step()
         self.assertEqual((pause["status"], pause["completed"]), ("build", 15))
         with closing(sqlite3.connect(batch.state_dir/"checkpoint")) as db:
@@ -240,11 +269,21 @@ class Workflow(unittest.TestCase):
             nonce = uuid.uuid4().hex
             for _ in range(2):
                 self.assertEqual(batch.notify(nonce, value), {"status": "applied"})
+        self.drive(batch, lambda r: r["pending"] == "make-16-1")
+        batch_group["members"][2] = self.member(batch, "start-worker-c", "Worker C")
+        relief = self.crew_tabs(restored, batch, batch_group)
+        self.assertNotIn(prior_tabs["Worker B"], relief.values())
+        self.assertEqual(prior_tabs["Worker A"], relief["Worker A"])
+        check_relief = self.edit_job(restored, relief, "Worker C", 18, "4")
         done = self.drive(batch, lambda r: r["status"] == "done")
         self.assertEqual((done["completed"], done["total"], done["returns"], done["evidence"]), (30, 171, 1, proof))
-        batch_group["members"][2] = self.member(batch, "start-worker-c", "Worker C")
-        self.assertEqual(restored(crew), dict(generation=batch.generation, groups=[batch_group]))
+        self.assertEqual(restored(check_relief), {"status": "applied"})
+        self.assertEqual(self.crew_tabs(restored, batch, batch_group), relief)
         history, other = batch.audit(), tide.audit()
+        # The edits offset each other. Check the actual replies on both sides
+        # of the handover so the final sum cannot hide a pair of lost edits.
+        replies = {row["id"]: row["result"] for row in history}
+        self.assertEqual((replies["make-3-1"], replies["make-17-1"], replies["make-18-1"]), (41, 116, 120))
         self.assertEqual(history[0]["id"], other[0]["id"])
         self.assertFalse({x["request"] for x in history} & {x["request"] for x in other})
         self.assertEqual(len({x["generation"] for x in history}), 3)

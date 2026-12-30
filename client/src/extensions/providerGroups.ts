@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { pageHidden } from "../store/visibility";
+import { memberSelection } from "../ui/providers/provider";
 import { validInput } from "../ui/providers/view";
 
 export type ProviderGroupMember = {
@@ -10,6 +11,7 @@ export type ProviderGroupMember = {
   conversation: string;
   label: string;
   primary: boolean;
+  selection?: string;
 };
 export type ProviderGroup = { id: string; label: string; members: ProviderGroupMember[] };
 export type ProviderGroups = { generation: string; groups: ProviderGroup[] };
@@ -36,6 +38,7 @@ export function parseProviderGroups(value: unknown): ProviderGroups | undefined 
   const groups: ProviderGroup[] = [];
   const ids = new Set<string>();
   const bindings = new Set<string>();
+  const selections = new Set<string>();
   for (const group of value.groups) {
     if (!exact(group, "id", "label", "members") || typeof group.id !== "string" ||
         !/^[a-z0-9.-]{1,64}$/.test(group.id) || ids.has(group.id) || !label(group.label) ||
@@ -44,7 +47,9 @@ export function parseProviderGroups(value: unknown): ProviderGroups | undefined 
     const members: ProviderGroupMember[] = [];
     let hasPrimary = false;
     for (const member of group.members) {
-      if (!exact(member, "machine", "launch", "run", "conversation", "label", "primary")) return;
+      const selected = member != null && Object.hasOwn(member, "selection");
+      if (!exact(member, "machine", "launch", "run", "conversation", "label", "primary",
+          ...(selected ? ["selection"] : []))) return;
       const { machine, launch, run, conversation, label: name, primary } = member;
       if (!uuid(machine) || !uuid(launch) || !uuid(run) || !uuid(conversation) || !label(name) ||
           typeof primary !== "boolean" || (primary && hasPrimary)) return;
@@ -52,7 +57,13 @@ export function parseProviderGroups(value: unknown): ProviderGroups | undefined 
       if (bindings.has(binding)) return;
       bindings.add(binding);
       hasPrimary ||= primary;
-      members.push({ machine, launch, run, conversation, label: name, primary });
+      const entry: ProviderGroupMember = { machine, launch, run, conversation, label: name, primary };
+      if (selected) {
+        if (!memberSelection(member.selection) || selections.has(member.selection)) return;
+        selections.add(member.selection);
+        entry.selection = member.selection;
+      }
+      members.push(entry);
     }
     groups.push({ id: group.id, label: group.label, members });
   }

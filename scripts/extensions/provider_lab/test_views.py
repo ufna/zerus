@@ -50,6 +50,15 @@ class ViewTests(unittest.TestCase):
                     self.ui.request(bad)
             invoke.assert_not_called()
 
+    def test_simulator_never_accepts_member_selections(self):
+        context = dict(self.tab, selection="member." + "a"*32)
+        with patch.object(self.sdk, "invoke") as invoke:
+            for req in (dict(context, op="view"), dict(context, op="command", token=self.token, id="next"),
+                        dict(context, op="outcome", token=self.token)):
+                with self.assertRaises(views.ProtocolError):
+                    self.ui.request(req)
+            invoke.assert_not_called()
+
     def test_exact_binding_and_single_use(self):
         page, tab = self.click(self.page), self.click(self.tab)
         for wrong in (dict(page, **self.tab), dict(tab, selection="2"*32)):
@@ -74,6 +83,7 @@ class ViewTests(unittest.TestCase):
                                     "demo", (("one", "a"), ("two", "b")), (), 1, 1)
                 self.token = self.sdk.install(review, program)
                 click = self.click(self.page)
+                other = self.click(self.tab)
                 call = self.sdk.invoke
 
                 def lost(token, method, event):
@@ -86,7 +96,9 @@ class ViewTests(unittest.TestCase):
                 self.host.close()
                 self.open()
                 lookup = dict(self.page, op="outcome", token=click["token"])
+                self.assertEqual(self.ui.request(other), {"status": "stale"})
                 self.assertEqual(self.ui.request(lookup), {"status": "refused"})
+                self.assertEqual(self.ui.request(other), {"status": "stale"})
                 self.assertEqual(self.ui.request(click), {"status": "stale"})
                 self.assertEqual(self.ui.request(self.click(self.page)), {"status": "applied"})
                 self.assertEqual(self.ui.request(lookup), {"status": "refused"})

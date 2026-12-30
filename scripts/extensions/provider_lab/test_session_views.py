@@ -155,6 +155,7 @@ class Panels(Installation):
     def test_uncommitted_and_committed_commands_recover_after_a_lost_reply(self):
         for committed in (False, True):
             req = self.offer(self.page)
+            other = self.offer(self.tab)
             invoke = channel.Worker.invoke
             def lose(worker, owner, method, event):
                 if method != "command":
@@ -166,10 +167,12 @@ class Panels(Installation):
                 self.service.request(req)
             with self.assertRaisesRegex(ValueError, "unresolved"):
                 self.host.step()
+            self.assertEqual(self.service.request(other), {"status": "stale"})
             expected = "applied" if committed else "refused"
             outcome = dict(self.page, op="outcome", token=req["token"])
             for _ in range(2):
                 self.assertEqual(self.service.request(outcome), {"status": expected})
+            self.assertEqual(self.service.request(other), {"status": "stale"})
             self.assertEqual(self.host.step(), {"changes": int(committed)})
 
     def test_contention_retires_only_the_unadmitted_offer(self):
@@ -268,7 +271,8 @@ class Groups(Installation):
 API["groups"] = 1
 def groups(path, event):
     assert event == {}
-    return _load(path)
+    state = _load(path)
+    return {k: state[k] for k in ("groups", "memberTabs") if k in state}
 '''
 
     def start(self, n=0):
@@ -292,6 +296,133 @@ def groups(path, event):
             result = self.service.request(self.groups)
             invoke.assert_called_once_with(self.host.generation, "groups", {})
             return result
+
+    def test_selections_bind_the_start_and_group_but_not_its_presentation(self):
+        a, origin = self.start()
+        b, _ = self.start(1)
+        group = dict(id="g", label="Project", members=[a, b])
+        report = dict(groups=[group], memberTabs=1)
+        projection = self.project(report)
+        self.assertEqual(set(projection), {"generation", "groups"})
+        first, second = projection["groups"][0]["members"]
+        selection = first["selection"]
+        self.assertRegex(selection, r"^member\.[0-9a-f]{32}$")
+        self.assertNotEqual(second["selection"], selection)
+        for member in (a, b):
+            self.assertNotIn(member["handle"], json.dumps(projection))
+
+        def select(item):
+            return self.project(dict(groups=[item], memberTabs=1))["groups"][0]["members"][0]["selection"]
+        self.assertEqual(select(dict(group, label="Renamed", members=[dict(a, primary=True)])), selection)
+        self.assertNotEqual(select(dict(group, id="moved")), selection)
+        with self.host.db:
+            self.host.db.execute("UPDATE effects SET origin=? WHERE handle=?",
+                                 (session_host._bytes(dict(origin, run_id=str(uuid.uuid4()))), a["handle"]))
+        self.assertNotEqual(select(group), selection)
+        for value in (True, False, 0, 2, 1.0, "1", None):
+            with self.subTest(value=value), self.assertRaises(channel.ProtocolError):
+                self.project(dict(report, memberTabs=value))
+
+    def test_forged_and_stale_tabs_never_admit_member_commands(self):
+        a, _ = self.start()
+        b, _ = self.start(1)
+        group = dict(id="g", label="Project", members=[a, b])
+        report = dict(groups=[group], memberTabs=1)
+        first, second = self.project(report)["groups"][0]["members"]
+        tab = dict(self.tab, selection=first["selection"])
+        view = dict(revision=1, title="Example", rows=[], actions=[dict(id="edit", label="Edit")])
+        for bad in (dict(tab, surface="page"), dict(tab, member=a["handle"]),
+                    dict(tab, selection="member." + "A"*32), dict(tab, selection="member." + "a"*31)):
+            with patch.object(session_views._Display, "invoke") as invoke:
+                with self.assertRaises(channel.ProtocolError):
+                    self.service.request(dict(bad, op="view"))
+                invoke.assert_not_called()
+        with patch.object(session_views._Display, "invoke", return_value=report) as invoke:
+            with self.assertRaises(channel.ProtocolError):
+                self.service.request(dict(tab, op="view", selection="member." + a["handle"]))
+            invoke.assert_called_once_with(self.host.generation, "groups", {})
+
+        def offer():
+            with patch.object(session_views._Display, "invoke", side_effect=[report, view]):
+                snapshot = self.service.request(dict(tab, op="view"))
+            return dict(tab, op="command", id="edit", token=snapshot["token"])
+
+        for changed in (dict(groups=[]), dict(groups=[group]), dict(report, groups=[dict(group, id="moved")]),
+                        dict(report, groups=[dict(group, members=[b])])):
+            req = offer()
+            with patch.object(session_views._Display, "invoke", return_value=changed) as invoke:
+                for selection in (second["selection"], tab["selection"][7:]):
+                    self.assertEqual(self.service.request(dict(req, selection=selection)), {"status": "stale"})
+                invoke.assert_not_called()
+                self.assertEqual(self.service.request(req), {"status": "stale"})
+                invoke.assert_called_once_with(self.host.generation, "groups", {})
+            with patch.object(session_views._Display, "invoke", return_value=report) as invoke:
+                self.assertEqual(self.service.request(req), {"status": "stale"})
+                invoke.assert_not_called()
+        req = offer()
+        with patch.object(session_views._Display, "invoke", side_effect=[report, view, dict(groups=[])]) as invoke:
+            self.assertEqual(self.service.request(req), {"status": "stale"})
+            self.assertEqual([call.args[1] for call in invoke.call_args_list], ["groups", "view", "groups"])
+        req = offer()
+        with patch.object(session_views._Display, "invoke", side_effect=[report, dict(view, revision=2)]):
+            self.assertEqual(self.service.request(req), {"status": "stale"})
+        with patch.object(session_views._Display, "invoke") as invoke:
+            self.assertEqual(self.service.request(req), {"status": "stale"})
+            invoke.assert_not_called()
+        self.assertFalse(self.host.unsettled())
+
+    @unittest.skipUnless(os.environ.get("ZERUS_LAB_BWRAP") == "1", "opt-in Linux mounts")
+    def test_member_event_and_lost_command_recovery_through_removal_and_upgrade(self):
+        a, _ = self.start()
+        group = dict(id="g", label="Project", members=[a])
+        self.host.state_dir.mkdir()
+        checkpoint = self.host.state_dir / "checkpoint"
+        checkpoint.write_text(json.dumps(dict(groups=[group], memberTabs=1)))
+        selection = self.service.request(self.groups)["groups"][0]["members"][0]["selection"]
+        tab = dict(self.tab, selection=selection)
+        observed = []
+        invoke = channel.Worker.invoke
+
+        def lose(worker, owner, method, event):
+            observed.append((method, event))
+            result = invoke(worker, owner, method, event)
+            if method == "command":
+                raise TimeoutError
+            return result
+
+        with patch.object(channel.Worker, "invoke", lose):
+            snapshot = self.service.request(dict(tab, op="view"))
+            key = snapshot["token"]
+            command = dict(tab, op="command", token=key, id="edit")
+            with self.assertRaises(TimeoutError):
+                self.service.request(command)
+            context = dict(surface="tab", selection=selection[7:], member=a["handle"])
+            self.assertEqual(observed, [("groups", {}), ("view", context),
+                                        ("groups", {}), ("view", context), ("groups", {}),
+                                        ("command", dict(context, revision=3, request=key, id="edit"))])
+            self.assertTrue(self.host.unsettled())
+            state = json.loads(checkpoint.read_text())
+            checkpoint.write_text(json.dumps(dict(state, groups=[])))
+            pending = self.service.request(dict(self.page, op="view"))["unresolved"]
+            self.assertEqual(pending, dict(surface="tab", selection=selection, token=key))
+            outcome = dict(tab, op="outcome", token=key)
+            observed.clear()
+            self.assertEqual(self.service.request(dict(outcome, selection=selection[7:])), {"status": "unknown"})
+            self.assertEqual(self.service.request(outcome), {"status": "applied"})
+            self.assertEqual(observed, [("outcome", {"request": key})])
+        self.assertFalse(self.host.unsettled())
+        checkpoint.write_text(json.dumps(state))
+        self.program.write_text(self.source + "\n# compatible update")
+        digest = sha256(self.program.read_bytes()).hexdigest()
+        self.assertEqual(session_update.upgrade(self.host, self.program, digest), "active")
+        service = session_views.SessionViews([self.host])
+        with patch.object(channel.Worker, "invoke") as guest:
+            self.assertEqual(service.request(outcome), {"status": "applied"})
+            self.assertEqual(service.request(command), {"status": "stale"})
+            guest.assert_not_called()
+        self.assertNotEqual(service.request(self.groups)["groups"][0]["members"][0]["selection"], selection)
+        with self.assertRaises(channel.ProtocolError):
+            service.request(dict(tab, op="view"))
 
     @unittest.skipUnless(os.environ.get("ZERUS_LAB_BWRAP") == "1", "opt-in Linux mounts")
     def test_isolated_guest_order_and_handles_across_upgrade_and_rollback(self):
@@ -329,10 +460,10 @@ def groups(path, event):
         label = "🌱" * 64
         members = [dict(self.start(n)[0], label=label) for n in range(64)]
         groups = [dict(id=str(n), label=label, members=members[n:n+4]) for n in range(0, 64, 4)]
-        result = self.project(dict(groups=groups))
+        result = self.project(dict(groups=groups, memberTabs=1))
         self.assertEqual([g["id"] for g in result["groups"]], [g["id"] for g in groups])
         self.assertEqual(sum(len(g["members"]) for g in result["groups"]), 64)
-        self.assertLess(len(session_host._bytes(result)), channel.VIEW_BYTES)
+        self.assertLess(len(json.dumps(result, ensure_ascii=False).encode()), channel.VIEW_BYTES)
         with self.assertRaises(channel.ProtocolError):
             self.project({"groups": [dict(id=str(n), label=label, members=[members[n]]) for n in range(17)]})
         extra = dict(members[0], handle=uuid.uuid4().hex)

@@ -4,6 +4,7 @@ import { render } from "solid-js/web";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as bridge from "../bridge";
 import * as ui from "../store/ui";
+import * as visibility from "../store/visibility";
 import { Rail } from "../ui/components/Rail";
 import { ProviderPage, ProviderTab } from "../ui/providers/ProviderScreen";
 import type { Session } from "../ui/sessions/types";
@@ -56,6 +57,7 @@ afterEach(() => {
   ui.setPage("sessions");
   ui.setDetailTab("activity");
   ui.setSelectedKey(undefined);
+  vi.useRealTimers();
   vi.restoreAllMocks();
   ipc.invoke.mockReset();
 });
@@ -207,8 +209,8 @@ it("preserves the original tab pin but never the old view or input while a resul
   expect(host.querySelector("input")?.value).toBe("");
 });
 
-it("recovers a prior tab command from a fresh page read and checks its original pin without replay", async () => {
-  const unresolved = { surface: "tab", selection: "5".repeat(32), token: "6".repeat(32) };
+it.each(["5".repeat(32), "member." + "7".repeat(32)])("recovers a prior tab command for %s on its original pin without replay", async selection => {
+  const unresolved = { surface: "tab", selection, token: selection.startsWith("member.") ? "a".repeat(32) : "6".repeat(32) };
   ipc.invoke.mockResolvedValueOnce({ token, view, unresolved })
     .mockResolvedValueOnce({ token: "7".repeat(32), view })
     .mockResolvedValueOnce({ status: "applied" })
@@ -253,7 +255,9 @@ it("rejects malformed or provider-supplied recovery bindings before rendering ac
   const host = mount(ProviderPage);
   await settle();
   for (const unresolved of [null, { ...pin, token: "bad" }, { ...pin, surface: "tab" },
-    { ...pin, selection: token }, { ...pin, provider: second }, { ...pin, surface: "other" }]) {
+    { ...pin, selection: token }, { ...pin, provider: second }, { ...pin, surface: "other" },
+    { ...pin, selection: "member." + token }, { ...pin, surface: "tab", selection: "member." + token + "0" },
+    { ...pin, surface: "tab", selection: "member." + token.toUpperCase() }]) {
     ipc.invoke.mockResolvedValueOnce({ token, view, unresolved });
     button("Refresh").click();
     await settle();
@@ -274,7 +278,7 @@ it("drops malformed native responses before rendering anything actionable", asyn
 });
 
 it("opens the matched provider, respects manual switches and removes attribution on pause", async () => {
-  const { sessionMembership } = await import("./sessionGroups");
+  const { trackSessionMembership } = await import("./sessionGroups");
   const { openSessionGroup } = await import("../ui/sessions/SessionList");
   const machine = crypto.randomUUID();
   const actual = { ...row, launchId: crypto.randomUUID(), runId: crypto.randomUUID(), conversationId: crypto.randomUUID() };
@@ -287,7 +291,7 @@ it("opens the matched provider, respects manual switches and removes attribution
     .mockResolvedValue({ token, view });
   cleanup.push(createRoot(stop => { providerWorkspace.mount(); return stop; }));
   await settle();
-  const read = () => sessionMembership(() => [actual], () => machine);
+  const read = createRoot(stop => { cleanup.push(stop); return trackSessionMembership(() => [actual], () => machine); });
   const display = read().get(actual.key)!;
   const host = document.body.appendChild(document.createElement("div"));
   cleanup.push(render(() => display.strip!(() => openSessionGroup(actual.key, display)), host));
@@ -314,4 +318,151 @@ it("opens the matched provider, respects manual switches and removes attribution
   strip.click();
   expect(ui.selectedKey()).toBe("another");
   expect(JSON.stringify(requests())).not.toContain(actual.launchId);
+});
+
+async function memberTab() {
+  const { trackSessionMembership } = await import("./sessionGroups");
+  const { openSessionGroup } = await import("../ui/sessions/SessionList");
+  vi.useFakeTimers();
+  const machine = crypto.randomUUID();
+  const actual = { ...row, launchId: crypto.randomUUID(), runId: crypto.randomUUID(), conversationId: crypto.randomUUID() };
+  const member = { machine, launch: actual.launchId, run: actual.runId, conversation: actual.conversationId,
+    primary: true, label: "Owner", selection: "member." + "a".repeat(32) };
+  const report = { generation: crypto.randomUUID(), groups: [{ id: "batch", label: "Survey", members: [member] }] };
+  const [rows, replace] = createSignal([actual]);
+  const [selected, select] = createSignal<Session>(actual);
+  vi.spyOn(ui, "selected").mockImplementation(selected);
+  const readView = vi.fn().mockResolvedValue({ token, view });
+  ipc.invoke.mockImplementation((name, { request }) => {
+    if (name !== "provider_views") return;
+    if (request.op === "groups") return request.provider === second ? report : { status: "unsupported" };
+    if (request.op === "view") return readView();
+    return { status: request.op === "command" ? "unknown" : "applied" };
+  });
+  const memberships = createRoot(stop => {
+    cleanup.push(stop);
+    providerWorkspace.mount();
+    return trackSessionMembership(rows, () => machine);
+  });
+  await settle();
+  const membership = () => memberships().get(actual.key)!;
+  const open = () => openSessionGroup(actual.key, membership());
+  open();
+  const host = mount(ProviderTab);
+  await settle();
+  const memberView = { op: "view", provider: second, surface: "tab", selection: member.selection };
+  const reads = () => requests().filter(request => request.op !== "groups");
+  expect(reads()).toEqual([memberView]);
+  return { member, memberView, actual, report, host, replace, select, readView, reads, membership, open };
+}
+
+it("ignores click and keyboard activation of a retired strip whose card now points at another member selection", async () => {
+  const { member, reads, membership, open } = await memberTab();
+  const card = document.body.appendChild(document.createElement("div"));
+  const dispose = render(() => membership().strip!(open), card);
+  const retired = card.querySelector("button")!;
+  member.selection = "member." + "c".repeat(32);
+  await vi.advanceTimersByTimeAsync(10_000);
+  dispose();
+  expect(reads()[1].selection).toMatch(/^[a-f0-9]{32}$/);
+  card.append(retired);
+  retired.click();
+  for (const key of ["Enter", " "]) retired.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  expect(reads()).toHaveLength(2);
+  retired.remove();
+  cleanup.push(render(() => membership().strip!(open), card));
+  card.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(reads()[2].selection).toBe(member.selection);
+});
+
+it("defers the anonymous fallback until visible and requires fresh activation of a withdrawn member", async () => {
+  const [hidden, hide] = createSignal(false);
+  vi.spyOn(visibility, "pageHidden").mockImplementation(hidden);
+  const { memberView, host, reads, open } = await memberTab();
+  const previous = button("More");
+  hide(true);
+  expect(host.querySelector("article")).toBeNull();
+  document.body.append(previous);
+  previous.click();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(reads()).toEqual([memberView]);
+  hide(false);
+  await settle();
+  expect(reads()).toEqual([memberView, { ...memberView, selection: expect.stringMatching(/^[0-9a-f]{32}$/) }]);
+  open();
+  expect(reads()[2]).toEqual(memberView);
+});
+
+it("keeps typed input over a benign projection refresh and checks the original member after a conflict", async () => {
+  const { member, memberView, actual, host, replace, reads, open } = await memberTab();
+  const input = host.querySelector("input")!;
+  input.value = "Madrid";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  member.label = "Reviewer";
+  await vi.advanceTimersByTimeAsync(10_000);
+  button(second).click();
+  expect(host.querySelector("input")).toBe(input);
+  expect(input.value).toBe("Madrid");
+  button("Go").click();
+  await settle();
+  expect(reads()).toEqual([memberView, { ...memberView, op: "command", token, id: "find", value: "Madrid" }]);
+  replace([actual, { ...actual, key: "ambiguous" }]);
+  await settle();
+  const fallback = reads()[2];
+  expect(fallback).toEqual({ ...memberView, selection: expect.stringMatching(/^[0-9a-f]{32}$/) });
+  expect(host.querySelector("input")?.value).toBe("");
+  expect(button("More").disabled).toBe(true);
+  button("Check outcome").click();
+  await settle();
+  expect(reads().slice(3)).toEqual([{ ...memberView, op: "outcome", token }, fallback]);
+  replace([actual]);
+  expect(reads()).toHaveLength(5);
+  open();
+  await settle();
+  expect(reads()[5]).toEqual(memberView);
+  expect(JSON.stringify(reads())).not.toContain(actual.launchId);
+});
+
+it("discards old member controls and late reads on refresh, provider changes and generation loss", async () => {
+  const { memberView, actual, report, host, select, readView, reads, open } = await memberTab();
+  const stale = button("More");
+  button("Refresh").click();
+  await settle();
+  document.body.append(stale);
+  stale.click();
+  stale.remove();
+  expect(reads()).toEqual([memberView, memberView]);
+  const switched = button("More");
+  button(provider).click();
+  await settle();
+  document.body.append(switched);
+  switched.click();
+  switched.remove();
+  expect(reads()[2]).toEqual({ ...memberView, provider, selection: expect.stringMatching(/^[0-9a-f]{32}$/) });
+  button(second).click();
+  await settle();
+  expect(reads()[3]).toEqual({ ...memberView, selection: reads()[2].selection });
+  let release!: (v: unknown) => void;
+  readView.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  open();
+  expect(reads()[4]).toEqual(memberView);
+  report.generation = crypto.randomUUID();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reads()[5]).toEqual(reads()[3]);
+  release({ token, view: { ...view, title: "Outdated" } });
+  await settle();
+  expect(host.querySelector("h3")?.textContent).toBe("Weather");
+  open();
+  await settle();
+  expect(reads()[6]).toEqual(memberView);
+  const previous = button("More");
+  select({ ...actual, key: "other", computer: "another" });
+  await settle();
+  document.body.append(previous);
+  previous.click();
+  expect(reads()[7].selection).toMatch(/^[a-f0-9]{32}$/);
+  select(actual);
+  await settle();
+  expect(reads()[8]).toEqual({ ...memberView, provider, selection: expect.stringMatching(/^[a-f0-9]{32}$/) });
+  expect(reads().some(r => r.op === "command")).toBe(false);
 });
