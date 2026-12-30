@@ -8,6 +8,7 @@ import shlex
 import sys
 import time
 import uuid
+from codex_status import SOL_STATUS, sol_footer
 import native_effort_id
 import test_input
 import unittest
@@ -20,9 +21,10 @@ def exercise(case, whole_title=False):
     case.write_record()
     # Native resumed history can retain its effort. Use the displayed label,
     # and fill that field so the final word must wrap at the reported width.
-    plain_before = case.screen().splitlines()
-    status = next(row for row in plain_before if 'gpt-6.1-sol' in row.lower() and ' · ' in row)
-    label = status.strip().split(' · ')[0]
+    plain_before = case.screen()
+    status = sol_footer(plain_before)
+    case.assertIsNotNone(status, plain_before)
+    label = status['label']
     available = 80 - len('  '+label+' · '+str(case.root)+' · ')
     case.assertGreaterEqual(available, 1, 'Use a short private TMPDIR for this frame')
     prefix = 'R' * (available + int(whole_title))
@@ -69,8 +71,10 @@ def exercise(case, whole_title=False):
     if artifact := os.environ.get('ZERUS_NATIVE_WRAPPED_CAPTURE'):
         Path(artifact).write_text(styled)  # This fixture owns all visible data.
     plain = [ansi.sub('', row) for row in styled.splitlines()]
-    first = next((i for i, row in enumerate(plain) if 'gpt-6.1-sol' in row.lower() and ' · ' in row), None)
-    case.assertIsNotNone(first, styled)
+    first = len(plain) - 3
+    status = SOL_STATUS.match(plain[first])
+    case.assertIsNotNone(status, styled)
+    case.assertEqual(status['label'], label)
     case.assertTrue(plain[first].endswith(first_suffix), plain[first])
     case.assertEqual(plain[first + 1].strip(), continuation)
     case.assertIn('← for agents · ? for shortcuts', plain[first + 2])

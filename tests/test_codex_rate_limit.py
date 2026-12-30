@@ -6,6 +6,7 @@ import signal
 import unittest
 import uuid
 
+from codex_status import SOL_LABEL
 import test_input as fixtures
 from test_questions import Questions
 
@@ -277,7 +278,7 @@ class NativeCodexRateLimit(unittest.TestCase):
 
     def test_native_keep_choice_resolves_attention_without_switching(self):
         self.choose('keep_model')
-        self.wait_for_model(r'GPT-6\.1[ -]Sol')
+        self.wait_for_model(SOL_LABEL)
 
     def test_native_switch_choice_changes_only_the_fixture_model(self):
         self.choose('switch_model')
