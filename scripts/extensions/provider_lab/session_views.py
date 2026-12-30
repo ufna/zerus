@@ -44,10 +44,7 @@ class _Display:
         if not self.active(token) or method not in ("view", "command", "outcome"):
             raise channel.ProtocolError("unavailable")
         with self.owner._worker() as worker:
-            reply = worker.invoke(self.owner, method, event)
-            if method == "outcome" and reply == {"status": "absent"}:
-                return {"status": "refused"}
-            return reply
+            return worker.invoke(self.owner, method, event)
 
 
 def _identity(host):

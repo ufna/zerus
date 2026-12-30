@@ -177,13 +177,13 @@ class Panels(unittest.TestCase):
         self.host.remove()
         history = self.host.control()
         self.assertEqual([r["action"] for r in history],
-                         ["install", "command", "command", "notify", "notify", "upgrade", "rollback",
-                          "revoke", "remove"])
+                         ["install", "command", "command", "notify", "notify", "stage", "upgrade",
+                          "stage", "rollback", "revoke", "remove"])
         self.assertEqual([r["outcome"] for r in history[1:5]], ["unknown", "applied"] * 2)
         self.assertEqual(self.host.control(after=4, limit=2), history[4:6])
-        self.assertEqual(history[5]["parent"], before)
-        self.assertEqual(history[5]["program_digest"], digest)
-        self.assertEqual(history[6]["parent"], history[5]["generation"])
+        self.assertEqual(history[6]["parent"], before)
+        self.assertEqual(history[6]["program_digest"], digest)
+        self.assertEqual(history[8]["parent"], history[6]["generation"])
         self.assertEqual(history[0]["package"], "fixture.panels")
         self.assertNotIn("local only", json.dumps(history))
 

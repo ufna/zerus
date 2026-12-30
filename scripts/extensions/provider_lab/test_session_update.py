@@ -160,6 +160,15 @@ class Updates(unittest.TestCase):
         self.addCleanup(h.close)
         return h
 
+    def test_no_installation_if_approval_cannot_be_recorded(self):
+        with patch(Host.__module__ + "._decision", side_effect=sqlite3.OperationalError):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.install()
+        self.assertFalse(self.grants)
+        with closing(sqlite3.connect(self.root / "operator.db")) as db:
+            for table in ("installation", "owners", "control"):
+                self.assertIsNone(db.execute(f"SELECT 1 FROM {table}").fetchone())
+
     def reopen(self):
         h = Host(self.root, cli=self.cli)
         self.addCleanup(h.close)
@@ -319,6 +328,11 @@ update.upgrade(host, sys.argv[4], sys.argv[5])
         with h.db:
             h.db.execute("UPDATE release_state SET candidate=?", (b"damaged",))
         self.assertEqual(update.cancel(h), "active")
+        staged, cancelled = h.control()[-2:]
+        self.assertEqual([staged["action"], cancelled["action"]], ["stage", "cancel"])
+        self.assertEqual(staged["request"], cancelled["request"])
+        self.assertEqual(staged["input_digest"], digest(self.one))
+        self.assertEqual(cancelled["input_digest"], digest(self.one))
         self.assertEqual(h.active(h.generation)["digest"], digest(self.two))
         self.assertEqual(update.rollback(h, digest(self.one)), "pending")
         self.settle(h, 17)

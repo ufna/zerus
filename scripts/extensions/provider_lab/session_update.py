@@ -166,6 +166,7 @@ def _stage(host, path, digest, schema, undo):
                     host.db.execute("""UPDATE release_state SET candidate=?, candidate_digest=?,
                                        candidate_version=?, candidate_id=?, rollback=?, checkpoint_digest=?""",
                                     (program, digest, schema, token, int(undo), checkpoint))
+                    host._decision("stage", "approved", request=token, digest=digest, version=schema)
         finally:
             # A commit can succeed even if its acknowledgement was lost.
             if not host.db.execute("SELECT 1 FROM release_state WHERE candidate_id=?", (token,)).fetchone():
@@ -205,6 +206,8 @@ def cancel(host):
             host.db.execute("""UPDATE release_state SET candidate=NULL, candidate_digest=NULL,
                                candidate_version=NULL, candidate_id=NULL, rollback=NULL,
                                checkpoint_digest=NULL""")
+            host._decision("cancel", "confirmed", request=release["candidate_id"],
+                           digest=release["candidate_digest"], version=release["candidate_version"])
         # A damaged path can strand a private copy. Never follow a substituted link.
         with suppress(ProtocolError, OSError):
             staged = _candidate_path(host, release)

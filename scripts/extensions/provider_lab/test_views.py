@@ -56,6 +56,32 @@ class ViewTests(unittest.TestCase):
         self.sdk.install(self.review, self.program)
         self.assertEqual(self.ui.request(old)["status"], "stale")
 
+    def test_lost_before_guest_commit_does_not_block_the_next_command(self):
+        relay = Path(__file__).resolve().parents[3] / "examples/relay/relay.py"
+        for program in (self.program, relay):
+            with self.subTest(program=program.name):
+                self.sdk.remove(self.token)
+                review = lab.Review("sea.tide", sha256(program.read_bytes()).hexdigest(),
+                                    "demo", (("one", "a"), ("two", "b")), (), 1, 1)
+                self.token = self.sdk.install(review, program)
+                click = self.click(self.page)
+                call = self.sdk.invoke
+
+                def lost(token, method, event):
+                    if method == "command":
+                        raise EOFError
+                    return call(token, method, event)
+
+                with patch.object(self.sdk, "invoke", lost), self.assertRaises(EOFError):
+                    self.ui.request(click)
+                self.host.close()
+                self.open()
+                lookup = dict(self.page, op="outcome", token=click["token"])
+                self.assertEqual(self.ui.request(lookup), {"status": "refused"})
+                self.assertEqual(self.ui.request(click), {"status": "stale"})
+                self.assertEqual(self.ui.request(self.click(self.page)), {"status": "applied"})
+                self.assertEqual(self.ui.request(lookup), {"status": "refused"})
+
     def test_lost_after_commit_reopen_and_reconcile(self):
         click = self.click(self.tab)
         call = self.sdk.invoke

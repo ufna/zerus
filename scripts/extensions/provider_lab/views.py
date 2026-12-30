@@ -153,7 +153,12 @@ class Views:
                 return {"status": "stale" if changed.rowcount else "unknown"}
             if ticket["status"] != "unknown":
                 return {"status": ticket["status"]}
-            return self._finish(key, self.sdk.invoke(activation, "outcome", {"request": key}))
+            report = self.sdk.invoke(activation, "outcome", {"request": key})
+            # Only a settled worker's explicit proof for this pending command
+            # can close it without a committed outcome. Never retry the command.
+            if report == {"status": "absent"}:
+                report = {"status": "refused"}
+            return self._finish(key, report)
         fields = base | {"token", "id"}
         _check(req["op"] == "command" and set(req) in (fields, fields | {"value"}))
         if not ticket or ticket["status"] or ticket["expires"] <= time.time() or self._pending(activation):

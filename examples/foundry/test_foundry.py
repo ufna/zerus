@@ -87,6 +87,15 @@ class FoundryTests(unittest.TestCase):
         return dict(surface, id=action, request=uuid.uuid4().hex,
                     revision=foundry.view(self.path, surface)["revision"]) | changes
 
+    def test_lost_reply_and_database_are_not_an_absent_decision(self):
+        edit = self.begin()
+        self.path.unlink()
+        self.assertEqual(foundry.outcome(self.path, edit), {"status": "unknown"})
+        with self.assertRaisesRegex(ValueError, "Missing provider database"):
+            foundry.view(self.path, PAGE)
+        self.assertEqual(foundry.outcome(self.path, edit), {"status": "unknown"})
+        self.assertFalse(self.path.exists())
+
     def begin(self):
         edit = self.event("edit", value="1 7")
         self.assertEqual(foundry.command(self.path, edit), {"status": "applied"})

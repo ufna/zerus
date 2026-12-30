@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 API = {"view": 1, "command": 1, "outcome": 1, "migrate": 1}
 ROLES = ("lead", "worker-a", "worker-b", "reviewer")
@@ -40,6 +40,10 @@ def _initial_dep(n):
 
 @contextmanager
 def _database(path):
+    marker = path.with_name(path.name + ".initialized")
+    initialized = marker.is_file()
+    if initialized and not path.is_file():
+        raise ValueError("Missing provider database")
     db = sqlite3.connect(path, timeout=1)
     db.row_factory = sqlite3.Row
     try:
@@ -47,6 +51,8 @@ def _database(path):
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
+                if initialized:
+                    raise ValueError("Missing provider schema")
                 for sql in _SCHEMA:
                     db.execute(sql)
                 db.executemany("INSERT INTO team(role) VALUES(?)", ((r,) for r in ROLES))
@@ -57,6 +63,10 @@ def _database(path):
                 )
             elif version not in (1, 2):
                 raise ValueError("Unsupported Relay schema")
+            if not initialized:
+                db.commit()
+                marker.touch(exist_ok=False)
+                db.execute("BEGIN IMMEDIATE")
             yield db
     finally:
         db.close()
@@ -402,10 +412,14 @@ def command(path, event):
 
 
 def outcome(path, event):
-    with _database(path) as db:
+    # Opening an empty database here could turn lost evidence into a refusal.
+    if not path.is_file():
+        return {"status": "unknown"}
+    uri = path.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
         row = db.execute("SELECT status FROM commands WHERE request = ?",
                          (event["request"],)).fetchone()
-        return {"status": row[0] if row else "unknown"}
+        return {"status": row[0] if row else "absent"}
 
 
 def migrate(path, event):

@@ -144,6 +144,18 @@ def _upgrade_audit(db):
             db.execute("UPDATE effects SET wire_digest=? WHERE seq=?", (_hash(wire), seq))
 
 
+def _decision(db, action, outcome, *, parent=None, version=None, request=None, digest=None):
+    row = db.execute("SELECT * FROM installation").fetchone()
+    raw = db.execute("SELECT approval FROM owners LIMIT 1").fetchone()[0]
+    scope = json.loads(raw) if raw else {}
+    db.execute("""INSERT INTO control(stamp,action,generation,parent,program_digest,version,
+                        budget,expires,outcome,package,project,scope_digest,request,input_digest)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (int(time.time()), action, row["generation"], parent, row["digest"], version,
+                     row["budget"], row["expires"], outcome, scope.get("package"), scope.get("project"),
+                     _hash(row["targets"]), request, digest))
+
+
 class Host:
     @classmethod
     def install(cls, root, program, review, *, cli):
@@ -158,6 +170,7 @@ class Host:
         generation = _uuid()
         with closing(_open(root)) as db, db:
             db.executescript(SCHEMA)
+            db.execute(CONTROL)
             db.execute("INSERT INTO installation VALUES(?,?,?,?,?,'enrolling',?)",
                        (generation, review["sha256"], review["expires"], review["limit"],
                         _bytes(list(targets.items())), code))
@@ -166,10 +179,9 @@ class Host:
                 grant.update(key=_uuid(), generation=generation)
                 db.execute("INSERT INTO owners(machine,alias,approval) VALUES(?,?,?)",
                            (machine, alias, _bytes(grant)))
+            _decision(db, "install", "approved", version=1)
         host = cls(root, cli=cli)
         try:
-            with host.db:
-                host._decision("install", "approved", version=1)
             host.enroll()
             return host
         except BaseException:
@@ -291,16 +303,8 @@ class Host:
         return self.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
                                (table,)).fetchone() is not None
 
-    def _decision(self, action, outcome, *, parent=None, version=None, request=None, digest=None):
-        row = self.db.execute("SELECT * FROM installation").fetchone()
-        raw = self.db.execute("SELECT approval FROM owners LIMIT 1").fetchone()[0]
-        scope = json.loads(raw) if raw else {}
-        self.db.execute("""INSERT INTO control(stamp,action,generation,parent,program_digest,version,
-                            budget,expires,outcome,package,project,scope_digest,request,input_digest)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (int(time.time()), action, row["generation"], parent, row["digest"], version,
-                         row["budget"], row["expires"], outcome, scope.get("package"), scope.get("project"),
-                         _hash(row["targets"]), request, digest))
+    def _decision(self, action, outcome, **fields):
+        _decision(self.db, action, outcome, **fields)
 
     def _transition(self, token, old, release):
         # Same commit as the checkpoint change. No outcome lookup will ever

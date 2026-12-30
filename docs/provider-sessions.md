@@ -176,7 +176,8 @@ Retain the complete private directory for recovery.
   proof that an earlier result registration is absent or abandoned. No
   message can be submitted from this state.
 * Read `control(after=0, limit=100)` for the separate private decision
-  history, including approval, command and notification outcomes, generation
+  history, including approval, command and notification outcomes, staged
+  versions and cancellations (paired by request ID), generation
   changes, revocation and removal. An approval records the budget and
   scope at that point. It does not imply successful enrollment. Keep this
   audit private. Do not publish request payloads or credentials.

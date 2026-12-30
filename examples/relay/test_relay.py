@@ -150,10 +150,19 @@ class RelayTest(unittest.TestCase):
             visible.add(node["id"])
         return doc
 
+    def test_missing_database_does_not_prove_a_command_was_absent(self):
+        self.check_page(1)
+        self.path.unlink()
+        self.assertEqual(relay.outcome(self.path, {"request": "f" * 32}), {"status": "unknown"})
+        with self.assertRaisesRegex(ValueError, "Missing provider database"):
+            relay.view(self.path, PAGE)
+        self.assertEqual(relay.outcome(self.path, {"request": "f" * 32}), {"status": "unknown"})
+        self.assertFalse(self.path.exists())
+
     def test_views_commands_and_replay(self):
         page = self.check_page(1)
         self.assertEqual(len(self.port.log), 0)
-        self.assertEqual(relay.outcome(self.path, {"request": "f" * 32}), {"status": "unknown"})
+        self.assertEqual(relay.outcome(self.path, {"request": "f" * 32}), {"status": "absent"})
         edit = self.send(1, "edit", "applied", "08 03")
         edited = self.check_page(1)
         self.assertGreater(edited["revision"], page["revision"])

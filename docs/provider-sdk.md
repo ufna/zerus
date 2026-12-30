@@ -45,7 +45,7 @@ one effect, 4 KiB per JSON frame. Each request is an exact dictionary.
 
 ## Optional methods
 
-Set module attribute `API = {"view":1, "command":1, "outcome":1, "migrate":1}`
+Set module attribute `API = {"view":1, "command":1, "outcome":1, "migrate":1, "notify":1}`
 for the methods provided. Each receives `(path, event)` without a call port.
 
 * `view` receives `{"surface":"page","selection":null}` or
@@ -88,7 +88,13 @@ for the methods provided. Each receives `(path, event)` without a call port.
   atomically may return `{"status":"absent"}` for that pending request
   after verifying it never committed. The operator records a refusal.
   Never infer this from time, an evicted historical row or an unreadable
-  store. Return `unknown` whenever evidence is incomplete.
+  store. A refresh must never recreate a missing journal and turn an
+  unknown outcome into a refusal. The examples keep an initialization
+  marker beside the journal. Loss or replacement of the whole directory
+  is outside their recovery contract. Return `unknown` whenever evidence
+  is incomplete. If an outcome
+  stays unknown, new operator writes and updates stay blocked until
+  revocation. Never replay a command to make progress.
 * Coordinate the initial schema with the installer (default 1). The
   provider initializes empty state at that version. `migrate` gets
   `{"from":1,"to":2}` on a private copy. Move the state

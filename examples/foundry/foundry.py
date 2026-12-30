@@ -32,13 +32,23 @@ def _draft():
 
 @contextmanager
 def _store(path):
+    marker = path.with_name(path.name + ".initialized")
+    initialized = marker.is_file()
+    if initialized and not path.is_file():
+        raise ValueError("Missing provider database")
     with closing(sqlite3.connect(path, timeout=1)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            if initialized:
+                raise ValueError("Missing provider schema")
             db.execute("CREATE TABLE plan (state TEXT NOT NULL)")
             db.execute("INSERT INTO plan VALUES (?)", (json.dumps(_draft()),))
             db.execute("CREATE TABLE decisions " + DECISIONS)
             db.execute("PRAGMA user_version = 1")
+        if not initialized:
+            db.commit()
+            marker.touch(exist_ok=False)
+            db.execute("BEGIN IMMEDIATE")
         yield db
 
 
@@ -195,7 +205,10 @@ def notify(path, event):
 
 
 def outcome(path, event):
-    with _store(path) as db:
+    if not path.is_file():
+        return {"status": "unknown"}
+    uri = path.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
         row = db.execute("SELECT status FROM decisions WHERE request = ?",
                          (event["request"],)).fetchone()
     return {"status": row[0] if row else "absent"}
