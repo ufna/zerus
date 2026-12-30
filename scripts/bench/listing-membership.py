@@ -83,7 +83,11 @@ def watch_membership(fixture, cli, env, timeout, saved, first_id, pairs):
                 raise RuntimeError(f"Unexpected Watch membership transition at edit {i}")
             current = watch.listing_counters(f"edit-{i}")
             walks = current["counts"]["full_walks"] - previous["counts"]["full_walks"]
-            timing = dict(edit="add" if i % 2 == 0 else "remove", delta_ms=ms, walks=walks)
+            edits = current["counts"].get("membership_edits", 0) - previous["counts"].get("membership_edits", 0)
+            cut = previous["cut"]
+            advanced = current["cut"] == dict(cut, high_water=cut["high_water"] + 1)
+            timing = dict(edit="add" if i % 2 == 0 else "remove", delta_ms=ms, walks=walks,
+                          membership_edits=edits, single_revision=advanced)
             walk = current["walk"]
             if walks == 1 and walk["accepted"] and 0 < walk["queued_us"] <= walk["start_us"] <= walk["finish_us"]:
                 timing.update(cause=walk["cause"],
@@ -229,6 +233,8 @@ def main():
                         help="Fail if the candidate rebuilds or loses readiness during heartbeats")
     parser.add_argument("--require-point-edits", action="store_true",
                         help="Require a single ready revision without copies for each isolated edit")
+    parser.add_argument("--require-watch-edits", action="store_true",
+                        help="Require a single applied revision and no new walk for each Watch edit")
     parser.add_argument("--watch-pairs", type=int, default=0,
                         help="After worker checks, time up to 10 add/remove pairs through Watch")
     parser.add_argument("--rounds", type=int, default=14, help="Heartbeat count, or zero for startup only")
@@ -237,6 +243,8 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.watch_pairs <= 10 or (args.watch_pairs and (args.overlap or not args.rounds)):
         parser.error("--watch-pairs requires 0–10 pairs and non-overlapping heartbeat rounds")
+    if args.require_watch_edits and not args.watch_pairs:
+        parser.error("--require-watch-edits needs --watch-pairs")
     if args.require_point_edits and not args.require_stable:
         parser.error("--require-point-edits needs --require-stable")
     if args.require_isolated and not (args.presence_command and args.require_stable):
@@ -285,6 +293,10 @@ def main():
             if (sample["saw_unready"] or tuple(sample["cut"]) != (generation, revision)
                     or any(sample["work"].values())):
                 raise RuntimeError(f"{key} did not publish one isolated revision: {sample}")
+    if args.require_watch_edits:
+        for edit in results["candidate"].result()["watch"]:
+            if edit["walks"] or edit["membership_edits"] != 1 or not edit["single_revision"]:
+                raise RuntimeError(f"Watch did not apply exactly one membership edit: {edit}")
     if args.require_isolated and any(s["root_changed"] for s in results["candidate"].result()["samples"]):
         raise RuntimeError("Presence changed the session directory stamp")
 

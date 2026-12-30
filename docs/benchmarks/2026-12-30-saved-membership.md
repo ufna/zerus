@@ -91,6 +91,9 @@ single membership change can update Watch's roster, ordered slots and
 subscriptions without a walk. Reducing the global interval alone would
 allow more of those full walks to compete with live work.
 
+The [Watch follow-up](2026-12-30-watch-membership.md) tests direct
+delivery of these edits on a complete roster.
+
 To reproduce the Watch trial use `--saved 10000 --watch-pairs 4` in the
 command below and run the builds separately. The optional Watch stage
 starts only after the standalone worker measurements.

@@ -340,6 +340,78 @@ pub(crate) enum SavedChange {
     Regular,
     Rebuild,
     Replace(SavedReplacement),
+    Membership(Box<SavedMembership>),
+}
+
+/// A single, certified change to the set of saved bindings. The proof is
+/// independent of the Watch roster. Only the owner of the applied roster
+/// can check key collisions, terminal ownership and subscription state.
+pub(crate) struct SavedMembership {
+    pub cut: WatchCut,
+    pub source: String,
+    pub record: Value,
+    stamp: Option<String>,
+}
+
+impl SavedMembership {
+    fn read(store: &Store, cut: WatchCut) -> anyhow::Result<Option<Self>> {
+        let current = &cut.cut;
+        let revision = current.high_water;
+        point::verify_active_rows(store, current)?;
+        let prior = point::predecessor(store, &current.epoch, current.generation, revision - 1, revision)?;
+        let (source, seed, stamp) = match prior {
+            point::Predecessor::Added(source) => {
+                // An absent predecessor alone does not establish a saved
+                // insertion. Match the exact current journal and snapshot.
+                let (seed, stamp): (String, String) = store.db.query_row(
+                    "SELECT c.seed,c.stamp FROM source_changes c
+                     JOIN snapshots p ON p.generation=?1 AND p.source=c.source
+                     JOIN sources s ON s.source=c.source AND s.revision=c.revision
+                     WHERE c.revision=?2 AND c.source=?3 AND c.tombstone=0
+                       AND s.tombstone=0 AND s.issue IS NULL
+                       AND length(CAST(c.seed AS BLOB)) BETWEEN 1 AND 262144
+                       AND length(CAST(c.stamp AS BLOB)) BETWEEN 1 AND 1024
+                       AND c.bytes=length(CAST(c.source AS BLOB))+length(CAST(c.seed AS BLOB))
+                                   +length(CAST(c.stamp AS BLOB))+64
+                       AND c.seed=p.seed AND c.seed=s.seed AND c.stamp=p.stamp AND c.stamp=s.stamp",
+                    params![current.generation, revision, source],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                (source, seed, Some(stamp))
+            }
+            point::Predecessor::Removed(old) => (old.source, old.seed, None),
+            point::Predecessor::Replaced(_) => return Ok(None),
+        };
+        let key = Key(source);
+        let record = Seed::decode(&key, &seed)?["record"].take();
+        if !repair::plain_saved(&key, &record) || record["parent"].is_object()
+            || storage::terminal_name(&record) != string(&record, "name")
+        {
+            return Ok(None);
+        }
+        if store.source_stamp(&key)? != stamp {
+            return Err(pending());
+        }
+        Ok(Some(Self { cut, source: key.0, record, stamp }))
+    }
+
+    pub(crate) fn inserting(&self) -> bool {
+        self.stamp.is_some()
+    }
+
+    pub(crate) fn project(&self) -> anyhow::Result<Value> {
+        Ok(listing::project_saved_points([&self.record])?.remove(0))
+    }
+
+    pub(crate) fn verify(&self, root: &Path) -> anyhow::Result<()> {
+        let store = self.cut.reopen(root)?;
+        let Some(current) = Self::read(&store, self.cut.clone())? else { return Err(pending()) };
+        if current.source != self.source || current.stamp != self.stamp || current.record != self.record {
+            return Err(pending());
+        }
+        check_disable_marker(root)?;
+        store.verify()
+    }
 }
 
 pub(crate) struct SavedReplacement {
@@ -562,6 +634,17 @@ impl WatchCut {
         }
         if cut.cut.epoch == self.cut.epoch && cut.cut.generation > self.cut.generation {
             return Ok(SavedChange::Regular);
+        }
+        // A roster edit can only follow the exact applied cut. A retired
+        // interval or an independently advanced poll cursor needs a walk.
+        if since == self.revision() && self.writes.checked_add(1) == Some(cut.writes)
+            && cut.cut.epoch == self.cut.epoch && cut.cut.generation == self.cut.generation
+            && self.revision().checked_add(1) == Some(cut.revision()) && point::published(&store, &cut.cut)?
+        {
+            return Ok(match SavedMembership::read(&store, cut)? {
+                Some(edit) => SavedChange::Membership(Box::new(edit)),
+                None => SavedChange::Rebuild,
+            });
         }
         if cut.cut.epoch != self.cut.epoch || cut.cut.generation != self.cut.generation
             || !matches!(cut.revision().checked_sub(self.revision()), Some(1..=point::PROOF_ROWS))

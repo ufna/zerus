@@ -145,7 +145,7 @@ pub(crate) use listing_metadata::listing::Query as ListingQuery;
 pub(crate) use listing_metadata::listing::{SavedChecks, WATCH_SAVED_SOURCE};
 #[cfg(target_os = "linux")]
 pub(crate) use listing_metadata::SavedProgress;
-pub(crate) use listing_metadata::SavedChange as WatchSavedChange;
+pub(crate) use listing_metadata::{SavedChange as WatchSavedChange, SavedMembership};
 
 // The guarded `--expect-machine` route records itself for the worktree
 // review/remove below, so the desktop's guarded call keeps its blocking

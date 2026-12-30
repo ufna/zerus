@@ -19,6 +19,7 @@ fn listing(values: Vec<Value>) -> Listing {
         .collect();
     let digests = rows.iter().map(|(_, r)| catalog::row_digest(r)).collect();
     Listing {
+        snapshot_order: Vec::new(),
         slots,
         by_name,
         launches: Default::default(),

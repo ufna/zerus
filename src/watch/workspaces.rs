@@ -88,6 +88,20 @@ impl Plan {
         }
     }
 
+    pub(super) fn swap_remove(&mut self, index: usize, old: &Value, last: usize, moved: Option<&Value>) {
+        if let Some(group) = self.groups.get_mut(cwd(old)) {
+            group.slots.remove(&index);
+            if group.slots.is_empty() {
+                self.remove(cwd(old));
+            }
+        }
+        if let Some(group) = moved.and_then(|row| self.groups.get_mut(cwd(row))) {
+            if group.slots.remove(&last) {
+                group.slots.insert(index);
+            }
+        }
+    }
+
     pub fn replace(&mut self, index: usize, old: &Value, row: &Value, requests: &Requests) {
         let path = cwd(row);
         let target = requests
@@ -393,6 +407,25 @@ mod tests {
         );
         json!({"cwd":cwd,"cwd_canonical":canonical,"cwd_source":"saved","state":"stopped",
                "git_metadata_state":"unavailable","name":"codex/example/one","prompt":"before"})
+    }
+
+    #[test]
+    fn membership_removal_moves_pending_work_with_the_last_row() {
+        let root = tempfile::tempdir().unwrap();
+        let mut requests = Requests::new();
+        let first = folder(root.path(), "a", &mut requests);
+        let other = folder(root.path(), "b", &mut requests);
+        let rows = vec![("a".into(), first.clone()), ("b".into(), other.clone()), ("c".into(), first.clone())];
+        let mut plan = Plan::from_rows(&rows, &[], &requests);
+        plan.swap_remove(0, &first, 2, Some(&first));
+        assert_eq!(plan.groups[cwd(&first)].slots, BTreeSet::from([0]));
+        assert_eq!(plan.groups[cwd(&other)].slots, BTreeSet::from([1]));
+        plan.swap_remove(0, &first, 1, Some(&other));
+        assert_eq!(plan.groups[cwd(&other)].slots, BTreeSet::from([0]));
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.waiting.len(), 1);
+        plan.swap_remove(0, &other, 0, None);
+        assert!(plan.groups.is_empty() && plan.waiting.is_empty());
     }
 
     #[test]
