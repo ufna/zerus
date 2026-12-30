@@ -10,7 +10,7 @@ publish = false
 # Pure Rust and fast to test: no Tauri or async runtime by default. The Tauri app in
 # client/src-tauri depends on this crate by path.
 [dependencies]
-zerus-desktop-read-policy = { path = "../../crates/desktop-read-policy" }
+zerus-desktop-read-policy = { path = "../../crates/desktop-read-policy", default-features = false }
 base64 = "0.22"
 ogg = { version = "0.9.2", optional = true }
 opus-decoder = { version = "0.1.1", optional = true }
@@ -61,7 +61,11 @@ windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Fou
 
 [features]
 default = ["bundled-workflows"]
-bundled-workflows = ["dep:zerus-team-plan", "dep:zerus-tasks-board"]
+bundled-workflows = [
+    "dep:zerus-team-plan",
+    "dep:zerus-tasks-board",
+    "zerus-desktop-read-policy/bundled-workflows",
+]
 voice-notes = ["dep:ogg", "dep:opus-decoder"]
 konsole = ["dep:dbus"]
 linux-native-notify = ["dep:zbus", "dep:async-io", "dep:futures-lite", "dep:tokio"]

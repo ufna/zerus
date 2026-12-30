@@ -11,6 +11,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 omit=(
   src/{teams,desktop/teams,approval_log/team,approval_log/team.rs}
   extensions/{tasks/cli,agent-teams}
+  src/state/{task_controls,task_controls.rs,repositories/directory/stop_capture.rs}
+  crates/{desktop-ledger,desktop-read-policy}/src/{task_controls,task_controls.rs}
   src/state/{team_provider_stop.rs,launch_observation/team.rs,launch_observation/team}
   src/state/{task_bindings.rs,task_delivery.rs,input/task_delivery.rs,task_binding_index.rs,task_reconcile.rs,input/task_refusal,input/task_refusal.rs,archive_catalog/teams,archive_catalog/teams.rs}
   src/extension_tools/{plan.rs,propose.rs}

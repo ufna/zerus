@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod native;
 pub mod operations;
 pub mod reads;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_controls;
 
 use anyhow::{ensure, Result};

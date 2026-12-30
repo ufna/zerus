@@ -7,6 +7,10 @@ license = "MIT"
 publish = false
 description = "Shared read acknowledgement identities, merge and retry policy"
 
+[features]
+default = ["bundled-workflows"]
+bundled-workflows = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

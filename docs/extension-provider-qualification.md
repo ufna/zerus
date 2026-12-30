@@ -95,8 +95,9 @@ the default `bundled-workflows` feature. **Never install the qualification
 binaries or open a real profile with them.** Use a disposable home, XDG
 directories, terminal socket directory and private session bus, explicit
 absolute `HGS_CONFIG_DIR` and `HGS_STATE_DIR`, no peers and the matching CLI.
-The reduced desktop rejects implicit CLI paths. This check alone does not
-isolate the profile.
+The reduced desktop requires absolute CLI config and state directories.
+It still searches PATH for the executable. Pass `--hgs "$core"` explicitly
+for a window test. The directory check alone does not isolate a profile.
 
 On Linux, use a clean checkout, an installed regular CLI and desktop,
 the normal desktop build dependencies, `npm ci` in `client` and a reusable
@@ -111,7 +112,8 @@ core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"
 
 The [script](../scripts/extensions/qualify_workflows.sh) archives HEAD
 without the two providers, their command handlers, task delivery and
-routing, team observation, client models, screens, stores and IPC adapters.
+routing, task control ledgers, team observation, client models, screens,
+stores and IPC adapters.
 Cargo still resolves optional manifests. The missing planner, task board
 and mobile task editor contain only a compile error in this copy. The script
 compares both dependency graphs, including video, then builds a CLI and a

@@ -7,8 +7,12 @@ license = "MIT"
 description = "Durable identity and receipt guards owned by the hgs desktop writer actor"
 publish = false
 
+[features]
+default = ["bundled-workflows"]
+bundled-workflows = ["zerus-desktop-read-policy/bundled-workflows"]
+
 [dependencies]
-zerus-desktop-read-policy = { path = "../desktop-read-policy" }
+zerus-desktop-read-policy = { path = "../desktop-read-policy", default-features = false }
 anyhow = "1"
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }

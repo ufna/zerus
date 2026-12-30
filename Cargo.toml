@@ -27,6 +27,7 @@ bundled-workflows = [
     "dep:zerus-mobile-task-edit",
     "dep:zerus-team-plan",
     "zerus-client-core/bundled-workflows",
+    "zerus-desktop-ledger/bundled-workflows",
 ]
 
 [dependencies]
@@ -60,7 +61,7 @@ zerus-team-plan = { path = "crates/team-plan", optional = true }
 zerus-file-lock = { path = "crates/file-lock" }
 zerus-watch-protocol = { path = "crates/watch-protocol" }
 zerus-desktop-migration = { path = "crates/desktop-migration" }
-zerus-desktop-ledger = { path = "crates/desktop-ledger" }
+zerus-desktop-ledger = { path = "crates/desktop-ledger", default-features = false }
 zerus-desktop-catalog = { path = "crates/desktop-catalog" }
 zerus-presence-sampler = { path = "crates/presence-sampler" }
 zerus-content-search = { path = "crates/content-search" }

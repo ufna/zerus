@@ -299,6 +299,7 @@ pub(crate) mod subagent_lifecycle;
 mod native_subagents;
 mod supervisor;
 mod tasks;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod task_controls;
 mod telemetry;
 mod terminate;
