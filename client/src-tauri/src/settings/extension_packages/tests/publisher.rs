@@ -111,7 +111,7 @@ fn repository_confirmation_requires_a_fresh_review_but_file_import_stays_offline
 #[test]
 fn pin_survives_reopen_update_and_rollback_until_explicit_removal() {
     let _slot = CATALOG_TEST.lock().unwrap();
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let text = EXAMPLE.replace(ID, PACKAGE);
     let next = text.replace("0.1.0", "0.2.0");
@@ -166,7 +166,7 @@ fn pin_survives_reopen_update_and_rollback_until_explicit_removal() {
 
 #[test]
 fn proof_must_cover_the_exact_offer_and_cannot_authorize_another_action() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let text = EXAMPLE.replace(ID, PACKAGE);
     let entry = Preview::parse(&text).unwrap();
@@ -215,7 +215,7 @@ fn proof_must_cover_the_exact_offer_and_cannot_authorize_another_action() {
 #[test]
 fn unsigned_kit_cannot_silently_discard_the_pin() {
     let _slot = CATALOG_TEST.lock().unwrap();
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let text = EXAMPLE.replace(ID, PACKAGE);
     let entry = Preview::parse(&text).unwrap();
@@ -299,7 +299,7 @@ pub(super) fn now() -> u64 {
 
 #[test]
 fn editions_require_a_current_window_on_preview_and_at_commit() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let text = EXAMPLE.replace(ID, PACKAGE);
     let start = now() - 10;
@@ -373,7 +373,7 @@ fn editions_require_a_current_window_on_preview_and_at_commit() {
 
 #[test]
 fn reviewed_handover_advances_legacy_pin_and_rollback_cannot_restore_old_authority() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let text = EXAMPLE.replace(ID, PACKAGE);
     let next = text.replace("0.1.0", "0.2.0");
@@ -446,7 +446,7 @@ fn reviewed_handover_advances_legacy_pin_and_rollback_cannot_restore_old_authori
 
 #[test]
 fn signed_withdrawal_survives_close_reopen_rollback_and_activation() {
-    let dir = TempDir::new().unwrap();
+    let dir = ProfileDir::new();
     let store = Packages::new(dir.path(), false);
     let first = EXAMPLE.replace(ID, PACKAGE);
     let next = first.replace("0.1.0", "0.2.0");
@@ -493,7 +493,7 @@ fn signed_withdrawal_survives_close_reopen_rollback_and_activation() {
 
 #[test]
 fn saving_a_notice_checks_the_exact_copy_and_cannot_change_the_update_authority() {
-    let dir = TempDir::new().unwrap();
+    let dir = ProfileDir::new();
     let store = Packages::new(dir.path(), false);
     let first = EXAMPLE.replace(ID, PACKAGE);
     let next = first.replace("0.1.0", "0.2.0");

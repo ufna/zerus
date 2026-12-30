@@ -279,28 +279,19 @@ impl Packages {
                 .map(Some)
                 .map_err(|_| Error::Storage);
         }
-        let mut options = OpenOptions::new();
-        options.create_new(create).read(true).write(true);
         #[cfg(unix)]
-        {
+        let opened = {
             use std::os::unix::fs::OpenOptionsExt;
-            options
+            OpenOptions::new()
+                .read(true)
+                .write(true)
                 .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+        };
         #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            if !create
-                && fsx::read_private_bounded(&path, ANCHOR_LEN)
-                    .map_err(lock_open_error)?
-                    .is_none()
-            {
-                return Ok(None);
-            }
-            options.share_mode(0).custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
-        }
-        let file = match options.open(path) {
+        let opened = fsx::open_private_lock(&path, create);
+        let file = match opened {
             Ok(file) => file,
             Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(lock_open_error(e)),
@@ -682,7 +673,7 @@ mod checkpoint_tests {
         let (before, old) = document(MAX_REVISION - 1);
         let (after, new) = document(MAX_REVISION);
         for (published, advanced) in [(false, false), (true, false), (true, true), (false, true)] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = super::super::tests::ProfileDir::new();
             let store = Packages::new(dir.path(), false);
             store.directory().unwrap();
             let mut lock = store.writer(true).unwrap().unwrap();
@@ -718,7 +709,7 @@ mod checkpoint_tests {
 
     #[test]
     fn first_prepare_can_settle_absence_but_later_loss_or_wrong_bytes_cannot() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::super::tests::ProfileDir::new();
         let store = Packages::new(dir.path(), false);
         store.directory().unwrap();
         let empty = Head::new(0, &[]);

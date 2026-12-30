@@ -1,9 +1,10 @@
 //! Exercise the public operation envelope and reopen the same private store
 //! on every call. No live desktop, agent, or ordinary Tasks workspace.
-use super::super::{operation::execute, Error, Packages, Preview, Result, Snapshot};
+use super::super::{
+    operation::execute, tests::ProfileDir, Error, Packages, Preview, Result, Snapshot,
+};
 use super::{SESSION, WORKSPACE};
 use serde_json::{json, Value};
-use tempfile::TempDir;
 use uuid::Uuid;
 mod engine;
 mod workflow;
@@ -11,16 +12,11 @@ mod workflow;
 const BOARD: &str = include_str!("../../../../../../crates/extension-contract/examples/board.json");
 const ID: &str = "ember.board";
 
-struct Home(TempDir);
+struct Home(ProfileDir);
 
 impl Home {
     fn new() -> Self {
-        // SQLite NOFOLLOW also checks parent components. Darwin can expose
-        // the system temporary directory through /var or /tmp aliases.
-        let root = std::env::temp_dir();
-        #[cfg(unix)]
-        let root = root.canonicalize().unwrap();
-        Self(TempDir::new_in(root).unwrap())
+        Self(ProfileDir::new())
     }
 
     fn store(&self) -> Packages {

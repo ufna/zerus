@@ -12,6 +12,16 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Open a private lock without sharing, validating the actual handle that
+/// will be held. Creation is exclusive and supplies the user's SID even for
+/// an elevated process. Existing leaves are never repaired or replaced.
+#[cfg(windows)]
+pub fn open_private_lock(path: &Path, create: bool) -> io::Result<File> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let _parents = windows::Parents::open(parent, false)?;
+    windows::exclusive_file(path, create)
+}
+
 /// Prepare the managed client data directory before opening its stores.
 ///
 /// On Windows this creates missing directories with a protected private DACL

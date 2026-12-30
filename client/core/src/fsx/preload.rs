@@ -342,7 +342,7 @@ pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
             .open(path)?
     };
     #[cfg(windows)]
-    let mut file = super::windows::preload_file(path, true)?;
+    let mut file = super::windows::exclusive_file(path, true)?;
     #[cfg(not(any(unix, windows)))]
     let mut file = return Err(io::Error::from(io::ErrorKind::Unsupported));
     file.write_all(bytes)?;
@@ -405,10 +405,10 @@ impl Lock {
             f
         };
         #[cfg(windows)]
-        let file = match super::windows::preload_file(path, false) {
+        let file = match super::windows::exclusive_file(path, false) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                super::windows::preload_file(path, true)?
+                super::windows::exclusive_file(path, true)?
             }
             Err(e) => return Err(e),
         };

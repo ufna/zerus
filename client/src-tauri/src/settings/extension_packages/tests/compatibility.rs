@@ -40,7 +40,7 @@ fn preview_reports_only_the_mismatch_and_the_writer_enforces_it_independently() 
         }
     );
 
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     assert_eq!(
         change(&store, request(&next, 0, None)),
@@ -93,7 +93,7 @@ fn signed_and_unsigned_catalogs_project_only_compatible_offers_and_keep_withdraw
     .unwrap();
     assert_eq!(json!(signed), expected);
 
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let mut blocked = request(&next, 0, None);
     blocked["proof"] = proof.clone();
@@ -107,7 +107,7 @@ fn signed_and_unsigned_catalogs_project_only_compatible_offers_and_keep_withdraw
 
 // Model a store written by a more capable host. Adopt the real v1 bytes
 // through the same empty-lock migration as the publisher downgrade tests.
-fn prior_store(temp: &TempDir, now: &Preview, previous: &Preview) -> Packages {
+fn prior_store(temp: &ProfileDir, now: &Preview, previous: &Preview) -> Packages {
     let mut item = Installed::from(now.clone());
     item.enabled = true;
     item.previous = Some(previous.clone());
@@ -135,7 +135,7 @@ fn action(verb: &str, revision: u64, item: &Preview) -> Value {
 
 #[test]
 fn downgraded_host_pauses_only_the_unavailable_activity_without_rewriting_consent() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let current = activity("0.2.0", 4);
     let previous = activity("0.1.0", 2);
     let store = prior_store(&temp, &current, &previous);
@@ -181,7 +181,7 @@ fn downgraded_host_pauses_only_the_unavailable_activity_without_rewriting_consen
 
 #[test]
 fn unsupported_rollback_copy_cannot_replace_the_active_supported_package() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let current = activity("0.2.0", 2);
     let previous = activity("0.1.0", 4);
     let store = prior_store(&temp, &current, &previous);

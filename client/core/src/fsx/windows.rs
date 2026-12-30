@@ -583,9 +583,9 @@ fn file_access(path: &Path, create: bool, writable: bool) -> io::Result<File> {
     Ok(file)
 }
 
-// The pre-load archive uses CREATE_NEW, never a replacing writer. Its caller
-// pins/validates the managed parent and retains partial/unknown files as data.
-pub(super) fn preload_file(path: &Path, create: bool) -> io::Result<File> {
+// The caller pins and validates the managed parent. New leaves use
+// CREATE_NEW, never a replacing writer.
+pub(super) fn exclusive_file(path: &Path, create: bool) -> io::Result<File> {
     filename(path)?;
     file_access(path, create, true)
 }
