@@ -44,14 +44,58 @@ pub(in crate::desktop) fn spawn(config: &Config, envelope: &Value) -> Result<Val
         bail!("Signed mode helper unconfirmed. Inspect the original {result_command}.");
     };
     let reply: Value = serde_json::from_slice(&stdout)?;
+    if reply["abi"] == MODE_ABI && reply["code"] == "mode_transition_unconfirmed" {
+        // The helper's full error can include local paths and timing details.
+        // Only send closed diagnostics to the controller.
+        let stage = failure_stage(reply["error"].as_str().unwrap_or_default());
+        bail!("Signed Windows operation unconfirmed ({stage}). Inspect the original {result_command}.");
+    }
     ensure!(
         reply["completed"] == true
             && reply["request"] == envelope["claim"]["request"]
             && reply["review"] == envelope["claim"]["review"]
             && reply["machine"] == envelope["claim"]["target"],
-        "Signed mode change unconfirmed. Inspect the original mode-result."
+        "Signed mode change unconfirmed. Inspect the original {result_command}."
     );
     Ok(reply)
+}
+
+fn failure_stage(message: &str) -> &'static str {
+    for (prefix, stage) in [
+        ("Windows setup already reserved", "request reservation"),
+        ("Windows setup request expired", "request deadline"),
+        ("Windows setup scope changed", "review changed"),
+        ("Windows setup signature refused", "controller signature"),
+        ("Windows setup changed", "installation changed"),
+        ("Passive refresh COM security", "COM security"),
+        ("Passive refresh scheduler", "scheduler connection"),
+        ("Passive refresh validation", "passive reader validation"),
+        ("Selected refresh helper", "CLI check"),
+        ("Original refresh timing", "service transition"),
+        ("Refresh intent publication", "refresh journal"),
+        ("Refresh anchor publication", "refresh anchor"),
+        ("Refresh journal reservation", "refresh reservation"),
+        ("Mode transition deadline", "mode deadline"),
+        (
+            "The reviewed passive refresh target changed",
+            "passive reader changed",
+        ),
+        ("The original Windows session", "sign-in changed"),
+    ] {
+        if message.starts_with(prefix) {
+            return stage;
+        }
+    }
+    "mode helper"
+}
+
+#[test]
+fn worker_errors_only_expose_a_known_stage() {
+    assert_eq!(
+        failure_stage("Refresh anchor publication: private path"),
+        "refresh anchor"
+    );
+    assert_eq!(failure_stage("arbitrary helper text"), "mode helper");
 }
 
 fn record_id(record: &Record) -> Result<String> {

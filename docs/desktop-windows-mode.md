@@ -390,6 +390,25 @@ inspect `hgs desktop registration refresh-result --json --request-id UUID`
 and current status. Never replay a missing result. Keep the updated CLI
 available to read this history. Older CLIs cannot interpret this new receipt.
 
+An unconfirmed signed operation reports the journal to inspect and, when
+available, a stage such as refresh reservation, refresh anchor or service
+transition. A stage is diagnostic only. An unknown refresh with no receipt
+does not release the original one-time request. Check the original ID, the
+running service image and the scheduler before requesting a fresh decision.
+An answer to a question card cannot replace a direct composer message.
+
+For a Windows qualification machine with a pinned controller and a retired
+passive reader, run the opt-in check in an isolated test process.
+
+```sh
+cargo test --locked --bin hgs -- --ignored --nocapture inspect_retired_reader_without_offering_a_transition
+```
+
+It reads the real profile and scheduler, checks the selected CLI's help
+marker and verifies an automatically removed temporary file in the config
+directory. It exercises journal reservation in memory only. It never writes
+the anchor, reserves a signed request or offers a service transition.
+
 ## Original task and rollback custody
 
 Each transition checks the actual owned Task Scheduler definition, principal,

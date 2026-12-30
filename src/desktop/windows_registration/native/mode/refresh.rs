@@ -387,18 +387,21 @@ impl OriginalSession<'_> {
         let location = self.fence.location;
         let boot = boot::current()?;
         let (pid, birth) = self.fence.admission.consumer();
-        let reserved = record.reserve_refresh(
-            request,
-            self.original.observation(),
-            scope,
-            policy::mode::review::Consumer { pid, birth, boot },
-        )?;
+        let reserved = record
+            .reserve_refresh(
+                request,
+                self.original.observation(),
+                scope,
+                policy::mode::review::Consumer { pid, birth, boot },
+            )
+            .context("Refresh journal reservation")?;
         let check = &mut || {
             self.fence.check()?;
             self.original.check()
         };
-        write_anchor(self.config, location, self.plan, request, check)?;
-        save(location, self.plan, &record, check)?;
+        write_anchor(self.config, location, self.plan, request, check)
+            .context("Refresh anchor publication")?;
+        save(location, self.plan, &record, check).context("Refresh intent publication")?;
         if let Err(error) = journal::engine::run(&mut self, &mut record, reserved) {
             return Err(error.context(format!(
                 "Original refresh timing: {}",

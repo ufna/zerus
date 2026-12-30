@@ -70,8 +70,8 @@ fn inspect(config: &Config, location: &Location, apply: Option<Apply<'_>>) -> Re
         "Initial passive service history changed. Inspect the original operation."
     );
     let initial = ownership::InitialPassive::capture(location)?;
-    let apartment = Apartment::new()?;
-    let mut native = signed::scheduler(&apartment)?;
+    let apartment = Apartment::new().context("Passive refresh COM security")?;
+    let mut native = signed::scheduler(&apartment).context("Passive refresh scheduler")?;
     ensure!(
         selected(&mut native, &plan, &background)? == Mode::Passive,
         "Expected an owned passive registration."
@@ -117,7 +117,8 @@ fn inspect(config: &Config, location: &Location, apply: Option<Apply<'_>>) -> Re
             check()
         },
         &timing,
-    )?;
+    )
+    .context("Passive refresh validation")?;
     let view = json!({
         "session": session, "logon": logon.to_string(), "boot": boot_id()?,
         "original": original.observation(), "scope": scope,
@@ -168,4 +169,96 @@ fn inspect(config: &Config, location: &Location, apply: Option<Apply<'_>>) -> Re
         console_session: Some(session),
     }
     .execute(action.request, record, scope)
+}
+
+#[test]
+#[ignore = "requires an unused, retired passive reader in the active Windows sign-in"]
+fn inspect_retired_reader_without_offering_a_transition() -> Result<()> {
+    crate::host::token::private_creation::prepare()?;
+    let config = Config::load().map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let location = Location::new(&config)?;
+    let view = review_passive(&config, &location)?;
+    let start = Instant::now();
+    let (session, logon) = console()?;
+    let sid = crate::host::token::user_sid()?;
+    let (plan, _) = plans(&config, &location, &sid)?;
+    let _lock = Lock::acquire(&sid)?;
+    let mut record = load(&location, &plan)?;
+    let initial = ownership::InitialPassive::capture(&location)?;
+    let apartment = Apartment::new()?;
+    let native = signed::scheduler(&apartment)?;
+    let until = Budget::Preflight.deadline(start);
+    let original =
+        instances::original_in_session(&native, &location, &plan, &wanted(&plan)?, until, session)?
+            .context("missing passive reader")?;
+    let cli =
+        zerus_client_core::desktop::windows::image::PinnedImage::open(Path::new(&plan.argv[0]))?;
+    let mut check = || -> Result<()> {
+        ensure!(
+            crate::host::token::Token::of_thread()?.is_none()
+                && crate::host::token::user_sid()? == sid,
+            "identity changed"
+        );
+        cli.revalidate()?;
+        location.check_existing()?;
+        crate::desktop::windows_setup::check_pinned_profile(&config)?;
+        initial.check(&location)
+    };
+    before_stop(
+        &StopScope {
+            native: &native,
+            location: &location,
+            plan: &plan,
+            until,
+        },
+        &original,
+        &mut check,
+        &Timing::new(),
+    )?;
+    let admission = signed::admission(&view, &check, session, logon)?;
+    let image = Path::new(&plan.argv[0]);
+    let (source, identity) = instances::selected_image(image)?;
+    let mut fence = Fence {
+        admission: &admission,
+        location: &location,
+        background: false,
+        grant: None,
+        exclusion: None,
+        until,
+        stop_timing: None,
+        source,
+        identity,
+        image,
+    };
+    fence.check().context("first fence")?;
+    marker(&config, &plan.argv[0]).context("marker")?;
+    fence.check().context("after marker")?;
+    let (pid, birth) = admission.consumer();
+    let consumer = policy::mode::review::Consumer {
+        pid,
+        birth,
+        boot: boot::current()?,
+    };
+    let scope: Scope = serde_json::from_value(view["scope"].clone())?;
+    // Exercise only the in-memory journal. No anchor, durable intent or scheduler operation.
+    record.reserve_refresh(
+        &uuid::Uuid::new_v4().to_string(),
+        original.observation(),
+        scope,
+        consumer,
+    )?;
+    let mut scratch = tempfile::NamedTempFile::new_in(&config.dir)?;
+    platform::make_private(scratch.as_file())?;
+    ensure!(
+        platform::verify_private_file(scratch.as_file())?,
+        "Unexpected temporary file permissions"
+    );
+    scratch.write_all(b"{}")?;
+    scratch.as_file().sync_all()?;
+    for _ in 0..6 {
+        fence.check()?;
+        original.check()?;
+    }
+    eprintln!("fences {:?}", start.elapsed());
+    Ok(())
 }
