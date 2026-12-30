@@ -103,6 +103,10 @@ export function journalSentence(kind: string): string {
     case "set_member_session": return tr("Member session linked");
     case "set_member_handle": return tr("Member session handle recorded");
     case "set_member_state": return tr("Member state changed");
+    case "park_queue": return tr("Queued tasks reserved for an external scheduler");
+    case "reclaim_queue": return tr("Task queue returned to the team");
+    case "park_review": return tr("Task reserved for external review");
+    case "reclaim_review": return tr("Task review returned to the team");
     case "pause": return tr("Team paused");
     case "resume": return tr("Team resumed");
     case "stop": return tr("Team stopped");
@@ -222,11 +226,46 @@ function handoutOutcome(word: string): string | undefined {
   }
 }
 
+// Match only the handover templates in src/teams/ops/journal.rs. Keep the
+// operator's notes and receipts verbatim, including line breaks and % tokens.
+function transferDetail(kind: string, text: string): string | undefined {
+  switch (kind) {
+    case "park_queue": {
+      const match = /^Reserved tasks (#[1-9]\d*(?:, #[1-9]\d*)*) for program ([a-f0-9]{64})\. The team stays paused\.$/.exec(text);
+      if (match) return tr("Reserved tasks %1 for program %2. The team stays paused.", match[1], match[2]);
+      break;
+    }
+    case "park_review": {
+      const match = /^Review of task #([1-9]\d*) reserved for program ([a-f0-9]{64})\. The team stays paused\.$/.exec(text);
+      if (match) return tr("Review of task #%1 reserved for program %2. The team stays paused.", match[1], match[2]);
+      break;
+    }
+    case "reclaim_queue": {
+      const discarded = /^Discarded transfer ([a-f0-9-]{36})\. All transferred tasks stay on hold for the owner\.$/.exec(text);
+      if (discarded) return tr("Discarded transfer %1. All transferred tasks stay on hold for the owner.", discarded[1]);
+      const notes = /^Operator notes from transfer ([a-f0-9-]{36})\. These tasks stay on hold for the owner\.(?=\n)/.exec(text);
+      if (notes) return tr("Operator notes from transfer %1. These tasks stay on hold for the owner.", notes[1]) + text.slice(notes[0].length);
+      break;
+    }
+    case "reclaim_review": {
+      const discarded = /^Review ([a-f0-9-]{36}) closed without applying a result\.$/.exec(text);
+      if (discarded) return tr("Review %1 closed without applying a result.", discarded[1]);
+      const note = /^Review ([a-f0-9-]{36}) returned by the operator \(([a-f0-9-]{36})\)\. Advisory only\. (.+)$/.exec(text);
+      if (note) return tr("Review %1 returned by the operator (%2). Advisory only. %3", note[1], note[2], note[3]);
+      break;
+    }
+  }
+}
+
 /** What a journal row's text says beyond its sentence, shown as visible text
  * (zerus-rzvct G6 review): the outcome and reason of a hand-out, a superseded
  * decision, or a sentence the service wrote. The generic "<kind> at revision
  * N" says nothing more and gives "". The exact text stays the row's title. */
-export function journalDetail(row: Pick<DrawerRow, "kind" | "text">): string {
+export function journalDetail(row: Pick<DrawerRow, "kind" | "text" | "text_truncated">): string {
+  if (!row.text_truncated) {
+    const transfer = transferDetail(row.kind, row.text);
+    if (transfer !== undefined) return transfer;
+  }
   if (row.kind === "close_card" && row.text === "Member removed") return tr("Member removed");
   const generic = new RegExp(`^${row.kind.replace(/[^a-z_]/g, "")} at revision \\d+`);
   const matched = row.text.match(generic);

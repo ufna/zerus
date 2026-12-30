@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { inboxText } from "./feed";
+import { inboxText, journalDetail, journalSentence } from "./feed";
 import notice from "./fixtures/unreadable-notice.json";
 import stageNotice from "./fixtures/unreadable-stage-notice.json";
 
@@ -42,4 +42,43 @@ it("preserves raw text for a different kind or a mismatched task identity", () =
   expect(inboxText({ ...notice, kind: "question:1" })).toBe(notice.text);
   expect(inboxText({ ...notice, node: 2 })).toBe(notice.text);
   expect(inboxText({ ...notice, text_truncated: true })).toBe(notice.text);
+});
+
+it("distinguishes reserving and returning a review or a queue", () => {
+  locale.language = "ru";
+  expect(journalSentence("park_review")).toBe("Задача зарезервирована для внешнего ревью");
+  expect(journalSentence("reclaim_review")).toBe("Ревью задачи возвращено команде");
+  expect(journalSentence("park_queue")).toBe("Задачи из очереди зарезервированы для внешнего планировщика");
+  expect(journalSentence("reclaim_queue")).toBe("Очередь задач возвращена команде");
+});
+
+it("localizes the journal templates without translating notes or implying acceptance", () => {
+  const transfer = "10000000-0000-4000-8000-000000000001";
+  const receipt = "20000000-0000-4000-8000-000000000002";
+  const program = "ab".repeat(32);
+  const note = "Please check %1 and %3";
+  const notes = `#2 (${receipt}) ${note}\n#5 (${transfer}) Ready`;
+  const examples = [
+    ["park_queue", `Reserved tasks #2, #5 for program ${program}. The team stays paused.`,
+      `Задачи #2, #5 зарезервированы для программы ${program}. Команда остаётся на паузе.`],
+    ["park_review", `Review of task #2 reserved for program ${program}. The team stays paused.`,
+      `Ревью задачи №2 зарезервировано для программы ${program}. Команда остаётся на паузе.`],
+    ["reclaim_queue", `Discarded transfer ${transfer}. All transferred tasks stay on hold for the owner.`,
+      `Результаты передачи ${transfer} отклонены. Все переданные задачи ждут решения владельца.`],
+    ["reclaim_queue", `Operator notes from transfer ${transfer}. These tasks stay on hold for the owner.\n${notes}`,
+      `Заметки оператора по передаче ${transfer}. Эти задачи ждут решения владельца.\n${notes}`],
+    ["reclaim_review", `Review ${transfer} returned by the operator (${receipt}). Advisory only. ${note}`,
+      `Оператор вернул ревью ${transfer} (${receipt}). Это только рекомендация. ${note}`],
+    ["reclaim_review", `Review ${transfer} closed without applying a result.`,
+      `Ревью ${transfer} закрыто без применения результата.`],
+  ] as const;
+  for (const [kind, text, translated] of examples) {
+    const row = { kind, text, text_truncated: false };
+    locale.language = "en";
+    expect(journalDetail(row)).toBe(text);
+    locale.language = "ru";
+    expect(journalDetail(row)).toBe(translated);
+    expect(journalDetail({ ...row, text_truncated: true })).toBe(text);
+    expect(journalDetail({ ...row, kind: "future_transfer" })).toBe(text);
+  }
 });
