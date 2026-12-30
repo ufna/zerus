@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 
 if __package__:
-    from .tide import native_step, step, view
+    from .tide import native_step, outcome, step, view
 else:
-    from tide import native_step, step, view
+    from tide import native_step, outcome, step, view
 
 
 class TideTest(unittest.TestCase):
@@ -14,6 +14,16 @@ class TideTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.path = Path(scratch.name) / "state"
+
+    def test_no_absence_proof_from_a_missing_panel(self):
+        view(self.path, {"surface": "page"})
+        panel = self.path.with_suffix(".panel")
+        panel.unlink()
+        self.assertEqual(outcome(self.path, {"request": "f" * 32}), {"status": "unknown"})
+        with self.assertRaisesRegex(ValueError, "Missing panel history"):
+            view(self.path, {"surface": "page"})
+        self.assertEqual(outcome(self.path, {"request": "f" * 32}), {"status": "unknown"})
+        self.assertFalse(panel.exists())
 
     def test_lost_returns_and_delayed_results(self):
         receipts = {}

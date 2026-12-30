@@ -38,8 +38,10 @@ The [offline trust trial](extension-provider-lab.md) exercises two different
 schedulers with one decision per installation, a shared synthetic authority,
 and explicit results. The [source operator](provider-sessions.md) can
 start ordinary workers and send messages across computers with separate
-authorization. Distributed admission and the full qualification below
-remain open. This procedure grants no live access by itself.
+authorization. Independent admission at a remote owner remains open. A passing source
+operator test establishes orchestration on ordinary sessions within one
+operator's grant. It cannot certify replacement of the desktop Teams
+implementation or distribution of executables. This procedure grants no live access by itself.
 A process running with the user's OS rights
 could act outside the host. A private channel alone cannot confine it.
 
@@ -143,9 +145,41 @@ The tests use disposable state and scripted agents. They do not prove model
 compatibility. Never point the reduced CLI at a real user profile.
 
 ```bash
-python3 -B -m unittest scripts.extensions.provider_lab.test_session_host
-ZERUS_TEST_BWRAP=1 HGS_TEST_BIN="$HOME/.local/bin/hgs" python3 -B tests/test_provider_session_host.py
+export HGS_TEST_BIN="$HOME/.local/bin/hgs"
+export ZERUS_LAB_BWRAP=1 ZERUS_TEST_BWRAP=1
+python3 -B -m unittest discover -s scripts/extensions/provider_lab -v
+python3 -B -m unittest discover -s examples/foundry -v
+python3 -B -m unittest discover -s examples/provider-build -v
+python3 -B tests/test_provider_result_native.py -v
+python3 -B tests/test_provider_session_host.py -v
+python3 -B tests/test_provider_workflow.py -v
 ```
+
+Require Linux, Bubblewrap, a compatible tmux and a C compiler for the full
+suite. Record skipped tests separately. To repeat the workflow with the
+reduced CLI above use `ZERUS_FIXTURE_TASKS_BIN="$HGS_TEST_BIN" HGS_TEST_BIN="$core"`
+on the final command. Only the fixture setup and final read use the full
+CLI to create and check an existing project task.
+
+[Foundry](../examples/foundry/README.md) runs alongside Tide. Each
+installation uses the local ID `start-1`. Require distinct native UUIDs.
+Exercise a plan edit while an older tab is open. Stage a second approved
+digest and schema with the first send pending. Restart the operator, drain
+the original request, then roll back after job 15. Use the
+[trusted build fixture](../examples/provider-build/README.md) outside the
+worker. Bind the verified receipt to the active generation and program
+digest, retain the evidence privately and send only its digest and the
+module's nonce via the [operator](provider-sessions.md#display-and-trusted-input).
+A changed artifact, mismatched request or stale checkout cannot open the
+gate. Expect a planned handover, a deliberate wrong calculation and a
+correction. Test unexpected loss of a worker separately.
+
+The operator fault tests use real process termination with synthetic
+owners and worker effects. A separate disposable link test runs with
+`python3 -B scripts/extensions/provider_lab/peer_trial.py --ssh ALIAS` on
+an authorized peer. It sends test markers over a separate connection.
+It never drops the computer's other SSH connections. A passing marker
+trial cannot establish live agent behavior.
 
 In the live test freeze the CLI, desktop, operator and approved modules.
 Use separate, newly created folders and explicit accounts. Record start,

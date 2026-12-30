@@ -20,10 +20,11 @@ import time
 import uuid
 
 if __package__:
-    from . import channel, lab
+    from . import channel, lab, session_update
 else:
     import channel
     import lab
+    import session_update
 
 
 def _check(condition, reason):
@@ -90,7 +91,8 @@ CREATE TABLE owners(machine TEXT PRIMARY KEY, alias TEXT, approval BLOB, grant_i
 CREATE TABLE effects(
  seq INTEGER PRIMARY KEY, id TEXT UNIQUE, op TEXT, body BLOB, request TEXT UNIQUE,
  target TEXT, slot INTEGER, handle TEXT, state TEXT, name TEXT, origin BLOB,
- wire BLOB, result INTEGER, stamp INTEGER, problem TEXT, delivery TEXT);
+ wire BLOB, result INTEGER, stamp INTEGER, problem TEXT, delivery TEXT,
+ generation TEXT, program_digest TEXT, wire_digest TEXT);
 CREATE UNIQUE INDEX one_start ON effects(handle) WHERE op='start';
 CREATE UNIQUE INDEX one_slot ON effects(target,slot) WHERE op='start';
 CREATE UNIQUE INDEX one_pending ON effects(handle) WHERE op='send' AND result IS NULL AND state!='refused';
@@ -117,6 +119,43 @@ def _open(root):
     return db
 
 
+CONTROL = """CREATE TABLE IF NOT EXISTS control(
+ seq INTEGER PRIMARY KEY, stamp INTEGER, action TEXT, generation TEXT, parent TEXT,
+ program_digest TEXT, version INTEGER, budget INTEGER, expires INTEGER, outcome TEXT,
+ package TEXT, project TEXT, scope_digest TEXT, request TEXT, input_digest TEXT)"""
+
+
+def _upgrade_audit(db):
+    # Earlier operators never changed generations. No wire digest can be
+    # recovered if an earlier remove already erased the envelope.
+    def current():
+        return any(r[1] == "generation" for r in db.execute("PRAGMA table_info(effects)"))
+    if current():
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if current():
+            return
+        for column in ("generation", "program_digest", "wire_digest"):
+            db.execute("ALTER TABLE effects ADD COLUMN " + column + " TEXT")
+        db.execute("""UPDATE effects SET generation=(SELECT generation FROM installation),
+                      program_digest=(SELECT digest FROM installation)""")
+        for seq, wire in db.execute("SELECT seq,wire FROM effects WHERE wire IS NOT NULL"):
+            db.execute("UPDATE effects SET wire_digest=? WHERE seq=?", (_hash(wire), seq))
+
+
+def _decision(db, action, outcome, *, parent=None, version=None, request=None, digest=None):
+    row = db.execute("SELECT * FROM installation").fetchone()
+    raw = db.execute("SELECT approval FROM owners LIMIT 1").fetchone()[0]
+    scope = json.loads(raw) if raw else {}
+    db.execute("""INSERT INTO control(stamp,action,generation,parent,program_digest,version,
+                        budget,expires,outcome,package,project,scope_digest,request,input_digest)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (int(time.time()), action, row["generation"], parent, row["digest"], version,
+                     row["budget"], row["expires"], outcome, scope.get("package"), scope.get("project"),
+                     _hash(row["targets"]), request, digest))
+
+
 class Host:
     @classmethod
     def install(cls, root, program, review, *, cli):
@@ -131,6 +170,7 @@ class Host:
         generation = _uuid()
         with closing(_open(root)) as db, db:
             db.executescript(SCHEMA)
+            db.execute(CONTROL)
             db.execute("INSERT INTO installation VALUES(?,?,?,?,?,'enrolling',?)",
                        (generation, review["sha256"], review["expires"], review["limit"],
                         _bytes(list(targets.items())), code))
@@ -139,6 +179,7 @@ class Host:
                 grant.update(key=_uuid(), generation=generation)
                 db.execute("INSERT INTO owners(machine,alias,approval) VALUES(?,?,?)",
                            (machine, alias, _bytes(grant)))
+            _decision(db, "install", "approved", version=1)
         host = cls(root, cli=cli)
         try:
             host.enroll()
@@ -153,6 +194,8 @@ class Host:
         _check(Path(cli).is_absolute(), "use an absolute CLI path")
         self.db = _open(self.root)
         try:
+            _upgrade_audit(self.db)
+            self.db.execute(CONTROL)
             row = self.db.execute("SELECT * FROM installation").fetchone()
             self.generation = row["generation"]
             self.targets = dict(json.loads(row["targets"]))
@@ -235,6 +278,7 @@ class Host:
     def enroll(self):
         """Resume an interrupted enrollment only with its original, saved keys."""
         with self._lock():
+            self._current()
             _check(self._status() == "enrolling", "enrollment closed")
             for row in self.db.execute("SELECT * FROM owners WHERE grant_id IS NULL").fetchall():
                 self._grant(row)
@@ -243,24 +287,56 @@ class Host:
             self._require()
 
     def active(self, generation):
+        if generation != self.generation:
+            return None
         row = self.db.execute("SELECT digest,expires,state FROM installation WHERE generation=?",
                               (generation,)).fetchone()
         if row and row["state"] == "active":
             if time.time() < row["expires"] and time.monotonic() < self._until:
                 return dict(digest=row["digest"])
-            self.db.execute("UPDATE installation SET state='expired' WHERE state='active'")
+            self.db.execute("UPDATE installation SET state='expired' WHERE state='active' AND generation=?",
+                            (generation,))
             self.db.commit()
         return None
 
+    def _has(self, table):
+        return self.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+                               (table,)).fetchone() is not None
+
+    def _decision(self, action, outcome, **fields):
+        _decision(self.db, action, outcome, **fields)
+
+    def _transition(self, token, old, release):
+        # Same commit as the checkpoint change. No outcome lookup will ever
+        # invoke a different generation for one of these offers.
+        if self._has("view_tickets"):
+            self.db.execute("UPDATE view_tickets SET status='stale' WHERE activation=? AND status IS NULL",
+                            (old["generation"],))
+        self._decision("rollback" if release["rollback"] else "upgrade", "approved",
+                       parent=old["generation"], version=release["candidate_version"])
+
+    def control(self, after=0, limit=100):
+        """Read a bounded private decision log, distinct from native effects."""
+        _check(type(after) is int and after >= 0 and type(limit) is int and 1 <= limit <= 100,
+               "invalid page")
+        rows = self.db.execute("SELECT * FROM control WHERE seq>? ORDER BY seq LIMIT ?", (after, limit))
+        return [dict(row) for row in rows]
+
     def _require(self):
         _check(self.active(self.generation), "inactive installation")
+
+    def _current(self):
+        _check(self.db.execute("SELECT generation FROM installation").fetchone()[0] == self.generation,
+               "stale installation")
 
     def revoke(self):
         # Fence the only sender first. A disconnected result owner leaves
         # closure pending. Never grant another step during reconciliation.
         with self.db:
-            self.db.execute("UPDATE installation SET state='closing' WHERE state IN ('active','expired','enrolling')")
+            self.db.execute("UPDATE installation SET state='closing' WHERE generation=? "
+                            "AND state IN ('active','expired','enrolling','updating')", (self.generation,))
         with self._lock(seconds=4):
+            self._current()
             if self._status() in ("removed", "revoked"):
                 return
             for row in self.db.execute("SELECT * FROM owners WHERE attempted=1 AND closed=0").fetchall():
@@ -277,23 +353,99 @@ class Host:
                     self.db.execute("UPDATE owners SET closed=1 WHERE machine=?", (machine,))
             with self.db:
                 self.db.execute("UPDATE installation SET state='revoked'")
+                self._decision("revoke", "confirmed")
 
     def remove(self):
         """Uninstall the executable, retaining frozen user state and receipts."""
         self.revoke()
         with self._lock(), self.db:
+            self._current()
+            if self._status() == "removed":
+                return
+            self._decision("remove", "confirmed")
             self.db.execute("UPDATE installation SET state='removed',program=NULL")
             self.db.execute("UPDATE owners SET approval=NULL")
             self.db.execute("UPDATE effects SET wire=NULL")
+            session_update.clear(self)
 
-    def step(self):
-        with self._lock(), tempfile.TemporaryDirectory() as tmp:
-            self._require()
+    @property
+    def state_dir(self):
+        return session_update.state_dir(self)
+
+    def unsettled(self):
+        for table in ("view_tickets", "notifications"):
+            if self._has(table):
+                if self.db.execute(f"SELECT 1 FROM {table} WHERE activation=? AND status='unknown' LIMIT 1",
+                                   (self.generation,)).fetchone():
+                    return True
+        return False
+
+    @contextmanager
+    def _worker(self):
+        # All guest calls share the generation lease and private checkpoint.
+        self._require()
+        _check(not session_update.pending(self), "updating")
+        with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp)/"program.py"
             fixture.write_bytes(self.db.execute("SELECT program FROM installation").fetchone()[0])
             with closing(channel.Worker(self, Path(tmp), self.generation, fixture, True,
-                                        state_dir=self.root / "data")) as worker:
+                                        state_dir=self.state_dir)) as worker:
+                yield worker
+
+    def step(self):
+        with self._lock(seconds=1):
+            _check(not self.unsettled(), "unresolved input")
+            with self._worker() as worker:
                 return worker.step(self, [], native=True)
+
+    def notify(self, request, value):
+        """A trusted operator delivers verified input. Never exposed to the UI or guest port."""
+        _check(isinstance(request, str) and re.fullmatch("[0-9a-f]{32}", request)
+               and isinstance(value, str) and value.isprintable() and 0 < len(value.encode()) <= 1024,
+               "invalid notification")
+        digest = _hash(value.encode())
+        with self._lock():
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self._require()
+                _check(not session_update.pending(self), "updating")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS notifications(
+                    request TEXT PRIMARY KEY, activation TEXT, digest TEXT, guest TEXT UNIQUE, status TEXT)""")
+                self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS notifying ON notifications(activation) "
+                                "WHERE status='unknown'")
+                prior = self.db.execute("SELECT * FROM notifications WHERE request=?", (request,)).fetchone()
+                if prior:
+                    _check(prior["digest"] == digest, "conflicting notification")
+                    if prior["status"] != "unknown":
+                        return {"status": prior["status"]}
+                    _check(prior["activation"] == self.generation, "stale notification")
+                    guest = prior["guest"]
+                else:
+                    self._decision("notify", "unknown", request=request, digest=digest)
+                    guest = lab.opaque()  # Never reuse a caller-supplied view command ID.
+                    _check(not self.unsettled(), "unresolved input")
+                    _check(self.db.execute("SELECT count(*) FROM notifications").fetchone()[0] < 10000,
+                           "notification limit")
+                    self.db.execute("INSERT INTO notifications VALUES(?,?,?,?,'unknown')",
+                                    (request, self.generation, digest, guest))
+            # After admission even a crash before invocation permits only an outcome lookup.
+            with self._worker() as worker:
+                if prior:
+                    reply = worker.invoke(self, "outcome", {"request": guest})
+                    if reply == {"status": "absent"}:
+                        reply = {"status": "refused"}
+                else:
+                    try:
+                        reply = worker.invoke(self, "notify", {"request": guest, "value": value})
+                    except channel.UnsupportedMethod:
+                        reply = {"status": "refused"}
+            _check(set(reply) == {"status"} and reply["status"] in ("applied", "refused", "stale", "unknown"),
+                   "invalid outcome")
+            with self.db:
+                if reply["status"] != "unknown":
+                    self._decision("notify", reply["status"], request=request, digest=digest)
+                    self.db.execute("UPDATE notifications SET status=? WHERE request=?", (reply["status"], request))
+            return reply
 
     def connect(self, generation):
         def dispatch(q):
@@ -326,6 +478,8 @@ class Host:
                     return reply
                 if q["op"] == "receipt":
                     return {"status": "absent"}
+                if session_update.pending(self):
+                    return lab.refused("updating")
                 return self._reserve(effect)
         return dispatch
 
@@ -355,8 +509,9 @@ class Host:
             slot, target = launched["slot"], launched["target"]
         if not self.db.execute("UPDATE installation SET budget=budget-1 WHERE budget>0").rowcount:
             return lab.refused("limit")
-        self.db.execute("""INSERT INTO effects(id,op,body,request,target,slot,handle,state,stamp)
-                           VALUES(?,?,?,?,?,?,?,'reserved',?)""",
+        self.db.execute("""INSERT INTO effects(id,op,body,request,target,slot,handle,state,stamp,
+                                               generation,program_digest)
+                           SELECT ?,?,?,?,?,?,?,'reserved',?,generation,digest FROM installation""",
                         (effect["id"], effect["op"], _bytes(effect), _uuid(), target, slot, handle,
                          int(time.time())))
         return {"status": "unknown"}
@@ -366,6 +521,8 @@ class Host:
             self.db.execute("BEGIN IMMEDIATE")
             # Serialize admission and result publication with revocation.
             self._require()
+            if "wire" in values:
+                values["wire_digest"] = _hash(values["wire"])
             values.setdefault("problem", None)
             fields = ", ".join(["state=?"] + [k+"=?" for k in values])
             changed = self.db.execute("UPDATE effects SET "+fields+" WHERE seq=? AND state=?",
@@ -423,6 +580,22 @@ class Host:
     def _lookup(self, machine, row):
         return dict(self._owner(machine), request=row["request"], input_sha256=_hash(row["body"]))
 
+    def _decline(self, row, machine):
+        # A previous expect may have committed before losing its response.
+        # Fence input first, even if abandoning the ticket also loses a reply.
+        if row["state"] != "declining":
+            self._record(row, "declining")
+            row = dict(row, state="declining")
+        lookup = self._lookup(machine, row)
+        proof = self._provider(machine, "receipt", lookup)
+        if proof == {"status": "waiting", "active": True}:
+            proof = self._provider(machine, "abandon", lookup)
+        if not (proof == {"status": "absent", "active": True}
+                or (isinstance(proof, dict) and proof.get("status") == "abandoned"
+                    and proof.get("active") is False)):
+            raise RuntimeError("unverified ticket closure")
+        self._record(row, "refused")
+
     def _send(self, row, machine, slot):
         start = self.db.execute("SELECT * FROM effects WHERE handle=? AND op='start'",
                                 (row["handle"],)).fetchone()
@@ -432,12 +605,12 @@ class Host:
         if (any(snap.get(k) != origin[k] for k in ("run_id", "conversation_id", "session_id"))
                 or any(snap.get(field) != slot[k] for k, field in
                        (("account", "account_id"), ("model", "model")) if k in slot)):
-            self._record(row, "refused")
+            self._decline(row, machine)
             return
         if snap.get("activity") != "idle":
             return
         if origin != self._origin(machine, name):
-            self._record(row, "refused")
+            self._decline(row, machine)
             return
         self._require()
         ticket = self._provider(machine, "expect", dict(self._lookup(machine, row), origin=origin)).get("ticket")
@@ -503,13 +676,19 @@ class Host:
 
     def pump(self):
         """One external effect at most. Keep slow session IO out of the guest step."""
-        with self._lock():
+        with self._lock(seconds=1):
             self._require()
             rows = self.db.execute("""SELECT * FROM effects WHERE op='start' AND state IN ('launched','reserved')
                                       UNION ALL SELECT * FROM effects WHERE op='send' AND result IS NULL
                                       AND state!='refused' ORDER BY seq LIMIT 64""").fetchall()
-            # At most one outstanding item per slot and at most 64 slots.
-            for row in rows:
+        # Yield to the display between owner calls. Another pump may have
+        # consumed the row while the lease was released.
+        for row in rows:
+            with self._lock(seconds=1):
+                self._require()
+                current = self.db.execute("SELECT * FROM effects WHERE seq=?", (row["seq"],)).fetchone()
+                if current != row:
+                    continue
                 target = self.targets[row["target"]]
                 slot, machine = target["slots"][row["slot"]], target["machine"]
                 try:
@@ -521,6 +700,8 @@ class Host:
                             self._send(row, machine, slot)
                     elif row["op"] == "start":
                         self._bind(row, machine, slot)
+                    elif row["state"] == "declining":
+                        self._decline(row, machine)
                     elif row["state"] == "unknown":
                         self._recover(row, machine, slot)
                     else:
@@ -542,4 +723,5 @@ class Host:
                      state=r["state"], result=r["result"], name=r["name"], stamp=r["stamp"],
                      problem=r["problem"], delivery=r["delivery"],
                      machine=self.targets[r["target"]]["machine"], digest=_hash(r["body"]),
-                     wire_digest=_hash(r["wire"]) if r["wire"] else None) for r in rows]
+                     generation=r["generation"], program_digest=r["program_digest"],
+                     wire_digest=r["wire_digest"]) for r in rows]

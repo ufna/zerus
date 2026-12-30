@@ -33,6 +33,9 @@ The source SDK offers a separate session/1 experiment in
 docs/provider-sessions.md. A trusted Linux operator can approve an exact
 program and fresh launch slots once. The native_step entry point uses
 targets, start, send and receipt. The result inbox alone grants no control.
+For a stateful example with a page, tab, commands, operator input and
+reversible migration, follow examples/foundry/README.md. Keep workflow
+rules in the module. Check docs/provider-sdk.md for callback contracts.
 
 Save first.draft.json as UTF-8. Use your own namespace before sharing.
   {"id":"ember.watch","version":"1.0.0","contributes":[{"id":"now","query":"overview.attention/1"}]}

@@ -123,9 +123,17 @@ API = {"view": 1, "command": 1, "outcome": 1}
 
 def _panel(path):
     panel = path.with_suffix(".panel")
-    if panel.exists():
-        return json.loads(panel.read_bytes())
-    return {"selected": 0, "edits": 0, "history": {}}
+    marker = panel.with_suffix(".panel-initialized")
+    try:
+        state = json.loads(panel.read_bytes())
+    except FileNotFoundError:
+        if marker.is_file():
+            raise ValueError("Missing panel history")
+        state = {"selected": 0, "edits": 0, "history": {}}
+        _save(panel, state)
+    if not marker.is_file():
+        marker.touch(exist_ok=False)
+    return state
 
 
 def view(path, event):
@@ -168,4 +176,8 @@ def command(path, event):
 
 
 def outcome(path, event):
-    return {"status": _panel(path)["history"].get(event["request"], "unknown")}
+    try:
+        history = json.loads(path.with_suffix(".panel").read_bytes())["history"]
+    except FileNotFoundError:
+        return {"status": "unknown"}
+    return {"status": history.get(event["request"], "absent")}
