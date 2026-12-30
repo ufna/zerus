@@ -22,18 +22,7 @@ on:
       unsigned_release:
         type: string
         default: ''
-    secrets:
-      MACOS_DEVELOPER_ID_P12:
-        required: true
-      MACOS_DEVELOPER_ID_P12_PASSWORD:
-        required: true
-      APPLE_NOTARY_API_KEY_P8:
-        required: true
-      APPLE_NOTARY_API_KEY_ID:
-        required: true
-      APPLE_NOTARY_API_ISSUER_ID:
-        required: false
-
+    # Secret contract in GitHub only. Native execution disabled.
 permissions:
   contents: read
 
@@ -44,18 +33,18 @@ jobs:
     steps:
       - name: Require an approved revision and platform runner
         env:
-          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          APPROVED: ${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
   bundle:
     needs: release-access
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!inputs.reuse_unsigned) }}"
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!inputs.reuse_unsigned) }}"
     runs-on: ${{ 'hgdev-release-call' }}
     uses: ./.forgejo/workflows/macos-bundle.yml
     with:
       channel: ${{ inputs.channel }}
   sign:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && ((inputs.reuse_unsigned && needs.bundle.result == 'skipped') || (!inputs.reuse_unsigned && needs.bundle.result == 'success'))) }}"
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && ((inputs.reuse_unsigned && needs.bundle.result == 'skipped') || (!inputs.reuse_unsigned && needs.bundle.result == 'success'))) }}"
     runs-on: ${{ 'hgdev-release-macos-15' }}
     name: macOS signing and notarization
     needs: bundle
@@ -134,7 +123,7 @@ jobs:
           path: artifacts/macos-signed
           retention-days: 3
   verify:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.sign.result == 'success' && inputs.verify_installation) }}"
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.sign.result == 'success' && inputs.verify_installation) }}"
     runs-on: ${{ 'hgdev-release-call' }}
     needs: sign
     uses: ./.forgejo/workflows/macos-cask-install.yml

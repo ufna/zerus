@@ -1,19 +1,8 @@
 name: Dev Android candidate
 
 on:
-  workflow_call:
-    secrets:
-      ANDROID_KEYSTORE_BASE64:
-        required: true
-      ANDROID_STORE_PASSWORD:
-        required: true
-      ANDROID_KEY_ALIAS:
-        required: true
-      ANDROID_KEY_PASSWORD:
-        required: true
-      ANDROID_GOOGLE_SERVICES_JSON:
-        required: true
-
+  workflow_call: {}
+    # Secret contract in GitHub only. Native execution disabled.
 permissions:
   contents: read
 
@@ -25,12 +14,12 @@ jobs:
     steps:
       - name: Require an approved revision and platform runner
         env:
-          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          APPROVED: ${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
   android:
     needs: release-access
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_ANDROID_UPDATES_ENABLED == 'true') }}"
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_ANDROID_UPDATES_ENABLED == 'true') }}"
     runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
     timeout-minutes: 40
     environment: release

@@ -9,28 +9,7 @@ on:
       unsigned_release:
         type: string
         default: ''
-    secrets:
-      ANDROID_KEYSTORE_BASE64:
-        required: true
-      ANDROID_STORE_PASSWORD:
-        required: true
-      ANDROID_KEY_ALIAS:
-        required: true
-      ANDROID_KEY_PASSWORD:
-        required: true
-      ANDROID_GOOGLE_SERVICES_JSON:
-        required: true
-      MACOS_DEVELOPER_ID_P12:
-        required: false
-      MACOS_DEVELOPER_ID_P12_PASSWORD:
-        required: false
-      APPLE_NOTARY_API_KEY_P8:
-        required: false
-      APPLE_NOTARY_API_KEY_ID:
-        required: false
-      APPLE_NOTARY_API_ISSUER_ID:
-        required: false
-
+    # Secret contract in GitHub only. Native execution disabled.
 permissions:
   contents: read
 
@@ -41,12 +20,12 @@ jobs:
     steps:
       - name: Require an approved revision and platform runner
         env:
-          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          APPROVED: ${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
   dev-android:
     needs: release-access
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_ANDROID_UPDATES_ENABLED == 'true') }}"
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_ANDROID_UPDATES_ENABLED == 'true') }}"
     runs-on: ${{ 'hgdev-release-call' }}
     name: Signed Android dev candidate
     # The short signed build fits alongside macOS signing preparation after
@@ -62,7 +41,7 @@ jobs:
       ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
   dev-macos:
     needs: release-access
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && vars.MACOS_CASKS_ENABLED == 'true') }}"
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && vars.MACOS_CASKS_ENABLED == 'true') }}"
     runs-on: ${{ 'hgdev-release-call' }}
     name: Signed macOS dev candidate
     uses: ./.forgejo/workflows/macos-cask.yml
@@ -77,7 +56,7 @@ jobs:
       APPLE_NOTARY_API_KEY_ID: ${{ secrets.APPLE_NOTARY_API_KEY_ID }}
       APPLE_NOTARY_API_ISSUER_ID: ${{ secrets.APPLE_NOTARY_API_ISSUER_ID }}
   dev:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.dev-android.result == (vars.DEV_ANDROID_UPDATES_ENABLED == 'true' && 'success' || 'skipped') && needs.dev-macos.result == (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && vars.MACOS_CASKS_ENABLED == 'true' && 'success' || 'skipped') && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' || vars.DEV_ANDROID_UPDATES_ENABLED == 'true')) }}"
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.dev-android.result == (vars.DEV_ANDROID_UPDATES_ENABLED == 'true' && 'success' || 'skipped') && needs.dev-macos.result == (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && vars.MACOS_CASKS_ENABLED == 'true' && 'success' || 'skipped') && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' || vars.DEV_ANDROID_UPDATES_ENABLED == 'true')) }}"
     runs-on: ${{ 'hgdev-release-call' }}
     name: Verified main dev candidates
     needs: [dev-android, dev-macos]
