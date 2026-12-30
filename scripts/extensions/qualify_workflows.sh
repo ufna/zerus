@@ -73,19 +73,27 @@ test -f client/dist/.zerus-unbundled
 cargo rustc --locked --no-default-features --bin hgs-core-qualification -- -C debuginfo=0
 cargo build --locked --manifest-path client/src-tauri/Cargo.toml --no-default-features \
   --features live,tauri/custom-protocol --bin zerus-desktop-qualification
-core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"
-desktop="$CARGO_TARGET_DIR/debug/zerus-desktop-qualification"
+# Another main build can replace either installed binary during a batch.
+# Snapshot all four inputs before launching any fixture, then check those
+# exact bytes again after the last operation.
+mkdir -m 700 "$scratch/inputs"
+cp --reflink=auto "$CARGO_TARGET_DIR/debug/"{hgs-core-qualification,zerus-desktop-qualification} \
+  "$HOME/.local/bin/"{hgs,hgs-tray} "$scratch/inputs/"
+core="$scratch/inputs/hgs-core-qualification"
+desktop="$scratch/inputs/zerus-desktop-qualification"
+full="$scratch/inputs/hgs"
+sha256sum "$scratch"/inputs/* | tee "$scratch/inputs.sha256"
 "$desktop" --build-info
 python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
-HGS_TEST_BIN="$HOME/.local/bin/hgs" ZERUS_REDUCED_CLI="$core" \
+HGS_TEST_BIN="$full" ZERUS_REDUCED_CLI="$core" \
   python3 -B tests/test_desktop_handover.py -v
 if [[ ${ZERUS_TEST_BWRAP:-0} == 1 ]]; then
   # Require both genuine assemblies. Skipped tests cannot qualify a cutover.
   command -v tmux
   command -v bwrap
   export ZERUS_LAB_BWRAP=1
-  HGS_TEST_BIN="$HOME/.local/bin/hgs" python3 -B tests/test_provider_migration.py -v
-  HGS_TEST_BIN="$core" ZERUS_FIXTURE_TASKS_BIN="$HOME/.local/bin/hgs" \
+  HGS_TEST_BIN="$full" python3 -B tests/test_provider_migration.py -v
+  HGS_TEST_BIN="$core" ZERUS_FIXTURE_TASKS_BIN="$full" \
     python3 -B tests/test_provider_cutover.py -v 2>&1 | tee "$scratch/cutover.log"
   grep -Fq 'Ran 2 tests' "$scratch/cutover.log"
   grep -Fxq OK "$scratch/cutover.log"
@@ -95,11 +103,12 @@ fi
 # Kimi's fixed-width terminal fixture must fit the exact path on one row.
 # Its private TemporaryDirectory owns and removes the short test home.
 (cd tests && TMPDIR=/tmp HGS_TEST_BIN="$core" python3 -B -m unittest test_child_startup.ChildStartup)
-for cli in "$core" "$HOME/.local/bin/hgs"; do
+for cli in "$core" "$full"; do
   gui="$desktop"
-  if [[ "$cli" != "$core" ]]; then gui="$HOME/.local/bin/hgs-tray"; fi
+  if [[ "$cli" != "$core" ]]; then gui="$scratch/inputs/hgs-tray"; fi
   python3 -B scripts/extensions/teams_benchmark.py --hgs "$cli" \
     --desktop "$gui" > "$scratch/$(basename "$cli").json"
 done
 cmp "$scratch/hgs-core-qualification.json" "$scratch/hgs.json"
+sha256sum --check "$scratch/inputs.sha256"
 echo "The two traces match."
