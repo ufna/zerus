@@ -22,21 +22,42 @@ speech computer transcribes, so nothing is decoded afterwards.
 
 Voice and round video share one WASAPI input worker. The eight-second
 startup budget covers format lookup, opening the stream and receiving the
-first audio buffer. A queued start command alone cannot put the composer
-in Recording. Cancellation or timeout closes the callback gate. The worker
-checks the request again before building and starting a stream.
+first audio buffer. The desktop pins the selected capture endpoint and
+asks a short-lived copy of the running executable for its format. That role
+runs before GUI startup, reads only the endpoint ID over a pipe, and never
+opens a capture stream. The original process checks the returned ID, sample
+rate, channel count and sample type before starting the microphone.
+
+The format query has a four-second timeout within the startup budget.
+If Windows stalls during format discovery, the cancellable runner ends
+and waits for that child. A new explicit recording can then try the same
+input or another microphone. No fallback or automatic retry is attempted.
+Only the first audio buffer puts the composer in Recording. Cancellation
+or timeout closes the callback gate.
 
 On stop, the recorder waits up to one second for device release. If a
-driver call stalls, another attempt reports that the device is busy until
-the original worker exits. The caller can still use the composer. Zerus
-never restarts Windows Audio or force-stops a driver thread.
+driver stalls inside stream construction or teardown, another attempt
+reports that the device is busy until the original worker exits. The caller
+can still use the composer. Zerus never restarts Windows Audio or force-stops
+a driver thread.
 
 The device tests simulate stalls without using a microphone. On Windows,
-run the following from the repository root to include the synthetic Media
-Foundation encoder and decoder test.
+include the synthetic Media Foundation round trip while excluding the
+separate live format check.
 
 ```sh
-cargo test --locked --manifest-path client/media/Cargo.toml --features video --lib -- --include-ignored
+cargo test --locked --manifest-path client/media/Cargo.toml --features video --lib -- --include-ignored --skip consecutive_format_checks_release_the_device_without_recording
+```
+
+On a private Windows desktop, set `ZERUS_TEST_FORMAT_APP` to an absolute
+path to the matching media-enabled Windows executable. The following test
+checks cancellation, queries up to two real inputs and repeats the first. It never records.
+The output distinguishes available, timed out and refused inputs. A pass
+proves that each check settled and released the slot, even if Windows
+cannot supply a format.
+
+```sh
+cargo test --locked --manifest-path client/media/Cargo.toml --lib consecutive_format_checks_release_the_device_without_recording -- --ignored --nocapture
 ```
 
 ## Deviations from Qt

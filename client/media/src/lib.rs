@@ -21,6 +21,8 @@ pub mod permission;
 pub mod video;
 
 pub use capture::{driver_event, video_available, MediaCapture, VIDEO_UNAVAILABLE};
+#[cfg(windows)]
+pub use device::windows_microphone_entry;
 pub use device::{microphones, Microphone};
 pub use video::video_reason;
 

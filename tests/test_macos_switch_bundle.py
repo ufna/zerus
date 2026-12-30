@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -115,9 +116,11 @@ class SwitchBundle(unittest.TestCase):
         headless = main[dispatch:gui]
         self.assertIn("zerus_client_lib::notification_host::run,", headless)
         self.assertIn("std::process::exit(status);", headless)
-        manifest = (ROOT / "client/src-tauri/Cargo.toml").read_text()
-        native = manifest.split('[target.\'cfg(target_os = "macos")\'.dependencies]', 1)[1].split('\n[', 1)[0]
-        self.assertIn('zerus-client-core = { path = "../core", features = ["macos-native-peer"] }', native)
+        manifest = tomllib.loads((ROOT / "client/src-tauri/Cargo.toml").read_text())
+        native = manifest["target"]['cfg(target_os = "macos")']["dependencies"]["zerus-client-core"]
+        self.assertEqual(native["path"], "../core")
+        self.assertFalse(native.get("optional", False))
+        self.assertIn("macos-native-peer", native["features"])
 
     def test_notification_host_never_registers_a_second_application(self):
         # A prohibited NSApplication still becomes a LaunchServices target.

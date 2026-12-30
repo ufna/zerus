@@ -107,7 +107,7 @@ fn choose(device: &cpal::Device) -> Result<InputConfig, cpal::ErrorKind> {
     .ok_or(cpal::ErrorKind::UnsupportedConfig)
 }
 
-fn select_input(id: &str) -> Result<(cpal::Device, InputConfig), (Failure, &'static str)> {
+fn find_input(id: &str) -> Result<cpal::Device, (Failure, &'static str)> {
     let host = cpal::default_host();
     let device = if id.is_empty() {
         host.default_input_device()
@@ -116,12 +116,19 @@ fn select_input(id: &str) -> Result<(cpal::Device, InputConfig), (Failure, &'sta
             .ok()
             .and_then(|id| host.device_by_id(&id))
     };
-    let device = device.ok_or((Failure::Other, UNAVAILABLE))?;
+    #[cfg(windows)]
+    let device = device.filter(DeviceTrait::supports_input);
+    device.ok_or((Failure::Other, UNAVAILABLE))
+}
+
+fn select_input(id: &str) -> Result<(cpal::Device, InputConfig), (Failure, &'static str)> {
+    let device = find_input(id)?;
     let chosen = choose(&device);
     // The ALSA default can point to missing hardware while a sound server
     // still has a configured default input. Keep it a system-default choice.
     #[cfg(target_os = "linux")]
     if id.is_empty() && matches!(chosen, Err(cpal::ErrorKind::DeviceNotAvailable)) {
+        let host = cpal::default_host();
         for route in ["pipewire", "pulse"] {
             let id = cpal::DeviceId::new(cpal::HostId::Alsa, route);
             let Some(device) = host.device_by_id(&id) else {
@@ -157,6 +164,9 @@ fn opening(error: &cpal::Error) -> (Failure, &'static str) {
 mod windows_input;
 
 #[cfg(windows)]
+pub use windows_input::windows_microphone_entry;
+
+#[cfg(windows)]
 pub(crate) use windows_input::open;
 
 /// Opens and starts the microphone with this ID (empty for the default).
@@ -168,19 +178,16 @@ pub(crate) fn open(
     bytes: impl FnMut(Vec<u8>) + Send + 'static,
     failed: impl FnMut() + Send + 'static,
 ) -> Result<(cpal::Stream, InputFormat), (Failure, &'static str)> {
-    let (stream, format) = prepare(id, bytes, failed, || Ok(()))?;
+    let (stream, format) = prepare(select_input(id)?, bytes, failed)?;
     stream.play().map_err(|error| opening(&error))?;
     Ok((stream, format))
 }
 
 fn prepare(
-    id: &str,
+    (device, (config, raw)): (cpal::Device, InputConfig),
     mut bytes: impl FnMut(Vec<u8>) + Send + 'static,
     mut failed: impl FnMut() + Send + 'static,
-    check: impl Fn() -> Result<(), (Failure, &'static str)>,
 ) -> Result<(cpal::Stream, InputFormat), (Failure, &'static str)> {
-    let (device, (config, raw)) = select_input(id)?;
-    check()?;
     let format = InputFormat {
         sample_rate: config.sample_rate,
         channels: config.channels,
