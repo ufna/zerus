@@ -118,6 +118,15 @@ def main():
     shutil.copy2(CLIENT / "src-tauri/tests/support/fake_hgs_phase4.py", hgs)
     hgs.chmod(0o755)
     frames = [json.loads(line) for line in (CLIENT / "fixtures/replay.ndjson").read_text(encoding="utf-8").splitlines()]
+    # This scenario resumes after the native process has exited. The general
+    # replay's paused row alone is insufficient for the send-on-resume gate.
+    for frame in frames:
+        if frame.get("topic") == "catalog":
+            for item in frame.get("items", []):
+                if item["row"]["name"] == "claude/sample-project/review":
+                    item["row"]["process_state"] = "exited"
+        if frame.get("value", {}).get("name") == "claude/sample-project/review":
+            frame["value"]["process_state"] = "exited"
     if args.only == "resume-history":
         frames.append({"v": 1, "seq": max(frame["seq"] for frame in frames) + 1,
                        "t": "events", "topic": "activity", "key": "run:000000-run", "cursor": 900002,

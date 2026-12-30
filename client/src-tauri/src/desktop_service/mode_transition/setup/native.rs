@@ -211,7 +211,7 @@ pub(crate) async fn windows_service_setup(
 }
 
 #[cfg(test)]
-pub(super) fn probe_fixture(executable: PathBuf) {
+pub(super) fn probe_fixture(executable: PathBuf, registered_and_running: bool) {
     // This test runs alone in its own process. It never writes HKCU, invokes
     // an install command or requires an interactive foreground desktop.
     BUNDLED.set(executable).unwrap();
@@ -220,7 +220,9 @@ pub(super) fn probe_fixture(executable: PathBuf) {
     let task = probe.call(TASK, "status").unwrap();
     let alerts = probe.call(ALERTS, "status").unwrap();
     let view = View::read(&task, &alerts, None, false).unwrap();
-    assert!(!view.task && !view.notifications);
+    assert_eq!(view.task, registered_and_running);
+    assert_eq!(view.notifications, registered_and_running);
+    assert_eq!(view.running, registered_and_running);
     drop(probe);
     assert!(Probe::open().is_ok());
 }
