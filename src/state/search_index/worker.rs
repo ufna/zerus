@@ -101,6 +101,11 @@ pub(in crate::state) fn request(state: &Path) -> bool {
 }
 
 pub(in crate::state) fn run() -> Result<i32> {
+    // This dedicated CLI process creates locks and SQLite sidecars as well
+    // as the index. Elevated Windows tokens may default to Administrators.
+    #[cfg(windows)]
+    crate::host::token::private_creation::prepare()
+        .map_err(|_| "Search index creation owner unavailable")?;
     let state = crate::platform::canonical(root()).map_err(|e| e.to_string())?;
     let original = super::super::repositories::directory::Directory::open(&state)?;
     let Some(_owner) = guard(&state, "worker.lock")? else {

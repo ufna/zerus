@@ -139,6 +139,95 @@ class SearchIndex(unittest.TestCase):
                         dict(abi="content-search-index-v1", targets=[{**identity, "extra": "rejected"}])]:
             self.assertNotEqual(self.invoke("--index-step", request, check=False).returncode, 0)
 
+    def test_text_on_both_sides_of_large_images_survives_resume_and_old_gap_repair(self):
+        identity, _, transcript = self.fixture()
+        request = dict(abi="content-search-index-v1", targets=[identity])
+        secret = "PicturePayloadMarker"
+        data = "data:image/png;base64," + secret + ("A" * ((3 << 20) + 71))
+        content = [dict(type="input_text", text="beforeimage"),
+                   dict(type="input_image", image_url=data, path="/hidden/drawing.png"),
+                   dict(type="input_text", text="betweenimages"),
+                   dict(type="input_image", image_url=data, filename="chart.png"),
+                   dict(type="input_text", text="afterimage")]
+        row = dict(type="response_item", timestamp=42,
+                   payload=dict(type="message", role="user", id="with-images", content=content))
+        tail = transcript.read_bytes()
+        transcript.write_bytes(json.dumps(row).encode() + b"\n" + tail)
+        path = self.state / "content-search-v1/index.sqlite3"
+        self.invoke("--index-discover")
+        for _ in range(16):
+            step = self.invoke("--index-step", request)
+            self.assertLessEqual(step["progress"]["bytes"], 4 << 20)
+            with closing(sqlite3.connect(path)) as db:
+                cursor = db.execute("SELECT cursor FROM input_cursors").fetchone()[0]
+                self.assertNotIn(secret, cursor)
+                self.assertNotIn("beforeimage", cursor)
+            if step["status"]["coverage"]["messages"] == 2:
+                break
+        else:
+            self.fail("Media projection failed to advance")
+        self.assertEqual(step["status"]["coverage"]["unavailable_sources"], 0)
+        with closing(sqlite3.connect(path)) as db:
+            body = db.execute("SELECT body FROM messages WHERE message='with-images'").fetchone()[0]
+            for label in ["beforeimage", "betweenimages", "afterimage", "drawing.png", "chart.png"]:
+                self.assertIn(label, body)
+            for hidden in [secret, "data:image", "/hidden"]:
+                self.assertNotIn(hidden, body)
+            # Simulate the old reader finishing with an image gap. Its
+            # original head and tail must still be verified before rewind.
+            db.execute("DELETE FROM meta WHERE key='text_replay_v1'")
+            db.execute("UPDATE input_cursors SET cursor=json_set(cursor,'$.incomplete',json('true'))")
+            db.execute("UPDATE sources SET complete=0,unavailable=1")
+            db.execute("UPDATE catalog_queue SET done=1")
+            db.commit()
+        self.assertTrue(self.invoke("--index-status")["catalog"]["replay_pending"])
+        subprocess.run([str(HGS), "__state", "content-search-worker"], env=self.env,
+                       capture_output=True, check=True, timeout=20)
+        status = self.invoke("--index-status")
+        self.assertEqual(status["coverage"]["unavailable_sources"], 0)
+        self.assertEqual(status["coverage"]["messages"], 2)
+        self.assertFalse(status["catalog"]["replay_pending"])
+        for flags in [[], ["--indexed", "--index-preview"]]:
+            for query in ["beforeimage", "afterimage", "chart.png", secret]:
+                hits = self.invoke(["--query", query, *flags])["results"]
+                self.assertEqual([r["message_id"] for r in hits], [] if query == secret else ["with-images"])
+
+    def test_missing_and_partial_are_counted_separately_and_clear_on_recovery(self):
+        identity, _, transcript = self.fixture()
+        request = dict(abi="content-search-index-v1", targets=[identity])
+        original = transcript.read_bytes()
+        transcript.unlink()
+        def step():
+            return self.invoke("--index-step", request)["status"]["coverage"]
+        missing = step()
+        self.assertEqual((missing["partial_sources"], missing["missing_sources"]), (0, 1))
+        transcript.write_bytes(b"malformed\n" + original)
+        partial = step()
+        self.assertEqual((partial["partial_sources"], partial["missing_sources"]), (1, 0))
+        self.assertEqual(partial["messages"], 1)
+        self.assertEqual(step()["partial_sources"], 1)
+        transcript.unlink()
+        self.assertEqual(step()["missing_sources"], 1)
+        self.assertEqual(step()["partial_sources"], 0)
+
+    def test_inline_payload_never_reaches_public_text_or_index(self):
+        identity, binding, transcript = self.fixture()
+        marker = "PicturePayloadMarker"
+        message = f"leftword data:image/png;base64,{marker} rightword"
+        row = dict(type="event_msg", timestamp=42,
+                   payload=dict(type="agent_message", id="with-inline", message=message))
+        transcript.write_text(json.dumps(row) + "\n")
+        binding.write_text(json.dumps({**json.loads(binding.read_text()), "prompt": message, "turn_started": 85}))
+        self.invoke("--index-step", dict(abi="content-search-index-v1", targets=[identity]))
+        with closing(sqlite3.connect(self.state / "content-search-v1/index.sqlite3")) as db:
+            bodies = db.execute("SELECT body FROM messages").fetchall()
+            self.assertTrue(bodies)
+            for body, in bodies:
+                self.assertNotIn(marker, body)
+                self.assertIn("leftword", body)
+                self.assertIn("rightword", body)
+        self.assertFalse(self.invoke(["--query", marker])["results"])
+
     def test_worker_keeps_reading_and_recovers_old_done_rows_after_oversized_records(self):
         _, _, transcript = self.fixture()
         head = transcript.read_bytes()

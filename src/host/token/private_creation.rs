@@ -1,4 +1,4 @@
-//! Exact-user ownership for objects created by a dedicated desktop writer.
+//! Exact-user ownership for objects created by a dedicated desktop or search writer.
 //! This changes creation metadata only, never a caller's user or privileges.
 use super::*;
 use windows_sys::Win32::Security::{
@@ -60,7 +60,7 @@ fn set_owner(token: &Token, user: &Sid) -> io::Result<()> {
     Ok(())
 }
 
-/// Call in a dedicated desktop writer before workers or private files exist.
+/// Call in a dedicated desktop or search writer before workers or private files exist.
 /// No supplied SID/PID, impersonation, elevation, ACL rewrite or file repair.
 pub(crate) fn prepare() -> io::Result<()> {
     if Token::of_thread()?.is_some() {

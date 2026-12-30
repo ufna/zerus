@@ -71,6 +71,8 @@ impl Row {
         {
             return None;
         }
+        let text = media::text(text);
+        if text.trim().is_empty() { return None; }
         let mut chars = text.chars();
         let mut text: String = chars.by_ref().take(CHARS).collect();
         if chars.next().is_some() {

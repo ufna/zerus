@@ -13,6 +13,7 @@ use std::time::Duration;
 
 pub(super) mod context;
 mod history;
+pub(super) mod media;
 mod skip;
 mod scope;
 pub(super) use scope::Scope;
@@ -27,6 +28,11 @@ const MAX_SESSIONS: usize = 500;
 pub(super) const MAX_JOURNAL_ROWS: usize = 50_000;
 
 pub(super) fn dispatch(args: &[String]) -> Result<i32> {
+    // This dedicated CLI process creates locks and SQLite sidecars as well
+    // as the index. Elevated Windows tokens may default to Administrators.
+    #[cfg(windows)]
+    crate::host::token::private_creation::prepare()
+        .map_err(|_| "Search index creation owner unavailable")?;
     if let Some(result) = search_index::dispatch(args) {
         return result;
     }
@@ -146,7 +152,8 @@ fn message_id(record: &Value, event: &Value) -> String {
 // Legacy IDs include the clipped event. Compute the existing identity inside
 // the host before projecting away fields that are private to the hook.
 pub(super) fn journal_hit_id(record: &Value, event: &mut Value, pattern: &Regex) -> Option<String> {
-    let text = string(event, "detail");
+    let text = media::text(string(event, "detail"));
+    let text = text.as_ref();
     let found = pattern.find(text)?;
     if !string(event, "message_id").is_empty() {
         return Some(message_id(record, event));
@@ -180,7 +187,8 @@ impl Search {
     }
 
     fn accept(&mut self, record: &Value, mut event: Value, role: &str) -> Option<String> {
-        let original = string(&event, "detail");
+        let projected = media::text(string(&event, "detail"));
+        let original = projected.as_ref();
         let category = scope::category(role, string(&event, "type"), original);
         if !self.filter.includes(category) { return None; }
         let found = self.pattern.find(original)?;
@@ -708,17 +716,36 @@ fn bounded_line(
     line: &mut Vec<u8>,
     oversized: &mut bool,
 ) -> std::io::Result<bool> {
-    // Limit read_until itself so even a newline-free transcript cannot grow
-    // the buffer past one record plus the byte that proves overflow.
-    let n = reader.take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', line)?;
-    if n > MAX_LINE_BYTES {
-        *oversized = true;
-        if !line.ends_with(b"\n") {
-            reader.skip_until(b'\n')?;
+    let n = reader.take(MAX_LINE_BYTES as u64).read_until(b'\n', line)?;
+    if n < MAX_LINE_BYTES || line.ends_with(b"\n") { return Ok(n != 0); }
+    // Same projection as the background reader. Here the outer reader is
+    // already byte bounded and we can retain the public candidate in RAM.
+    let mut projection = media::Projection::default();
+    let mut reduced = Vec::new();
+    let mut offset = 0u64;
+    let mut previous = 0;
+    loop {
+        let last = line.ends_with(b"\n") || line.len() < MAX_LINE_BYTES;
+        let old = projection.spans().len();
+        let Some(consumed) = projection.push(offset, line, last) else {
+            *oversized = true;
+            if !last { reader.skip_until(b'\n')?; }
+            line.clear();
+            return Ok(true);
+        };
+        for span in &projection.spans()[old..] {
+            if !reduced.is_empty() && previous < span.start { reduced.push(b' '); }
+            reduced.extend_from_slice(&line[(span.start-offset) as usize..(span.end-offset) as usize]);
+            previous = span.end;
         }
-        line.clear();
+        if last {
+            *line = reduced;
+            return Ok(true);
+        }
+        line.drain(..consumed);
+        offset += consumed as u64;
+        reader.take((MAX_LINE_BYTES - line.len()) as u64).read_until(b'\n', line)?;
     }
-    Ok(n != 0)
 }
 
 fn public_user(text: &str) -> bool {
@@ -753,7 +780,8 @@ pub(super) fn provider_event(agent: &str, event: &Value) -> Option<(Value, &'sta
     if text.trim().is_empty() || (role == "user" && !public_user(&text)) {
         return None;
     }
-    let text = journal::clipped(&json!(text), MAX_LINE_BYTES);
+    let text = journal::clipped(&json!(media::text(&text)), MAX_LINE_BYTES);
+    if text.trim().is_empty() { return None; }
     let mut message = json!({"type":if role == "user" { "UserPromptSubmit" } else { "AgentMessage" },
         "source":source,"at":at,"message_id":id,"agent_id":"","detail":text});
     if agent == "codex" && event["type"] == "event_msg" && event["payload"]["type"] == "user_message"

@@ -65,6 +65,19 @@ pub(in crate::state) fn registered() -> impl Iterator<Item = Provider> {
     BUILTINS.iter().map(|entry| entry.provider)
 }
 
+// Only explicit public image labels. URLs, paths, provider IDs and binary
+// source fields must never become searchable by serializing a content part.
+fn image_name(part: &Value) -> Option<&str> {
+    if !matches!(string(part, "type"), "image" | "input_image" | "image_url" | "Image" | "LocalImage" | "local_image") {
+        return None;
+    }
+    ["filename", "file_name", "name", "path"].into_iter()
+        .filter_map(|field| part[field].as_str())
+        .filter(|s| s.len() <= 4096 && !s.contains("://") && !s.to_ascii_lowercase().starts_with("data:"))
+        .filter_map(|s| s.rsplit(['/', '\\']).next())
+        .find(|s| !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control))
+}
+
 fn text_parts(value: &Value, allowed: &[&str]) -> String {
     if let Some(text) = value.as_str() {
         return text.to_owned();
@@ -76,6 +89,8 @@ fn text_parts(value: &Value, allowed: &[&str]) -> String {
                 .iter()
                 .filter(|part| allowed.contains(&string(part, "type")))
                 .filter_map(|part| part["text"].as_str())
+                // A leading image must not mask a system prompt prefix.
+                .chain(parts.iter().filter_map(image_name))
                 .collect::<Vec<_>>()
                 .join("\n")
         })

@@ -609,6 +609,20 @@ fn project(record: &Value, purpose: &Purpose<'_>, seq: i64, bytes: &[u8]) -> Fac
     let role = search::journal_role(&event);
     event["seq"] = json!(seq);
     event["source"] = json!("journal");
+    // Attachment receipts carry public names alongside private references.
+    // Append names before matching so the fresh and indexed paths agree.
+    if role == "user" {
+        let mut detail = None;
+        for file in event["attachments"].as_array().into_iter().flatten().take(attachments::MAX_ATTACHMENTS) {
+            let Some(name) = file["name"].as_str() else { continue; };
+            if name.is_empty() || name.len() > 255 || name.contains(['/', '\\', ':'])
+                || name.chars().any(char::is_control) { continue; }
+            let text = detail.get_or_insert_with(|| string(&event, "detail").to_owned());
+            if !text.is_empty() { text.push('\n'); }
+            text.push_str(name);
+        }
+        if let Some(text) = detail { event["detail"] = json!(text); }
+    }
     match purpose {
         Purpose::Summary { .. } => Fact::Malformed,
         Purpose::Index { key, .. } => match message(key, event, role) {
@@ -646,8 +660,8 @@ pub(super) fn indexed_fact(
 }
 
 pub(super) fn message(key: &str, event: Value, role: &str) -> Option<Message> {
-    let text = string(&event, "detail");
-    if text.is_empty() {
+    let text = search::media::text(string(&event, "detail"));
+    if text.trim().is_empty() {
         return None;
     }
     let id = if string(&event, "message_id").is_empty() {
@@ -672,6 +686,6 @@ pub(super) fn message(key: &str, event: Value, role: &str) -> Option<Message> {
         kind: string(&event, "type").to_owned(),
         source: string(&event, "source").to_owned(),
         seq: event["seq"].as_u64().unwrap_or(0),
-        text: text.to_owned(),
+        text: text.into_owned(),
     })
 }

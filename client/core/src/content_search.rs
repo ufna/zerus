@@ -480,6 +480,8 @@ pub struct Progress {
 pub struct Coverage {
     pub messages: u64,
     pub unavailable_sources: u64,
+    pub partial_sources: Option<u64>,
+    pub missing_sources: Option<u64>,
     pub evicted: bool,
     pub used_bytes: u64,
     pub file_cap_bytes: u64,

@@ -6,14 +6,33 @@ import type { SearchHost } from "./content-search-model";
 export interface IndexStatus {
   progress: { state: "cold" | "starting" | "running" | "paused" | "complete" | "unavailable";
     started: number | null; elapsed_seconds: number | null; remaining_bytes: number | null; pass_seconds: number };
-  coverage: { messages: number; unavailable_sources: number; evicted: boolean; used_bytes: number; file_cap_bytes: number };
+  coverage: { messages: number; unavailable_sources: number; partial_sources?: number | null; missing_sources?: number | null; evicted: boolean; used_bytes: number; file_cap_bytes: number };
   catalog: { pending_paths: number; queued_paths: number; discovery: string; decoder_pending: boolean;
     replay_pending: boolean; fts_migration_pending: boolean; unsupported_native: boolean };
 }
 export interface IndexJob extends SearchHost {
-  status?: IndexStatus; loading?: boolean; failed?: boolean; estimate?: number; finished?: boolean;
+  status?: IndexStatus; loading?: boolean; failed?: boolean; failure?: ReturnType<typeof indexFailure>; estimate?: number; finished?: boolean;
   manual?: boolean; queried?: boolean; lastStart?: number; lastCheck?: number; beforePass?: string;
   sample?: { bytes: number; elapsed: number };
+}
+
+// Only expose known categories. Peer stderr can contain private paths.
+export function indexFailure(error: unknown) {
+  const message = String(error);
+  if (message.includes("Search index directory must be private and owned by this user")) return "owner";
+  if (message.includes("Search index creation owner unavailable")) return "creation";
+  if (/Search index file(s must be private| is not private)/.test(message)) return "permissions";
+  if (message.includes("does not have this read")) return "unsupported";
+  if (message.includes("did not answer in time")) return "timeout";
+  return "unknown";
+}
+
+export function historyCounts(c: IndexStatus["coverage"]) {
+  const total = c.unavailable_sources;
+  if (c.partial_sources == null || c.missing_sources == null) return { partial: 0, missing: 0, other: total };
+  const partial = Math.min(total, c.partial_sources);
+  const missing = Math.min(total - partial, c.missing_sources);
+  return { partial, missing, other: total - partial - missing };
 }
 
 export const working = (job: IndexJob) => job.online && !job.failed &&
@@ -109,8 +128,8 @@ function drain() {
         if (watching && (fresh || (more && checkpoint(status) !== job.beforePass) || stale))
           schedule(id, Math.max(5000, (job.lastStart ?? 0) + 60_000 - Date.now()), true);
       }
-    }).catch(() => {
-      change(id, (job) => ({ ...job, loading: false, failed: true }));
+    }).catch((error) => {
+      change(id, (job) => ({ ...job, loading: false, failed: true, failure: indexFailure(error) }));
     }).finally(() => { inFlight.delete(id); drain(); });
   }
 }

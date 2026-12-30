@@ -60,21 +60,19 @@ impl Probe {
 
     fn read(&self) -> Checked<Panel> {
         let registration = self.registration();
-        // An older elevated install can block the status call itself, or
-        // leave only the host folder unusable for the first registration.
-        if !matches!(&registration, Ok(view) if view.task) {
-            if let Ok(recovery) = self
-                .call("folder-ownership", "status")
-                .and_then(Recovery::read)
+        // A registered service may still have an Administrators-owned
+        // search folder created separately by an elevated CLI.
+        if let Ok(recovery) = self
+            .call("folder-ownership", "status")
+            .and_then(Recovery::read)
+        {
+            if registration
+                .as_ref()
+                .is_ok_and(|view| view.configuration != recovery.configuration)
             {
-                if registration
-                    .as_ref()
-                    .is_ok_and(|view| view.configuration != recovery.configuration)
-                {
-                    return Err(UNAVAILABLE);
-                }
-                return Ok(Panel::Recovery(recovery));
+                return Err(UNAVAILABLE);
             }
+            return Ok(Panel::Recovery(recovery));
         }
         registration.map(Panel::Registration)
     }

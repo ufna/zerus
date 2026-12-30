@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import solid from "vite-plugin-solid";
+import type { IndexJob } from "../../store/searchIndex";
 import type { CleanupRow, CleanupView } from "../../store/terminationCleanup";
 
 const entry = "\0background-tasks-render", translations = "\0background-tasks-i18n", bridge = "\0background-tasks-bridge";
 let server: ViteDevServer;
+let renderSearch: (job: IndexJob) => string;
 let render: (view: Partial<CleanupView>) => string;
 beforeAll(async () => {
   server = await createServer({
@@ -22,6 +24,8 @@ beforeAll(async () => {
         if (id === bridge) return `export const inTauri = () => false;`;
         if (id === entry) return `import {createComponent} from 'solid-js';
           import {renderToString} from 'solid-js/web';
+          import {SearchIndexTask} from '/src/ui/screens/SearchIndexTask.tsx';
+          export const renderSearch = (job) => renderToString(() => createComponent(SearchIndexTask, { job }));
           import {BackgroundTasksChip} from '/src/ui/screens/BackgroundTasks.tsx';
           import {CleanupChip,CleanupReviewButton} from '/src/ui/screens/CleanupChip.tsx';
           import {applyCleanup, emptyCleanup} from '/src/store/terminationCleanup.ts';
@@ -31,7 +35,7 @@ beforeAll(async () => {
       },
     }, solid({ ssr: true })],
   });
-  render = (await server.ssrLoadModule(entry)).render;
+  ({ render, renderSearch } = await server.ssrLoadModule(entry));
 });
 afterAll(async () => { await server?.close(); });
 
@@ -64,4 +68,18 @@ it("keeps a kept or unknown result once the running chip has gone", () => {
     expect(html).toContain(view.text);
     expect(html).toMatch(/warn-chip/);
   }
+});
+
+it("finishes indexing without a zero counter and explains separate coverage gaps", () => {
+  const job = { machine: "example", computer: "", online: true, status: {
+    progress: { state: "complete" },
+    catalog: { discovery: "complete", queued_paths: 4, pending_paths: 0 },
+    coverage: { messages: 9, unavailable_sources: 3, missing_sources: 1, partial_sources: 2 },
+  } } as IndexJob;
+  const html = renderSearch(job);
+  expect(html).toContain("Partially indexed histories — 2");
+  expect(html).toContain("Missing history files — 1");
+  expect(html).not.toContain("files left");
+  expect(html).not.toContain("<progress");
+  expect(renderSearch({ ...job, failed: true, failure: "owner" })).toContain("Windows integration");
 });

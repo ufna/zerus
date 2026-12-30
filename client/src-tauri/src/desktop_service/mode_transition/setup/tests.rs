@@ -176,6 +176,11 @@ fn installed_service_and_notifications_are_visible_to_settings() {
 fn legacy_ownership_only_offers_repair_and_checks_the_exact_receipt() {
     let value = json!({"schema":1,"configuration":"a".repeat(64),"review":"b".repeat(64),
         "folders":[r"C:\Users\example\.local\state\hgs\sessions"]});
+    let mut expanded = value.clone();
+    expanded["folders"] = json!(["state", "desktop", "host", "content-search-v1"]);
+    assert!(Recovery::read(expanded.clone()).is_ok());
+    expanded["folders"].as_array_mut().unwrap().push(json!("extra"));
+    assert!(Recovery::read(expanded).is_err());
     let review = Recovery::read(value.clone()).unwrap();
     let panel = Panel::Recovery(review.clone());
     assert_eq!(panel.configuration(), view(false, false).configuration);

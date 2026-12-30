@@ -70,7 +70,7 @@ remain separate choices.
 
 The read-only command `hgs desktop folder-ownership status --json` inspects
 only the default Windows profile. The eligible folders under that profile are
-`.local\state\hgs\sessions`, its `desktop` child and `.local\share\hgs\host`.
+`.local\state\hgs\sessions`, its `desktop` and `content-search-v1` children and `.local\share\hgs\host`.
 An empty list means no ownership change is proposed. An inspection error is
 not permission to reset a folder. Keep the original data for review.
 
@@ -470,6 +470,11 @@ argument, refuses impersonation, and rechecks the original primary token and
 the selected owner. It changes only `TokenOwner`: user, privileges, groups,
 integrity, session and the default DACL remain unchanged. Windows documents
 this creation rule in [Owner of a New Object](https://learn.microsoft.com/en-us/windows/win32/secauthz/owner-of-a-new-object).
+
+Dedicated search commands and the background search worker select the same
+verified creation owner before opening locks or SQLite. For an older search
+folder owned by Administrators, use **Repair folder ownership…** as described
+above. The reviewed operation changes only the listed folders.
 
 The existing exact-user, ACL, no-reparse and single-link checks still run.
 Inherited ACLs must still satisfy the existing private-state guard; the creation
