@@ -363,6 +363,16 @@ impl Store {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn saved_membership_fence(&self, cut: &Cut) -> anyhow::Result<Option<PublicationFence>> {
+        let Some(witness) = self.witness(cut).filter(|w| w.cut == *cut) else { return Ok(None) };
+        let Some(current) = self.publication_fence()? else { return Ok(None) };
+        // A direct filesystem edit must not explain away a canonical writer.
+        // Both the reservation count and the journal must be unchanged.
+        Ok((!current.state.pending && witness.canonical.as_ref() == Some(&current.state)
+            && witness.shared_revision == Some(current.revision)).then_some(current))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn point_fence(
         &self, cut: &Cut, stamps: &std::collections::BTreeMap<&str, &str>, addition: Option<&str>,
     ) -> anyhow::Result<Option<PublicationFence>> {

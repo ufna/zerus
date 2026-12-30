@@ -13424,12 +13424,24 @@ binding. This still permits one launch wait if there is no staged
 certificate. A second unknown observation takes ordinary repair.
 See the [presence and launch trials](benchmarks/2026-12-30-presence-launch.md).
 
-An insertion advances the revision and the certified membership counter
-together. The retained predecessor explicitly records that the key was
-absent. Its internal pages exclude that key before applying the page limit
-and when checking for another page. Missing or invalid history invalidates
-the predecessor. Watch requires a new roster and still checks live rows.
-An unpaged listing counts each in-place insertion against the same three
+The certified worker can also publish a single [direct saved binding
+edit](benchmarks/2026-12-30-saved-membership.md) in place. The file must
+describe an interrupted, idle session with a verified identity and no
+live owner or pending startup. An insertion needs the same absence and
+uniqueness checks as a new launch. A removal needs the exact saved source,
+revision and snapshot, followed by verified absence. Both require a
+change in the binding directory, an unchanged shared writer position
+and a complete native delivery check. Uncertain changes use ordinary
+repair.
+
+Each insertion or removal advances the revision and the certified
+membership counter together. The retained predecessor explicitly records
+a new key's former absence. Its internal pages exclude that key before
+applying the page limit and when checking for another page. After removal
+the old pages merge the retained row back in source order using the
+journal tombstone. Missing or invalid history invalidates the predecessor.
+Watch requires a new roster and still checks live rows. An unpaged
+listing counts each in-place membership change against the same three
 roster advances allowed during the walk. Explicit CLI pages still require
 their original current cut.
 

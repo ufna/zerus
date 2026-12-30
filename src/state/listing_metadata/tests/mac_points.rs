@@ -262,7 +262,7 @@ fn burst_keys(root: &Path) -> Vec<Key> {
 }
 
 #[test]
-fn roster_retry_rechecks_delayed_keys_before_copying_the_generation() {
+fn roster_retry_rechecks_delayed_keys_and_applies_the_last_deletion() {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();
     let keys = burst_keys(&root);
@@ -301,8 +301,17 @@ fn roster_retry_rechecks_delayed_keys_before_copying_the_generation() {
     let last = &keys[256 % keys.len()];
     fs::remove_file(root.join(&last.0)).unwrap();
     let next = publish(&root, &mut work);
-    assert!(next.generation > cut.generation);
+    assert!(next.high_water > cut.high_water);
     let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+    let page = reader.page_limit(None, 128).unwrap();
+    assert!(page.fresh && page.rows.len() == keys.len() - 1);
+    if next.generation == cut.generation {
+        assert_eq!(next.high_water, cut.high_water + 1);
+        let cursor = pages::Cursor::after_cut(&cut, "");
+        let old = reader.page_limit(Some(&cursor), 128).unwrap();
+        assert_eq!(old.rows.len(), keys.len());
+        assert!(old.rows.iter().any(|(source, _)| source == &last.0));
+    }
     assert_eq!(reader.db.query_row(
         "SELECT count(*) FROM snapshots WHERE generation=?1 AND source=?2",
         params![next.generation, last.0], |row| row.get::<_, i64>(0),
@@ -406,6 +415,33 @@ fn duplicate_delivery_after_a_live_commit_preserves_the_published_cut() {
 }
 
 #[test]
+fn isolated_saved_edits_publish_one_revision_each_with_native_delivery() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    drop(Store::open(&root).unwrap());
+    let mut work = None;
+    let original = publish(&root, &mut work);
+    let mut row = record();
+    row.as_object_mut().unwrap().remove("shell_jobs");
+    let file = path(&root);
+    storage::atomic(&file, &row.to_string()).unwrap();
+    work.as_mut().unwrap().await_points(1);
+    let added = publish(&root, &mut work);
+    assert_eq!((added.generation, added.high_water), (original.generation, original.high_water + 1));
+    fs::remove_file(&file).unwrap();
+    work.as_mut().unwrap().await_points(1);
+    let removed = publish(&root, &mut work);
+    assert_eq!((removed.generation, removed.high_water), (added.generation, added.high_water + 1));
+    let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+    let old = pages::Cursor::after_cut(&added, "");
+    let prior = reader.page_limit(Some(&old), 1).unwrap();
+    assert!(!prior.fresh && prior.next.is_none());
+    assert_eq!(prior.rows[0].1["record"]["name"], row["name"]);
+    let latest = reader.page_limit(None, 1).unwrap();
+    assert!(latest.fresh && latest.rows.is_empty() && latest.next.is_none());
+}
+
+#[test]
 fn presence_check_cannot_hide_a_legacy_addition_before_native_delivery() {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();
@@ -436,7 +472,7 @@ fn presence_check_cannot_hide_a_legacy_addition_before_native_delivery() {
     assert!(!reader.revisions(revision, None).unwrap().fresh);
     drop(reader);
     let current = publish(&root, &mut work);
-    assert!(current.generation > original.generation);
+    assert!(current.high_water > original.high_water);
     let page = pages::Reader::open_index(&root, store::Index::Certified).unwrap().page(None).unwrap();
     assert!(page.fresh && page.rows.len() == 2);
 }
