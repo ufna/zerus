@@ -393,3 +393,15 @@ fn first_actor(status: &Value, scope: &Value) -> bool {
         && owner["request_id"].is_null()
         && owner["owner_epoch"].is_null()
 }
+
+#[cfg(all(windows, test))]
+pub(in crate::desktop) fn check_pinned_profile(config: &Config) -> Result<()> {
+    let dir = directory(config, false)?;
+    let pin = receiver::policy(&dir)?;
+    ensure!(
+        dir.private().map_err(anyhow::Error::msg)?
+            && Some(pin.target) == crate::swarm::existing_local_node_id(config),
+        "Profile changed"
+    );
+    Ok(())
+}
