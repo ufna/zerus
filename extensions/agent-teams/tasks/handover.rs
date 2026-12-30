@@ -214,6 +214,63 @@ fn source<'a>(ctx: &'a Context<'_>, node: u32) -> Result<(TaskRef, &'a review::E
     Ok((n.task.ok_or_else(stale)?, source))
 }
 
+/// Check a proposed change of worker while holding the same project lock as
+/// the Tasks reader and the Teams write transaction. An observation can lag
+/// an edit or a report even if the team revision has not changed.
+pub(super) fn check_attempt(ctx: &Context<'_>) -> Result<()> {
+    let Operation::ReassignAttempt {
+        node,
+        member,
+        task,
+        history_revision,
+        attempt,
+        from_member,
+        ..
+    } = ctx.op
+    else {
+        unreachable!()
+    };
+    ctx.undecided(*node)?;
+    let n = ctx.live_node(*node)?;
+    if n.kind != NodeKind::Task
+        || n.state != NodeState::InProgress
+        || n.hold
+        || n.task.as_ref() != Some(task)
+        || member == from_member
+    {
+        return Err(stale());
+    }
+    let generation = ctx.generation(*node)?;
+    let source = review::evidence(ctx, &n)?;
+    source.check(ctx.db, ctx.team, &n, generation)?;
+    let observation = rows::observation(ctx.db, &ctx.team.id, *node)?.ok_or_else(stale)?;
+    if source.outcome != "active"
+        || &source.attempt != attempt
+        || &source.revision != history_revision
+        || observation.stage != TaskStage::InProgress
+        || observation.attempt_id != source.attempt
+        || observation.revision != source.revision
+        || observation.cancelled
+        || observation.attempt_conflict
+    {
+        return Err(stale());
+    }
+    let submitted: bool = ctx
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM effects
+         WHERE request_id=?1 AND team=?2 AND node=?3 AND generation=?4
+         AND member=?5 AND state='submitted')",
+            params![attempt, ctx.team.id, node, generation, from_member],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    if !submitted {
+        return Err(stale());
+    }
+    Ok(())
+}
+
 pub(super) fn park(ctx: &mut Context<'_>) -> Result<()> {
     let Operation::ParkReview {
         node,

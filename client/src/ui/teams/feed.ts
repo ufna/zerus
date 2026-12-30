@@ -141,6 +141,7 @@ export function journalSentence(kind: string): string {
     case "accept": return tr("Result accepted");
     case "return": return tr("Task returned");
     case "reassign": return tr("Task reassigned");
+    case "reassign_attempt": return tr("Replacement selected for the task");
     case "record_integration": return tr("Result merged");
     case "record_integration_conflict": return tr("Merge conflict recorded");
     case "ask_owner": return tr("The lead requested a decision");
@@ -230,6 +231,11 @@ function handoutOutcome(word: string): string | undefined {
 // operator's notes and receipts verbatim, including line breaks and % tokens.
 function transferDetail(kind: string, text: string): string | undefined {
   switch (kind) {
+    case "reassign_attempt": {
+      const match = /^Selected ([a-z0-9_-]+) to replace ([a-z0-9_-]+) on task #([1-9]\d*)\.$/.exec(text);
+      if (match) return tr("Selected %1 to replace %2 on task #%3.", match[1], match[2], match[3]);
+      break;
+    }
     case "park_queue": {
       const match = /^Reserved tasks (#[1-9]\d*(?:, #[1-9]\d*)*) for program ([a-f0-9]{64})\. The team stays paused\.$/.exec(text);
       if (match) return tr("Reserved tasks %1 for program %2. The team stays paused.", match[1], match[2]);

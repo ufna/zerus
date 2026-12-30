@@ -26,10 +26,19 @@ NAME = "handover_tests::external_review_round_trip"
 
 def measure(source):
     task = source["snapshot"]["task"]
-    reports = [row for row in task["log"] if row["kind"] == "report"]
-    if len(reports) != 1 or reports[0].get("stale"):
+    current = []
+    for row in task["log"]:
+        if row["kind"] != "report":
+            continue
+        if row.get("reported_attempt") == source["hold"]["attempt"]:
+            if row.get("stale") or row.get("report_applied") is not True or row.get("report_outcome") != "ready":
+                raise ValueError("Unapplied current report")
+            current.append(row)
+        elif not row.get("stale") or row.get("report_applied") is not False:
+            raise ValueError("Unexpected report from another attempt")
+    if len(current) != 1:
         raise ValueError("Expected one current report")
-    text = reports[0]["text"].strip()
+    text = current[0]["text"].strip()
     if "\n" not in text:
         text = task["title"] + "\n" + text
     match = re.fullmatch(r"Add ([0-9]{1,9}) and ([0-9]{1,9})\nResult ([0-9]{1,10})", text)
@@ -75,8 +84,26 @@ def scripted(source, current):
             raise AssertionError("Session fixture cleanup failed")
 
 
+def receive(owner, marker):
+    """The owner waits for a response after each bounded JSON line."""
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(owner.stdout, selectors.EVENT_READ)
+        until = time.monotonic() + 85
+        while time.monotonic() < until and len(data) < 600_000:
+            if not selector.select(1):
+                continue
+            part = owner.stdout.read(65536)
+            if not part:
+                break
+            data.extend(part)
+            if marker.encode() in data and data.endswith(b"\n"):
+                return json.loads(data.split(marker.encode(), 1)[1].splitlines()[0])
+    raise RuntimeError(f"Missing fixture message {marker}")
+
+
 @contextmanager
-def parked(binary, name=NAME, module=bridge.PROGRAM):
+def private_owner(binary, name, module):
     # This entry is an ignored unit test with its own team, user and
     # temporary project. No command to create a team in an installed profile.
     program = bridge.digest(module.read_bytes())
@@ -85,26 +112,7 @@ def parked(binary, name=NAME, module=bridge.PROGRAM):
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0) as owner:
         try:
-            data = bytearray()
-            with selectors.DefaultSelector() as selector:
-                selector.register(owner.stdout, selectors.EVENT_READ)
-                until = time.monotonic() + 85
-                while time.monotonic() < until and len(data) < 600_000:
-                    if not selector.select(1):
-                        continue
-                    part = owner.stdout.read(65536)
-                    if not part:
-                        break
-                    data.extend(part)
-                    if MARKER.encode() in data and data.endswith(b"\n"):
-                        break
-            if MARKER.encode() not in data:
-                raise RuntimeError("The Teams fixture did not park the transfer")
-            source = json.loads(data.split(MARKER.encode(), 1)[1].splitlines()[0])
-            assert source["hold"]["program"] == program
-            print("Parked with original roster, queue and task history. Team journal entries",
-                  len(source["snapshot"]["journal"]), flush=True)
-            yield owner, source
+            yield owner
         finally:
             if owner.poll() is None:
                 owner.stdin.close()
@@ -113,6 +121,16 @@ def parked(binary, name=NAME, module=bridge.PROGRAM):
                 except subprocess.TimeoutExpired:
                     owner.kill()
                     owner.wait()
+
+
+@contextmanager
+def parked(binary, name=NAME, module=bridge.PROGRAM):
+    with private_owner(binary, name, module) as owner:
+        source = receive(owner, MARKER)
+        assert source["hold"]["program"] == bridge.digest(module.read_bytes())
+        print("Parked with original roster, queue and task history. Team journal entries",
+              len(source["snapshot"]["journal"]), flush=True)
+        yield owner, source
 
 
 def round_trip(binary, review=scripted):

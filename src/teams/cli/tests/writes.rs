@@ -457,6 +457,7 @@ fn every_operation_word_is_known() {
         "accept",
         "return",
         "reassign",
+        "reassign-attempt",
         "hold",
         "release",
         "cancel",

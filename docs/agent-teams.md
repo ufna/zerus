@@ -855,6 +855,20 @@ while it is off. Switching it off takes back every accepted result that has
 not merged yet and that you did not accept or approve yourself: each goes back
 to waiting for you with an Integration card.
 
+## Changing the worker on an active task
+
+A lead or the owner can use `hgs team reassign-attempt --json` to replace
+the worker on a specific attempt. This is useful when a separate scheduler
+suggests a replacement and the task may have changed since that suggestion.
+The [replacement example](../examples/team-handover/replacement.md)
+shows which IDs to read and what to send.
+
+The team journal names both workers when Teams records the decision.
+Check the new attempt for delivery. If the previous worker reports after
+the new attempt starts, the old report remains in the task history. Only
+the new worker can report for the new attempt. The usual review, acceptance
+and dependency rules still apply.
+
 ## Pause, stop and archive
 
 With the [external review trial](../examples/team-handover/README.md) the

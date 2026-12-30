@@ -240,6 +240,7 @@ pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepare
         | Operation::ReviewVerdict { node, .. }
         | Operation::Accept { node }
         | Operation::ParkReview { node, .. }
+        | Operation::ReassignAttempt { node, .. }
         | Operation::ReclaimReview {
             node,
             receipt: Some(_),

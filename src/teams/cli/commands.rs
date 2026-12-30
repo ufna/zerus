@@ -56,6 +56,7 @@ pub(super) fn variant(command: &str) -> Option<&'static str> {
         "accept" => "accept",
         "return" => "return",
         "reassign" => "reassign",
+        "reassign-attempt" => "reassign_attempt",
         "hold" => "hold",
         "release" => "release",
         "cancel" => "cancel",

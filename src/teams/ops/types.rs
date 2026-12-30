@@ -630,6 +630,17 @@ pub enum Operation {
         member: String,
         reason: String,
     },
+    /// Compare the current execution before recording an ordinary reassignment.
+    /// The unguarded operation retains its existing recovery semantics.
+    ReassignAttempt {
+        node: NodeId,
+        member: String,
+        reason: String,
+        task: TaskRef,
+        history_revision: String,
+        attempt: String,
+        from_member: String,
+    },
     AskOwner {
         node: NodeId,
         generation: u32,

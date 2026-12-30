@@ -40,3 +40,11 @@ The lead reads chosen_id and source (person or team_policy). The holder
 sees choices in current. Check the task and attempt. Superseded means
 no answer. A deadline alone is never an answer. Do not decide a card for
 the owner or infer a recommendation. Review and acceptance still apply.
+
+To replace a specific active worker use hgs team reassign-attempt --json.
+Use the reassign body in hgs guide team-lead. Set expected_revision to
+evidence.revision. Add from_member = active_attempt.member and
+attempt = active_attempt.attempt, task (project and uuid) from the queue
+and history_revision from hgs task get.
+On refusal read again. Never fall back to reassign. Check the new attempt
+separately before assuming delivery.

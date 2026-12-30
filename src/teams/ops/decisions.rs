@@ -113,15 +113,24 @@ pub(super) fn return_review(ctx: &mut Context<'_>, node: &u32, why: &str) -> Res
     Ok(())
 }
 pub(super) fn reassign(ctx: &mut Context<'_>) -> Result<()> {
-    let Operation::Reassign {
-        node,
-        member,
-        reason: why,
-    } = ctx.op
-    else {
-        unreachable!()
-    };
     ctx.active()?;
+    let (node, member, why) = match ctx.op {
+        Operation::Reassign {
+            node,
+            member,
+            reason,
+        } => (node, member, reason),
+        Operation::ReassignAttempt {
+            node,
+            member,
+            reason,
+            ..
+        } => {
+            handover::check_attempt(ctx)?;
+            (node, member, reason)
+        }
+        _ => unreachable!(),
+    };
     provider_stop::no_replay(ctx.db, &ctx.team.id, *node)?;
     if ctx.node_table(*node)? == "node_archive" {
         let stage = ctx.node(*node)?;
