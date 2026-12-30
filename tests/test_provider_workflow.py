@@ -61,6 +61,8 @@ def sha256_stream(stream):
                      "opt-in Linux mounts and private tmux")
 class Workflow(unittest.TestCase):
     def setUp(self):
+        # The private terminal fixture clears the process environment.
+        self.seed_cli = Path(os.environ.get("ZERUS_FIXTURE_TASKS_BIN") or test_pause.HGS).resolve()
         self.test = terminals.SessionHost()
         self.addCleanup(self.test.doCleanups)
         probe = terminals.PROBE.replace(terminals.ANSWER, ANSWERS)
@@ -124,11 +126,10 @@ class Workflow(unittest.TestCase):
     def task_record(self):
         # The reduced host has no task commands. Its qualification supplies
         # a separate full CLI solely to populate and read the private fixture.
-        binary = os.environ.get("ZERUS_FIXTURE_TASKS_BIN") or self.cli
         env = self.test.fixture.env.copy()
 
         def call(*args, body=""):
-            proc = subprocess.run([str(binary), *args], input=body, text=True, capture_output=True,
+            proc = subprocess.run([str(self.seed_cli), *args], input=body, text=True, capture_output=True,
                                   cwd=self.test.fixture.project, env=env, timeout=30)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             return proc.stdout
