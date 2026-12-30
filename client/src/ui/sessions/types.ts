@@ -14,7 +14,7 @@ export const isRetiredAgy = (
 /** Legacy rows without a process observation retain their existing meaning. */
 export const processMayBeLive = (state: string): boolean => state !== "exited" && state !== "unverified";
 
-export const taskSessionIdentity = (s: Session) => s.launchId ? `launch_id:${s.launchId}` : s.runId ? `run_id:${s.runId}` : "";
+export const taskSessionIdentity = (s: Pick<Session, "launchId" | "runId">) => s.launchId ? `launch_id:${s.launchId}` : s.runId ? `run_id:${s.runId}` : "";
 
 /** Presentation status, in the existing precedence order (design/webui). */
 export type Status =

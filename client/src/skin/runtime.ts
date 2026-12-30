@@ -1,5 +1,5 @@
 import { createSignal, createMemo } from "solid-js";
-import { resolveSkins, compileSkin, type ResolvedSkin, type SkinFile } from "./skin";
+import { resolveSkins, compileBuiltinSkin, compileSkin, type ResolvedSkin, type SkinFile } from "./skin";
 import { DEFAULTS, flag, setSetting, settingsReady, text } from "../store/settings";
 import zerusDark from "./skins/zerus-dark.json";
 import zerusLight from "./skins/zerus-light.json";
@@ -11,7 +11,7 @@ export const skins: ResolvedSkin[] = resolveSkins([zerusDark, zerusLight, fjord,
 
 const sheet = document.createElement("style");
 sheet.id = "zerus-skins";
-sheet.textContent = skins.map(compileSkin).join("\n");
+sheet.textContent = skins.map(compileBuiltinSkin).join("\n");
 document.head.prepend(sheet);
 
 // Settings > Appearance: the Qt theme (workspace/theme: follow the system,

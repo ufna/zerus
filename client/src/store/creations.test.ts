@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRoot, createSignal } from "solid-js";
-import { createStore } from "solid-js/store";
+import { createComputed, createRoot, createSignal } from "solid-js";
 import { createCreations, type CreationsDeps } from "./creations";
 import { createNoticeBus, ERROR_NOTICE_MS, type NoticeBus } from "./notices";
-import { toSession } from "./catalog";
+import { createCatalog, rowId } from "./catalog";
 import { RESOLVED, WORKTREE_STORE_REFUSED, creationRowId, type CardScope, type ListScope } from "../ui/sessions/creations-ui";
-import type { CreationCard, CreationEvent, GroupingOut, ViewRow } from "../types";
+import { emptyBatch, type CreationCard, type CreationEvent, type GroupingOut, type RowOut, type ViewRow } from "../types";
 import type { Session } from "../ui/sessions/types";
 import type { Row } from "../ui/sessions/model";
 
@@ -57,9 +56,9 @@ function setup(view: CreationCard[] = [], options: { bus?: NoticeBus; grouping?:
     const [group] = createSignal(options.grouping ?? grouping([header("alpha"), header("ungrouped")]));
     const [project, setProject] = createSignal("alpha");
     const [scope, setScope] = createSignal<Omit<CardScope, "grouping">>({ filter: "all", hosts: [], query: "", projects: [] });
-    const [order, setOrder] = createSignal<string[]>([]);
     const [online, setOnline] = createSignal(true);
-    const [rows, setRows] = createStore<Record<string, Session>>({});
+    const { catalog, applyBatch, taskTargets } = createCatalog();
+    const reads = { order: 0, rows: 0 };
     const notices: { tone: string; text: string; sticky?: boolean }[] = [];
     const opened: unknown[] = [];
     const revealed: string[] = [];
@@ -76,19 +75,24 @@ function setup(view: CreationCard[] = [], options: { bus?: NoticeBus; grouping?:
       grouping: group,
       groupOf: project,
       setProjectCollapsed: (p, c) => collapsed.push([p, c]),
-      session: (key) => rows[key],
-      sessionKeys: order,
+      session: (key) => { reads.rows++; return catalog.rows[key]; },
+      creationTarget: taskTargets.creationTarget,
+      sessionKeys: () => { reads.order++; return catalog.order; },
       online,
       scope: () => ({ grouping: group(), ...scope() }),
       filterKey: () => JSON.stringify(scope()),
     });
-    const list = (n: number, extra: Partial<ViewRow> = {}, computer = "") => {
-      const s = toSession(computer, `run:${n}`, { name: `claude/sample-project/s${n}`, agent: "claude", status: "ready", ...extra });
-      setRows(s.key, s);
-      setOrder((o) => o.includes(s.key) ? o : [...o, s.key]);
-      return s;
+    const row = (n: number, extra: Partial<ViewRow> = {}, computer = ""): RowOut => ({
+      computer, key: `run:${n}`, row: { name: `claude/sample-project/s${n}`, agent: "claude", status: "ready", ...extra },
+    });
+    const append = (upserts: RowOut[]) => applyBatch({ ...emptyBatch(), upserts });
+    const list = (n: number, extra?: Partial<ViewRow>, computer = "") => {
+      const item = row(n, extra, computer);
+      append([item]);
+      return catalog.rows[rowId(computer, item.key)];
     };
     return {
+      row, append, reads,
       store, calls, notices, opened, revealed, collapsed, selectedKey, setSelectedKey, subagent, setScope, setProject, list, setOnline, dispose,
       page: () => page,
       emit: (e: CreationEvent) => listener!(e),
@@ -98,6 +102,59 @@ function setup(view: CreationCard[] = [], options: { bus?: NoticeBus; grouping?:
 }
 
 describe("the cards", () => {
+  it("only reads launch candidates as unrelated pages arrive", async () => {
+    const t = setup([card("a", { launch_id: "current", launch_dispatched: true })]);
+    try {
+      await t.started;
+      t.store.selectCreation("a");
+      createRoot(dispose => {
+        let placements = 0;
+        createComputed(() => { t.store.withCreations([], scope()); placements++; });
+        for (let start = 0; start < 10000; start += 100) {
+          t.append(Array.from({ length: 100 }, (_, i) => t.row(start + i, { launch_id: `other-${start + i}` })));
+        }
+        dispose();
+        expect(placements).toBe(1);
+      });
+      const s = t.list(10000, { name: "claude/sample/tag-a", launch_id: "current" });
+      expect(t.selectedKey()).toBe(s.key);
+      expect(t.reads.order).toBe(0);
+      expect(t.reads.rows).toBeLessThan(20);
+    } finally { t.dispose(); }
+  });
+
+  it("rechecks a waiting binding when the same catalog key gains its launch identity", async () => {
+    const t = setup([card("a")]);
+    await t.started;
+    const name = "claude/sample/tag-a";
+    t.list(1, { name, launch_id: "old" });
+    t.store.selectCreation("a");
+    t.emit(card("a", { state: "bound", launch_id: "current", bound_session: name }));
+    expect(t.selectedKey()).toBeUndefined();
+    t.list(1, { name, launch_id: "current", state: "archived" });
+    expect(t.selectedKey()).toBeUndefined();
+    const s = t.list(1, { name, launch_id: "current", state: "running" });
+    expect(t.selectedKey()).toBe(s.key);
+    expect(t.reads.order).toBe(0);
+    t.dispose();
+  });
+
+  it("uses the last eligible catalog row on a same-host collision, even after reindexing an earlier key", async () => {
+    const t = setup([card("a", { launch_id: "current", launch_dispatched: true })]);
+    await t.started;
+    t.store.selectCreation("a");
+    t.setOnline(false);
+    const target = { name: "claude/sample/tag-a", launch_id: "current" };
+    t.list(1);
+    const last = t.list(2, target);
+    t.list(3, { ...target, name: "claude/sample/other" });
+    t.list(4, target, "studio");
+    t.list(1, target);
+    t.setOnline(true);
+    expect(t.selectedKey()).toBe(last.key);
+    t.dispose();
+  });
+
   it.each([false, true])("shows one confirmed worktree-store notice with action reply first: %s", async (replyFirst) => {
     const initial = card("refused", { state: "worktree" });
     const t = setup([initial], { refuse: WORKTREE_STORE_REFUSED });
@@ -329,6 +386,7 @@ describe("selection (3434-3442, 3717-3728)", () => {
     t.store.selectCreation("a");
     t.emit(card("a", { tag: "s7", host: "studio", cmd: "codex", state: "bound", show_pending: false, bound_session: "codex/sample-project/s7" }));
     expect(t.selectedKey()).toBe(session.key);
+    expect(t.reads.order).toBe(0);
     expect(t.store.adopted()).toBe(session.key);
     expect(t.revealed).toContain(session.key);
     expect(t.store.creations()).toEqual([]);

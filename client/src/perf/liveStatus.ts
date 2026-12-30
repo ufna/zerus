@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot } from "solid-js";
-import { catalog, orderedRows } from "../store/catalog";
+import { activityTarget, catalog, orderedRows } from "../store/catalog";
 import { grouping } from "../store/organization";
 import { revealRow, selectedKey, setPage, setSelectedKey, setStateFilter, setStripMode } from "../store/ui";
 import { badgeKind } from "../ui/sessions/SessionCard";
@@ -24,6 +24,7 @@ export function observeLiveStatus(label: string) {
   report({ started: true, rows: catalog.order.length, at: Date.now() });
   createRoot(() => {
     let key: string | undefined;
+    let arrival: { at: number; rows: number } | undefined;
     let last: string | undefined;
     let generation = 0;
     if (launch === "ready") {
@@ -51,8 +52,17 @@ export function observeLiveStatus(label: string) {
     createEffect(() => {
       // The visible prefix can arrive well before the last startup page.
       // Only gate initial readiness. Report any later row loss to the driver.
-      if (!key && expected && catalog.order.length !== expected) return;
-      key ??= orderedRows().find(s => s.name === "codex/p/" + tag)?.key;
+      if (!key) {
+        const rows = catalog.order.length;
+        const name = "codex/p/" + tag;
+        // A launch can be in an early batch during startup. Observe its
+        // arrival independently of the complete-roster selection barrier.
+        // The name index avoids materializing every row in the probe.
+        const target = launch ? activityTarget("", name)?.key : undefined;
+        if (target) arrival ??= { at: Date.now(), rows };
+        if (expected && rows !== expected) return;
+        key = launch ? target : orderedRows().find(s => s.name === name)?.key;
+      }
       if (!key) return;
       const session = catalog.rows[key];
       const status = session?.status ?? "missing";
@@ -81,7 +91,7 @@ export function observeLiveStatus(label: string) {
         const hit = el && shown && el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
         const visible = (!parsed[3] || selected) && !document.hidden && matches && hit;
         if (visible && first !== undefined) {
-          report({ seq, status, selected, batch, applied, first, frame: Date.now(), rows: catalog.order.length,
+          report({ seq, status, selected, batch, arrival, applied, first, frame: Date.now(), rows: catalog.order.length,
             totals: launch ? totals() : undefined });
         } else if (Date.now() - applied < 10000) {
           const time = visible ? Date.now() : undefined;

@@ -233,3 +233,16 @@ export function compileSkin(skin: ResolvedSkin): string {
   }
   return `:root[data-skin="${skin.id}"] {\n  ${lines.join("\n  ")}\n}`;
 }
+
+/** On WebKitGTK the first layout of a session can spend several frames
+ * resolving absent Windows and Apple fonts at each new size and weight.
+ * Try the Linux face first within the bundled fallback list. Keep any
+ * theme-specific prefix (e.g. Inter) and the original fallback order. */
+export function compileBuiltinSkin(skin: ResolvedSkin): string {
+  const css = compileSkin(skin);
+  const ui = skin.tokens.font.ui as string[];
+  const start = ui.indexOf("Segoe UI"), linux = ui.indexOf("Noto Sans");
+  if (start < 0 || linux <= start) return css;
+  const families = [...ui.slice(0, start), ui[linux], ...ui.slice(start, linux), ...ui.slice(linux + 1)];
+  return css + `\n:root[data-platform="linux"][data-skin="${skin.id}"] { --z-font-ui: ${cssValue("fonts", families)}; }`;
+}

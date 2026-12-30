@@ -44,24 +44,33 @@ export function createTaskTargets() {
     changed();
   }
 
-  function find(ref: TaskRef, read: (key: string) => Session | undefined) {
-    if (ref.host === null || (!ref.id && !ref.known)) return;
+  function resolve(host: string, identity: string, name: string, read: (key: string) => Session | undefined): Session | "ambiguous" | undefined {
     revision();
-    const ids = ref.id ? byId.get(ref.id) : byName.get(ref.name);
+    const ids = identity ? byId.get(identity) : byName.get(name);
     if (ids === undefined) return;
     if (typeof ids === "string") {
       const row = read(ids);
-      return row?.computer === ref.host ? row : undefined;
+      return row?.computer === host ? row : undefined;
     }
     let result: Session | undefined;
     for (const id of ids) {
       const row = read(id);
-      if (!row || row.computer !== ref.host) continue;
-      if (result) return;
+      if (!row || row.computer !== host) continue;
+      if (result) return "ambiguous";
       result = row;
     }
     return result;
   }
 
-  return { update, find, archiveRevision };
+  function find(ref: TaskRef, read: (key: string) => Session | undefined) {
+    if (ref.host === null || (!ref.id && !ref.known)) return;
+    const result = resolve(ref.host, ref.id, ref.name, read);
+    return result === "ambiguous" ? undefined : result;
+  }
+
+  function creationTarget(host: string, launchId: string | undefined, name: string, read: (key: string) => Session | undefined) {
+    return resolve(host, taskSessionIdentity({ launchId }), name, read);
+  }
+
+  return { update, find, creationTarget, archiveRevision };
 }
