@@ -99,6 +99,32 @@ of an approval remain outside the operator. [Updates](../scripts/extensions/prov
 move compatible private state and preserve the original admission and
 receipt for every outstanding operation.
 
+### Boundary check for changing schedulers
+
+The [scheduler switch](../examples/team-handover/scheduling.md) exercises
+two scheduling policies on one installation. The same second policy can
+also advise a native lead through a list of opaque choices. Keep the graph,
+valid choices, checkpoint reconciliation and order of operations in the
+product. The host can validate one admission and its exact receipt. It
+cannot determine whether another request ID describes the same business
+task. The module must preserve that identity across both transitions.
+
+Three limits still matter for replacement.
+
+* [Teams service selection](../src/desktop/team_extension.rs) is a static
+  binding. The native service owns custody and handout admission. A new
+  scheduling policy needs no additional exception to caller verification.
+* The [client registry](../client/src/extensions/registry.ts) still names
+  bundled products. Use existing page, group and tab descriptors to prove
+  placement independently before adding another built-in slot.
+* The retired [planner format](extension-team-engine.md) includes roles
+  and ordering rules for old records. Keep compatibility reads separate
+  from new provider behavior.
+
+For an existing built-in team, test interrupted, reversible routing under
+its actual lead before considering a new host operation. For a different
+team product, let it own its own roster and records from the start.
+
 ## Ownership today
 
 | Owner | Production code and limits |

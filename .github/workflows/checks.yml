@@ -608,6 +608,8 @@ jobs:
           python3 -B tests/handover_fixture.py --test "$runner"
           python3 -B tests/queue_handover_fixture.py --test "$runner"
           python3 -B tests/replacement_fixture.py --test "$runner"
+          python3 -B tests/scheduling_fixture.py --test "$runner"
+          python3 -B tests/scheduler_transfer.py
       - name: Freedesktop notification wire crate (format, lints, private bus tests)
         run: |
           cargo +1.100.1 fmt --check --manifest-path crates/freedesktop-notify/Cargo.toml

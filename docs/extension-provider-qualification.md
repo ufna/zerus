@@ -333,6 +333,23 @@ models the original team members, caller and integration records. It delays
 collection of the first answer. A real failure of a team member, migration
 of a live roster and continuous external scheduling remain separate tests.
 
+## Return a roster to its original scheduler
+
+Run the [scheduler switch](../examples/team-handover/scheduling.md) on
+the ordinary and reduced CLI. Keep two launches, two exact program digests
+and one installation. While an answer is still unread, change the next-job
+policy and interrupt staging. Recover, choose different work from the same
+ready set and roll back with another answer outstanding. Check the original
+receipts, worker identities, group and member tabs, expiry and remaining
+budget. The final job must need results from both programs.
+
+Separately run the same selector against a private Teams actor. Verify
+that a lead can choose a different ready job and member, and then leave
+the remaining work to native dispatch. The service remains the only issuer
+of handouts. Simulated task observations and terminal receipts cannot
+establish a live takeover of a built-in roster. Keep the independent product
+test open until the complete deployment and failure matrix passes.
+
 ## Independent provider test
 
 1. Freeze CLI and desktop hashes per computer. Give a separate author only
