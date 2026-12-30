@@ -20,7 +20,7 @@ vi.mock("../lib/pointerDrag", async (original) => ({
   ...await original<object>(),
   get POINTER_DRAG() { return fixture.pointerDrag; },
 }));
-vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => fixture.rows() }));
+vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => fixture.rows(), listParts: () => [fixture.rows()] }));
 import { useSessionViewport } from "./list-viewport.testing";
 useSessionViewport();
 import { SessionList } from "./SessionList";

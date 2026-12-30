@@ -15,7 +15,7 @@ import { stateFilter, listedByFilter, orderedRowBlocks, type StateFilter, search
 import { teamCollapsed, teamExpanded } from "../../store/teamCollapse";
 import { favorite } from "../../store/favorites";
 import { compileScopes, scopeCounts } from "./scope-filters";
-import { launchPlacement, withCreations } from "../../store/creations";
+import { launchPlacement, needsCreationPlacement, withCreations } from "../../store/creations";
 import { countedAttention, isWorking } from "../../store/attention";
 import { followedFor } from "../../store/actions";
 import { flag } from "../../store/settings";
@@ -238,7 +238,17 @@ function projectView(id: string) {
     }
     return total;
   });
-  const choices = createMemo(() => blocks().flatMap(block => block.choices));
+  // Pages usually touch just a few projects. Keep the reduction under
+  // the project owner so unchanged blocks stay out of the global pass.
+  const choices = createMemo(() => {
+    const parts = blocks();
+    if (parts.length === 1 && parts[0].choices.length === 1) return parts[0].choices[0]();
+    const total = emptyChoices();
+    for (const block of parts) {
+      for (const read of block.choices) addChoices(total, id, read());
+    }
+    return total;
+  });
   return { id, inputs, choices, totals, parents: createMemo(() => totals().parents > 0),
     flat: createMemo(() => !totals().parents && !totals().rosters) };
 }
@@ -535,31 +545,41 @@ function combinedRows(parts: Row[][]) {
   } };
 }
 
+function exactRows(rows: Row[]) {
+  return { rows: () => rows, parts: [rows], groups: undefined };
+}
+
 const visibleList = createMemo(() => {
   const model = sections();
-  if (!model) return { rows: archiveRows() };
+  if (!model) return exactRows(archiveRows());
   if (model.single) {
     const combined = combinedRows(model.single.parts());
-    const out = combined.rows();
-    const rows = withCreations(out, model.scope);
-    return rows === out ? { rows, groups: [model.single], parts: combined.parts } : { rows };
+    if (needsCreationPlacement()) {
+      const rows = withCreations(combined.rows(), model.scope);
+      if (rows !== combined.rows()) return exactRows(rows);
+    }
+    return { ...combined, groups: [model.single] };
   }
   const projects = projectFilter();
   const wanted = new Set(projects);
   const groups = wanted.size ? model.groups.filter(group => wanted.has(group.id)) : model.groups;
   const combined = wanted.size ? combinedRows(groups.flatMap(group => group.parts())) : model.all();
-  const out = combined.rows();
-  const rows = withCreations(out, { ...model.scope, projects, members: model.scope.headings ? model.scope.members : listedMembers() });
   // An adopted creation can temporarily add a card outside the filters.
-  return rows === out ? { rows, groups, parts: combined.parts } : { rows };
+  if (needsCreationPlacement()) {
+    const rows = withCreations(combined.rows(), { ...model.scope, projects, members: model.scope.headings ? model.scope.members : listedMembers() });
+    if (rows !== combined.rows()) return exactRows(rows);
+  }
+  return { ...combined, groups };
 });
-export const listRows = createMemo(() => visibleList().rows);
+// Only commands that need the complete order pay for a flat array. Keep
+// its identity for the same projection, including a return from a filter.
+export const listRows = () => visibleList().rows();
 
 /** Preserve project boundaries for layout. Archives, team placement and
  * temporary creation rows can have their own order, so use their exact list. */
-export function listParts(rows: Row[]): Row[][] {
+export function listParts(rows?: Row[]): Row[][] {
   const view = visibleList();
-  return view.rows === rows && view.parts ? view.parts : [rows];
+  return !rows || view.rows() === rows ? view.parts : [rows];
 }
 
 /**
@@ -593,7 +613,7 @@ export function summarize(rows: readonly Row[], up: (s: Session) => boolean) {
 const summaryGroups = createMemo(() => visibleList().groups);
 const summaryParts = createMemo(() => {
   const groups = summaryGroups();
-  if (!groups) return countBlocks(visibleList().rows, part => summarize(part, online));
+  if (!groups) return countBlocks(listRows(), part => summarize(part, online));
   return countBlocks(groups, page => {
     const total = { shown: 0, working: 0, attention: 0 };
     for (const group of page) {
@@ -677,21 +697,26 @@ function sumTabs(groups: readonly ReturnType<typeof projectView>[], wanted?: Set
 const allTabs = createMemo(() => countBlocks(perProject(), sumTabs));
 export const filterCounts = createMemo(() => selectedProjects().size ? sumTabs(perProject(), selectedProjects()) : allTabs()());
 
-// Keep the all-project totals across filter toggles. Selected counts visit
-// only the requested projects' blocks, preserving first-seen machine order.
+function emptyChoices(): ReturnType<typeof scopeCounts> {
+  return { machine: new Map(), project: new Map(), account: new Map() };
+}
+
+function addChoices(total: ReturnType<typeof scopeCounts>, id: string, part: ReturnType<typeof scopeCounts>) {
+  const count = part.project.get(id);
+  if (count) total.project.set(id, (total.project.get(id) ?? 0) + count);
+  for (const [key, value] of part.machine) total.machine.set(key, (total.machine.get(key) ?? 0) + value);
+  for (const [key, value] of part.account) total.account.set(key, (total.account.get(key) ?? 0) + value);
+}
+
+// Keep the all-project totals across filter toggles. Visit selected
+// projects in list order to preserve first-seen machine order.
 function sumChoices(wanted?: Set<string>) {
-  const machine = new Map<string, number>(), project = new Map<string, number>(), account = new Map<string, number>();
+  const total = emptyChoices();
   for (const group of perProject()) {
     if (wanted && !wanted.has(group.id)) continue;
-    for (const choices of group.choices()) {
-      const part = choices();
-      const count = part.project.get(group.id);
-      if (count) project.set(group.id, (project.get(group.id) ?? 0) + count);
-      for (const [key, value] of part.machine) machine.set(key, (machine.get(key) ?? 0) + value);
-      for (const [key, value] of part.account) account.set(key, (account.get(key) ?? 0) + value);
-    }
+    addChoices(total, group.id, group.choices());
   }
-  return { machine, project, account };
+  return total;
 }
 const allChoices = createMemo(() => sumChoices());
 export const pickerCounts = createMemo(() => {

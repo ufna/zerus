@@ -145,11 +145,18 @@ describe("visibleSelected", () => {
       },
     });
     const indexOf = (key: string) => key.startsWith("s") ? Number(key.slice(1)) : undefined;
+    const scan = vi.fn(() => [rows.slice(0, 10), [], rows.slice(10)]);
+    const parts = { parts: scan, rowAt: (i: number) => rows[i] };
+    expect(visibleSelected(parts, selected, indexOf)).toEqual([]);
     expect(visibleSelected(rows, selected, indexOf)).toEqual([]);
     selected.s33 = true; selected.s2 = true; selected.hidden = true;
     selected.s4 = false;
     expect(visibleSelected(rows, selected, indexOf).map(s => s.key)).toEqual(["s2", "s33"]);
+    expect(visibleSelected(parts, selected, indexOf).map(s => s.key)).toEqual(["s2", "s33"]);
+    expect(scan).not.toHaveBeenCalled();
     for (let i = 20; i >= 0; i--) selected["s" + i] = true;
+    expect(visibleSelected(parts, selected, indexOf)).toEqual(visibleSelected(rows, selected));
+    expect(scan).toHaveBeenCalledTimes(1);
     expect(visibleSelected(rows, selected, indexOf).map(s => s.key)).toEqual([
       ...Array.from({ length: 21 }, (_, i) => "s" + i), "s33",
     ]);

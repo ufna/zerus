@@ -8,7 +8,7 @@ import { render } from "solid-js/web";
 // workspace/expandSessionsOnHover on, and turning it off stops a pending open.
 
 vi.mock("../../bridge", async (original) => ({ ...await original<object>(), gitRows: vi.fn().mockResolvedValue(undefined) }));
-vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => [] }));
+vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => [], listParts: () => [[]] }));
 
 import { SessionList } from "./SessionList";
 import { setSetting } from "../../store/settings";

@@ -5,7 +5,7 @@ import { render } from "solid-js/web";
 import type { Row } from "./model";
 const fixture = vi.hoisted(() => ({ rows: () => [] as Row[] }));
 vi.mock("../../bridge", async (original) => ({ ...await original<object>(), gitRows: vi.fn(async () => undefined) }));
-vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => fixture.rows() }));
+vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => fixture.rows(), listParts: () => [fixture.rows()] }));
 import { useSessionViewport } from "./list-viewport.testing";
 useSessionViewport();
 import { SessionList } from "./SessionList";
