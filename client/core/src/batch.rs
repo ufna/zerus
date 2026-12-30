@@ -525,8 +525,9 @@ impl Coalescer {
         if self.row_barrier || &target.0 != computer || target.1 != key {
             return;
         }
+        let predecessor = grouping.predecessor_filter(target);
         for id in self.page_tail.drain(..) {
-            if grouping.near_predecessor(target, &id, PAGE_TAIL) {
+            if predecessor(&id) {
                 if self.journal_tail.len() == PAGE_TAIL {
                     self.journal_tail.pop_front();
                 }
@@ -582,9 +583,10 @@ impl Coalescer {
         if let Some(target) = journal.first() {
             // A saved order can also put the real predecessors in a
             // later page. Check both tails against the current ranks.
+            let predecessor = grouping.predecessor_filter(target);
             let candidates = at_arrival.iter().rev().chain(tail.iter().rev());
             for id in candidates
-                .filter(|id| grouping.near_predecessor(target, id, PAGE_TAIL))
+                .filter(|id| predecessor(id))
                 .take(PAGE_TAIL.min(JOURNAL_HINTS - journal.len()))
             {
                 if let Some((id, value)) = rows.remove_entry(id) {

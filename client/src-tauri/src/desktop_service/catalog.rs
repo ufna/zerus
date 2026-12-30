@@ -660,6 +660,7 @@ async fn walk(
                     }
                 }
                 if !refresh { windows.prepare(&shared.pump, computer, &mut request); }
+                let available = early.as_ref().map_or(0, |run| run.neighbours.len());
                 let neighbours = early.as_mut().is_some_and(|run| {
                     windows.neighbours(std::mem::take(&mut run.neighbours), &mut request)
                 });
@@ -678,6 +679,7 @@ async fn walk(
                 if neighbours { windows.observed_neighbours(&value); }
                 else { windows.observe(&value); }
                 let page = CatalogPage::checked(value, &id, epoch, computer)?;
+                if available > 0 { arrival::neighbours(available, neighbours, searched, page.items.len()); }
                 cursor = page.next_cursor.clone();
                 if !shared.current(computer, &source, epoch) { return Ok(()); }
                 if first {

@@ -12884,12 +12884,20 @@ For an early launch the renderer queue retains up to 24 preceding page
 keys even if the walk advances before the next pull. When the saved
 project order includes predecessors the walk may request them in one
 indexed window on the existing cursor. It examines at most 24 saved
-positions, limits names to the same machine and yields to viewport and
-filter requests. This window does not consume the filter's offset.
-Only current pending rows in the same project and computer and within
-24 rank steps can share the journal's 32 priority places. All other
-keys keep their normal delivery path. See the
-[neighbour delivery measurements](benchmarks/2026-12-30-launch-neighbours.md).
+positions in total. Near a project header these can include the last
+cards of preceding expanded projects. A project position index limits
+the search to 24 preceding headers even with empty or collapsed projects.
+Names must belong to the same machine. The window yields to viewport
+and filter requests and preserves the filter's offset.
+
+The renderer queue rechecks project order and collapse state before
+sharing the journal's 32 priority places. Only current pending rows on
+the same computer qualify. In the launch project they must be within
+24 rank steps above the launch. In a previous project the current row
+and project must match a saved predecessor. All other keys keep their
+normal delivery path. See the
+[neighbour delivery measurements](benchmarks/2026-12-30-launch-neighbours.md)
+and [visible cards at project boundaries](benchmarks/2026-12-30-project-boundaries.md).
 
 On the existing watch stream, `{"op":"subscribe","topic":"catalog.meta","interval_ms":2000}`
 requests fast machine readings for 30 seconds. Overview renews every ten

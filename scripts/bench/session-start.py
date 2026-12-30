@@ -10,6 +10,7 @@ from queue import Empty
 import runpy
 import secrets
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -94,6 +95,32 @@ def native_arrival(sample, wall):
             raise RuntimeError("Invalid native early read counts")
         counts.update(checks=checks, prefix=prefix)
     return {**counts, **{k: round(n - wall, 1) for k, n in values.items()}}
+
+
+def visible_neighbours(sample):
+    """Keep only aggregate counts, with no row identities in the report."""
+    fields = ("frames", "missing", "changed", "entered", "otherProject", "moved")
+    if (not isinstance(sample, dict)
+            or any(type(sample.get(k)) is not int or sample[k] < 0 for k in fields)
+            or sample["frames"] <= sample["changed"]
+            or sample["missing"] + sample["moved"] > sample["frames"]
+            or sample["otherProject"] > sample["entered"]
+            or (not sample["changed"] and sample["entered"])):
+        raise RuntimeError("Invalid visible neighbour counters")
+    return {k: sample[k] for k in fields}
+
+
+def native_neighbours(sample):
+    """Only attribute a named page to the launch if the service honored it."""
+    offered = sample.get("available")
+    requested, searched = sample.get("requested"), sample.get("searched")
+    rows = sample.get("rows")
+    if (type(offered) is not int or not 1 <= offered <= 24
+            or type(requested) is not bool or type(searched) is not bool
+            or type(rows) is not int or not 0 <= rows <= 128
+            or (requested and searched and rows > offered)):
+        raise RuntimeError("Invalid launch window counters")
+    return dict(available=offered, requested=requested, rows=rows if requested and searched else None)
 
 
 def window_frame(event, result, state, count, wall):
@@ -186,9 +213,8 @@ def service_times(event, wall, number):
     return dict(watch=round(watch, 1), service_queue=queue, service_write=write, service_end=round(end, 1))
 
 
-def trial(args, fixture, db, index, children, seen, number, token, reports):
+def trial(args, fixture, db, index, children, seen, number, token, reports, tag):
     state = fixture.root / "state"
-    tag = "latency-" + secrets.token_hex(6)
     name = "codex/p/" + tag
     count = args.saved + 2 + number
     race = number % 2 == 1
@@ -196,6 +222,8 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
     held = state / "held-receipt.json"
     saved = None
     result = {"heartbeat": race}
+    if args.launch_project:
+        result["launch_project"] = True
     executable = args.hgs
     if args.control_launcher:
         # Vary dispatch relative to the 250 ms pulse, outside the timed interval.
@@ -283,6 +311,14 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
                     event = messages.get_nowait()
                     if event.get("timeout"):
                         raise RuntimeError(event)
+                    if "neighbours" in event:
+                        if args.window_state != "arrival":
+                            raise RuntimeError("Unexpected neighbour sample")
+                        result.setdefault("neighbours", visible_neighbours(event["neighbours"]))
+                    if "native_neighbours" in event:
+                        if args.window_state != "arrival" or "native_neighbours" in result:
+                            raise RuntimeError("Unexpected launch window sample")
+                        result["native_neighbours"] = native_neighbours(event["native_neighbours"])
                     if "native" in event:
                         if args.window_state != "arrival" or "native" in result:
                             raise RuntimeError("Unexpected native launch sample")
@@ -325,6 +361,17 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
 def run(args, fixture):
     root = fixture.root
     state = root / "state"
+    # Keep the new launch near the top of the second project when the
+    # organization orders members by name. Retain a unique probe suffix.
+    tags = [f"latency-{255 - i:02x}{secrets.token_hex(5)}" if args.launch_project
+            else "latency-" + secrets.token_hex(6) for i in range(args.rounds)]
+    if args.launch_project:
+        projects = [dict(id="ungrouped", name="General", folders=[], sessions=[]),
+                    dict(id="example", name="Example", folders=[],
+                         sessions=[f"test\ncodex/p/{tag}" for tag in tags])]
+        organization = dict(projects=projects, project_order=["ungrouped", "example"])
+        subprocess.run([args.hgs, "swarm", "initialize"], input=json.dumps(organization),
+                       env=fixture.env, text=True, stdout=subprocess.DEVNULL, check=True, timeout=30)
     anchor = fixture.start("codex", "anchor")
     binding = fixture.binding(anchor)
     scale["generator"](HERE.parents[1]).generate(root, args.saved, 0, with_jobs=False, distinct_transcripts=True)
@@ -369,7 +416,7 @@ def run(args, fixture):
             for i, token in enumerate(tokens):
                 before = work()
                 cpu = live["process_cpu"](worker)
-                result = trial(args, fixture, db, index, children, seen, i, token, reports)
+                result = trial(args, fixture, db, index, children, seen, i, token, reports, tags[i])
                 for _ in range(7):
                     time.sleep(.1)
                     check_visible(db, seen)
@@ -401,6 +448,8 @@ def main():
                         help="Dispatch after two seconds, once ready, or at opening. Arrival selects as soon as the key arrives")
     parser.add_argument("--saved", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=6)
+    parser.add_argument("--launch-project", action="store_true",
+                        help="Place the launches in a separate project after the saved rows")
     parser.add_argument("--settle", type=int, default=10, help="Seconds to check the final roster after all launches")
     parser.add_argument("--hold-receipt-ms", type=int, default=0,
                         help="Withhold the fixture receipt until this long after the idle binding appears")
