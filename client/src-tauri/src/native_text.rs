@@ -160,6 +160,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "bundled-workflows")]
     fn every_native_team_prompt_source_has_russian_words_and_the_same_arguments() {
         let source = include_str!("../../core/src/desktop/team_confirmation.rs");
         let mut sources = zerus_client_core::text::marked_sources(source);
@@ -196,6 +197,7 @@ mod tests {
     /// unnamed-team message, rendered here by the same renderer.
     /// `ZERUS_UPDATE_NATIVE_CONFIRMATION_FIXTURE=1` rewrites the fixture.
     #[test]
+    #[cfg(feature = "bundled-workflows")]
     fn native_confirmations_are_the_window_fixture() {
         use zerus_client_core::{
             desktop::{
@@ -284,6 +286,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "bundled-workflows")]
     fn both_native_languages_render_member_removal_and_keep_reasons_quoted() {
         use zerus_client_core::{
             desktop::{
@@ -369,6 +372,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "bundled-workflows")]
     fn lead_contact_native_prompt_localizes_the_mode_and_preserves_the_body() {
         use zerus_client_core::{
             desktop::{

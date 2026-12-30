@@ -1,10 +1,7 @@
 //! Listing and release past the capability probe, against the real service
 //! fixture with a fake `hgs` that records every review request.
 use super::*;
-use crate::desktop_service::{
-    task_message::fixture_tests::{connected, private_case},
-    tests::Fixture,
-};
+use crate::desktop_service::tests::{connected, private_case, Fixture};
 
 const PRESENT: &str = "00000000-0000-4000-8000-000000000101";
 const ABSENT: &str = "00000000-0000-4000-8000-000000000102";

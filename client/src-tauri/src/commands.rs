@@ -269,6 +269,7 @@ mod live {
         service_projections: Mutex<Vec<crate::desktop_service::Projection>>,
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         service_activation: OnceLock<crate::desktop_service::activation::Sink>,
+        #[cfg(feature = "bundled-workflows")]
         tasks_project: Mutex<Option<String>>,
         controls: zerus_client_core::desktop::drain::Gate,
         resources: zerus_client_core::desktop::drain::Gate,
@@ -292,6 +293,7 @@ mod live {
                 notification_controls: OnceLock::new(),
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 service_activation: OnceLock::new(),
+                #[cfg(feature = "bundled-workflows")]
                 tasks_project: Mutex::new(None),
                 controls: Gate::new(64).unwrap(),
                 resources: Gate::new(1).unwrap(),
@@ -421,6 +423,7 @@ mod live {
     }
 
     impl Live {
+        #[cfg(feature = "bundled-workflows")]
         /// The board follows one local replica project, including across reconnects.
         pub fn follow_tasks(&self, project: Option<String>) -> Result<(), String> {
             let _admission = self.admit()?;
@@ -1466,6 +1469,7 @@ pub async fn unfollow(
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 /// Starts/stops the Tasks board's one project subscription; no list poller.
 #[tauri::command]
 pub async fn tasks_follow(
@@ -1738,7 +1742,7 @@ pub fn metrics(window_ms: Option<u64>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "live")]
+    #[cfg(all(feature = "live", feature = "bundled-workflows"))]
     #[test]
     fn task_board_checks_the_project_and_needs_the_existing_live_source() {
         let live = super::live::Live::default();

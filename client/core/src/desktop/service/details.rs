@@ -90,6 +90,7 @@ impl Key {
                         .interval_ms
                         .is_none_or(|n| (1000..=600_000).contains(&n))
             }
+            #[cfg(feature = "bundled-workflows")]
             topic::TASKS => {
                 spec.session.is_none()
                     && spec
@@ -174,6 +175,7 @@ impl Route {
             }
             topic::ACTIVITY => self.projection.follow(&self.key.key),
             topic::PROCESSES => self.projection.processes_mut().follow(&self.key.key),
+            #[cfg(feature = "bundled-workflows")]
             topic::TASKS => self.projection.tasks_mut().follow(&self.key.key),
             topic::ORGANIZATION => self.projection.organization_mut().follow(),
             _ => unreachable!(),
@@ -247,6 +249,7 @@ impl Route {
                 key: self.key.key.clone(),
                 update: crate::ProcessesUpdate::Failed { code, message },
             },
+            #[cfg(feature = "bundled-workflows")]
             topic::TASKS => Change::Tasks {
                 computer,
                 key: self.key.key.clone(),

@@ -15,7 +15,7 @@ import { setMenu, setPage, setSelectedKey, setDetailTab } from "../../store/ui";
 import { newSessionFromWorktree } from "../sessions/newsession-view";
 import { localWindowsFolder } from "../sessions/folder-launch";
 import { native, of, sameKey } from "../sessions/paths";
-import { text } from "./tasks-ui";
+import { string as text } from "../lib/json";
 import "../styles/project-worktrees.css";
 import { tr } from "../../i18n";
 import { captionText } from "../sessions/SessionCard";

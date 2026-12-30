@@ -7,8 +7,10 @@
 use crate::swarm::grouping::{GroupOut, GroupingOut};
 use crate::{
     ActivityUpdate, Change, ComputerId, ComputerStatus, MachineMeta, OrganizationUpdate,
-    ProcessesUpdate, TasksUpdate, TeamsUpdate, ViewRow,
+    ProcessesUpdate, ViewRow,
 };
+#[cfg(feature = "bundled-workflows")]
+use crate::{TasksUpdate, TeamsUpdate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -126,6 +128,7 @@ pub struct ProcessesOut {
     pub payload: Value,
 }
 
+#[cfg(feature = "bundled-workflows")]
 /// The latest change of a followed project's task list, keyed by the project
 /// ID as followed. `kind` and `payload`: `list` carries `{tasks, project,
 /// damaged, digest, truncated}` (task rows with bounded execution evidence), `failed` `{code, message}` (the last list stays) and
@@ -138,10 +141,7 @@ pub struct TasksOut {
     pub payload: Value,
 }
 
-/// The latest change of a computer's followed organization. `kind` and
-/// `payload`: `state` carries `{value, digest}` (`value` is `swarm get`'s
-/// object without `versions` and `written`), `failed` `{code, message}` (the
-/// last state stays) and `ended` null.
+#[cfg(feature = "bundled-workflows")]
 /// The latest change of one Teams view of this computer, keyed as
 /// [`crate::teams::model`] says (`list`, `waiting`, `team:<id>`). `kind` and
 /// `payload`: the view's name and its view model, `failed` `{code, message}`
@@ -155,6 +155,10 @@ pub struct TeamsOut {
     pub payload: Value,
 }
 
+/// The latest change of a computer's followed organization. `kind` and
+/// `payload`: `state` carries `{value, digest}` (`value` is `swarm get`'s
+/// object without `versions` and `written`), `failed` `{code, message}` (the
+/// last state stays) and `ended` null.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrganizationOut {
     pub computer: ComputerId,
@@ -196,10 +200,12 @@ pub struct Batch {
     pub activity: Vec<ActivityOut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<ProcessesOut>,
+    #[cfg(feature = "bundled-workflows")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TasksOut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub organizations: Vec<OrganizationOut>,
+    #[cfg(feature = "bundled-workflows")]
     /// The Teams views that changed, at most one entry per key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<TeamsOut>,
@@ -218,6 +224,10 @@ pub struct Batch {
 
 impl Batch {
     pub fn is_empty(&self) -> bool {
+        #[cfg(feature = "bundled-workflows")]
+        if !self.tasks.is_empty() || !self.teams.is_empty() {
+            return false;
+        }
         self.upserts.is_empty()
             && self.git.is_empty()
             && self.removes.is_empty()
@@ -227,9 +237,7 @@ impl Batch {
             && self.machines.is_empty()
             && self.activity.is_empty()
             && self.processes.is_empty()
-            && self.tasks.is_empty()
             && self.organizations.is_empty()
-            && self.teams.is_empty()
             && self.groups.is_empty()
             && self.grouping.is_none()
             && self.desktop_service.is_none()
@@ -279,8 +287,10 @@ pub struct Coalescer {
     /// Activity keys in the order they first changed.
     order: Vec<SessionKey>,
     processes: BTreeMap<SessionKey, ProcessesUpdate>,
+    #[cfg(feature = "bundled-workflows")]
     tasks: BTreeMap<SessionKey, TasksUpdate>,
     organizations: BTreeMap<ComputerId, OrganizationUpdate>,
+    #[cfg(feature = "bundled-workflows")]
     /// The latest Teams view per key, with its payload computed once.
     teams: BTreeMap<SessionKey, (TeamsUpdate, std::sync::Arc<Value>)>,
 }
@@ -414,6 +424,7 @@ impl Coalescer {
                     self.processes.insert(id, update);
                 }
             }
+            #[cfg(feature = "bundled-workflows")]
             Change::Tasks {
                 computer,
                 key,
@@ -426,6 +437,7 @@ impl Coalescer {
                     self.tasks.insert(id, update);
                 }
             }
+            #[cfg(feature = "bundled-workflows")]
             Change::Teams {
                 computer,
                 key,
@@ -642,6 +654,7 @@ impl Coalescer {
                 payload,
             });
         }
+        #[cfg(feature = "bundled-workflows")]
         for ((computer, key), update) in std::mem::take(&mut self.tasks) {
             let (kind, payload) = match update {
                 TasksUpdate::List {
@@ -689,6 +702,7 @@ impl Coalescer {
                 payload,
             });
         }
+        #[cfg(feature = "bundled-workflows")]
         for ((computer, key), (update, payload)) in std::mem::take(&mut self.teams) {
             // The model's payload, computed once for its digest.
             let payload =
@@ -718,7 +732,7 @@ impl Coalescer {
                     _ => 1,
                 })
                 .sum();
-        self.computers.len()
+        let count = self.computers.len()
             + self.retries.len()
             + self.git.len()
             + self.machines.len()
@@ -726,12 +740,17 @@ impl Coalescer {
             + self.rows.len()
             + activity
             + self.processes.len()
-            + self.tasks.len()
-            + self.organizations.len()
-            + self.teams.len()
+            + self.organizations.len();
+        #[cfg(feature = "bundled-workflows")]
+        let count = count + self.tasks.len() + self.teams.len();
+        count
     }
 
     pub fn is_empty(&self) -> bool {
+        #[cfg(feature = "bundled-workflows")]
+        if !self.tasks.is_empty() || !self.teams.is_empty() {
+            return false;
+        }
         self.computers.is_empty()
             && self.retries.is_empty()
             && self.git.is_empty()
@@ -740,9 +759,7 @@ impl Coalescer {
             && self.rows.is_empty()
             && self.activity.is_empty()
             && self.processes.is_empty()
-            && self.tasks.is_empty()
             && self.organizations.is_empty()
-            && self.teams.is_empty()
     }
 }
 
@@ -1168,6 +1185,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "bundled-workflows")]
     #[test]
     fn the_latest_teams_view_wins_and_a_failure_keeps_it() {
         use crate::teams::view::TeamList;
@@ -1489,6 +1507,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "bundled-workflows")]
     #[test]
     fn the_latest_task_list_of_a_project_wins_and_a_failure_keeps_it() {
         let list = |digest: &str| TasksUpdate::List {

@@ -1,3 +1,4 @@
+import { bundledWorkflows } from "./bundledWorkflows";
 import { trNoop } from "../i18n";
 import { flag, setSetting, settingsAvailable, settingsLoaded } from "../store/settings";
 import { supportsVersion, type ApiVersion } from "./apiVersions";
@@ -114,7 +115,8 @@ export const extensions = {
     slot: "session.inspector",
     required: { major: 1, minor: 0 },
     label: trNoop("Agent task plan"),
-    hint: trNoop("Show the steps reported by the agent in Plan & agents. The Tasks board stays available."),
+    hint: bundledWorkflows ? trNoop("Show the steps reported by the agent in Plan & agents. The Tasks board stays available.")
+      : trNoop("Show the steps reported by the agent in Plan & agents."),
   },
   "session.usage-breakdown": {
     slot: "session.inspector",
@@ -169,7 +171,11 @@ export type ExtensionId = keyof typeof extensions;
 export type ExtensionFor<S extends Slot> = {
   [K in ExtensionId]: (typeof extensions)[K]["slot"] extends S ? K : never
 }[ExtensionId];
-export const extensionIds = Object.keys(extensions) as readonly ExtensionId[];
+const workflowIds = new Set<ExtensionId>([
+  TASKS_ID, AGENT_TEAMS_ID, "activity.task-links", "tasks.image-previews", "teams.observed-timing",
+]);
+export const extensionIds: readonly ExtensionId[] = (Object.keys(extensions) as ExtensionId[])
+  .filter(id => bundledWorkflows || !workflowIds.has(id));
 
 export function featureContract(id: ExtensionId): { slot: string; required: ApiVersion; available: ApiVersion } {
   const { slot, required } = extensions[id];

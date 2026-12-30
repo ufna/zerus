@@ -2694,7 +2694,7 @@ mod tests {
     fn the_desk_listens_to_rows_statuses_and_cards_only() {
         use zerus_client_core::{
             ActivityUpdate, ComputerStatus, MachineMeta, OrganizationUpdate, ProcessesUpdate,
-            TasksUpdate, ViewRow,
+            ViewRow,
         };
         let local = ComputerId::local;
         let read = [
@@ -2735,10 +2735,11 @@ mod tests {
                 key: "k".into(),
                 update: ProcessesUpdate::Ended,
             },
+            #[cfg(feature = "bundled-workflows")]
             Change::Tasks {
                 computer: local(),
                 key: "k".into(),
-                update: TasksUpdate::Ended,
+                update: zerus_client_core::TasksUpdate::Ended,
             },
             Change::Organization {
                 computer: local(),

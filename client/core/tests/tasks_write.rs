@@ -1,5 +1,6 @@
 //! Task writes against a fake `hgs` (tests/support/fake_hgs_reads.py), never
 //! the real CLI.
+#![cfg(feature = "bundled-workflows")]
 #![cfg(unix)]
 
 use serde_json::{json, Value};

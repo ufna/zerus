@@ -1,4 +1,5 @@
 //! The nested stage keeps the holder already written by the real hand-out.
+#![cfg(feature = "bundled-workflows")]
 use serde_json::{json, Value};
 use zerus_client_core::teams::view;
 

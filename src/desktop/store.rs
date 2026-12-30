@@ -264,8 +264,16 @@ pub(super) fn writer_active(location: &Location) -> Result<Option<bool>> {
     Ok(Some(revoked == 0 || operation_undrained(&db)? != 0))
 }
 
+// Shared readers must never mistake an unavailable custody ledger for an
+// empty one. The qualification CLI cannot take ownership or migrate a store.
+#[cfg(not(feature = "bundled-workflows"))]
+pub(super) fn operation_undrained(_: &Connection) -> Result<u64> {
+    anyhow::bail!("desktop operation ledger is unavailable")
+}
+
 /// Every admitted effect kind participates in takeover/revoke exclusion. A new
 /// per-kind ledger must never disappear behind task-only resource totals.
+#[cfg(feature = "bundled-workflows")]
 pub(super) fn operation_undrained(db: &Connection) -> Result<u64> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let task = if version >= 7 {
@@ -366,6 +374,7 @@ pub struct Store {
 impl Store {
     /// All production callers retain their same real service-owner guard.
     /// Handoff is needed for existing-data migration, not passive startup.
+    #[cfg(feature = "bundled-workflows")]
     pub fn open_owned(
         location: &Location,
         epoch: &str,
@@ -402,6 +411,11 @@ impl Store {
     pub fn open(location: &Location, epoch: &str) -> Result<Self> {
         Self::open_inner(location, epoch, None, None)
     }
+    #[cfg(not(feature = "bundled-workflows"))]
+    pub fn open_owned(_: &Location, _: &str, _: &platform::FileLock) -> Result<Self> {
+        anyhow::bail!("desktop service requires the bundled workflows")
+    }
+    #[cfg(feature = "bundled-workflows")]
     fn open_inner(
         location: &Location,
         epoch: &str,
@@ -873,6 +887,11 @@ impl Store {
         status["recovery_error"] = self.read_recovery_error.into();
         status
     }
+    #[cfg(not(feature = "bundled-workflows"))]
+    pub fn operation_status(&self) -> serde_json::Value {
+        serde_json::json!({"state": "unavailable"})
+    }
+    #[cfg(feature = "bundled-workflows")]
     pub fn operation_status(&self) -> serde_json::Value {
         let clone = super::creation_clone::summary(&self.db);
         let worktree = super::creation_worktree::summary(&self.db);

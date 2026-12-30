@@ -31,6 +31,7 @@ mod notification_controls;
 #[allow(dead_code)] // Platform adapters attach this outbox in the next integration slice.
 mod notifications;
 #[allow(dead_code)]
+#[cfg(feature = "bundled-workflows")]
 mod operations;
 // The never-renewed overall deadline of a multi-child operation.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -95,6 +96,7 @@ pub(crate) mod advisor_input;
 pub(crate) mod session_resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod session_observation;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod task_message;
 #[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]

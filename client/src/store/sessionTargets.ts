@@ -1,6 +1,5 @@
 import { createSignal } from "solid-js";
-import type { TaskRef } from "../ui/screens/tasks-ui";
-import { taskSessionIdentity, type Session } from "../ui/sessions/types";
+import { sessionBindingIdentity, type Session } from "../ui/sessions/types";
 
 // Keep one row key for the common case. A duplicate in another project
 // must remain resolvable, two in the same project must be ambiguous.
@@ -20,8 +19,8 @@ function drop(index: Index, key: string, id: string) {
 }
 
 /** Update before reconcile mutates an existing row. Only current catalog
- * keys are retained. Read the live project and row when resolving a task. */
-export function createTaskTargets() {
+ * keys are retained. The caller checks the live row and project on resolution. */
+export function createSessionTargets() {
   const byId: Index = new Map(), byName: Index = new Map();
   const [revision, changed] = createSignal(undefined, { equals: false });
   const [archiveRevision, membershipChanged] = createSignal(0);
@@ -33,12 +32,12 @@ export function createTaskTargets() {
     if (previous?.name === next?.name && previous?.runId === next?.runId && previous?.launchId === next?.launchId) return;
     if (previous) {
       drop(byName, previous.name, previous.key);
-      const identity = taskSessionIdentity(previous);
+      const identity = sessionBindingIdentity(previous);
       if (identity) drop(byId, identity, previous.key);
     }
     if (next) {
       add(byName, next.name, next.key);
-      const identity = taskSessionIdentity(next);
+      const identity = sessionBindingIdentity(next);
       if (identity) add(byId, identity, next.key);
     }
     changed();
@@ -62,15 +61,9 @@ export function createTaskTargets() {
     return result;
   }
 
-  function find(ref: TaskRef, read: (key: string) => Session | undefined) {
-    if (ref.host === null || (!ref.id && !ref.known)) return;
-    const result = resolve(ref.host, ref.id, ref.name, read);
-    return result === "ambiguous" ? undefined : result;
-  }
-
   function creationTarget(host: string, launchId: string | undefined, name: string, read: (key: string) => Session | undefined) {
-    return resolve(host, taskSessionIdentity({ launchId }), name, read);
+    return resolve(host, sessionBindingIdentity({ launchId }), name, read);
   }
 
-  return { update, find, creationTarget, archiveRevision };
+  return { update, resolve, creationTarget, archiveRevision };
 }

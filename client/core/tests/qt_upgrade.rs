@@ -1,4 +1,5 @@
 //! Next interim identities survive the Qt descoping; no migration executes them.
+#![cfg(feature = "bundled-workflows")]
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, time::Duration};
 use zerus_client_core::{

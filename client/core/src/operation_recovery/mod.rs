@@ -13,7 +13,9 @@ pub use observation::{Kind, Operation, RecordedState, Scope};
 pub mod creation_clone;
 pub mod creation_worktree;
 pub mod deferred_input;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_message;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_start;
 
 pub const MAX_PAGES: usize = 64;
@@ -193,7 +195,9 @@ impl Projection {
         let mut unavailable = Vec::new();
         for (kind, domain) in [
             (Kind::Creation, Domain::Creations),
+            #[cfg(feature = "bundled-workflows")]
             (Kind::TaskMessage, Domain::TaskMessages),
+            #[cfg(feature = "bundled-workflows")]
             (Kind::TaskStart, Domain::TaskStarts),
         ] {
             if !self
@@ -205,6 +209,8 @@ impl Projection {
                 unavailable.push(domain);
             }
         }
+        #[cfg(not(feature = "bundled-workflows"))]
+        unavailable.extend([Domain::TaskMessages, Domain::TaskStarts]);
         unavailable.extend([
             Domain::PendingLaunches,
             Domain::PendingExecutorLaunches,

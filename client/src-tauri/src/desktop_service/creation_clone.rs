@@ -140,6 +140,9 @@ impl Read {
         help: bool,
         extra: Option<zerus_client_core::desktop::drain::Charge>,
     ) -> Result<Vec<u8>, String> {
+        #[cfg(not(feature = "bundled-workflows"))]
+        let reply_limit = wire::REPLY_BYTES;
+        #[cfg(feature = "bundled-workflows")]
         let reply_limit = if matches!(
             request,
             Some(Request::TeamPersonAction { .. } | Request::TeamPersonPlanPiece { .. })

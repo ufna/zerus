@@ -96,7 +96,14 @@ fn register_input(
     }
 }
 
-pub(crate) use super::task_message::{NOT_SENT, NOT_STARTED};
+/// A message this client never sent: nothing reached the service.
+pub(crate) const NOT_SENT: &str = zerus_client_core::source!(
+    "The message was not sent: it did not reach the desktop service. Your draft was kept, so you can send it again."
+);
+/// The service could not start the original child: nothing ran.
+pub(crate) const NOT_STARTED: &str = zerus_client_core::source!(
+    "The message was not sent: the desktop service could not start it. Your draft was kept, so you can send it again."
+);
 /// A sent original whose result the service could not confirm: the whole
 /// uncertain line, shown as is. It stays uncertain and is never sent again.
 pub(crate) const UNCONFIRMED: &str = zerus_client_core::questions::UNCONFIRMED_BY_SERVICE;

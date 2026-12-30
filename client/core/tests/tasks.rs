@@ -1,5 +1,6 @@
 //! Task list follows through `Fleet` against a fake `hgs`
 //! (tests/support/fake_hgs.py), never the real CLI.
+#![cfg(feature = "bundled-workflows")]
 mod common;
 
 use common::{catalog, eventually, hello, meta, status_of, FakeHgs, Seen};

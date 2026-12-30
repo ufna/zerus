@@ -10,7 +10,7 @@ import { PhaseLiveLayers } from "./PhaseLiveLayers";
 import { phaseChanges } from "./PhaseReview";
 import { WaitingCard } from "./Waiting";
 import { phaseFocus, takePhaseFocus } from "../../store/team-phases";
-import { teamPlanPreferences } from "../../store/ui";
+import { teamPlanPreferences } from "../../store/teamPlan";
 import { openTask } from "../../store/taskNavigation";
 import type { TeamCall, TeamOutcome, TeamView, WaitingItem } from "../../store/teams";
 

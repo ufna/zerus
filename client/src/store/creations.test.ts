@@ -57,7 +57,7 @@ function setup(view: CreationCard[] = [], options: { bus?: NoticeBus; grouping?:
     const [project, setProject] = createSignal("alpha");
     const [scope, setScope] = createSignal<Omit<CardScope, "grouping">>({ filter: "all", hosts: [], query: "", projects: [] });
     const [online, setOnline] = createSignal(true);
-    const { catalog, applyBatch, taskTargets } = createCatalog();
+    const { catalog, applyBatch, sessionTargets } = createCatalog();
     const reads = { order: 0, rows: 0 };
     const notices: { tone: string; text: string; sticky?: boolean }[] = [];
     const opened: unknown[] = [];
@@ -76,7 +76,7 @@ function setup(view: CreationCard[] = [], options: { bus?: NoticeBus; grouping?:
       groupOf: project,
       setProjectCollapsed: (p, c) => collapsed.push([p, c]),
       session: (key) => { reads.rows++; return catalog.rows[key]; },
-      creationTarget: taskTargets.creationTarget,
+      creationTarget: sessionTargets.creationTarget,
       sessionKeys: () => { reads.order++; return catalog.order; },
       online,
       scope: () => ({ grouping: group(), ...scope() }),

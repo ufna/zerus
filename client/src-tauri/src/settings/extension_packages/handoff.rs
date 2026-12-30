@@ -2,12 +2,15 @@
 //! planner. No live installation, assignment or native worker is needed to
 //! read a page. An explicit check can settle only the saved original.
 use super::{Error, Packages, Result, MAX_REVISION};
+#[cfg(feature = "bundled-workflows")]
 use crate::desktop_service::team_person_actions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-use tauri::{Manager, State};
-use zerus_client_core::desktop::team_person_actions as wire;
+#[cfg(feature = "bundled-workflows")]
+use tauri::Manager;
+use tauri::State;
+use zerus_client_core::desktop::legacy_handoff as wire;
 use zerus_extension_contract::board::{engine, uuid, Request, WORKSPACE};
 
 mod ledger;
@@ -145,6 +148,7 @@ fn code(error: Error) -> String {
 
 // The native reader already checks the exact request, person, project,
 // Task UUID and team. A task may exist even when intake failed.
+#[cfg(any(feature = "bundled-workflows", test))]
 fn classified(reply: &serde_json::Map<String, Value>) -> Status {
     match reply
         .get("team")
@@ -166,6 +170,7 @@ fn history(dir: &Path, before: Option<u64>) -> Result<Value> {
     Ok(reply)
 }
 
+#[cfg(any(feature = "bundled-workflows", test))]
 fn operate(
     packages: &Packages,
     request: Operation,
@@ -186,12 +191,25 @@ fn operate(
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 fn read_original(app: &tauri::AppHandle, original: &wire::TaskOriginal) -> Status {
     let service = app.state::<crate::commands::AppState>().desktop_service();
     match team_person_actions::check_task(service, original) {
         Ok(reply) => classified(&reply),
         Err(error) if error.closed_without_task => Status::Refused,
         Err(_) => Status::Unknown,
+    }
+}
+
+// Only the saved history is available without the native Teams reader.
+#[cfg(not(feature = "bundled-workflows"))]
+fn archived(packages: &Packages, request: Operation) -> std::result::Result<Value, String> {
+    match request {
+        Operation::History { before } => {
+            history(packages.live_directory().map_err(code)?, before).map_err(code)
+        }
+        Operation::Check { request_id } if !uuid(&request_id) => Err("invalid".into()),
+        Operation::Check { .. } => Err("unavailable".into()),
     }
 }
 
@@ -212,10 +230,16 @@ pub(crate) async fn extension_team_handoff(
     }
     let permit = super::WORK.try_acquire().map_err(|_| "busy")?;
     let packages = packages.inner().clone();
+    #[cfg(feature = "bundled-workflows")]
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
-        operate(&packages, request, |original| read_original(&app, original)).map_err(code)
+        #[cfg(feature = "bundled-workflows")]
+        {
+            operate(&packages, request, |original| read_original(&app, original)).map_err(code)
+        }
+        #[cfg(not(feature = "bundled-workflows"))]
+        archived(&packages, request)
     })
     .await
     .map_err(|_| "storage".to_owned())?

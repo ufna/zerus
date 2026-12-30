@@ -347,6 +347,7 @@ impl Fleet {
             .unwrap_or_default()
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// Follows a project's task list on one computer (see [`crate::tasks`]);
     /// returns its key, the project ID. A followed project stays followed
     /// across reconnects until [`Self::unfollow_tasks`] or its end.
@@ -374,6 +375,7 @@ impl Fleet {
             .is_some_and(|handle| handle.apply_notifications(target.clone(), preferences))
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// Stops following a project's task list; false when it was not followed.
     pub fn unfollow_tasks(&self, computer: &ComputerId, project: &str) -> bool {
         guard(&self.shared.streams)
@@ -381,6 +383,7 @@ impl Fleet {
             .is_some_and(|handle| handle.unfollow_tasks(project))
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// The projects whose task lists a computer follows.
     pub fn followed_tasks(&self, computer: &ComputerId) -> Vec<String> {
         guard(&self.shared.streams)

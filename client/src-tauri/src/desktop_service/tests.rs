@@ -10,6 +10,55 @@ mod silent_watch;
 mod source_meta;
 mod upgrade;
 
+use super::frontend::tests::native::{responder, CacheServer};
+
+pub(super) fn private_case(case: &'static str) -> bool {
+    const MARKER: &str = "ZERUS_DESKTOP_SERVICE_CASE";
+    if std::env::var(MARKER).as_deref() == Ok(case) {
+        return true;
+    }
+    let _process = crate::PROCESS_TREE.read().unwrap();
+    let invocation = zerus_client_core::Invocation {
+        args: ["--exact", case, "--nocapture", "--test-threads=1"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        stdin: None,
+        timeout: Duration::from_secs(60),
+        request_id: None,
+    };
+    match zerus_client_core::run::run_without(
+        &std::env::current_exe().unwrap(),
+        &invocation,
+        &[(MARKER, case)],
+        &["HGS_SESSION", "HGS_RUN_ID"],
+        64 << 10,
+    )
+    .unwrap()
+    {
+        zerus_client_core::Exit::Code {
+            code,
+            stdout,
+            stderr,
+        } => assert_eq!(code, 0, "{}\n{stderr}", String::from_utf8_lossy(&stdout)),
+        other => panic!("{other:?}"),
+    }
+    false
+}
+
+pub(super) async fn connected(f: &Fixture) -> (Arc<Service>, CacheServer) {
+    let responder = responder();
+    assert!(responder
+        .configure_ownership_mode_once(zerus_client_core::desktop::ownership::Mode::Service));
+    let cache = CacheServer::start(&f.0, responder.clone());
+    let (service, _) = f.start_with_responder(true, Some(responder));
+    eventually("desktop service connected", || {
+        service.snapshot().connected
+    })
+    .await;
+    (service, cache)
+}
+
 pub(super) struct Fixture(pub(super) PathBuf, pub(super) Arc<AtomicBool>);
 
 struct ReleaseFixtureGate(PathBuf);
@@ -1775,15 +1824,24 @@ fn one_service_lease_delivers_native_activity_processes_tasks_and_organization()
             observe.lock().unwrap().push(change.clone())
         }));
         // Demand can precede the watch hello without creating a fallback.
-        for topic in ["activity", "processes", "tasks", "organization"] {
+        for topic in [
+            "activity",
+            "processes",
+            #[cfg(feature = "bundled-workflows")]
+            "tasks",
+            "organization",
+        ] {
             service.follow_detail("", detail_spec(topic, None)).unwrap();
         }
-        eventually("four original native topics",|| {
+        eventually("original native topics",|| {
             let rows = seen.lock().unwrap();
+            #[cfg(feature = "bundled-workflows")]
+            if !rows.iter().any(|c|matches!(c,Change::Tasks {update:zerus_client_core::TasksUpdate::List {tasks,..},..} if tasks.len()==1)) {
+                return false;
+            }
             rows.iter().any(|c|matches!(c,Change::Activity {update:zerus_client_core::ActivityUpdate::Replace {events,cursor:101},..} if events.len()==2))
                 && rows.iter().any(|c|matches!(c,Change::Activity {update:zerus_client_core::ActivityUpdate::State {value,..},..} if value["message_events"][0]["detail"]=="all-day message"))
                 && rows.iter().any(|c|matches!(c,Change::Processes {update:zerus_client_core::ProcessesUpdate::State {..},..}))
-                && rows.iter().any(|c|matches!(c,Change::Tasks {update:zerus_client_core::TasksUpdate::List {tasks,..},..} if tasks.len()==1))
                 && rows.iter().any(|c|matches!(c,Change::Organization {update:zerus_client_core::OrganizationUpdate::State {..},..}))
         }).await;
         assert!(service.snapshot().details_available);

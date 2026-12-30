@@ -1,3 +1,4 @@
+import { bundledWorkflows } from "../../../extensions/bundledWorkflows";
 import { For, Show, batch, createEffect, createMemo, createSignal, on } from "solid-js";
 import {
   extensionOption, extensionOptions, optionIds, setExtensionOption, type OptionId,
@@ -385,7 +386,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       setFilter("packages");
       setPackageTools(true);
     }
-    if (destination.anchor === "extension-handoffs") setFilter("handoffs");
+    if (bundledWorkflows && destination.anchor === "extension-handoffs") setFilter("handoffs");
     if (destination.anchor === "extension-publishers") setFilter("publishers");
     if (destination.anchor === "extension-updates") setFilter("updates");
     if (destination.anchor === "extension-wasm" && platform !== "windows") setFilter("wasm");
@@ -444,7 +445,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     ...(platform !== "windows" && packages.supported() ? [{ value: "wasm", label: tr("Executable metrics") }] : []),
     ...(residents.available() ? [{ value: "services", label: tr("Local services") }] : []),
     ...(packages.supported() ? [
-      { value: "handoffs", label: tr("Planner history and team handoffs") },
+      ...(bundledWorkflows ? [{ value: "handoffs", label: tr("Planner history and team handoffs") }] : []),
       { value: "import", label: tr("Import…"), disabled: repository()?.pending === "write" },
       { value: "packages", label: tr("Package tools") },
       { value: "developer", label: tr("Developer tools") },
@@ -452,7 +453,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   ];
   function more(key: string) {
     if (key === "import") return browse("import");
-    if (key === "publishers" || key === "sources" || key === "wasm" || key === "handoffs") return auxiliary(key);
+    if (key === "publishers" || key === "sources" || key === "wasm" || (bundledWorkflows && key === "handoffs")) return auxiliary(key);
     claimReview();
     if (key === "services") return setPage("services");
     if (key === "profiles") setProfiles(true);

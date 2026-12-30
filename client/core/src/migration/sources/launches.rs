@@ -38,10 +38,13 @@ fn entry(id: String, record: Value, executor: bool) -> SourceResult<Value> {
     if executor {
         // These are the original Qt launch/task/parent identities, never a
         // newly generated request or a match against a display name.
-        if !record["task"].as_str().is_some_and(creation::uuid)
+        if !record["task"]
+            .as_str()
+            .is_some_and(creation::canonical_uuid)
             || !record["project"].as_str().is_some_and(|project| {
-                crate::task_details::document_call(project, record["task"].as_str().unwrap())
-                    .is_ok()
+                !project.is_empty()
+                    && project.len() <= 128
+                    && !project.chars().any(char::is_control)
             })
             || !text(&record, "parent", true)
             || !record["phase"]

@@ -1,3 +1,4 @@
+import { bundledWorkflows } from "../extensions/bundledWorkflows";
 import { setSetting, settings } from "./settings";
 import { tr, trNoop } from "../i18n";
 
@@ -34,7 +35,7 @@ export const COMMANDS: readonly Command[] = [
   { id: "session.nextAttention", group: trNoop("Sessions"), title: trNoop("Next session that needs attention"), scope: "window" },
   { id: "session.previousAttention", group: trNoop("Sessions"), title: trNoop("Previous session that needs attention"), scope: "window" },
   { id: "session.new", group: trNoop("Sessions"), title: trNoop("New session"), scope: "window" },
-  { id: "team.new", group: trNoop("Teams"), title: trNoop("New team"), scope: "window" },
+  ...(bundledWorkflows ? [{ id: "team.new", group: trNoop("Teams"), title: trNoop("New team"), scope: "window" } as const] : []),
   { id: "session.rename", group: trNoop("Sessions"), title: trNoop("Rename session"), scope: "window" },
   { id: "session.search", group: trNoop("Sessions"), title: trNoop("Find in current session"), scope: "window" },
   { id: "session.searchAll", group: trNoop("Sessions"), title: trNoop("Search all sessions"), scope: "window" },

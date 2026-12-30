@@ -1258,7 +1258,7 @@ export function createNewSessionStore(deps: NewSessionDeps, launches: FolderLaun
 
   /** SessionsWindow::showNewSession (2895-2928). */
   async function openNewSession(options: NewSessionOptions = {}): Promise<void> {
-    if (dialog || opening) return;
+    if (dialog || opening || (options.task && !deps.bridge.taskExecutorSubmit)) return;
     opening = true;
     let made: Dialog | undefined;
     try {

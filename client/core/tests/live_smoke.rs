@@ -50,10 +50,12 @@ fn live_smoke() {
                 Change::Retry { .. } => "retry",
                 Change::Activity { .. } => "activity",
                 Change::Processes { .. } => "processes",
+                #[cfg(feature = "bundled-workflows")]
                 Change::Tasks { .. } => "tasks",
                 Change::Git { .. } => "git",
                 Change::Machine { .. } => "machine",
                 Change::Organization { .. } => "organization",
+                #[cfg(feature = "bundled-workflows")]
                 Change::Teams { .. } => "teams",
             };
             *kinds.entry(kind).or_default() += 1;

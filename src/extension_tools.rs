@@ -11,7 +11,9 @@ mod executable;
 mod fleet;
 mod incidents;
 mod index;
+#[cfg(feature = "bundled-workflows")]
 mod plan;
+#[cfg(feature = "bundled-workflows")]
 mod propose;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod provider;
@@ -34,16 +36,21 @@ mod input;
 #[path = "../crates/extension-contract/src/tools/schema.rs"]
 mod schema;
 
-const HELP: &str = "hgs guide extension                                  author workflow for agents
+fn help() -> String {
+    [
+        "hgs guide extension                                  author workflow for agents
 hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams, board, workflow)
 hgs extension board --describe                       local task board operations, event pages and receipts
 hgs extension board [--check] FILE                  validate offline or send a local board request
 hgs extension board [--remote ALIAS] [--replica NAME] -   use a board on stdin or save a sync page
 hgs extension board --offline NAME [BEFORE]          read cached tasks without contacting a peer
 hgs extension runner --describe                        build a reviewed manifest in an isolated workspace
-hgs extension plan FILE --next-node N                preview a portable Teams phase draft
+",
+        #[cfg(feature = "bundled-workflows")]
+        "hgs extension plan FILE --next-node N                preview a portable Teams phase draft
 hgs extension propose --describe                     preview a Teams decision against pinned evidence
-hgs extension run --help                             run a pinned offline Wasm metric with an explicit grant
+",
+        "hgs extension run --help                             run a pinned offline Wasm metric with an explicit grant
 hgs extension wasm --help                            package, install and run local Wasm metrics
 hgs extension resident --describe                    install and manage local session services
 hgs extension provider --describe                    receive local process results on Linux and macOS
@@ -77,7 +84,10 @@ hgs extension publish SIGNED ...                     release to a directory or t
 hgs extension incidents --help                      review and apply two-signature safety decisions
 hgs extension installed                              show local packages and store revision
 hgs extension install|update|enable|disable ...       apply one exact desktop change
-Exit codes: 0 success, 1 rejected or I/O error, 2 usage, 3 newer slot API required.";
+Exit codes: 0 success, 1 rejected or I/O error, 2 usage, 3 newer slot API required.",
+    ]
+    .concat()
+}
 
 // Shared by local package and workflow tools, including platforms without Wasm.
 fn package_identity(id: &str) -> delivery::Result<()> {
@@ -120,11 +130,16 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
     if cmd == "board" {
         return board::run(rest);
     }
-    if cmd == "plan" {
-        return plan::run(rest);
-    }
-    if cmd == "propose" {
-        return propose::run(rest);
+    match cmd.to_str() {
+        #[cfg(feature = "bundled-workflows")]
+        Some("plan") => return plan::run(rest),
+        #[cfg(feature = "bundled-workflows")]
+        Some("propose") => return propose::run(rest),
+        #[cfg(not(feature = "bundled-workflows"))]
+        Some("plan" | "propose") => {
+            return Err(delivery::issue("unavailable", "This build has no bundled Teams tools."));
+        }
+        _ => {}
     }
     if cmd == "run" {
         return executable::run(rest);
@@ -200,8 +215,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         };
     }
     let output = match args.as_slice() {
-        [] => HELP.to_owned(),
-        [flag] if flag == "-h" || flag == "--help" || flag == "help" => HELP.to_owned(),
+        [] => help(),
+        [flag] if flag == "-h" || flag == "--help" || flag == "help" => help(),
         [cmd, ..] if matches!(cmd.to_str(), Some("create" | "dev" | "validate" | "submit")) => {
             return author_sdk::run(&args);
         }

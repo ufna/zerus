@@ -89,17 +89,29 @@ pub mod speech_settings;
 pub mod state;
 pub mod stream;
 pub mod swarm;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_board;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_cancel;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_details;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_executor;
+#[cfg(feature = "bundled-workflows")]
 pub use zerus_tasks_board::feedback as task_feedback;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_quick_review;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_settings;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_start;
+#[cfg(feature = "bundled-workflows")]
 pub use zerus_tasks_board as task_view;
+#[cfg(feature = "bundled-workflows")]
 pub mod tasks;
+#[cfg(feature = "bundled-workflows")]
 pub mod tasks_write;
+#[cfg(feature = "bundled-workflows")]
 pub mod teams;
 pub mod terminal;
 pub mod terminal_launch;
@@ -132,6 +144,7 @@ pub use actions::{Action, Exit, Invocation, Outcome, Target, WorktreeCleanup};
 pub use batch::MachineOut;
 pub use batch::OrganizationOut;
 pub use batch::ProcessesOut;
+#[cfg(feature = "bundled-workflows")]
 pub use batch::TasksOut;
 pub use batch::{ActivityOut, Batch, Coalescer, ComputerOut, KeyOut, ReplaceOut, RetryOut, RowOut};
 pub use fleet::{Fleet, FollowError};
@@ -144,7 +157,9 @@ pub use run::{run, run_cancellable, run_limited, run_with_env, Stopped, TooLarge
 pub use state::{ActivityState, CatalogState};
 pub use stream::{RestartDelays, StreamEvent, StreamHandle, Timing};
 pub use swarm::grouping::{GroupOut, GroupingOut, HeaderOut, SyncView};
+#[cfg(feature = "bundled-workflows")]
 pub use tasks::{TasksState, TasksUpdate};
+#[cfg(feature = "bundled-workflows")]
 pub use teams::{TeamAction, TeamCall, TeamOutcome, TeamsFollow, TeamsPoller, TeamsUpdate};
 pub use view::ViewRow;
 pub use zerus_watch_protocol::SessionRef;
@@ -340,6 +355,7 @@ pub enum Change {
         key: String,
         update: ProcessesUpdate,
     },
+    #[cfg(feature = "bundled-workflows")]
     /// A followed project's task list, keyed by its project ID; see [`tasks`].
     Tasks {
         computer: ComputerId,
@@ -357,6 +373,7 @@ pub enum Change {
         computer: ComputerId,
         update: OrganizationUpdate,
     },
+    #[cfg(feature = "bundled-workflows")]
     /// A Teams view of this computer, keyed as [`teams::model`] says; see
     /// [`teams`]. `payload` is the update's batch payload, computed once by
     /// the model for its digest.
@@ -369,6 +386,7 @@ pub enum Change {
 }
 
 impl Change {
+    #[cfg(feature = "bundled-workflows")]
     /// A Teams change whose payload is computed here.
     pub fn teams(computer: ComputerId, key: String, update: TeamsUpdate) -> Self {
         let payload = std::sync::Arc::new(update.payload());
@@ -389,11 +407,11 @@ impl Change {
             | Self::Retry { computer, .. }
             | Self::Activity { computer, .. }
             | Self::Processes { computer, .. }
-            | Self::Tasks { computer, .. }
             | Self::Machine { computer, .. }
             | Self::Organization { computer, .. }
-            | Self::Teams { computer, .. }
             | Self::Git { computer, .. } => computer,
+            #[cfg(feature = "bundled-workflows")]
+            Self::Tasks { computer, .. } | Self::Teams { computer, .. } => computer,
         }
     }
 }

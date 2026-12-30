@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Install the regular client even after running a workflow-free qualification.
+export ZERUS_BUNDLED_WORKFLOWS=1
+
 # Ставит hgs-tray в домашний каталог, без root
 # (модель для этого скрипта), которому нужен /usr/local/bin и системный polkit-файл.
 # Веток две, по `uname -s`: на Linux это бинарь в ~/.local/bin + systemd --user-юнит, на

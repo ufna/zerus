@@ -48,3 +48,5 @@ export function createTeamPlanPreferences() {
   return { get, update, toggleSection };
 }
 export type TeamPlanPreferences = ReturnType<typeof createTeamPlanPreferences>;
+
+export const teamPlanPreferences = createTeamPlanPreferences();

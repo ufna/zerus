@@ -1,6 +1,7 @@
 import { For, Show, Switch, Match, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { tr } from "../../i18n";
-import { selected, teamPlanPreferences } from "../../store/ui";
+import { selected } from "../../store/ui";
+import { teamPlanPreferences, type TeamMode } from "../../store/teamPlan";
 import { canDropTeamTask, requestTeamTask, teamTaskBlocked, teamTaskDragOver, teamTaskDrop } from "../../store/teamTaskIntake";
 import { tasks } from "../../store/tasks";
 import { machineCards } from "../../store/machines";
@@ -34,7 +35,6 @@ import { ActionFailureNotice } from "./TeamActionFailure";
 import { LanesView } from "./LanesView";
 import { TeamBoard } from "./TeamBoard";
 import { TeamDiagnostics } from "./TeamDiagnostics";
-import type { TeamMode } from "../../store/teamPlan";
 import { TeamAdvanceBase } from "./TeamAdvanceBase";
 import { PhasePane } from "./PhasePane";
 import { phaseFocus } from "../../store/team-phases";

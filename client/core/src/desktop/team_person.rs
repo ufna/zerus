@@ -2,7 +2,6 @@
 use super::creation_clone::Scope;
 use crate::teams::action::{TeamAction, TeamCall};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub const HELP_MARKER: &str = "Desktop Teams Person ABI: desktop-team-person-v1";
 pub const BYTES: usize = 64 << 10;
@@ -89,10 +88,7 @@ impl Review {
     }
 }
 
-pub fn digest(value: &impl Serialize) -> Option<String> {
-    let bytes = serde_json::to_vec(value).ok()?;
-    (bytes.len() <= 1 << 20).then(|| format!("{:x}", Sha256::digest(bytes)))
-}
+pub use super::legacy_handoff::digest;
 
 #[cfg(test)]
 mod tests {

@@ -120,6 +120,7 @@ fn filtered_native_sequences_and_bodies_keep_their_original_identity() {
     );
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn native_page_last_establishes_replacement_not_transport_ready() {
     let mut route = route("tasks");
@@ -314,4 +315,15 @@ fn native_gap_discards_only_staging_and_the_next_snapshot_replaces_the_tail() {
     assert!(
         matches!(&out[0],Change::Activity {update:ActivityUpdate::Replace {events,cursor:9},..} if events==&vec![json!({"seq":9})])
     );
+}
+
+#[cfg(not(feature = "bundled-workflows"))]
+#[test]
+fn ordinary_watch_routes_cannot_subscribe_to_tasks() {
+    let spec = Subscription {
+        topic: topic::TASKS.into(),
+        project: Some("project".into()),
+        ..Default::default()
+    };
+    assert!(Key::new("", &spec).is_err());
 }

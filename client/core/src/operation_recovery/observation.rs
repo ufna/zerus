@@ -1,5 +1,7 @@
 use super::{Error, Support};
-use crate::{creation, migration::sources};
+use crate::creation;
+#[cfg(feature = "bundled-workflows")]
+use crate::migration::sources;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -9,7 +11,9 @@ use zerus_desktop_migration::{SnapshotPage, SourceRecord};
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Creation,
+    #[cfg(feature = "bundled-workflows")]
     TaskMessage,
+    #[cfg(feature = "bundled-workflows")]
     TaskStart,
 }
 
@@ -29,10 +33,8 @@ pub enum Scope {
         computer: String,
         expected_machine: Option<String>,
     },
-    Task {
-        project: String,
-        task: String,
-    },
+    #[cfg(feature = "bundled-workflows")]
+    Task { project: String, task: String },
 }
 
 /// Only bounded identifiers and recorded state. Prompts, paths, commands,
@@ -52,39 +54,38 @@ pub struct Operation {
     pub recorded_state: RecordedState,
 }
 
-fn family(source: &SourceRecord) -> Option<(Kind, sources::Origin)> {
+pub(super) fn kind(source: &SourceRecord) -> Option<Kind> {
     // The 0.48 upgrade deliberately ignores Qt operation records. Even an
     // older private report must not re-offer a Qt request as a Next recovery.
     let name = source.family.strip_prefix("next-")?;
-    let origin = sources::Origin::Next;
     if source.schema != 1 {
         return None;
     }
     if name == "creations" && source.format == "creation-json-v1" {
-        return Some((Kind::Creation, origin));
+        return Some(Kind::Creation);
     }
-    let scoped = |prefix: &str| {
-        name.strip_prefix(prefix).is_some_and(|digest| {
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-    };
-    if scoped("task-delivery/") && source.format == "task-outbox-json-v1" {
-        return Some((Kind::TaskMessage, origin));
-    }
-    if matches!(origin, sources::Origin::Next)
-        && scoped("task-start/")
-        && source.format == "task-start-outbox-json-v1"
+    #[cfg(feature = "bundled-workflows")]
     {
-        return Some((Kind::TaskStart, origin));
+        let scoped = |prefix: &str| {
+            name.strip_prefix(prefix).is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        };
+        if scoped("task-delivery/") && source.format == "task-outbox-json-v1" {
+            return Some(Kind::TaskMessage);
+        }
+        if scoped("task-start/") && source.format == "task-start-outbox-json-v1" {
+            return Some(Kind::TaskStart);
+        }
     }
     None
 }
 
 pub(super) fn support(source: &SourceRecord) -> Support {
-    if family(source).is_some() {
+    if kind(source).is_some() {
         Support::Decodable
     } else if matches!(
         source.family.as_str(),
@@ -101,10 +102,6 @@ pub(super) fn support(source: &SourceRecord) -> Support {
     }
 }
 
-pub(super) fn kind(source: &SourceRecord) -> Option<Kind> {
-    family(source).map(|(kind, _)| kind)
-}
-
 fn text(value: &Value, key: &str) -> Result<String, Error> {
     value[key]
         .as_str()
@@ -119,7 +116,7 @@ pub(super) fn decode(
     manifest_page: usize,
     bytes: &[u8],
 ) -> Result<Option<Operation>, Error> {
-    let (kind, origin) = family(source).ok_or(Error::InvalidEvidence)?;
+    let kind = kind(source).ok_or(Error::InvalidEvidence)?;
     let value: Value = serde_json::from_slice(bytes).map_err(|_| Error::InvalidEvidence)?;
     let mut requests = BTreeMap::new();
     let (id, scope, phase, terminal) = match kind {
@@ -174,6 +171,7 @@ pub(super) fn decode(
             let terminal = matches!(phase.as_str(), "bound" | "stopped" | "failed");
             (id, scope, phase, terminal)
         }
+        #[cfg(feature = "bundled-workflows")]
         Kind::TaskMessage | Kind::TaskStart => {
             if page.index != 0 {
                 return Err(Error::InvalidEvidence);
@@ -188,7 +186,7 @@ pub(super) fn decode(
             let checked = if kind == Kind::TaskStart {
                 sources::task_start_delivery(&project, &task, &marker_id, &bytes)
             } else {
-                sources::task_delivery(origin, &project, &task, &marker_id, &bytes)
+                sources::task_delivery(sources::Origin::Next, &project, &task, &marker_id, &bytes)
             }
             .map_err(|_| Error::InvalidEvidence)?;
             if checked.identity().family != source.family {

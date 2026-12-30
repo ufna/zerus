@@ -478,11 +478,13 @@ fn mismatched_or_unknown_task_form_shapes_never_finish_evidence() {
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 fn delivery() -> Vec<u8> {
     serde_json::to_vec(&json!({"id":REQUEST,"intent":{"content":{"text":"original private body","attachments":[]},
         "mode":"append","dispatch":"original-dispatch","future_intent":true},"future_record":"keep"})).unwrap()
 }
 
+#[cfg(feature = "bundled-workflows")]
 fn start_checkpoint(phase: &str) -> Value {
     json!({"schema":1,"id":REQUEST,"phase":phase,"error":"original result","session":"codex/example/worker @peer",
         "intent":{"plan":{"schema":1,"id":REQUEST,"project":"project-fixture","task":ID,"stage_at":123,
@@ -494,6 +496,7 @@ fn start_checkpoint(phase: &str) -> Value {
         "private_future":{"keep":"original-record"}})
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn task_start_evidence_preserves_every_phase_and_original_plan_separately_from_discussion() {
     for phase in ["delivering", "review", "started", "released"] {
@@ -545,6 +548,7 @@ fn task_start_evidence_preserves_every_phase_and_original_plan_separately_from_d
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn task_start_evidence_refuses_mismatched_scopes_markers_and_future_or_incomplete_checkpoints() {
     let original = start_checkpoint("review");
@@ -604,6 +608,7 @@ fn task_start_evidence_refuses_mismatched_scopes_markers_and_future_or_incomplet
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn a_task_start_plan_and_its_evidence_envelope_must_both_fit_without_truncation() {
     assert!(matches!(
@@ -627,6 +632,7 @@ fn a_task_start_plan_and_its_evidence_envelope_must_both_fit_without_truncation(
     ));
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn task_start_evidence_keeps_the_existing_writer_files_and_requires_a_fresh_marker_recheck() {
     use crate::tasks_write::outbox;
@@ -703,6 +709,7 @@ fn task_start_evidence_keeps_the_existing_writer_files_and_requires_a_fresh_mark
     );
     std::fs::remove_dir_all(scratch).unwrap();
 }
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn task_delivery_reuses_the_outbox_decoder_and_keeps_exact_marker_and_intent() {
     for origin in [Origin::Qt, Origin::Next] {

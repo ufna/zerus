@@ -149,12 +149,15 @@ a schema 1 document and emulates an older peer's advertised capabilities.
 It verifies the pending copies, the original preparation after restart,
 the seal on both computers and a late report after reassignment. The
 [policy tests](../extensions/agent-teams/tasks/policy/tests.rs) omit the
-registration only in isolated test commands. Removing the bundled code
-from the build remains a separate release test.
+registration only in isolated test commands. The separate
+[build qualification](extension-provider-qualification.md#what-survives-removal-of-the-two-implementations)
+omits both products from a CLI and packaged desktop. Account inspection and
+pinned launch identity are host facts. Only the optional consumers construct
+a planner account, follow a team member or prepare a task delivery.
 
 ### Remaining static edges
 
-* The host still knows the task topic and frames, desktop message and start
+* The full build still knows the task topic and frames, desktop message and start
   controls, idle technical-review worker, Advisor reservations and hook
   delivery. Tasks should own technical review, Advisor policy and the
   content of hooks. The host should own scheduling, delivery, authenticated
@@ -434,7 +437,7 @@ clients demonstrate a shared need.
    decisions about nodes, retries, assignment and jobs in the provider.
 6. **Independent release.** Install, update, disable, roll back and remove
    the second product alongside both built-ins without changing host hashes.
-   Separately test a build without either built-in once static consumers are
-   gone. Omit their help, hooks and capabilities together. Refuse unavailable
+   Repeat the build qualification after each boundary change. Exercise the
+   remaining service and replica cutovers before a distribution switch. Refuse unavailable
    commands explicitly without fallback or data loss. Record grants, limits,
    platform qualification and an independent author transcript.

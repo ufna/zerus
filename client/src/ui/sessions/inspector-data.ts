@@ -1,5 +1,5 @@
 import { sessionUsageView } from "./session-usage-ui";
-import { object, text } from "../screens/tasks-ui";
+import { object, string as text } from "../lib/json";
 import { tr } from "../../i18n";
 import type { Account, AccountsView, Profile } from "../../types";
 import { accountChoices, rowBinding, type BoundRow } from "./scope-filters";

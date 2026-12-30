@@ -1,3 +1,4 @@
+import { bundledWorkflows } from "../extensions/bundledWorkflows";
 import { isWorkspaceRoute, workspaceRoutes, type WorkspaceRoute } from "../extensions/workspaceRoutes";
 import { resetSearchScope } from "./searchScope";
 import { stableBlocks, countBlocks, countRow } from "./countBlocks";
@@ -8,14 +9,12 @@ import { documentVisibility } from "./visibility";
 import { countedAttention, filterActive, filterAttention, isActive, isWorking, needsAttention } from "./attention";
 import { settings, settingsReady, setSetting, num } from "./settings";
 import { createRowDensity, ROW_DENSITY_KEY } from "./rowDensity";
-import { createTeamPlanPreferences } from "./teamPlan";
 import type { Profile } from "../types";
 import type { Session, Status } from "../ui/sessions/types";
 import type { FolderScope } from "../ui/sessions/scope-filters";
 import { trNoop } from "../i18n";
 import { archiveReveal, forgetListReveal } from "./listReveal";
 export { isActive, needsAttention };
-export const teamPlanPreferences = createTeamPlanPreferences();
 
 // Interface state of the first screen: page, selection, filters, list layout,
 // menus and toasts. Data lives in store/catalog.ts and store/activity.ts.
@@ -40,7 +39,8 @@ export type LogoMotion = "spin";
 
 const params = new URLSearchParams(location.search);
 
-const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "accounts", "account-priority", "analytics", "teams", "team", "team-catalog", "waiting", "settings"];
+const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "accounts", "account-priority", "analytics",
+  ...(bundledWorkflows ? ["teams", "team", "team-catalog", "waiting"] as const : []), "settings"];
 // `?page=settings` opens a screen (headless screenshots), as in the mockup.
 const initialPage = PAGES.find((p) => p === params.get("page")) ?? "sessions";
 export const [page, setPage] = createSignal<Page>(

@@ -2,10 +2,7 @@
 //! fixture with a fake `hgs` that records every deferred answer request.
 use super::tests::{original, question, SESSION};
 use super::*;
-use crate::desktop_service::{
-    task_message::fixture_tests::{connected, private_case},
-    tests::Fixture,
-};
+use crate::desktop_service::tests::{connected, private_case, Fixture};
 use zerus_client_core::questions::AnswerItem;
 
 fn fixture(config: Value) -> Fixture {

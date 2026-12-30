@@ -33,8 +33,9 @@ pub(crate) fn observe(state: &Path, launch: &str, deadline: Instant) -> Observat
     }
 }
 
+#[cfg(any(feature = "bundled-workflows", target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TeamRecord {
+pub(crate) struct LaunchRecord {
     pub launch_id: String,
     pub name: String,
     pub agent: String,
@@ -43,32 +44,37 @@ pub(crate) struct TeamRecord {
     pub run_id: String,
     pub conversation_id: String,
     pub cwd: String,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(
+        feature = "bundled-workflows",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub provider: Option<Box<super::team_provider_stop::ProviderObservation>>,
 }
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "macos", feature = "bundled-workflows")
+))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchObservation {
-    Record(TeamRecord),
+    Record(LaunchRecord),
     Absent { legacy: bool },
     Ended { code: i32 },
     Mismatch { field: String },
     Unavailable,
 }
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use LaunchObservation as TeamObservation;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use observe_local_launch as observe_team_launch;
 
 /// Bounded identity facts about one local launch, including a record at
 /// a trust prompt. This does not establish readiness or a CLI exit code.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "macos", feature = "bundled-workflows")
+))]
 pub(crate) fn observe_local_launch(
     state: &Path,
     launch: &str,
     deadline: Instant,
 ) -> LaunchObservation {
-    team::observe(state, launch, deadline)
+    local::observe_run(state, launch, deadline, false)
 }
 /// Require a matching original allocation in addition to launch identity.
 /// Consumers following durable sessions still use observe_local_launch.
@@ -78,75 +84,19 @@ pub(crate) fn observe_initial_launch(
     launch: &str,
     deadline: Instant,
 ) -> LaunchObservation {
-    team::observe_run(state, launch, deadline, true)
+    local::observe_run(state, launch, deadline, true)
 }
 
-/// What a team member's durable handle, its session's own `session_id`,
-/// resolves to now (zerus-63rru.53). Unlike the launch's evidence, which is
-/// gone once the first run ends or after a week, the handle lasts as long
-/// as the session's record.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TeamSession {
-    /// The live or saved record that carries the handle and the bound launch.
-    Record(TeamRecord),
-    /// No live or saved session carries the handle: it was archived or
-    /// forgotten, or an older hgs rewrote its record without the ID.
-    Gone,
-    /// The session that carries the handle names another launch's ID, or
-    /// none without having started fresh.
-    LaunchChanged,
-    /// The session started fresh (`hgs resume --fresh`): its record keeps
-    /// the session ID but no launch ID. A fresh conversation is another
-    /// executor of tasks, so the binding ends here.
-    StartedFresh,
-    /// A fault, a bound or the deadline; another read may answer.
-    Unavailable,
-}
-/// The session whose durable ID is `session`, bound to launch `launch`:
-/// its own record in the ID layout, else the ID index's label, else the
-/// label `hint` (the name at binding) with at most three rename hops. Every
-/// record read must carry the ID; the answer is a record only when it also
-/// carries `launch`. Bounded and pinned like [`observe_team_launch`].
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn observe_team_session(
-    state: &Path,
-    session: &str,
-    launch: &str,
-    agent: &str,
-    hint: &str,
-    deadline: Instant,
-) -> TeamSession {
-    team::session(state, session, launch, agent, hint, deadline, false)
-}
-/// The availability scan reads the main-turn provider evidence with the
-/// same pinned identity. Other Teams readers need only that identity.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn observe_team_session_for_availability(
-    state: &Path,
-    session: &str,
-    launch: &str,
-    agent: &str,
-    hint: &str,
-    deadline: Instant,
-) -> TeamSession {
-    team::session(state, session, launch, agent, hint, deadline, true)
-}
-/// Resolve an exact run using its bounded catalog route and the same pinned
-/// record reader as launch-bound provider stops.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn observe_team_run_for_provider(
-    state: &Path,
-    run: &str,
-    session: &str,
-    agent: &str,
-    hint: &str,
-    deadline: Instant,
-) -> TeamSession {
-    team::run(state, run, session, agent, hint, deadline)
-}
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod team;
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "macos", feature = "bundled-workflows")
+))]
+mod local;
+#[cfg(all(
+    feature = "bundled-workflows",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) mod team;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use super::*;

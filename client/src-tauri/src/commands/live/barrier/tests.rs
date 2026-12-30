@@ -29,6 +29,7 @@ fn empty_freeze_is_one_use_and_every_control_remains_closed() {
         .start_from(|| PathBuf::from("unavailable-fixture"), None)
         .is_err());
     assert!(!live.reconnect("peer"));
+    #[cfg(feature = "bundled-workflows")]
     assert!(live.follow_tasks(None).is_err());
     assert!(live.admit().is_err());
     assert_eq!(live.resources.snapshot().unwrap().admitted, 0);

@@ -409,6 +409,7 @@ pub(crate) fn host_advertises_call_tokens(
 /// Teams needs both a proven caller and witnessed task input. Query the
 /// resident host only; an older bridge is left running unchanged.
 #[cfg(unix)]
+#[cfg(feature = "bundled-workflows")]
 pub(crate) fn host_advertises_team_inputs(agent_home: &str, host: (u32, &str), within: Duration) -> std::result::Result<bool, &'static str> {
     let ping = host_request(agent_home, host, Instant::now() + within, "ping", json!({}))
         .map_err(|unanswered| match unanswered {
@@ -422,6 +423,7 @@ pub(crate) fn host_advertises_team_inputs(agent_home: &str, host: (u32, &str), w
 /// unreachable host, old bridge, changed generation or missing answer is an
 /// error, never an ended member. No terminal process or turn-end is used.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(feature = "bundled-workflows")]
 pub(crate) fn team_live(name: &str, run: &str, conversation: &str, deadline: std::time::Instant) -> Result<bool> {
     let record = binding(name)?;
     if record["run_id"] != run || record["conversation_id"] != conversation { return Err("DeepSeek member identity changed".into()); }

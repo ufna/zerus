@@ -1,6 +1,7 @@
 //! Preparation fixtures use operation-written phase snapshots through the real
 //! reader/model, then the pure estimate writer. Observed-page/model integration
 //! is separately gated on actual .173.3 admission.
+#![cfg(feature = "bundled-workflows")]
 use serde_json::Value;
 use std::time::Instant;
 use zerus_client_core::{

@@ -31,8 +31,11 @@ pub enum Operation {
     CreationWorktree,
     #[serde(skip)] // Native creation owner only; never generic policy dispatch or receipts.
     CreationLaunch,
-    #[serde(skip)] // Native task message owner only; never generic policy dispatch or receipts.
+    #[cfg(feature = "bundled-workflows")]
+    #[serde(skip)]
+    // Native task message owner only; never generic policy dispatch or receipts.
     TaskMessage,
+    #[cfg(feature = "bundled-workflows")]
     #[serde(skip)] // Native input review only; never generic policy dispatch or receipts.
     TaskMessageInputRelease,
     #[serde(skip)] // Native deferred send owner only; never generic policy dispatch or receipts.
@@ -45,16 +48,20 @@ pub enum Operation {
     VerifiedSend,
     #[serde(skip)] // Native deferred answer owner only; never generic policy dispatch or receipts.
     DeferredAnswer,
+    #[cfg(feature = "bundled-workflows")]
     #[serde(skip)] // Native owner-card confirmation only; never generic policy JSON.
     TeamPersonDecide,
+    #[cfg(feature = "bundled-workflows")]
     #[serde(skip)] // Data-only native preparation, never renderer admission.
     TeamPersonPlanPiece,
+    #[cfg(feature = "bundled-workflows")]
     #[serde(skip)] // Confirmed original native team action only.
     TeamPersonAction,
     #[serde(skip)] // Native compact-to-send owner only; never generic policy dispatch or receipts.
     CompactToSend,
     #[serde(skip)] // Native session resume owner only; never generic policy dispatch or receipts.
     SessionResume,
+    #[cfg(feature = "bundled-workflows")]
     #[serde(skip)] // Native TaskStart boundary only, never generic renderer JSON.
     TaskStartReconcile,
     #[serde(skip)] // Separate native notification controller, never generic policy JSON.
@@ -84,18 +91,24 @@ impl Operation {
             Request::CreationClone { .. } => Self::CreationClone,
             Request::CreationWorktree { .. } => Self::CreationWorktree,
             Request::CreationLaunch { .. } => Self::CreationLaunch,
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskMessage { .. } => Self::TaskMessage,
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskMessageInputRelease { .. } => Self::TaskMessageInputRelease,
             Request::DeferredSend { .. } => Self::DeferredSend,
             Request::AdvisorComposerInput { .. } => Self::AdvisorComposerInput,
             Request::PersonComposerInput { .. } => Self::PersonComposerInput,
             Request::VerifiedSend { .. } => Self::VerifiedSend,
             Request::DeferredAnswer { .. } => Self::DeferredAnswer,
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonDecide { .. } => Self::TeamPersonDecide,
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonPlanPiece { .. } => Self::TeamPersonPlanPiece,
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonAction { .. } => Self::TeamPersonAction,
             Request::CompactToSend { .. } => Self::CompactToSend,
             Request::SessionResume { .. } => Self::SessionResume,
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskStartReconcile { .. } => Self::TaskStartReconcile,
             Request::NotificationControl { .. } => Self::NotificationControl,
             Request::DesktopOwnership { .. } => Self::DesktopOwnership,
@@ -118,18 +131,24 @@ impl Operation {
             Self::CreationClone => "creation_clone",
             Self::CreationWorktree => "creation_worktree",
             Self::CreationLaunch => "creation_launch",
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessage => "task_message",
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessageInputRelease => "task_message_input_release",
             Self::DeferredSend => "deferred_send",
             Self::AdvisorComposerInput => "advisor_composer_input",
             Self::PersonComposerInput => "person_composer_input",
             Self::VerifiedSend => "verified_send",
             Self::DeferredAnswer => "deferred_answer",
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonDecide => "team_person_decide",
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonPlanPiece => "team_person_plan_piece",
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonAction => "team_person_action",
             Self::CompactToSend => "compact_to_send",
             Self::SessionResume => "session_resume",
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskStartReconcile => "task_start_reconcile",
             Self::NotificationControl => "notification_controls",
             Self::DesktopOwnership => "desktop_ownership",
@@ -758,32 +777,38 @@ fn help(
     }
     Ok(())
 }
+// These native commands have their own admission and receipt checks.
+// They cannot enter the generic frontend policy or recovery routes.
+fn has_native_owner(request: &Request) -> bool {
+    match request {
+        #[cfg(feature = "bundled-workflows")]
+        Request::TaskMessage { .. }
+        | Request::TaskMessageInputRelease { .. }
+        | Request::TeamPersonDecide { .. }
+        | Request::TeamPersonPlanPiece { .. }
+        | Request::TeamPersonAction { .. }
+        | Request::TaskStartReconcile { .. } => true,
+        Request::NotificationControl { .. }
+        | Request::CreationClone { .. }
+        | Request::CreationWorktree { .. }
+        | Request::CreationLaunch { .. }
+        | Request::DeferredSend { .. }
+        | Request::AdvisorComposerInput { .. }
+        | Request::PersonComposerInput { .. }
+        | Request::VerifiedSend { .. }
+        | Request::DeferredAnswer { .. }
+        | Request::CompactToSend { .. }
+        | Request::SessionResume { .. }
+        | Request::WorktreeProgramStop { .. }
+        | Request::WorktreeProgramCleanup { .. }
+        | Request::TerminationOutcome { .. } => true,
+        _ => false,
+    }
+}
+
 /// Presentation gates only; never a native permission or a writer grant.
 fn submission_ready(snapshot: &Snapshot, request: &Request) -> bool {
-    if matches!(
-        request,
-        Request::NotificationControl { .. }
-            | Request::DesktopOwnershipObserve { .. }
-            | Request::CreationClone { .. }
-            | Request::CreationWorktree { .. }
-            | Request::CreationLaunch { .. }
-            | Request::TaskMessage { .. }
-            | Request::TaskMessageInputRelease { .. }
-            | Request::DeferredSend { .. }
-            | Request::AdvisorComposerInput { .. }
-            | Request::PersonComposerInput { .. }
-            | Request::VerifiedSend { .. }
-            | Request::DeferredAnswer { .. }
-            | Request::TeamPersonDecide { .. }
-            | Request::TeamPersonPlanPiece { .. }
-            | Request::TeamPersonAction { .. }
-            | Request::CompactToSend { .. }
-            | Request::SessionResume { .. }
-            | Request::TaskStartReconcile { .. }
-            | Request::WorktreeProgramStop { .. }
-            | Request::WorktreeProgramCleanup { .. }
-            | Request::TerminationOutcome { .. }
-    ) {
+    if has_native_owner(request) || matches!(request, Request::DesktopOwnershipObserve { .. }) {
         return false;
     }
     if !snapshot.connected || snapshot.epoch.is_none() {
@@ -966,29 +991,7 @@ fn lookup(
             _ => Err("frontend_receipt_unconfirmed"),
         };
     }
-    if matches!(
-        request,
-        Request::NotificationControl { .. }
-            | Request::CreationClone { .. }
-            | Request::CreationWorktree { .. }
-            | Request::CreationLaunch { .. }
-            | Request::TaskMessage { .. }
-            | Request::TaskMessageInputRelease { .. }
-            | Request::DeferredSend { .. }
-            | Request::AdvisorComposerInput { .. }
-            | Request::PersonComposerInput { .. }
-            | Request::VerifiedSend { .. }
-            | Request::DeferredAnswer { .. }
-            | Request::TeamPersonDecide { .. }
-            | Request::TeamPersonPlanPiece { .. }
-            | Request::TeamPersonAction { .. }
-            | Request::CompactToSend { .. }
-            | Request::SessionResume { .. }
-            | Request::TaskStartReconcile { .. }
-            | Request::WorktreeProgramStop { .. }
-            | Request::WorktreeProgramCleanup { .. }
-            | Request::TerminationOutcome { .. }
-    ) {
+    if has_native_owner(request) {
         return Err("frontend_receipt_unconfirmed");
     }
     let id = uuid::Uuid::new_v4().to_string();
@@ -1022,29 +1025,7 @@ fn lookup(
     lookup_receipt(request, &id, value)
 }
 fn lookup_receipt(request: &Request, id: &str, value: Value) -> Result<Receipt, &'static str> {
-    if matches!(
-        request,
-        Request::NotificationControl { .. }
-            | Request::CreationClone { .. }
-            | Request::CreationWorktree { .. }
-            | Request::CreationLaunch { .. }
-            | Request::TaskMessage { .. }
-            | Request::TaskMessageInputRelease { .. }
-            | Request::DeferredSend { .. }
-            | Request::AdvisorComposerInput { .. }
-            | Request::PersonComposerInput { .. }
-            | Request::VerifiedSend { .. }
-            | Request::DeferredAnswer { .. }
-            | Request::TeamPersonDecide { .. }
-            | Request::TeamPersonPlanPiece { .. }
-            | Request::TeamPersonAction { .. }
-            | Request::CompactToSend { .. }
-            | Request::SessionResume { .. }
-            | Request::TaskStartReconcile { .. }
-            | Request::WorktreeProgramStop { .. }
-            | Request::WorktreeProgramCleanup { .. }
-            | Request::TerminationOutcome { .. }
-    ) {
+    if has_native_owner(request) {
         return Err("frontend_receipt_unconfirmed");
     }
     if value["request_id"] != id || value["original_request_id"] != request.id() {
@@ -1120,31 +1101,12 @@ fn checked(request: &Request, mut value: Value, lookup: bool) -> Option<(Value, 
         value["pending"] = json!(!complete);
         return Some((value, complete));
     }
-    if matches!(
-        request,
-        Request::DesktopOwnership { .. }
-            | Request::ActivationWait { .. }
-            | Request::NotificationControl { .. }
-            | Request::CreationClone { .. }
-            | Request::CreationWorktree { .. }
-            | Request::CreationLaunch { .. }
-            | Request::TaskMessage { .. }
-            | Request::TaskMessageInputRelease { .. }
-            | Request::DeferredSend { .. }
-            | Request::AdvisorComposerInput { .. }
-            | Request::PersonComposerInput { .. }
-            | Request::VerifiedSend { .. }
-            | Request::DeferredAnswer { .. }
-            | Request::TeamPersonDecide { .. }
-            | Request::TeamPersonPlanPiece { .. }
-            | Request::TeamPersonAction { .. }
-            | Request::CompactToSend { .. }
-            | Request::SessionResume { .. }
-            | Request::TaskStartReconcile { .. }
-            | Request::WorktreeProgramStop { .. }
-            | Request::WorktreeProgramCleanup { .. }
-            | Request::TerminationOutcome { .. }
-    ) {
+    if has_native_owner(request)
+        || matches!(
+            request,
+            Request::DesktopOwnership { .. } | Request::ActivationWait { .. }
+        )
+    {
         // Their separate consumers validate different receipts and completion rules.
         return None;
     }
@@ -1216,6 +1178,13 @@ fn checked(request: &Request, mut value: Value, lookup: bool) -> Option<(Value, 
             }
             true
         }
+        #[cfg(feature = "bundled-workflows")]
+        Request::TaskMessage { .. }
+        | Request::TaskMessageInputRelease { .. }
+        | Request::TeamPersonDecide { .. }
+        | Request::TeamPersonPlanPiece { .. }
+        | Request::TeamPersonAction { .. }
+        | Request::TaskStartReconcile { .. } => return None,
         Request::DesktopOwnership { .. }
         | Request::DesktopOwnershipObserve { .. }
         | Request::ActivationWait { .. }
@@ -1224,19 +1193,13 @@ fn checked(request: &Request, mut value: Value, lookup: bool) -> Option<(Value, 
         | Request::CreationClone { .. }
         | Request::CreationWorktree { .. }
         | Request::CreationLaunch { .. }
-        | Request::TaskMessage { .. }
-        | Request::TaskMessageInputRelease { .. }
         | Request::DeferredSend { .. }
         | Request::AdvisorComposerInput { .. }
         | Request::PersonComposerInput { .. }
         | Request::VerifiedSend { .. }
         | Request::DeferredAnswer { .. }
-        | Request::TeamPersonDecide { .. }
-        | Request::TeamPersonPlanPiece { .. }
-        | Request::TeamPersonAction { .. }
         | Request::CompactToSend { .. }
         | Request::SessionResume { .. }
-        | Request::TaskStartReconcile { .. }
         | Request::WorktreeProgramStop { .. }
         | Request::WorktreeProgramCleanup { .. }
         | Request::TerminationOutcome { .. } => return None,
