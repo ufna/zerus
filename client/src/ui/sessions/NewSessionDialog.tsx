@@ -83,7 +83,7 @@ function Choice(props: {
   const show = () => { setActive(props.selected); props.onOpen(true); };
   const pick = (key: string | undefined) => {
     props.onOpen(false);
-    button.focus();
+    button.focus({ preventScroll: true });
     // Committing the current item also records an explicit Destination choice.
     if (key !== undefined) props.onPick(key);
   };
@@ -112,18 +112,41 @@ function Choice(props: {
   createEffect(() => {
     if (!props.open) return;
     const away = (e: PointerEvent) => { if (!root.contains(e.target as Node)) props.onOpen(false); };
+    const body = root.closest(".ns-body");
+    const list = root.querySelector<HTMLElement>(".ns-choice-list");
+    const place = () => {
+      if (!body || !list) return;
+      const bounds = body.getBoundingClientRect(), field = button.getBoundingClientRect();
+      const above = field.top - bounds.top, below = bounds.bottom - field.bottom;
+      list.classList.toggle("above", above > below && below < 284);
+      list.style.maxHeight = Math.max(0, Math.min(280, Math.max(above, below) - 4)) + "px";
+    };
+    place();
+    window.addEventListener("resize", place);
+    body?.addEventListener("scroll", place);
     document.addEventListener("pointerdown", away, true);
-    onCleanup(() => document.removeEventListener("pointerdown", away, true));
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("resize", place);
+      body?.removeEventListener("scroll", place);
+    });
   });
   createEffect(() => {
     const key = active();
     if (!props.open || key === undefined) return;
-    root.querySelector(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
+    // Keep keyboard navigation inside the choice list. scrollIntoView
+    // also scrolls the form and can move the button out from under the pointer.
+    const option = root.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+    const list = option?.parentElement;
+    if (!option || !list) return;
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
   });
   const optionId = (key: string) => `${props.id}-o-${props.keys.indexOf(key)}`;
   return (
     <div class={`ns-choice ${props.class ?? ""}`} ref={root}>
-      <button type="button" ref={button} class="field ns-choice-btn" role="combobox" aria-label={props.label} aria-haspopup="listbox"
+      <button type="button" id={props.id} ref={button} class="field ns-choice-btn" role="combobox" aria-label={props.label} aria-haspopup="listbox"
         aria-expanded={props.open} aria-controls={`${props.id}-list`} disabled={props.disabled} data-initial={props.initial || undefined}
         aria-activedescendant={props.open && active() !== undefined ? optionId(active()!) : undefined}
         title={props.selected !== undefined ? props.tip?.(props.selected) : undefined}
@@ -148,7 +171,7 @@ function Choice(props: {
   );
 }
 
-function NewSessionForm(props: { s: () => NewSessionState; popup: () => string | undefined; setPopup(popup: string | undefined): void; confirm: ReturnType<typeof createConfirm> }) {
+export function NewSessionForm(props: { s: () => NewSessionState; popup: () => string | undefined; setPopup(popup: string | undefined): void; confirm: ReturnType<typeof createConfirm> }) {
   const s = props.s;
   const form = () => s().form;
   // Until the core's first answer: nothing is locked, nothing can start.
@@ -180,6 +203,12 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
       ? tr("Automatic export to “%1”", forum.title)
       : tr("Follow settings (no automatic export)");
   };
+  const chatOptions = createMemo(() => [
+    { value: "inherit", label: inheritedChat() },
+    { value: "private", label: tr("Only you — private topic with @%1", chat()?.bot ?? "") },
+    { value: "off", label: tr("Do not export this session") },
+  ]);
+  const chatMode = () => route()?.mode ?? "inherit";
   const computer = () => s().computers[s().computer];
   const folder = () => s().folders[s().folder];
   const online = () => computer()?.online ?? false;
@@ -331,48 +360,31 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
           <label for="ns-project">{tr("Target")}</label>
           <div class="ns-target">
             <Choice id="ns-project" label={tr("Project")} keys={projectKeys()} selected={projectSelected()} disabled={!fields()}
-              open={opened("project")} onOpen={toggle("project")} option={projectOption} class="ns-project" initial
+              open={opened("project")} onOpen={toggle("project")} option={projectOption} tip={key => projectOf(key)?.name} class="ns-project" initial
               onPick={(key) => act.chooseProject(s().projects.findIndex((row) => projectKey(row) === key))} />
             <button type="button" class="icon-btn ns-manage" data-keys="button" data-tip={tr("Manage this project's folders")} aria-label={tr("Manage this project's folders")} disabled={!fields()}
               onClick={() => act.manageFolders()}><Icon name="settings" size={18} /></button>
             <Choice id="ns-computer" label={tr("Computer")} keys={computerKeys()} selected={computerSelected()} disabled={!fields()}
-              open={opened("computer")} onOpen={toggle("computer")} option={computerOption} class="ns-computer"
+              open={opened("computer")} onOpen={toggle("computer")} option={computerOption} tip={key => computerOf(key)?.label} class="ns-computer"
               onPick={(key) => act.chooseComputer(s().computers.findIndex((row) => computerKey(row) === key))} />
           </div>
         </div>
-        <Show when={chat()}>{messenger =>
-          <div class="form-row">
-            <label for="ns-external-chat">{messenger().label}</label>
-            <Dropdown id="ns-external-chat" class="field" data-keys="select" aria-label={tr("External Chat")}
-              disabled={!editable()} value={route()?.mode ?? "inherit"}
-              options={[
-                { value: "inherit", label: inheritedChat() },
-                { value: "private", label: tr("Only you — private topic with @%1", messenger().bot) },
-                { value: "off", label: tr("Do not export this session") },
-              ]}
-              onChange={mode => setRoute(mode === "private"
-                ? { mode, provider: messenger().provider, account: messenger().account }
-                : mode === "off" ? { mode } : undefined)} />
-          </div>}
-        </Show>
-        <Show when={s().newProjectRow}>
-          <div class="form-row">
-            <label for="ns-new-project" classList={{ "ns-reserved": !s().newProjectVisible }}>{tr("New project")}</label>
-            <Show when={s().newProjectVisible} fallback={<span class="ns-reserved-field" />}>
-              <TextInput id="ns-new-project" class="field" data-keys="text" maxLength={80} placeholder={tr("Project name")} value={s().newProjectName} disabled={!fields()}
-                onInput={(e) => act.setNewProjectName(e.currentTarget.value)} />
-            </Show>
-          </div>
-        </Show>
         <div class="form-row">
           <label>{tr("Source")}</label>
-          <div class="ns-seg" role="group" aria-label={tr("Source")}>
-            <button type="button" class="ns-segbtn" data-keys="button" classList={{ on: !s().repository }} aria-pressed={!s().repository} disabled={!fields()} onClick={() => act.setSource(false)}>
-              <Icon name="folder" size={14} />{tr("Working folder")}
-            </button>
-            <button type="button" class="ns-segbtn" data-keys="button" classList={{ on: s().repository }} aria-pressed={s().repository} disabled={!fields()} onClick={() => act.setSource(true)}>
-              <Icon name="git-branch" size={14} />{tr("Git repository")}
-            </button>
+          <div class="row ns-source">
+            <div class="ns-seg" role="group" aria-label={tr("Source")}>
+              <button type="button" class="ns-segbtn" data-keys="button" classList={{ on: !s().repository }} aria-pressed={!s().repository} disabled={!fields()} onClick={() => act.setSource(false)}>
+                <Icon name="folder" size={14} />{tr("Working folder")}
+              </button>
+              <button type="button" class="ns-segbtn" data-keys="button" classList={{ on: s().repository }} aria-pressed={s().repository} disabled={!fields()} onClick={() => act.setSource(true)}>
+                <Icon name="git-branch" size={14} />{tr("Git repository")}
+              </button>
+            </div>
+            <Show when={s().newProjectVisible}>
+              <TextInput id="ns-new-project" aria-label={tr("New project")} class="field grow" data-keys="text" maxLength={80}
+                placeholder={tr("Project name")} value={s().newProjectName} disabled={!fields()}
+                onInput={(e) => act.setNewProjectName(e.currentTarget.value)} />
+            </Show>
           </div>
         </div>
         <Show when={!s().repository} fallback={
@@ -383,7 +395,7 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
                 title={tr("An SSH or HTTPS repository URL, on GitHub or another Git server.")} value={s().url} disabled={!fields() || !online()}
                 onInput={(e) => act.setUrl(e.currentTarget.value)} />
             </div>
-            <div class="form-row top">
+            <div class="form-row ns-location">
               <label for="ns-destination">{tr("Clone to")}</label>
               <div class="ns-src-detail">
                 <div class="row">
@@ -405,10 +417,10 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
               <button type="button" id="ns-browse" class="btn" data-keys="button" disabled={!(form()?.browse_enabled ?? false)} onClick={browse}>{tr("Browse…")}</button>
             </div>
           </div>
-          <div class="form-row top">
+          <div class="form-row ns-location">
             <span />
             <div class="ns-src-detail">
-              <div class="mono ns-path ell" title={s().folderPath} style={{ visibility: s().folderPath ? "visible" : "hidden" }}>{s().folderPath || " "}</div>
+              <div class="mono ns-path ell" title={s().folderPath}>{s().folderPath}</div>
               <div class="ns-preview" classList={{ warn: !!form()?.outside_project }} title={form()?.preview ? trText(form()!.preview!) : undefined}>{form()?.preview ? trText(form()!.preview!) : ""}</div>
             </div>
           </div>
@@ -448,38 +460,54 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
                   </div>
                 </Show>
               </div>
+              <Show when={chat()}>{messenger =>
+                <div class="row ns-chat">
+                  <label for="ns-external-chat">{messenger().label}</label>
+                  <Dropdown id="ns-external-chat" class="field grow" data-keys="select" aria-label={tr("External Chat")}
+                    disabled={!editable()} value={chatMode()} options={chatOptions()}
+                    title={chatOptions().find(option => option.value === chatMode())?.label}
+                    onChange={mode => setRoute(mode === "private"
+                      ? { mode, provider: messenger().provider, account: messenger().account }
+                      : mode === "off" ? { mode } : undefined)} />
+                </div>}
+              </Show>
             </div>
-            <div class="mono ns-wt-target" title={form()?.worktree_tooltip ? trText(form()!.worktree_tooltip!) : undefined}>{form()?.worktree_target ?? ""}</div>
+            <div class="mono ns-wt-target ell"
+              title={[form()?.worktree_target, form()?.worktree_tooltip && trText(form()!.worktree_tooltip!)].filter(Boolean).join("\n")}>
+              {form()?.worktree_target ?? ""}
+            </div>
           </div>
         </div>
 
         <LaunchAccounts state={s} filter={accounts} enabled={editable()}
           open={opened("agents")} toggle={toggle("agents")} choose={act.chooseAccount}
           submit={() => formEl.requestSubmit()} refresh={act.refreshAccounts}>
-          <Show when={s().accountNotices || s().priorityHint || s().service.visible}>
-            <div class="row ns-notices" classList={{ "has-warning": s().accountNotices === "agent-change" }}>
-              <Show when={s().priorityHint}>
-                <span class="ns-status">{s().priorityHint}</span>
-                <Show when={s().agentChange}><div class="priority-warn agent-change-note" role="note"><Icon name="triangle-alert" size={15} />{s().agentChange}</div></Show>
-                <Show when={s().manualPriority}><button type="button" class="btn small" disabled={!fields()} onClick={() => act.resetAccount()}>{tr("Return to automatic")}</button></Show>
-              </Show>
-              <Show when={s().service.visible}>
-                <span class="grow ns-status">{s().service.reason}</span>
-                <Show when={s().service.offer}>
-                  <button type="button" class="btn small" data-keys="button" title={s().service.tooltip} disabled={!s().service.enabled} onClick={() => act.startOpenCode()}>{s().service.text}</button>
+          <div class="ns-feedback">
+            <Show when={s().priorityHint || s().service.visible}>
+              <div class="row ns-notices">
+                <Show when={s().priorityHint}>
+                  <span class="ns-status">{s().priorityHint}</span>
+                  <Show when={s().agentChange}><div class="priority-warn agent-change-note" role="note"><Icon name="triangle-alert" size={15} />{s().agentChange}</div></Show>
+                  <Show when={s().manualPriority}><button type="button" class="btn small" disabled={!fields()} onClick={() => act.resetAccount()}>{tr("Return to automatic")}</button></Show>
                 </Show>
-              </Show>
-            </div>
-          </Show>
-          <Show when={s().accountStatus || s().hiddenAgents}>
-            <div class="row ns-acc-status">
-              <span class="grow ns-status">{s().accountStatus}</span>
-              <Show when={s().hiddenAgents}>
-                <button type="button" class="btn small" disabled={!fields()} onClick={() => act.showHiddenAgents()}
-                  title={tr("Show hidden agents in this dialog only")}>{tr("Show hidden agents")}</button>
-              </Show>
-            </div>
-          </Show>
+                <Show when={s().service.visible}>
+                  <span class="grow ns-status">{s().service.reason}</span>
+                  <Show when={s().service.offer}>
+                    <button type="button" class="btn small" data-keys="button" title={s().service.tooltip} disabled={!s().service.enabled} onClick={() => act.startOpenCode()}>{s().service.text}</button>
+                  </Show>
+                </Show>
+              </div>
+            </Show>
+            <Show when={s().accountStatus || s().hiddenAgents}>
+              <div class="row ns-acc-status">
+                <span class="grow ns-status">{s().accountStatus}</span>
+                <Show when={s().hiddenAgents}>
+                  <button type="button" class="btn small" disabled={!fields()} onClick={() => act.showHiddenAgents()}
+                    title={tr("Show hidden agents in this dialog only")}>{tr("Show hidden agents")}</button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         </LaunchAccounts>
 
         <div class="form-row">
@@ -487,10 +515,7 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
           <TextInput id="ns-name" class="field mono" data-keys="text" value={s().name} disabled={!fields()} aria-invalid={!!form()?.name_problem}
             aria-describedby={form()?.name_problem ? "ns-name-problem" : undefined} onInput={(e) => act.setName(e.currentTarget.value)} />
         </div>
-        <Show when={form()?.name_problem}>
-          <div class="form-row"><span /><span id="ns-name-problem" class="ns-status">{form()?.name_problem ? trText(form()!.name_problem!) : ""}</span></div>
-        </Show>
-        <div class="ns-model-slot" classList={{ "has-models": accounts.counts().has("codex") || accounts.counts().has("opencode") }}>
+        <div class="ns-model-slot" data-effort={tr("Effort")} classList={{ "has-models": accounts.counts().has("codex") || accounts.counts().has("opencode") }}>
           <Show when={s().agent === "codex" && s().optionsLoading}>
             <div class="form-row ns-model-pair" role="status">
               <span class="ns-status">{tr("Model")}</span>
@@ -498,7 +523,7 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
             </div>
           </Show>
           <LaunchOptions state={s} disabled={!fields()} onChange={act.setLaunchOptions} />
-          <Show when={s().optionsError}><div class="form-row"><span/><span class="hint" role="status">{s().optionsError}</span></div></Show>
+          <Show when={s().optionsError}><div class="form-row"><span/><span class="hint ns-options-error" role="status">{s().optionsError}</span></div></Show>
           <Show when={s().modelVisible || s().effortVisible}>
             <div class="form-row ns-model-pair">
               <Show when={s().modelVisible}>
@@ -518,15 +543,20 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
           </Show>
         </div>
       </div>
-      {/* The error line, on its own line between the form and the buttons (264-265). */}
-      <div class="ns-error" role="status">{s().error}</div>
-      <div class="dlg-foot">
-        <LaunchAdvanced state={s} disabled={!editable()} onChange={act.setLaunchOptions}
-          setTerminal={act.setOpenTerminal} open={opened("advanced")} toggle={toggle("advanced")} />
-        <span class="spacer" />
+      <div class="row ns-messages">
+        <div class="grow ns-error" role="status">
+          <Show when={form()?.name_problem}>{problem =>
+            <div id="ns-name-problem">{trText(problem())}</div>}
+          </Show>
+          {s().error}
+        </div>
         <Show when={s().noMachine}>
           <button type="button" class="btn" onClick={() => act.openMachines()}>{tr("Open Machines")}</button>
         </Show>
+      </div>
+      <div class="dlg-foot">
+        <LaunchAdvanced state={s} disabled={!editable()} onChange={act.setLaunchOptions}
+          setTerminal={act.setOpenTerminal} open={opened("advanced")} toggle={toggle("advanced")} />
         <button type="button" class="btn" disabled={!(form()?.cancel_enabled ?? true)} onClick={() => closeNewSession()}>{tr("Cancel")}</button>
         <button type="submit" class="btn primary ns-start" disabled={!canStart()}>{form() ? trText(form()!.start_text) : tr("Start session")}</button>
       </div>
