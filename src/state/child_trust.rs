@@ -1,7 +1,7 @@
 //! Startup delegation is owned by one original detached launch. A saved
 //! parent link, later adoption or pending question never starts this code.
-use super::{launch_identity, native_identity, questions, session_id, storage, string};
-use crate::{approval_log, config::Config, desktop::teams::confirm};
+use super::{launch_identity, native_identity, questions, session_id, startup_trust, storage, string};
+use crate::{approval_log, config::Config};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -161,12 +161,21 @@ impl Startup<'_> {
             return;
         }
         let all = self.policy.mode == Mode::All;
-        let Ok((hooks, write)) = confirm::child_hooks(&self.home, Path::new(l.folder), all) else {
-            return;
-        };
-        if hooks.as_array().is_none_or(|v| v.is_empty()) {
+        if super::install_codex_hooks(&self.home, "codex").is_err() {
             return;
         }
+        let folder = Path::new(l.folder);
+        let prepared = if all {
+            startup_trust::hooks::prepare_commands(&self.home, folder)
+        } else {
+            // Trusted startup covers only installed Zerus account hooks.
+            startup_trust::hooks::prepare(&self.home, folder, |_| Ok(false))
+        };
+        let Ok(prepared) = prepared else { return };
+        if prepared.grant().is_empty() {
+            return;
+        }
+        let hooks = startup_trust::hooks::grant_json(prepared.grant());
         let run = l.allocation.run();
         let hash = format!(
             "{:x}",
@@ -181,7 +190,7 @@ impl Startup<'_> {
             "question_hash":hash,"run_id":run,"conversation_id":"","can_answer":false,
             "hooks":hooks,"questions":[{"id":"hooks_trust","header":"Hook trust",
             "question":prompt,"body":l.folder,"options":[]}]});
-        self.audit(&question, l.folder, true, |_| write() == Ok(true));
+        self.audit(&question, l.folder, true, |_| prepared.write() == Ok(true));
     }
 
     fn matches(&self, record: &Value) -> bool {
@@ -279,7 +288,16 @@ impl Startup<'_> {
                 l.agent != "claude" || root == l.folder || linked_to(l.folder, root).is_some()
             };
             let scope = || {
-                confirm::child_folder(q, l.agent, l.folder, run, self.policy.mode == Mode::All)
+                if q["can_answer"] != true
+                    || q["run_id"] != run
+                    || native_identity(q, "conversation_id") != Some("")
+                {
+                    return None;
+                }
+                // Only Trust everything can cover a disclosed Git root.
+                let repository_ok =
+                    self.policy.mode == Mode::All && matches!(l.agent, "codex" | "claude");
+                startup_trust::checked_folder(q, l.agent, l.folder, repository_ok)
                     .ok()
                     .filter(|root| linked(root))
                     .and_then(|path| Folder::pick(Path::new(&path)))

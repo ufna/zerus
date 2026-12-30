@@ -36,9 +36,11 @@ result intake from the authority to launch, deliver or interrupt.
 
 The [offline trust trial](extension-provider-lab.md) exercises two different
 schedulers with one decision per installation, a shared synthetic authority,
-and explicit results. Remote execution and the full qualification below
-remain open. No new live API, standing permission or native
-executable is authorized here. A process running with the user's OS rights
+and explicit results. The [source operator](provider-sessions.md) can
+start ordinary workers and send messages across computers with separate
+authorization. Distributed admission and the full qualification below
+remain open. This procedure grants no live access by itself.
+A process running with the user's OS rights
 could act outside the host. A private channel alone cannot confine it.
 
 * Negotiate each operation by major and minimum minor version. Issue opaque
@@ -104,6 +106,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 git archive HEAD -- . ':(top,exclude)src/teams' ':(top,exclude)src/desktop/teams' \
+  ':(top,exclude)src/approval_log/team.rs' ':(top,exclude)src/approval_log/team' \
   ':(top,exclude)extensions/tasks/cli' ':(top,exclude)extensions/agent-teams' \
   | tar -xf - -C "$scratch"
 (
@@ -113,6 +116,7 @@ git archive HEAD -- . ':(top,exclude)src/teams' ':(top,exclude)src/desktop/teams
 )
 core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"
 python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
+(cd tests && HGS_TEST_BIN="$core" python3 -B -m unittest test_child_startup.ChildStartup)
 for cli in "$core" "$HOME/.local/bin/hgs"; do
   python3 -B scripts/extensions/teams_benchmark.py --hgs "$cli" \
     --desktop "$HOME/.local/bin/hgs-tray" > "$scratch/$(basename "$cli").json"
@@ -122,12 +126,34 @@ cmp "$scratch/hgs-core-qualification.json" "$scratch/hgs.json"
 ```
 
 The CLI test checks command discovery, forwarding refusals, service startup,
-replication, the watch handshake and package validation. The trace compares
+replication, the watch handshake and package validation. The isolated child
+suite exercises the ordinary delegated folder and hook policy and its audit
+without the team service. The trace compares
 two packages with different return paths. The UI test bundles the actual
 provider surface separately and checks its emitted imports, selection and
 command recovery. The shipping desktop still links Tasks and Teams. These
 checks do not qualify an unattended worker, replace the desktop background
 service or remove the built-in products from a distribution.
+
+## Native session operator
+
+The [source SDK](provider-sessions.md) connects independent packages to ordinary
+sessions. Run the operator tests and real CLI fixtures before a live test.
+The tests use disposable state and scripted agents. They do not prove model
+compatibility. Never point the reduced CLI at a real user profile.
+
+```bash
+python3 -B -m unittest scripts.extensions.provider_lab.test_session_host
+ZERUS_TEST_BWRAP=1 HGS_TEST_BIN="$HOME/.local/bin/hgs" python3 -B tests/test_provider_session_host.py
+```
+
+In the live test freeze the CLI, desktop, operator and approved modules.
+Use separate, newly created folders and explicit accounts. Record start,
+native delivery and authenticated result independently. Stop a controller,
+reopen it and reconcile the same IDs. Revoke one program, verify that each
+owner has closed its inbox and remove its executable. Require another
+program to finish work across that removal. Do not copy prompts, control
+keys or result tickets into public reports.
 
 ## Independent provider test
 

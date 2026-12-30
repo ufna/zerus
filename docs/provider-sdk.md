@@ -7,12 +7,13 @@ or other checkpoint. Keep the directory below 16 MiB and 128 entries.
 No network, shell, credentials, subprocesses, symlinks or external files.
 Workers can be replaced at every call. Return a JSON object in five seconds.
 Activation, migrations and calls are serialized. Code must be trusted.
-This is a developer experiment. Agent operations here use fixture identities.
-For managed Codex and Claude workers the trusted operator can bridge
-[native results](provider-results.md) into receipts. Keep owner keys and
-worker identity outside the guest. The process API has no native send grant.
+This is a developer experiment. The simulator below uses fixture identities.
+For ordinary Codex and Claude sessions use the separate
+[session/1 operator](provider-sessions.md) and implement `native_step`.
+That contract has four calls, unsigned 32-bit results and a single operator
+approval per installation. Keep owner keys and worker identity outside the guest.
 
-## Scheduling
+## Simulator scheduling
 
 Implement `step(path, call)`. Keep state and scheduling rules in your package.
 Return a small report of your choice. Up to four calls including at most

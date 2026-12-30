@@ -68,7 +68,11 @@ stores to the same host renderer. Its commands bind activation, surface,
 selection, exact view and revision. Code running in this trial has no
 native effect port from the UI. The [owner inbox](provider-results.md)
 can receive a result without an agent acting as a waiter. A separate
-operator still holds admission authority for launch and dispatch.
+operator still holds admission authority for launch and dispatch. The
+[session/1 experiment](provider-sessions.md) uses that boundary to test
+two process modules through ordinary launches and guarded sends. A module
+defines the prompt, owns its tasks and interprets the number it receives.
+The host must never parse a role, stage, attempt or package-specific ID.
 
 ## Ownership today
 

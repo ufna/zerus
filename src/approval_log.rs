@@ -17,9 +17,13 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
-mod team;
+mod startup;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use team::{begin_child, begin_team, TeamKind};
+pub(crate) use startup::begin_child;
+#[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos", test)))]
+mod team;
+#[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
+pub(crate) use team::{begin_team, TeamKind};
 
 const MAX_INPUT: u64 = 128 * 1024;
 const PAGE: usize = 50;
@@ -219,9 +223,8 @@ fn reserve(
     for key in ["question_id", "question_hash", "run_id"] {
         string(question, key, 1024)?;
     }
-    // One reading of the question's conversation (zerus-63rru.60). A team
-    // startup card or launch brief has none yet, null or "" alike; every other reservation,
-    // the ordinary admission's always, needs a conversation string.
+    // A startup card or launch brief may lack a conversation (null or "").
+    // Ordinary tool approvals always require a conversation string.
     let conversation = crate::state::native_identity(question, "conversation_id");
     if !(empty_conversation && conversation == Some("")) {
         string(question, "conversation_id", 1024)?;
@@ -461,7 +464,7 @@ pub fn dispatch(config: &Config, target: &str, args: &[String], dry: bool) -> Re
 #[cfg(all(test, unix))]
 pub(crate) mod lock_tests;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn the_journal_list_and_detail_carry_the_recorded_scope() {
     // zerus-63rru.66 round 2: the scope the row recorded reaches the person
@@ -507,7 +510,7 @@ fn the_journal_list_and_detail_carry_the_recorded_scope() {
     assert_eq!(entries.iter().find(|e| e["prompt"] == "Trust this folder?").unwrap()["scope"], "/work/repository");
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn a_codex_repository_card_admitted_by_the_policy_is_admitted_by_the_team_audit() {
     // zerus-63rru.66 round 2: the audit admission takes the same Codex

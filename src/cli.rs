@@ -58,11 +58,11 @@ macro_rules! workflow_help {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-macro_rules! child_project_help {
-    () => { "       child-project-v1\n" };
+macro_rules! child_launch_help {
+    () => { "       child-project-v1\n       child-startup-trust-v1\n" };
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-macro_rules! child_project_help {
+macro_rules! child_launch_help {
     () => { "" };
 }
 
@@ -315,8 +315,7 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        session-parent-v1
        session-parent-project-v1
        launch-parent-v1
-"#, child_project_help!(), workflow_help!(r#"       child-startup-trust-v1
-"#), r#"       claimed-parent-v1
+"#, child_launch_help!(), r#"       claimed-parent-v1
        hgs [@host] dirs [--hidden] [path]   directories as JSON (default: home)
        hgs [@host] dirs --create <path> [--request-id UUID]   create one folder (existing parent)
        hgs [@host] path-info --path <path>   whether a path exists, its kind and size (JSON schema 1); reads no content
@@ -5097,7 +5096,7 @@ pub(crate) fn launch(
     // runs under `--run` as well: the host starts every root process as a new
     // process group, which ignores Ctrl+C together with everything it starts,
     // and only the supervisor turns Ctrl+C back on for its child (spec D11).
-    #[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let child_candidate = options.new_only && !experimental && !auto && options.model_server.is_none()
         && matches!(command, "codex" | "claude" | "kimi")
         && options.extra.len() <= 1 && options.extra.iter().all(|arg| !arg.starts_with('-'));
@@ -5217,7 +5216,7 @@ pub(crate) fn launch(
         return Ok(terminal().launch(&spec)?.code);
     }
     if options.detached {
-        #[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let startup = allocation.as_ref().filter(|_| child_candidate && !parent.is_empty()).and_then(|allocation| {
             state::child_trust::Launch {
                 config, agent: &command_name, account: options.account.as_deref().unwrap_or(""),
@@ -5246,7 +5245,7 @@ pub(crate) fn launch(
                     eprintln!("hgs: cannot record launch {id}: {error}");
                 }
             }
-            #[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(startup) = startup { startup.started(); }
             println!("hgs: started {session}");
         }

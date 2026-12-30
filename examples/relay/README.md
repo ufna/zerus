@@ -7,6 +7,31 @@ Relay owns jobs, dependency edits, assignment, review codes, its build
 barrier and SQLite. [Tide](../../scripts/extensions/provider_lab/tide.py)
 owns two probes, JSON and a different action named `next`.
 
+## Worker instructions and results
+
+Both modules expose `native_step(path, call)` for the
+[session contract](../../docs/provider-sdk.md). The module writes the exact
+instruction into its checkpoint before dispatch. The host supplies the
+return route and delivers the worker's unsigned integer unchanged. Unknown
+delivery or a confirmed send with no answer keeps the original request
+pending. If its receipt disappears after dispatch was reserved, the module
+stops for investigation. Use separate checkpoints for the simulator's
+`step` and the session contract.
+
+Relay asks the lead to count the integers from 1 through 30. Two workers
+alternate computing squares. The reviewer sees each worker's actual answer
+and returns 1 for a match or 2 for a correction. For job 20 Relay deliberately
+asks for one extra unit on the first pass. The reviewer should flag 401
+with code 2 and accept 400 with code 1 on the next pass. After job 15 the lead
+checks the sum of all 30 squares. That arithmetic exercise stands in for
+a build. Relay checks every answer, including the review decisions, and
+keeps the original integers in SQLite. A complete run without interruptions
+uses four starts and 64 sends.
+
+Tide checks two synthetic gauge readings. It asks for `173 + 98` and
+`90 - 90`, saves the answers in JSON and counts correct readings as healthy.
+Neither probe asks a worker to inspect the computer.
+
 ## Reproduce from a trusted checkout
 
 Run from the repository root with Python 3.9 or newer. Isolation uses
@@ -95,6 +120,6 @@ An unresolved command blocks fresh actions and version changes. Display
 offers expire after ten minutes. The gateway retains up to 64 open
 offers and 256 settled receipts in addition to unresolved commands.
 
-This trial does not give a process control of live agents. See the
+The offline workload and display trials above use no live agents. See the
 [qualification criteria](../../docs/extension-provider-qualification.md)
 for the remaining admission, worker identity and product tests.

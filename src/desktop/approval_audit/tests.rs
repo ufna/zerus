@@ -5,7 +5,7 @@ struct Fixture {
     reader: Reader,
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn the_desktop_list_and_detail_carry_the_recorded_scope() {
     // zerus-63rru.66 round 3: a production-written trust row, read through

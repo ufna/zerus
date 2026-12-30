@@ -1,5 +1,8 @@
 # One trust decision for an extension
 
+This page describes the simulation. The [session/1 operator](provider-sessions.md)
+can use ordinary managed sessions with a separately approved installation.
+
 The target interaction is **Trust and enable**. Show who published the
 extension, what it can do, which project, accounts and computers it can
 affect, and when its permission ends. Use a short description and sensible

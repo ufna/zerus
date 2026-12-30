@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -42,10 +43,14 @@ def qualify(hgs, root):
         return p.stdout
 
     help_text = run("--help")
-    for marker in ("hgs task ", "hgs team ", "hgs desktop ", "desktop-v1", "child-startup-trust-v1"):
+    for marker in ("hgs task ", "hgs team ", "hgs desktop ", "desktop-v1"):
         check(marker not in help_text, f"advertised {marker}")
     for marker in ("launch-parent-v1", "claimed-parent-v1", "watch-v1", "hgs extension"):
         check(marker in help_text, f"lost {marker}")
+    capabilities = {line.strip() for line in help_text.splitlines()}
+    for marker in ("child-project-v1", "child-startup-trust-v1"):
+        check((marker in capabilities) == (sys.platform in ("linux", "darwin")),
+              f"wrong child launch support for {marker}")
     guide = run("guide")
     for topic in ("tasks", "team", "team-planning", "advisor"):
         check(f"hgs guide {topic}" not in guide, f"advertised {topic}")

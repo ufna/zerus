@@ -12,7 +12,8 @@ BUILD = 15
 PAGE = 10
 
 # Lifecycle of an effect
-# prepared = full intent committed, with no known delivery
+# prepared = full intent committed, ready for a receipt check
+# issued = reserved for dispatch, only receipt checks allowed from here
 # active = delivery confirmed, waiting for the worker's explicit result
 # done, cancelled and refused = terminal receipts kept across upgrades
 _SCHEMA = (
@@ -24,7 +25,7 @@ _SCHEMA = (
          seq INTEGER PRIMARY KEY, role TEXT, job INTEGER, phase TEXT,
          body TEXT, state TEXT, result INTEGER)""",
     """CREATE UNIQUE INDEX one_per_role ON effects(role)
-       WHERE state IN ('prepared', 'active')""",
+       WHERE state IN ('prepared', 'issued', 'active')""",
     "CREATE TABLE commands(request TEXT PRIMARY KEY, body TEXT, status TEXT)",
     "PRAGMA user_version=1",
 )
@@ -117,21 +118,46 @@ def _choose(db):
     return None
 
 
-def _prepare(db, choice):
+def _assignment(db, n, phase):
+    """Return the worker instruction, expected integer and scheduler decision."""
+    if phase == "plan":
+        return f"Count the integers from 1 through {COUNT} inclusive.", COUNT, 1
+    if phase == "build":
+        total = sum(k * k for k in range(1, COUNT + 1))
+        return (f"Compute the sum of the squares of all integers from 1 through {COUNT} "
+                "inclusive.", total, 1)
+    if phase == "implement":
+        # Deliberately submit one incorrect square for independent review.
+        if n == 20 and not db.execute("SELECT revised FROM jobs WHERE n = ?", (n,)).fetchone()[0]:
+            return f"Compute {n} squared plus 1.", n * n + 1, 1
+        return f"Compute {n} squared.", n * n, 1
+    candidate = db.execute(
+        """SELECT result FROM effects WHERE job = ? AND phase = 'implement' AND state = 'done'
+           ORDER BY seq DESC LIMIT 1""", (n,)
+    ).fetchone()[0]
+    decision = 1 if candidate == n * n else 2
+    return (f"Check whether {candidate} equals {n} squared. Return 1 if equal or 2 if unequal.",
+            decision, decision)
+
+
+def _prepare(db, choice, native):
     member, n, phase = choice
     role = member["role"]
     seq = db.execute("SELECT coalesce(max(seq), 0) + 1 FROM effects").fetchone()[0]
-    rid = "relay.%d" % seq
+    rid = ("relay.native." if native else "relay.") + str(seq)
     if phase == "start":
         body = {"op": "start", "id": rid, "target": member["target"]}
     else:
         attempt = db.execute(
             "SELECT count(*) + 1 FROM effects WHERE job = ? AND phase = ?", (n, phase)
         ).fetchone()[0]
-        body = {
-            "op": "send", "id": rid, "session": member["session"],
-            "text": "Relay job=%02d phase=%s role=%s attempt=%d" % (n, phase, role, attempt),
-        }
+        if native:
+            task, _, _ = _assignment(db, n, phase)
+            text = (f"Relay job {n}, {phase} attempt {attempt} as {role}. This request only. "
+                    f"{task} Return one integer. Use mental arithmetic. Do not inspect or edit files.")
+        else:
+            text = "Relay job=%02d phase=%s role=%s attempt=%d" % (n, phase, role, attempt)
+        body = {"op": "send", "id": rid, "session": member["session"], "text": text}
         db.execute("UPDATE jobs SET phase = ? WHERE n = ?", (phase, n))
     db.execute(
         "INSERT INTO effects VALUES(?, ?, ?, ?, ?, 'prepared', NULL)",
@@ -161,9 +187,10 @@ def _advance(db, effect, result):
     db.execute("UPDATE jobs SET phase = ? WHERE n = ?", (next_phase, n))
 
 
-def _record(db, effect, reply):
+def _record(db, effect, reply, native):
     status = reply.get("status")
     role = effect["role"]
+    result = None
     if status == "refused":
         state = "refused"
         _block(db, "Request refused for " + role)
@@ -178,24 +205,38 @@ def _record(db, effect, reply):
         state = "cancelled"
     elif reply.get("result") is not None:
         state = "done"
-        _advance(db, effect, reply["result"])
+        value = reply["result"]
+        if type(value) is not int or not 0 <= value <= 0xffffffff:
+            _block(db, "Invalid integer result for " + role)
+        elif native:
+            result = value
+            _, expected, decision = _assignment(db, effect["job"], effect["phase"])
+            if result != expected:
+                _block(db, f"Job {effect['job']:02d} {effect['phase']} returned {result}, expected {expected}")
+            else:
+                _advance(db, effect, decision)
+        else:
+            result = value
+            _advance(db, effect, result)
     else:
         state = "active"
     if state != effect["state"]:
         db.execute("UPDATE effects SET state = ?, result = ? WHERE seq = ?",
-                   (state, reply.get("result"), effect["seq"]))
+                   (state, result, effect["seq"]))
         _touch(db)
 
 
-def _resolve(db, call, effect):
+def _resolve(db, call, effect, native):
     body = json.loads(effect["body"])
     reply = call({"op": "receipt", "request": body})
     if reply.get("status") == "absent":
-        if effect["state"] == "active":
-            _block(db, "Missing receipt for a confirmed send")
+        if effect["state"] != "prepared":
+            _block(db, "Missing receipt after dispatch reservation")
             return
+        db.execute("UPDATE effects SET state = 'issued' WHERE seq = ?", (effect["seq"],))
+        db.commit()  # A lost return must never make this request eligible for another send.
         reply = call(body)
-    _record(db, effect, reply)
+    _record(db, effect, reply, native)
 
 
 def _report(db):
@@ -213,12 +254,25 @@ def _report(db):
 
 
 def step(path, call):
+    """Run the offline simulator with its fixed response codes."""
+    return _step(path, call, native=False)
+
+
+def native_step(path, call):
+    """Ask ordinary workers for integers and check the answers here."""
+    return _step(path, call, native=True)
+
+
+def _step(path, call, native):
     with _database(path) as db:
+        first = db.execute("SELECT body FROM effects WHERE seq = 1").fetchone()
+        if first and json.loads(first[0])["id"].startswith("relay.native.") != native:
+            raise ValueError("Relay needs separate simulator and native checkpoints")
         if _plan(db)["problem"]:
             return _report(db)
-        prepared = db.execute("SELECT * FROM effects WHERE state = 'prepared'").fetchone()
+        prepared = db.execute("SELECT * FROM effects WHERE state IN ('prepared', 'issued')").fetchone()
         if prepared:
-            _resolve(db, call, prepared)
+            _resolve(db, call, prepared, native)
             return _report(db)
 
         if not db.execute("SELECT target FROM team LIMIT 1").fetchone()[0]:
@@ -236,13 +290,13 @@ def step(path, call):
                ORDER BY (seq <= ?), seq LIMIT 2""", (_plan(db)["poll_after"],)
         ).fetchall()
         for effect in active:
-            _resolve(db, call, effect)
+            _resolve(db, call, effect, native)
             db.execute("UPDATE plan SET poll_after = ?", (effect["seq"],))
             if _plan(db)["problem"]:
                 return _report(db)
         choice = _choose(db)
         if choice:
-            _resolve(db, call, _prepare(db, choice))
+            _resolve(db, call, _prepare(db, choice, native), native)
         return _report(db)
 
 
