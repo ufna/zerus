@@ -3,6 +3,7 @@
 # Only committed source enters the proof. Never start a desktop on a real home.
 set -euo pipefail
 root=$PWD
+revision=$(git rev-parse HEAD)
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 test -d client/node_modules
 test -x client/node_modules/.bin/vite
@@ -34,7 +35,7 @@ omit=(
 )
 optional=(crates/team-plan crates/mobile-task-edit extensions/tasks/board)
 omit+=("${optional[@]/%//src}")
-git archive HEAD -- . "${omit[@]/#/:(top,exclude)}" | tar -xf - -C "$scratch"
+git archive "$revision" -- . "${omit[@]/#/:(top,exclude)}" | tar -xf - -C "$scratch"
 cd "$scratch"
 for dir in "${optional[@]}"; do
   # Cargo still resolves the path manifests. Any attempt to compile one fails.
@@ -83,6 +84,8 @@ core="$scratch/inputs/hgs-core-qualification"
 desktop="$scratch/inputs/zerus-desktop-qualification"
 full="$scratch/inputs/hgs"
 sha256sum "$scratch"/inputs/* | tee "$scratch/inputs.sha256"
+python3 -B scripts/extensions/test_qualify_inputs.py
+python3 -B scripts/extensions/qualify_inputs.py "$scratch/inputs" "$revision"
 "$desktop" --build-info
 python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
 HGS_TEST_BIN="$full" ZERUS_REDUCED_CLI="$core" \

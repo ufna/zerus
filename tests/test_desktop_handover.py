@@ -145,13 +145,40 @@ class Handover(unittest.TestCase):
 
     def wait_for_background(self, current):
         deadline = time.monotonic() + 10
-        while not (current['background_runtime']['transport_ready']
-                   and current['qualification']['local_packets_read'] > 0
-                   and current['components']['presence'] != 'starting'):
+        while True:
+            presence = current['lifecycle']['background']['presence']
+            code = presence['code']
+            # A headless profile may have no desktop inputs. Contention on
+            # the status lock, a stale observation or a dead sampler is not
+            # evidence that this service has taken a sample.
+            self.assertIn(code, ('starting', 'status_unavailable', 'inputs_unknown', 'published'))
+            if (code in ('inputs_unknown', 'published')
+                    and current['background_runtime']['transport_ready']
+                    and current['qualification']['local_packets_read'] > 0):
+                self.assertTrue(presence['writer_active'])
+                self.assertEqual(presence['ready'], code == 'published')
+                if code == 'published':
+                    self.assertIsNotNone(presence['last_write_age_seconds'])
+                return current
             self.assertLess(time.monotonic(), deadline, current)
             time.sleep(.025)
             current = self.status()
-        return current
+
+    def test_background_requires_a_completed_sample(self):
+        def report(code, active=True):
+            presence = dict(code=code, writer_active=active, ready=code == 'published',
+                            last_write_age_seconds=None)
+            return dict(lifecycle=dict(background=dict(presence=presence)),
+                        components=dict(presence=code), background_runtime=dict(transport_ready=True),
+                        qualification=dict(local_packets_read=1))
+
+        self.status = lambda: report('inputs_unknown')
+        live = self.wait_for_background(report('status_unavailable'))
+        self.assertEqual(live['components']['presence'], 'inputs_unknown')
+        for sample in (report('worker_failed'), report('write_failed'), report('sample_stale'),
+                       report('inputs_unknown', active=False), report('published')):
+            with self.subTest(sample=sample), self.assertRaises(AssertionError):
+                self.wait_for_background(sample)
 
     def test_background_crash_releases_presence_without_granting_actions(self):
         (self.tools / 'tmux').write_text('#!/bin/sh\nexit 1\n')
