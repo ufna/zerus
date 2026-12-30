@@ -191,3 +191,17 @@ it("keeps a busy binding for at most one poll and only for a reverified generati
     expect(groups().has(first)).toBe(shown);
   }
 });
+
+it("cannot renew a busy projection indefinitely across hide and show", async () => {
+  const { groups, setIds, setHidden } = track();
+  invoke.mockResolvedValueOnce(snapshot).mockResolvedValue({ status: "busy", generation: snapshot.generation });
+  setIds([first]);
+  await settle();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(groups().has(first)).toBe(true);
+  setHidden(true);
+  expect(groups().size).toBe(0);
+  setHidden(false);
+  await settle();
+  expect(groups().size).toBe(0);
+});

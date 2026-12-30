@@ -223,7 +223,7 @@ together distinguish groups.
 A visible desktop polls the discovered providers serially, waiting ten
 seconds between passes. One busy read may retain the previous projection
 only for the same verified active generation. A second busy read, failed
-validation, unavailable installation or pause clears it. An explicit
+validation, unavailable installation, hidden window or pause clears it. An explicit
 unsupported method is remembered for that registration. The program and
 checkpoint are read-only during the probe, including module import.
 No guest effect port or view command is available in this call.

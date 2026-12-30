@@ -110,7 +110,7 @@ export function trackProviderGroups(ids: () => readonly string[]): () => Readonl
     const visible = providers.length > 0 && !pageHidden();
     for (const id of active.keys()) if (!visible || !providers.includes(id)) active.delete(id);
     setGroups(previous => {
-      const kept = [...previous].filter(([id]) => providers.includes(id));
+      const kept = visible ? [...previous].filter(([id]) => providers.includes(id)) : [];
       return kept.length === previous.size ? previous : new Map(kept);
     });
     if (!visible) {
