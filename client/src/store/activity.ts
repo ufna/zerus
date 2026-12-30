@@ -321,6 +321,9 @@ export function createActivity(port: ActivityPort) {
   const [olderDone, setOlderDone] = createSignal(false);
   /** Why the last follow failed (unknown computer, too many followed sessions, ...). */
   const [error, setError] = createSignal<string | undefined>();
+  // The initial watch read sends events (or a replacement) followed by state.
+  // A resumed conversation can already have a usable retained transcript.
+  const awaitingSummary = () => loaded() && !transcriptSummary() && !ended() && !error();
   /** The first answer did not come within FIRST_PAGE_MS; Retry subscribes again. */
   const [stalled, setStalled] = createSignal(false);
   let firstPage: ReturnType<typeof setTimeout> | undefined;
@@ -672,7 +675,7 @@ export function createActivity(port: ActivityPort) {
     return { computer: t.computer, name: address(t).name, conversation_id: conversation, archive_id: null };
   };
 
-  return { target: currentTarget, displayKey, events, summary, currentSummary, currentInbox, transcriptSummary: displayedTranscript, nextReceiptCursor, loadEarlierReceipts, receiptLoading, receiptError, hasReceiptPage: () => !!receiptPage(), resetReceiptPage, ended, loaded,
+  return { target: currentTarget, displayKey, events, summary, currentSummary, currentInbox, transcriptSummary: displayedTranscript, nextReceiptCursor, loadEarlierReceipts, receiptLoading, receiptError, hasReceiptPage: () => !!receiptPage(), resetReceiptPage, ended, loaded, awaitingSummary,
     loadingOlder: () => loadingOlder() || inheritedLoading(), olderDone: () => (inheritedDetached() || olderDone()) && !hasEarlierNative(),
     hasEarlierNative, hasNewerNative, loadNewerNative, showLatestNative, inheritedError, error, stalled, retry, refresh, follow, loadOlder, applyActivity, attachmentScope };
 }

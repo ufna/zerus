@@ -8,6 +8,7 @@ import * as ui from "../../store/ui";
 import { setLinkedPosition } from "../../store/linkedPosition";
 import { composer } from "../../store/composer";
 import type { ActivitySource } from "../../store/activitySource";
+import { createActivity } from "../../store/activity";
 import { restoreSettings, setSetting } from "../../store/settings";
 import * as bridge from "../../bridge";
 import * as catalog from "../../store/catalog";
@@ -340,6 +341,89 @@ it("keeps loading text out of a quick switch and shows it when a first page is d
   await settle();
   expect(opening()).toBeNull();
   expect(view.scroller.querySelector<HTMLElement>(".act-col")?.style.visibility).toBe("visible");
+});
+
+function liveHistory() {
+  const source = createActivity({ follow: async () => {}, unfollow: async () => {} });
+  const open = (key: string) => source.follow({ id: key, key, computer: "", name: "codex/example/" + key });
+  const publish = (kind: string, payload: unknown, key = source.target()!.key) =>
+    source.applyActivity([{ computer: "", key, kind, payload }]);
+  const summary = (key?: string) => publish("state", { rev: 1, value: { provider_messages: events(20, 12) } }, key);
+  const journal = () => publish("events", { events: events(1, 2) });
+  const host = document.createElement("div"); document.body.append(host);
+  const moves = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({ cancel() {} }) as Animation);
+  const unmount = render(() => createComponent(ActivityView, { source }), host);
+  dispose = () => { unmount(); source.follow(undefined); };
+  const scroller = host.querySelector<HTMLElement>(".act-scroll")!;
+  const busy = () => scroller.getAttribute("aria-busy") === "true";
+  return { open, publish, summary, journal, scroller, busy, moves };
+}
+
+it("places a split live history once and animates only subsequent replies", async () => {
+  const { open, publish, summary, journal, scroller, busy, moves } = liveHistory();
+  for (const key of ["a", "b", "a"]) {
+    open(key); journal(); await settle();
+    await vi.advanceTimersByTimeAsync(450); await settle();
+    expect(busy()).toBe(true);
+    summary(); await settle();
+    expect(busy()).toBe(false);
+    expect(scroller.textContent).toContain("Reply 31");
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight - 400);
+    expect(moves).not.toHaveBeenCalled();
+  }
+  publish("events", { events: events(32, 1) }); await settle();
+  expect(scroller.textContent).toContain("Reply 32");
+  expect(moves).toHaveBeenCalled();
+});
+
+it("bounds the wait per visit and absorbs a late first summary without dimming the journal", async () => {
+  const { open, summary, journal, scroller, busy, moves } = liveHistory();
+  open("a"); journal(); await settle();
+  await vi.advanceTimersByTimeAsync(450);
+  open("b"); journal(); summary("a"); await settle();
+  await vi.advanceTimersByTimeAsync(450); await settle();
+  expect(busy()).toBe(true);
+  await vi.advanceTimersByTimeAsync(600); await settle();
+  expect(busy()).toBe(false);
+  expect(scroller.textContent).toContain("Reply 2");
+  expect(scroller.textContent).not.toContain("Reply 31");
+  summary(); await settle();
+  expect(busy()).toBe(false);
+  expect(scroller.textContent).toContain("Reply 31");
+  expect(scroller.scrollTop).toBe(scroller.scrollHeight - 400);
+  expect(moves).not.toHaveBeenCalled();
+});
+
+it("restores a provider row after the journal instead of falling back to a different message", async () => {
+  const { open, summary, journal, scroller, busy } = liveHistory();
+  open("reading"); summary(); journal(); await settle();
+  await read(scroller, 595);
+  open("other"); journal(); summary(); await settle();
+  open("reading"); journal(); await settle();
+  expect(busy()).toBe(true);
+  summary(); await settle();
+  expect(following()).toBe(false);
+  expect(scroller.scrollTop).toBe(595);
+});
+
+it("keeps the question usable during a split read and the journal visible through a reconnect", async () => {
+  const { open, publish, summary, journal, scroller, busy } = liveHistory();
+  open("question"); journal(); await ask();
+  const field = scroller.querySelector(".qcard-text");
+  expect(field).toBeTruthy();
+  expect(busy()).toBe(false);
+  summary(); await settle();
+  expect(scroller.querySelector(".qcard-text")).toBe(field);
+  expect(scroller.textContent).toContain("Reply 31");
+  composer.apply(undefined);
+  open("offline"); journal(); publish("connection", { ready: false }); await settle();
+  expect(busy()).toBe(false);
+  const first = scroller.querySelector("#item-s1");
+  expect(first).toBeTruthy();
+  publish("connection", { ready: true }); await settle();
+  expect(scroller.querySelector("#item-s1")).toBe(first);
+  summary(); await settle();
+  expect(scroller.textContent).toContain("Reply 31");
 });
 
 it("keeps submitted receipts behind the opening state until the recorded page is placed", async () => {

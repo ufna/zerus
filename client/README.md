@@ -1693,6 +1693,15 @@ inside it. A new event during a transition continues from the card's current
 position. The outgoing card keeps its enqueue time and updates its delivery
 label in place. Reduce motion applies the new layout immediately.
 
+The first live inspection delivers the journal and the message history in
+separate frames. Activity places them together as soon as both arrive. If
+only the journal arrives, it becomes readable after 750 ms. A later first
+history update still opens without animating the recorded messages. Live
+questions and recording controls remain available during the read.
+Run `scripts/activity-open-smoke.html` through `scripts/menu-smoke.py` with
+`--title "Zerus Activity open regression" --paint-column 100` to exercise
+both arrival times in WebKitGTK.
+
 Run `scripts/list-flicker-smoke.html` and
 `scripts/activity-conversation-preview.html?send-transition&with-file&narrow`
 through `scripts/menu-smoke.py` with Vite, using the page title for `--title`.
