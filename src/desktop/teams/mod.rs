@@ -60,7 +60,7 @@ pub(in crate::desktop::teams) fn reason_text(raw: &str) -> String {
         .collect()
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) mod confirm;
+mod confirm;
 mod health;
 mod items;
 pub(crate) use items::blocked_teams as blocked_service_teams;

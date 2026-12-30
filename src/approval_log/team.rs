@@ -1,5 +1,6 @@
 //! Team delegations have their own entry point and categories. The ordinary
 //! automatic-tool admission never admits these service kinds.
+use super::startup::{folder_answers, hook_answers};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -11,20 +12,6 @@ pub(crate) enum TeamKind {
     Resume,
     ResumeBrief,
     LaunchBrief,
-}
-
-/// An exact child launch reserves the same native identity as other
-/// delegations. A second path to the same question can never replay it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn begin_child(db: &mut Connection, mut payload: Value, hooks: bool) -> Result<Value> {
-    let (kind, answers) = if hooks {
-        ("child_hook_trust", hook_answers(&payload, "child_hook_trust"))
-    } else {
-        ("child_folder_trust", folder_answers(&payload, true))
-    };
-    let Some(answers) = answers else { return Ok(json!({"eligible":false})); };
-    payload["categories"] = json!([kind]);
-    reserve(db, &payload, answers, true)
 }
 
 pub(crate) fn begin_team(db: &mut Connection, payload: &Value, kind: TeamKind) -> Result<Value> {
@@ -78,113 +65,47 @@ pub(crate) fn begin_team(db: &mut Connection, payload: &Value, kind: TeamKind) -
     )
 }
 
-/// Codex hook trust Zerus recorded before a team member's Codex started
-/// (zerus-f67qp): no native card is answered, so the question is Zerus's own
-/// record of the exact hook keys and hashes it trusted, and it has no answer.
-fn hook_answers(payload: &Value, source: &str) -> Option<Value> {
-    let q = &payload["question"];
-    if payload["provider"] != "codex"
-        || q["source"] != source
-        || q["can_answer"] != false
-        || !q["question_id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("hooks:"))
-    {
-        return None;
-    }
-    let hooks = q["hooks"].as_array()?;
-    if hooks.is_empty()
-        || !hooks.iter().all(|hook| {
-            hook.as_object().is_some_and(|o| o.len() == 2)
-                && hook["key"].as_str().is_some_and(|key| !key.is_empty())
-                && hook["hash"]
-                    .as_str()
-                    .is_some_and(|hash| hash.starts_with("sha256:"))
-        })
-    {
-        return None;
-    }
-    let items = q["questions"].as_array()?;
-    if items.len() != 1 || items[0]["id"] != "hooks_trust" {
-        return None;
-    }
-    Some(json!([]))
-}
-
-fn folder_answers(payload: &Value, child: bool) -> Option<Value> {
-    let q = &payload["question"];
-    let (source, transport, id, label) = match payload["provider"].as_str()? {
-        "claude" => (
-            "claude_folder_trust",
-            "claude_tui",
-            "trust_1",
-            "Yes, I trust this folder",
-        ),
-        "codex" => (
-            "codex_folder_trust",
-            "codex_tui",
-            "trust_0",
-            "Trust and continue",
-        ),
-        "kimi" => (
-            "kimi_folder_trust",
-            "kimi_tui",
-            "trust_0",
-            "Trust this folder",
-        ),
-        _ => return None,
-    };
-    if q["source"] != source
-        || q["answer_transport"] != transport
-        || q["can_answer"] != true
-        // A startup card has no conversation yet: the producers copy the
-        // record's null, which is the same identity as "" (zerus-63rru.60).
-        || crate::state::native_identity(q, "conversation_id") != Some("")
-    {
-        return None;
-    }
-    let items = q["questions"].as_array()?;
-    let claude_repository = child
-        && source == "claude_folder_trust"
-        && items.first()?["question"] == "Trust this Git repository?";
-    let label = if claude_repository {
-        crate::state::claude_repository_choice(&items[0], payload["scope"].as_str()?)?
-    } else {
-        label
-    };
-    if items.len() != 1
-        || items[0]["id"] != "trust"
-        || (items[0]["question"] != "Trust this folder?"
-            && !claude_repository
-            && !(q["source"] == "codex_folder_trust"
-                && items[0]["question"] == "Trust this Git repository?"))
-        || items[0]["multi_select"] == true
-        || items[0]["allow_other"] == true
-    {
-        return None;
-    }
-    let options = items[0]["options"].as_array()?;
-    if options.iter().filter(|o| o["id"] == id).count() != 1
-        || options.len() != 2
-        || options
-            .iter()
-            .filter(|o| {
-                o["id"] == id
-                    && (o["label"] == label
-                        || source == "kimi_folder_trust" && o["label"] == "Trust and continue")
-            })
-            .count()
-            != 1
-    {
-        return None;
-    }
-    Some(json!([{"question_id":"trust","selected_option_ids":[id],"text":""}]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     mod lead151;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn child_and_team_share_one_reservation_but_keep_the_original_category() {
+        for child_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut db = open(&dir.path().join("audit")).unwrap();
+            let card = crate::state::trust_fixture::startup_card("codex");
+            let p = payload("codex", &card);
+            let reserve_for = |db: &mut Connection, child| {
+                if child {
+                    begin_child(db, p.clone(), false).unwrap()
+                } else {
+                    begin_team(db, &p, TeamKind::FolderTrust).unwrap()
+                }
+            };
+            let first = reserve_for(&mut db, child_first);
+            assert_eq!(first["fresh"], true);
+            finish(
+                &db,
+                &json!({"id":first["id"],"request_id":first["request_id"],"status":"unknown"}),
+            )
+            .unwrap();
+            let second = reserve_for(&mut db, !child_first);
+            assert_eq!(second["fresh"], false);
+            assert_eq!(second["request_id"], first["request_id"]);
+            let page = list(&db, &json!({})).unwrap();
+            assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+            let category = if child_first {
+                "child_folder_trust"
+            } else {
+                "team_folder_trust"
+            };
+            assert_eq!(page["entries"][0]["categories"], json!([category]));
+        }
+    }
+
     #[test]
     fn team_kinds_are_distinct_and_ordinary_admission_stays_closed() {
         let dir = tempfile::tempdir().unwrap();
@@ -248,6 +169,9 @@ mod tests {
         ] {
             let p = payload("codex", &q);
             assert_eq!(begin(&mut db, &p).unwrap()["eligible"], false);
+            for hooks in [true, false] {
+                assert_eq!(begin_child(&mut db, p.clone(), hooks).unwrap()["eligible"], false);
+            }
             for kind in [TeamKind::FolderTrust, TeamKind::HookTrust] {
                 assert_eq!(begin_team(&mut db, &p, kind).unwrap()["eligible"], false);
             }

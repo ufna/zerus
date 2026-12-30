@@ -18,6 +18,7 @@ from pathlib import Path
 import test_pause
 import test_codex_trust
 import test_claude_trust
+import test_kimi_trust
 import test_codex_input_native
 
 
@@ -116,9 +117,9 @@ if sys.argv[1:] == ['--version']:
         policy.write_text(json.dumps(dict(revision=str(uuid.uuid4()), mode=mode, folders=[folder])))
         policy.chmod(0o600)
 
-    def approved(self, state):
+    def approved(self, state, label='Trust and continue'):
         self.assertTrue((self.root / 'submitted').exists(), self.t('capture-pane', '-p'))
-        self.assertEqual((self.root / 'submitted').read_text(), 'Trust and continue')
+        self.assertEqual((self.root / 'submitted').read_text(), label)
         with closing(sqlite3.connect(state / 'approval-audit/journal.sqlite3')) as db:
             rows = db.execute('SELECT status,question FROM attempts').fetchall()
         self.assertEqual(len(rows), 1)
@@ -237,6 +238,22 @@ fi
         self.enable(self.state)
         self.hgs(*self.args)
         self.approved(self.state)
+
+    def test_kimi_exact_parent_and_folder(self):
+        self.enable(self.state)
+        # Keep the complete trust panel inside the detached 80-column pane.
+        self.script('kimi', '''#!/usr/bin/env python3
+import sys
+if sys.argv[1:] in (['--help'], ['--version']):
+    print('Kimi 2.1.0')
+    sys.exit(0)
+if sys.argv[1:3] == ['session', 'list']:
+    print('[]')
+    sys.exit(0)
+''' + test_kimi_trust.FAKE.replace("'─'*96", "'─'*76"))
+        self.hgs('kimi', *self.args[1:])
+        self.approved(self.state, 'Trust this folder')
+        self.assertEqual((self.root / 'received').read_bytes().count(b'\r'), 1)
 
     def test_composer_before_folder_prompt(self):
         self.enable(self.state)

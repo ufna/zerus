@@ -14,6 +14,7 @@ PAGE = {"surface": "page", "selection": None}
 TAB = {"surface": "tab", "selection": "d" * 32}
 TARGETS = ["a" * 32, "b" * 32]
 TEXT = re.compile(r"Relay job=([0-9]{2}) phase=([a-z]+) role=([a-z-]+) attempt=([0-9]+)")
+NATIVE = re.compile(r"Relay job (\d+), ([a-z]+) attempt (\d+) as ([a-z-]+)\. This request only\. (.+)")
 
 
 class LostReply(Exception):
@@ -23,8 +24,9 @@ class LostReply(Exception):
 class Port:
     """A fake peer with separate receipt and session state. No Zerus dependencies."""
 
-    def __init__(self, case):
+    def __init__(self, case, native=False):
         self.test = case
+        self.native = native
         self.targets = TARGETS
         self.sessions = {}
         self.log = {}
@@ -40,7 +42,8 @@ class Port:
     def tick(self):
         self.calls = []
         self.issued = False
-        return relay.step(self.test.path, self)
+        run = relay.native_step if self.native else relay.step
+        return run(self.test.path, self)
 
     def __call__(self, req):
         self.calls.append(req)
@@ -86,9 +89,12 @@ class Port:
             self.test.assertNotIn(handle, self.active.values())
             self.test.assertIn(handle, self.sessions)
             self.test.assertLessEqual(len(req["text"].encode()), 256)
-            match = TEXT.fullmatch(req["text"])
+            match = (NATIVE if self.native else TEXT).fullmatch(req["text"])
             self.test.assertIsNotNone(match)
-            n, phase, role, attempt = match.groups()
+            if self.native:
+                n, phase, attempt, role, _ = match.groups()
+            else:
+                n, phase, role, attempt = match.groups()
             n, attempt = int(n), int(attempt)
             expected = {"plan": "lead", "build": "lead", "review": "reviewer",
                         "implement": "worker-a" if n % 2 else "worker-b"}[phase]
@@ -249,6 +255,76 @@ class RelayTest(unittest.TestCase):
         self.assertIn(held, self.port.active)
         self.assertEqual(self.port.messages[-1][:2], (3, "review"))
 
+    def test_native_integers_review_and_build(self):
+        port = Port(self, native=True)
+        answers = {}
+        for _ in range(150):
+            report = port.tick()
+            self.assertNotEqual(report["status"], "blocked", report)
+            if report["status"] == "complete":
+                break
+            for rid in list(port.active):
+                text = port.log[rid]["text"]
+                self.assertIn("Do not inspect or edit files.", text)
+                job, phase, attempt, _, task = NATIVE.fullmatch(text).groups()
+                n = int(job)
+                if phase == "plan":
+                    self.assertIn("Count the integers from 1 through 30 inclusive.", task)
+                    result = 30
+                elif phase == "build":
+                    self.assertEqual(n, 15)
+                    self.assertIn("sum of the squares of all integers from 1 through 30 inclusive.", task)
+                    self.round_trip()
+                    self.assertEqual(port.tick()["waiting"], "build")
+                    result = 9455
+                elif phase == "implement":
+                    if n > 15:
+                        self.assertIn((15, "build", "1"), answers)
+                    extra = n == 20 and attempt == "1"
+                    self.assertIn(f"Compute {n} squared" + (" plus 1." if extra else "."), task)
+                    result = n * n + int(extra)
+                else:
+                    candidate = answers[n, "implement", attempt]
+                    self.assertIn(f"Check whether {candidate} equals {n} squared.", task)
+                    self.assertIn("Return 1 if equal or 2 if unequal.", task)
+                    result = 1 if candidate == n ** 2 else 2
+                answers[n, phase, attempt] = result
+                port.finish(rid, result)
+        self.assertEqual(report, {"status": "complete", "done": 30, "total": 30})
+        self.assertEqual(len(port.log), 68)
+        self.assertEqual(len(answers), 64)
+        self.assertEqual([answers[20, phase, attempt] for attempt in ("1", "2")
+                          for phase in ("implement", "review")], [401, 2, 400, 1])
+        self.assertEqual(port.tick(), report)
+        self.assertEqual(port.calls, [])
+        with self.assertRaises(ValueError):
+            relay.step(self.path, self.fail)
+
+    def test_native_checks_integers_instead_of_accepting_simulator_codes(self):
+        for value in (1, 2, 0, 0xffffffff, -1, 0x100000000, True, 30.0, "30"):
+            with self.subTest(value=value):
+                self.path = self.path.with_name("answer-" + repr(value))
+                port = Port(self, native=True)
+                for _ in range(5):
+                    port.tick()
+                port.finish(next(iter(port.active)), value)
+                report = port.tick()
+                self.assertEqual(report["status"], "blocked")
+                self.assertEqual(port.tick(), report)
+                self.assertFalse(port.calls)
+
+    def test_native_review_must_match_the_actual_candidate(self):
+        port = Port(self, native=True)
+        for result in (30, 1, 2):
+            for _ in range(5):
+                port.tick()
+                if port.active:
+                    break
+            port.finish(next(iter(port.active)), result)
+        report = port.tick()
+        self.assertEqual(report["status"], "blocked")
+        self.assertIn("review returned 2, expected 1", report["reason"])
+
     def test_edit_changes_execution_order(self):
         self.send(1, "edit", "applied", "04 01")
         # Leave review 02 unresolved. Without the edit, 04 must still wait on it.
@@ -287,6 +363,16 @@ class RelayTest(unittest.TestCase):
         self.assertFalse(self.port.issued)
         self.assertEqual(len(self.port.messages), 1)
 
+    def test_lost_dispatch_then_absent_is_never_replayed(self):
+        port = Port(self, native=True)
+        port.drop_after_delivery = True
+        with self.assertRaises(LostReply):
+            port.tick()
+        self.round_trip()
+        port.receipts.clear()
+        self.assertEqual(port.tick()["status"], "blocked")
+        self.assertEqual(port.calls, [{"op": "receipt", "request": next(iter(port.log.values()))}])
+
     def test_uncertain_delivery_survives_migrations(self):
         self.port.targets = TARGETS[:1]
         self.assertEqual(self.port.tick()["waiting"], "targets")
@@ -297,7 +383,7 @@ class RelayTest(unittest.TestCase):
         def verify_durable(request):
             db = sqlite3.connect(self.path, timeout=0)
             try:
-                raw = db.execute("SELECT body FROM effects WHERE state = 'prepared'").fetchone()
+                raw = db.execute("SELECT body FROM effects WHERE state = 'issued'").fetchone()
                 self.assertEqual(json.loads(raw[0]), request)
             finally:
                 db.close()

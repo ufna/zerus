@@ -1,9 +1,12 @@
-"""Tide polls two simulated machines and counts explicit health reports."""
+"""Tide checks two independent probes and counts explicit health reports."""
 
 import json
 import os
 import tempfile
 from pathlib import Path
+
+
+PROBES = (("173 + 98", 271), ("90 - 90", 0))
 
 
 def _save(path, state):
@@ -30,13 +33,27 @@ def _summary(state):
 
 
 def step(path, call):
+    """Run the offline simulator with its fixed health codes."""
+    return _step(path, call, native=False)
+
+
+def native_step(path, call):
+    """Measure arithmetic accuracy with synthetic gauge readings."""
+    return _step(path, call, native=True)
+
+
+def _step(path, call, native):
     """Reconcile one durable request and issue at most one start or send."""
     if path.exists():
         state = json.loads(path.read_bytes())
+        if ("answers" in state) != native:
+            raise ValueError("Tide needs separate simulator and native checkpoints")
     else:
         reply = call({"op": "targets"})
         targets = reply.get("targets", [])
         state = {"targets": targets, "reports": []}
+        if native:
+            state["answers"] = []
         if len(targets) != 2 or targets[0] == targets[1]:
             state["reason"] = reply.get("reason", reply.get("status", "invalid-targets"))
         else:
@@ -49,25 +66,51 @@ def step(path, call):
     request = state["pending"]
     reply = call({"op": "receipt", "request": request})
     if reply["status"] == "absent":
+        if state.get("issued"):
+            state["reason"] = "missing-receipt"
+            _save(path, state)
+            return _summary(state)
+        state["issued"] = True
+        _save(path, state)  # A lost return leaves only a receipt check to perform.
         reply = call(request)
 
+    if reply["status"] in ("unknown", "waiting"):
+        # Show the uncertainty without persisting it as a terminal refusal.
+        return dict(_summary(state), reason=reply["status"])
     if reply["status"] != "confirmed":
         state["reason"] = reply.get("reason", reply["status"])
     elif request["op"] == "start":
+        index = len(state["reports"])
+        if native:
+            text = (f"Tide synthetic gauge {index + 1}. This request only. Compute {PROBES[index][0]}. "
+                    "Return the level in cm as one integer. Use mental arithmetic. "
+                    "Do not inspect the machine or edit files.")
+        else:
+            text = "Report machine health. Reply 1 for healthy or 2 for degraded."
+        state.pop("issued", None)
         state["pending"] = {
             "op": "send",
-            "id": f"probe-{len(state['reports']) + 1}",
+            "id": f"probe-{index + 1}",
             "session": reply["session"],
-            "text": "Report machine health. Reply 1 for healthy or 2 for degraded.",
+            "text": text,
         }
     elif reply.get("cancelled"):
         state["reason"] = "cancelled"
-    elif "result" not in reply:
+    elif reply.get("result") is None:
+        if not state.get("issued"):
+            state["issued"] = True
+            _save(path, state)
         return _summary(state)
-    elif type(reply["result"]) is not int or reply["result"] not in (1, 2):
+    elif (type(reply["result"]) is not int or not 0 <= reply["result"] <= 0xffffffff
+          or (not native and reply["result"] not in (1, 2))):
         state["reason"] = "invalid-result"
     else:
-        state["reports"].append(reply["result"])
+        value = reply["result"]
+        if native:
+            state["answers"].append(value)
+            value = 1 if value == PROBES[len(state["reports"])][1] else 2
+        state["reports"].append(value)
+        state.pop("issued", None)
         del state["pending"]
         if len(state["reports"]) < 2:
             state["pending"] = _start(state)
@@ -87,13 +130,16 @@ def _panel(path):
 
 def view(path, event):
     panel = _panel(path)
-    reports = json.loads(path.read_bytes())["reports"] if path.exists() else []
+    state = json.loads(path.read_bytes()) if path.exists() else {}
+    reports = state.get("reports", [])
     selected = panel["selected"]
     labels = ["Awaiting report", "Healthy", "Degraded"]
     value = reports[selected] if selected < len(reports) else 0
+    native = "answers" in state
+    title = "Synthetic gauges" if native else "Machine health"
     return {
-        "title": "Machine health" if event["surface"] == "page" else "Health check",
-        "revision": 1 + 3 * panel["edits"] + len(reports),
+        "title": title if event["surface"] == "page" else "Health check",
+        "revision": 1 + 3 * panel["edits"] + len(reports) + int(native),
         "rows": [{"label": "Probe", "value": ("West", "East")[selected]},
                  {"label": "Status", "value": labels[value]},
                  {"label": "Healthy", "value": f"{reports.count(1)} of 2"}],

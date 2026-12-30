@@ -106,7 +106,15 @@ def _serve():
                 _send(pipe, {"step": token, "call": request})
                 return _receive(pipe)
 
-            report = fixture.step(Path("checkpoint"), call)
+            # Only a trusted parent can choose the session contract. A plain
+            # simulator step can never implicitly acquire a live port.
+            if frame.get("contract") == "session/1":
+                if not callable(getattr(fixture, "native_step", None)):
+                    _send(pipe, {"step": token, "unsupported": "session/1"})
+                    continue
+                report = fixture.native_step(Path("checkpoint"), call)
+            else:
+                report = fixture.step(Path("checkpoint"), call)
             _send(pipe, {"step": token, "done": report})
 
 
@@ -126,15 +134,17 @@ def _command(code, state, isolate):
     ]
 
 
-def _step(pipe, dispatch, effects):
+def _step(pipe, dispatch, effects, *, native=False):
     token = secrets.token_hex(16)
     deadline = time.monotonic() + SECONDS
     pipe.settimeout(SECONDS)
-    _send(pipe, {"step": token})
+    _send(pipe, {"step": token, "contract": "session/1"} if native else {"step": token})
     for index in range(MAX_CALLS + 1):
         message = _receive(pipe, deadline)
         if message.get("step") != token:
             raise ProtocolError("stale step")
+        if native and message == {"step": token, "unsupported": "session/1"}:
+            raise ProtocolError("unsupported session/1")
         if set(message) == {"step", "done"} and type(message["done"]) is dict:
             return message["done"]
         if (index >= MAX_CALLS or set(message) != {"step", "call"}
@@ -179,11 +189,11 @@ class Worker:
                 self.kit.cleanup()
                 raise
 
-    def step(self, host, effects):
+    def step(self, host, effects, *, native=False):
         try:
             if not host.active(self.generation):
                 raise ProtocolError("inactive installation")
-            return _step(self.pipe, host.connect(self.generation), effects)
+            return _step(self.pipe, host.connect(self.generation), effects, native=native)
         except BaseException:
             self.close()
             raise

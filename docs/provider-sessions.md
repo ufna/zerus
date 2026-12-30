@@ -1,0 +1,142 @@
+# Ordinary sessions for trusted process modules
+
+The source SDK offers a small experimental contract, `session/1`. Its
+[operator](../scripts/extensions/provider_lab/session_host.py) runs on Linux.
+The ordinary sessions it creates can run on Linux and macOS. A trusted
+caller approves an exact program, project, computers and launch slots.
+The program owns its records, prompts, schedule and interpretation of replies.
+The operator has no dependency on the Tasks writer or the Teams roster.
+
+## Who should run it
+
+Only run code you have reviewed. The operator can launch agents and submit
+model instructions with your OS and account permissions. Approving a folder
+selects a working directory. It does **not** confine the agent to that folder.
+Use disposable folders and accounts appropriate for the work. On Linux the
+package runs in a separate Bubblewrap process with its own writable state.
+It has no SSH, CLI, account, operator database or session transcript access.
+This is a trusted-code trial. The trial does not limit all resource use,
+protect against a malicious operator, or confine the native agents.
+
+One trusted supervisor is the sole issuer of new actions. A remote worker's
+computer owns its launch and input guards and [result inbox](provider-results.md).
+No remote process holds a standing delegation to launch further work.
+Installation is a Python API in this checkout. There is no desktop switch for
+this experiment. A data package cannot obtain this access.
+
+## What an author implements
+
+Export `native_step(path, call)` from the reviewed Python file. Keep the
+[process limits](provider-sdk.md) for file size, state, time, framing and calls.
+The host can restart the process after every step. Return a JSON object for
+the operator. All state needed for the next step belongs under `path`.
+
+Only the following calls are available. Targets and session handles are opaque
+32-character lower-case hexadecimal strings scoped to the installation.
+Effect IDs match `[a-z0-9.-]{1,64}`. Use a unique ID per effect. Another
+installation can independently choose that same ID.
+
+| Call | Behavior |
+| --- | --- |
+| `{"op":"targets"}` | Returns `targets` in the exact approved order. |
+| `{"op":"start","id":"a","target":"..."}` | Reserves the next unused slot of that target. A confirmed receipt includes `session`. |
+| `{"op":"send","id":"b","session":"...","text":"..."}` | One pending message per handle, 1–256 UTF-8 bytes, plain text. Slash and shell commands and terminal controls are refused. |
+| `{"op":"receipt","request":{...}}` | Pass the exact original object. A confirmed send can later include `result`, an unsigned 32-bit integer including zero. |
+
+Use `"result" in reply`. A successful send alone cannot advance work. No
+event stream, general interruption, cancellation flag, terminal input or
+arbitrary session attachment is granted. The operator appends a standard
+instruction with a per-request ticket to the module text. The worker submits
+the number through `hgs extension provider result --json`. A result is evidence
+of its origin at submission. It cannot establish the quality of the answer.
+The request digest covers the module effect. The wire digest covers the
+operator's send input. The operator checks both the exact digest and the
+target of the immediate terminal receipt. On a mismatch it keeps the outcome
+unknown and consults the owner's original delivery record without a resend.
+
+Persist the exact body before calling. On a new request only, `absent` allows
+the first submission. Save that decision before issuing it. Afterward poll
+the original receipt. Wait on `unknown`, including a new reservation. Never
+resubmit on timeout, a missing prior receipt or an ambiguous delivery. A
+`refused` response includes a reason such as `inactive`, `conflict`, `target`,
+`session`, `text`, `busy`, `limit`, `stale`, `permission` or `invalid`.
+Handle an unsupported contract before offering work.
+
+Compare [Tide](../scripts/extensions/provider_lab/tide.py) with
+[Relay](../examples/relay/relay.py). Both use the same operator. Their
+`step` methods are solely for simulation and use different result semantics.
+Never mix simulator and native checkpoints.
+
+## One operator decision
+
+The operator selects a fresh absolute installation directory under a private
+parent and approves a program digest independently. Use a fresh project UUID
+for a disposable trial. Each target has a machine UUID and a list of launch
+slots. A slot names the exact existing directory on its owner, `agent`
+(`codex` or `claude`) and optionally `account` and `model`. Omission accepts the
+configured defaults for the launch. Prefer explicit IDs. For remote targets
+also specify a trusted SSH `alias` configured on both the operator and Zerus.
+Verify the SSH host key, machine ID and installed CLI before enrollment.
+The result inbox uses the owner's local CLI via batch SSH. Never let a module
+choose an alias, path, executable, account or model.
+
+An example for a trusted caller in the source checkout follows. Supply
+`reviewed_digest`, `project_uuid`, `targets`, `program`, `root` and `cli`
+before running. Both paths and the approval record are operator inputs.
+
+```python
+from contextlib import closing
+from time import time
+from scripts.extensions.provider_lab.session_host import Host
+
+review = dict(package="demo.queue", sha256=reviewed_digest,
+              project=project_uuid, targets=targets,
+              limit=20, expires=int(time()) + 900)
+with closing(Host.install(root, program, review, cli=cli)) as host:
+    print(host.generation)
+```
+
+Installation is the opt-in. The total effect budget is 1–10,000, the deadline
+is within 24 hours, and up to eight targets with eight single-use slots each
+are supported. The reviewed package bytes and approval are saved privately.
+No further approval is needed per operation within that scope. Agent sign-in,
+startup trust, hook and tool permissions keep their own policies.
+
+Reopen with `Host(root, cli=cli)`. Reconcile a lost installation response with
+the original directory and `enroll()` only if enrollment is still pending.
+Call `host.step()` for a bounded isolated module step and `host.pump()` to
+resolve launches, process owner receipts and admit at most one new action.
+Drive both from a background loop with backoff and the module's own stop
+condition. Keep this blocking I/O off the UI or agent service thread.
+A new Codex may need an initial human bootstrap before it has a conversation.
+Inspect the specific session listed in `audit()` and handle native prompts
+separately. The operator never answers native questions.
+
+## Recovery and retirement
+
+* Read `audit(after=0, limit=100)` by increasing sequence. It omits text,
+  credentials and tickets. Recheck a page to see changed outcomes. A busy
+  session delays its own input. An unavailable owner can leave an advisory
+  and an unknown effect. An absent registration on an active owner leaves
+  the result pending with an `invalid_receipt` advisory. Neither condition
+  authorizes a replay. Check again after connectivity returns.
+* An uncertain start consumes its slot. Use `recover_start(effect_id, name)`
+  with a known session name. Only a matching live origin with the original
+  launch UUID can settle it. A different run or conversation never inherits
+  a handle. A moved or renamed session can need manual reconciliation.
+* Only a bound native refusal can prove non-delivery after admission.
+  A valid result for the original request can settle a job even if separate
+  native delivery evidence stays unknown. Never infer a new send from that.
+* `revoke()` fences new admissions before waiting on the operator lease.
+  Already admitted actions can finish. If an owner is unreachable or the
+  lease remains busy, closure is pending. Reconcile with `revoke()` again.
+  A successful return includes closure of the admitted inboxes. Closing
+  the Python object alone does not revoke approval.
+* `remove()` revokes first, then discards the installed executable and control
+  material from the active records. It retains user state and audit history.
+  This is logical removal, not secure erasure. It never deletes working
+  folders, stops agents, alters other installations or allows a new module
+  to take over an old handle. Use separate session controls for cleanup.
+
+See the [qualification procedure](extension-provider-qualification.md#native-session-operator)
+for isolated tests and the remaining conditions for full replacement.
