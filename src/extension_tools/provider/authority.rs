@@ -6,7 +6,9 @@ use crate::state::live_checkout::DirectoryId;
 use serde::Serialize;
 
 mod actions;
+mod first;
 pub(super) use actions::dispatch;
+pub(super) use first::{bind_first, check_first, resolved, verify_first};
 
 const SESSION_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS delegations(

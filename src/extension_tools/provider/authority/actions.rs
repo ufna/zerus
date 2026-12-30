@@ -148,7 +148,7 @@ fn eligible(
     if data.request_id != a.request
         || data.expected_run_id != origin.run_id
         || data.expected_conversation_id != origin.conversation_id
-        || !data.only_when_idle
+        || data.only_when_idle == origin.conversation_id.is_empty()
         || prompt.is_empty()
         || prompt.starts_with(['/', '!'])
         || data
@@ -258,6 +258,9 @@ fn reserve(
         return refused();
     }
     let changed = if let Some(origin) = &a.origin {
+        if origin.conversation_id.is_empty() {
+            first::reserve_first(db, &a.grant, &a.request, a.wire.as_deref().ok_or("input")?)?;
+        }
         db.execute(
             "UPDATE destinations SET worker=? WHERE root=? AND target=? AND slot=? AND launch=?",
             params![

@@ -2445,6 +2445,42 @@ pub(super) fn hook() -> Result<i32> {
     Ok(code)
 }
 
+/// Codex can open its first conversation after accepting input. A later
+/// /new or /clear can retain the pending receipt but must never adopt it.
+pub(super) fn bind_first_input(record: &mut Value, sid: &str) {
+    if record["agent"] == "codex" && record["startup_kind"] == "new"
+        && !sid.is_empty() && string(record, "conversation_id").is_empty()
+        && !string(record, "input_pending_request").is_empty()
+        && !string(record, "input_pending_digest").is_empty()
+        && record.get("first_input_binding").is_none()
+    {
+        record["first_input_binding"] = json!({"run_id":record["run_id"],"conversation_id":sid,
+            "request_id":record["input_pending_request"],"digest":record["input_pending_digest"]});
+    }
+}
+
+/// Bind the first native acknowledgement to the actual prompt. A timestamp
+/// alone can advance on unrelated input if the receipt cannot be read under
+/// the current label. Keep the digest so a later rename needs no new proof.
+pub(super) fn acknowledge_first_input(record: &mut Value, event: &Value, before: &Value) {
+    let Some(first) = record.get("first_input_binding") else { return };
+    let Some(at) = record["input_pending_at"].as_f64() else { return };
+    let Some(prompt) = input::acceptance::hook_text("codex", event) else { return };
+    if first.get("prompt_sha256").is_none()
+        && first["run_id"] == record["run_id"]
+        && first["conversation_id"] == record["conversation_id"]
+        && first["request_id"] == record["input_pending_request"]
+        && first["digest"] == record["input_pending_digest"]
+        && before.as_f64().unwrap_or(0.0) < at
+        && record["input_seen_at"].as_f64().is_some_and(|seen| seen > at)
+        && event["hook_event_name"] == "UserPromptSubmit"
+        && event["session_id"] == record["conversation_id"]
+        && string(event, "agent_id").is_empty() && string(event, "keep_warm").is_empty()
+    {
+        record["first_input_binding"]["prompt_sha256"] = json!(format!("{:x}", Sha256::digest(prompt)));
+    }
+}
+
 /// Records one hook event of the session `name`'s run `token`; output is
 /// collected only from supported boundaries of that run's own conversation.
 fn track(name: String, token: String, mut event: Value, output: &mut StartOutput) -> Result<i32> {
@@ -2600,6 +2636,9 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
             clear_context::send::accept_start(&mut record, &event);
         }
         if sid != string(&record, "conversation_id") {
+            if kind == "SessionStart" && string(&event, "agent_id").is_empty() {
+                bind_first_input(&mut record, sid);
+            }
             clear_context::observe_start(&mut record, &event);
             codex_tasks::main_changed(&mut record, sid);
             for key in [
@@ -2732,6 +2771,13 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     journal::update_activity(&mut record, &event);
     if !acceptance_allowed {
         record["input_seen_at"] = seen_before.clone();
+    }
+    if record["input_seen_at"] != seen_before && record["agent"] == "codex"
+        && record.get("first_input_binding").is_some()
+        && record["first_input_binding"]["request_id"] == record["input_pending_request"]
+        && (main_codex || external_agents::supervised_hook(&record))
+    {
+        acknowledge_first_input(&mut record, &event, &seen_before);
     }
     // The person turn starts only at the native prompt that accepted the
     // person's marked message, and any other prompt ends it (zerus-46l1q).

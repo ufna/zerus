@@ -159,19 +159,21 @@ pub(super) fn main_start(record: &Value, event: &Value) -> bool {
             .or_else(|| caller(record).map(|source| source.provider))
             .is_none_or(|provider| provider == agent);
     }
-    event_provider.is_none_or(|provider| provider == agent)
-        && caller(record).is_some_and(|source| {
-            let root = record["pid"]
-                .as_u64()
-                .and_then(|pid| u32::try_from(pid).ok());
-            source.provider == agent
-                && !source.headless
-                && root.is_some_and(|root| {
-                    root == source.pid
-                        || (source.provider == "codex" && codex_wrapper::owns(root, source.pid))
-                })
-                && process_alive(record)
-        })
+    event_provider.is_none_or(|provider| provider == agent) && supervised_hook(record)
+}
+
+/// The interactive process or its verified packaged Codex child. An npm
+/// launch can keep Node as the supervisor's immediate child.
+pub(super) fn supervised_hook(record: &Value) -> bool {
+    caller(record).is_some_and(|source| {
+        let root = record["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+        source.provider == string(record, "agent")
+            && !source.headless
+            && root.is_some_and(|root| {
+                root == source.pid || (source.provider == "codex" && codex_wrapper::owns(root, source.pid))
+            })
+            && process_alive(record)
+    })
 }
 
 fn original_process(record: &Value, source: Caller) -> Option<Value> {

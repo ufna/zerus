@@ -1396,6 +1396,11 @@ class NativeCodexStartup(StartupFixture):
     def test_fresh_native_launch_reaches_its_first_turn_through_the_real_hooks(self):
         self.launch()
         self.deliver_first()
+        record = self.binding(self.name)
+        first = record["first_input_binding"]
+        self.assertEqual(first["prompt_sha256"], hashlib.sha256(b"Synthetic first native message.").hexdigest())
+        self.assertEqual(first["request_id"], record["input_pending_request"])
+        self.assertEqual(first["conversation_id"], record["conversation_id"])
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'Unix terminal addresses')
     def test_second_launch_with_the_same_title_delivers_to_its_own_codex(self):

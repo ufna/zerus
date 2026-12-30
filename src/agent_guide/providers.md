@@ -16,6 +16,9 @@ Check sessionAuthority.api for session.owner/1 in hgs extension provider
 or sends. A person can list local approvals with
 echo '{}' | hgs extension provider access --json
 and suspend an exact grant there, even when the operator is offline.
+With sessionAuthority.firstMessage, let the operator send the first job
+to a fresh Codex. Wait for the verified result before using its conversation.
+Never send a separate greeting or answer a native prompt automatically.
 For a stateful example with a page, tab, commands, operator input and
 reversible migration, follow examples/foundry/README.md. Keep workflow
 rules in the module. Check docs/provider-sdk.md for callback contracts.

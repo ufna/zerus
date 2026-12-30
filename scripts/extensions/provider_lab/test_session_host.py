@@ -286,6 +286,155 @@ class Operator(unittest.TestCase):
                         resumed.pump()
                     self.assertEqual(resumed.audit()[0]["state"], "refused")
 
+    def fresh(self, h, slot=0):
+        self.start(slot)
+        agent = self.review["targets"][slot]["slots"][0]["agent"]
+        row = h.db.execute("SELECT * FROM effects WHERE op='start' AND id=?", (str(slot),)).fetchone()
+        pins = dict(run_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()), name=agent+"/demo/x")
+        started = dict(status="started", request=row["request"], owner=self.machine, **pins)
+        with patch.object(h, "_provider", return_value=started):
+            h.pump()
+        before = dict(pins, machine_id=self.machine, launch_id=row["request"], conversation_id="", fingerprint="a"*64)
+        snap = dict(pins, agent=agent, launch_id=row["request"], cwd="/tmp", activity="unknown",
+                    conversation_id=None, first_message_can_send=True)
+        api = dict(sessionAuthority=dict(api="session.owner/1", firstMessage=True))
+        return snap, api, before
+
+    def test_first_job_needs_fresh_codex_readiness_and_owner_support(self):
+        h = self.install()
+        snap, api, before = self.fresh(h)
+        for replies in ([dict(snap, first_message_can_send=1)], [dict(snap, first_message_can_send=False)],
+                        [snap, dict(sessionAuthority=dict(api="session.owner/1"))]):
+            with patch.object(h, "_call", side_effect=replies):
+                h.pump()
+            self.assertEqual(h.audit()[0]["state"], "launched")
+        with patch.object(h, "_call", side_effect=[snap, api, before]) as call:
+            h.pump()
+            call.assert_called_with(self.machine, ["extension", "provider", "first", "--json"],
+                                    host._bytes(dict(name=before["name"], session_id=before["session_id"])))
+        self.assertEqual(h.audit()[0]["state"], "confirmed")
+        send = dict(op="send", id="a", session=self.start(0)["session"], text="job")
+        self.port(send)
+        for replies in ([dict(snap, first_message_can_send=False)], [snap, {}]):
+            with patch.object(h, "_call", side_effect=replies):
+                h.pump()
+            self.assertEqual(h.audit()[1]["state"], "reserved")
+        # A first turn from another source cannot become our conversation.
+        with patch.object(h, "_call", side_effect=[dict(snap, conversation_id=str(uuid.uuid4())),
+                                                  dict(status="absent", active=True)]):
+            h.pump()
+        self.assertEqual(h.audit()[1]["state"], "refused")
+        other, _, _ = self.fresh(h, 1)
+        with patch.object(h, "_call", side_effect=[other]):
+            h.pump()
+        self.assertEqual(h.audit()[2]["state"], "launched")
+
+    def test_first_submission_preserves_the_original_route_even_after_a_lost_answer(self):
+        h = self.install()
+        snap, api, before = self.fresh(h)
+        with patch.object(h, "_call", side_effect=[snap, api, before]):
+            h.pump()
+        job = dict(op="send", id="a", session=self.start(0)["session"], text="job")
+        self.port(job)
+
+        def submit(machine, op, data):
+            if op == "first":
+                return before
+            self.assertEqual(data["origin"], before)
+            if op == "expect":
+                return dict(ticket=str(uuid.uuid4()))
+            self.assertEqual(op, "send")
+            return dict(name=before["name"], run_id=before["run_id"], conversation_id="",
+                        request_id=data["request"], digest=host._hash(data["wire"].encode()),
+                        status="submitted", transport="terminal")
+
+        with patch.object(h, "_call", side_effect=[snap, api]), patch.object(h, "_provider", side_effect=submit):
+            h.pump()
+        self.assertEqual(h.audit()[1]["delivery"], "submitted")
+        self.assertEqual(self.port(job), {"status": "confirmed"})
+        with patch.object(h, "_provider", side_effect=TimeoutError()):
+            h.pump()
+        after = dict(before, conversation_id=str(uuid.uuid4()), fingerprint="f"*64)
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            answer = dict(status="confirmed", active=True, value=0, origin=after)
+            with patch.object(reopened, "_provider", return_value=answer) as owner:
+                reopened.pump()
+                reopened.pump()
+                owner.assert_called_once()
+                self.assertEqual(owner.call_args.args[1], "receipt")
+            start, send = reopened.db.execute("SELECT * FROM effects ORDER BY seq")
+            self.assertEqual(json.loads(start["origin"]), after)
+            self.assertEqual(json.loads(send["origin"]), before)
+            self.assertEqual(send["result"], 0)
+
+    def test_first_job_only_promotes_the_authenticated_result_after_restart(self):
+        h = self.install()
+        snap, api, before = self.fresh(h)
+        with patch.object(h, "_call", side_effect=[snap, api, before]):
+            h.pump()
+        job = dict(op="send", id="a", session=self.start(0)["session"], text="job")
+        self.port(job)
+        ticket = dict(ticket=str(uuid.uuid4()))
+        with patch.object(h, "_call", side_effect=[snap, api, before, ticket, TimeoutError()]) as call:
+            h.pump()
+            self.assertEqual(call.call_args.args[1], ["extension", "provider", "send", "--json"])
+            body = json.loads(call.call_args.args[2])
+            self.assertEqual(body["origin"], before)
+            self.assertIs(json.loads(body["wire"])["only_when_idle"], False)
+            self.assertEqual(json.loads(body["wire"])["expected_conversation_id"], "")
+        h.close()
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            h = reopened
+            port = h.connect(h.generation)
+            self.assertEqual(port(job), {"status": "unknown"})
+
+            def recover(machine, route, data):
+                if route[2] == "action":
+                    return dict(status="unknown")
+                self.assertEqual(route, ["delivery", "receipt", before["name"], "--json"])
+                request = json.loads(data)
+                self.assertEqual(request["expected_conversation_id"], "")
+                self.assertEqual(request["native_digest"], host._hash(body["wire"].encode()))
+                evidence = {k.removeprefix("expected_"): v for k, v in request.items()}
+                return dict(evidence, name=before["name"], proof="original_receipt", status="submitted")
+
+            with patch.object(h, "_call", side_effect=recover):
+                h.pump()
+            self.assertEqual(port(job), {"status": "confirmed"})
+            after = dict(before, name="codex/demo/renamed", conversation_id=str(uuid.uuid4()), fingerprint="b"*64)
+            proof = dict(status="confirmed", active=True, value=42)
+            for corrupted in [None, before, dict(after, fingerprint=""), dict(after, name="claude/demo/x")] + [
+                    dict(after, **{k: str(uuid.uuid4())}) for k in ("launch_id", "session_id", "run_id", "machine_id")]:
+                answer = dict(proof, origin=corrupted) if corrupted else proof
+                with patch.object(h, "_provider", return_value=answer):
+                    h.pump()
+                self.assertEqual(h.audit()[1]["problem"], "invalid_receipt")
+                self.assertEqual(port(job), {"status": "confirmed"})
+            with patch.object(h, "_provider", return_value=dict(proof, origin=after)):
+                # If the start changed during recovery neither write may commit.
+                with h.db:
+                    h.db.execute("UPDATE effects SET origin=? WHERE op='start'", (host._bytes(after),))
+                h.pump()
+                self.assertEqual(port(job), {"status": "confirmed"})
+                with h.db:
+                    h.db.execute("UPDATE effects SET origin=? WHERE op='start'", (host._bytes(before),))
+                h.pump()
+            self.assertEqual(port(job), {"status": "confirmed", "result": 42})
+            start, send = h.db.execute("SELECT * FROM effects ORDER BY seq")
+            self.assertEqual(json.loads(start["origin"]), after)
+            self.assertEqual(json.loads(send["origin"]), before)
+            self.assertEqual(send["name"], before["name"])
+            self.assertEqual(send["wire"].decode(), body["wire"])
+            self.assertEqual(send["delivery"], "submitted")
+            self.assertEqual(port(dict(job, id="b")), {"status": "unknown"})
+            with patch.object(h, "_call", side_effect=[dict(after, activity="idle"), after,
+                                                      dict(ticket=str(uuid.uuid4())), {"status": "unknown"}]) as call:
+                h.pump()
+                second = json.loads(call.call_args.args[2])
+                self.assertEqual(second["origin"], after)
+                self.assertIs(json.loads(second["wire"])["only_when_idle"], True)
+                self.assertEqual(json.loads(second["wire"])["expected_conversation_id"], after["conversation_id"])
+
     def test_closed_owner_before_and_after_ticket_registration(self):
         for registered in (False, True):
             with self.subTest(registered=registered):

@@ -58,6 +58,29 @@ def _hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _codex_origin(value, *, first):
+    """The owner binds the original process both before and after SessionStart."""
+    ids = ("machine_id", "launch_id", "session_id", "run_id")
+    return (isinstance(value, dict) and set(value) == {*ids, "name", "conversation_id", "fingerprint"}
+            and all(_id(value[k]) for k in ids)
+            and isinstance(value["name"], str) and value["name"].startswith("codex/")
+            and value["name"].isprintable() and len(value["name"].encode()) <= 512
+            and isinstance(value["fingerprint"], str) and re.fullmatch("[0-9a-f]{64}", value["fingerprint"])
+            and (value["conversation_id"] == "" if first else _id(value["conversation_id"])))
+
+
+def _result_origin(machine, original, proof):
+    if original.get("conversation_id") != "":
+        return "origin" not in proof
+    current = proof.get("origin")
+    # A rename may change the route. Only a verified first result can
+    # supply a new conversation and the corresponding native fingerprint.
+    return (set(proof) == {"status", "active", "value", "origin"}
+            and _codex_origin(original, first=True) and _codex_origin(current, first=False)
+            and original["machine_id"] == machine
+            and all(original[k] == current[k] for k in ("machine_id", "launch_id", "session_id", "run_id")))
+
+
 def _scope(review):
     _check(set(review) - {"per_hour"} == {"package", "project", "sha256", "expires", "limit", "targets"}
            and lab.valid_id(review["package"]) and _id(review["project"])
@@ -580,7 +603,7 @@ class Host:
                 return lab.refused("text")
             launched = self.db.execute("SELECT * FROM effects WHERE handle=? AND op='start' AND state='confirmed'",
                                        (handle,)).fetchone()
-            if not launched:
+            if not launched or launched["problem"] == "first_not_offered":
                 return lab.refused("session")
             if self.db.execute("SELECT 1 FROM effects WHERE handle=? AND op='send' AND result IS NULL AND state!='refused'",
                                (handle,)).fetchone():
@@ -595,7 +618,7 @@ class Host:
                          int(time.time())))
         return {"status": "unknown"}
 
-    def _record(self, row, state, **values):
+    def _record(self, row, state, *, promote=None, **values):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             # Serialize admission and result publication with revocation.
@@ -607,6 +630,21 @@ class Host:
             changed = self.db.execute("UPDATE effects SET "+fields+" WHERE seq=? AND state=?",
                                       (state, *values.values(), row["seq"], row["state"]))
             _check(changed.rowcount == 1, "stale effect")
+            if (state == "refused" and values.get("delivery") == "not_offered"
+                    and json.loads(row["origin"])["conversation_id"] == ""):
+                # The owner already spent the one first-message allocation.
+                # Keep the launch receipt but reject new jobs on this handle.
+                self.db.execute("""UPDATE effects SET problem='first_not_offered'
+                                   WHERE handle=? AND op='start' AND state='confirmed'""",
+                                (row["handle"],))
+            if promote is not None:
+                # Only the start handle advances. The first send keeps its
+                # exact original empty conversation, route and native wire.
+                changed = self.db.execute("""UPDATE effects SET origin=? WHERE op='start' AND state='confirmed'
+                                           AND handle=? AND request=? AND origin=?""",
+                                          (_bytes(promote), row["handle"], promote["launch_id"], row["origin"]))
+                if changed.rowcount != 1:
+                    raise RuntimeError("stale first message")
 
     def _action(self, machine, row):
         return dict(self._lookup(machine, row), target=row["target"], slot=row["slot"])
@@ -664,20 +702,35 @@ class Host:
     def _origin(self, machine, name):
         return self._call(machine, ["extension", "provider", "origin", name, "--json"])
 
+    def _first_origin(self, machine, name, session):
+        description = self._call(machine, ["extension", "provider", "--describe"])
+        api = description.get("sessionAuthority")
+        if not (isinstance(api, dict) and api.get("api") == "session.owner/1" and api.get("firstMessage") is True):
+            raise RuntimeError("first message unsupported")
+        return self._provider(machine, "first", dict(name=name, session_id=session))
+
     def _bind(self, row, machine, slot):
-        # A trust prompt or a first-turn bootstrap belongs to the operator.
+        # A fresh Codex can defer SessionStart until its first ordinary job.
+        # Only native first-message readiness permits that one provisional pin.
         snap = self._call(machine, ["inspect", row["name"], "--skip-processes", "--after", str(2**63-1)])
-        if not snap.get("conversation_id") or snap.get("activity") != "idle":
+        first = snap.get("conversation_id") in ("", None)
+        if first:
+            if slot["agent"] != "codex" or snap.get("first_message_can_send") is not True:
+                return
+        elif not snap.get("conversation_id") or snap.get("activity") != "idle":
             return
         pins = json.loads(row["origin"])
-        origin = self._origin(machine, row["name"])
+        origin = (self._first_origin(machine, row["name"], pins["session_id"]) if first
+                  else self._origin(machine, row["name"]))
         if (snap.get("cwd") != slot["folder"] or snap.get("agent") != slot["agent"]
+                or (first and (not _codex_origin(origin, first=True) or origin["name"] != row["name"]))
+                or (not first and snap["conversation_id"] != origin.get("conversation_id"))
                 or any(not _id(pins.get(k)) or origin.get(k) != pins[k] for k in ("session_id", "run_id"))
                 or any(snap.get(field) != slot[k] for k, field in
                        (("account", "account_id"), ("model", "model")) if k in slot)
                 or origin.get("machine_id") != machine or origin.get("launch_id") != row["request"]
                 or any(not snap.get(k) or snap[k] != origin.get(k)
-                       for k in ("name", "launch_id", "session_id", "run_id", "conversation_id"))):
+                       for k in ("name", "launch_id", "session_id", "run_id"))):
             self._record(row, "refused")
             return
         self._record(row, "confirmed", name=row["name"], origin=_bytes(origin))
@@ -707,15 +760,27 @@ class Host:
                                 (row["handle"],)).fetchone()
         origin = json.loads(start["origin"])
         name = origin["name"]
-        snap = self._call(machine, ["inspect", name, "--summary"])
-        if (any(snap.get(k) != origin[k] for k in ("run_id", "conversation_id", "session_id"))
+        first = origin["conversation_id"] == ""
+        if first:
+            snap = self._call(machine, ["inspect", name, "--skip-processes", "--after", str(2**63-1)])
+            same = (_codex_origin(origin, first=True) and slot["agent"] == "codex"
+                    and snap.get("conversation_id") in ("", None) and snap.get("agent") == "codex"
+                    and snap.get("cwd") == slot["folder"] and snap.get("name") == name
+                    and snap.get("launch_id") == origin["launch_id"] == start["request"])
+            ready = snap.get("first_message_can_send") is True
+        else:
+            snap = self._call(machine, ["inspect", name, "--summary"])
+            same = snap.get("conversation_id") == origin["conversation_id"]
+            ready = snap.get("activity") == "idle"
+        if (not same or any(snap.get(k) != origin[k] for k in ("run_id", "session_id"))
                 or any(snap.get(field) != slot[k] for k, field in
                        (("account", "account_id"), ("model", "model")) if k in slot)):
             self._decline(row, machine)
             return
-        if snap.get("activity") != "idle":
+        if not ready:
             return
-        if origin != self._origin(machine, name):
+        current = self._first_origin(machine, name, origin["session_id"]) if first else self._origin(machine, name)
+        if origin != current:
             self._decline(row, machine)
             return
         self._require()
@@ -728,7 +793,7 @@ class Host:
             raise RuntimeError("invalid result ticket")
         text = json.loads(row["body"])["text"]
         wire = _bytes(dict(request_id=row["request"], expected_run_id=origin["run_id"],
-                           expected_conversation_id=origin["conversation_id"], only_when_idle=True,
+                           expected_conversation_id=origin["conversation_id"], only_when_idle=not first,
                            text=text + "\n\nZerus result ticket " + ticket +
                            "\nReturn exactly one integer by running hgs extension provider result --json "
                            'with stdin {"ticket":"' + ticket + '","value":N} replacing N with your answer. '
@@ -784,9 +849,10 @@ class Host:
             return
         if proof == {"active": True, "status": "waiting"}:
             return
+        original = json.loads(row["origin"]) if row["origin"] else {}
         if not (isinstance(proof, dict) and proof.get("active") is True
                 and proof.get("status") == "confirmed" and type(proof.get("value")) is int
-                and 0 <= proof["value"] < 2**32):
+                and 0 <= proof["value"] < 2**32 and _result_origin(machine, original, proof)):
             # Missing registration or damaged owner evidence proves neither
             # success nor refusal. Retain the pending row for read-only checks.
             self._record(row, row["state"], problem="invalid_receipt")
@@ -794,7 +860,8 @@ class Host:
         # The owner authenticated the original worker at submission. A rename
         # or exit afterwards must not strand that exact accepted receipt.
         self._require()
-        self._record(row, "confirmed", result=proof["value"], delivery=row["delivery"] or "unknown")
+        self._record(row, "confirmed", result=proof["value"], delivery=row["delivery"] or "unknown",
+                     promote=proof.get("origin"))
 
     def pump(self):
         """One external effect at most. Keep slow session IO out of the guest step."""

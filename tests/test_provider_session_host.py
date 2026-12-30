@@ -21,6 +21,12 @@ TERMINAL = r'''
 from datetime import datetime, timezone
 import tty
 
+# Some Codex launches expose an empty composer before their first SessionStart.
+deferred_start = agent == "codex" and (home / "deferred-start").exists()
+if not deferred_start:
+    event("SessionStart")
+first = True
+
 def prompt(text=""):
     marker = "❯ " if agent == "claude" else "› "
     shown = marker + text
@@ -51,6 +57,11 @@ PROBE = r'''
         continue
     assert tail == b"\r"
     pending = b""
+    if deferred_start:
+        if first:
+            event("SessionStart", require_success=True)
+            first = False
+        event("UserPromptSubmit", prompt=text, require_success=True)
     if agent == "claude":
         stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with (home / "history" / (sid + ".jsonl")).open("a") as transcript:
@@ -73,6 +84,9 @@ __ANSWER__
                                     input=body, text=True, capture_output=True, timeout=10)
         if not submission.returncode or (submission.stdout or submission.stderr).strip() != '{"error":"result"}':
             break
+    if deferred_start:
+        event("Stop", require_success=True, last_assistant_message="OK")
+        prompt()
     with (home / ("answers-" + agent)).open("a") as log:
         log.write(json.dumps([submission.returncode, submission.stdout, submission.stderr]) + "\n")
     continue
@@ -134,8 +148,10 @@ class SessionHost(unittest.TestCase):
     def setUp(self):
         fixture = self.fixture = native.ProviderResults()
         loop = "for line in sys.stdin:\n"
-        with patch.object(test_pause, "AGENT", test_pause.AGENT.replace(loop, TERMINAL + loop, 1)), \
-                patch.object(native, "PROBE", PROBE):
+        startup = 'event("SessionStart")\n' + loop
+        self.assertIn(startup, test_pause.AGENT)
+        agent = test_pause.AGENT.replace(startup, TERMINAL + loop, 1)
+        with patch.object(test_pause, "AGENT", agent), patch.object(native, "PROBE", PROBE):
             fixture.setUp()
         self.addCleanup(fixture.tearDown)
         self.machine = json.loads(fixture.hgs("graph", "snapshot", "--json"))["machine_id"]
@@ -145,6 +161,7 @@ class SessionHost(unittest.TestCase):
 
         self.Host = Host
         self.sends = []
+        self.first_queries = []
         self.lookups = {}
         self.calls = []
         self.admissions = {}
@@ -154,6 +171,17 @@ class SessionHost(unittest.TestCase):
             # The operator must never fall back to raw launch or delivery,
             # even if it runs on the same machine as the owner.
             self.assertNotIn("--launch-id", argv)
+            if "first" in argv:
+                self.assertEqual(argv[1:], ["extension", "provider", "first", "--json"])
+                query = json.loads(stdin)
+                binding = fixture.binding(query["name"])
+                self.assertEqual(query, dict(name=binding["name"], session_id=binding["session_id"]))
+                self.assertEqual(binding["agent"], "codex")
+                # SessionStart may have raced the earlier inspect. Only an
+                # actual deferred start can yield a provisional origin.
+                if (fixture.root / "deferred-start").exists():
+                    self.assertFalse(binding.get("conversation_id"))
+                    self.first_queries.append(query)
             if "authorize" in argv:
                 scope = json.loads(stdin)
                 self.assertEqual(scope["owner"], self.machine)
@@ -177,8 +205,13 @@ class SessionHost(unittest.TestCase):
                 self.assertEqual(data["request_id"], request)
                 self.assertEqual(action["input_sha256"], self.lookups[request]["input_sha256"])
                 self.assertEqual(data["expected_run_id"], binding["run_id"])
-                self.assertEqual(data["expected_conversation_id"], binding["conversation_id"])
-                self.assertIs(data["only_when_idle"], True)
+                conversation = binding.get("conversation_id") or ""
+                self.assertEqual(action["origin"]["conversation_id"], conversation)
+                self.assertEqual(data["expected_conversation_id"], conversation)
+                self.assertIs(data["only_when_idle"], bool(conversation))
+                if not conversation:
+                    self.assertTrue((fixture.root / "deferred-start").exists())
+                    self.assertEqual(binding["agent"], "codex")
                 self.assertNotIn(self.lookups[request]["key"], data["text"])
                 self.sends.append((name, request, sha256(action["wire"].encode()).hexdigest()))
             if "expect" in argv:
@@ -289,12 +322,14 @@ class SessionHost(unittest.TestCase):
         self.assertEqual(host.audit()[-1]["state"], "unknown")
         self.assertEqual(host.audit()[-1]["problem"], "unavailable")
 
-    def wait_for_result(self, agent):
+    def wait_for_result(self, agent, count=1):
         log = self.fixture.root / ("answers-" + agent)
-        self.fixture.wait(lambda: log.exists() and log.read_text().endswith("\n"))
-        (rc, out, err), = map(json.loads, log.read_text().splitlines())
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(json.loads(out), {"status": "confirmed"})
+        self.fixture.wait(lambda: log.exists() and log.read_text().count("\n") >= count)
+        answers = list(map(json.loads, log.read_text().splitlines()))
+        self.assertEqual(len(answers), count)
+        for rc, out, err in answers:
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out), {"status": "confirmed"})
 
     def assert_owner_refusal(self, op, body):
         # A known non-admission or a rejected credential is conclusive.
@@ -412,6 +447,90 @@ class SessionHost(unittest.TestCase):
             self.fixture.cli("send", changed, error="conflict")
             self.pump_until(host, lambda: host.step() == {"sum": 42})
             self.wait_for_result("codex")  # Exactly one real terminal input.
+
+    def test_pending_settings_cannot_be_applied_by_the_first_codex_job(self):
+        (self.fixture.root / "deferred-start").touch()
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            job = self.enqueue_send(host)
+            name = host.audit()[0]["name"]
+            state = self.fixture.root / "state"
+            candidates = [*state.glob("*.json"), *(state / "sessions").glob("*.json"),
+                          *(state / "bindings").glob("*.json")]
+            record, = (p for p in candidates if json.loads(p.read_bytes()).get("name") == name)
+            snapshot = json.loads(record.read_bytes())
+            settings = dict(run_id=snapshot["run_id"], conversation_id="", model="fixture")
+            record.write_text(json.dumps(dict(snapshot, pending_settings=settings)))
+            host.pump()
+            host.pump()
+            entry = host.audit()[-1]
+            self.assertEqual((entry["state"], entry["delivery"]), ("refused", "not_offered"))
+            self.assertEqual(self.fixture.binding(name)["pending_settings"], settings)
+            self.assertFalse((self.fixture.root / "answers-codex").exists())
+        with closing(self.Host(self.fixture.root / "tally", cli=test_pause.HGS)) as host:
+            port = host.connect(host.generation)
+            self.assertEqual(port(dict(job, id="c")), dict(status="refused", reason="session"))
+            self.assertEqual(host.audit()[0]["problem"], "first_not_offered")
+            self.assertEqual(len(host.audit()), 2)
+
+    def test_codex_first_job_binds_the_conversation_for_the_next_send(self):
+        (self.fixture.root / "deferred-start").touch()
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            job = self.enqueue_send(host)
+            name = host.audit()[0]["name"]
+            original = self.fixture.binding(name)
+            self.assertFalse(original.get("conversation_id"))
+            self.assertFalse(self.sends)
+            self.pump_until(host, lambda: host.step() == {"sum": 42})
+            self.wait_for_result("codex")
+            (worker, request, digest), = self.sends
+            self.assertEqual(worker, name)
+            self.assertEqual(self.first_queries, [dict(name=name, session_id=original["session_id"])] * 2)
+            bound = json.loads(self.fixture.hgs("extension", "provider", "origin", name, "--json"))
+            self.assertTrue(bound["conversation_id"])
+            for key in ("launch_id", "session_id", "run_id"):
+                self.assertEqual(bound[key], original[key])
+            self.assertEqual(self.fixture.cli("receipt", self.lookups[request]),
+                             dict(status="confirmed", active=True, value=42, origin=bound))
+            receipts = self.fixture.root / "state/input_receipts"
+            first = receipts / (request + ".json")
+            saved = first.read_bytes()
+            proof = json.loads(saved)
+            self.assertIs(proof["first_message"], True)
+            self.assertEqual(proof["conversation_id"], "")
+            self.assertEqual(proof["digest"], digest)
+            self.assertEqual(proof["submitted_text"].splitlines()[0], job["text"])
+
+        # Reopen the operator so the second job must use the persisted binding.
+        with closing(self.Host(self.fixture.root / "tally", cli=test_pause.HGS)) as host:
+            port = host.connect(host.generation)
+            follow = dict(job, id="c", text="Classify plum as fruit (1) or vegetable (2)")
+            self.assertEqual(port(follow), {"status": "unknown"})
+            query = dict(op="receipt", request=follow)
+            self.pump_until(host, lambda: port(query) == dict(status="confirmed", result=1))
+            self.wait_for_result("codex", count=2)
+            self.assertEqual([entry["state"] for entry in host.audit()], ["confirmed"] * 3)
+            self.assertEqual(len(self.sends), 2)
+            worker, second, digest = self.sends[1]
+            self.assertEqual(worker, name)
+            self.assertNotEqual(second, request)
+            proof = json.loads((receipts / (second + ".json")).read_bytes())
+            self.assertIs(proof["first_message"], False)
+            self.assertEqual(proof["run_id"], bound["run_id"])
+            self.assertEqual(proof["conversation_id"], bound["conversation_id"])
+            self.assertEqual(proof["digest"], digest)
+            self.assertEqual(self.fixture.cli("receipt", self.lookups[second]),
+                             dict(status="confirmed", active=True, value=1))
+            self.assertEqual(first.read_bytes(), saved)
+
+    def test_lost_first_send_reply_recovers_after_codex_session_start(self):
+        (self.fixture.root / "deferred-start").touch()
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            job = self.enqueue_send(host)
+            self.lose_send_reply(host)
+        self.wait_for_result("codex")
+        with closing(self.Host(self.fixture.root / "tally", cli=test_pause.HGS)) as host:
+            self.check_recovery(host, job, {"sum": 42})
+        self.assertEqual(len(self.sends), 1)
 
     def test_isolated_programs_recover_their_own_result_after_restart(self):
         with closing(self.install("tally", "codex", TALLY)) as tally, \
