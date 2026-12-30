@@ -76,6 +76,29 @@ it.skipIf(!size)("measures one status change and one project filter in the sessi
   node.process.stdout.write(JSON.stringify({ size, projects, updates, milliseconds: samples }) + "\n");
 }, 180_000);
 
+it("keeps the page order in parts until a command requests the whole list", () => {
+  const { initial, rows } = projectListFixture(400, 2);
+  apply({ ...initial, replaces: [{ computer: "", rows: rows.slice(0, 256) }] });
+  const previous = listRows();
+  const stable = listParts().find(part => part.length === 128)!;
+  const read = vi.spyOn(stable, Symbol.iterator);
+  try {
+    apply({ upserts: rows.slice(256), groups: initial.groups.slice(256) });
+    expect(shownSummary().shown).toBe(400);
+    expect(listParts().includes(stable)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+  } finally { read.mockRestore(); }
+  const current = listRows();
+  expect(current).toBe(listRows());
+  expect(current.map(r => r.id)).toEqual(listParts().flat().map(r => r.id));
+  expect(previous).toHaveLength(258);
+  expect(listParts(previous)).toEqual([previous]);
+  setProjectFilter(["p1"]);
+  expect(listParts().flat().map(r => r.id)).toEqual(current.slice(201).map(r => r.id));
+  setProjectFilter([]);
+  expect(listRows()).toBe(current);
+});
+
 it("keeps other layout blocks when one card changes height in a large project", () => {
   setProjectFilter([]);
   setSelectedKey(undefined);
@@ -310,6 +333,31 @@ it("tracks account and state changes across count blocks without publishing iden
   setStateFilter("all");
   setAccountFilter([]);
   setProjectFilter([]);
+});
+
+it("matches a full chooser count across pages, bindings and project moves", () => {
+  const { initial, rows } = projectListFixture(576, 3);
+  const bound = rows.map((r, i) => ({ ...r, row: { ...r.row, account_id: "acc" + (i % 41) } }));
+  const check = (projects: string[], accounts: string[]) => {
+    setProjectFilter(projects);
+    setAccountFilter(accounts);
+    const all = [...membersByGroup().values()].flat();
+    const expected = scopeFilters.scopeCounts(all, r => groups[r.key]!.group, { machines: [], projects, accounts }, () => true);
+    for (const key of ["machine", "account", "project"] as const) {
+      expect([...pickerCounts()[key]]).toEqual([...expected[key]]);
+    }
+  };
+  apply({ ...initial, replaces: [{ computer: "", rows: bound.slice(0, 240) }] });
+  check([], []);
+  const accounts = [accountBinding("", "claude", "acc4"), accountBinding("", "claude", "acc19")];
+  check(["p2", "p0"], accounts);
+  apply({ upserts: bound.slice(240), groups: initial.groups.slice(240) });
+  check(["p2", "p0"], accounts);
+  apply({ groups: [{ ...initial.groups[4], group: "p0", rank: 1 }],
+    removes: [{ computer: "", key: "run:19" }], upserts: [rows[250]] });
+  check(["p2", "p0"], accounts);
+  check(["p1", "p0"], []);
+  check([], []);
 });
 
 it("reuses unfiltered totals and keeps membership unique as pages arrive", () => {

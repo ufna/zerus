@@ -32,7 +32,7 @@ function measure(rows: readonly Row[], strip: boolean) {
 }
 
 type Block = ReturnType<typeof measure>;
-interface Section { block: Block; first: number; top: number }
+interface Section { block: Block; part: number; first: number; top: number }
 
 /** Reuse the current projects' measurements in any filter combination. A
  * replaced group and its index can be collected together. No filter history. */
@@ -41,14 +41,15 @@ export function listLayout(strip: boolean) {
   return (parts: readonly (readonly Row[])[]) => {
     const sections: Section[] = [];
     let count = 0, total = 0;
-    for (const rows of parts) {
+    for (let part = 0; part < parts.length; part++) {
+      const rows = parts[part];
       if (!rows.length) continue;
       let block = blocks.get(rows);
       if (!block) {
         block = measure(rows, strip);
         blocks.set(rows, block);
       }
-      sections.push({ block, first: count, top: total });
+      sections.push({ block, part, first: count, top: total });
       count += rows.length;
       total += block.total;
     }
@@ -68,6 +69,13 @@ export function listLayout(strip: boolean) {
     const keyAt = (i: number) => {
       const { first, block } = section(i);
       return block.ids[i - first];
+    };
+    // Use the parts from this measurement. The geometry cache never
+    // needs to retain old cards or copy them into a single array.
+    const rowAt = (current: readonly (readonly Row[])[], i: number) => {
+      if (i < 0 || i >= count) return;
+      const { first, part } = section(i);
+      return current[part][i - first];
     };
     const start = (i: number) => {
       if (i === count) return total;
@@ -90,7 +98,7 @@ export function listLayout(strip: boolean) {
         }
       }
     }
-    return { sections, count, total, keyAt, start, height, get, has: (id: string) => get(id) !== undefined };
+    return { sections, count, total, keyAt, rowAt, start, height, get, has: (id: string) => get(id) !== undefined };
   };
 }
 

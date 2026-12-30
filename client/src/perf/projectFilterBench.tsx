@@ -2,6 +2,7 @@
 // Build and run on private Xvfb as documented in bench/README.md.
 import { batch } from "solid-js";
 import { render } from "solid-js/web";
+import { tr } from "../i18n";
 import { applyBatch } from "../store/catalog";
 import { catalogBudget } from "../bridge";
 import { priorities } from "../store/catalogStart";
@@ -40,7 +41,9 @@ async function run() {
   function measure(label: string, change: () => void) {
     const start = performance.now();
     change();
-    listRows();
+    // The mounted viewport consumes parts. Keep full-order checks outside
+    // the timed page path so the probe does not request an extra copy.
+    if (label !== "append") listRows();
     filterCounts();
     projectChoices();
     shownSummary();
@@ -206,7 +209,9 @@ async function run() {
 
   // Exercise the real popup, including its keyboard boundary and actions.
   if (import.meta.env.VITE_BENCH_MENU === "1") {
-    const trigger = document.querySelectorAll<HTMLButtonElement>(".scope-btn")[1];
+    const trigger = [...panel.ownerDocument.querySelectorAll<HTMLButtonElement>(".scope-btn")]
+      .find(button => button.getAttribute("aria-label") === tr("Filter sessions by projects"));
+    if (!trigger) throw new Error("Missing project filter");
     const key = (key: string) => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     for (let i = 0; i < 10; i++) {
       const start = performance.now();
@@ -215,8 +220,8 @@ async function run() {
       record("menuFirstFrame", start);
       await frame();
       const mounted = document.querySelectorAll(".menu .menu-item");
-      if (mounted.length < 2) throw new Error("Missing project menu");
-      if (document.querySelector(".project-menu-scroll") && mounted.length > 20) throw new Error("Unbounded project menu");
+      if (!document.querySelector(".project-menu-scroll") || mounted.length < 2) throw new Error("Missing project menu");
+      if (mounted.length > 20) throw new Error("Unbounded project menu");
       if (i % 2) (mounted[0] as HTMLElement).click();
       else {
         key("ArrowUp"); // Last project is the empty default group.

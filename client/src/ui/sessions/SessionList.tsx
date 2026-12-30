@@ -519,7 +519,7 @@ function SelectionBar(props: { list: RowSource }) {
     ro.observe(el);
     onCleanup(() => ro.disconnect());
   };
-  const rows = createMemo(() => visibleSelected(props.list.rows(), multi, props.list.indexOf));
+  const rows = createMemo(() => visibleSelected(props.list, multi, props.list.indexOf));
   const tools = createMemo(() => barTools(selectionCount(rows()), rows().length, running(), anyUnmuted(rows()), moveRefusal()));
   const split = createMemo(() => selectionBarTools(tools(), Math.max(1, Math.floor(width() / TOOL_WIDTH))));
   const archiveLabel = () => rows().some(s => (s.state === "paused" || s.state === "stopped") && archiveFolder(s))
@@ -568,7 +568,11 @@ function useRows(strip: boolean) {
   createEffect(() => { if (motionReduced()) motion.cancel(); });
   const rows = listRows;
   const measure = listLayout(strip);
-  const dimensions = createMemo(() => measure(listParts(rows())), undefined, { equals: sameLayout });
+  // Content and empty parts may change even if every key and height
+  // stays the same. Only scroll anchoring and motion reuse old geometry.
+  const parts = createMemo(() => listParts());
+  const measured = createMemo(() => measure(parts()));
+  const dimensions = createMemo(measured, undefined, { equals: sameLayout });
   const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], folderFilter(), search().trim()]));
   const viewport = listViewport(dimensions);
   let restoreOffset: number | undefined;
@@ -598,7 +602,8 @@ function useRows(strip: boolean) {
     play = undefined;
   }));
   const indexOf = (id: string) => layout().get(id);
-  const byId = (id: string) => rows()[indexOf(id) ?? -1];
+  const rowAt = (index: number) => measured().rowAt(parts(), index);
+  const byId = (id: string) => rowAt(indexOf(id) ?? -1);
   // Read keys and range together. Applying the previous indexes to a new
   // layout briefly drops surviving DOM nodes after a large prepend or trim.
   const keys = createMemo<string[]>(() => viewport.keys(layout()),
@@ -620,7 +625,7 @@ function useRows(strip: boolean) {
     return Math.abs(viewport.offset() - next) < 1;
   });
   const totalSize = () => layout().total;
-  return { ref: viewport.ref, rows, scrollToIndex: viewport.scrollToIndex, byId, keys, gitKeys, startOf, layout, heightOf, indexOf, totalSize };
+  return { ref: viewport.ref, rows, parts, rowAt, scrollToIndex: viewport.scrollToIndex, byId, keys, gitKeys, startOf, layout, heightOf, indexOf, totalSize };
 }
 
 /** The panel slide in flight, and the timer that ends it. */
@@ -730,7 +735,7 @@ export function SessionList() {
   let locateFrame: number | undefined;
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  createEffect(on([listReveal, list.rows, selectedKey, subagentOpen], ([request, , key, child]) => {
+  createEffect(on([listReveal, list.parts, selectedKey, subagentOpen], ([request, , key, child]) => {
     if (locateFrame !== undefined) cancelAnimationFrame(locateFrame);
     locateFrame = undefined;
     if (!request) return;
@@ -972,7 +977,7 @@ export function SessionList() {
               <DropIndicator />
               <For each={list.keys()}>{(id) => <ListRow id={id} list={list} />}</For>
             </div>
-            <Show when={!list.rows().length}>
+            <Show when={!list.layout().count}>
               <Show when={catalog.order.length > 0 || creationCount() > 0 || stateFilter() === "archived"} fallback={<ListPlaceholder />}>
                 <NoMatches />
               </Show>

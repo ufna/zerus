@@ -8,15 +8,15 @@ import type { Row } from "./model";
 // (SessionList.cpp:585-632 at f5a822649^) and its Enter (SessionsWindow.cpp:565,5499-5504).
 
 const fixture = vi.hoisted(() => ({
-  show: (_rows: Row[]) => {},
+  show: (_rows: Row[], _emptyFirst = false) => {},
   collapse: vi.fn((_project: string, _collapsed: boolean) => Promise.resolve()),
 }));
 vi.mock("../../bridge", async (original) => ({ ...await original<object>(), gitRows: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("./model", async (original) => {
   const { createSignal } = await import("solid-js");
-  const [listRows, setRows] = createSignal<Row[]>([]);
-  fixture.show = setRows;
-  return { ...await original<object>(), listRows };
+  const [snapshot, setSnapshot] = createSignal<{ rows: Row[]; parts: Row[][] }>({ rows: [], parts: [] });
+  fixture.show = (rows, emptyFirst) => setSnapshot({ rows, parts: emptyFirst ? [[], rows] : [rows] });
+  return { ...await original<object>(), listRows: () => snapshot().rows, listParts: () => snapshot().parts };
 });
 vi.mock("../../store/organization", async (original) => ({
   ...await original<object>(), groupOf: (key: string) => (key.includes(":a") ? "alpha" : "beta"), setProjectCollapsed: fixture.collapse,
@@ -71,6 +71,19 @@ afterEach(async () => {
 });
 
 describe("the session list's keys", () => {
+
+  it("keeps the mounted header and reads its current block when only its contents change", async () => {
+    const mounted = list.querySelector(".vrow")!;
+    expect(mounted.textContent).toContain("alpha");
+    const rows = open();
+    const first = rows[0];
+    if (first.type !== "header") throw Error("expected a project header");
+    rows[0] = { ...first, name: "Renamed" };
+    fixture.show(rows, true);
+    await settle();
+    expect(list.querySelector(".vrow")).toBe(mounted);
+    expect(mounted.textContent).toContain("Renamed");
+  });
 
   it("offers a speed filter beside search without changing selection", () => {
     const button = document.querySelector<HTMLButtonElement>(".speed-filter")!;

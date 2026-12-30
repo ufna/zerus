@@ -351,7 +351,9 @@ export function createCreations(deps: CreationsDeps) {
   };
   const placement = (): Placement => ({ cards: pendingCards(), revealed: revealed(), adopted: adoptedRow(), groupOf: listedGroup, details: (id) => details[id] });
 
-  /** The list's rows with the creation rows (model.ts `listRows`). */
+  // Skip ordering work for hidden and already-confirmed cards. An
+  // adopted session may still need placement through a filter.
+  const needsCreationPlacement = createMemo(() => !!adopted() || pendingCards().some(card => card.show_pending));
   const withCreations = (rows: Row[], scope: ListScope): Row[] => placeCreations(rows, scope, placement());
 
   const shownCount = createMemo(() => {
@@ -428,7 +430,7 @@ export function createCreations(deps: CreationsDeps) {
   return {
     creations, selectedCreation, selectedCard, revealed, adopted, launchPlacement, cardVersion: (id: string) => versions[id] ?? 0,
     start, apply, selectCreation, choose, act, recoverCreation, editChoices, returnToFilters, admitted, adopt,
-    withCreations, creationCount: shownCount, creationFooter, creationStatusMenu, searchCards,
+    needsCreationPlacement, withCreations, creationCount: shownCount, creationFooter, creationStatusMenu, searchCards,
     hideCreation: (id: string) => act(id, "hide"),
     details: (id: string) => deps.bridge.creationDetails(id),
   };
@@ -474,6 +476,7 @@ export const creationFooter = app.creationFooter;
 export const creationCount = app.creationCount;
 export const searchCards = app.searchCards;
 export const withCreations = app.withCreations;
+export const needsCreationPlacement = app.needsCreationPlacement;
 export const launchPlacement = app.launchPlacement;
 export const runCreationAction = app.act;
 export const recoverCreation = app.recoverCreation;

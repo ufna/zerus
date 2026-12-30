@@ -370,7 +370,9 @@ describe("selection (3434-3442, 3717-3728)", () => {
     t.store.choose("a");
     await flush();
     expect(t.store.revealed()).toBe("a");
+    expect(t.store.needsCreationPlacement()).toBe(true);
     t.emit(card("a", { show_pending: false }));
+    expect(t.store.needsCreationPlacement()).toBe(false);
     expect(t.store.selectedCreation()).toBeUndefined();
     expect(t.store.revealed()).toBeUndefined();
     t.dispose();
@@ -391,10 +393,12 @@ describe("selection (3434-3442, 3717-3728)", () => {
     expect(t.revealed).toContain(session.key);
     expect(t.store.creations()).toEqual([]);
     // Selecting the adopted row keeps it; a filter change ends it.
+    expect(t.store.needsCreationPlacement()).toBe(true);
     t.setSelectedKey(session.key);
     expect(t.store.adopted()).toBe(session.key);
     t.setScope({ filter: "active", hosts: [], query: "", projects: [] });
     expect(t.store.adopted()).toBeUndefined();
+    expect(t.store.needsCreationPlacement()).toBe(false);
     t.dispose();
   });
 

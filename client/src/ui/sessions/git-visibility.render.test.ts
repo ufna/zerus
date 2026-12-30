@@ -15,7 +15,7 @@ vi.mock("../../bridge", async (original) => ({ ...await original<object>(), gitR
     fixture.visibilityChanged = listener; return () => { fixture.visibilityChanged = () => {}; };
   } },
 }));
-vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => fixture.rows() }));
+vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => fixture.rows(), listParts: () => [fixture.rows()] }));
 vi.mock("./list-viewport", async (original) => {
   const view = await original<typeof import("./list-viewport")>();
   const { createSignal } = await import("solid-js");

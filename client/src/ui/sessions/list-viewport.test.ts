@@ -9,6 +9,21 @@ const card = (id: string, compactRow = false): Row => ({
 const group = (name: string, n: number) => Array.from({ length: n }, (_, i) => card(name + i));
 
 describe("project geometry and the session viewport", () => {
+  it("uses the current cards across empty parts and identical geometry", () => {
+    const build = listLayout(false);
+    const old = build([[card("a")], [], [card("b"), card("c")]]);
+    const parts = [[], [card("a")], [], [], [card("b"), card("c")], []];
+    const next = build(parts);
+    expect(sameLayout(old, next)).toBe(true);
+    for (const [i, row] of parts.flat().entries()) {
+      expect(next.rowAt(parts, i)).toBe(row);
+      expect(next.rowAt(parts, next.get(row.id)!)).toBe(row);
+    }
+    expect(next.rowAt(parts, -1)).toBeUndefined();
+    expect(next.rowAt(parts, 3)).toBeUndefined();
+    expect(build([]).rowAt([], 0)).toBeUndefined();
+  });
+
   it("keeps the following row fixed as a terminal is selected, identified and linked", () => {
     const build = listLayout(false);
     const ordinary = build([[card("terminal"), card("next")]]);

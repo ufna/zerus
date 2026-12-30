@@ -170,3 +170,65 @@ This synthetic list has shallow trees near the beginning of each project.
 Later endpoints leave less work to skip. The small samples and varying
 contention limit the timing comparison. The busy runs still show large
 frame delays. They do not measure service delivery or physical scanout.
+
+## Page assembly and chooser counts
+
+After the tree change in `1b35052e7`, even an unmounted session model
+joined the complete visible order on each page. The panel and strip now
+resolve just the mounted keys in the measured sections. Empty sections
+can move without changing any heights, so content lookup always uses the
+latest measurement. Whole-order commands can still request the cached
+array. Pending launches and adopted sessions retain the placement pass.
+The machine, account and project choosers reduce changed blocks within
+each project before combining project totals in first-seen order.
+
+The fixed-page probe used the mixed `projectListFixture` and the
+`apply` helper in `client/src/store/list-refresh.perf.test.ts`. After the
+first 128 keys, it grouped each successive window of 8,192 by project,
+preserving rank within projects. Each 128-row batch included the matching
+assignments. The probe checked the shown count on every page, then compared
+the complete order and tree metadata to `rowsAllOpen()` and the counters
+to a fresh traversal. The following counts are from temporary instrumentation
+of the model on Arch, before the final full-order request.
+
+| Sessions / projects | Pages | Row references copied before | After | Chooser blocks before | After | Project totals read after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 / 100 | 79 | 412,268 | 0 | 13,990 | 729 | 7,900 |
+| 100,000 / 500 | 782 | 39,563,300 | 0 | 2,391,271 | 48,184 | 375,812 |
+
+These are counts of the final join and chooser reductions only. The
+catalog still admits each row and the viewport still indexes sections.
+On the Mac, separate ABBA Node runs measured synchronous processing of
+the same pages, excluding fixture construction, DOM and IPC.
+
+| Sessions / projects | Before (s) | After (s) |
+| --- | --- | --- |
+| 10,000 / 100 | 0.666, 0.667 | 0.664, 0.673 |
+| 100,000 / 500 | 15.99, 16.21 | 13.91, 13.91 |
+
+A second 100,000-row series varied the two changes independently, then
+reversed the order. The original took 15.87 and 17.45 s, deferred joining
+alone 15.24 and 16.19 s, project totals alone 14.45 and 15.27 s, and both
+together 13.69 and 13.83 s. With 10,000 rows in round-robin order almost
+every project changed per page. Times overlapped at 1.06–1.09 s before
+and 1.01–1.11 s after.
+
+The mounted WebKitGTK runs used the 10,000-row adaptive setup above on
+private Xvfb, in ABBA BAAB and BAAB ABBA order. Both builds used the
+same probe, which stopped explicitly requesting the full order in timed
+appends. All 16 runs checked the live badge after each update and the
+selected session after moving projects. The second series also counted
+joins in the mounted panel, with 45–66 per run before and zero after.
+
+| Version | Runs | CPU PSI some, median (range) | Median load | Synchronous batches over 50 ms |
+| --- | ---: | --- | ---: | ---: |
+| Before | 8 | 13.9% (4.2–40.1%) | 1.68 s | 7/387 |
+| After | 8 | 7.8% (3.2–36.9%) | 1.17 s | 5/374 |
+
+Host contention differed enough that the elapsed gap cannot be attributed
+to the change alone. The timings cover the ordinary list without a
+pending card. A separate mixed 100,000-row snapshot with
+`VITE_BENCH_MENU=1` also exercised project menu wrapping, compact rows,
+scrolling, multi-selection and strip mode. The menu probe now targets
+the accessible project label. The old positional selector opened the
+machine menu after the speed filter was added.

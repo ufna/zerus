@@ -149,7 +149,8 @@ export function selectionMenu(count: SelectionCount, selected: number, batchRunn
  * is selected. Vanished sessions and rows hidden by a search or filter are not
  * selected for any count or action.
  */
-export function visibleSelected(rows: readonly Row[], selected: Readonly<Partial<Record<string, boolean>>>,
+export function visibleSelected(rows: readonly Row[] | { parts(): Row[][]; rowAt(index: number): Row | undefined },
+                                selected: Readonly<Partial<Record<string, boolean>>>,
                                 indexOf?: (id: string) => number | undefined): Session[] {
   const out: Session[] = [];
   // Subscribe to explicit selection entries only. Probing a reactive store
@@ -158,18 +159,21 @@ export function visibleSelected(rows: readonly Row[], selected: Readonly<Partial
   if (!keys.length) return out;
   // Point lookups for sparse selections. Scan once for large shift ranges.
   if (indexOf && keys.length <= 16) {
-    const indices: number[] = [];
+    const matches: { index: number; row: Row }[] = [];
     for (const key of keys) {
       const index = indexOf(key);
-      if (index !== undefined && rows[index]?.id === key) indices.push(index);
+      if (index === undefined) continue;
+      const row = "rowAt" in rows ? rows.rowAt(index) : rows[index];
+      if (row?.id === key) matches.push({ index, row });
     }
-    for (const i of indices.sort((a, b) => a - b)) {
-      const row = rows[i];
+    for (const { row } of matches.sort((a, b) => a.index - b.index)) {
       if (row.type === "card" && row.id === row.session.key) out.push(row.session);
     }
     return out;
   }
   const picked = new Set(keys);
-  for (const r of rows) if (r.type === "card" && picked.has(r.id)) out.push(r.session);
+  for (const part of "parts" in rows ? rows.parts() : [rows]) {
+    for (const r of part) if (r.type === "card" && picked.has(r.id)) out.push(r.session);
+  }
   return out;
 }
