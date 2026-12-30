@@ -249,7 +249,7 @@ fn record(
     device: &str,
     feed: mpsc::Sender<Message>,
     inbox: mpsc::Receiver<Message>,
-    cancelled: &AtomicBool,
+    cancelled: &Arc<AtomicBool>,
     events: &dyn Fn(Event),
 ) {
     match permission::microphone() {
@@ -265,6 +265,8 @@ fn record(
     let error_feed = feed.clone();
     let opened = device::open(
         device,
+        #[cfg(windows)]
+        Arc::clone(cancelled),
         move |bytes| {
             let _ = feed.send(Message::Chunk(bytes));
         },

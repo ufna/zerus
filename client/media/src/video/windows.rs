@@ -371,7 +371,7 @@ fn record(
     microphone: &str,
     feed: mpsc::Sender<Message>,
     inbox: &mpsc::Receiver<Message>,
-    cancelled: &AtomicBool,
+    cancelled: &Arc<AtomicBool>,
     events: &dyn Fn(VideoEvent),
 ) -> Result<(), String> {
     let _runtime = Runtime::start()?;
@@ -387,6 +387,7 @@ fn record(
     let error_feed = feed.clone();
     let (stream, format) = device::open(
         microphone,
+        Arc::clone(cancelled),
         move |bytes| {
             let _ = feed.send(Message::Chunk(bytes));
         },
@@ -394,7 +395,10 @@ fn record(
             let _ = error_feed.send(Message::StreamFailed);
         },
     )
-    .map_err(|(_, text)| text.to_owned())?;
+    .map_err(|(_, text)| {
+        shut(&camera);
+        text.to_owned()
+    })?;
     let mut pcm = Session::new(format, Instant::now()).ok_or(crate::UNSUPPORTED)?;
     let mut mono = MonoPcm::new(format);
     let writer =

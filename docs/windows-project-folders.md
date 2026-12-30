@@ -133,5 +133,18 @@ administrative share, set `ZERUS_TEST_WINDOWS_LOOPBACK=1` for the process
 running `test_repositories`, `test_windows_lifecycle` and the Tauri
 `windows_native_tests` module. The ignored `windows_native_folder_picker_and_opener`
 test needs an isolated desktop. Select each offered temporary folder. The
-assertions cover the paths returned and dispatch to Explorer. Check the visible
-windows separately on an interactive desktop.
+assertions cover the paths returned and dispatch to Explorer.
+
+On a private signed-in Windows desktop, check the visible local folder
+separately. Run as the ordinary user with Explorer configured to open
+folders in a new window.
+
+```powershell
+cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib windows_explorer_shows_the_dispatched_folder -- --ignored
+```
+
+The test dispatches a temporary folder with spaces and an ampersand through
+the application opener. It checks the visible Explorer window and exact
+folder through the Shell API. It requests close only for a newly observed
+window still showing that folder with no other tab on the same handle.
+An existing window or a shared tab cannot satisfy this check.

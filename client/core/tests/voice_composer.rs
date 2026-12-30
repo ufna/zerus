@@ -1939,6 +1939,26 @@ fn second_clip(driver: &mut Driver) -> StoredDraft {
 }
 
 #[test]
+fn microphone_timeout_keeps_the_preview_and_ignores_late_start_and_pcm() {
+    let mut driver = preview();
+    let first = driver.shown().id;
+    let effects = driver.composer.press();
+    driver.take(effects);
+    driver.profiles(providers());
+    assert_eq!(driver.shown().state, State::Starting);
+    let effects = driver.composer.failed(Failure::Other, "Microphone timeout");
+    driver.take(effects);
+    assert!(driver.composer.started().is_empty());
+    assert!(driver.composer.recorded(pcm(1), None).is_empty());
+    let shown = driver.shown();
+    assert_eq!(shown.state, State::Preview);
+    assert_eq!(shown.notice_detail, "Microphone timeout");
+    assert!(!shown.notice_permission);
+    assert_eq!(driver.composer.preview(&first).unwrap().pcm, pcm(3));
+    assert!(driver.calls.is_empty() && driver.saves.is_empty());
+}
+
+#[test]
 fn restored_recording_is_editable_and_append_failure_preserves_the_original() {
     let mut driver = preview();
     let first = driver.shown().id;

@@ -175,3 +175,64 @@ fn windows_native_folder_picker_and_opener() {
         eprintln!("Dispatched to the file manager {index}");
     }
 }
+
+#[test]
+#[ignore = "opens a test folder on a private interactive Windows desktop"]
+fn windows_explorer_shows_the_dispatched_folder() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Zerus folder & files");
+    std::fs::create_dir(&folder).unwrap();
+    let ready = root.path().join("ready");
+    // Never dismiss a window that was already open, changed folders, or
+    // shares a handle with another tab. Keep other window paths private.
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        $shell = New-Object -ComObject Shell.Application
+        $old = @($shell.Windows() | ForEach-Object { $_.HWND })
+        [IO.File]::WriteAllText($env:ZERUS_EXPLORER_READY, '')
+        $until = [DateTime]::UtcNow.AddSeconds(12)
+        do {
+            Start-Sleep -Milliseconds 100
+            foreach ($window in $shell.Windows()) {
+                $id = $window.HWND
+                if (!$id -or $id -in $old -or !$window.Visible) { continue }
+                if ($window.Document.Folder.Self.Path -ne $env:ZERUS_EXPLORER_FOLDER) { continue }
+                $tabs = @($shell.Windows() | Where-Object { $_.HWND -eq $id })
+                if ($tabs.Count -eq 1 -and $window.HWND -eq $id -and
+                    $window.Document.Folder.Self.Path -eq $env:ZERUS_EXPLORER_FOLDER) {
+                    $window.Quit()
+                    exit 0
+                }
+            }
+        } while ([DateTime]::UtcNow -lt $until)
+        exit 1
+    "#;
+    let mut observer = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("ZERUS_EXPLORER_FOLDER", dunce::simplified(&folder))
+        .env("ZERUS_EXPLORER_READY", &ready)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(25);
+    let mut opened = false;
+    loop {
+        if let Some(status) = observer.try_wait().unwrap() {
+            assert!(opened && status.success(), "Explorer observation failed");
+            break;
+        }
+        if Instant::now() >= until {
+            let _ = observer.kill();
+            observer.wait().unwrap();
+            panic!("Explorer observation timed out");
+        }
+        if !opened && ready.is_file() {
+            crate::external_open::windows_folder(&folder).unwrap();
+            opened = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
