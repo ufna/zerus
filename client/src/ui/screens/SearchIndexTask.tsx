@@ -1,5 +1,5 @@
 import { Show } from "solid-js";
-import { retryIndex, resumeIndex, working, type IndexJob } from "../../store/searchIndex";
+import { historyCounts, retryIndex, resumeIndex, working, type IndexJob } from "../../store/searchIndex";
 import { tr } from "../../i18n";
 
 function size(value: number) {
@@ -39,6 +39,17 @@ export function progressLabel(job: IndexJob) {
   return phase(job);
 }
 
+function failure(job: IndexJob) {
+  switch (job.failure) {
+    case "owner": return tr("Check the index folder owner and permissions. On Windows, check folder ownership in Settings → Background service → Windows integration.");
+    case "creation": return tr("Windows could not create private search files for this account.");
+    case "permissions": return tr("Check access permissions on the search index files.");
+    case "unsupported": return tr("Update hgs on this computer to check indexing.");
+    case "timeout": return tr("This computer did not answer in time.");
+    default: return tr("Could not check the search index. Check the connection and try again.");
+  }
+}
+
 export function SearchIndexTask(props: { job: IndexJob }) {
   const j = () => props.job;
   const running = () => working(j());
@@ -47,31 +58,42 @@ export function SearchIndexTask(props: { job: IndexJob }) {
       <span class="grow"/><span>{phase(j())}</span></div>
     <Show when={j().online} fallback={<span>{tr("Reconnect to search this computer.")}</span>}>
       <Show when={!j().failed} fallback={
-        <div class="row"><span class="grow">{tr("Check the connection and hgs version.")}</span>
+        <div class="row"><span class="grow">{failure(j())}</span>
           <button class="btn small" onClick={() => retryIndex(j().computer)}>{tr("Retry")}</button></div>
       }>
         <Show when={j().status}>{(s) => <>
-          <Show when={s().catalog.queued_paths > 0 && s().catalog.discovery === "complete"}>
-            <progress aria-label={tr("Files checked")} max={s().catalog.queued_paths}
-              value={s().catalog.queued_paths - s().catalog.pending_paths} />
-          </Show>
-          <div class="row"><span>{tr("%1 files left", s().catalog.pending_paths)}</span>
-            <span class="grow"/><Show when={s().progress.remaining_bytes}>{(bytes) => <span>{tr("%1 of history left to read", size(bytes()))}</span>}</Show>
-          </div>
           <Show when={running() || s().progress.state === "paused"}>
+            <Show when={s().catalog.pending_paths > 0}>
+              <Show when={s().catalog.discovery === "complete"}>
+                <progress aria-label={tr("Files checked")} max={s().catalog.queued_paths}
+                  value={s().catalog.queued_paths - s().catalog.pending_paths} />
+              </Show>
+              <div class="row"><span>{tr("%1 files left", s().catalog.pending_paths)}</span>
+                <span class="grow"/><Show when={s().progress.remaining_bytes}>{(bytes) => <span>{tr("%1 of history left to read", size(bytes()))}</span>}</Show>
+              </div>
+            </Show>
             <div class="row"><span>{tr("Elapsed %1", duration(s().progress.elapsed_seconds ?? 0))}</span>
               <span class="grow"/><Show when={running()}><span>{j().estimate ? tr("About %1 left", duration(j().estimate!)) : tr("Estimating…")}</span></Show></div>
             <span>{tr("Search reads new and changed histories in passes of up to %1.", duration(s().progress.pass_seconds))}</span>
           </Show>
-          <Show when={s().coverage.unavailable_sources > 0}>
-            <span>{tr("%1 unavailable histories", s().coverage.unavailable_sources)}</span>
-          </Show>
+          <Show when={historyCounts(s().coverage).partial}>{n =>
+            <span>{tr("Partially indexed histories — %1", n())}</span>}</Show>
+          <Show when={historyCounts(s().coverage).missing}>{n =>
+            <span>{tr("Missing history files — %1", n())}</span>}</Show>
+          <Show when={historyCounts(s().coverage).other}>{n =>
+            <span>{tr("Histories with incomplete coverage — %1", n())}</span>}</Show>
           <Show when={s().catalog.unsupported_native}><span>{tr("Some providers have no searchable history.")}</span></Show>
           <Show when={s().coverage.evicted}>
             <span>{tr("Index size limit reached. Older results may be missing.")}</span>
           </Show>
           <details>
             <summary>{tr("Index details")}</summary>
+            <Show when={historyCounts(s().coverage).partial}>
+              <span>{tr("Search skipped oversized or invalid records. Other messages are searchable.")}</span>
+            </Show>
+            <Show when={historyCounts(s().coverage).missing}>
+              <span>{tr("Original files were missing at the saved locations. Recorded activity may still appear.")}</span>
+            </Show>
             <span>{tr("%1 messages indexed", s().coverage.messages.toLocaleString())}</span>
             <Show when={s().coverage.file_cap_bytes > 0}>
               <span class="muted">{tr("Index storage %1 of %2", size(s().coverage.used_bytes), size(s().coverage.file_cap_bytes))}</span>

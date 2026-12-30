@@ -16,7 +16,7 @@ const MAX_RANGES: usize = 2048;
 const MAP_BYTES: usize = 32 + MAX_RANGES * 16;
 // Bump on changes to Codex eligibility or the row decoder. Only non-events
 // recorded by that exact decoder can ever be skipped.
-const VERSION: &[u8] = b"codex-scan-v1";
+const VERSION: &[u8] = b"codex-scan-v2";
 pub(super) type Reader = BufReader<Take<File>>;
 
 fn version(file: &File) -> Option<String> {

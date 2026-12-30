@@ -133,6 +133,8 @@ struct Cursor {
     offset: u64,
     seq: i64,
     skipping: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projection: Option<search::media::Projection>,
     incomplete: bool,
     chunk_version: u8,
 }
@@ -276,6 +278,24 @@ impl Store {
             db.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM input_cursors)
                 THEN '' ELSE 'done' END", [], |r| r.get(0))
         }).map_err(|e| e.to_string())?;
+        zerus_content_search::metadata(db, "text_replay_v1", || {
+            db.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM input_cursors)
+                THEN '' ELSE 'done' END", [], |r| r.get(0))
+        }).map_err(|e| e.to_string())?;
+        // Keep status reads independent of catalog size. Older readers still
+        // get the original aggregate unavailable_sources count.
+        db.execute_batch("CREATE TABLE IF NOT EXISTS search_issues(
+                source TEXT PRIMARY KEY, reason TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS search_issue_totals(reason TEXT PRIMARY KEY, total INTEGER NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS search_issue_add AFTER INSERT ON search_issues BEGIN
+                INSERT INTO search_issue_totals VALUES(NEW.reason,1)
+                ON CONFLICT(reason) DO UPDATE SET total=total+1; END;
+            CREATE TRIGGER IF NOT EXISTS search_issue_remove AFTER DELETE ON search_issues BEGIN
+                UPDATE search_issue_totals SET total=total-1 WHERE reason=OLD.reason; END;
+            CREATE TRIGGER IF NOT EXISTS search_issue_clear AFTER UPDATE OF active,unavailable ON sources
+                WHEN OLD.unavailable=1 AND (NEW.active=0 OR NEW.unavailable=0) BEGIN
+                DELETE FROM search_issues WHERE source=OLD.id; END;")
+            .map_err(|e| e.to_string())?;
         if cap >= 2 * DEFAULT_FILE_BYTES && zerus_content_search::metadata(db, "growth_v1", || {
             Ok("pending".to_owned())
         }).map_err(|e| e.to_string())? == "pending" {
@@ -413,11 +433,13 @@ impl Store {
         }
         let before = cursor.clone();
         let mut unavailable = false;
+        let mut missing = false;
         let result = self.transcript(&record, &key, &mut cursor, budget, progress, cancel);
         let complete = match result {
             Ok(complete) => complete,
             Err(error) => {
                 cursor = before;
+                missing = matches!(error.as_str(), "Transcript file missing" | "Exact Kimi wire history unavailable");
                 unavailable = true;
                 progress.errors.push(error.chars().take(160).collect());
                 false
@@ -495,13 +517,22 @@ impl Store {
                 ],
             )
             .map_err(|e| e.to_string())?;
-        let _ = self.index.source_progress(
+        let partial = complete && journal_complete && cursor.incomplete;
+        self.index.source_progress(
             &key,
             complete && journal_complete && snapshots_complete && !cursor.incomplete,
             // A skipped record limits coverage, but its unread suffix still
             // belongs in the worker queue until the transcript reaches EOF.
-            unavailable || (complete && journal_complete && cursor.incomplete),
-        );
+            unavailable || partial,
+        ).map_err(|e| e.to_string())?;
+        if unavailable || partial {
+            let reason = if missing { "missing" } else if unavailable { "unreadable" } else { "partial" };
+            let db = self.index.connection();
+            db.execute("DELETE FROM search_issues WHERE source=? AND reason<>?", (&key, reason))
+                .map_err(|e| e.to_string())?;
+            db.execute("INSERT OR IGNORE INTO search_issues VALUES(?,?)", (&key, reason))
+                .map_err(|e| e.to_string())?;
+        }
         progress.targets += 1;
         Ok(Flow::Next)
     }
@@ -641,7 +672,9 @@ impl Store {
         progress.files += 1;
         let mut file = crate::platform::no_follow(fs::OpenOptions::new().read(true))
             .open(&path)
-            .map_err(|_| "Transcript unavailable")?;
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound {
+                "Transcript file missing"
+            } else { "Transcript unavailable" })?;
         let (identity, metadata) =
             crate::platform::FileIdentity::with_metadata(&file).map_err(|e| e.to_string())?;
         if !metadata.is_file() {
@@ -681,13 +714,18 @@ impl Store {
             cursor.offset = 0;
             cursor.seq = 0;
             cursor.skipping = false;
+            cursor.projection = None;
             cursor.incomplete = false;
             cursor.chunk_version = 1;
         }
         file.seek(SeekFrom::Start(cursor.offset))
             .map_err(|e| e.to_string())?;
         // Reserve the final fingerprint read before committing an input cursor.
-        let count = READ_BYTES.min(budget.bytes.saturating_sub(progress.bytes + 256));
+        // The last block of a projected row also needs the retained spans
+        // reread from this same verified file. Reserve that bounded I/O now.
+        let continuing = cursor.projection.is_some();
+        let limit = if continuing { READ_BYTES / 2 } else { READ_BYTES };
+        let count = limit.min(budget.bytes.saturating_sub(progress.bytes + 256));
         if count == 0 {
             return Ok(false);
         }
@@ -712,22 +750,61 @@ impl Store {
             {
                 break;
             }
-            if !line.ends_with(b"\n") {
-                if line.len() == READ_BYTES {
-                    cursor.skipping = true;
-                    cursor.incomplete = true;
+            let last = line.ends_with(b"\n");
+            if cursor.skipping {
+                if last || line.len() == limit {
+                    cursor.skipping = !last;
                     cursor.offset += line.len() as u64;
                 }
-                break;
-            }
-            if cursor.skipping {
-                cursor.skipping = false;
-                cursor.offset += line.len() as u64;
+                if !last { break; }
                 continue;
+            }
+            let raw_len = line.len() as u64;
+            if !last || continuing {
+                // A short unterminated tail may be a live append. Never
+                // decode it, and never persist raw private JSON as a cursor.
+                if !last && line.len() != limit { break; }
+                let mut projection = cursor.projection.clone().unwrap_or_default();
+                let consumed = projection.push(cursor.offset, &line, last);
+                let Some((consumed, size)) = consumed.zip(projection.size()) else {
+                    cursor.incomplete = true;
+                    cursor.projection = None;
+                    cursor.skipping = !last;
+                    cursor.offset += raw_len;
+                    break;
+                };
+                if !last {
+                    cursor.projection = Some(projection);
+                    cursor.offset += consumed as u64;
+                    break;
+                }
+                if size + 256 > budget.bytes.saturating_sub(progress.bytes) { break; }
+                // A seek invalidates buffered input. Finish this slice after
+                // the row, even if the decoder decides it is not public.
+                let source = input.get_mut().get_mut();
+                line.clear();
+                let mut prev = 0;
+                for span in projection.spans() {
+                    if span.start < prev || span.end > cursor.offset + raw_len {
+                        return Err("Invalid projected history range".into());
+                    }
+                    // Preserve a boundary so removing an image cannot join
+                    // two words or turn a field into a provider control tag.
+                    if !line.is_empty() && prev < span.start { line.push(b' '); }
+                    let from = line.len();
+                    line.resize(from + (span.end - span.start) as usize, 0);
+                    source.seek(SeekFrom::Start(span.start))
+                        .and_then(|_| source.read_exact(&mut line[from..]))
+                        .map_err(|e| e.to_string())?;
+                    progress.bytes += line.len() - from;
+                    prev = span.end;
+                }
             }
             if line.iter().all(u8::is_ascii_whitespace) {
                 progress.records += 1;
-                cursor.offset += line.len() as u64;
+                cursor.offset += raw_len;
+                cursor.projection = None;
+                if continuing { break; }
                 continue;
             }
             match search::transcript_row(string(record, "agent"), &line) {
@@ -752,7 +829,9 @@ impl Store {
                     progress.records += 1;
                 }
             }
-            cursor.offset += line.len() as u64;
+            cursor.offset += raw_len;
+            cursor.projection = None;
+            if continuing { break; }
         }
         let tail = sample(
             &mut file,
@@ -772,12 +851,18 @@ impl Store {
             modified: identity.modified,
             nanos: identity.modified_nanos,
         });
-        Ok(cursor.offset == metadata.len())
+        Ok(cursor.offset == metadata.len() && cursor.projection.is_none())
     }
 
     pub fn status(&self) -> Result<Value> {
         let mut coverage = serde_json::to_value(self.index.status().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+        let db = self.index.connection();
+        for (reason, field) in [("partial", "partial_sources"), ("missing", "missing_sources")] {
+            let count: u64 = db.query_row("SELECT total FROM search_issue_totals WHERE reason=?",
+                [reason], |row| row.get(0)).optional().map_err(|e| e.to_string())?.unwrap_or(0);
+            coverage[field] = json!(count);
+        }
         let mut catalog = self.catalog_status()?;
         catalog["fts_migration_pending"] = json!(self.index.migration_pending().map_err(|e| e.to_string())?);
         if catalog["unsupported_native"] == true {

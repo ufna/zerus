@@ -13,10 +13,11 @@ use windows_sys::Win32::{
 };
 
 const STATE: &str = r".local\state\hgs\sessions";
-const TARGETS: [&str; 3] = [
+const TARGETS: [&str; 4] = [
     STATE,
     r".local\state\hgs\sessions\desktop",
     r".local\share\hgs\host",
+    r".local\state\hgs\sessions\content-search-v1",
 ];
 
 // HOME and USERPROFILE are configuration inputs, not authority to change an

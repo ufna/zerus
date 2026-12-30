@@ -306,11 +306,13 @@ impl<'de> Deserialize<'de> for Metadata {
                     if needed(&key) {
                         let mut value = map.next_value::<Value>()?;
                         match key.as_str() {
+                            "prompt" | "last_message" => strip_media(&mut value),
                             "keep_warm_quiet" => {
                                 let Some(fields) = value.as_object_mut() else {
                                     continue;
                                 };
                                 fields.retain(|key, value| {
+                                    strip_media(value);
                                     matches!(key.as_str(), "prompt" | "last_message")
                                         && value.is_string()
                                 });
@@ -373,6 +375,14 @@ fn needed(key: &str) -> bool {
             | "legacy_shadow"
             | "subagents"
     )
+}
+
+fn strip_media(value: &mut Value) {
+    if let Value::String(text) = value {
+        if let std::borrow::Cow::Owned(clean) = search::media::text(text) {
+            *text = clean;
+        }
+    }
 }
 
 fn retain(value: &mut Value, fields: &[&str]) {

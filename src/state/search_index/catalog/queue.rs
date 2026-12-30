@@ -83,28 +83,35 @@ impl Store {
         let replay: String = tx.query_row(
             "SELECT value FROM meta WHERE key='capacity_replay'", [], |r| r.get(0),
         )?;
-        let repair = replay == "done";
-        let (marker, after) = if repair {
-            ("tail_repair_v1", tx.query_row(
-                "SELECT value FROM meta WHERE key='tail_repair_v1'", [], |r| r.get(0),
-            )?)
-        } else {
-            ("capacity_replay", replay)
+        let marker = if replay != "done" { "capacity_replay" } else {
+            // Recover skipped image rows before resuming any old tail repair.
+            let media: String = tx.query_row("SELECT value FROM meta WHERE key='text_replay_v1'",
+                [], |r| r.get(0))?;
+            if media != "done" { "text_replay_v1" } else { "tail_repair_v1" }
         };
-        if after == "done" {
-            return Ok(false);
-        }
+        let after: String = tx.query_row("SELECT value FROM meta WHERE key=?", [marker], |r| r.get(0))?;
+        if after == "done" { return Ok(false); }
         let keys = tx.prepare(
             "SELECT source FROM input_cursors WHERE source>? ORDER BY source LIMIT 32",
         )?.query_map([&after], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if !repair && after.is_empty() {
+        if marker == "capacity_replay" && after.is_empty() {
             // New evictions after this transaction must remain visible.
             tx.execute("UPDATE totals SET evicted=0,catalog_ready=0 WHERE id=1", [])?;
-            tx.execute("UPDATE meta SET value='done' WHERE key='tail_repair_v1'", [])?;
+            tx.execute("UPDATE meta SET value='done' WHERE key IN ('tail_repair_v1','text_replay_v1')", [])?;
         }
         for key in &keys {
-            if repair {
+            if marker == "text_replay_v1" {
+                // Only revisit affected sources. Keep the saved stamp until
+                // the worker has checked identity, head and tail before rewind.
+                let affected: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM input_cursors c JOIN sources s ON s.id=c.source
+                    WHERE c.source=? AND s.active=1 AND (s.unavailable=1 OR json_extract(cursor,'$.incomplete')=1))",
+                    [key], |r| r.get(0))?;
+                if !affected { continue; }
+                tx.execute("UPDATE input_cursors SET cursor=json_set(cursor,'$.chunk_version',0)
+                    WHERE source=? AND json_extract(cursor,'$.incomplete')=1", [key])?;
+            } else if marker == "tail_repair_v1" {
                 // Resume at the original verified boundary, including the
                 // skip flag. Never reactivate a retired or missing source.
                 let affected: bool = tx.query_row(

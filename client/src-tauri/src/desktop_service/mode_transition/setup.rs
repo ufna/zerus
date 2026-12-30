@@ -46,7 +46,7 @@ impl Recovery {
         if review.schema != 1
             || !zerus_client_core::desktop::digest(&review.configuration)
             || !zerus_client_core::desktop::digest(&review.review)
-            || !(1..=3).contains(&review.folders.len())
+            || !(1..=4).contains(&review.folders.len())
             || review
                 .folders
                 .iter()

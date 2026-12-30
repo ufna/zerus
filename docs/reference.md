@@ -2511,6 +2511,14 @@ Each pass runs for up to two minutes. Pending passes continue automatically
 while progress is measurable. **Continue indexing** requests a manual pass
 and shows its progress in the bottom bar.
 
+Search reads public text and explicit image filenames. Provider logs can
+embed screenshots directly in a message. The reader skips encoded images in
+bounded blocks, keeping text on both sides. A row that still exceeds 2 MiB
+or cannot be decoded leaves partial coverage. **Index details** distinguishes
+these gaps from missing original files. Recorded activity may still have
+matches for either kind of history. A completed pass has no remaining queue
+even when some messages could not be indexed.
+
 The search cache grows on demand from a 1 GiB budget up to 4 GiB per state
 directory, depending on free space. Existing caches stay readable if free
 space falls. At capacity, eviction affects searchable copies only. A larger

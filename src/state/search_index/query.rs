@@ -509,6 +509,7 @@ impl Store {
             // binding or replaced file eligible for publication.
             if !string(&record, "archive_id").is_empty()
                 || cursor.skipping
+                || cursor.projection.is_some()
                 || cursor.offset > stamp.len
                 || cursor.chunk_version == 0
             {

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { localHistoryChanged, monitorIndex, searchMachines, setIndexOpen, updateJob,
+import { historyCounts, indexFailure, localHistoryChanged, monitorIndex, searchMachines, setIndexOpen, updateJob,
   visibleJobs, working, type IndexStatus } from "./searchIndex";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -88,4 +88,19 @@ it("measures a stable pass and drops stale estimates on growth, pause or a new p
   complete.progress.state = "complete";
   expect(updateJob(next, complete).finished).toBe(true);
   expect(updateJob(host, complete).finished).toBeFalsy();
+});
+
+it("keeps skipped records separate from missing files and accepts old peers", () => {
+  const c = { ...status(1, null).coverage, unavailable_sources: 8 };
+  expect(historyCounts(c)).toEqual({ partial: 0, missing: 0, other: 8 });
+  expect(historyCounts({ ...c, partial_sources: 4, missing_sources: 3 }))
+    .toEqual({ partial: 4, missing: 3, other: 1 });
+  expect(historyCounts({ ...c, partial_sources: 8, missing_sources: 1 }).other).toBe(0);
+});
+
+it("distinguishes index privacy errors from connection failures without exposing stderr", () => {
+  expect(indexFailure("hgs: Search index directory must be private and owned by this user")).toBe("owner");
+  expect(indexFailure("hgs: Search index file is not private")).toBe("permissions");
+  expect(indexFailure("hgs did not answer in time")).toBe("timeout");
+  expect(indexFailure("unexpected /private/path")).toBe("unknown");
 });
