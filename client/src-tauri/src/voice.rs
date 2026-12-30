@@ -192,7 +192,30 @@ pub async fn voice_open(
     let activity = app.clone();
     let handoff = composers.clone();
     let alive = active.clone();
-    let driver = VoiceDriver::with_handoff(
+    let serving = app.clone();
+    let fresh = active.clone();
+    let admission: zerus_client_core::voice_driver::RecordingAdmission =
+        Arc::new(move |target, id, stdin| {
+            use tauri::Manager;
+            if !cfg!(any(target_os = "linux", target_os = "macos"))
+                || !fresh.load(Ordering::Acquire)
+                || !crate::desktop_service::mode()
+                || std::env::var_os("ZERUS_CLIENT_REPLAY").is_some()
+                || std::env::var_os("ZERUS_CLIENT_HGS").is_some()
+            {
+                return;
+            }
+            let Some(state) = serving.try_state::<crate::commands::AppState>() else {
+                return;
+            };
+            crate::desktop_service::deferred_send::voice_input(
+                state.desktop_service(),
+                target,
+                id,
+                stdin,
+            );
+        });
+    let driver = VoiceDriver::with_admission(
         state.hgs.clone(),
         Arc::clone(&state.drafts),
         capture(),
@@ -224,12 +247,15 @@ pub async fn voice_open(
             let _ = frames.send(InvokeResponseBody::Raw(jpeg));
         }),
         || uuid::Uuid::new_v4().to_string(),
-        Arc::new(move |message| {
-            if !alive.load(Ordering::Acquire) {
-                return Err("The voice composer is not current.".into());
-            }
-            handoff.send_composed(message)
-        }),
+        (
+            Arc::new(move |message| {
+                if !alive.load(Ordering::Acquire) {
+                    return Err("The voice composer is not current.".into());
+                }
+                handoff.send_composed(message)
+            }),
+            Some(admission),
+        ),
     );
     let previous = state
         .drivers

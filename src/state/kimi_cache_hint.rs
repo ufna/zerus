@@ -1,7 +1,7 @@
 //! Kimi's cache-expiry chooser lives in the TUI, outside its wire interactions.
 //! Read only its complete editor-replacement panel. Never choose or resend a
-//! stashed prompt without an explicit answer. The verified direct parent may
-//! choose only Compact and continue; every other agent caller is refused.
+//! stashed prompt without an explicit answer. Without a local person request
+//! only the verified direct parent may choose Compact and continue.
 use super::kimi_tui_choice::{capture, identity};
 use super::*;
 use sha2::{Digest, Sha256};
@@ -309,9 +309,14 @@ fn frame(record: &Value) -> Option<String> {
     (values[0] < values[2] && values[1] < values[3]).then(|| info.value().to_owned())
 }
 
-pub(super) fn available(record: &Value, question: &Value, answers: &Value) -> Result<()> {
+pub(super) fn available(
+    record: &Value,
+    question: &Value,
+    answers: &Value,
+    caller: &questions::ChoiceCaller,
+) -> Result<()> {
     let record = identity(record)?;
-    if crate::cli::agent_caller()
+    if caller.needs_exception()
         && (answers[0]["selected_option_ids"] != json!(["cache_0"])
             || !parent_link::caller_is_parent(&record))
     {
@@ -327,15 +332,20 @@ pub(super) fn available(record: &Value, question: &Value, answers: &Value) -> Re
     }
     Ok(())
 }
-pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Result<()> {
-    available(record, question, answers)?;
+pub(super) fn answer(
+    record: &Value,
+    question: &Value,
+    answers: &Value,
+    caller: &questions::ChoiceCaller,
+) -> Result<()> {
+    available(record, question, answers, caller)?;
     let chosen = answers[0]["selected_option_ids"][0]
         .as_str()
         .and_then(|id| id.strip_prefix("cache_"))
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|i| *i < 4)
         .ok_or("Choose one of Kimi's context options")?;
-    kimi_tui_choice::answer(
+    kimi_tui_choice::answer_for(
         record,
         question,
         chosen,
@@ -343,7 +353,7 @@ pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Resul
         |record, screen| {
             // Navigation re-reads the original child before every key. A
             // changed parent must revoke the exception before its one Enter.
-            if (crate::cli::agent_caller() && !parent_link::caller_is_parent(record))
+            if (caller.needs_exception() && (chosen != 0 || !parent_link::caller_is_parent(record)))
                 || !pending(record)
                 || !receipt_bound(record)
             {
@@ -360,6 +370,7 @@ pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Resul
                 && !screen.contains("Compact and continue")
         },
         false,
+        caller,
     )
 }
 

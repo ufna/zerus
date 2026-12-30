@@ -113,8 +113,8 @@ pub enum Request {
         categories: Option<Vec<String>>,
     },
     /// The global switch of the owner-approved question route
-    /// (zerus-sa9qn.32): the person's own choice, through the native UI
-    /// permit only. Off stops new route reservations at once; it never
+    /// (zerus-sa9qn.32): the person's choice through a native UI permit or
+    /// a reviewed owner action. Off stops new route reservations at once. It never
     /// cancels or replays a reserved, sent or unknown route.
     QuestionRoutes {
         request_id: String,
@@ -122,8 +122,8 @@ pub enum Request {
     },
     /// The person's latch on one child's question route (zerus-sa9qn.50):
     /// while `person_off` is set, that child's questions never route,
-    /// whatever its host file says. Only this native UI permit, or a phone
-    /// request the service verifies, sets or clears it, by compare-and-swap
+    /// whatever its host file says. The service verifies a native UI permit,
+    /// a phone request or a reviewed owner action before compare-and-swap
     /// at `expected_revision` for the child's exact run and conversation.
     QuestionRouteChild {
         request_id: String,

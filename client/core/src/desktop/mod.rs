@@ -67,7 +67,10 @@ pub mod verified_send;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{probe_at, probe_producer_at, probe_ui_request_at, same_user, temporary_dir_from};
+pub use unix::{
+    probe_at, probe_producer_at, probe_service_image_at, probe_ui_request_at, same_user,
+    temporary_dir_from,
+};
 #[cfg(windows)]
 pub mod windows;
 
@@ -193,6 +196,20 @@ impl Responder {
         self.live && !self.replay && self.ownership_mode.set(mode).is_ok()
     }
     pub fn reply(&self, line_without_lf: &[u8]) -> Option<Vec<u8>> {
+        // A live Service consumer may identify its running build. This
+        // read-only probe never creates an original-child permit.
+        #[cfg(unix)]
+        if let Some(raw) = line_without_lf.strip_prefix(b"desktop-service-image-v1 ") {
+            let nonce = std::str::from_utf8(raw).ok()?;
+            if !canonical_uuid(nonce)
+                || self.ownership_mode.get() != Some(&ownership::Mode::Service)
+            {
+                return None;
+            }
+            let mut bytes = serde_json::to_vec(&("service-image-v1", self.hello(nonce))).ok()?;
+            bytes.push(b'\n');
+            return (bytes.len() <= REPLY_BYTES).then_some(bytes);
+        }
         if let Some(attempt) = ui_requests::query_attempt(line_without_lf) {
             return self.ui_reply(attempt);
         }

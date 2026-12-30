@@ -14,6 +14,7 @@ mod video;
 mod rejection;
 #[path = "voice/acceptance.rs"]
 mod acceptance;
+pub(super) mod person;
 mod first;
 pub(super) use first::eligible as first_eligible;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -676,6 +677,9 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             job["direct_sha256"] = json!(format!("{:x}",Sha256::digest(&audio)));
         }
         if let Some(video) = &video { job["video"] = video.metadata.clone(); }
+        if !direct && video.is_none() {
+            person::admit(&config, &mut job, &request, &bytes, &pcm);
+        }
         let accepted = match store.admit(&request,&target,&job,&audio,video.as_ref().map_or(&[], |v|v.bytes.as_slice()),route_unavailable)? {
             acceptance::Admission::Accepted(job) => job,
             acceptance::Admission::Refused(proof) => {
@@ -1125,13 +1129,77 @@ fn speech_result(job: &mut Value, value: &Value) -> Result<()> {
     Ok(())
 }
 fn speech_unavailable(store: &Store, job: &mut Value) -> Result<()> {
-    if job["error_code"] != "speech_unavailable" {
+    let lost = person::take(job).is_some();
+    if lost || job["error_code"] != "speech_unavailable" {
         job["error_code"] = json!("speech_unavailable");
         job["error"]=json!("The selected speech computer or service is unavailable. Recognition will retry automatically; the recording is preserved.");
         store.save(job)?;
     }
     Ok(())
 }
+fn transcribe(store: &Store, mut job: Value, mut request: impl FnMut(&Value) -> Result<Value>) -> Result<()> {
+    // Always recover by status first. Not-found proves no accepted ASR
+    // receipt, so resending this same attempt UUID cannot duplicate work.
+    let status = request(&json!({"action":"status","job_id":job["asr_id"]}));
+    let mut response = match status {
+        Ok(v) => v,
+        Err(_) => return speech_unavailable(store, &mut job),
+    };
+    let mut previous = job.clone();
+    if response["error_code"] == "not_found" {
+        let audio = store.audio(string(&job, "id"))?;
+        if audio.len() < 44 {
+            return Err("Stored voice audio is invalid".into());
+        }
+        if !store
+            .get(string(&job, "id"))?
+            .is_some_and(|j| j["revision"] == job["revision"] && j["state"] == "transcribing")
+        {
+            return Ok(());
+        }
+        let mut asr = json!({"action":"submit","request_id":job["asr_id"],"profile_id":job["speech"]["profile_id"],"audio":{"format":"pcm_s16le","sample_rate":16000,"channels":1,"data_base64":STANDARD.encode(&audio[44..])}});
+        if let Some(revision) = job["speech"].get("profile_revision") {
+            asr["profile_revision"] = revision.clone();
+        }
+        // Spend the recording before the external call. A lost reply or
+        // restart may still deliver text, but cannot recreate this proof.
+        let recording = person::take(&mut job);
+        if recording.is_some() {
+            if !store.save(&mut job)? {
+                return Ok(());
+            }
+            previous = job.clone();
+        }
+        let missing = person::missing(&job, &response);
+        response = match request(&asr) {
+            Ok(v) => v,
+            Err(_) => return speech_unavailable(store, &mut job),
+        };
+        if let Some(recording) = recording.filter(|_| missing) {
+            person::acknowledge(&mut job, recording, &audio[44..], &response);
+        }
+        // Submit receipts deliberately omit completed text, even on replay.
+        if response["state"] == "completed" {
+            return Ok(());
+        }
+    }
+    if job["error_code"] == "speech_unavailable" {
+        job.as_object_mut().unwrap().remove("error_code");
+        job.as_object_mut().unwrap().remove("error");
+    }
+    if let Err(error) = speech_result(&mut job, &response) {
+        if person::take(&mut job).is_some() {
+            store.save(&mut job)?;
+        }
+        return Err(error);
+    }
+    person::recognized(&mut job, &response);
+    if job != previous {
+        store.save(&mut job)?;
+    }
+    Ok(())
+}
+
 fn step(store: &Store, config: &crate::config::Config, mut job: Value) -> Result<()> {
     if job["state"] == "cancelled" {
         if job["asr_cancel_pending"] == true {
@@ -1188,6 +1256,9 @@ fn step(store: &Store, config: &crate::config::Config, mut job: Value) -> Result
     };
     if job["state"] == "queued" {
         job["attempt"] = json!(job["attempt"].as_u64().unwrap_or(0) + 1);
+        if job["attempt"] != 1 {
+            let _ = person::take(&mut job);
+        }
         job["asr_id"] = json!(uuid::Uuid::new_v4().to_string());
         job["asr_submitted"] = json!(false);
         job["state"] = json!("transcribing");
@@ -1197,57 +1268,14 @@ fn step(store: &Store, config: &crate::config::Config, mut job: Value) -> Result
     }
     if job["state"] == "transcribing" {
         let machine = string(&job["speech"], "machine_id").to_owned();
-        // Always recover by status first. Not-found proves no accepted ASR
-        // receipt, so resending this same attempt UUID cannot duplicate work.
-        let status = speech::voice_request(
-            config,
-            &machine,
-            &json!({"action":"status","job_id":job["asr_id"]}),
-        );
-        let mut response = match status {
-            Ok(v) => v,
-            Err(_) => return speech_unavailable(store, &mut job),
-        };
-        if response["error_code"] == "not_found" {
-            let audio = store.audio(string(&job, "id"))?;
-            if audio.len() < 44 {
-                return Err("Stored voice audio is invalid".into());
-            }
-            if !store
-                .get(string(&job, "id"))?
-                .is_some_and(|j| j["revision"] == job["revision"] && j["state"] == "transcribing")
-            {
-                return Ok(());
-            }
-            let mut asr = json!({"action":"submit","request_id":job["asr_id"],"profile_id":job["speech"]["profile_id"],"audio":{"format":"pcm_s16le","sample_rate":16000,"channels":1,"data_base64":STANDARD.encode(&audio[44..])}});
-            if let Some(revision) = job["speech"].get("profile_revision") {
-                asr["profile_revision"] = revision.clone();
-            }
-            response = match speech::voice_request(config, &machine, &asr) {
-                Ok(v) => v,
-                Err(_) => return speech_unavailable(store, &mut job),
-            };
-            // Submit receipts deliberately omit completed text, even on replay.
-            if response["state"] == "completed" {
-                return Ok(());
-            }
-        }
-        let previous = job.clone();
-        if job["error_code"] == "speech_unavailable" {
-            job.as_object_mut().unwrap().remove("error_code");
-            job.as_object_mut().unwrap().remove("error");
-        }
-        speech_result(&mut job, &response)?;
-        if job != previous {
-            store.save(&mut job)?;
-        }
-        return Ok(());
+        return transcribe(store, job, |request| speech::voice_request(config, &machine, request));
     }
     if !matches!(string(&job, "state"), "ready" | "waiting_agent") {
         return Ok(());
     }
     job["name"] = target["name"].clone();
-    let payload=json!({"request_id":job["id"],"expected_run_id":job["run_id"],"expected_conversation_id":job["conversation_id"],"text":job["transcript"]}).to_string();
+    let payload = person::payload(&job);
+    let proof = person::delivery(&mut job, &payload);
     job["native_payload"] = json!(payload);
     job["native_payload_sha256"] = json!(format!("{:x}", Sha256::digest(payload.as_bytes())));
     job["boundary"] = boundary(&target);
@@ -1272,6 +1300,8 @@ fn step(store: &Store, config: &crate::config::Config, mut job: Value) -> Result
             payload.as_bytes(),
             Duration::from_secs(35),
         )
+    } else if let Some(proof) = proof {
+        input::submit_voice(string(&target, "name"), payload.as_bytes(), proof)
     } else {
         input::submit(string(&target, "name"), payload.as_bytes(), None)
     };

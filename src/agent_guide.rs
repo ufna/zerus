@@ -14,6 +14,7 @@ const TOPICS: &[(&str, &str)] = &[
     ("delegate", include_str!("agent_guide/delegate.md")),
     ("stop", include_str!("agent_guide/stop.md")),
     ("extension", include_str!("agent_guide/extension.md")),
+    ("providers", include_str!("agent_guide/providers.md")),
     (
         "extension-runtime",
         include_str!("agent_guide/extension-runtime.md"),
@@ -51,10 +52,10 @@ const TOPICS: &[(&str, &str)] = &[
     ),
 ];
 #[cfg(not(feature = "bundled-workflows"))]
-const USAGE: &str = "usage: hgs guide [send|wait|launch|delegate|stop|extension|extension-runtime|extension-wasm|extension-submit|extension-index|extension-delivery]";
+const USAGE: &str = "usage: hgs guide [send|wait|launch|delegate|stop|extension|providers|extension-runtime|extension-wasm|extension-submit|extension-index|extension-delivery]";
 #[cfg(feature = "bundled-workflows")]
 const USAGE: &str =
-    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-runtime|extension-wasm|extension-submit|extension-index|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
+    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|providers|extension-runtime|extension-wasm|extension-submit|extension-index|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
 
 pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
     let text = match args {

@@ -109,6 +109,12 @@ fn real_cli_windows_setup_requires_a_live_person_and_spends_the_action_once() {
     run_case("windows-setup");
 }
 
+#[test]
+#[ignore = "Production CLI, original hook and passive desktop on an isolated tmux socket"]
+fn real_cli_owner_action_reaches_the_desktop_once() {
+    run_case("owner-action");
+}
+
 fn run_case(case: &str) {
     let cli = cli();
     assert_ne!(
@@ -325,20 +331,26 @@ impl World {
     }
     /// Starts `script` inside the agent of `name` without waiting for it.
     fn agent_start(&self, name: &str, script: &str) {
-        let tools = self.root.join("tools").join(key(name));
+        Self::tool_start(&self.root, name, script)
+    }
+    fn tool_start(root: &Path, name: &str, script: &str) {
+        let tools = root.join("tools").join(key(name));
         std::fs::create_dir_all(&tools).unwrap();
         for file in ["code", "out", "err", "running"] {
             let _ = std::fs::remove_file(tools.join(file));
         }
         std::fs::write(tools.join("command.tmp"), script).unwrap();
         std::fs::rename(tools.join("command.tmp"), tools.join("command")).unwrap();
-        let control = self.root.join("control").join(key(name));
+        let control = root.join("control").join(key(name));
         std::fs::write(control.with_extension("tmp"), "hook stop\n").unwrap();
         std::fs::rename(control.with_extension("tmp"), &control).unwrap();
     }
     /// What `script`, started in the agent of `name`, printed and returned.
     fn agent_end(&self, name: &str, script: &str) -> Ran {
-        let tools = self.root.join("tools").join(key(name));
+        Self::tool_end(&self.root, name, script)
+    }
+    fn tool_end(root: &Path, name: &str, script: &str) -> Ran {
+        let tools = root.join("tools").join(key(name));
         wait_for(&format!("{name} to run {script}"), || {
             tools.join("code").exists()
         });
@@ -978,6 +990,169 @@ fn private_case() {
     };
     let peer = w.launch("peer");
     tmux(&["set-option", "-g", "exit-empty", "off"]);
+    if case == "owner-action" {
+        w.bound(
+            &asked,
+            "Turn off automatic question routes on this test computer and the test peer",
+        );
+        // Release the synthetic actor's ownership before starting a real
+        // passive service on this same private profile. Keep the two agents.
+        let Fixture {
+            _temp,
+            owner,
+            exclusion,
+            runtime,
+            store,
+            ..
+        } = w.f;
+        drop((runtime, store, exclusion, owner));
+        struct Service(std::process::Child);
+        impl Drop for Service {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut service = Service(
+            Command::new(&cli)
+                .args(["desktop", "serve"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_for("the private desktop", || {
+            assert!(service.0.try_wait().unwrap().is_none());
+            person(&["desktop", "status", "--json"], "")["running"] == true
+        });
+        let invoke = |name: &str, script: &str| {
+            World::tool_start(&root, name, script);
+            World::tool_end(&root, name, script)
+        };
+        let request = json!({"op":"question_routes","enabled":false,"request_id":uuid::Uuid::new_v4().to_string()});
+        let run = |who: &str, op: &str, r: &Value| {
+            invoke(
+                who,
+                &format!("printf %s '{r}' | hgs desktop owner-action {op} --json"),
+            )
+        };
+        let preview = run(&asked, "review", &request);
+        assert_eq!(preview.code, 0, "{}", preview.err);
+        let scope: Value = serde_json::from_str(&preview.out).unwrap();
+        let apply = format!("apply --review {}", scope["review"].as_str().unwrap());
+        assert_ne!(run(&peer, &apply, &request).code, 0);
+        let mut changed = request.clone();
+        changed["enabled"] = true.into();
+        assert_ne!(run(&asked, &apply, &changed).code, 0);
+        let result = run(&asked, &apply, &request);
+        assert_eq!(result.code, 0, "{}", result.err);
+        let reply: Value = serde_json::from_str(&result.out).unwrap();
+        assert_eq!(reply["result"]["durable"], true, "{reply}");
+        assert_eq!(reply["request_id"], request["request_id"]);
+        assert_eq!(
+            person(&["desktop", "status", "--json"], "")["question_routes"],
+            false
+        );
+        let next = run(&asked, "review", &changed);
+        let review: Value = serde_json::from_str(&next.out).unwrap();
+        let replay = run(
+            &asked,
+            &format!("apply --review {}", review["review"].as_str().unwrap()),
+            &changed,
+        );
+        assert_ne!(replay.code, 0);
+        assert!(replay.err.contains("already reserved"), "{}", replay.err);
+        // A second real service on a different profile. Only SSH is a
+        // stand-in. Both CLIs verify the actual policy and signed request.
+        let mut dest = crate::config::Config::load().unwrap();
+        dest.dir = root.join("remote-config");
+        dest.state = root.join("remote-state");
+        for dir in [&dest.dir, &dest.state] {
+            std::fs::create_dir(dir).unwrap();
+            mode(dir, 0o700);
+        }
+        let machine = crate::swarm::local_node_id(&dest).unwrap();
+        let mut pin = person(
+            &[
+                "desktop",
+                "owner-action",
+                "controller",
+                "--machine",
+                &machine,
+                "--json",
+            ],
+            "",
+        );
+        assert_eq!(pin["operations"], json!([]));
+        pin["operations"] = json!(["question_routes"]);
+        let policy = dest.dir.join("owner-actions-v1");
+        std::fs::create_dir(&policy).unwrap();
+        mode(&policy, 0o700);
+        let file = policy.join("controller.json");
+        std::fs::write(&file, pin.to_string()).unwrap();
+        mode(&file, 0o600);
+        let peer_cli = || {
+            let mut c = Command::new(&cli);
+            c.env("HGS_CONFIG_DIR", &dest.dir)
+                .env("HGS_STATE_DIR", &dest.state)
+                .env("HGS_SELF", "peer.example");
+            c
+        };
+        let status = || -> Value {
+            let value = peer_cli()
+                .args(["desktop", "status", "--json"])
+                .output()
+                .unwrap();
+            serde_json::from_slice(&value.stdout).unwrap_or_default()
+        };
+        let mut remote = Service(
+            peer_cli()
+                .args(["desktop", "serve"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_for("the peer desktop", || {
+            assert!(remote.0.try_wait().unwrap().is_none());
+            status()["running"] == true
+        });
+        assert_eq!(status()["question_routes"], true);
+        script("owner-ssh", r#"#!/usr/bin/env python3
+import os, sys
+command = sys.argv[-1]
+if "hgs-remote-v2" in command:
+    print("hgs-remote-v2|%OS%|%SystemRoot%|:OS|:SystemRoot")
+    sys.exit(0)
+machine = os.environ["TEST_MACHINE"]
+assert machine in command and "owner-action" in command and "--expect-machine" in command
+verb, = [v for v in ("inspect", "accept") if v in command]
+home = os.environ["HOME"]
+env = dict(HOME=home, PATH=os.environ["PATH"], HGS_CONFIG_DIR=home+"/remote-config",
+           HGS_STATE_DIR=home+"/remote-state", HGS_SELF="peer.example", HGS_PEERS="")
+os.execve(home+"/.local/bin/hgs", ["hgs", "--expect-machine", machine, "desktop", "owner-action", verb, "--json"], env)
+"#.into());
+        let target = json!({"op":"question_routes","enabled":false,"request_id":uuid::Uuid::new_v4().to_string()});
+        let forward = |op: &str, extra: &str| {
+            invoke(&asked,&format!(
+            "printf %s '{target}' | HGS_PEERS=peer.example HGS_SSH=$HOME/.local/bin/owner-ssh TEST_MACHINE={machine} hgs @peer.example desktop owner-action {op} --machine {machine} {extra} --json"))
+        };
+        let preview = forward("review", "");
+        assert_eq!(preview.code, 0, "{}", preview.err);
+        let preview: Value = serde_json::from_str(&preview.out).unwrap();
+        let arg = format!("--review {}", preview["review"].as_str().unwrap());
+        let result = forward("apply", &arg);
+        assert_eq!(result.code, 0, "{}", result.err);
+        let receipt: Value = serde_json::from_str(&result.out).unwrap();
+        assert_eq!(receipt["result"]["durable"], true, "{receipt}");
+        assert_eq!(status()["question_routes"], false);
+        assert_ne!(forward("apply", &arg).code, 0);
+        drop(remote);
+        drop(service);
+        drop(server);
+        println!("PERSON_REQUEST_REAL_EXECUTED");
+        return;
+    }
     if case == "windows-setup" {
         let machine = "22222222-2222-4222-8222-222222222222";
         let pin = person(&["desktop", "windows-setup", "controller", "--machine", machine, "--json"], "");

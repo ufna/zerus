@@ -169,8 +169,8 @@ pub(crate) struct Mark {
     pub run_id: String,
     pub conversation_id: String,
     pub origin: String,
-    /// The SHA-256 of the exact `hgs send` stdin, which the CLI's receipt of
-    /// this request records as its digest.
+    /// The SHA-256 of the original Composer CLI stdin. For a recording the
+    /// voice worker independently links this to the transcribed send bytes.
     pub input_sha256: String,
     /// When the window admitted it, in Unix milliseconds.
     pub at: i64,
@@ -184,6 +184,21 @@ pub(crate) fn lookup(config: &Config, request_id: &str) -> Option<Mark> {
     lookup_at(&Location::new(config).ok()?, request_id)
         .ok()
         .flatten()
+}
+
+/// A voice recording reaches the CLI before the speech worker exists.
+/// A leaked desktop request ID (or even its entire original envelope)
+/// cannot authorize a separate CLI invocation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn voice_frontend(config: &Config) -> bool {
+    let Ok(location) = Location::new(config) else {
+        return false;
+    };
+    let scope = super::ui_authority::Scope::new(config, &location);
+    matches!(
+        super::ui_authority::registration::caller(&scope),
+        Ok("installed_frontend")
+    )
 }
 
 fn lookup_at(location: &Location, request_id: &str) -> Result<Option<Mark>> {

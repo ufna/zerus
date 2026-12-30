@@ -3,8 +3,8 @@
 //! kept on the child's computer beside the shared notification preference so
 //! every desktop and phone sees the same value. It is on by default, keyed by
 //! the child's durable session ID, so a rename or a new conversation keeps
-//! it. A change from an agent's own process tree is refused, by this CLI
-//! before any `@host` forwarding and again on the switch's own computer.
+//! it. An agent needs a current person request on this same computer;
+//! this CLI refuses an agent before any `@host` forwarding.
 //! That refusal is a guard against accidental agent use, not a security
 //! boundary (zerus-sa9qn.49): a same-user agent can clear its session
 //! variables, leave its process tree, or write this file directly. The
@@ -19,6 +19,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::time::{Duration, Instant};
 
 /// Sessions with a stored switch. An entry is kept once written, so its
 /// revision never goes back.
@@ -134,10 +135,6 @@ pub(super) fn load() -> Option<Store> {
     read_store(&path(&root())).ok()
 }
 
-/// Whether the child `session_id` sends its questions to its parent, read
-/// from the CLI state root `state` (the desktop service's own): `None` when
-/// the setting is unreadable or the ID is not a session ID, which never
-/// routes.
 /// The refusal for an agent's command, here and before any `@host`
 /// forwarding: a proven agent, a resident DeepSeek host's tool call marked as
 /// one (zerus-ppd26.1), and any command under a recorded DeepSeek host, which
@@ -145,9 +142,30 @@ pub(super) fn load() -> Option<Store> {
 /// check that cannot be verified refuses too, with `host_unverified` and the
 /// sentence that names the record and how to clear it.
 pub(crate) fn agent_refusal() -> Option<Value> {
-    if session_graph::caller_record().is_some() || session_graph::hosted_agent_call() {
+    if agent_tree() {
         return Some(json!({"ok": false, "error": "agent_refused"}));
     }
+    host_refusal()
+}
+
+pub(super) fn agent_tree() -> bool {
+    session_graph::caller_record().is_some() || session_graph::hosted_agent_call()
+}
+
+pub(crate) fn refusal(caller: Option<&ChoiceCaller>) -> Option<Value> {
+    if caller.is_some_and(ChoiceCaller::unproved_agent) {
+        return Some(json!({"ok": false, "error": "agent_refused"}));
+    }
+    let Some(proof) = caller.and_then(ChoiceCaller::request) else {
+        return agent_refusal();
+    };
+    if proof.recheck().is_err() {
+        return Some(json!({"ok": false, "error": "agent_refused"}));
+    }
+    host_refusal()
+}
+
+fn host_refusal() -> Option<Value> {
     match super::dsh::host_check() {
         super::dsh::HostCheck::Outside => None,
         super::dsh::HostCheck::Under | super::dsh::HostCheck::Unregistered => {
@@ -163,6 +181,8 @@ pub(crate) fn agent_refusal() -> Option<Value> {
     }
 }
 
+/// Whether the child sends questions to its parent. An unreadable switch
+/// or invalid durable ID is unknown and never routes.
 pub(crate) fn send_to_parent_at(state: &Path, session_id: &str) -> Option<bool> {
     if !session_id::canonical(session_id) {
         return None;
@@ -300,9 +320,35 @@ pub(crate) fn set_for_person(state: &Path, session_id: &str, person_off: bool) -
     Ok(true)
 }
 
+/// Reserve the admission before changing the switch. An admission alone
+/// never claims that persistence succeeded or authorizes a retry. Keep the
+/// old strict switch format and the service's person_off latch unchanged.
+fn persist_admitted(
+    state: &Path,
+    record: &Value,
+    request: &Request,
+    store: &Store,
+    admit: impl FnOnce() -> Result<Value>,
+) -> Result<()> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let receipt_path = state
+        .join("question_routing_receipts")
+        .join(format!("{id}.json"));
+    let identity = admit()?;
+    let receipt = json!({
+        "status":"admitted", "request_id":id, "at":now(), "person_request":identity,
+        "name":record["name"], "session_id":record["session_id"],
+        "run_id":record["run_id"], "conversation_id":record["conversation_id"],
+        "expected_revision":request.expected_revision,
+        "question_routing":view(store.entry(string(record, "session_id"))),
+    });
+    storage::atomic_private(&receipt_path, &format!("{receipt}\n"))?;
+    persist(&path(state), store)
+}
+
 /// `hgs question-routing <session> --json`: one compare-and-swap of the
-/// child's switch from JSON stdin. Refused from an agent's process tree.
-pub(super) fn dispatch(args: &[String]) -> Result<i32> {
+/// child's switch from JSON stdin.
+pub(super) fn dispatch(args: &[String], caller: Option<&ChoiceCaller>) -> Result<i32> {
     let [name, flag] = args else {
         return Err(USAGE.into());
     };
@@ -318,10 +364,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         return Err("question routing request exceeds limits".into());
     }
     let request = parse(crate::state::without_bom(&bytes))?;
-    // Refuse an agent's own process tree, the parent or the child itself
-    // (zerus-sa9qn.32): a guard against accidental agent use, not a boundary
-    // (zerus-sa9qn.49). `hgs @host` refuses before forwarding (cli.rs).
-    if let Some(refused) = agent_refusal() {
+    if let Some(refused) = refusal(caller) {
         println!("{refused}");
         return Ok(1);
     }
@@ -342,7 +385,13 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         return Ok(1);
     }
     let (code, output) = {
+        let proof = caller.and_then(ChoiceCaller::request);
         let _guard = lock(Some(&lock_path()))?;
+        // Take Root last and hold it over target validation, the admission
+        // and the change. A different caller turn cannot replace the first.
+        let _authority = proof
+            .map(|_| person_authority_until(Instant::now() + Duration::from_secs(2)))
+            .transpose()?;
         // The session again, under the lock: a rename or another run since
         // the first read is never a change of this switch.
         let current = notifications::current(name)?;
@@ -358,7 +407,17 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         let mut store = read_store(&path(&root()))?;
         let (code, output, changed) = update(&mut store, &record, &request);
         if changed {
-            persist(&path(&root()), &store)?;
+            if let Some(proof) = proof {
+                persist_admitted(&root(), &record, &request, &store, || {
+                    if let Some(refused) = host_refusal() {
+                        return Err(refused.to_string());
+                    }
+                    proof.recheck()?;
+                    Ok(proof.identity())
+                })?;
+            } else {
+                persist(&path(&root()), &store)?;
+            }
         }
         (code, output)
     };
@@ -381,6 +440,75 @@ mod tests {
             expected_revision: revision,
             send_to_parent: send,
         }
+    }
+
+    #[test]
+    fn stdin_cannot_grant_a_person_request() {
+        let mut input = json!({
+            "expected_run_id":"run-1", "expected_conversation_id":"conversation-1",
+            "expected_revision":0, "send_to_parent":false
+        });
+        assert!(parse(input.to_string().as_bytes()).is_ok());
+        input["person_request"] = json!({"request_id":"claimed"});
+        assert!(parse(input.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_person_change_reserves_the_exact_target_without_changing_the_latch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut target = record();
+        target["name"] = json!("child");
+        let session = string(&target, "session_id");
+        set_for_person(dir.path(), session, true).unwrap();
+        let mut store = read_store(&path(dir.path())).unwrap();
+        let request = request(1, true);
+        let (_, output, changed) = update(&mut store, &target, &request);
+        assert!(changed);
+        let person = json!({"request_id":"person-turn", "run_id":"caller-run"});
+        persist_admitted(dir.path(), &target, &request, &store, || Ok(person.clone())).unwrap();
+        let mut receipts = std::fs::read_dir(dir.path().join("question_routing_receipts")).unwrap();
+        let file = receipts.next().unwrap().unwrap().path();
+        assert!(receipts.next().is_none());
+        let receipt: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(receipt["status"], "admitted");
+        assert_eq!(receipt["person_request"], person);
+        assert_eq!(
+            receipt["request_id"],
+            file.file_stem().unwrap().to_str().unwrap()
+        );
+        for key in ["name", "session_id", "run_id", "conversation_id"] {
+            assert_eq!(receipt[key], target[key]);
+        }
+        assert_eq!(receipt["expected_revision"], 1);
+        assert_eq!(receipt["question_routing"], output["question_routing"]);
+        assert_eq!(receipt["question_routing"]["revision"], 2);
+        assert_eq!(receipt["question_routing"]["send_to_parent"], true);
+        assert_eq!(receipt["question_routing"]["person_off"], true);
+        assert_eq!(
+            view_at(dir.path(), session).unwrap(),
+            output["question_routing"]
+        );
+    }
+
+    #[test]
+    fn a_revoked_turn_or_missing_admission_cannot_change_the_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::default();
+        let request = request(0, false);
+        assert!(update(&mut store, &record(), &request).2);
+        let receipts = dir.path().join("question_routing_receipts");
+        let result = persist_admitted(dir.path(), &record(), &request, &store, || {
+            Err("request ended".into())
+        });
+        assert_eq!(result.unwrap_err(), "request ended");
+        assert!(!receipts.exists());
+        assert!(!path(dir.path()).exists());
+        std::fs::write(&receipts, "not a directory").unwrap();
+        let result = persist_admitted(dir.path(), &record(), &request, &store, || {
+            Ok(json!({"request_id":"current-turn"}))
+        });
+        assert!(result.is_err());
+        assert!(!path(dir.path()).exists());
     }
 
     #[test]

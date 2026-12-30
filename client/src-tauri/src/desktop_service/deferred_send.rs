@@ -18,25 +18,81 @@ use zerus_client_core::operation_recovery::deferred_input::Checkpoint;
 
 /// Register the immutable bytes that the local Composer is about to offer.
 /// Older or disconnected services leave the guarded send itself available.
-pub(crate) fn composer_input(service: Option<Arc<Service>>, target: &zerus_client_core::Target, id: &str, stdin: &[u8]) {
+pub(crate) fn composer_input(
+    service: Option<Arc<Service>>,
+    target: &zerus_client_core::Target,
+    id: &str,
+    stdin: &[u8],
+) {
+    register_input(service, target, id, stdin, true);
+}
+
+/// Mark only the original voice CLI bytes. This can never be an Advisor
+/// text admission. The voice worker must separately prove the transcript.
+#[cfg(feature = "media")]
+pub(crate) fn voice_input(
+    service: Option<Arc<Service>>,
+    target: &zerus_client_core::voice_composer::Target,
+    id: &str,
+    stdin: &[u8],
+) {
+    let target = zerus_client_core::Target {
+        computer: target.host.clone(),
+        name: target.session.clone(),
+        run_id: target.run.clone(),
+        conversation_id: target.conversation.clone(),
+    };
+    register_input(service, &target, id, stdin, false);
+}
+
+fn register_input(
+    service: Option<Arc<Service>>,
+    target: &zerus_client_core::Target,
+    id: &str,
+    stdin: &[u8],
+    advisor: bool,
+) {
     use sha2::{Digest, Sha256};
-    if !target.computer.is_empty() || !(target.name.starts_with("codex/") || target.name.starts_with("claude/")) {
+    if !target.computer.is_empty()
+        || !(target.name.starts_with("codex/") || target.name.starts_with("claude/"))
+    {
         return;
     }
-    let Some(service) = service else { return; };
-    let Ok(read) = Read::new(Some(service)) else { return; };
+    let Some(service) = service else {
+        return;
+    };
+    let Ok(read) = Read::new(Some(service)) else {
+        return;
+    };
     let intent = zerus_client_core::desktop::advisor_input::Intent {
-        scope: read.scope.clone(), request_id: id.into(), session: target.name.clone(),
-        run_id: target.run_id.clone(), conversation_id: target.conversation_id.clone(),
+        scope: read.scope.clone(),
+        request_id: id.into(),
+        session: target.name.clone(),
+        run_id: target.run_id.clone(),
+        conversation_id: target.conversation_id.clone(),
         input_sha256: format!("{:x}", Sha256::digest(stdin)),
     };
     // A separate closed request keeps older Advisor-only admissions from
     // ever becoming person marks. Neither exchange delivers or retries input.
     if intent.valid_person_input() {
-        let _ = read.exchange(Some(Request::PersonComposerInput { intent: Box::new(intent.clone()) }), Value::Null, false, None);
+        let _ = read.exchange(
+            Some(Request::PersonComposerInput {
+                intent: Box::new(intent.clone()),
+            }),
+            Value::Null,
+            false,
+            None,
+        );
     }
-    if intent.valid() {
-        let _ = read.exchange(Some(Request::AdvisorComposerInput { intent: Box::new(intent) }), Value::Null, false, None);
+    if advisor && intent.valid() {
+        let _ = read.exchange(
+            Some(Request::AdvisorComposerInput {
+                intent: Box::new(intent),
+            }),
+            Value::Null,
+            false,
+            None,
+        );
     }
 }
 

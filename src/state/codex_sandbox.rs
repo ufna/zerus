@@ -191,8 +191,8 @@ fn width(record: &Value) -> Option<usize> {
 fn same_record(original: &Value, active: &Value) -> bool {
     eligible(active) && IDENTITY.iter().all(|key| active[*key] == original[*key])
 }
-fn person() -> Result<()> {
-    if crate::cli::agent_caller() {
+fn person(caller: &questions::ChoiceCaller) -> Result<()> {
+    if caller.needs_exception() {
         return Err("Codex's sandbox setup needs the person's answer in Zerus or Terminal".into());
     }
     Ok(())
@@ -215,27 +215,40 @@ pub(super) fn current(record: &Value) -> Option<Value> {
         input::checked_terminal(&active, false).is_ok(),
     )
 }
-fn snapshot(record: &Value, screen: &str) -> Option<(Value, usize)> {
-    person().ok()?;
+fn snapshot(
+    record: &Value,
+    screen: &str,
+    caller: &questions::ChoiceCaller,
+) -> Option<(Value, usize)> {
+    person(caller).ok()?;
     let panel = parse(screen, width(record)?)?;
     Some((
         card(record, &panel, true)?["question_hash"].clone(),
         panel.selected,
     ))
 }
-pub(super) fn available(record: &Value, question: &Value) -> Result<()> {
-    person()?;
+pub(super) fn available(
+    record: &Value,
+    question: &Value,
+    caller: &questions::ChoiceCaller,
+) -> Result<()> {
+    person(caller)?;
     let active = kimi_tui_choice::identity(record)?;
     if !same_record(record, &active)
-        || snapshot(&active, &kimi_tui_choice::capture(&active)?).map(|s| s.0)
+        || snapshot(&active, &kimi_tui_choice::capture(&active)?, caller).map(|s| s.0)
             != Some(question["question_hash"].clone())
     {
         return Err("Codex's sandbox setup request changed; nothing was sent".into());
     }
     Ok(())
 }
-pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Result<()> {
-    available(record, question)?;
+pub(super) fn answer(
+    record: &Value,
+    question: &Value,
+    answers: &Value,
+    caller: &questions::ChoiceCaller,
+) -> Result<()> {
+    available(record, question, caller)?;
     let chosen = IDS
         .iter()
         .position(|id| Some(*id) == answers[0]["selected_option_ids"][0].as_str())
@@ -243,17 +256,18 @@ pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Resul
     // One explicit person's selection only. Both setup actions disable the
     // composer and display this native status while Codex performs its own
     // setup (including its own Administrator dialog). Never drive that setup.
-    kimi_tui_choice::answer(
+    kimi_tui_choice::answer_for(
         record,
         question,
         chosen,
         IDS.len(),
-        snapshot,
+        |record, screen| snapshot(record, screen, caller),
         |screen| {
             !screen.contains("Set up the Codex agent sandbox")
                 && screen.lines().any(|r| r.contains("Setting up sandbox..."))
         },
         chosen == 2,
+        caller,
     )
 }
 #[cfg(test)]

@@ -1,5 +1,6 @@
 """Real voice-worker lifecycle using private ASR and scripted terminal fixtures."""
 import base64
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -166,7 +167,7 @@ class VoiceWorker(unittest.TestCase):
             payload["id"]=f"native-{index}"
         with self.transcript.open("a") as stream:
             stream.write(json.dumps({"type":"event_msg","timestamp":at,"payload":payload})+"\n")
-        with sqlite3.connect(self.state / "events.sqlite3") as db:
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
             db.execute("INSERT INTO events(name,conversation,payload) VALUES(?,?,?)",(self.name,self.conversation_id,
                 json.dumps({"type":"UserPromptSubmit","agent_id":"","at":at,"detail":text})))
         self.record=json.loads(self.record_path.read_text())
@@ -204,7 +205,7 @@ class VoiceWorker(unittest.TestCase):
         data = base64.b64decode(audio["data_base64"])
         self.assertEqual(data[:4], b"RIFF")
         self.assertEqual(data[44:], base64.b64decode(payload["audio"]["data_base64"]))
-        with sqlite3.connect(self.state / "voice/messages.sqlite3") as db:
+        with closing(sqlite3.connect(self.state / "voice/messages.sqlite3")) as db, db:
             job = json.loads(db.execute("SELECT body FROM messages WHERE id=?", (accepted["id"],)).fetchone()[0])
         self.assertEqual(json.loads(job["native_payload"])["request_id"], accepted["id"])
         self.assertEqual(job["native_receipt_status"], "submitted")
@@ -229,7 +230,7 @@ class VoiceWorker(unittest.TestCase):
         # Represent an accepted message from the previous schema, then build
         # its public history before the new worker can backfill metadata.
         database = self.state / "voice/messages.sqlite3"
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             body = json.loads(db.execute("SELECT body FROM messages WHERE id=?", (accepted["id"],)).fetchone()[0])
             body["audio"].pop("waveform")
             db.execute("UPDATE messages SET body=?,waveform_version=0 WHERE id=?", (json.dumps(body),accepted["id"]))
@@ -238,7 +239,7 @@ class VoiceWorker(unittest.TestCase):
         self.assertEqual(len(previous), 1)
         self.assertNotIn("waveform", previous[0]["attachments"][0])
         before = self.status(accepted["id"])
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             old_sequence = db.execute("SELECT change_seq FROM messages WHERE id=?", (accepted["id"],)).fetchone()[0]
         self.start_worker()
         self.wait_for(lambda: len(self.status(accepted["id"])["audio"].get("waveform", [])) == 64)
@@ -246,7 +247,7 @@ class VoiceWorker(unittest.TestCase):
         self.assertEqual(updated["state"], "submitted")
         self.assertGreater(updated["revision"], before["revision"])
         self.assertEqual(updated["audio"]["waveform"], [255] * 64)
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             self.assertGreater(db.execute("SELECT change_seq FROM messages WHERE id=?", (accepted["id"],)).fetchone()[0], old_sequence)
         history = self.history()
         self.assertEqual(len(history), 1)
@@ -333,7 +334,7 @@ class VoiceWorker(unittest.TestCase):
         # the old conversation and are refused now, so read the store directly.
         until = time.monotonic() + 12
         while True:
-            with sqlite3.connect(self.state / "voice/messages.sqlite3") as db:
+            with closing(sqlite3.connect(self.state / "voice/messages.sqlite3")) as db, db:
                 body, audio = db.execute("SELECT body,audio FROM messages WHERE id=?", (accepted["id"],)).fetchone()
             if json.loads(body)["state"] != "transcribing" or time.monotonic() >= until:
                 break
@@ -353,7 +354,7 @@ class VoiceWorker(unittest.TestCase):
             payload["speech"]["profile_revision"] = managed["profiles"][0]["revision"]
             accepted = self.voice(payload)
             path = Path(self.env["HGS_CONFIG_DIR"]) / "speech-profiles/profiles.sqlite3"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("UPDATE profiles SET revision=revision+1 WHERE id='fixture'")
                 db.execute("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
         finally:
@@ -362,7 +363,7 @@ class VoiceWorker(unittest.TestCase):
         self.assertNotIn("transcript", result)
         self.assertEqual(self.server.jobs.stats()["totals"]["submitted"], 0)
         self.assertEqual(self.received(), b"")
-        with sqlite3.connect(self.state / "voice/messages.sqlite3") as db:
+        with closing(sqlite3.connect(self.state / "voice/messages.sqlite3")) as db, db:
             body, audio = db.execute("SELECT body,audio FROM messages WHERE id=?", (accepted["id"],)).fetchone()
         self.assertEqual(json.loads(body)["speech"]["profile_revision"], payload["speech"]["profile_revision"])
         self.assertEqual(audio[44:], base64.b64decode(payload["audio"]["data_base64"]))

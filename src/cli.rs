@@ -75,6 +75,9 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs desktop revoke --json          revoke desktop writers before Qt rollback
        hgs desktop watch|request --json    private local desktop-v1 IPC
        hgs desktop feed --json             passive owner source data, no reader launch
+       hgs [@host] desktop owner-action review [--machine UUID] --json   review one desktop setting from stdin
+       hgs [@host] desktop owner-action apply [--machine UUID] --review SHA256 --json   verified owner request
+       hgs desktop owner-action controller --machine UUID --json   export public desktop controller policy
        hgs @host desktop windows-setup review ACTION --machine UUID --json   inspect a specific Windows setup change
        hgs @host desktop windows-setup apply ACTION --machine UUID --review SHA256 --json   signed owner request
        hgs desktop windows-setup controller --machine UUID --json   public controller policy for a Windows profile
@@ -1000,7 +1003,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         let guarded_at = if args.get(2).is_some_and(|a| a=="--client") {4} else {2};
         let actual = if args.get(guarded_at).is_some_and(|a| a == "desktop")
-            && args.get(guarded_at+1).is_some_and(|a| a == "windows-setup") {
+            && args.get(guarded_at+1).is_some_and(|a| matches!(a.as_str(), "windows-setup" | "owner-action")) {
             crate::swarm::existing_local_node_id(&config)
                 .ok_or_else(|| Error::new(1,"Native machine identity is unavailable"))?
         } else if args.get(guarded_at).is_some_and(|a| a=="session-action-status"||a=="delivery") {
@@ -1143,10 +1146,13 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     if routed == Some("send-verified") {
         return Err(Error::new(2, VERIFIED_SEND_USAGE));
     }
-    // The same agent refusal as a local change, before forwarding
-    // (zerus-ppd26.1, zerus-ppd26.15).
+    // Pin the original local caller before target resolution and stdin.
+    // Neither private entries nor a guarded peer can acquire this grant.
+    let local_choice = (!forwarding && !explicit_client && !guarded
+        && (command == "question-routing" || (command == "answer" && !has(args, "--observe"))))
+        .then(|| state::ChoiceCaller::local(command));
     if routed == Some("question-routing") {
-        if let Some(refused) = crate::state::question_routing::agent_refusal() {
+        if let Some(refused) = state::question_routing::refusal(local_choice.as_ref()) {
             println!("{refused}");
             return Ok(1);
         }
@@ -1179,6 +1185,12 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         let local_id = crate::swarm::local_node_id(&config).map_err(|e| Error::new(1, e.to_string()))?;
         if reference.machine != local_id {
+            if command == "question-routing"
+                && local_choice.as_ref().and_then(state::ChoiceCaller::request).is_some()
+            {
+                println!("{}", serde_json::json!({"ok":false, "error":"agent_refused"}));
+                return Ok(1);
+            }
             if namespace_send.is_some() {
                 return Err(Error::new(1, state::dsh::NAMESPACE_REFUSAL));
             }
@@ -1608,6 +1620,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             }
             if (matches!(command.as_str(), "processes" | "send" | "send-now" | "session-action" | "terminal" | "interrupt" | "clear-context" | "compact-context" | "answer" | "effort" | "settings" | "recovery" | "read" | "favorite" | "notifications" | "keep-warm" | "question-routing" | "voice" | "schedules" | "parent") || (command=="attachment" && has(args,"--stage"))) && dry {
                 return Err(Error::new(1, "message input does not support --dry-run"));
+            }
+            if let Some(caller) = local_choice {
+                return state::dispatch_local_choice(command, args, caller).map_err(|e| Error::new(1, e));
             }
             state_command(command, args)
         }

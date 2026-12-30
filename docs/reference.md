@@ -1424,9 +1424,9 @@ background service mode: once when the session is shown, then at most every
 The person has two switches, both on by default (zerus-sa9qn.32):
 
 - **Settings > Sessions > Send child questions to the parent session** is kept
-  by the background service (Store schema 37) and changed only through the
-  person's native frontend request (`question_routes`), never by a command
-  an agent can run. It is shown only where the service routes (Linux).
+  by the background service (Store schema 37). The person can use the native
+  frontend or request a reviewed [desktop setting](person-requests.md#local-answers-and-settings)
+  (`question_routes`). It is shown only where the service routes (Linux).
 - **Send questions to PARENT** in a qualified child's Session actions is kept on
   the child's computer beside its notification preference
   (`question-routing.json`, keyed by the child's durable session ID, so a
@@ -1434,15 +1434,12 @@ The person has two switches, both on by default (zerus-sa9qn.32):
   phone. `hgs [@host] question-routing <session> --json` changes it by
   compare-and-swap (stdin `expected_run_id`, `expected_conversation_id`,
   `expected_revision`, `send_to_parent`; marker
-  `session-question-routing-v1`) and refuses a change from an agent's own
-  process tree (`agent_refused`), on the switch's own computer and, for `hgs
-  @host question-routing`, in the local CLI before forwarding (also in the
-  guarded `--expect-machine ID [--client C] [__state]` forms and `__state
-  question-routing`, zerus-sa9qn.51). That refusal
-  stops accidental agent use only; it is not a security boundary, because a
-  same-user agent can clear its session variables, leave its process tree or
-  write `question-routing.json` directly. The person-only control is the
-  global switch above (zerus-sa9qn.49). Listing rows and `hgs inspect` carry
+  `session-question-routing-v1`). A local agent needs a current person
+  request. The CLI checks the caller before reading input and again before
+  changing the file. An agent's ordinary `@host` forwarding and guarded
+  internal commands still refuse this change (`agent_refused`). These checks
+  protect against accidental delegation within Zerus. Other software running
+  as the same user may still write the file. Listing rows and `hgs inspect` carry
   `question_routing` (`send_to_parent`, `revision`), null when the setting is
   unreadable or the session has no durable ID. Android and iOS show the same
   entry in a live Claude child's Session actions and change it through the
@@ -1473,13 +1470,11 @@ The person has two switches, both on by default (zerus-sa9qn.32):
   `stale_identity`, `not_found`, `capacity`). The entry shows "You turned
   this child's questions off" while latched. A remote child keeps its host
   switch; while its mirror says a person latched it, the desktop shows it
-  off and offers no "on", which only its own computer or a phone can
-  give. The request lane an agent can reach only reads the latch
+  off and offers no "on". The ordinary request lane only reads the latch
   (`question_route_child_status`, `question_route_child_result`).
-  Boundary: the latch is person-only against an agent using commands (the
-  CLI, `hgs desktop request`, the connector), not against the same user
-  editing the service Store or the connector's files directly, the same
-  as the global switch.
+  At the person's request a separate [owner action](person-requests.md#local-answers-and-settings)
+  can change the latch for that exact child. A peer also needs a controller
+  authorized for `question_route_child`.
   A phone on an encrypted workspace sets the latch too, where its relay
   and the computer both offer `session_question_route_person` (help marker
   `question-route-person-v1`). The phone signs a statement with its

@@ -495,6 +495,9 @@ pub struct VoiceComposer {
     video_meta: Map<String, Value>,
     capture_video: bool,
     id: String,
+    // Only the in-memory recording can authorize its first voice submission.
+    // Draft restoration, status and retry never restore this value.
+    fresh_recording: Option<String>,
     operation_id: String,
     rejection: Map<String, Value>,
     attempted_rejection_generation: i64,
@@ -631,6 +634,7 @@ impl VoiceComposer {
             video_meta: Map::new(),
             capture_video: false,
             id: String::new(),
+            fresh_recording: None,
             operation_id: String::new(),
             rejection: Map::new(),
             attempted_rejection_generation: 0,
@@ -744,6 +748,7 @@ impl VoiceComposer {
         self.video.clear();
         self.video_meta.clear();
         self.id.clear();
+        self.fresh_recording = None;
         self.rejection.clear();
         self.attempted_rejection_generation = 0;
         self.operation_id.clear();
@@ -1515,6 +1520,7 @@ impl VoiceComposer {
         self.seconds = (self.pcm.len() / 32000) as u32;
         self.waveform = preview_waveform(&self.pcm);
         self.id = (self.ids)();
+        self.fresh_recording = Some(self.id.clone());
         self.state = State::Saving;
         self.save(Then::Recorded, false);
         self.take()
@@ -1734,6 +1740,47 @@ impl VoiceComposer {
         } else {
             self.submit(chosen);
         }
+    }
+
+    /// The call has passed its durable draft checkpoint. Consume the recording
+    /// even if the native caller or the speech provider is unavailable.
+    pub(crate) fn take_recording(&mut self, call: &Call) -> Option<(Target, String)> {
+        let Call::Voice {
+            host,
+            session,
+            payload,
+        } = call
+        else {
+            return None;
+        };
+        if payload["action"] != "submit" {
+            return None;
+        }
+        let id = payload["request_id"].as_str()?;
+        let owner = if self.fresh_recording.as_deref() == Some(id) {
+            self
+        } else {
+            self.sending
+                .iter_mut()
+                .find(|c| c.fresh_recording.as_deref() == Some(id))?
+        };
+        let fresh = owner.fresh_recording.take()?;
+        let target = &owner.target;
+        (host.is_empty()
+            && target.host.is_empty()
+            && session == &target.session
+            && !target.first_message
+            && !target.draft_only
+            && !target.conversation.is_empty()
+            && payload["expected_run_id"] == target.run
+            && payload["expected_conversation_id"] == target.conversation
+            && payload.get("message_id").is_none()
+            && payload.get("rejection").is_none()
+            && payload.get("video").is_none()
+            && payload["speech"].get("direct").is_none()
+            && payload["speech"]["profile_id"].is_string()
+            && payload["speech"]["machine_id"].is_string())
+        .then(|| (target.clone(), fresh))
     }
 
     /// Listening and Stop never discard the draft or arm a future send.
@@ -2819,6 +2866,15 @@ pub fn run_call(
     call: &Call,
     supported: &mut HashSet<String>,
 ) -> Result<Map<String, Value>, String> {
+    run_before_offer(hgs, call, supported, |_| {})
+}
+
+pub(crate) fn run_before_offer(
+    hgs: &Path,
+    call: &Call,
+    supported: &mut HashSet<String>,
+    offer: impl FnOnce(&[u8]),
+) -> Result<Map<String, Value>, String> {
     let (host, session, payload) = match call {
         Call::Voice {
             host,
@@ -2880,8 +2936,84 @@ pub fn run_call(
         Some(session) => voice::voice_invocation(&computer, session, payload)?,
         None => voice::speech_invocation(&computer, payload),
     };
+    if let Some(stdin) = invocation.stdin.as_deref() {
+        offer(stdin);
+    }
     voice::reply(
         crate::run::run(hgs, &invocation),
         manage && session.is_none(),
     )
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    fn fresh() -> (VoiceComposer, Call) {
+        let mut composer = VoiceComposer::new(|| "recording".to_owned());
+        composer.target = Target {
+            session: "codex/example/main".into(),
+            run: "run".into(),
+            conversation: "conversation".into(),
+            ..Target::default()
+        };
+        composer.state = State::Recording;
+        let _ = composer.recorded(vec![1; MIN_PCM_BYTES], None);
+        let call = Call::Voice {
+            host: String::new(),
+            session: composer.target.session.clone(),
+            payload: json!({"action":"submit","request_id":composer.id,
+                "expected_run_id":"run","expected_conversation_id":"conversation",
+                "audio":voice::audio(&composer.pcm),
+                "speech":{"machine_id":"local","profile_id":"fixture"}}),
+        };
+        (composer, call)
+    }
+
+    #[test]
+    fn only_a_live_recording_can_mark_its_first_local_offer() {
+        let (mut composer, call) = fresh();
+        let (target, id) = composer.take_recording(&call).unwrap();
+        assert_eq!(id, composer.id);
+        assert_eq!(target, composer.target);
+        assert!(composer.take_recording(&call).is_none());
+        let mut reopened = VoiceComposer::new(String::new);
+        reopened.target = target;
+        reopened.id = id;
+        reopened.pcm = composer.pcm;
+        assert!(reopened.take_recording(&call).is_none());
+    }
+
+    #[test]
+    fn retries_direct_audio_and_other_targets_do_not_register() {
+        for field in [
+            "message_id",
+            "rejection",
+            "expected_run_id",
+            "expected_conversation_id",
+            "video",
+            "direct",
+            "peer",
+            "renamed",
+        ] {
+            let (mut composer, original) = fresh();
+            let mut other = original.clone();
+            let Call::Voice {
+                host,
+                session,
+                payload,
+            } = &mut other
+            else {
+                unreachable!()
+            };
+            match field {
+                "direct" => payload["speech"]["direct"] = json!(true),
+                "peer" => *host = "example".into(),
+                "renamed" => *session = "codex/example/other".into(),
+                _ => payload[field] = json!("changed"),
+            }
+            assert!(composer.take_recording(&other).is_none(), "{field}");
+            assert!(composer.take_recording(&original).is_none(), "{field}");
+        }
+    }
 }

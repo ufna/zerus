@@ -30,13 +30,13 @@ Manual delegates nothing. These modes never give a parent permission
 to answer a remaining card. See the
 [child session settings](reference.md#child-sessions) for scope and limits.
 
-Until S1 the rule is an instruction (AGENTS.md, CLAUDE.md, `hgs guide`). Where a
+The rule is also in AGENTS.md, CLAUDE.md and `hgs guide`. Where a
 product check below still refuses, the agent reports the refusal to the person
 and never routes around it (no detaching, other service managers, accounts or
 GUI helpers). A standing request is an instruction only: it makes no person
 turn (below), so where a product check needs one the agent reports the refusal.
 
-## What refuses today
+## Original refusal inventory before S1
 
 P = product check, I = written rule only.
 
@@ -185,9 +185,64 @@ native evidence for the same input.
 
 Linux supports deferred and direct paths in service mode. On macOS the local
 Composer can use the direct permit in service mode while the deferred writer
-remains fenced. Windows does not write these marks. A task or Advisor refusal
+remains fenced. Windows can record direct Composer marks. The transcribed
+voice path below only grants authority on Linux and macOS. A task or Advisor refusal
 applies to that operation. Archive and terminate follow their own checks and
 the person's instructions in `hgs guide stop`.
+
+### Transcribed voice in Activity
+
+The local window marks the original standalone voice submission for Claude
+or Codex. The worker must see the exact recognition job missing, upload the
+same recording once, observe its acceptance and receive the matching complete
+transcript. Only that worker can bind the original mark to a new terminal
+receipt. The same prompt and native delivery checks as for typed input apply.
+
+An unconfirmed upload, recovered job, edited or shortened transcript, combined
+message or direct audio turn without a witnessed transcript grants no authority.
+Delivery can still succeed. Keep the original and inspect the receipt before
+considering another send.
+
+## Local answers and settings
+
+On a proven person turn, the agent can use the normal local `hgs answer`
+for a Codex sandbox setup or Kimi cache choice, and `hgs question-routing`
+for a child's switch. The caller must retain the original turn and target
+through admission. A new question, a changed session or a stale revision
+requires a fresh assessment. The existing limited launcher choice for Kimi
+remains independent. Ordinary forwarding confers no person authority.
+
+For desktop settings on Linux and macOS, use the bundled CLI and service.
+Check `hgs self --json` for a current `person_request`. Only apply the specific
+change the person asked for. A review is read-only and requires no click.
+For example, to turn off global question routing, put one typed request with
+a fresh UUID into a private file.
+
+```json
+{"op":"question_routes","request_id":"3deac50f-1f39-4a2b-84e6-be3c052f057c","enabled":false}
+```
+
+```sh
+hgs desktop owner-action review --json < request.json
+hgs desktop owner-action apply --review "$review" --json < request.json
+```
+
+Inspect the machine, operation and current value before using the returned
+`review` digest. Keep the request unchanged. The service rechecks its epoch,
+configuration, ownership, relevant state and original CLI at admission. The
+private reservation binds one operation per person message and destination,
+separately for each child latch. Inspect the nested `result` and the current
+state. A timeout may already have consumed the reservation. Never retry an
+uncertain action automatically.
+
+The [list of supported settings and peer protocol](desktop-owner-controller.md)
+also covers the local operations. Rearm requires a paused background service
+and a running verified Service-mode window. A service rearm cannot select
+another mode. Cache execution still needs the exact preparation. Foreground
+observations, forced program cleanup and keyless input release are outside
+this interface. The protocol accepts no shell commands, forwarded approvals
+or reusable window permits. The separate [Windows setup protocol](desktop-windows-mode.md#owner-requested-setup-from-another-computer)
+does not grant general settings access.
 
 ## S3 as built (Teams)
 
