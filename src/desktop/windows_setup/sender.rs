@@ -39,6 +39,13 @@ fn controller(config: &Config, target: &str, flags: &[&str]) -> Result<Value> {
     let allow_start_service = take("--allow-start-service");
     let allow_background = take("--allow-background");
     let allow_refresh_passive = take("--allow-refresh-passive");
+    let refresh_service_cli = if let ["--refresh-service", cli, rest @ ..] = flags {
+        ensure!(hash(cli), "Invalid Windows service CLI SHA-256");
+        flags = rest;
+        Some((*cli).to_owned())
+    } else {
+        None
+    };
     let first_grant = match flags {
         [] => None,
         ["--first-grant", gui, cli, version, commit] => {
@@ -52,7 +59,7 @@ fn controller(config: &Config, target: &str, flags: &[&str]) -> Result<Value> {
             Some(pair)
         }
         _ => bail!(
-            "Expected [--allow-start-service] [--allow-background] [--allow-refresh-passive] [--first-grant GUI_SHA256 CLI_SHA256 VERSION COMMIT] before --json"
+            "Expected [--allow-start-service] [--allow-background] [--allow-refresh-passive] [--refresh-service CLI_SHA256] [--first-grant GUI_SHA256 CLI_SHA256 VERSION COMMIT] before --json"
         ),
     };
     let source = crate::state::session_graph::caller_machine(config).map_err(anyhow::Error::msg)?;
@@ -69,6 +76,7 @@ fn controller(config: &Config, target: &str, flags: &[&str]) -> Result<Value> {
         allow_background,
         allow_refresh_passive,
         first_grant,
+        refresh_service_cli,
     })?)
 }
 
@@ -183,10 +191,14 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
         allow_start_service: preview["allow_start_service"] == true,
         allow_background: preview["allow_background"] == true,
         allow_refresh_passive: preview["allow_refresh_passive"] == true,
+        refresh_service_cli: serde_json::from_value(preview["refresh_service_cli"].clone())?,
         first_grant: serde_json::from_value(preview["first_grant"].clone())?,
     };
     ensure!(
-        preview["controller_sha256"] == digest(&policy)? && policy.allows(action),
+        preview["controller_sha256"] == digest(&policy)?
+            && policy.allows(action)
+            && (action != Action::RefreshService
+                || service_target(&preview["scope"], policy.refresh_service_cli.as_deref())),
         "Destination does not trust this Windows setup controller for the requested operation"
     );
     // Admission is the creation of one signed, reserved request. Serialize
@@ -215,10 +227,10 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
     drop(guard);
     // No retry on a timeout or malformed response. Neither an acknowledgement
     // nor an unrelated request can be mistaken for this action's receipt.
-    let original = if action == Action::RefreshPassive {
-        passive_refresh_id(&request_id)
-    } else {
-        request_id.clone()
+    let original = match action {
+        Action::RefreshPassive => passive_refresh_id(&request_id),
+        Action::RefreshService => service_refresh_id(&request_id),
+        _ => request_id.clone(),
     };
     let result = request(config, alias, machine, "accept", name, &envelope).with_context(|| {
         format!(
@@ -238,19 +250,27 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
             && result["result"]["started"]
                 == matches!(
                     action,
-                    Action::StartService | Action::EnableBackground | Action::RefreshPassive
+                    Action::StartService
+                        | Action::EnableBackground
+                        | Action::RefreshPassive
+                        | Action::RefreshService
                 )
             && result["result"]["stopped"]
-                == matches!(action, Action::EnableBackground | Action::RefreshPassive)
+                == matches!(
+                    action,
+                    Action::EnableBackground | Action::RefreshPassive | Action::RefreshService
+                )
             && (action != Action::StartService
                 || started_instance(&result["result"]["detail"], &preview["scope"]))
             && (action != Action::GrantBackground
                 || confirmed_grant(&result["result"]["detail"], &request_id, &preview["scope"]))
             && (action != Action::RefreshPassive
                 || settled_refresh(&result["result"]["detail"], &request_id, &preview["scope"]))
+            && (action != Action::RefreshService
+                || settled_service(&result["result"]["detail"], &request_id, &preview["scope"]))
             && (action != Action::EnableBackground
                 || settled_choice(&result["result"]["detail"], &request_id, &preview["scope"])),
-        "Windows setup receipt {request_id} unconfirmed"
+        "Windows setup receipt {original} unconfirmed"
     );
     Ok(result)
 }

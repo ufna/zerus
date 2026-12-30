@@ -97,6 +97,7 @@ fn call_limit(words: &[&str], input: Option<&Value>) -> Duration {
             }
             ("accept", "grant-background") => "grant_background",
             ("accept", "enable-background") => "enable_background",
+            ("accept", "refresh-service") => "refresh_service",
             _ => return CALL_LIMIT,
         };
         if input.is_some_and(|envelope| {
@@ -1098,9 +1099,14 @@ mod tests {
     #[test]
     fn only_a_matching_signed_background_submission_waits_for_the_mode_worker() {
         let target = "11111111-1111-4111-8111-111111111111";
-        let args = ["--expect-machine", target, "desktop", "windows-setup", "accept", "enable-background", "--json"];
+        let mut args = ["--expect-machine", target, "desktop", "windows-setup", "accept", "enable-background", "--json"];
         let envelope = json!({"claim":{"target":target,"action":"enable_background"},"signature":"fixture"});
         assert_eq!(call_limit(&args, Some(&envelope)), Duration::from_secs(45));
+        args[5] = "refresh-service";
+        assert_eq!(call_limit(&args, Some(&envelope)), CALL_LIMIT);
+        let refresh = json!({"claim":{"target":target,"action":"refresh_service"},"signature":"fixture"});
+        assert_eq!(call_limit(&args, Some(&refresh)), Duration::from_secs(45));
+        args[5] = "enable-background";
         assert_eq!(call_limit(&args, None), CALL_LIMIT);
         assert_eq!(call_limit(&args, Some(&envelope["claim"])), CALL_LIMIT);
         for (index, replacement) in [(1, "other"), (4, "inspect"), (5, "start-service"), (6, "--extra")] {

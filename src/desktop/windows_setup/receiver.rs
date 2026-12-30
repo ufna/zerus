@@ -66,6 +66,12 @@ pub(super) fn execute(
             "Windows setup directory changed"
         );
         let current = policy(dir)?;
+        if action == Action::RefreshService {
+            ensure!(
+                service_target(scope, current.refresh_service_cli.as_deref()),
+                "Approved Windows service replacement changed."
+            );
+        }
         if action == Action::GrantBackground {
             ensure!(
                 scope["grant"]["installation"]
@@ -118,6 +124,7 @@ pub(super) fn dispatch(config: &Config, words: &[&str]) -> Result<Value> {
             "allow_start_service":controller.as_ref().is_some_and(|p| p.allow_start_service),
             "allow_background":controller.as_ref().is_some_and(|p| p.allow_background),
             "allow_refresh_passive":controller.as_ref().is_some_and(|p| p.allow_refresh_passive),
+            "refresh_service_cli":controller.as_ref().and_then(|p|p.refresh_service_cli.as_ref()),
             "first_grant":controller.as_ref().and_then(|p|p.first_grant.as_ref()),
             "controller_sha256":controller.as_ref().map(digest).transpose()?,
             "review":scope_digest(&machine,action,&scope)?,"scope":scope}));
@@ -141,7 +148,10 @@ pub(super) fn dispatch(config: &Config, words: &[&str]) -> Result<Value> {
         );
         return grant::submit(config, &envelope, &scope);
     }
-    if matches!(action, Action::EnableBackground | Action::RefreshPassive) {
+    if matches!(
+        action,
+        Action::EnableBackground | Action::RefreshPassive | Action::RefreshService
+    ) {
         ensure!(
             scope_digest(&machine, action, &scope)? == envelope.claim.review,
             "Windows setup scope changed"
@@ -165,7 +175,10 @@ pub(in crate::desktop) fn background_worker(
     let envelope: Envelope = serde_json::from_value(input)?;
     let action = envelope.claim.action;
     ensure!(
-        matches!(action, Action::EnableBackground | Action::RefreshPassive),
+        matches!(
+            action,
+            Action::EnableBackground | Action::RefreshPassive | Action::RefreshService
+        ),
         "Unexpected signed mode operation"
     );
     let machine = crate::swarm::existing_local_node_id(config)
