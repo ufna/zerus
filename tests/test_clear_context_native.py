@@ -2,6 +2,7 @@
 import http.server, json, os, shlex, subprocess, tempfile, threading, time, unittest, uuid
 from pathlib import Path
 import test_input
+from codex_status import assert_sol_effort
 import test_claude_questions_native as native
 
 @unittest.skipUnless(native.CLAUDE, 'Set HGS_CLAUDE_TEST_BIN for the isolated native clear test')
@@ -293,7 +294,7 @@ wire_api="responses"
         self.record, self.record_path = record, path
         attempts = identity.key_log(self)
         settings_contract.change_and_replay(self, self.name, record, path, 'gpt-6.1-sol', 'high', attempts)
-        self.assertRegex(self.tmux('capture-pane', '-p', '-t', self.pane), r'(?m)^\s*GPT-6\.1-Sol\s+high\s+·')
+        assert_sol_effort(self, self.tmux('capture-pane', '-p', '-t', self.pane), 'high')
         self.assertEqual((self.native_home / 'config.toml').read_bytes(), before)
         self.assertFalse(legacy.exists())
 
@@ -319,8 +320,7 @@ wire_api="responses"
                                  capture_output=True, timeout=30)
         self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
         self.assertEqual(json.loads(initial.stdout)['status'], 'applied')
-        self.assertRegex(self.tmux('capture-pane', '-p', '-t', self.pane),
-                         r'(?m)^\s*GPT-6\.1-Sol\s+high\s+·')
+        assert_sol_effort(self, self.tmux('capture-pane', '-p', '-t', self.pane), 'high')
         self.record = json.loads(self.record_path.read_bytes())
         self.assertEqual(test_clear_context.ClearContext.inspect(self)['effort'], 'high')
         record, path, legacy = contract.moved_record(self, self.name, self.record)

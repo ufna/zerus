@@ -16,6 +16,7 @@ import uuid
 import unittest
 from unittest import mock
 
+from codex_status import sol_footer
 import test_clear_context_native as native
 import test_codex_async_questions_native as questions
 import test_codex_update
@@ -1358,7 +1359,7 @@ class NativeCodexStartup(StartupFixture):
         self.launch()
         # The composer can appear before the native thread is ready.
         self.until('Codex must finish loading the fixture model',
-                   lambda: 'gpt-6.1-sol' in self.screen().lower() and self.inspect().get('first_message_can_send'))
+                   lambda: sol_footer(self.screen()) and self.inspect().get('first_message_can_send'))
         original = self.binding(self.name)
         row = self.exit_with_ctrl_c()
         self.assertEqual(row['session_id'], original['session_id'])
