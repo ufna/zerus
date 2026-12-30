@@ -1,4 +1,4 @@
-//! A passive service may take over only an initialized, idle current store.
+//! Qualification may take over only an initialized, idle current store.
 //! The full service owns all migrations, custody selection and recovery.
 use super::{resource_total, startup, HandoffLock, Location, Store, SCHEMA};
 use crate::{desktop, platform};
@@ -13,6 +13,7 @@ impl Store {
         epoch: &str,
         owner: &platform::FileLock,
         handoff: &HandoffLock,
+        background: bool,
     ) -> Result<Self> {
         ensure!(canonical_uuid(epoch), "invalid desktop service epoch");
         handoff.verify(location)?;
@@ -34,6 +35,23 @@ impl Store {
         let tx = db.transaction()?;
         startup.bind(&tx)?;
         require_idle(&tx, &location.configuration)?;
+        if background {
+            let ownership = desktop::ownership::status_db(&tx, &location.configuration)?;
+            let untouched: bool = tx.query_row(
+                "SELECT epoch IS NULL AND reason='handoff_required' AND
+                 NOT EXISTS(SELECT 1 FROM desktop_ownership_requests LIMIT 1)
+                 FROM desktop_writer WHERE id=1 AND revoked=1",
+                [],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                untouched
+                    && ownership.state == State::Passive
+                    && ownership.revision == 0
+                    && !ownership.rearm_required,
+                "qualification background requires untouched ownership"
+            );
+        }
         ensure!(
             tx.execute(
                 "UPDATE desktop_writer SET service_epoch=?1 WHERE id=1 AND revoked=1",
@@ -142,7 +160,7 @@ mod tests {
         let owner = location.lock()?;
         let held = location.handoff_lock()?;
         let epoch = Uuid::new_v4().to_string();
-        let open = || Store::open_qualification(&location, &epoch, &owner, &held);
+        let open = || Store::open_qualification(&location, &epoch, &owner, &held, false);
         assert!(open().is_err());
         assert!(!location.root.join("state.sqlite3").try_exists()?);
 

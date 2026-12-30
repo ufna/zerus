@@ -1,4 +1,4 @@
-"""Switch real passive service binaries on one disposable, existing store."""
+"""Switch real desktop service binaries on one disposable, existing store."""
 from contextlib import closing
 import json
 import os
@@ -30,6 +30,11 @@ class Handover(unittest.TestCase):
             (self.root / name).mkdir(mode=0o700)
         self.desktop = self.root / 'state/desktop'
         self.database = self.desktop / 'state.sqlite3'
+        index = self.root / 'state/listing-metadata'
+        index.mkdir(mode=0o700)
+        disabled = index / 'disabled'
+        disabled.write_text('1\n')
+        disabled.chmod(0o600)
         self.selected = self.root / 'bin/hgs'
         self.core = Path(os.environ['ZERUS_REDUCED_CLI']).resolve()
         self.assertNotEqual(self.core, kernel.HGS)
@@ -37,9 +42,12 @@ class Handover(unittest.TestCase):
                         PATH=f'{self.root}/bin:/usr/bin:/bin', TMPDIR=str(self.root / 'tmp'),
                         XDG_RUNTIME_DIR=str(self.root / 'tmp'), TMUX_TMPDIR=str(self.root / 'tmux'),
                         HGS_CONFIG_DIR=str(self.root / 'config'), HGS_STATE_DIR=str(self.root / 'state'),
+                        DBUS_SESSION_BUS_ADDRESS='unix:path=' + str(self.root / 'tmp/no-bus'),
                         HGS_SELF='example', HGS_PEERS='')
+        self.tools = self.root / '.local/bin'
+        self.tools.mkdir(parents=True, mode=0o700)
         for tool in ('ssh', 'tmux', 'systemctl', 'launchctl'):
-            stub = self.root / 'bin' / tool
+            stub = self.tools / tool
             stub.write_text('#!/bin/sh\nprintf called >> "$HOME/unexpected-tool"\nexit 99\n')
             stub.chmod(0o700)
         self.addCleanup(lambda: self.assertFalse((self.root / 'unexpected-tool').exists()))
@@ -50,8 +58,8 @@ class Handover(unittest.TestCase):
         copy.chmod(0o700)
         os.replace(copy, self.selected)
 
-    def serve(self, binary, command):
-        child = subprocess.Popen([binary, 'desktop', command], cwd=self.root, env=self.env,
+    def serve(self, binary, command, *args, active=False):
+        child = subprocess.Popen([binary, 'desktop', command, *args], cwd=self.root, env=self.env,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.stop, child)
         deadline = time.monotonic() + 12
@@ -60,8 +68,8 @@ class Handover(unittest.TestCase):
                 self.fail(child.communicate()[1])
             status = self.status()
             if status.get('running') and status['lifecycle']['pid'] == child.pid:
-                self.assertEqual(status['ownership'], 'passive')
-                self.assertFalse(status['writers_enabled'])
+                self.assertEqual(status['ownership'], 'background_service' if active else 'passive')
+                self.assertEqual(status['writers_enabled'], active)
                 self.assertFalse(status['automatic_approvals'])
                 return child, status
             time.sleep(.025)
@@ -135,6 +143,91 @@ class Handover(unittest.TestCase):
         self.assertEqual(len({s['epoch'] for s in history}), 3)
         self.assertEqual([s['generation'] for s in history], list(range(before['generation'], before['generation'] + 3)))
 
+    def test_background_owner_replacement_and_return(self):
+        # The full source may ask the isolated terminal for a listing.
+        (self.tools / 'tmux').write_text('#!/bin/sh\nexit 1\n')
+        self.select(kernel.HGS)
+        first, before = self.serve(self.selected, 'serve', '--background', active=True)
+        self.assertFalse(self.workflow(before)['value']['found'])
+        self.refuse(command='qualify-background')
+        self.replace(first, self.core)
+        middle, current = self.serve(self.selected, 'qualify-background', active=True)
+        deadline = time.monotonic() + 10
+        while not (current['background_runtime']['transport_ready']
+                   and current['qualification']['local_packets_read'] > 0
+                   and current['components']['presence'] != 'starting'):
+            self.assertLess(time.monotonic(), deadline, current)
+            time.sleep(.025)
+            current = self.status()
+        self.assertEqual(current['background_runtime']['workers'], 1)
+        self.assertTrue(current['effect_journal']['revoked'])
+        self.assertEqual(current['desktop_ownership']['state'], 'passive')
+        self.assertEqual(current['upstreams'][0]['computer'], '')
+        self.assertIsNone(self.workflow(current))
+        self.assertIsNone(self.frame(current, 'feed'))
+        self.assertIsNone(self.frame(current, 'frontend_request', {'op': 'desktop_ownership'}))
+        # The production legacy writer must lose to this service's real fence.
+        result = subprocess.run([kernel.HGS, 'presence', 'set', '--json'], cwd=self.root, env=self.env,
+                                input=b'{"locked":true,"idle_seconds":7}', capture_output=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'presence writer is busy', result.stderr)
+        self.refuse(kernel.HGS, 'serve')
+        self.replace(middle, kernel.HGS)
+        _, after = self.serve(self.selected, 'serve', '--background', active=True)
+        self.assertFalse(self.workflow(after)['value']['found'])
+        history = before, current, after
+        self.assertEqual(len({s['configuration'] for s in history}), 1)
+        self.assertEqual(len({s['epoch'] for s in history}), 3)
+        self.assertEqual([s['generation'] for s in history],
+                         list(range(before['generation'], before['generation'] + 3)))
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM desktop_ownership_requests').fetchone(), (0,))
+
+    def test_background_rejects_non_private_configuration_before_epoch_change(self):
+        child, before = self.serve(kernel.HGS, 'serve')
+        self.stop(child)
+        refused = dict(HGS_PEERS='unused.example', TMUX='inherited', TMUX_PANE='%1',
+                       XDG_RUNTIME_DIR=str(self.root), TMPDIR=str(self.root),
+                       TMUX_TMPDIR=str(self.root))
+        if sys.platform == 'linux':
+            refused.update(WAYLAND_SOCKET='2', WAYLAND_DISPLAY='inherited', DISPLAY=':0',
+                           XDG_SESSION_TYPE='x11', DBUS_SESSION_BUS_ADDRESS='unix:path=/dev/null')
+        for key, value in refused.items():
+            with self.subTest(key=key):
+                self.refuse(command='qualify-background', **{key: value})
+        marker = self.root / 'state/listing-metadata/disabled'
+        other = marker.with_suffix('.original')
+        marker.rename(other)
+        self.refuse(command='qualify-background')
+        marker.symlink_to(other)
+        self.refuse(command='qualify-background')
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute('SELECT generation, epoch FROM service WHERE id=1').fetchone(),
+                             (before['generation'], before['epoch']))
+
+    def test_background_refuses_presence_conflict_and_revoked_owner(self):
+        import fcntl
+
+        child, before = self.serve(kernel.HGS, 'serve')
+        self.stop(child)
+        lock = self.root / 'state/desktop-presence.lock'
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, 'r+b') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.refuse(command='qualify-background')
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute('SELECT generation FROM service').fetchone(), (before['generation'],))
+        child, status = self.serve(kernel.HGS, 'serve')
+        result = subprocess.run([kernel.HGS, 'desktop', 'revoke', '--json'], cwd=self.root,
+                                env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.stop(child)
+        self.refuse(command='qualify-background')
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute('SELECT generation FROM service').fetchone(), (status['generation'],))
+            self.assertEqual(db.execute('SELECT state,rearm_required FROM desktop_ownership').fetchone(),
+                             ('revoked', 1))
+
     def test_conflicts_cannot_advance_epoch(self):
         import fcntl
 
@@ -168,6 +261,7 @@ class Handover(unittest.TestCase):
                        "'opaque','','queued',0,0)")
             db.commit()
             self.refuse()
+            self.refuse(command='qualify-background')
             self.assertEqual(db.execute('SELECT epoch,generation FROM service').fetchone(),
                              (before['epoch'], before['generation']))
             self.assertEqual(db.execute('SELECT phase,receipt,drained FROM desktop_task_messages').fetchall(),

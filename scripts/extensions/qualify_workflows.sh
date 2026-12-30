@@ -79,6 +79,19 @@ desktop="$CARGO_TARGET_DIR/debug/zerus-desktop-qualification"
 python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
 HGS_TEST_BIN="$HOME/.local/bin/hgs" ZERUS_REDUCED_CLI="$core" \
   python3 -B tests/test_desktop_handover.py -v
+if [[ ${ZERUS_TEST_BWRAP:-0} == 1 ]]; then
+  # Require both genuine assemblies. Skipped tests cannot qualify a cutover.
+  command -v tmux
+  command -v bwrap
+  export ZERUS_LAB_BWRAP=1
+  HGS_TEST_BIN="$HOME/.local/bin/hgs" python3 -B tests/test_provider_migration.py -v
+  HGS_TEST_BIN="$core" ZERUS_FIXTURE_TASKS_BIN="$HOME/.local/bin/hgs" \
+    python3 -B tests/test_provider_cutover.py -v 2>&1 | tee "$scratch/cutover.log"
+  grep -Fq 'Ran 2 tests' "$scratch/cutover.log"
+  grep -Fxq OK "$scratch/cutover.log"
+else
+  echo 'Provider cutover not tested. Re-run with ZERUS_TEST_BWRAP=1 on Linux.'
+fi
 # Kimi's fixed-width terminal fixture must fit the exact path on one row.
 # Its private TemporaryDirectory owns and removes the short test home.
 (cd tests && TMPDIR=/tmp HGS_TEST_BIN="$core" python3 -B -m unittest test_child_startup.ChildStartup)

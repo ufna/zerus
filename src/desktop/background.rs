@@ -623,14 +623,7 @@ impl Runtime {
         }
         .into();
         value["lifecycle"]["background"]["maintenance"] = value["maintenance"].clone();
-        let status = self.fleet.status();
-        let ready = status["transport_ready"] == true;
-        let code = match status["state"].as_str() {
-            Some("drained") => "drained",
-            Some("stopping") => "draining",
-            _ if ready => "running",
-            _ => "starting_or_degraded",
-        };
+        let code = self.fleet.decorate(value);
         let presence = self.presence.as_ref().map(presence_worker::Runtime::status);
         let delivery = self.delivery.status();
         self.delivery.decorate(value);
@@ -661,11 +654,6 @@ impl Runtime {
             "background_readonly"
         }
         .into();
-        value["upstreams"] = status["computers"].clone();
-        value["background_runtime"] = status.clone();
-        value["components"]["fleet"] = code.into();
-        value["lifecycle"]["background"]["fleet"] = json!({"ready":ready,
-            "code":code,"status":status});
         if let Some(presence) = presence {
             value["writers_enabled"] = presence["writer_active"].clone();
             value["components"]["presence"] = presence["code"].clone();

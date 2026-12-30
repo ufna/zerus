@@ -26,11 +26,13 @@ _ENV = {
 }
 
 
-def git(repo, *args, data=b"", limit=65536, timeout=5, verify_base=None) -> bytes:
+def git(repo, *args, data=b"", limit=65536, timeout=5, verify_base=None,
+        verify_prepared=None) -> bytes:
     """Run fixed plumbing commands, never arguments supplied by a CLI caller."""
     if args[0] == "update-ref":
         check_update_hooks(repo)
-    return run_bounded(repo, [*_GIT, *args], _ENV, data, limit, timeout, verify_base)
+    return run_bounded(repo, [*_GIT, *args], _ENV, data, limit, timeout, verify_base,
+                       verify_prepared)
 
 
 def check_update_hooks(repo) -> None:
@@ -41,12 +43,14 @@ def check_update_hooks(repo) -> None:
         raise ReviewError("git_failed")
 
 
-def run_bounded(repo, command, env, data, limit, timeout, verify_base=None) -> bytes:
+def run_bounded(repo, command, env, data, limit, timeout, verify_base=None,
+                verify_prepared=None) -> bytes:
     """Pump both pipes under one deadline and discard all child diagnostics."""
     deadline = time.monotonic() + timeout
     result = bytearray()
     data = memoryview(data)
-    waiting = verify_base is not None
+    waiting = verify_base is not None or verify_prepared is not None
+    verification_error = None
     try:
         with subprocess.Popen(
             command, cwd=repo, env=env, stdin=subprocess.PIPE,
@@ -81,17 +85,30 @@ def run_bounded(repo, command, env, data, limit, timeout, verify_base=None) -> b
                                 # Git's no-deref verify can still accept a symbolic
                                 # base pointing at the expected object. Check its
                                 # type while Git holds both reference locks.
-                                ref, expected = verify_base
-                                try:
-                                    direct = _base(repo, ref) == expected
-                                except ReviewError:
-                                    direct = False
+                                direct = True
+                                if verify_base is not None:
+                                    ref, expected = verify_base
+                                    try:
+                                        direct = _base(repo, ref) == expected
+                                    except ReviewError:
+                                        direct = False
+                                if direct and verify_prepared is not None:
+                                    # Trusted caller check under Git's prepared ref
+                                    # locks. Failed checks abort before surfacing
+                                    # their error, releasing the prepared locks.
+                                    try:
+                                        direct = verify_prepared() is True
+                                    except Exception as error:
+                                        verification_error = error
+                                        direct = False
                                 waiting = False
                                 data = memoryview(b"commit\n" if direct else b"abort\n")
                                 streams.register(process.stdin, selectors.EVENT_WRITE)
                 if process.wait(timeout=deadline - time.monotonic()):
                     raise ReviewError("git_failed")
-                if verify_base and result != b"start: ok\nprepare: ok\ncommit: ok\n":
+                if verification_error is not None:
+                    raise verification_error
+                if (verify_base is not None or verify_prepared is not None) and result != b"start: ok\nprepare: ok\ncommit: ok\n":
                     raise ReviewError("git_failed")
             finally:
                 if process.poll() is None:
