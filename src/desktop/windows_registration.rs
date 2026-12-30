@@ -162,6 +162,14 @@ fn invocation(operation: &str, plan: &Value) -> Result<Invocation> {
     })
 }
 fn exchange(operation: &str, plan: &Value) -> Result<Value> {
+    exchange_checked(operation, plan, || Ok(()))
+}
+
+fn exchange_checked(
+    operation: &str,
+    plan: &Value,
+    before_spawn: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     let invocation = invocation(operation, plan)?;
     // The selected service CLI may be a maintained copy or custom selector.
     // The implementation worker is always this original caller's own image.
@@ -172,6 +180,7 @@ fn exchange(operation: &str, plan: &Value) -> Result<Value> {
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
+    before_spawn()?;
     let result =
         zerus_client_core::run::run_hidden_limited(&program, &invocation, &environment, CAP);
     trace.finish();
@@ -212,6 +221,37 @@ fn exchange(operation: &str, plan: &Value) -> Result<Value> {
         "desktop registration receipt mismatch; inspect status before retrying"
     );
     Ok(value)
+}
+
+// Unlike the ordinary installer, a scoped action never stages an executable.
+// Check also refuses a legacy global task. The original, bounded COM worker
+// repeats this check under its SID lock and uses TASK_CREATE only.
+#[cfg(feature = "bundled-workflows")]
+pub(super) fn check_missing(config: &Config, location: &Location) -> Result<()> {
+    let plan = registration::windows_plan(config, location)?;
+    let reply = exchange("check", &plan)?;
+    ensure!(
+        reply["registered"] == false && reply["changed"] == false,
+        "Windows service task is no longer missing"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "bundled-workflows")]
+pub(super) fn install_missing(
+    config: &Config,
+    location: &Location,
+    before_spawn: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let plan = registration::windows_plan(config, location)?;
+    let reply = exchange_checked("install", &plan, before_spawn)?;
+    ensure!(
+        reply["changed"] == true
+            && reply["registered"] == true
+            && reply["selected_mode"] == "passive",
+        "New passive registration unconfirmed. Inspect Windows registration."
+    );
+    Ok(())
 }
 
 pub(super) fn command(config: &Config, location: &Location, operation: &str) -> Result<Value> {

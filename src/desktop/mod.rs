@@ -122,6 +122,8 @@ mod upgrade;
 pub(crate) mod verified_send;
 #[cfg(windows)]
 mod windows_registration;
+#[cfg(feature = "bundled-workflows")]
+mod windows_setup;
 #[cfg(any(windows, test))]
 mod windows_registration_policy;
 #[cfg(all(test, not(windows)))]
@@ -254,6 +256,12 @@ pub fn dispatch(config: &Config, target: &str, args: &[String], dry: bool) -> cl
     #[cfg(test)]
     use swarm_cli_test::Location;
     let run = || -> Result<()> {
+        if args.first().is_some_and(|s| s == "windows-setup") {
+            ensure!(!dry, "Windows setup does not support --dry-run");
+            let reply = windows_setup::dispatch(config, target, &args[1..])?;
+            println!("{reply}");
+            return Ok(());
+        }
         ensure!(
             !dry && (target.is_empty() || config.is_self(target)),
             "desktop manages only this computer; remote desktop IPC is refused"

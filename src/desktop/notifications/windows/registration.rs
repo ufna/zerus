@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(windows)]
 mod native;
+#[cfg(all(windows, feature = "bundled-workflows"))]
+pub(in crate::desktop) use native::install_missing;
 #[cfg(any(windows, test))]
 mod removal;
 #[cfg(test)]

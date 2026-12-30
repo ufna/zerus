@@ -75,6 +75,9 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs desktop revoke --json          revoke desktop writers before Qt rollback
        hgs desktop watch|request --json    private local desktop-v1 IPC
        hgs desktop feed --json             passive owner source data, no reader launch
+       hgs @host desktop windows-setup review ACTION --machine UUID --json   inspect a specific Windows setup change
+       hgs @host desktop windows-setup apply ACTION --machine UUID --review SHA256 --json   signed owner request
+       hgs desktop windows-setup controller --machine UUID --json   public controller policy for a Windows profile
        hgs desktop registration --json    preview this user's passive service definition
        hgs desktop registration --json --background    preview Unix background definition
        hgs desktop registration mode-check --json   verify an interactive mode-switch caller
@@ -996,7 +999,11 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             return Err(Error::new(1,"Mobile target identity changed; refresh computers"));
         }
         let guarded_at = if args.get(2).is_some_and(|a| a=="--client") {4} else {2};
-        let actual = if args.get(guarded_at).is_some_and(|a| a=="session-action-status"||a=="delivery") {
+        let actual = if args.get(guarded_at).is_some_and(|a| a == "desktop")
+            && args.get(guarded_at+1).is_some_and(|a| a == "windows-setup") {
+            crate::swarm::existing_local_node_id(&config)
+                .ok_or_else(|| Error::new(1,"Native machine identity is unavailable"))?
+        } else if args.get(guarded_at).is_some_and(|a| a=="session-action-status"||a=="delivery") {
             state::lifecycle_receipt_machine(&config).map_err(|_| Error::new(1,"Native machine identity is unavailable"))?
         } else {
             crate::swarm::local_node_id(&config).map_err(|_| Error::new(1,"Native machine identity is unavailable"))?
@@ -1411,6 +1418,13 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         return crate::approval_log::dispatch(&config, &target, args, dry);
     }
     if command == "desktop" {
+        // A forwarded --expect-machine removes the outer @host on receipt.
+        // Neither that nor an SSH shell turns an installer into a local gesture.
+        if (guarded || explicit_client || forwarding ||
+            (cfg!(windows) && std::env::var_os("SSH_CONNECTION").is_some_and(|s| !s.is_empty())))
+            && local_setup_write(args) {
+            return Err(Error::new(1, "Remote Windows setup requires a signed desktop windows-setup request"));
+        }
         return crate::desktop::dispatch(&config, &target, args, dry);
     }
     if command == "acknowledge-input" {
@@ -2458,6 +2472,12 @@ fn check_send_caller(local_send: bool) -> Result<Option<state::dsh::PidNamespace
 /// The refusal of a send by a DeepSeek tool call without its hosted proof.
 fn hosted_send_refusal(reason: &str) -> String {
     format!("This DeepSeek tool call (HGS_AGENT=dsh) cannot prove its session, so its message is not sent: {reason}")
+}
+
+fn local_setup_write(args: &[String]) -> bool {
+    matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)),
+        (Some("registration" | "notification-registration"), Some("install" | "remove" | "cancel-rollback"))
+        | (Some("folder-ownership"), Some("repair")))
 }
 
 fn remote(
@@ -5316,6 +5336,19 @@ mod parent_scan_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_setup_forwarding_keeps_legacy_writers_local() {
+        for (verb, operation, blocked) in [
+            ("registration", "install", true), ("notification-registration", "install", true),
+            ("registration", "remove", true), ("notification-registration", "remove", true),
+            ("registration", "cancel-rollback", true), ("folder-ownership", "repair", true),
+            ("registration", "status", false), ("notification-registration", "status", false),
+            ("windows-setup", "accept", false), ("windows-setup", "inspect", false),
+        ] {
+            assert_eq!(super::local_setup_write(&[verb.into(), operation.into(), "--json".into()]), blocked);
+        }
+    }
+
     #[test]
     fn retired_antigravity_opaque_peer_writes_need_a_peer_with_retirement() {
         use super::{selector_markers, Marker, RETIRED_PROVIDER_SELECTOR};

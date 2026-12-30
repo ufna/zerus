@@ -103,6 +103,12 @@ fn real_cli_teams_writers_recheck_the_person_request_at_commit() {
     run_case("teams");
 }
 
+#[test]
+#[ignore = "Explicit HGS_TEST_BIN and examples/fake_agent, isolated tmux and simulated SSH peer"]
+fn real_cli_windows_setup_requires_a_live_person_and_spends_the_action_once() {
+    run_case("windows-setup");
+}
+
 fn run_case(case: &str) {
     let cli = cli();
     assert_ne!(
@@ -972,6 +978,60 @@ fn private_case() {
     };
     let peer = w.launch("peer");
     tmux(&["set-option", "-g", "exit-empty", "off"]);
+    if case == "windows-setup" {
+        let machine = "22222222-2222-4222-8222-222222222222";
+        let pin = person(&["desktop", "windows-setup", "controller", "--machine", machine, "--json"], "");
+        assert_eq!(pin.as_object().unwrap().len(), 3);
+        std::fs::write(root.join("public.json"), pin.to_string()).unwrap();
+        script("setup-ssh", r#"#!/usr/bin/env python3
+import hashlib, json, os, sys
+from pathlib import Path
+home = Path(os.environ["HOME"])
+command = sys.argv[-1]
+if "hgs-remote-v2" in command:
+    print("hgs-remote-v2|%OS%|%SystemRoot%|:OS|:SystemRoot")
+    sys.exit(0)
+pin = json.loads((home / "public.json").read_text())
+machine = pin["target"]
+assert machine in command and "install-service" in command
+def digest(v):
+    return hashlib.sha256(json.dumps(v, separators=(",", ":")).encode()).hexdigest()
+scope = dict(action="install_service", configuration="a"*64, schema=1)
+review = digest([machine, scope["action"], scope])
+envelope = json.load(sys.stdin)
+if "inspect" in command:
+    assert envelope is None
+    print(json.dumps(dict(schema=1, machine=machine, scope=scope, review=review,
+          controller_sha256=digest({k:pin[k] for k in ("source","target","public_key")}))))
+else:
+    assert "accept" in command and len(envelope["signature"]) == 128
+    claim = envelope["claim"]
+    assert claim["review"] == review and claim["source"] == pin["source"]
+    with (home / "accepted").open("x") as f:
+        f.write(claim["request"])
+    print(json.dumps(dict(schema=1, machine=machine, review=review, request=claim["request"],
+          completed=True, result=dict(**scope, changed=True, started=False, stopped=False))))
+"#.into());
+        let cmd = |op: &str, extra: &str| format!(
+            "HGS_PEERS=peer.example HGS_SSH=$HOME/.local/bin/setup-ssh hgs @peer.example desktop windows-setup {op} install-service --machine {machine} {extra} --json");
+        let preview = w.agent(&asked, &cmd("review", ""));
+        assert_eq!(preview.code, 0, "{}", preview.err);
+        let scope: Value = serde_json::from_str(&preview.out).unwrap();
+        let send = cmd("apply", &format!("--review {}", scope["review"].as_str().unwrap()));
+        assert_ne!(w.agent(&asked, &send).code, 0);
+        let request = w.bound(&asked, "Install the missing passive service on the test computer");
+        assert_ne!(w.agent(&peer, &send).code, 0);
+        assert!(!root.join("accepted").exists());
+        let sent = w.agent(&asked, &send);
+        assert_eq!(sent.code, 0, "{}", sent.err);
+        assert_eq!(std::fs::read_to_string(root.join("accepted")).unwrap(), request);
+        let replay = w.agent(&asked, &send);
+        assert_ne!(replay.code, 0);
+        assert!(replay.err.contains("already reserved"), "{}", replay.err);
+        drop(server);
+        println!("PERSON_REQUEST_REAL_EXECUTED");
+        return;
+    }
     if case == "reconcile" {
         person_reconcile(&mut w, &asked, &peer);
         drop(server);

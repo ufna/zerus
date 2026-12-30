@@ -138,7 +138,13 @@ the question receipt. `hgs self --json` shows `person_request`.
 
 **Not passed on.** No environment variable, flag, file or `--agent` field
 carries the token. A turn started by a parent's send or a hand-out has none.
-Forwarding to a peer (F1) stays refused until S6.
+General forwarding to a peer (F1) stays refused until S6. The narrow
+[Windows setup route](desktop-windows-mode.md#owner-requested-setup-from-another-computer)
+exports one signed operation to a preconfigured Windows profile. The
+destination cannot acquire, delegate or reuse a person turn. The source
+serializes the reservation and signature with the end of the turn, then
+releases the lock before SSH. The receiver can finish an already signed
+operation within its admission window even if the source turn has since ended.
 
 **Limit.** Not a boundary against a same-user agent that writes Zerus state
 directly; the same level as today's ancestry checks. It removes accidental use
