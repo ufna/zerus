@@ -1,6 +1,6 @@
 import { speedMatches } from "./speed";
 import { terminalHidden, terminalVisibility } from "../../store/discovered";
-import { countBlocks, countRow, stableBlocks } from "../../store/countBlocks";
+import { countBlocks, countRow } from "../../store/countBlocks";
 import { appendFlatCards, addHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
 import { trackSessionMembership } from "../../extensions/sessionGroups";
 import { groupProjects } from "./session-groups";
@@ -75,15 +75,30 @@ const projectOf = (s: Session) => (s as { group?: string }).group ?? listedProje
 const scopes = () => ({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() });
 const scoped = createMemo(() => compileScopes(scopes()));
 
-/** Both inputs are already ranked. Early launches near the end can
- * overlap every remaining page. Merge only the overlapping suffix and
- * keep earlier arrivals first at equal ranks. */
+/** Both inputs are ranked. Move runs of existing rows together so that
+ * filling a gap near the front does not read every later proxy's rank.
+ * The upper bound keeps earlier arrivals first at equal ranks. */
 export function mergeRankedPage<T>(old: readonly T[], added: readonly T[], rank: (row: T) => number) {
   const joined = old.concat(added);
-  let i = old.length - 1, j = added.length - 1;
-  if (i < 0 || j < 0 || rank(old[i]) <= rank(added[0])) return joined;
-  for (let at = joined.length - 1; j >= 0; at--) {
-    joined[at] = i >= 0 && rank(old[i]) > rank(added[j]) ? old[i--] : added[j--];
+  let end = old.length;
+  if (!end || !added.length) return joined;
+  let last = rank(old[end - 1]);
+  if (last <= rank(added[0])) return joined;
+  for (let j = added.length - 1; j >= 0; j--) {
+    const position = rank(added[j]);
+    if (end && last > position) {
+      let hi = end - 1;
+      let lo = hi && rank(old[hi - 1]) <= position ? hi : 0;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (rank(old[mid]) <= position) lo = mid + 1;
+        else hi = mid;
+      }
+      joined.copyWithin(lo + j + 1, lo, end);
+      end = lo;
+      if (end) last = rank(old[end - 1]);
+    }
+    joined[end + j] = added[j];
   }
   return joined;
 }
@@ -141,16 +156,52 @@ const listedMembers = createMemo(() => {
 // disposes subscriptions as soon as a project disappears or changes.
 type ProjectBlock = { id: string; rows: Session[] };
 type ProjectRows = { rows: Session[]; blocks: ProjectBlock[] };
+
+// A ranked page can fill several gaps in an already displayed project.
+// Match intact runs by their first proxy, then verify every member. Keep
+// the block object too: it owns the mapArray counters and card layout.
+function rankedBlocks(id: string, rows: Session[], old: ProjectBlock[] = []) {
+  const blocks: ProjectBlock[] = [];
+  const minimum = 16, maximum = 256;
+  let start = 0;
+  const fill = (end: number) => {
+    while (start < end) {
+      const next = Math.min(end, start + maximum);
+      blocks.push({ id, rows: rows.slice(start, next) });
+      start = next;
+    }
+  };
+  const fits = (block: ProjectBlock, at: number) =>
+    (block.rows.length >= minimum || at + block.rows.length === rows.length)
+    && block.rows.every((row, i) => row === rows[at + i]);
+  // Ordinary appends need neither an index nor a scan for shifted runs.
+  for (const block of old) {
+    if (!fits(block, start)) break;
+    blocks.push(block);
+    start += block.rows.length;
+  }
+  if (blocks.length < old.length && start < rows.length) {
+    const anchors = new Map<Session, ProjectBlock>();
+    for (let i = blocks.length; i < old.length; i++) anchors.set(old[i].rows[0], old[i]);
+    for (let at = start; at < rows.length;) {
+      const block = anchors.get(rows[at]);
+      if (!block || !fits(block, at)) { at++; continue; }
+      fill(at);
+      blocks.push(block);
+      at += block.rows.length;
+      start = at;
+    }
+  }
+  fill(rows.length);
+  return blocks;
+}
+
 const projectRows = createMemo<Map<string, ProjectRows>>(previous => {
   const next = new Map<string, ProjectRows>();
   for (const [id, rows] of listedMembers()) {
     const old = previous.get(id);
     if (old?.rows === rows) next.set(id, old);
-    else {
-      const slices = stableBlocks(rows, old?.blocks.map(b => b.rows) ?? [], 16, 256);
-      const blocks = slices.map((part, i) => old?.blocks[i]?.rows === part ? old.blocks[i] : { id, rows: part });
-      next.set(id, { rows, blocks });
-    }
+    else next.set(id, { rows, blocks: rankedBlocks(id, rows, old?.blocks) });
   }
   return next;
 }, new Map());
