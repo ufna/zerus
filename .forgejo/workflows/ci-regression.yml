@@ -1,0 +1,111 @@
+name: CI regression
+
+# Main CI completion is a wake-up signal, even when the build or tail was cancelled.
+# The catch-up tick also covers a quiet main and incomplete candidate attempts.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+
+concurrency:
+  # Keep one running matrix and one replaceable pending wake-up. A foreign
+  # event must not acquire the slot or displace a trusted pending wake-up.
+  group: >-
+    ${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' &&
+    github.event.repository.private == false &&
+    (github.event_name == 'schedule' || (github.event_name == 'workflow_run' &&
+    github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+    github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.head_repository.full_name == 'ufna/zerus')) &&
+    'ci-regression-main' || format('ci-regression-unused-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  release-access:
+    runs-on: hgdev-build
+    steps:
+      - name: Require an approved revision and platform runner
+        env:
+          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  overlap:
+    needs: release-access
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event.repository.private == false && (github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/ci.yml' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'ufna/zerus'))) }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Select latest main regression
+    timeout-minutes: 3
+    cache-mode: none
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source: ${{ steps.selection.outputs.source }}
+      run_checks: ${{ steps.selection.outputs.run_checks }}
+    steps:
+      # Use the trusted workflow checkout for admission, never the trigger's SHA.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve main and observe exact-source coverage
+        id: selection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/regression-overlap.py
+      - name: Pin main regression source ${{ steps.selection.outputs.source }}
+        if: steps.selection.outputs.run_checks == 'true'
+        env:
+          SOURCE: ${{ steps.selection.outputs.source }}
+        run: printf '%s\n' "$SOURCE"
+  checks:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.overlap.result == 'success' && needs.overlap.outputs.run_checks == 'true' && needs.overlap.outputs.source != '') }}"
+    runs-on: ${{ 'hgdev-release-call' }}
+    name: Main regression tests
+    needs: overlap
+    # Close the race between source observation and a new candidate. Keep
+    # every admitted release gate, even when three callers arrive together.
+    concurrency:
+      group: verify-source-${{ needs.overlap.outputs.source }}
+      cancel-in-progress: false
+      queue: max
+    uses: ./.forgejo/workflows/checks.yml
+    with:
+      ref: ${{ needs.overlap.outputs.source }}
+      run_linux: true
+      run_arch: true
+      run_macos: true
+      run_windows: false
+      run_ios: false
+      save_caches: false
+  index:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.overlap.outputs.run_checks == 'true' && (needs.checks.result == 'success' || needs.checks.result == 'failure')) }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Retain complete regression coverage
+    needs: [overlap, checks]
+    timeout-minutes: 3
+    cache-mode: none
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Inspect the completed matrix attempt
+        id: coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ needs.overlap.outputs.source }}
+        run: python3 scripts/ci/regression-overlap.py --index
+      # Keep only complete attempts in the index, so retries do not accumulate
+      # rows for an uncovered SHA. The observer still verifies the actual jobs.
+      - name: Index exact-source coverage
+        if: steps.coverage.outputs.complete == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-regression-source-${{ needs.overlap.outputs.source }}
+          path: ${{ runner.temp }}/main-regression-source.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90

@@ -1,0 +1,238 @@
+name: iOS TestFlight
+
+# Nightly calls Dev only after full exact-source verification. Manual Stable
+# uploads run the same full matrix here. Build numbers stay in the main CI
+# sequence; the read-only ASC preflight avoids repeated nightly uploads.
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: dev (TestFlight internal testers and Public beta) or stable (App Store candidate)
+        type: string
+        required: true
+    # Secret contract in GitHub only. Native execution disabled.
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Upload channel
+        type: choice
+        # Dev uploads come from Nightly and retain the main CI build sequence.
+        options: [stable]
+        default: stable
+
+permissions:
+  contents: read
+  actions: read
+
+
+concurrency:
+  group: ios-testflight-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  release-access:
+    runs-on: hgdev-build
+    steps:
+      - name: Require an approved revision and platform runner
+        env:
+          APPROVED: ${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  verify:
+    needs: release-access
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.channel == 'stable') }}"
+    runs-on: ${{ 'hgdev-release-call' }}
+    cache-mode: read
+    uses: ./.forgejo/workflows/checks.yml
+    with:
+      ref: ${{ github.sha }}
+      run_linux: true
+      run_arch: true
+      run_macos: true
+      run_windows: true
+      run_ios: true
+  upload:
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && ((inputs.channel == 'dev' && needs.verify.result == 'skipped') || (inputs.channel == 'stable' && needs.verify.result == 'success'))) }}"
+    runs-on: ${{ 'hgdev-release-xcode-27' }}
+    outputs:
+      number: ${{ steps.build.outputs.number }}
+    needs: verify
+    name: iOS archive and App Store Connect upload
+    timeout-minutes: 60
+    environment: ios-testflight
+    steps:
+      - name: Require upstream main
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_REPOSITORY: ${{ github.repository }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          test "$WORKFLOW_REF" = refs/heads/main
+          test "$WORKFLOW_REPOSITORY" = ufna/zerus
+          test "$CHANNEL" = dev || test "$CHANNEL" = stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select release Xcode and verify the iOS SDK
+        run: bash mobile/ios/scripts/select-xcode.sh
+      # Before any secret is in the environment: no dependency's build script runs beside them.
+      - name: Rust for the project task replica
+        run: rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Project task replica library
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash mobile/ios/scripts/build-replica.sh
+      - name: Resolve the build number
+        id: build
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/ios-ci-number.py
+      - name: Check whether this iOS build already exists
+        id: preflight
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          BUILD_NUMBER: ${{ steps.build.outputs.number }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: python3 scripts/ci/ios-testflight-preflight.py
+      - name: Archive, sign and upload
+        if: steps.preflight.outputs.upload == 'true'
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          BUILD_NUMBER: ${{ steps.build.outputs.number }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          TEAM_ID: ${{ vars.IOS_TEAM_ID }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          IOS_DEVELOPMENT_P12: ${{ secrets.IOS_DEVELOPMENT_P12 }}
+          IOS_DEVELOPMENT_P12_PASSWORD: ${{ secrets.IOS_DEVELOPMENT_P12_PASSWORD }}
+        run: bash mobile/ios/scripts/testflight-upload.sh
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-store-connect/signing.keychain-db" 2> /dev/null || true
+          rm -rf "$RUNNER_TEMP/app-store-connect"
+
+  public-beta:
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.upload.result == 'success' && inputs.channel == 'dev' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.IOS_TESTFLIGHT_ENABLED == 'true' && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event.repository.private == false) }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Public beta promotion and review
+    needs: upload
+    timeout-minutes: 20
+    environment: ios-testflight
+    # The job's failure stays visible; it must not block the independent desktop publisher.
+    continue-on-error: true
+    concurrency:
+      group: ios-public-beta
+      cancel-in-progress: false
+    env:
+      BUILD_NUMBER: ${{ needs.upload.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Plan exact-build notes
+        id: plan-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: python3 scripts/ci/ios-public-beta.py plan --action notes --plan "$RUNNER_TEMP/beta-notes.json"
+      - name: Reserve durable notes intent before mutation
+        id: reserve-notes
+        if: steps.plan-notes.outputs.write == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.plan-notes.outputs.name }}
+          path: ${{ runner.temp }}/beta-notes.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Apply original notes once and read back
+        if: steps.plan-notes.outputs.write == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          INTENT_ARTIFACT: ${{ steps.reserve-notes.outputs.artifact-id }}
+        run: python3 scripts/ci/ios-public-beta.py apply --action notes --plan "$RUNNER_TEMP/beta-notes.json" --artifact "$INTENT_ARTIFACT"
+      - name: Plan exact-build group
+        id: plan-group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: python3 scripts/ci/ios-public-beta.py plan --action group --plan "$RUNNER_TEMP/beta-group.json"
+      - name: Reserve durable group intent before mutation
+        id: reserve-group
+        if: steps.plan-group.outputs.write == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.plan-group.outputs.name }}
+          path: ${{ runner.temp }}/beta-group.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Apply original group once and read back
+        if: steps.plan-group.outputs.write == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          INTENT_ARTIFACT: ${{ steps.reserve-group.outputs.artifact-id }}
+        run: python3 scripts/ci/ios-public-beta.py apply --action group --plan "$RUNNER_TEMP/beta-group.json" --artifact "$INTENT_ARTIFACT"
+      - name: Plan exact-build review
+        id: plan-review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: python3 scripts/ci/ios-public-beta.py plan --action review --plan "$RUNNER_TEMP/beta-review.json"
+      - name: Reserve durable review intent before mutation
+        id: reserve-review
+        if: steps.plan-review.outputs.write == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.plan-review.outputs.name }}
+          path: ${{ runner.temp }}/beta-review.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Apply original review once and read back
+        if: steps.plan-review.outputs.write == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          INTENT_ARTIFACT: ${{ steps.reserve-review.outputs.artifact-id }}
+        run: python3 scripts/ci/ios-public-beta.py apply --action review --plan "$RUNNER_TEMP/beta-review.json" --artifact "$INTENT_ARTIFACT"
+      - name: Exact-build group and review summary
+        if: always()
+        env:
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: python3 scripts/ci/ios-public-beta.py check
+
+  public-beta-status:
+    needs: release-access
+    if: "${{ false && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' && inputs.channel == '' && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event.repository.private == false && vars.IOS_TESTFLIGHT_ENABLED == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Read-only Public beta status
+    timeout-minutes: 10
+    environment: ios-testflight
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report latest build, external group and beta review
+        env:
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: python3 scripts/ci/ios-public-beta.py status

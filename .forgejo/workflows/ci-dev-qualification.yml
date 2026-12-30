@@ -1,0 +1,60 @@
+name: CI Dev build
+
+# One build slot spans both credential-free packages. Full regression results
+# belong to a separate workflow and do not admit or block a Dev candidate.
+on:
+  workflow_call:
+    outputs:
+      unsigned_release:
+        value: ${{ jobs.bundle.outputs.release }}
+
+permissions:
+  contents: read
+
+
+jobs:
+  release-access:
+    runs-on: hgdev-build
+    steps:
+      - name: Require an approved revision and platform runner
+        env:
+          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  checks:
+    needs: release-access
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true') }}"
+    runs-on: ${{ 'hgdev-release-call' }}
+    name: Arch Dev package
+    cache-mode: write
+    uses: ./.forgejo/workflows/dev-arch.yml
+    with:
+      save_caches: true
+  bundle:
+    needs: release-access
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && vars.MACOS_CASKS_ENABLED == 'true') }}"
+    runs-on: ${{ 'hgdev-release-call' }}
+    name: Unsigned macOS Dev bundle
+    uses: ./.forgejo/workflows/macos-bundle.yml
+    with:
+      channel: dev
+      run_tests: false
+  gate:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (always()) }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Dev package results
+    needs: [checks, bundle]
+    timeout-minutes: 5
+    cache-mode: none
+    env:
+      CHECKS: ${{ needs.checks.result }}
+      BUNDLE: ${{ needs.bundle.result }}
+      MACOS: ${{ vars.MACOS_CASKS_ENABLED }}
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import os
+          expected_bundle = 'success' if os.environ['MACOS'] == 'true' else 'skipped'
+          if os.environ['CHECKS'] != 'success' or os.environ['BUNDLE'] != expected_bundle:
+              raise SystemExit('Dev requires its successful Arch package and selected unsigned Mac bundle.')
+          PY

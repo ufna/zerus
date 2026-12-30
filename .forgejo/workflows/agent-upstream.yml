@@ -1,0 +1,57 @@
+name: Agent upstream compatibility
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-upstream
+  cancel-in-progress: false
+
+jobs:
+  release-access:
+    runs-on: hgdev-build
+    steps:
+      - name: Require an approved revision and platform runner
+        env:
+          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  canary:
+    needs: release-access
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event.repository.private == false) }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    # Leave time for the CLI and Effort image build and evidence upload.
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Native fixture dependencies
+        run: bash scripts/ci/install-tmux-deps.sh
+      - name: Pinned tmux with verified input-mode support
+        run: |
+          bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
+          echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build the exact CLI and private native Effort test image
+        run: |
+          python3 scripts/ci/native-effort-seed.py build --source-sha "$GITHUB_SHA" \
+            --hgs "$GITHUB_WORKSPACE/target/debug/hgs" --image "$GITHUB_WORKSPACE/target/debug/hgs-effort-seed" \
+            --receipt "$GITHUB_WORKSPACE/target/debug/hgs-effort-seed.json"
+      - name: Discover releases and capture latest Codex, Claude Code and OpenCode capabilities
+        # Sequential suites allow 4 x 420s for Codex, 1200s for Claude and
+        # 600s for OpenCode. Discovery, downloads and probes add to those 58m.
+        timeout-minutes: 75
+        run: python3 scripts/ci/agent-compatibility.py --latest
+      - name: Retain public compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-upstream-${{ github.run_id }}
+          path: artifacts/test-results/agent-compatibility
+          retention-days: 3

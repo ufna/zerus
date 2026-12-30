@@ -1,0 +1,121 @@
+name: Latest Kimi approval contracts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+
+# Pull requests: one run per PR, and a new head cancels the older run;
+# closing the PR cancels the rest (pr-closed.yml, zerus-b8zze).
+# Manual runs keep their per-ref group without cancellation.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('kimi-approvals-pr-{0}', github.event.pull_request.number) || format('kimi-approvals-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release-access:
+    runs-on: hgdev-build
+    steps:
+      - name: Require an approved revision and platform runner
+        env:
+          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  approvals:
+    needs: release-access
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
+    runs-on: ${{ format('hgdev-release-{0}', matrix.os) }}
+    name: Kimi latest approvals (${{ matrix.os }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["macos-15", "windows-2025"]
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CARGO_BUILD_JOBS: 2
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.8'
+      - name: Finite source and memory controls, with no native cases
+        shell: bash
+        run: |
+          python -B -m unittest discover -s tests -p test_native_discovery.py -v
+          python -B -m unittest discover -s tests -p test_ci_native_discovery_auth.py -v
+          python -B -m unittest discover -s tests -p test_kimi_approvals_ci.py -v
+          python -B -m unittest discover -s tests -p test_kimi_release.py -v
+      - name: Keep compiler state in this disposable runner
+        shell: bash
+        run: |
+          {
+            echo "CARGO_TARGET_DIR=$RUNNER_TEMP/kimi-approvals-target"
+            echo "CARGO_HOME=$RUNNER_TEMP/kimi-approvals-cargo"
+            echo "RUSTUP_HOME=$RUNNER_TEMP/kimi-approvals-rustup"
+          } >> "$GITHUB_ENV"
+      - name: Refuse an unreviewed architecture before builds or downloads
+        shell: bash
+        run: python -c "import runpy; runpy.run_path('scripts/ci/kimi-approvals.py')['target']()"
+      - name: macOS pinned tmux dependencies and private build
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install coreutils libevent ncurses utf8proc jemalloc bison pkg-config
+          PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          PKG_CONFIG_PATH="$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig:$(brew --prefix utf8proc)/lib/pkgconfig:$(brew --prefix jemalloc)/lib/pkgconfig"
+          export PATH PKG_CONFIG_PATH
+          bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/kimi-approvals-tmux"
+      - name: Windows reviewed ConPTY package, data only
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python scripts/fetch-conpty.py --output "$env:RUNNER_TEMP/kimi-approvals-conpty"
+      - name: Build exact CLI with reviewed Rust and at most two jobs
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --bin hgs -j 2
+      - name: macOS seven Bash, eight CreateGoal and one ExitPlanMode approval cases on one official latest release
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python -s -B scripts/ci/kimi-approvals.py --source-sha "$SOURCE_SHA" \
+            --hgs "$CARGO_TARGET_DIR/debug/hgs" --tmux "$RUNNER_TEMP/kimi-approvals-tmux/bin/tmux" \
+            --output "$GITHUB_WORKSPACE/artifacts/test-results/kimi-approvals" </dev/null
+      - name: Windows layout preflight, then seven Bash, eight CreateGoal and one ExitPlanMode approval cases on one official latest release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python -s -B scripts/ci/kimi-approvals.py --source-sha $env:SOURCE_SHA `
+            --hgs "$env:CARGO_TARGET_DIR/debug/hgs.exe" `
+            --conpty "$env:RUNNER_TEMP/kimi-approvals-conpty" `
+            --git-bash 'C:\Program Files\Git\bin\bash.exe' `
+            --output "$env:GITHUB_WORKSPACE/artifacts/test-results/kimi-approvals"
+      - name: Retain exact results and raw logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kimi-approvals-results-${{ matrix.os }}-${{ env.SOURCE_SHA }}
+          path: artifacts/test-results/kimi-approvals/evidence
+          retention-days: 7
+      - name: Retain immutable images on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kimi-approvals-images-${{ matrix.os }}-${{ env.SOURCE_SHA }}
+          path: |
+            artifacts/test-results/kimi-approvals/images
+            artifacts/test-results/kimi-approvals/unknown-runtime.tar.gz
+          retention-days: 3

@@ -1,0 +1,341 @@
+name: CI
+run-name: CI ${{ inputs.ref || github.ref_name }} (${{ github.event_name }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticket:
+        description: Internal build request from Builds (leave empty for an authorized release)
+        type: string
+        required: false
+        default: ''
+      release_rehearsal:
+        description: Exercise source/unsigned/assembly with the full manual matrix, without signing or publication
+        type: boolean
+        default: false
+      ref:
+        description: Commit, branch or refs/pull/NUMBER/head to test (blank uses selected workflow branch)
+        type: string
+        default: ''
+      run_linux:
+        description: Run full Linux CLI integration tests and release build
+        type: boolean
+        default: true
+      run_arch:
+        description: Build/test the Arch Next pacman package
+        type: boolean
+        default: true
+      run_macos:
+        description: Run macOS CLI and desktop builds/tests
+        type: boolean
+        default: true
+      windows_installer_version:
+        description: Optional Windows installer release version for a read-only build test
+        type: string
+        default: ''
+      run_ios:
+        description: Run iOS core tests and simulator build
+        type: boolean
+        default: true
+      run_windows:
+        description: Run Windows client and desktop tests and build the portable zip
+        type: boolean
+        default: true
+      windows_flake_rounds:
+        description: Opt-in loaded native Windows sample rounds (0 to 40; ordinary checks use 0)
+        type: number
+        default: 0
+      retain_membership_probe:
+        description: Retain the exact Windows test executable for private read-only membership qualification
+        type: boolean
+        default: false
+      qualify_start_refusal:
+        description: Qualify Windows Start-refusal Unknown handling as a disposable standard user on NTFS
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit or ref to test
+        type: string
+        default: ''
+      run_linux:
+        type: boolean
+        default: false
+      run_arch:
+        type: boolean
+        default: false
+      run_macos:
+        type: boolean
+        default: false
+      run_windows:
+        type: boolean
+        default: false
+      windows_installer_version:
+        description: Optional Windows installer release version for a read-only build test
+        type: string
+        default: ''
+      windows_flake_rounds:
+        type: number
+        default: 0
+      run_ios:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Fixed modes are enforced by scoped cache tokens, including checked-out code.
+
+concurrency:
+  group: ${{ (github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' || vars.DEV_ANDROID_UPDATES_ENABLED == 'true')) && format('ci-dev-run-{0}', github.run_id) || format('ci-{0}-{1}', github.workflow, inputs.ref || github.ref) }}
+  # Dev main uses independent build and signing/sealing job locks.
+  # Fast push checks are replaceable only when both Dev channels are paused.
+  cancel-in-progress: ${{ !(github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' || vars.DEV_ANDROID_UPDATES_ENABLED == 'true')) }}
+
+jobs:
+  release-access:
+    if: ${{ inputs.ticket == '' }}
+    runs-on: hgdev-build
+    steps:
+      - name: Require an approved revision and platform runner
+        env:
+          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  isolated-check:
+    name: Build and verify only (no deployment)
+    if: ${{ inputs.ticket != '' }}
+    runs-on: hgdev-build
+    timeout-minutes: 50
+    steps:
+      - name: Build and verify the requested revision
+        env:
+          TICKET: ${{ inputs.ticket }}
+        run: /usr/local/bin/hgci-job
+  automatic:
+    needs: release-access
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (!inputs.ref || inputs.ref == github.sha) && !(github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true')) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    name: Trusted main checks
+    cache-mode: write
+    uses: ./.forgejo/workflows/checks.yml
+    with:
+      ref: ${{ inputs.ref || github.sha }}
+      # The independent regression queue owns the full matrix even with Dev paused.
+      fast_only: ${{ github.event_name == 'push' && github.event.repository.private == false }}
+      run_linux: ${{ github.event_name != 'push' || github.event.repository.private != false }}
+      run_arch: ${{ github.event_name != 'push' || github.event.repository.private != false }}
+      run_macos: ${{ github.event_name != 'push' || github.event.repository.private != false }}
+      run_windows: false
+      run_ios: false
+      save_caches: true
+  review:
+    needs: release-access
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!(github.event_name == 'workflow_dispatch' && inputs.qualify_start_refusal) && !(github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (!inputs.ref || inputs.ref == github.sha))) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    name: PR and manual checks
+    cache-mode: read
+    uses: ./.forgejo/workflows/checks.yml
+    with:
+      ref: ${{ inputs.ref || github.sha }}
+      run_linux: ${{ inputs.run_linux || false }}
+      run_arch: ${{ inputs.run_arch || false }}
+      run_macos: ${{ inputs.run_macos || false }}
+      run_windows: ${{ inputs.run_windows || false }}
+      windows_installer_version: ${{ inputs.windows_installer_version || '' }}
+      windows_flake_rounds: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('{0}', inputs.windows_flake_rounds || 0)) || 0 }}
+      retain_membership_probe: ${{ github.event_name == 'workflow_dispatch' && inputs.retain_membership_probe || false }}
+      run_ios: ${{ inputs.run_ios || false }}
+      filter_pr_platforms: ${{ github.event_name == 'pull_request' }}
+      arch_check_in_source: ${{ inputs.release_rehearsal || false }}
+      parallel_cli_tests: ${{ inputs.release_rehearsal || false }}
+  windows-start-refusal:
+    needs: release-access
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' && inputs.qualify_start_refusal) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    name: Windows Start-refusal qualification
+    cache-mode: read
+    uses: ./.forgejo/workflows/windows-start-refusal.yml
+    with:
+      ref: ${{ inputs.ref || github.sha }}
+  qualification:
+    needs: release-access
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && (!inputs.ref || inputs.ref == github.sha)) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    name: Credential-free Dev builds
+    cache-mode: write
+    concurrency:
+      # Build-only work does not wait for an older full regression campaign.
+      group: ci-main-dev-builds
+      cancel-in-progress: false
+    uses: ./.forgejo/workflows/ci-dev-qualification.yml
+  rehearsal-source:
+    needs: release-access
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' && inputs.release_rehearsal && inputs.run_linux && inputs.run_arch && inputs.run_macos && inputs.run_windows && inputs.run_ios) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    cache-mode: none
+    uses: ./.forgejo/workflows/release-source.yml
+  rehearsal-macos:
+    needs: release-access
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' && inputs.release_rehearsal) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    cache-mode: none
+    uses: ./.forgejo/workflows/macos-bundle.yml
+    with:
+      channel: stable
+      run_tests: false
+      tests_in_verify: true
+  rehearsal-assemble:
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_rehearsal && needs.review.result == 'success' && needs.rehearsal-source.result == 'success' && needs.rehearsal-macos.result == 'success') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    needs: [review, rehearsal-source, rehearsal-macos]
+    cache-mode: none
+    uses: ./.forgejo/workflows/release-assemble.yml
+  rehearsal-seal:
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_rehearsal) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
+    # A partial matrix must fail this requested rehearsal, rather than look like
+    # a successful dry run merely because the source or assembly was skipped.
+    needs: [review, rehearsal-source, rehearsal-macos, rehearsal-assemble]
+    timeout-minutes: 10
+    cache-mode: none
+    steps:
+      - name: Require every credential-free rehearsal leg
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          assert len(results) == 4 and all(job['result'] == 'success' for job in results.values()), 'Rehearsal requires the full matrix, unsigned bundle, source recipe and assembly.'
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assembled-${{ github.sha }}
+          path: rehearsal
+      - run: python3 scripts/seal-release.py rehearsal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not the publisher's candidate name; CI is not an admitted release run.
+          name: release-rehearsal-${{ github.sha }}
+          path: rehearsal
+          include-hidden-files: true
+          retention-days: 7
+  gate:
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
+    name: CI gate
+    needs: [automatic, review, qualification, windows-start-refusal]
+    timeout-minutes: 5
+    cache-mode: none
+    env:
+      RESULTS: ${{ toJSON(needs) }}
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          conclusions = sorted(job['result'] for job in results.values())
+          if conclusions != ['skipped'] * (len(results) - 1) + ['success']:
+              raise SystemExit(f'Exactly one selected check workflow must succeed: {conclusions}')
+          PY
+  dev-tail:
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.gate.result == 'success' && ((vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && needs.qualification.result == 'success') || (vars.DEV_DESKTOP_UPDATES_ENABLED != 'true' && vars.DEV_ANDROID_UPDATES_ENABLED == 'true' && needs.automatic.result == 'success')) && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-call' }}
+    name: CI Dev signing and sealing
+    # Android alone uses the fast main checks. Desktop requires its package gate.
+    needs: [gate, qualification, automatic]
+    permissions:
+      contents: write
+    cache-mode: none
+    concurrency:
+      group: ci-main-dev-signing-sealing
+      cancel-in-progress: false
+    uses: ./.forgejo/workflows/ci-dev-tail.yml
+    with:
+      unsigned_release: ${{ needs.qualification.outputs.unsigned_release }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+      MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+      MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+      APPLE_NOTARY_API_KEY_P8: ${{ secrets.APPLE_NOTARY_API_KEY_P8 }}
+      APPLE_NOTARY_API_KEY_ID: ${{ secrets.APPLE_NOTARY_API_KEY_ID }}
+      APPLE_NOTARY_API_ISSUER_ID: ${{ secrets.APPLE_NOTARY_API_ISSUER_ID }}
+  cache-trim:
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (!inputs.ref || inputs.ref == github.sha)) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
+    name: Trim superseded caches
+    needs: [automatic, qualification]
+    # Do not keep a superseded push in the shared slot waiting for a runner.
+    # A failed check still allows housekeeping when the run was not cancelled.
+    timeout-minutes: 5
+    continue-on-error: true
+    cache-mode: none
+    permissions:
+      actions: write
+    steps:
+      - name: Keep the two newest main entries per key family and drop day-old PR entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, subprocess
+
+          def when(value):
+              return datetime.datetime.fromisoformat(value[:19]).replace(tzinfo=datetime.timezone.utc)
+
+          def stale(caches, now):
+              """Main entries beyond the newest two of each key family, and PR entries older than a day."""
+              families, doomed = {}, []
+              for cache in caches:
+                  if cache['ref'] == 'refs/heads/main':
+                      # The last key segment is a run ID or a content hash.
+                      families.setdefault(cache['key'].rsplit('-', 1)[0], []).append(cache)
+                  elif cache['ref'].startswith('refs/pull/') and now - when(cache['created_at']) > datetime.timedelta(days=1):
+                      doomed.append(cache)
+              for entries in families.values():
+                  entries.sort(key=lambda cache: (when(cache['created_at']), cache['id']), reverse=True)
+                  doomed += entries[2:]
+              return doomed
+
+          def api(path, *args):
+              result = subprocess.run(['gh', 'api', 'repos/ufna/zerus/actions/caches' + path, *args],
+                                      capture_output=True, text=True)
+              return result.returncode, result.stdout, (result.stderr.strip().splitlines() or [''])[-1][:200]
+
+          if __name__ == '__main__':
+              caches = []
+              for page in range(1, 21):
+                  status, output, error = api(f'?per_page=100&page={page}')
+                  if status:
+                      raise SystemExit(f'Cache listing failed: {error}')
+                  data = json.loads(output)
+                  caches += data['actions_caches']
+                  if not data['actions_caches'] or len(caches) >= data['total_count']:
+                      break
+              doomed = stale(caches, datetime.datetime.now(datetime.timezone.utc))
+              deleted = freed = failed = 0
+              for cache in doomed:
+                  status, _, error = api(f'/{cache["id"]}', '--method', 'DELETE')
+                  label = f'{cache["ref"]} {cache["key"]} ({cache["size_in_bytes"] / 2**20:.1f} MiB)'
+                  if not status:
+                      deleted, freed = deleted + 1, freed + cache['size_in_bytes']
+                      print('Deleted ' + label)
+                  elif 'HTTP 404' in error:
+                      print('Already deleted ' + label)
+                  else:
+                      failed += 1
+                      print(f'Not deleted {label}: {error}')
+              total = sum(cache['size_in_bytes'] for cache in caches)
+              print(f'Deleted {deleted} of {len(caches)} entries, {freed / 2**30:.2f} of {total / 2**30:.2f} GiB.')
+              if failed:
+                  raise SystemExit(f'{failed} cache deletions failed.')
+          PY
