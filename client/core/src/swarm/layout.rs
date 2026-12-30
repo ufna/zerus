@@ -381,7 +381,7 @@ impl Layout {
         self.index.is_empty()
     }
 
-    pub(super) fn ordered_members(&self, project: &str) -> impl Iterator<Item = &str> {
+    pub(super) fn ordered_members(&self, project: &str) -> impl DoubleEndedIterator<Item = &str> {
         self.order
             .get(project)
             .into_iter()

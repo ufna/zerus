@@ -10,6 +10,27 @@ bench = runpy.run_path(str(Path(__file__).with_name("session-start.py")))
 
 
 class SessionStart(unittest.TestCase):
+    def test_launch_window_excludes_ordinary_pages_and_filter_requests(self):
+        receive = bench["native_neighbours"]
+        counts = dict(available=24, requested=True, searched=True, rows=17)
+        self.assertEqual(receive(counts)["rows"], 17)
+        self.assertIsNone(receive(dict(counts, searched=False, rows=128))["rows"])
+        self.assertIsNone(receive(dict(counts, requested=False, rows=48))["rows"])
+        for invalid in [{}, dict(counts, rows=25), dict(counts, available=25),
+                        dict(counts, searched=1), dict(counts, rows=-1)]:
+            with self.assertRaises(RuntimeError):
+                receive(invalid)
+
+    def test_visible_neighbours_require_consistent_counts_and_exclude_identities(self):
+        receive = bench["visible_neighbours"]
+        counts = dict(frames=10, missing=1, changed=3, entered=12, otherProject=4, moved=1)
+        self.assertEqual(receive(dict(counts, extra="ignored")), counts)
+        for invalid in [None, {}, dict(counts, frames=True), dict(counts, moved=-1),
+                        dict(counts, changed=10), dict(counts, missing=10),
+                        dict(counts, changed=0), dict(counts, otherProject=13)]:
+            with self.assertRaises(RuntimeError):
+                receive(invalid)
+
     def test_control_and_candidate_each_follow_both_presence_conditions(self):
         order = [bench["control_turn"](i) for i in range(16)]
         for offset in range(0, 16, 4):
