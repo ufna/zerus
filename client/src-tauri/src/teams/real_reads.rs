@@ -39,7 +39,10 @@ fn the_real_cli_off_and_on_reach_the_tauri_pump() {
             .follow(hgs.clone(), pump.clone(), follow.clone(), false)
             .unwrap();
         let first = list(&pump);
-        let entry = &first.teams[0];
+        let [entry] = first.teams.as_slice() else {
+            panic!("expected exactly one discovery reply");
+        };
+        assert_eq!(entry.key, "list");
         assert_eq!(entry.kind, if on { "list" } else { "failed" });
         if !on {
             assert_eq!(entry.payload["code"], "teams_inactive");
@@ -49,9 +52,8 @@ fn the_real_cli_off_and_on_reach_the_tauri_pump() {
             serde_json::to_string(&first).unwrap()
         );
         teams.follow(hgs, pump.clone(), follow, true).unwrap();
-        assert_eq!(
-            serde_json::to_value(first).unwrap(),
-            serde_json::to_value(list(&pump)).unwrap()
-        );
+        // The first drain may also carry initial project grouping. A Teams
+        // reread must reproduce its entire projection independently of that.
+        assert_eq!(first.teams, list(&pump).teams);
     }
 }
