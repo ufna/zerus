@@ -211,6 +211,28 @@ a steer and an uncertain delivery cannot establish or extend a person
 turn. The same Composer mark, terminal delivery proof and matching native
 prompt hook are still required.
 
+### Clarifying Windows service setup
+
+A person can clarify a Windows setup request in the same live Codex turn
+from the local desktop, even during a tool call. Sending the clarification
+still ends the general person request. `hgs self --json` then shows no
+`person_request`. Only `desktop windows-setup apply` can continue on the
+original request, with its original expiry and remaining one-use actions.
+
+The opening needs a verified new terminal turn. Each clarification needs
+its own desktop mark, exact terminal receipt and main prompt hook on that
+turn. The sending process must also observe the active turn start and the
+first matching user item across Enter in the same held Codex rollout. This
+observation is limited to two seconds. Activity grouping, deferred matches
+and native queue membership grant nothing. An unrelated input, an answer,
+a missing witness, a stopped turn or a change of identity breaks the chain.
+
+Signing checks both the opening and the latest clarification again.
+A clarification arriving during review requires a fresh check before
+signing. The first signed action pins the computer, profile and configuration.
+An original used directly for several computers cannot continue after a
+clarification. An action already reserved stays spent, even on a lost reply.
+
 ### Transcribed voice in Activity
 
 The local window marks the original standalone voice submission for Claude

@@ -1186,7 +1186,7 @@ fn submit_as(
         // arrive forwarded, without its ancestry): it ends the person turn
         // before any delivery, whoever appears to call (zerus-46l1q, S1-2).
         let mut record = record;
-        if record.get(person_turn::FIELD).is_some() {
+        if person_turn::has_input_proof(&record) {
             person_turn::end(&mut record);
             write(&mut record)?;
         }

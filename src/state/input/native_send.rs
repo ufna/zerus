@@ -903,9 +903,13 @@ mod tests {
 "#,
             r#"    if let Some((witness, turn, enter_at, enter_clock)) = codex_append {
         // Codex's prompt hook takes Root before the in-turn user row appears.
-        // The submitted receipt is durable. The match only groups Activity.
+        // The submitted receipt is durable. Setup never reads the Activity match.
         drop(guard.take());
-        if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
+        if let Some((append_at, _observed_start)) = witness.append_after(&text, enter_at, enter_clock) {
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            if _observed_start {
+                person_turn::setup::finish(&record, &receipt, &turn, enter_at, append_at);
+            }
             let _ = journal::codex_busy::record_match(&record, &receipt, &turn, enter_at, append_at);
         }
     }
@@ -1244,7 +1248,7 @@ mod tests {
         original = original.replacen(acceptance_fences, "", 1);
         // zerus-46l1q ends the person turn at every receipt: project that one
         // metadata addition away; the original body seal stays unchanged.
-        let person_turn = "    // Any input from anyone ends the person turn; the person's own next\n    // message starts a new one at its own prompt (zerus-46l1q).\n    super::person_turn::end(&mut record);\n";
+        let person_turn = "    super::person_turn::begin_input(&mut record, &receipt);\n";
         assert_eq!(original.matches(person_turn).count(), 1);
         original = original.replacen(person_turn, "", 1);
         // zerus-46l1q review R3-1: Claude's proof also records the exact row

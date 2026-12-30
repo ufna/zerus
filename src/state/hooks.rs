@@ -2735,7 +2735,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     }
     // The person turn starts only at the native prompt that accepted the
     // person's marked message, and any other prompt ends it (zerus-46l1q).
-    person_turn::observe(&mut record, &event, &person_before);
+    person_turn::observe(&mut record, &event, &person_before, main_codex);
     keep_warm::settle(&mut record, &event, now());
     // Native acceptance is gate evidence, not a by-product of Activity or
     // analytics. Persist it after the existing caller/conversation checks and

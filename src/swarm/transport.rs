@@ -86,14 +86,22 @@ thread_local! {
 /// How long one call to a member may run.
 pub(crate) const CALL_LIMIT: Duration = Duration::from_secs(25);
 
-// The signed Windows first mode choice has a 30 s native worker budget,
-// plus a fresh inspection and original-result verification on the peer.
+// The signed Windows mode worker and the interactive first-grant client
+// both do a fresh inspection before the service exchange.
 // Extending the transport wait grants no extra lifetime to the signature.
 fn call_limit(words: &[&str], input: Option<&Value>) -> Duration {
-    if let ["--expect-machine", machine, "desktop", "windows-setup", "accept", "enable-background", "--json"] = words {
+    if let ["--expect-machine", machine, "desktop", "windows-setup", verb, action, "--json"] = words {
+        let expected = match (*verb, *action) {
+            ("inspect", "grant-background") if input.is_some_and(Value::is_null) => {
+                return Duration::from_secs(45);
+            }
+            ("accept", "grant-background") => "grant_background",
+            ("accept", "enable-background") => "enable_background",
+            _ => return CALL_LIMIT,
+        };
         if input.is_some_and(|envelope| {
             envelope["claim"]["target"] == *machine
-                && envelope["claim"]["action"] == "enable_background"
+                && envelope["claim"]["action"] == expected
                 && envelope["signature"].is_string()
         }) {
             return Duration::from_secs(45);
@@ -1072,6 +1080,20 @@ impl Members for Live<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_grant_waits_for_the_console_only_for_the_exact_review_or_submission() {
+        let target = "11111111-1111-4111-8111-111111111111";
+        let mut args = ["--expect-machine", target, "desktop", "windows-setup", "inspect", "grant-background", "--json"];
+        let mut envelope = json!({"claim":{"target":target,"action":"grant_background"},"signature":"fixture"});
+        assert_eq!(call_limit(&args, Some(&Value::Null)), Duration::from_secs(45));
+        assert_eq!(call_limit(&args, Some(&envelope)), CALL_LIMIT);
+        args[4] = "accept";
+        assert_eq!(call_limit(&args, Some(&Value::Null)), CALL_LIMIT);
+        assert_eq!(call_limit(&args, Some(&envelope)), Duration::from_secs(45));
+        envelope["claim"]["action"] = json!("enable_background");
+        assert_eq!(call_limit(&args, Some(&envelope)), CALL_LIMIT);
+    }
 
     #[test]
     fn only_a_matching_signed_background_submission_waits_for_the_mode_worker() {

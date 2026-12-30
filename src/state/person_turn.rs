@@ -22,6 +22,9 @@
 //! mark and the receipt again for each command.
 use super::*;
 
+#[cfg(all(unix, feature = "bundled-workflows"))]
+pub(crate) mod setup;
+
 /// The agents whose prompt hook binds a person turn.
 const AGENTS: [&str; 4] = ["claude", "codex", "kimi", "agy"];
 /// The session record field that holds the live person turn.
@@ -29,6 +32,7 @@ pub(crate) const FIELD: &str = "person_turn";
 /// The last request that started (or could no longer start) a person turn:
 /// one message starts at most one.
 const SPENT: &str = "person_turn_spent";
+const SETUP: &str = "codex_setup_clarification";
 pub(super) const ADVISOR_CODEX_TURN: &str = "advisor_codex_turn";
 
 /// What the record held before the hook's own activity update.
@@ -49,10 +53,27 @@ pub(super) fn before(record: &Value) -> Before {
 /// Ends the person turn: any other input reached the session.
 pub(crate) fn end(record: &mut Value) {
     if let Some(fields) = record.as_object_mut() {
+        fields.remove(SETUP);
         if let Some(turn) = fields.remove(FIELD) {
             fields.insert(SPENT.into(), turn["request_id"].clone());
         }
     }
+}
+
+/// A new receipt always revokes the general request. A possible clarification
+/// has no authority until both the main hook and the original send confirm it.
+pub(super) fn begin_input(record: &mut Value, _receipt: &Value) {
+    #[cfg(all(unix, feature = "bundled-workflows"))]
+    let opening = setup::candidate(record, _receipt);
+    end(record);
+    #[cfg(all(unix, feature = "bundled-workflows"))]
+    if let Some(opening) = opening {
+        record[SETUP] = json!({"opening": opening, "request": _receipt["request_id"]});
+    }
+}
+
+pub(super) fn has_input_proof(record: &Value) -> bool {
+    record.get(FIELD).is_some() || record.get(SETUP).is_some()
 }
 
 fn main_event(record: &Value, event: &Value) -> bool {
@@ -299,8 +320,18 @@ pub(super) fn advisor_scope(config: &crate::config::Config, record: &Value) -> O
 
 /// Binds or ends the person turn for one admitted main hook event, after the
 /// hook's own activity and acceptance updates and before it writes.
-pub(super) fn observe(record: &mut Value, event: &Value, before: &Before) {
+pub(super) fn observe(record: &mut Value, event: &Value, before: &Before, main_codex: bool) {
     let kind = string(event, "hook_event_name");
+    if main_event(record, event)
+        && matches!(kind, "SessionStart" | "SessionEnd" | "Stop" | "Interrupt" | "StopFailure")
+    {
+        if let Some(fields) = record.as_object_mut() {
+            fields.remove(SETUP);
+            if let Some(turn) = fields.get_mut(FIELD).and_then(Value::as_object_mut) {
+                turn.remove("setup_session");
+            }
+        }
+    }
     if kind == "SessionStart" && string(event, "agent_id").is_empty() {
         // A new run or conversation ends it; a start in the same run and
         // conversation (Claude's after compaction) is no one's input.
@@ -326,6 +357,13 @@ pub(super) fn observe(record: &mut Value, event: &Value, before: &Before) {
         return;
     };
     let pending = marked_pending(&config, record);
+    #[cfg(all(unix, feature = "bundled-workflows"))]
+    if record.get(SETUP).is_some() {
+        if main_codex && setup::accept_hook(record, event, before, pending.as_ref()) {
+            return;
+        }
+        end(record);
+    }
     match decide(
         record,
         event,
@@ -340,7 +378,14 @@ pub(super) fn observe(record: &mut Value, event: &Value, before: &Before) {
                 record[SPENT] = json!(request);
             }
         }
-        Decision::Bind(turn) => {
+        Decision::Bind(mut turn) => {
+            // Only hooks from a version that also fences setup destinations
+            // can start an opening eligible for same-turn clarification.
+            if cfg!(all(unix, feature = "bundled-workflows"))
+                && main_codex && record["agent"] == "codex" && turn["origin"] == "desktop"
+            {
+                turn["setup_session"] = json!(crate::caller::session_identity(record));
+            }
             record[SPENT] = turn["request_id"].clone();
             record[FIELD] = turn;
         }
@@ -505,12 +550,12 @@ mod tests {
             seen: Value::Null,
         };
         let mut same = json!({"agent": "claude", "run_id": "run-1", "conversation_id": "c1", "person_turn": turn});
-        observe(&mut same, &start, &before);
+        observe(&mut same, &start, &before, false);
         assert!(same[FIELD].is_object(), "compaction is no one's input");
         for (field, value) in [("run_id", "run-2"), ("conversation_id", "c2")] {
             let mut changed = json!({"agent": "claude", "run_id": "run-1", "conversation_id": "c1", "person_turn": turn});
             changed[field] = json!(value);
-            observe(&mut changed, &start, &before);
+            observe(&mut changed, &start, &before, false);
             assert!(changed.get(FIELD).is_none(), "{field}");
             assert_eq!(changed[SPENT], "r1");
         }
@@ -520,6 +565,7 @@ mod tests {
             &mut child,
             &json!({"hook_event_name": "SessionStart", "agent_id": "a1"}),
             &before,
+            false,
         );
         assert!(child[FIELD].is_object());
     }
