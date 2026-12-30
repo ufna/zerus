@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
+import studio from "./examples/profiles/studio-kit.json";
+import { parseProfile, profileValues } from "./profiles";
 import { INSPECTOR_TABS } from "../store/inspector";
 import { command } from "../store/shortcuts";
 import { page } from "../store/ui";
@@ -37,4 +39,16 @@ it("omits unlinked workflows from navigation, saved preferences and settings", (
     expect(profileExtensionIds).not.toContain(id);
     expect(featureSupported(id)).toBe(false);
   }
+});
+
+it("reads the complete Studio profile without writing absent workflow preferences", () => {
+  const profile = parseProfile(JSON.stringify(studio.profile));
+  expect(profile?.extensions).toEqual(studio.profile.extensions);
+  const values = profileValues(profile!);
+  expect(values["extensions/analytics.tokens"]).toBe(true);
+  for (const id of ["activity.task-links", "tasks.image-previews", "teams.observed-timing"]) {
+    expect(values).not.toHaveProperty(["extensions/" + id]);
+  }
+  const unknown = { ...studio.profile.extensions, "unknown.feature": true };
+  expect(parseProfile(JSON.stringify({ ...studio.profile, extensions: unknown }))).toBeUndefined();
 });

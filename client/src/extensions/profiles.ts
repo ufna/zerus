@@ -4,7 +4,7 @@ import { extensionOption, extensionOptions, optionIds, optionSupported, validExt
 import { readLayout, type OverviewPart } from "./overviewLayout";
 import { normalizePackages, type ProfilePackage } from "./profilePackages";
 import { launcherVisible, type LauncherId } from "./providerVisibility";
-import { profileExtensionIds, featureSupported, type ProfileExtensionId } from "./registry";
+import { portableProfileIds, profileExtensionIds, featureSupported, type ProfileExtensionId } from "./registry";
 
 export const MAX_PROFILE_BYTES = 8192;
 export const MAX_PACKAGE_PROFILE_BYTES = 16384;
@@ -97,7 +97,7 @@ function normalize(value: unknown): ExtensionProfile | undefined {
   const { options, overview } = value;
   if (!exact(options, optionIds) || !optionIds.every(id => validExtensionOption(id, options[id])) ||
       !exact(overview, ["order", "wide", "hidden"])) return;
-  const extensions = switches(value.extensions, profileExtensionIds);
+  const extensions = switches(value.extensions, portableProfileIds);
   const launchers = switches(value.launchers, defaultLaunchers);
   const launch = value.launcherOrder === null ? null : permutation(value.launcherOrder, defaultLaunchers);
   const plan = permutation(value.planOrder, defaultPlan);
@@ -120,7 +120,7 @@ export function captureProfile(name: string, packages: readonly ProfilePackage[]
   return normalize({
     ...(packages.length ? { schema: 2, packages } : { schema: 1 }), name,
     // Export saved choices, including features that cannot run in this build.
-    extensions: collect(profileExtensionIds, id => flag("extensions/" + id)),
+    extensions: collect(portableProfileIds, id => flag("extensions/" + id)),
     launchers: collect(defaultLaunchers, launcherVisible),
     options: collect(optionIds, extensionOption),
     launcherOrder: launcherOrder() ?? null, planOrder: planOrder(),

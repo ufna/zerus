@@ -77,7 +77,9 @@ core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"
 desktop="$CARGO_TARGET_DIR/debug/zerus-desktop-qualification"
 "$desktop" --build-info
 python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
-(cd tests && HGS_TEST_BIN="$core" python3 -B -m unittest test_child_startup.ChildStartup)
+# Kimi's fixed-width terminal fixture must fit the exact path on one row.
+# Its private TemporaryDirectory owns and removes the short test home.
+(cd tests && TMPDIR=/tmp HGS_TEST_BIN="$core" python3 -B -m unittest test_child_startup.ChildStartup)
 for cli in "$core" "$HOME/.local/bin/hgs"; do
   gui="$desktop"
   if [[ "$cli" != "$core" ]]; then gui="$HOME/.local/bin/hgs-tray"; fi

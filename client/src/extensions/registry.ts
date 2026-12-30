@@ -174,7 +174,8 @@ export type ExtensionFor<S extends Slot> = {
 const workflowIds = new Set<ExtensionId>([
   TASKS_ID, AGENT_TEAMS_ID, "activity.task-links", "tasks.image-previews", "teams.observed-timing",
 ]);
-export const extensionIds: readonly ExtensionId[] = (Object.keys(extensions) as ExtensionId[])
+const registeredIds = Object.keys(extensions) as ExtensionId[];
+export const extensionIds: readonly ExtensionId[] = registeredIds
   .filter(id => bundledWorkflows || !workflowIds.has(id));
 
 export function featureContract(id: ExtensionId): { slot: string; required: ApiVersion; available: ApiVersion } {
@@ -212,8 +213,11 @@ export const preferenceIds = extensionIds.filter(isPreferenceExtension);
 
 // Shared presentation profiles must never start a connection on another device.
 export type ProfileExtensionId = Exclude<PreferenceExtensionId, ExtensionFor<"messaging.adapter">>;
-export const profileExtensionIds = preferenceIds.filter((id): id is ProfileExtensionId =>
-  extensions[id].slot !== "messaging.adapter");
+// The portable format is stable across builds. Only available switches
+// participate in a review or a settings change on this computer.
+export const portableProfileIds = registeredIds.filter((id): id is ProfileExtensionId =>
+  isPreferenceExtension(id) && extensions[id].slot !== "messaging.adapter");
+export const profileExtensionIds = portableProfileIds.filter(id => extensionIds.includes(id));
 
 // Wait for the device's preferences before mounting default-on features.
 // In particular, a disabled report must not briefly start a worker at boot.
