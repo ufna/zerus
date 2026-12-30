@@ -7,6 +7,7 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Roster {
     known: HashSet<Uuid>,
+    ambiguous: bool,
     added: usize,
     retry: Vec<Uuid>,
 }
@@ -19,12 +20,24 @@ impl Roster {
             for (_, row) in rows {
                 for field in ["session_id", "launch_id"] {
                     if let Some(id) = row[field].as_str().and_then(|s| s.parse().ok()) {
-                        roster.known.insert(id);
+                        roster.ambiguous |= !roster.known.insert(id);
                     }
                 }
             }
         }
         roster
+    }
+
+    pub(super) fn can_edit_saved(&self, id: Uuid, adding: bool) -> bool {
+        !self.ambiguous && self.added == 0 && self.known.contains(&id) != adding
+    }
+
+    pub(super) fn edit_saved(&mut self, id: Uuid, adding: bool) {
+        if adding {
+            self.known.insert(id);
+        } else {
+            self.known.remove(&id);
+        }
     }
 
     // The journal can be visible before the live binding or the receipt.

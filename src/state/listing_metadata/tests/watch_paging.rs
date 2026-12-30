@@ -856,7 +856,12 @@ fn saved_membership_preserves_sorted_pages_and_invalidates_inflight_watch() {
         let name = string(&original[index].1["record"], "name");
         fs::remove_file(fixture.binding(name)).unwrap();
         let deleted = fixture.publish_point(&before);
-        assert!(matches!(applied.saved_change(&fixture.state).unwrap(), watch::SavedChange::Rebuild));
+        let watch::SavedChange::Membership(edit) = applied.saved_change(&fixture.state).unwrap() else {
+            panic!("missing deletion proof")
+        };
+        assert!(!edit.inserting());
+        assert_eq!(edit.record["name"], name);
+        edit.verify(&fixture.state).unwrap();
         let Err(error) = walking.finish(&fixture.state) else { panic!("pre-deletion walk was accepted") };
         assert!(publication_pending(&error));
         let old = pages::Cursor::after_cut(&before, "");
@@ -893,6 +898,7 @@ fn saved_membership_preserves_sorted_pages_and_invalidates_inflight_watch() {
             "DELETE FROM point_versions WHERE until_revision=?1"
         };
         assert_eq!(writer.db.execute(sql, [deleted.high_water]).unwrap(), 1);
+        assert!(edit.verify(&fixture.state).is_err());
         assert!(fixture.reader().page_limit(Some(&old), 1).is_err());
     }
 }
@@ -1172,6 +1178,102 @@ fn held_watch_recovers_two_replacements_from_its_applied_cut_in_one_delta() {
         (keys[&names[0]].as_str(), "First independent point"),
         (keys[&names[1]].as_str(), "Second independent point"),
     ]));
+}
+
+#[test]
+fn saved_insertion_requires_an_intact_journal_row_at_commit() {
+    let mut fixture = Fixture::new(3);
+    fixture.publish(0);
+    let initial = fixture.reader().active_cut().unwrap().unwrap();
+    let applied = watch::WatchCut::observe(&fixture.state).unwrap();
+    fixture.add(10);
+    let added = fixture.publish_point(&initial);
+    let watch::SavedChange::Membership(edit) = applied.saved_change(&fixture.state).unwrap() else {
+        panic!("missing insertion proof")
+    };
+    assert!(edit.inserting());
+    edit.verify(&fixture.state).unwrap();
+    let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+    assert_eq!(writer.db.execute("UPDATE source_changes SET bytes=0 WHERE revision=?1", [added.high_water]).unwrap(), 1);
+    assert!(edit.verify(&fixture.state).is_err());
+}
+
+#[test]
+fn isolated_saved_membership_deltas_do_not_schedule_a_walk() {
+    let mut fixture = Fixture::new(12);
+    fixture.publish(0);
+    let mut cut = fixture.reader().active_cut().unwrap().unwrap();
+    fixture.write_gate("profile", "");
+    let mut stream = fixture.stream("");
+    let (mut cursor, mut keys) = stream.snapshot(&fixture.names);
+    let mut next = || loop {
+        let frame = stream.frame();
+        if frame["topic"] == "catalog" {
+            cursor += 1;
+            assert_eq!(frame["t"], "delta", "{frame}");
+            assert_eq!(frame["cursor"], cursor);
+            break frame;
+        }
+        assert!(frame["t"] == "heartbeat" || frame["topic"] == "catalog.meta", "{frame}");
+    };
+    for number in 12..15 {
+        let removed = fixture.remove_first_source();
+        cut = fixture.publish_point(&cut);
+        let frame = next();
+        assert_eq!(frame["upsert"], json!([]));
+        assert_eq!(frame["remove"].as_array().unwrap().len(), 1);
+        assert_eq!(frame["remove"][0]["reason"], "forgotten");
+        assert_eq!(frame["remove"][0]["key"], keys.remove(&removed).unwrap());
+
+        let name = fixture.add(number);
+        cut = fixture.publish_point(&cut);
+        let frame = next();
+        assert_eq!(frame["remove"], json!([]));
+        assert_eq!(frame["upsert"].as_array().unwrap().len(), 1);
+        assert_eq!(frame["upsert"][0]["row"]["name"], name);
+        assert!(frame["upsert"][0]["row"].get(crate::state::WATCH_SAVED_SOURCE).is_none());
+        let key = frame["upsert"][0]["key"].clone();
+        keys.insert(name.clone(), key.as_str().unwrap().to_owned());
+        fixture.replace_prompt(&name, "Changed after insertion");
+        cut = fixture.publish_point(&cut);
+        let frame = next();
+        assert_eq!(frame["upsert"][0]["key"], key);
+        assert_eq!(frame["upsert"][0]["row"]["prompt"], "Changed after insertion");
+    }
+    stream.ping();
+    stream.quiescent_through_pong();
+    let log = fs::read_to_string(fixture.root.path().join("profile")).unwrap();
+    let counters = log.lines().rev().find_map(|s| s.strip_prefix("ZERUS_WATCH_COUNTERS=")).unwrap();
+    let report: Value = serde_json::from_str(counters).unwrap();
+    assert_eq!(report["counts"]["full_walks"], 1, "{report}");
+    assert_eq!(report["counts"]["membership_edits"], 6);
+    assert_eq!(report["counts"]["point_upserts"], 3);
+    assert_eq!(report["cut"]["high_water"], cut.high_water);
+}
+
+#[test]
+fn held_membership_cannot_expose_an_intervening_change() {
+    let mut fixture = Fixture::new(3);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let mut stream = fixture.stream("membership-final");
+    let (cursor, _) = stream.snapshot(&fixture.names);
+    fixture.write_gate("armed", "");
+    let name = fixture.add(10);
+    let staged = fixture.publish_point(&original);
+    fixture.held("membership-final", &mut stream);
+    let path = fixture.binding(&name);
+    let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    row["prompt"] = json!("Latest saved prompt");
+    fs::write(&path, row.to_string()).unwrap();
+    stream.ping();
+    fixture.write_gate("membership-final-release", "");
+    stream.quiescent_through_pong();
+    fixture.publish_point(&staged);
+    let frame = stream.frame();
+    assert_eq!(frame["t"], "delta", "{frame}");
+    assert_eq!(frame["cursor"], cursor + 1);
+    assert_eq!(frame["upsert"][0]["row"]["prompt"], row["prompt"]);
 }
 
 #[test]

@@ -37,7 +37,7 @@ mod pages;
 pub(crate) use pages::{Reader as ListingReader, RevisionGap};
 #[cfg(target_os = "linux")]
 pub(crate) use watch::SavedProgress;
-pub(crate) use watch::{SavedChange, WatchAdmission, WatchCut, WatchIndexDisabled, WatchWalk};
+pub(crate) use watch::{SavedChange, SavedMembership, WatchAdmission, WatchCut, WatchIndexDisabled, WatchWalk};
 #[cfg(test)]
 pub(crate) use watch::pause as pause_watch_paging;
 use model::{Key, Seed};

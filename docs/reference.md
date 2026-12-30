@@ -13404,7 +13404,8 @@ detail and start time under its tool ID. The existing limit of 128 tools
 and all seed and proof byte limits apply. A changed reply identity,
 private transition, approval, missing pin or mixed batch requires the normal
 reconciliation path. Watch still re-reads live rows with terminal checks.
-Only saved prompts can use the direct saved-row projection.
+For changes to an existing saved row, only saved prompts can use the
+direct projection. Single additions and removals are described below.
 
 The certified worker can also insert one [new live session](benchmarks/2026-12-29-window-index.md)
 without copying the saved catalog. This requires a new Codex or Claude
@@ -13440,10 +13441,27 @@ a new key's former absence. Its internal pages exclude that key before
 applying the page limit and when checking for another page. After removal
 the old pages merge the retained row back in source order using the
 journal tombstone. Missing or invalid history invalidates the predecessor.
-Watch requires a new roster and still checks live rows. An unpaged
-listing counts each in-place membership change against the same three
+An in-flight Watch walk cannot adopt a changed membership counter.
+An unpaged listing counts each in-place membership change against the same three
 roster advances allowed during the walk. Explicit CLI pages still require
 their original current cut.
+
+After delivery of a complete catalog, Watch can apply [one saved addition
+or removal](benchmarks/2026-12-30-watch-membership.md) directly. The applied
+and polled revisions must agree. Both the revision and the membership
+counter must advance by exactly one in the same database, epoch and
+generation. Watch checks the retained predecessor, journal, current
+snapshot and binding file again before committing the change. It also
+checks terminal ownership, journal activity and shared settings. A new
+row uses the same saved projection as a prompt update. Removal uses the
+normal removal reason and ends matching subscriptions.
+
+This path needs unique names and identities, a complete live prefix and
+a sorted saved suffix. Watch keeps snapshot order separately from physical
+row positions so that moving the last row into a vacated position preserves
+later snapshots and pending workspace checks. Launches, parent links,
+issues, competing changes, incomplete delivery and ambiguous ownership
+keep the normal reconciliation path. The periodic full check still runs.
 
 On Linux and macOS a running Codex parent with ungrouped children can
 publish its activity, phase, active tools and progress timestamps in place.

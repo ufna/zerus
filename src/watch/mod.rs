@@ -15,6 +15,7 @@ mod git;
 mod launches;
 mod live_walk;
 mod live_profile;
+mod membership;
 mod processes;
 mod stamps;
 mod startup;
@@ -512,6 +513,7 @@ struct ListingCounters {
     walk_updates: u64,
     walk_confirmations: u64,
     point_upserts: u64,
+    membership_edits: u64,
     saved_progress: u64,
     point_retries: u64,
     #[cfg(target_os = "macos")]
@@ -651,6 +653,7 @@ fn same_saved_row(old: &Value, next: &Value) -> bool {
 }
 
 struct Listing {
+    snapshot_order: Vec<usize>,
     staged: BTreeMap<String, Sent>,
     workspaces: workspaces::Plan,
     rows: Vec<(String, Value)>,
@@ -687,12 +690,18 @@ impl Listing {
         let mut saved = prefix.finish_saved()?;
         // The builder sorts pages together. Bind bodies by source before
         // slots removes the private marker and disables duplicate keys.
+        let mut previous = "";
+        let mut ordered = true;
         let mut packed: Vec<_> = rows
             .iter()
             .map(|(_, row)| {
                 row[crate::state::WATCH_SAVED_SOURCE]
                     .as_str()
-                    .and_then(|key| saved.remove(key))
+                    .and_then(|key| {
+                        ordered &= key > previous;
+                        previous = key;
+                        saved.remove(key)
+                    })
                     .flatten()
             })
             .collect();
@@ -720,6 +729,15 @@ impl Listing {
         let launches = launches::Roster::from_rows(indexed, &rows);
         let live_subset = catalog::live_subset(&rows, &slots, &by_name, saved_checks);
         let parents = rows.iter().any(|(_, row)| row["parent"].is_object());
+        // The source order checked while packing is reusable only with
+        // unique names and an uninterrupted prefix of live slots.
+        let snapshot_order = if ordered && !parents && by_name.len() == rows.len()
+            && matches!(&live_subset, Some(catalog::LiveSubset::Complete(live)) if live.iter().copied().eq(0..live.len()))
+        {
+            (0..rows.len()).collect()
+        } else {
+            Vec::new()
+        };
         let digests: Vec<_> = rows.iter().zip(&packed).map(|((_, row), body)| {
             body.as_ref().map_or_else(|| catalog::row_digest(row), |body| body.digest)
         }).collect();
@@ -741,7 +759,7 @@ impl Listing {
                 "sent_ms": confirmed.elapsed().as_millis(),
             }));
         }
-        Ok(Self { staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, launches, parents, workspaces: Default::default() })
+        Ok(Self { snapshot_order, staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, launches, parents, workspaces: Default::default() })
     }
 }
 
@@ -904,6 +922,7 @@ struct Watch<'a> {
     revision: i64,
     snapshot_sent: bool,
     snapshot_page: Option<(usize, u32)>,
+    snapshot_order: Vec<usize>,
     catalog_resync: bool,
     meta_sent: Option<(Digest32, Digest32, Instant)>,
     dashboard: dashboard::Dashboard,
@@ -1020,6 +1039,7 @@ impl<'a> Watch<'a> {
             revision: 0,
             snapshot_sent: false,
             snapshot_page: None,
+            snapshot_order: Vec::new(),
             catalog_resync: false,
             meta_sent: None,
             dashboard: dashboard::Dashboard::default(),
@@ -1352,7 +1372,7 @@ impl<'a> Watch<'a> {
             return;
         }
         match result {
-            Ok(Listing { staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, launches, parents, workspaces }) => {
+            Ok(Listing { snapshot_order, staged, rows, packed, digests, slots, meta, cut, structure, live_subset, by_name, launches, parents, workspaces }) => {
                 if self.indexed && !staged.is_empty() {
                     self.snapshot_page = Some((staged.len(), pages));
                     self.sent = staged;
@@ -1371,6 +1391,7 @@ impl<'a> Watch<'a> {
                 self.launches = launches;
                 self.parents = parents;
                 self.slots = slots;
+                self.snapshot_order = snapshot_order;
                 self.digests = digests;
                 self.rows = Arc::new(rows);
                 let mut meta = meta;
@@ -1750,20 +1771,21 @@ impl<'a> Watch<'a> {
         let mut bytes = 0;
         let mut reader = catalog::Reader::default();
         while index < self.rows.len() {
-            let (key, row) = &self.rows[index];
-            let Ok(item) = reader.item(key, row, self.packed[index].as_ref()) else {
+            let slot = self.snapshot_order.get(index).copied().unwrap_or(index);
+            let (key, row) = &self.rows[slot];
+            let Ok(item) = reader.item(key, row, self.packed[slot].as_ref()) else {
                 return false;
             };
             let size = item.get().len();
-            if !self.oversized(index, size) {
+            if !self.oversized(slot, size) {
                 if !items.is_empty() && bytes + size + 1 > PAGE_LIMIT {
                     break;
                 }
                 bytes += size + 1;
                 items.push(item);
             }
-            let (key, row) = &self.rows[index];
-            self.sent.insert(key.clone(), Sent::of(row, self.digests[index]));
+            let (key, row) = &self.rows[slot];
+            self.sent.insert(key.clone(), Sent::of(row, self.digests[slot]));
             index += 1;
         }
         let last = index == self.rows.len();
@@ -1788,9 +1810,8 @@ impl<'a> Watch<'a> {
             Remove(String, &'static str),
             Upsert(usize),
         }
-        let listed: BTreeSet<&str> = if change.remove.is_empty() { BTreeSet::new() } else {
-            self.rows.iter().filter_map(|(_, row)| row["name"].as_str()).collect()
-        };
+        let listed: BTreeSet<&str> = change.remove.iter().filter_map(|key| self.sent.get(key))
+            .map(|old| old.name.as_str()).filter(|name| self.by_name.contains_key(*name)).collect();
         let mut entries = Vec::new();
         let mut removed = BTreeMap::new();
         for key in change.remove {
@@ -2083,6 +2104,15 @@ impl<'a> Watch<'a> {
 
     // ---- Pulse -------------------------------------------------------------
 
+    fn point_inputs_match(&self, scan: &stamps::Scan, exclude: Option<&str>) -> bool {
+        self.structure.is_some() && source::structure_without(exclude).ok() == self.structure
+            && stamps::global(&self.root, &self.config.dir).global == scan.global
+            && self.journal.as_ref().map_or_else(
+                || !self.root.join("events.sqlite3").exists(),
+                |db| source::data_version(db).ok() == self.data_version,
+            )
+    }
+
     fn apply_saved_change(&mut self, scan: &stamps::Scan, names: &mut BTreeSet<String>) -> anyhow::Result<Option<&'static str>> {
         use crate::state::WatchSavedChange;
         let applied = self.applied_cut.as_ref().expect("point changes need an applied cut");
@@ -2091,6 +2121,7 @@ impl<'a> Watch<'a> {
             WatchSavedChange::Unchanged => return Ok(None),
             WatchSavedChange::Regular => return Ok(self.indexed_changes(&Journal::Unchanged, names)),
             WatchSavedChange::Rebuild => return Ok(Some("point_interval")),
+            WatchSavedChange::Membership(edit) => return self.apply_membership(scan, *edit),
             WatchSavedChange::Replace(replacement) => replacement,
         };
         let mut indices = BTreeSet::new();
@@ -2107,13 +2138,7 @@ impl<'a> Watch<'a> {
         }
         #[cfg(test)]
         crate::state::pause_watch_paging("point-final", Some(replacement.cut.revision()))?;
-        let journal_changed = self.journal.as_ref().map_or_else(
-            || self.root.join("events.sqlite3").exists(),
-            |db| source::data_version(db).ok() != self.data_version,
-        );
-        if self.structure.is_none() || source::structure_now().ok() != self.structure
-            || stamps::global(&self.root, &self.config.dir).global != scan.global || journal_changed
-        {
+        if !self.point_inputs_match(scan, None) {
             return Ok(Some("point_inputs"));
         }
         replacement.verify(&self.root)?;
@@ -4010,7 +4035,7 @@ mod tests {
 
     /// The stream's stdout in a test.
     #[derive(Clone, Default)]
-    pub(super) struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+    pub(super) struct Sink(pub(super) Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl std::io::Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

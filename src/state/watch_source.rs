@@ -297,9 +297,20 @@ fn terminal(listing: backend::Listing) -> (Vec<Value>, BTreeMap<String, String>)
 /// The terminal's structure now. A listing that starts later sees this one or
 /// a newer one, so taking it first never hides a change.
 pub(crate) fn structure_now() -> Result<u64> {
+    structure_without(None)
+}
+
+/// A new saved row must not claim or conceal an existing terminal. Use
+/// the same terminal observation as the final structure check.
+pub(crate) fn structure_without(exclude: Option<&str>) -> Result<u64> {
     local_sessions()?;
     let (sessions, ids) = terminal(backend::current().listing()?);
     let (snapshot, names) = live_sessions()?;
+    if exclude.is_some_and(|name| snapshot.contains_key(name)
+        || sessions.iter().any(|row| string(row, "name") == name))
+    {
+        return Err("Saved binding has a terminal".into());
+    }
     Ok(structure(&sessions, &ids, &snapshot, &names))
 }
 
