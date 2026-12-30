@@ -34,8 +34,8 @@ const RECORD: &str = stop::RECORD;
 #[cfg(feature = "bundled-workflows")]
 pub(in crate::desktop) mod signed;
 
-// Only a first background choice or a never-granted passive refresh can enter
-// with a signed controller request.
+// Signed requests support a first background choice, an initial passive
+// refresh or a pinned background refresh under the existing Service Grant.
 // Ordinary commands keep both of their original interactive caller checks.
 trait Admission {
     fn check(&self) -> Result<()>;

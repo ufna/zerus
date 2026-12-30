@@ -889,6 +889,7 @@ inside `--expect-machine`, cannot substitute for this command.
 | `install-notifications` | Create missing Toast registration for an existing owned service task. |
 | `start-service` | Start the existing idle passive task in its owner's active console session. Requires `allow_start_service`. |
 | `refresh-passive` | Replace a drained, retired passive reader before its first grant. Requires `allow_refresh_passive`. The selected mode stays passive. |
+| `refresh-service` | Refresh the original background service under its current grant. Requires the reviewed replacement CLI's SHA-256 in `refresh_service_cli`. |
 | `grant-background` | Bind the unused ownership journal to the reviewed installed app and save that configuration for the next window startup. Requires the independently pinned `first_grant` pair. |
 | `enable-background` | Switch a running passive task to background mode using the first-choice protocol. Requires `allow_background` and an existing current Service Grant. |
 
@@ -962,6 +963,50 @@ A lost response, partial change or timeout consumes the reservation. Inspect
 or `desktop notification-registration status --json` on the target. Never
 automatically repeat the operation. Any remaining work needs a fresh person
 request and current review.
+
+### Update a portable app with an active background service
+
+Keep the original GUI in place until the new app has reconnected. Its file
+identity is part of the current Service Grant. Replacing the directory in
+place or using `--promote` first can invalidate that grant. Use a verified
+[side-by-side pair](installation.md#keep-a-windows-source-build-together).
+Both the controller and the new Windows CLI must support `refresh-service`.
+
+1. With the owner's approval, pin the replacement CLI from the trusted
+   build. Export the controller record with
+   `hgs desktop windows-setup controller --machine "$machine" --refresh-service "$cli_sha256" --json`.
+   Preserve any other approved settings. Provision and verify the public
+   record as above. An existing first-grant or passive-refresh permission
+   alone cannot authorize this operation.
+2. Before opening the new app, run the **new pair's** `hgs.exe desktop
+   windows-setup check-service-update --json` on Windows. Verify the machine,
+   controller, configuration and both digests. This read-only check covers
+   the original task, current grant, active sign-in, notification registration
+   and journal capacity. It neither stages a CLI nor reserves a request.
+3. Quit the old window normally. Open the reviewed new GUI to stage and
+   bind its CLI. Confirm the new path, CLI hash and both current flags with
+   `hgs.exe session-host status --json`. Keep the old app closed. Wait for
+   the original service to retire and drain.
+4. On the controller, review the exact service, original and replacement
+   file identities and selected CLI hash. Apply once.
+
+   ```sh
+   hgs @workstation desktop windows-setup review refresh-service --machine "$machine" --json
+   hgs @workstation desktop windows-setup apply refresh-service --machine "$machine" --review "$review" --json
+   ```
+
+5. After a settled receipt, quit and reopen the new GUI. Check the frontend
+   binding again. Verify the new service epoch, configured background mode,
+   writers and notification readiness separately with `hgs.exe desktop status
+   --json`. Update any shortcuts that still start the old app. Remove the
+   deployment-specific pin when done.
+
+The worker holds the original service grant, sign-in and image identities
+through the existing refresh engine. It cannot grant access, undo revocation,
+change mode or continue a reviewed transition. A lost response requires
+checking `hgs.exe desktop registration refresh-result --json --request-id UUID`
+on Windows with the **refresh UUID** in the diagnostic. Never retry an
+uncertain operation. Preserve both installations and the original journal.
 
 ### Start and first background choice
 

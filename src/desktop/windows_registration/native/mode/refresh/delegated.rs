@@ -1,12 +1,54 @@
-//! Replace a retired passive actor before its first ownership grant. The
-//! old actor supplies only its existing retirement/drain observations. No
-//! grant, revoke, mode change or scheduler update is part of this action.
+//! Both signed refreshes retain the same native task and controller through
+//! the original-instance engine. Only the background path can hold an existing
+//! Service Grant. Neither path can issue one or change modes.
 use super::*;
 use crate::desktop::windows_registration::native::start::console;
 use sha2::{Digest, Sha256};
 
-pub(in crate::desktop) fn review_passive(config: &Config, location: &Location) -> Result<Value> {
-    inspect(config, location, None)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::desktop) enum Refresh {
+    Passive,
+    Service,
+}
+
+impl Refresh {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Passive => "passive",
+            Self::Service => "service",
+        }
+    }
+}
+
+pub(in crate::desktop) fn review_refresh(
+    config: &Config,
+    location: &Location,
+    kind: Refresh,
+) -> Result<Value> {
+    inspect(config, location, kind, Step::Review)
+}
+
+// Before staging, the *running* service must still match its selected image.
+// Exercise the same admission checks and journal capacity without draining,
+// persisting a selection or authorizing a future operation.
+pub(in crate::desktop) fn preflight(
+    config: &Config,
+    location: &Location,
+    candidate: String,
+) -> Result<()> {
+    inspect(
+        config,
+        location,
+        Refresh::Service,
+        Step::BeforeStaging(candidate),
+    )?;
+    Ok(())
+}
+
+enum Step<'a> {
+    BeforeStaging(String),
+    Review,
+    Apply(Apply<'a>),
 }
 
 struct Apply<'a> {
@@ -16,7 +58,8 @@ struct Apply<'a> {
     overall: Instant,
 }
 
-pub(in crate::desktop) fn refresh_passive(
+pub(in crate::desktop) fn refresh_signed(
+    kind: Refresh,
     config: &Config,
     location: &Location,
     expected: &Value,
@@ -28,7 +71,8 @@ pub(in crate::desktop) fn refresh_passive(
     inspect(
         config,
         location,
-        Some(Apply {
+        kind,
+        Step::Apply(Apply {
             expected,
             request,
             controller,
@@ -38,9 +82,9 @@ pub(in crate::desktop) fn refresh_passive(
     let receipt = result(config, location, request)?;
     ensure!(
         receipt["outcome"] == "settled"
-            && receipt["receipt"]["original"] == expected["passive"]["original"]
-            && receipt["receipt"]["scope"] == expected["passive"]["scope"],
-        "Passive refresh unconfirmed. Inspect the original refresh-result."
+            && receipt["receipt"]["original"] == expected[kind.key()]["original"]
+            && receipt["receipt"]["scope"] == expected[kind.key()]["scope"],
+        "Signed refresh unconfirmed. Inspect the original refresh-result."
     );
     Ok(receipt)
 }
@@ -48,95 +92,181 @@ pub(in crate::desktop) fn refresh_passive(
 /// Rebuild the complete comparison under the mode lock. On apply the very
 /// same COM objects, process, database, image pair and admission are retained
 /// through the original-instance refresh engine. JSON never selects a runtime.
-fn inspect(config: &Config, location: &Location, apply: Option<Apply<'_>>) -> Result<Value> {
+fn inspect(config: &Config, location: &Location, kind: Refresh, step: Step<'_>) -> Result<Value> {
     ensure_first_layout(config, location)?;
     let timing = Timing::new();
     let now = Instant::now();
-    let overall = apply
-        .as_ref()
-        .map_or_else(|| now + Budget::exchange_timeout(), |a| a.overall);
+    let overall = match &step {
+        Step::Apply(action) => action.overall,
+        _ => now + Budget::exchange_timeout(),
+    };
     let deadlines = journal::budget::Deadlines::new(now, overall)?;
     let until = deadlines.until();
     let (session, logon) = console()?;
     let sid = crate::host::token::user_sid()?;
-    let (plan, background) = plans(config, location, &sid)?;
+    let (passive, background) = plans(config, location, &sid)?;
     let _lock = Lock::acquire(&sid)?;
-    let record = load(location, &plan)?;
+    let record = load(location, &passive)?;
     ensure!(
-        record
-            .first_lost(read_anchor(config, location, &plan)?.as_deref())
-            .is_none()
-            && lost(config, location, &plan, &record)?.is_none(),
-        "Initial passive service history changed. Inspect the original operation."
+        record.pending.is_none()
+            && record.reviewed.is_empty()
+            && record
+                .first_lost(read_anchor(config, location, &passive)?.as_deref())
+                .is_none()
+            && lost(config, location, &passive, &record)?.is_none(),
+        "Service history changed. Inspect the original operation."
     );
-    let initial = ownership::InitialPassive::capture(location)?;
-    let apartment = Apartment::new().context("Passive refresh COM security")?;
-    let mut native = signed::scheduler(&apartment).context("Passive refresh scheduler")?;
+    let apartment = Apartment::new().context("Signed refresh COM security")?;
+    let mut native = signed::scheduler(&apartment).context("Signed refresh scheduler")?;
+    let mode = match kind {
+        Refresh::Passive => Mode::Passive,
+        Refresh::Service => Mode::Background,
+    };
     ensure!(
-        selected(&mut native, &plan, &background)? == Mode::Passive,
-        "Expected an owned passive registration."
+        selected(&mut native, &passive, &background)? == mode,
+        "Expected the original service mode."
     );
+    let plan = plan_for(mode, &passive, &background);
     let original =
-        instances::original_in_session(&native, location, &plan, &wanted(&plan)?, until, session)?
-            .context("The original passive task is unavailable.")?;
-    let (original_image, replacement_image) = original.refresh_images()?;
+        instances::original_in_session(&native, location, plan, &wanted(plan)?, until, session)?
+            .context("The original Windows service is unavailable.")?;
+    let (original_image, selected_image) = original.refresh_images()?;
+    let replacement_image = match &step {
+        Step::BeforeStaging(candidate) => {
+            ensure!(
+                original_image == selected_image,
+                "The service is already retiring."
+            );
+            candidate.clone()
+        }
+        _ => selected_image,
+    };
+    let mut initial = None;
+    let mut grant = None;
+    let (operation, journal, owner_epoch, grant_binding, passive_binding) = match kind {
+        Refresh::Passive => {
+            let reader = ownership::InitialPassive::capture(location)?;
+            let journal = reader.journal().to_owned();
+            let binding = reader.binding(location)?;
+            initial = Some(reader);
+            (
+                journal::Kind::InitialPassiveRefresh,
+                journal,
+                None,
+                None,
+                Some(binding),
+            )
+        }
+        Refresh::Service => {
+            let current = ownership::RegistrationGrant::capture(location)?
+                .context("A current Service Grant is required for a background refresh.")?;
+            let (journal, epoch) = current.incarnation();
+            let binding = current.refresh_binding(location)?;
+            grant = Some(current);
+            (
+                journal::Kind::OriginalInstanceRefresh,
+                journal,
+                Some(epoch),
+                Some(binding),
+                None,
+            )
+        }
+    };
     let scope = Scope {
-        kind: journal::Kind::InitialPassiveRefresh,
-        mode: Mode::Passive,
-        journal: initial.journal().into(),
-        owner_epoch: None,
-        grant_binding: None,
-        passive_binding: Some(initial.binding(location)?),
-        selection: hex::encode(Sha256::digest(record.encode(&plan)?)),
+        kind: operation,
+        mode,
+        journal,
+        owner_epoch,
+        grant_binding,
+        passive_binding,
+        selection: hex::encode(Sha256::digest(record.encode(plan)?)),
         original_generation: original.scope().1,
         original_image,
         replacement_image,
     };
     scope.validate()?;
     ensure!(
-        record.initial_refresh_available(&scope),
+        kind != Refresh::Passive || record.initial_refresh_available(&scope),
         "Refresh requires an initial passive registration with no interrupted history."
     );
     let check = || {
         ensure!(console()? == (session, logon), "Windows sign-in changed.");
-        initial.check(location)
+        match (&initial, &grant) {
+            (Some(reader), None) => reader.check(location),
+            (None, Some(owner)) => owner.check(location),
+            _ => bail!("Missing refresh guard"),
+        }
     };
+    // Check the shared history and byte limits before spending a signed
+    // request. This disposable model has no authority and writes no anchor.
+    if !matches!(step, Step::Apply(_)) {
+        let consumer = policy::mode::review::Consumer {
+            pid: std::process::id(),
+            birth: u64::MAX,
+            boot: boot::current()?,
+        };
+        record
+            .clone()
+            .reserve_refresh(
+                &uuid::Uuid::new_v4().to_string(),
+                original.observation(),
+                scope.clone(),
+                consumer,
+            )
+            .context("Insufficient refresh journal capacity or unresolved history")?;
+    }
+    if matches!(step, Step::BeforeStaging(_)) {
+        instances::check_original_selection(
+            &native,
+            plan,
+            &wanted(plan)?,
+            &original,
+            until,
+            &mut { check },
+        )?;
+        return Ok(Value::Null);
+    }
     // Do not reserve an intent for a reader that is still draining.
     before_stop(
         &StopScope {
             native: &native,
             location,
-            plan: &plan,
+            plan,
             until,
         },
         &original,
         &mut || {
-            if let Some(action) = &apply {
+            if let Step::Apply(action) = &step {
                 (action.controller)()?;
             }
             check()
         },
         &timing,
     )
-    .context("Passive refresh validation")?;
+    .context("Signed refresh validation")?;
     let view = json!({
         "session": session, "logon": logon.to_string(), "boot": boot_id()?,
         "original": original.observation(), "scope": scope,
     });
-    let Some(action) = apply else { return Ok(view) };
+    let Step::Apply(action) = step else {
+        return Ok(view);
+    };
     let expected = action.expected;
     ensure!(
-        expected["passive"] == view
+        expected[kind.key()] == view
             && expected["task"]["service_epoch"] == view["original"]["epoch"]
             && expected["task"]["service_generation"] == scope.original_generation
             && expected["stable"]["identity"]
                 .as_str()
                 .is_some_and(|id| id.replace(':', "") == scope.replacement_image),
-        "The reviewed passive refresh target changed."
+        "The reviewed signed refresh target changed."
     );
     let controller = || {
         (action.controller)()?;
-        initial.check(location)
+        if let Some(reader) = &initial {
+            reader.check(location)?;
+        }
+        Ok(())
     };
     let admission = signed::admission(expected, &controller, session, logon)?;
     let image = Path::new(&plan.argv[0]);
@@ -144,8 +274,8 @@ fn inspect(config: &Config, location: &Location, apply: Option<Apply<'_>>) -> Re
     let mut fence = Fence {
         admission: &admission,
         location,
-        background: false,
-        grant: None,
+        background: kind == Refresh::Service,
+        grant,
         exclusion: None,
         until,
         stop_timing: None,
@@ -160,7 +290,7 @@ fn inspect(config: &Config, location: &Location, apply: Option<Apply<'_>>) -> Re
         config,
         fence,
         native: &native,
-        plan: &plan,
+        plan,
         original,
         replacement: scope.replacement_image.clone(),
         ready: None,
@@ -177,7 +307,7 @@ fn inspect_retired_reader_without_offering_a_transition() -> Result<()> {
     crate::host::token::private_creation::prepare()?;
     let config = Config::load().map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let location = Location::new(&config)?;
-    let view = review_passive(&config, &location)?;
+    let view = review_refresh(&config, &location, Refresh::Passive)?;
     let start = Instant::now();
     let (session, logon) = console()?;
     let sid = crate::host::token::user_sid()?;

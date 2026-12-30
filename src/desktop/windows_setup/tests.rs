@@ -47,6 +47,7 @@ fn setup() -> (tempfile::TempDir, Directory, Value, Envelope) {
         allow_start_service: false,
         allow_background: false,
         first_grant: None,
+        refresh_service_cli: None,
         allow_refresh_passive: false,
     };
     dir.write_new("controller.json", &serde_json::to_vec(&policy).unwrap())
@@ -574,5 +575,129 @@ fn passive_refresh_needs_distinct_original_and_an_exact_settled_receipt() {
         let mut other = detail.clone();
         *other.pointer_mut(path).unwrap() = Value::Null;
         assert!(!settled_refresh(&other, REQUEST, &scope));
+    }
+}
+
+fn service_scope() -> Value {
+    let image = json!({"identity":format!("{}:{}", "a".repeat(16), "b".repeat(32)),
+        "path": "staged", "sha256":"e".repeat(64)});
+    json!({"configuration":"cfg", "cli":image,"stable":image, "task":{"registered":true,
+        "state":4,"selected_mode":"background","running_mode":"background",
+        "service_epoch":SOURCE,"service_generation":7},
+        "service":{"session":3,"logon":"47","boot":"example",
+        "original":{"epoch":SOURCE,"guid":PC,"pid":123,"birth":5432},
+        "scope":{"kind":"original_instance_refresh","mode":"background","journal":PC,
+        "owner_epoch":REQUEST,"grant_binding":"a".repeat(64),"selection":"b".repeat(64),
+        "original_generation":7,"original_image":"c".repeat(48),
+        "replacement_image":format!("{}{}", "a".repeat(16), "b".repeat(32))}}})
+}
+
+#[test]
+fn signed_refresh_requires_the_exact_deployed_replacement_at_every_fence() {
+    let (root, dir, _, mut envelope) = setup();
+    let action = Action::RefreshService;
+    let scope = service_scope();
+    envelope.claim.action = action;
+    envelope.claim.review = scope_digest(PC, action, &scope).unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    envelope.signature = hex::encode(key.sign(&envelope.claim.bytes().unwrap()).to_bytes());
+    let mut policy = receiver::policy(&dir).unwrap();
+    let replace = |policy: &Controller| {
+        std::fs::remove_file(root.path().join(STORE).join("controller.json")).unwrap();
+        dir.write_new("controller.json", &serde_json::to_vec(policy).unwrap())
+            .unwrap();
+    };
+    policy.allow_refresh_passive = true;
+    policy.allow_background = true;
+    policy.first_grant = Some(test_pair());
+    assert!(!policy.allows(action));
+    let refused = |value: &Value| {
+        assert!(receiver::execute(
+            &dir,
+            PC,
+            action,
+            value,
+            &envelope,
+            || NOW,
+            |_| panic!("unexpected admission")
+        )
+        .is_err());
+    };
+    for pin in [None, Some("D".repeat(64)), Some("d".repeat(64))] {
+        policy.refresh_service_cli = pin;
+        replace(&policy);
+        refused(&scope);
+    }
+    policy.refresh_service_cli = Some("e".repeat(64));
+    replace(&policy);
+    for field in [
+        "/service/session",
+        "/service/logon",
+        "/service/boot",
+        "/service/original/pid",
+        "/service/scope/grant_binding",
+        "/service/scope/owner_epoch",
+        "/service/scope/selection",
+        "/service/scope/original_image",
+        "/task/selected_mode",
+        "/cli/identity",
+        "/stable/sha256",
+    ] {
+        let mut changed = scope.clone();
+        *changed.pointer_mut(field).unwrap() = json!("changed");
+        refused(&changed);
+    }
+    let reached = Cell::new(false);
+    assert!(receiver::execute(
+        &dir,
+        PC,
+        action,
+        &scope,
+        &envelope,
+        || NOW,
+        |check| {
+            check()?;
+            reached.set(true);
+            policy.refresh_service_cli = Some("f".repeat(64));
+            replace(&policy);
+            check()?;
+            panic!("replacement changed during operation")
+        }
+    )
+    .is_err());
+    assert!(reached.get());
+    policy.refresh_service_cli = Some("e".repeat(64));
+    replace(&policy);
+    refused(&scope);
+}
+
+#[test]
+fn background_refresh_requires_a_new_instance_and_the_original_grant() {
+    let scope = service_scope();
+    let id = service_refresh_id(REQUEST);
+    assert!(uuid(&id) && id != REQUEST && id != passive_refresh_id(REQUEST));
+    let detail = json!({"schema":1,"configuration":"cfg","read_only":true,
+        "refresh_abi":"desktop-registration-refresh-v1","outcome":"settled","request_id":id,
+        "pending":null,"lost_original":null,"receipt":{"phase":"settled","request":id,
+        "scope":scope["service"]["scope"],"original":scope["service"]["original"],
+        "ready":{"generation":8,"instance":{"guid":REQUEST,"pid":123,"birth":5678,"epoch":PC}}}});
+    assert!(settled_service(&detail, REQUEST, &scope));
+    for (field, changed) in [
+        ("/pending", json!({})),
+        ("/lost_original", json!(id)),
+        ("/request_id", json!(REQUEST)),
+        ("/receipt/phase", json!("unknown")),
+        ("/receipt/scope/mode", json!("passive")),
+        ("/receipt/scope/journal", json!(SOURCE)),
+        ("/receipt/scope/grant_binding", json!("c".repeat(64))),
+        ("/receipt/original/birth", json!(5678)),
+        ("/receipt/ready/instance/guid", json!(format!("{{{PC}}}"))),
+        ("/receipt/ready/instance/birth", json!(5432)),
+        ("/receipt/ready/instance/epoch", json!(SOURCE)),
+        ("/receipt/ready/generation", Value::Null),
+    ] {
+        let mut edited = detail.clone();
+        *edited.pointer_mut(field).unwrap() = changed;
+        assert!(!settled_service(&edited, REQUEST, &scope), "{field}");
     }
 }

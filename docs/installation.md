@@ -622,6 +622,10 @@ and mobile connector. It checks the new CLI version and GUI build identity
 in a temporary profile before publishing the complete `Zerus-Dev-N` folder
 beside the old copy. The old folder stays intact, even if open.
 
+If the current app owns the background service, keep that folder intact.
+Follow the [background service update](desktop-windows-mode.md#update-a-portable-app-with-an-active-background-service)
+before launching the new app. The service checks the original GUI's file identity.
+
 To replace a separate **idle portable** copy in
 `%LOCALAPPDATA%\Programs\Zerus`, use the same command with the extra
 arguments `--promote "$inventory" "$inventory_sha256"`. The runtime source

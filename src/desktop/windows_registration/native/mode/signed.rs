@@ -1,15 +1,20 @@
-//! A signed first background choice or passive refresh enters the mode engine only
+//! A signed first background choice or same-mode refresh enters the mode engine only
 //! after the bounded worker has independently verified the same envelope.
 //! It cannot select another mode, supply a session, grant ownership, resume a
 //! transition or enter the cancellation, recovery or reviewed-choice routes.
 use super::super::start::console;
-pub(in crate::desktop) use super::refresh::passive::{refresh_passive, review_passive};
+pub(in crate::desktop) use super::refresh::delegated::{
+    preflight, refresh_signed, review_refresh, Refresh,
+};
 use super::*;
 use sha2::{Digest, Sha256};
 use zerus_client_core::desktop::windows::process::Original;
 
 pub(in crate::desktop) fn spawn(config: &Config, envelope: &Value) -> Result<Value> {
-    let result_command = if envelope["claim"]["action"] == "refresh_passive" {
+    let result_command = if matches!(
+        envelope["claim"]["action"].as_str(),
+        Some("refresh_passive" | "refresh_service")
+    ) {
         "refresh-result"
     } else {
         "mode-result"
@@ -67,9 +72,9 @@ fn failure_stage(message: &str) -> &'static str {
         ("Windows setup scope changed", "review changed"),
         ("Windows setup signature refused", "controller signature"),
         ("Windows setup changed", "installation changed"),
-        ("Passive refresh COM security", "COM security"),
-        ("Passive refresh scheduler", "scheduler connection"),
-        ("Passive refresh validation", "passive reader validation"),
+        ("Signed refresh COM security", "COM security"),
+        ("Signed refresh scheduler", "scheduler connection"),
+        ("Signed refresh validation", "service validation"),
         ("Selected refresh helper", "CLI check"),
         ("Original refresh timing", "service transition"),
         ("Refresh intent publication", "refresh journal"),
@@ -77,8 +82,8 @@ fn failure_stage(message: &str) -> &'static str {
         ("Refresh journal reservation", "refresh reservation"),
         ("Mode transition deadline", "mode deadline"),
         (
-            "The reviewed passive refresh target changed",
-            "passive reader changed",
+            "The reviewed signed refresh target changed",
+            "service target changed",
         ),
         ("The original Windows session", "sign-in changed"),
     ] {

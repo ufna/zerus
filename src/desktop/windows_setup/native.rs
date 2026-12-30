@@ -76,6 +76,75 @@ fn notifications(config: &Config, location: &Location) -> Result<bool> {
     status["registered"].as_bool().context(CHANGED)
 }
 
+/// Only the candidate executable itself can be checked. All facts are local
+/// observations, with no supplied paths, manager effects or setup reservation.
+pub(super) fn check_service_update(config: &Config) -> Result<Value> {
+    ensure!(
+        host::token::Token::of_thread()?.is_none()
+            && std::env::var_os("HGS_EXECUTABLE").is_none_or(|value| value.is_empty()),
+        CHANGED
+    );
+    let location = Location::new(config)?;
+    location.check_existing()?;
+    let folders = platform::FolderOwnership::inspect(config, &location.configuration)?;
+    ensure!(folders.status()?["folders"] == json!([]), CHANGED);
+    let directory = super::directory(config, false)?;
+    let policy = super::receiver::policy(&directory)?;
+    ensure!(
+        Some(&policy.target) == crate::swarm::existing_local_node_id(config).as_ref(),
+        CHANGED
+    );
+    // SAFETY: this process's pseudo handle is valid for its lifetime.
+    let process = unsafe {
+        BorrowedHandle::borrow_raw(windows_sys::Win32::System::Threading::GetCurrentProcess())
+    };
+    let cli = PinnedImage::for_process(&process)?;
+    let until = Instant::now() + Duration::from_secs(10);
+    let candidate = image_scope(&cli, until)?;
+    ensure!(
+        policy.allows(Action::RefreshService)
+            && candidate["sha256"].as_str() == policy.refresh_service_cli.as_deref(),
+        "The controller policy does not pin this replacement CLI."
+    );
+    let layout = host::staging::Layout::new(&config.home, &config.dir);
+    let stable = PinnedImage::open(&layout.cli)?;
+    let installed = image_scope(&stable, until)?;
+    ensure!(
+        candidate["sha256"] != installed["sha256"],
+        "This CLI is already staged."
+    );
+    let sid = host::token::user_sid()?;
+    let before = task(config, &location, &sid)?;
+    let alerts = notifications(config, &location)?;
+    ensure!(
+        before["registered"] == true
+            && before["state"] == 4
+            && before["selected_mode"] == "background"
+            && before["running_mode"] == "background",
+        "Expected an existing running background service."
+    );
+    tasks::signed::preflight(
+        config,
+        &location,
+        candidate["identity"]
+            .as_str()
+            .context(CHANGED)?
+            .replace(':', ""),
+    )?;
+    cli.revalidate()?;
+    stable.revalidate()?;
+    ensure!(
+        task(config, &location, &sid)? == before
+            && notifications(config, &location)? == alerts
+            && super::receiver::policy(&directory)? == policy,
+        CHANGED
+    );
+    Ok(json!({"schema":1,"read_only":true,"machine":policy.target,
+        "configuration":location.configuration,"service_epoch":before["service_epoch"],
+        "notifications":alerts,"controller_sha256":super::digest(&policy)?,
+        "installed_sha256":installed["sha256"],"replacement_sha256":candidate["sha256"]}))
+}
+
 pub(super) struct Review {
     pub(super) grant: Option<super::grant::Installation>,
     pub(super) scope: Value,
@@ -145,6 +214,25 @@ impl Review {
                     CHANGED
                 );
                 scope["start"] = tasks::start::start_scope(config, &location)?;
+            } else if action == Action::RefreshService {
+                ensure!(
+                    cli.id() == stable.id()
+                        && scope["cli"] == scope["stable"]
+                        && scope["task"]["registered"] == true
+                        && scope["task"]["selected_mode"] == "background"
+                        && scope["task"]["running_mode"] == "background"
+                        && scope["task"]["state"] == 4,
+                    "Refresh requires the staged CLI and an existing background service."
+                );
+                scope["service"] = tasks::signed::review_refresh(
+                    config,
+                    &location,
+                    tasks::signed::Refresh::Service,
+                )?;
+                ensure!(
+                    super::service_target(&scope, scope["stable"]["sha256"].as_str()),
+                    CHANGED
+                );
             } else if matches!(
                 action,
                 Action::EnableBackground | Action::GrantBackground | Action::RefreshPassive
@@ -165,7 +253,11 @@ impl Review {
                         scope["background"] = tasks::signed::review(config, &location)?
                     }
                     Action::RefreshPassive => {
-                        scope["passive"] = tasks::signed::review_passive(config, &location)?
+                        scope["passive"] = tasks::signed::review_refresh(
+                            config,
+                            &location,
+                            tasks::signed::Refresh::Passive,
+                        )?
                     }
                     Action::GrantBackground => {
                         ensure!(
@@ -296,9 +388,23 @@ pub(super) fn apply(
         Action::GrantBackground => {
             anyhow::bail!("Only the passive service can admit a first grant")
         }
-        Action::RefreshPassive => {
-            let id = super::passive_refresh_id(request);
-            detail = tasks::signed::refresh_passive(
+        Action::RefreshPassive | Action::RefreshService => {
+            use tasks::signed::Refresh;
+            let (kind, mode, id) = if action == Action::RefreshService {
+                (
+                    Refresh::Service,
+                    "background",
+                    super::service_refresh_id(request),
+                )
+            } else {
+                (
+                    Refresh::Passive,
+                    "passive",
+                    super::passive_refresh_id(request),
+                )
+            };
+            detail = tasks::signed::refresh_signed(
+                kind,
                 config,
                 &location,
                 &scope,
@@ -309,10 +415,12 @@ pub(super) fn apply(
             let after = task(config, &location, &sid)?;
             let ready = &detail["receipt"]["ready"];
             ensure!(
-                super::settled_refresh(&detail, request, &scope)
-                    && after["registered"] == true
-                    && after["selected_mode"] == "passive"
-                    && after["running_mode"] == "passive"
+                (match kind {
+                    Refresh::Service => super::settled_service(&detail, request, &scope),
+                    Refresh::Passive => super::settled_refresh(&detail, request, &scope),
+                }) && after["registered"] == true
+                    && after["selected_mode"] == mode
+                    && after["running_mode"] == mode
                     && after["service_epoch"] == ready["instance"]["epoch"]
                     && after["service_generation"] == ready["generation"]
                     && scope["notifications"] == notifications(config, &location)?,
@@ -337,8 +445,8 @@ pub(super) fn apply(
         }
     }
     let mut result = json!({"schema":1,"action":action,"configuration":location.configuration,
-        "changed":true,"started":matches!(action,Action::StartService|Action::EnableBackground|Action::RefreshPassive),
-        "stopped":matches!(action,Action::EnableBackground|Action::RefreshPassive)});
+        "changed":true,"started":matches!(action,Action::StartService|Action::EnableBackground|Action::RefreshPassive|Action::RefreshService),
+        "stopped":matches!(action,Action::EnableBackground|Action::RefreshPassive|Action::RefreshService)});
     if !detail.is_null() {
         result["detail"] = detail;
     }

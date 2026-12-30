@@ -3,7 +3,7 @@
 use super::*;
 use policy::mode::refresh::{self as journal, Ready, Scope, Target};
 #[cfg(feature = "bundled-workflows")]
-pub(super) mod passive;
+pub(super) mod delegated;
 mod timing;
 use self::timing::Timing;
 
