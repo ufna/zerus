@@ -551,6 +551,7 @@ fn contention_is_a_known_refusal_before_any_board_operation() {
         assert_eq!(home.board(&pin, req), Err(Error::Busy));
     }
     assert_eq!(home.store().read().unwrap_err(), Error::Storage);
+    file.unlock().unwrap();
     drop(file);
     assert_eq!(home.list(&pin)["revision"], 0);
     assert_eq!(home.list(&pin)["tasks"], json!([]));

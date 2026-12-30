@@ -27,6 +27,17 @@ pub struct Packages {
     access: Arc<Mutex<()>>,
 }
 
+struct PackageLock(File);
+
+#[cfg(unix)]
+impl Drop for PackageLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep this file description alive until exec.
+        // Release the flock before the next reader enters the profile mutex.
+        let _ = self.0.unlock();
+    }
+}
+
 // The checksum covers activation and rollback state too. It detects accidental
 // corruption. Verifying a catalog at write time is separate from local storage.
 #[derive(Serialize, Deserialize)]
@@ -262,7 +273,7 @@ impl Packages {
 
     // Both readers and writers can finish an interrupted commit. Keep the
     // lock inode stable, and never recreate a missing lock beside evidence.
-    fn writer(&self, create: bool) -> Result<Option<File>> {
+    fn writer(&self, create: bool) -> Result<Option<PackageLock>> {
         let path = self.path.with_extension("lock");
         // A racing reader must not acquire an empty lock between creation
         // and initialization. Publish it already locked and anchored on Unix.
@@ -276,7 +287,7 @@ impl Packages {
             self.anchor(temp.as_file_mut(), &Head::new(0, &[]))?;
             return temp
                 .persist_noclobber(path)
-                .map(Some)
+                .map(|file| Some(PackageLock(file)))
                 .map_err(|_| Error::Storage);
         }
         #[cfg(unix)]
@@ -302,21 +313,22 @@ impl Packages {
             std::fs::TryLockError::WouldBlock => Error::Busy,
             std::fs::TryLockError::Error(_) => Error::Storage,
         })?;
+        let lock = PackageLock(file);
         #[cfg(unix)]
-        private_file(&file, ANCHOR_LEN as u64)?;
+        private_file(&lock.0, ANCHOR_LEN as u64)?;
         #[cfg(not(unix))]
         {
-            let metadata = file.metadata().map_err(|_| Error::Storage)?;
+            let metadata = lock.0.metadata().map_err(|_| Error::Storage)?;
             if !metadata.is_file() || metadata.len() > ANCHOR_LEN as u64 {
                 return Err(Error::Storage);
             }
             if create {
-                let mut file = file;
-                self.anchor(&mut file, &Head::new(0, &[]))?;
-                return Ok(Some(file));
+                let mut lock = lock;
+                self.anchor(&mut lock.0, &Head::new(0, &[]))?;
+                return Ok(Some(lock));
             }
         }
-        Ok(Some(file))
+        Ok(Some(lock))
     }
 
     fn document(&self) -> Result<(Snapshot, Head)> {
@@ -446,7 +458,7 @@ impl Packages {
         self.seal(lock, actual)
     }
 
-    fn open(&self) -> Result<(Option<File>, Snapshot, Head)> {
+    fn open(&self) -> Result<(Option<PackageLock>, Snapshot, Head)> {
         // Keep the existing package and incident protocol stable.
         self.open_with_contention().map_err(|e| match e {
             Error::Busy => Error::Storage,
@@ -454,13 +466,13 @@ impl Packages {
         })
     }
 
-    fn open_with_contention(&self) -> Result<(Option<File>, Snapshot, Head)> {
+    fn open_with_contention(&self) -> Result<(Option<PackageLock>, Snapshot, Head)> {
         self.directory()?;
         let mut lock = self.writer(false)?;
         let (snapshot, head) = self.document()?;
         let record = self.checkpoint()?;
         match &mut lock {
-            Some(file) => self.reconcile(file, &head, record)?,
+            Some(lock) => self.reconcile(&mut lock.0, &head, record)?,
             None if head.revision == 0 && record.is_none() => {}
             None => return Err(Error::Storage),
         }
@@ -648,7 +660,7 @@ impl Packages {
             after: after.clone(),
         })?;
         fsx::write_private_durable(&self.path, &bytes).map_err(|_| Error::Storage)?;
-        self.seal(&mut lock, &after)?;
+        self.seal(&mut lock.0, &after)?;
         Ok(snapshot)
     }
 }
@@ -656,6 +668,22 @@ impl Packages {
 #[cfg(test)]
 mod checkpoint_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_inherited_descriptor_cannot_extend_the_package_lock() {
+        let dir = super::super::tests::ProfileDir::new();
+        let store = Packages::new(dir.path(), false);
+        for create in [true, false] {
+            let lock = store.writer(create).unwrap().unwrap();
+            // A duplicate shares the open file description just like fork.
+            let inherited = lock.0.try_clone().unwrap();
+            assert!(matches!(store.writer(false), Err(Error::Busy)));
+            drop(lock);
+            assert!(store.writer(false).unwrap().is_some());
+            drop(inherited);
+        }
+    }
 
     fn document(revision: u64) -> (Head, Vec<u8>) {
         let bytes = Snapshot {
@@ -678,7 +706,7 @@ mod checkpoint_tests {
             store.directory().unwrap();
             let mut lock = store.writer(true).unwrap().unwrap();
             store
-                .anchor(&mut lock, if advanced { &after } else { &before })
+                .anchor(&mut lock.0, if advanced { &after } else { &before })
                 .unwrap();
             store
                 .save(Checkpoint::Prepared {
@@ -729,7 +757,7 @@ mod checkpoint_tests {
         );
 
         let mut lock = store.writer(false).unwrap().unwrap();
-        store.anchor(&mut lock, &first).unwrap();
+        store.anchor(&mut lock.0, &first).unwrap();
         store
             .save(Checkpoint::Prepared {
                 before: first,
