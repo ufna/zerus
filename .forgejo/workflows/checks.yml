@@ -1,0 +1,2365 @@
+name: CI checks
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit or ref to test
+        type: string
+        default: ''
+      run_linux:
+        type: boolean
+        default: false
+      run_arch:
+        type: boolean
+        default: false
+      run_macos:
+        type: boolean
+        default: false
+      parallel_cli_tests:
+        description: Run required CLI Rust and Linux native suites alongside release integration tests
+        type: boolean
+        default: false
+      arch_check_in_source:
+        description: Release source job runs check() for this exact same SHA before sealing
+        type: boolean
+        default: false
+      run_windows:
+        type: boolean
+        default: false
+      windows_installer_version:
+        description: Installer release version (empty uses the ZIP product version)
+        type: string
+        default: ''
+      retain_membership_probe:
+        description: Opt-in test-only artifact for private Windows membership qualification
+        type: boolean
+        default: false
+      run_ios:
+        type: boolean
+        default: false
+      windows_flake_rounds:
+        description: Opt-in loaded native Windows sample rounds; no retry after refusal or unknown
+        type: number
+        default: 0
+      fast_only:
+        description: Check an upstream main push immediately while the regression workflow runs the matrix
+        type: boolean
+        default: false
+      filter_pr_platforms:
+        type: boolean
+        default: false
+      # Only the trusted main checks in ci.yml, whose token can write caches,
+      # pass true. Every other caller restores caches and never saves them.
+      save_caches:
+        description: Save refreshed build caches
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-access:
+    runs-on: hgdev-build
+    steps:
+      - name: Require an approved revision and platform runner
+        env:
+          APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  source:
+    needs: release-access
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event.repository.private == false || github.event_name == 'workflow_dispatch') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Resolve commit
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.revision.outputs.commit }}
+      pr_desktop: ${{ !inputs.filter_pr_platforms && 'false' || steps.revision.outputs.pr_desktop }}
+      # A selected historical ref can report only the original five flags.
+      # Full calls still require every component and every requested platform.
+      run_quick: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_quick }}
+      run_client_core: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_client_core }}
+      run_client_frontend: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_client_frontend }}
+      run_relay: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_relay }}
+      run_connector: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_connector }}
+      run_android: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_android }}
+      run_linux: ${{ inputs.run_linux && 'true' || steps.revision.outputs.run_linux }}
+      run_arch: ${{ inputs.run_arch && 'true' || steps.revision.outputs.run_arch }}
+      run_macos: ${{ inputs.run_macos && 'true' || steps.revision.outputs.run_macos }}
+      run_windows: ${{ inputs.run_windows && 'true' || steps.revision.outputs.run_windows }}
+      run_ios: ${{ inputs.run_ios && 'true' || steps.revision.outputs.run_ios }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record exact test commit and selected coverage
+        id: revision
+        env:
+          RUN_LINUX: ${{ inputs.run_linux }}
+          RUN_ARCH: ${{ inputs.run_arch }}
+          RUN_MACOS: ${{ inputs.run_macos }}
+          RUN_WINDOWS: ${{ inputs.run_windows }}
+          RUN_IOS: ${{ inputs.run_ios }}
+          FAST_ONLY: ${{ inputs.fast_only }}
+          FILTER_PR_PLATFORMS: ${{ inputs.filter_pr_platforms }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 scripts/ci/select-coverage.py
+
+  # A completed producer, not an early upload from a still-running CLI job.
+  cli-macos-debug:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ 'hgdev-release-macos-15' }}
+    name: macOS CLI unit and debug build
+    needs: source
+    # Cold unit and debug builds alone took 52 minutes on macos-15.
+    # Allow the same-source Effort build and artifact checks to finish too.
+    timeout-minutes: 90
+    outputs:
+      artifact_id: ${{ steps.debug-upload.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}
+      producer_attempt: ${{ steps.seal.outputs.producer_attempt }}
+      rust_release: ${{ steps.seal.outputs.rust_release }}
+    env:
+      # Match the private Effort test profile and avoid a second libtest link.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: macOS test dependencies
+        run: brew install tmux python
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}debug
+          restore-keys: |
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}complete
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Complete original unit, debug and fake-agent builds
+        run: bash scripts/ci/cli.sh debug ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}
+      - name: Seal the private same-source native Effort test image
+        run: |
+          python3 scripts/ci/native-effort-seed.py build --source-sha "$SOURCE_COMMIT" \
+            --hgs "$GITHUB_WORKSPACE/target/debug/hgs" --image "$GITHUB_WORKSPACE/target/debug/hgs-effort-seed" \
+            --receipt "$GITHUB_WORKSPACE/target/debug/hgs-effort-seed.json"
+      - name: Seal the tested debug executables and their provenance
+        id: seal
+        run: python3 scripts/ci/macos-debug-artifact.py seal --directory artifacts/mac-cli-debug
+      - name: Publish only the fixed minimal debug handoff
+        id: debug-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-cli-debug-${{ needs.source.outputs.commit }}-a${{ github.run_attempt }}
+          path: |
+            artifacts/mac-cli-debug/hgs
+            artifacts/mac-cli-debug/fake_agent
+            artifacts/mac-cli-debug/effort_seed
+            artifacts/mac-cli-debug/manifest.json
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+      # Save tested unit/debug fingerprints under a separate immutable key;
+      # the core consumer saves its complete build without racing this writer.
+      - name: Save Rust debug cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Retain test logs
+        if: always() && (github.event_name != 'schedule' || failure())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-debug-results-macOS-${{ runner.arch }}
+          path: artifacts/test-results
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  # Independent checks for Stable and its rehearsal. The native script
+  # builds and verifies the CLI and Effort test image at this exact source.
+  cli-parallel:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.parallel_cli_tests) }}"
+    runs-on: ${{ format('hgdev-release-{0}', matrix.os) }}
+    name: ${{ matrix.suite }} (${{ matrix.os }})
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            suite: CLI Rust tests
+          - os: macos-15
+            suite: CLI Rust tests
+          - os: ubuntu-24.04
+            suite: CLI native contracts
+    timeout-minutes: 90
+    env:
+      # Match the private Effort test profile and avoid a second libtest link.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-tmux-deps.sh fish
+      - name: Pinned tmux with verified input-mode support
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
+          echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
+      - name: macOS test dependencies
+        if: runner.os == 'macOS'
+        run: brew install tmux python
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Run CLI Rust tests
+        if: matrix.suite == 'CLI Rust tests'
+        run: bash scripts/ci/cli.sh units
+      - name: Keyless latest Codex, Claude Code and OpenCode compatibility
+        if: matrix.suite == 'CLI native contracts'
+        run: bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'
+      - name: Retain CLI test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-parallel-results-${{ strategy.job-index }}-${{ runner.os }}-${{ runner.arch }}
+          path: artifacts/test-results
+          retention-days: 7
+
+  fast:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Fast checks
+    needs: source
+    timeout-minutes: 15
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Source and privacy contracts
+        run: python3 scripts/ci/check-source.py
+      - name: No dot separators in the web UI
+        run: python3 scripts/check-ui-separators.py
+      - name: Desktop client measurement page
+        run: python3 -m unittest discover -s client/scripts -p 'test_*.py' -v
+      - name: Standalone speech HTTP contracts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/speech-http-venv"
+          "$RUNNER_TEMP/speech-http-venv/bin/pip" install './services/speech[http]'
+          "$RUNNER_TEMP/speech-http-venv/bin/python" -m unittest discover -s services/speech/tests -v
+      - name: Release publication contract checks
+        run: python3 -m unittest discover -s tests -p 'test_*publication.py'
+      - name: Credential-free release scheduling and archive controls
+        working-directory: tests
+        run: python3 -m unittest test_release_source test_regression_overlap test_release_test_scheduling test_ci_health test_release_control
+      - name: Windows installer and runtime prerequisite contracts
+        working-directory: tests
+        run: python3 -m unittest test_windows_installer test_webview2_ci
+      - name: Linux package staging contracts
+        run: python3 -m unittest discover -s tests -p test_linux_packaging.py
+      - name: Linux desktop service registration contracts
+        run: python3 -m unittest discover -s tests -p test_linux_desktop_service.py
+      - name: Hosted Ubuntu disk cleanup contracts
+        run: python3 -m unittest discover -s tests -p test_ci_disk.py
+      - name: PR coverage and source documentation contracts
+        working-directory: tests
+        run: |
+          python3 -m unittest test_ci_profiles.Coverage test_teams_native.TeamsWaitingList \
+            test_tray_update_switch.Switch.test_the_refusal_says_what_the_reference_says \
+            test_native_replica_dependencies_source test_question_availability_probe_source \
+            test_question_ui_probe_source test_android_notices test_approval_ui_harness test_read_visibility_ui_harness
+      - name: Workflow trust boundary checks
+        run: python3 -m unittest discover -s tests -p test_ci_security.py
+      - name: Scan the tree and all history for secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          scan_dir=$(mktemp -d)
+          cd "$scan_dir"
+          curl -fsSLO https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz' | sha256sum --check --strict
+          tar xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
+          # Negative control: a token generated here, committed and then deleted,
+          # must fail the same history scan, so a silenced scanner cannot pass.
+          mkdir control
+          git -C control init -q
+          python3 -c 'import secrets, string; print("token = \"ghp_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36)) + "\"  # gitleaks:allow")' > control/leak.py
+          git -C control add leak.py
+          git -C control -c user.name=ci -c user.email=ci@example.invalid commit -qm add
+          git -C control rm -q leak.py
+          git -C control -c user.name=ci -c user.email=ci@example.invalid commit -qm remove
+          status=0
+          "$scan_dir/gitleaks" git --no-banner --redact --ignore-gitleaks-allow --exit-code 3 control || status=$?
+          if [ "$status" != 3 ]; then
+            echo "::error::Gitleaks did not report the generated control token (exit $status)."
+            exit 1
+          fi
+          cd "$GITHUB_WORKSPACE"
+          "$scan_dir/gitleaks" git --no-banner --redact --ignore-gitleaks-allow --exit-code 1 .
+          "$scan_dir/gitleaks" dir --no-banner --redact --ignore-gitleaks-allow --exit-code 1 .
+      - name: Validate GitHub Actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          lint_dir=$(mktemp -d)
+          cd "$lint_dir"
+          curl -fsSLO https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSLO https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_checksums.txt
+          sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt
+          tar xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$lint_dir/actionlint" -color -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' -ignore 'unexpected key "queue" for "concurrency" section'
+
+  client-frontend:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_client_frontend == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Desktop frontend tests and build
+    needs: source
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+        working-directory: client
+      - run: npm run check
+        working-directory: client
+      - name: Extension benchmark controls (offline)
+        working-directory: client
+        run: |
+          ./node_modules/.bin/tsc --noEmit -p bench/extensions/tsconfig.json
+          node --test bench/extensions/schedule.test.mjs
+          python3 -B bench/extensions/test_link.py
+      - run: npm test
+        working-directory: client
+      - run: npm run build
+        working-directory: client
+      - name: Main JavaScript chunk budget
+        run: python3 client/scripts/check-bundle-size.py
+
+  quick:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_quick == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Quick checks (Rust 1.100.1)
+    needs: source
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Use the protected base's Python and Rust tools before running any
+      # build step from the proposed tree. This check grants no approval.
+      - name: Check extension data against the reviewed catalog
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PROPOSAL: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          ancestor=$(git merge-base "$BASE" "$PROPOSAL")
+          if git diff --quiet "$ancestor" "$PROPOSAL" -- 'catalog/*/*' 'catalog/*.json' \
+            'catalog/official-*.lock' client/src/extensions/official.json; then exit 0; fi
+          sandbox=$(mktemp -d "$RUNNER_TEMP/extension-review.XXXXXXXX")
+          trap 'git worktree remove --force "$sandbox/base" || true; rm -rf -- "$sandbox"' EXIT
+          git worktree add --quiet --detach "$sandbox/base" "$BASE"
+          if ! test -f "$sandbox/base/scripts/extensions/sync.py"; then
+            # The first snapshot may add the new pins but must preserve
+            # every byte of the registry and the original Kiln release.
+            git diff --exit-code "$BASE" "$PROPOSAL" -- 'catalog/*/*' 'catalog/*.json'
+            echo '::warning::Bootstrap requires separate operator review of the upstream commit.'
+            exit 0
+          fi
+          revision=$(git show "$PROPOSAL:catalog/official-revision.lock")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          git clone --quiet --single-branch --branch main --no-tags --no-checkout \
+            https://github.com/ufna/zerus-extensions.git "$sandbox/catalog"
+          git -C "$sandbox/catalog" merge-base --is-ancestor "$revision" origin/main
+          git -C "$sandbox/catalog" checkout --quiet --detach "$revision"
+          (
+            cd "$sandbox/base"
+            export CARGO_TARGET_DIR="$sandbox/target" RUSTUP_TOOLCHAIN=1.100.1
+            rustup toolchain install 1.100.1 --profile minimal
+            cargo fetch --locked --manifest-path crates/extension-contract/Cargo.toml
+            python3 -EBs scripts/extensions/sync.py "$sandbox/catalog" --revision "$revision" \
+              --app "$GITHUB_WORKSPACE" --check
+          )
+      - name: Reclaim unused hosted Ubuntu tools
+        run: python3 scripts/ci/ubuntu-disk.py prepare
+      - name: Linux tmux build dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-tmux-deps.sh
+      - name: Pinned tmux with verified input-mode support
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
+          echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      # Rust caches: the compiler identity and a monthly epoch precede the lock
+      # hash. A Cargo.lock change restores the previous target; a new month or
+      # compiler starts afresh, so stale dependency builds cannot accumulate.
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust 1.100.1 cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: msrv-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: msrv-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Disk usage after cache restore
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-cache-restore
+      - name: Root Rust tests
+        run: cargo +1.100.1 test --locked
+      - name: Disk usage after root tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-root-tests
+      - name: Client readiness fixture matches root service status
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --locked --bin hgs desktop::delivery::tests::actual_root_projection_is_consumed_by_the_client_without_ready_json_fixtures -- --exact --nocapture |
+            python3 client/scripts/generate-delivery-status-fixture.py --check
+      - name: Replica crates (format, lints, tests, golden vectors, the mobile binding surface)
+        run: bash scripts/ci/replica.sh
+      - name: Disk usage after replica tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-replica-tests
+      - name: Ordinary file lock crate (format, lints, owner and fork tests)
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUST_TEST_THREADS: "4"
+        run: |
+          cargo +1.100.1 fmt --check --manifest-path crates/file-lock/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/file-lock/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/file-lock/Cargo.toml --target-dir target
+      - name: Watch protocol crate (format, lints, tests)
+        run: |
+          cargo +1.100.1 fmt --check --manifest-path crates/watch-protocol/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/watch-protocol/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/watch-protocol/Cargo.toml --target-dir target
+      - name: Disk usage after watch tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-watch-tests
+      - name: Team plan crate (format, lints, tests)
+        run: |
+          cargo +1.100.1 fmt --check --manifest-path crates/team-plan/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/team-plan/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/team-plan/Cargo.toml --target-dir target
+      - name: Mobile task edit crate (format, lints, tests)
+        run: |
+          cargo +1.100.1 fmt --check --manifest-path crates/mobile-task-edit/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/mobile-task-edit/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/mobile-task-edit/Cargo.toml --target-dir target
+      # The CLI and desktop client build these path dependencies without running their tests.
+      # Every Quick Cargo check shares target: compatible dependencies are built once.
+      - name: Desktop crates (format, lints, tests)
+        run: |
+          cargo +1.100.1 fmt --check --manifest-path crates/content-search/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/content-search/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/content-search/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/desktop-catalog/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/desktop-catalog/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/desktop-catalog/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/desktop-ledger/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/desktop-ledger/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/desktop-ledger/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/desktop-migration/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/desktop-migration/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/desktop-migration/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/desktop-read-policy/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/desktop-read-policy/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/desktop-read-policy/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/extension-contract/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/extension-contract/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/extension-contract/Cargo.toml --target-dir target
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B crates/extension-contract/tests/check.py
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B crates/extension-contract/tests/catalog.py
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B -m unittest discover -s catalog -p 'test_*.py'
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B catalog/review.py --audit
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B catalog/official.py --check client/src/extensions/official.json
+          export HGS_TEST_BIN="$GITHUB_WORKSPACE/target/debug/hgs"
+          test -x "$HGS_TEST_BIN"
+          python3 -B scripts/extensions/test_submit.py
+          python3 -B scripts/extensions/test_sync.py
+          python3 -B tests/test_provider_authority.py -v
+          python3 -B -m unittest discover -s scripts/extensions/provider_lab
+          cargo +1.100.1 fmt --check --manifest-path crates/extension-repository/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/extension-wasm-lab/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/extension-wasm-lab/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/extension-wasm-lab/Cargo.toml --target-dir target
+          cargo +1.100.1 fmt --check --manifest-path crates/presence-sampler/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/presence-sampler/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/presence-sampler/Cargo.toml --target-dir target
+      - name: Disk usage after desktop crate tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-desktop-crate-tests
+      - name: Provider examples (offline)
+        run: |
+          python3 -IB -m unittest discover -s examples/foundry -v
+          python3 -IB -m unittest discover -s examples/provider-build -v
+      - name: Install private bus and provider test dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y dbus-daemon bubblewrap
+      - name: Check unprivileged Bubblewrap support
+        id: provider-sandbox
+        shell: bash
+        run: |
+          test -x /usr/bin/bwrap
+          # Never relax runner policy or run tests as root to enable namespaces.
+          if /usr/bin/bwrap --unshare-all --unshare-user --disable-userns --die-with-parent \
+            --new-session --cap-drop ALL --clearenv --ro-bind /usr/bin/true /usr/bin/true \
+            --ro-bind /usr/lib /usr/lib --ro-bind /usr/lib64 /lib64 --symlink usr/lib /lib \
+            --remount-ro / /usr/bin/true; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Bubblewrap unavailable. Run isolated provider upgrades, views and scripted sessions on a supported Linux host."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Isolated provider upgrades, views and scripted session workflows
+        if: steps.provider-sandbox.outputs.available == 'true'
+        shell: bash
+        env:
+          HGS_TEST_BIN: ${{ github.workspace }}/target/debug/hgs
+          ZERUS_LAB_BWRAP: "1"
+          ZERUS_TEST_BWRAP: "1"
+        run: |
+          set -euo pipefail
+          test -x "$HGS_TEST_BIN"
+          command -v tmux
+          python3 -B -m unittest -v scripts.extensions.provider_lab.test_desktop \
+            scripts.extensions.provider_lab.test_mac_worker \
+            scripts.extensions.provider_lab.test_session_views \
+            scripts.extensions.provider_lab.test_session_update
+          python3 -B tests/test_provider_session_host.py -v
+          python3 -B tests/test_provider_workflow.py -v
+          python3 -IB -m unittest discover -s examples/team-handover -v
+          messages=$(mktemp)
+          trap 'rm -- "$messages"' EXIT
+          cargo +1.100.1 test --locked --bin hgs --no-run --message-format=json > "$messages"
+          runner=$(python3 -B scripts/ci/check-no-person-fixture.py --cargo-messages "$messages" --print-unit-tests)
+          python3 -B tests/handover_fixture.py --test "$runner"
+      - name: Freedesktop notification wire crate (format, lints, private bus tests)
+        run: |
+          cargo +1.100.1 fmt --check --manifest-path crates/freedesktop-notify/Cargo.toml
+          cargo +1.100.1 clippy --locked --manifest-path crates/freedesktop-notify/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path crates/freedesktop-notify/Cargo.toml --target-dir target
+      # Packages fail without a notice for every shipped crate; find out here.
+      - name: Disk usage after notification tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-notification-tests
+      - name: Rust license notices
+        run: python3 scripts/collect-licenses.py "$RUNNER_TEMP/rust-licenses"
+      - name: Save Rust 1.100.1 cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Disk usage after cache save
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-cache-save
+
+  client-core:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_client_core == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Desktop client core checks (format, lints, tests)
+    needs: source
+    timeout-minutes: 20
+    cache-mode: read
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Check pinned source disk helper support
+        id: disk-helper
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, runpy
+          path = pathlib.Path('scripts/ci/ubuntu-disk.py')
+          helper = runpy.run_path(str(path)) if path.exists() else {}
+          supported = all('client-core' in helper.get(name, ()) for name in ('REPORT_JOBS', 'CLEANUP_JOBS'))
+          if not supported:
+              print('Pinned source disk helper lacks client-core support; omitting disk diagnostics and cache restore, building client-core cold.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('supported=' + str(supported).lower() + '\n')
+          PY
+      - name: Reclaim unused hosted Ubuntu tools
+        if: ${{ steps.disk-helper.outputs.supported == 'true' }}
+        run: python3 scripts/ci/ubuntu-disk.py prepare
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      # Reuse Quick's compatible compiler/month cache without a second writer
+      # or another target-cache family within the existing shared cache limit.
+      - name: Restore Rust 1.100.1 cache (read only)
+        id: rust-cache
+        # An older pinned helper cannot reclaim space for Quick's full target.
+        # Build just client-core cold instead of restoring it onto that runner.
+        if: ${{ steps.disk-helper.outputs.supported == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: msrv-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('client/core/Cargo.lock') }}
+          restore-keys: msrv-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Disk usage after cache restore
+        if: ${{ !cancelled() && steps.disk-helper.outputs.supported == 'true' }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-cache-restore
+      - name: Desktop client core crate (format, lints, tests)
+        run: bash scripts/ci/client-core.sh
+      - name: Disk usage after client core tests
+        if: ${{ !cancelled() && steps.disk-helper.outputs.supported == 'true' }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-client-core-tests
+
+  relay:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_relay == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Rust relay (v1, PostgreSQL and connector contracts)
+    needs: source
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    services:
+      postgres:
+        image: postgres:17.11-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          # The Rust contracts and relay fixtures create and drop their own databases.
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Reclaim unused hosted Ubuntu tools
+        run: python3 scripts/ci/ubuntu-disk.py prepare
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      # Each storage contract and relay fixture creates and drops its own
+      # database on the service. With the requirement set, a missing URL fails
+      # instead of falling back to SQLite or skipping.
+      - name: Rust format, lint and PostgreSQL storage contracts
+        working-directory: services/mobile/relay
+        env:
+          ZERUS_RELAY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          ZERUS_REQUIRE_RELAY_E2E: "1"
+        run: |
+          cargo +1.100.1 fmt --check
+          cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+          cargo +1.100.1 test --locked
+          cargo +1.100.1 test --locked --test contracts postgres_cross_worker -- --ignored
+          # The connector links only the protocol library: it builds without the
+          # server stack, reproduces the golden vectors, and no build may give
+          # serde_json insertion-ordered maps.
+          cargo +1.100.1 clippy --locked --no-default-features --lib --test codec --test vectors -- -D warnings
+          cargo +1.100.1 build --locked --no-default-features --lib
+          cargo +1.100.1 test --locked --no-default-features --test codec --test vectors
+          library="$(cargo +1.100.1 tree --locked --no-default-features --target all -e normal --prefix none)"
+          if grep -E '^(axum|clap|hyper|reqwest|ring|rustls|sqlx|tokio|tower)[ -]' <<<"$library"; then
+            echo "The protocol library depends on server crates" >&2
+            exit 1
+          fi
+          serde_features() {
+            features="$(cargo +1.100.1 tree --locked --target all -e features -i serde_json "$@")"
+            if ! grep -q 'serde_json feature "arbitrary_precision"' <<<"$features" \
+              || grep -q 'serde_json feature "preserve_order"' <<<"$features"; then
+              echo "serde_json needs arbitrary_precision and must not preserve_order $*" >&2
+              exit 1
+            fi
+          }
+          serde_features
+          serde_features --no-default-features
+      - name: Disk usage after relay contracts
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-relay-contracts
+      - name: Encrypted endpoint protocol and workspace contracts
+        env:
+          ZERUS_RELAY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          ZERUS_REQUIRE_RELAY_E2E: "1"
+        run: |
+          cargo +1.100.1 fmt --manifest-path services/mobile/crypto/Cargo.toml --check
+          cargo +1.100.1 clippy --locked --manifest-path services/mobile/crypto/Cargo.toml --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path services/mobile/crypto/Cargo.toml
+          cargo +1.100.1 fmt --manifest-path services/mobile/workspace-tests/Cargo.toml --check
+          cargo +1.100.1 clippy --locked --manifest-path services/mobile/workspace-tests/Cargo.toml --target-dir services/mobile/relay/target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path services/mobile/workspace-tests/Cargo.toml --target-dir services/mobile/relay/target
+      # Every services/mobile/tests module runs once, and relay fixtures run the
+      # Rust process on their own PostgreSQL databases. The speech suites also
+      # run against the retained Python reference relay. The black-box connector
+      # suites (test_bb_*) run in the connector job; the end-to-end suites run
+      # here against both connectors, the Rust one built beside the relay.
+      - name: Disk usage after crypto contracts
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-crypto-contracts
+      - name: Relay tmux build dependencies
+        run: bash scripts/ci/install-tmux-deps.sh
+      - name: Private tmux for the native archive paging fixture
+        shell: bash
+        run: |
+          bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
+          echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
+      - name: Released HTTP and outbound connector compatibility
+        env:
+          ZERUS_RELAY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          ZERUS_REQUIRE_RELAY_E2E: "1"
+        run: |
+          cargo +1.100.1 build --locked --bin hgs
+          cargo +1.100.1 build --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir services/mobile/relay/target
+          cargo +1.100.1 build --locked --manifest-path crates/replica-ffi/Cargo.toml --example task_exchange_phone --target-dir target
+          export ZERUS_TASK_TEST_PHONE="$GITHUB_WORKSPACE/target/debug/examples/task_exchange_phone"
+          export ZERUS_CONNECTOR_E2E_COMMAND="$GITHUB_WORKSPACE/services/mobile/relay/target/debug/zerus-mobile-connector"
+          python3 -m venv "$RUNNER_TEMP/relay-venv"
+          "$RUNNER_TEMP/relay-venv/bin/pip" install ./services/mobile -r services/mobile/tests/requirements.txt
+          export ZERUS_RELAY_BINARY="$GITHUB_WORKSPACE/services/mobile/relay/target/debug/zerus-relay"
+          export ZERUS_DIRECTORY_TEST_HGS="$GITHUB_WORKSPACE/target/debug/hgs"
+          export ZERUS_TASK_TEST_HGS="$GITHUB_WORKSPACE/target/debug/hgs"
+          export PATH="$GITHUB_WORKSPACE/services/mobile/relay/target/debug:$PATH"
+          "$RUNNER_TEMP/relay-venv/bin/python" -m unittest discover -s services/mobile/tests -p 'test_[!b]*.py' -v
+          env -u ZERUS_RELAY_BINARY "$RUNNER_TEMP/relay-venv/bin/python" -m unittest discover -s services/mobile/tests -p 'test_mobile_speech*.py' -v
+      - name: Retire completed relay host build outputs
+        run: python3 scripts/ci/ubuntu-disk.py relay-before-image
+      - name: Build the deployment image
+        run: docker build --tag zerus-relay-contract services/mobile
+      - name: Disk usage after deployment image
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-deployment-image
+      - name: Enforce the 256 MiB runtime envelope
+        run: |
+          "$RUNNER_TEMP/relay-venv/bin/python" services/mobile/relay/tests/load.py --kind attachments_unicode
+          "$RUNNER_TEMP/relay-venv/bin/python" services/mobile/relay/tests/load.py --kind late-malformed
+          "$RUNNER_TEMP/relay-venv/bin/python" services/mobile/relay/tests/load.py --kind attachments_unicode --repeats 2 --concurrency 2
+          "$RUNNER_TEMP/relay-venv/bin/python" services/mobile/relay/tests/load.py --kind attachments_unicode --backend postgres
+      - name: Disk usage after runtime envelope
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-runtime-envelope
+
+  # The Rust connector against the golden vectors, the Python connector and hgs
+  # on one journal, and the black-box suites against both implementations.
+  connector:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_connector == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Rust mobile connector (Rust 1.100.1 and black-box suites)
+    needs: source
+    timeout-minutes: 20
+    env:
+      # The cache keeps dependency builds; incremental state of this crate
+      # changes with every commit and would only enlarge it.
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore connector Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            services/mobile/connector/target
+          key: connector-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('services/mobile/connector/Cargo.lock') }}
+          restore-keys: connector-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Format, lint and dependency boundaries
+        working-directory: services/mobile/connector
+        run: |
+          cargo +1.100.1 fmt --check
+          cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+          cargo +1.100.1 clippy --locked --all-targets --features test-hooks -- -D warnings
+          cargo +1.100.1 build --locked --features test-hooks
+          cargo +1.100.1 build --locked
+          # The black-box test seams exist only with the test-hooks feature.
+          if grep -q ZERUS_CONNECTOR_TEST_ target/debug/zerus-mobile-connector; then
+            echo "A build without test-hooks reads ZERUS_CONNECTOR_TEST_ variables" >&2
+            exit 1
+          fi
+          # No server, database, TLS-library or proxy-aware HTTP stack in the lock.
+          if grep -E '^name = "(axum|sqlx|reqwest|openssl-sys|native-tls)"$' Cargo.lock; then
+            echo "The connector lock holds a forbidden crate" >&2
+            exit 1
+          fi
+          # request_hash needs exact numbers, and no build may give serde_json
+          # insertion-ordered maps.
+          features="$(cargo +1.100.1 tree --locked --target all -e features -i serde_json)"
+          if ! grep -q 'serde_json feature "arbitrary_precision"' <<<"$features" \
+            || grep -q 'serde_json feature "preserve_order"' <<<"$features"; then
+            echo "serde_json needs arbitrary_precision and must not preserve_order" >&2
+            exit 1
+          fi
+      - name: Python connector and hgs for the handoff tests
+        run: |
+          cargo +1.100.1 build --locked --bin hgs
+          python3 -m venv "$RUNNER_TEMP/connector-venv"
+          "$RUNNER_TEMP/connector-venv/bin/pip" install ./services/mobile
+      - name: Vector, binary and handoff tests
+        working-directory: services/mobile/connector
+        env:
+          ZERUS_CONNECTOR_TEST_PYTHON: ${{ runner.temp }}/connector-venv/bin/python
+          ZERUS_CONNECTOR_TEST_HGS: ${{ github.workspace }}/target/debug/hgs
+        run: cargo +1.100.1 test --locked
+      - name: Save connector Rust cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            services/mobile/connector/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      # One venv per commit recorded as a rollback baseline, for the journal
+      # handoff tests (test_bb_handoff.py); none is recorded before a cutover.
+      - name: Rollback baseline Python connectors
+        run: |
+          commands=""
+          for commit in $(python3 -c 'import json, sys; print(*(b["commit"] for b in json.load(open(sys.argv[1]))["baselines"]))' \
+              services/mobile/tests/rollback-baselines.json); do
+            git fetch --no-tags --depth 1 origin "$commit"
+            mkdir "$RUNNER_TEMP/baseline-$commit"
+            git archive "$commit" services/mobile | tar -x -C "$RUNNER_TEMP/baseline-$commit"
+            python3 -m venv "$RUNNER_TEMP/rollback-$commit"
+            "$RUNNER_TEMP/rollback-$commit/bin/pip" install "$RUNNER_TEMP/baseline-$commit/services/mobile"
+            commands="$commands${commands:+:}$RUNNER_TEMP/rollback-$commit/bin/zerus-mobile-connector"
+          done
+          echo "ZERUS_CONNECTOR_ROLLBACK_COMMANDS=$commands" >> "$GITHUB_ENV"
+      # The Python run covers every module; the Rust run only those in ported.json,
+      # against a build with the test-hooks seams (cargo test rebuilt it without).
+      # Both write differential traces, compared at the end, and they run beside
+      # the soak of the Rust build: the connectors' own clocks set their pace.
+      - name: Black-box suites against the Python and Rust connectors, differential traces and soak
+        run: |
+          (cd services/mobile/connector && cargo +1.100.1 build --locked --features test-hooks)
+          rust="$GITHUB_WORKSPACE/services/mobile/connector/target/debug/zerus-mobile-connector"
+          traces="$RUNNER_TEMP/traces"
+          ZERUS_CONNECTOR_TRACE_DIR="$traces/python" \
+            "$RUNNER_TEMP/connector-venv/bin/python" -m unittest discover -s services/mobile/tests -p 'test_bb_*.py' -v \
+            > "$RUNNER_TEMP/python.log" 2>&1 &
+          python=$!
+          ZERUS_CONNECTOR_TRACE_DIR="$traces/rust" ZERUS_CONNECTOR_COMMAND="$rust" \
+            "$RUNNER_TEMP/connector-venv/bin/python" -m unittest discover -s services/mobile/tests -p 'test_bb_*.py' -v \
+            > "$RUNNER_TEMP/rust.log" 2>&1 &
+          rust_suites=$!
+          ZERUS_CONNECTOR_SOAK_SECONDS=300 ZERUS_CONNECTOR_COMMAND="$rust" \
+            "$RUNNER_TEMP/connector-venv/bin/python" -m unittest discover -s services/mobile/tests -p test_bb_soak.py -v \
+            > "$RUNNER_TEMP/soak.log" 2>&1 &
+          soak=$!
+          status=0
+          finish() {
+            if wait "$2"; then
+              echo "::group::$1"; cat "$RUNNER_TEMP/$1.log"; echo "::endgroup::"
+            else
+              echo "::error::$1 black-box run failed"; cat "$RUNNER_TEMP/$1.log"; status=1
+            fi
+          }
+          finish python "$python"
+          finish rust "$rust_suites"
+          finish soak "$soak"
+          "$RUNNER_TEMP/connector-venv/bin/python" services/mobile/tests/differential.py compare \
+            "$traces/python" "$traces/rust" || status=1
+          exit "$status"
+
+  # The connector on macOS (design C7): a cold Rust 1.100.1 build, its unit,
+  # vector and binary tests, and the black-box modules that need no real hgs
+  # against the build with the test seams, with Keychain trust and kqueue. The
+  # journal handoffs run this tree's Python connector beside it.
+  connector-macos:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ 'hgdev-release-macos-15' }}
+    name: Rust mobile connector on macOS (smoke)
+    # Let the debug producer and long Rust suite enter the Mac queue first.
+    # A red fast check must not hide independent failures.
+    needs: [source, fast]
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Python connector for the handoffs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/connector-venv"
+          "$RUNNER_TEMP/connector-venv/bin/pip" install ./services/mobile
+      - name: Unit, vector and binary tests
+        working-directory: services/mobile/connector
+        run: |
+          cargo +1.100.1 test --locked --lib --test config_vectors --test journal_vectors --test runtime_vectors \
+            --test mutations --test launch_runtime --test binary
+      - name: Black-box smoke against the Rust connector
+        working-directory: services/mobile/tests
+        run: |
+          (cd ../connector && cargo +1.100.1 build --locked --features test-hooks)
+          ZERUS_CONNECTOR_COMMAND="$GITHUB_WORKSPACE/services/mobile/connector/target/debug/zerus-mobile-connector" \
+            "$RUNNER_TEMP/connector-venv/bin/python" -m unittest -v test_bb_harness test_bb_startup test_bb_journal \
+            test_bb_requests test_bb_restart test_bb_retention test_bb_heartbeat test_bb_runtime test_bb_send \
+            test_bb_signals test_bb_handoff
+
+  # The iOS client with the other macOS suites: ZerusKit unit tests on the host and
+  # an unsigned simulator build of the app. No signing identity reaches this job.
+  ios:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_ios == 'true') }}"
+    runs-on: ${{ 'hgdev-release-xcode-27' }}
+    name: iOS core tests and simulator build
+    # Let the debug producer and long Rust suite enter the Mac queue first.
+    # A red fast check must not hide independent failures.
+    needs: [source, fast]
+    timeout-minutes: 60
+    env:
+      SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Select release Xcode and verify the iOS SDK
+        run: bash mobile/ios/scripts/select-xcode.sh
+      - name: Rust for the project task replica
+        run: rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+      # This check builds five Apple slices on every run: without the release profile's
+      # whole-program optimisation, which only TestFlight's smaller binary needs.
+      - name: Project task replica library
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash mobile/ios/scripts/build-replica.sh
+      - name: ZerusKit tests
+        working-directory: mobile/ios/ZerusKit
+        run: swift test
+      - name: Simulator build
+        run: |
+          xcodebuild -project mobile/ios/Zerus.xcodeproj -scheme Zerus -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios-derived-data" \
+            CODE_SIGNING_ALLOWED=NO ZERUS_SOURCE_REVISION="${SOURCE_COMMIT:0:12}" build
+
+  # Every run, PRs included, tests and lints the Firebase variant that the signed
+  # Dev build ships. A synthetic configuration with placeholder values stands in
+  # for the private one; no signer or Firebase project reaches this job.
+  android:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_android == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Android unit tests and lint
+    needs: source
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: JDK 17 and synthetic Firebase configuration
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          cat > mobile/android/app/google-services.json <<'JSON'
+          {
+            "project_info": {"project_number": "000000000000", "project_id": "zerus-ci-example"},
+            "client": [{
+              "client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000",
+                              "android_client_info": {"package_name": "app.zerus.mobile"}},
+              "api_key": [{"current_key": "synthetic-placeholder"}]
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+      - name: Android platform, build tools and NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      # Gradle caches: a monthly epoch precedes the hash of the wrapper and build
+      # scripts. A dependency change restores the previous entry; a new month
+      # starts afresh, so unused artifacts cannot accumulate.
+      - name: Gradle cache identity
+        id: gradle
+        run: echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Cargo's registry and the installed cargo-ndk (with Cargo's records of it) travel along.
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: android-gradle-v1-${{ steps.gradle.outputs.epoch }}-${{ hashFiles('mobile/android/gradle/wrapper/gradle-wrapper.properties', 'mobile/android/**/*.gradle.kts', 'crates/replica/Cargo.lock', 'crates/replica-ffi/Cargo.lock') }}
+          restore-keys: android-gradle-v1-${{ steps.gradle.outputs.epoch }}-
+      # The task replica (crates/replica-ffi) is built for every packaged ABI; cargo-ndk
+      # comes from the cache when it holds this version.
+      - name: Rust and cargo-ndk for the task replica
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          cargo +1.100.1 install cargo-ndk --version 4.1.2 --locked
+      - name: Unit tests and release lint
+        working-directory: mobile/android
+        run: ./gradlew --no-daemon testDebugUnitTest lintRelease checkReplicaPackaging -PzerusFirebase=true
+      - name: Collect approval publication and binding unit results
+        if: always()
+        run: |
+          mkdir -p artifacts/android-approval-unit-results
+          cp mobile/android/app/build/test-results/testDebugUnitTest/TEST-app.zerus.mobile.InspectionPublicationTest.xml artifacts/android-approval-unit-results/
+          cp mobile/android/app/build/test-results/testDebugUnitTest/TEST-app.zerus.mobile.QuestionSendConfirmationTest.xml artifacts/android-approval-unit-results/
+          cp mobile/android/app/build/test-results/testDebugUnitTest/TEST-app.zerus.mobile.QuestionReviewProbeTest.xml artifacts/android-approval-unit-results/
+      - name: Retain approval publication and binding unit results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-approval-unit-results
+          path: |
+            artifacts/android-approval-unit-results/TEST-app.zerus.mobile.InspectionPublicationTest.xml
+            artifacts/android-approval-unit-results/TEST-app.zerus.mobile.QuestionSendConfirmationTest.xml
+            artifacts/android-approval-unit-results/TEST-app.zerus.mobile.QuestionReviewProbeTest.xml
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+      # Third-party notices must list exactly what the published Firebase release
+      # build resolves, with the notices inside its resolved artifacts.
+      - name: Android library notices match the release classpath
+        working-directory: mobile/android
+        run: |
+          ./gradlew --no-daemon -q --init-script ../../scripts/android-resolved-artifacts.gradle -PzerusFirebase=true :app:zerusResolvedNotices
+          python3 -I ../../scripts/android-notices.py --check
+      - name: Save Gradle cache
+        if: inputs.save_caches && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+      - name: Collect Android reports
+        if: failure()
+        run: |
+          mkdir -p artifacts/test-results
+          cp -R mobile/android/app/build/reports artifacts/test-results/android || true
+          mkdir -p artifacts/test-results/camera-video-fixed
+          cp -R mobile/android/camera-video-fixed/build/reports artifacts/test-results/camera-video-fixed/reports || true
+          cp -R mobile/android/camera-video-fixed/build/test-results artifacts/test-results/camera-video-fixed/test-results || true
+      - name: Retain Android reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-results
+          path: artifacts/test-results
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  client-native-linux:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_linux == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Desktop client native checks (ubuntu-24.04)
+    needs: source
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Disk usage after native checkout
+        run: python3 scripts/ci/ubuntu-disk.py report after-native-checkout
+      - name: Prepare native disk headroom
+        run: python3 scripts/ci/ubuntu-disk.py prepare
+      - name: Linux media, video and Tauri build dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install --no-install-recommends -y
+          libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+          libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-bin dbus-daemon
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Disk usage after native dependencies
+        run: python3 scripts/ci/ubuntu-disk.py report after-native-dependencies
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore native client Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Disk usage after native cache restore
+        run: python3 scripts/ci/ubuntu-disk.py report after-native-cache-restore
+      - name: Media and video tests and Tauri media clippy
+        # The script reports between its existing Linux build phases.
+        run: bash scripts/ci/client-native.sh linux
+      - name: Disk usage after native checks
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/ubuntu-disk.py report after-native-checks
+      - name: Save native client Rust cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+  client-native-macos-core:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ 'hgdev-release-macos-15' }}
+    name: Desktop client core checks (macos-15)
+    needs: source
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore native client Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Core tests
+        run: bash scripts/ci/client-native.sh macos core
+      - name: Media and video check
+        run: bash scripts/ci/client-native.sh macos media
+
+  client-native-macos-tauri:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ 'hgdev-release-macos-15' }}
+    name: Desktop client Tauri checks (macos-15)
+    needs: source
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore native client Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Review the local provider runtime on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A runner can select a nonstandard Xcode outside the two
+          # supported framework roots. Report that case explicitly.
+          prefix="$(env -i /usr/bin/python3 -ISB -c 'import sys; print(sys.base_prefix)')"
+          case "$prefix" in
+            /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/*|/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/*)
+              echo "ZERUS_TEST_DESKTOP_PROVIDER=1" >> "$GITHUB_ENV"
+              env -u DEVELOPER_DIR ZERUS_LAB_MAC=1 /usr/bin/python3 -B -m unittest -v \
+                scripts.extensions.provider_lab.test_desktop scripts.extensions.provider_lab.test_mac_worker
+              ;;
+            *) echo "::warning::No supported Apple Python framework selected. Local provider execution remains untested on this runner." ;;
+          esac
+      - name: Tauri tests
+        timeout-minutes: 40
+        run: bash scripts/ci/client-native.sh macos tauri-test
+      - name: Tauri clippy
+        if: always()
+        timeout-minutes: 25
+        run: bash scripts/ci/client-native.sh macos tauri-clippy
+      - name: Save native client Rust cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+  client-native-windows:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    name: Desktop client native checks (windows-2025)
+    needs: source
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - name: Check out text files unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore native client Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Core tests
+        run: bash scripts/ci/client-native.sh windows core
+      - name: Media checks
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/client-native.sh windows media
+      - name: Tauri clippy
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/client-native.sh windows tauri-clippy
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24'
+      - name: Windows shell tests and disposable app
+        if: ${{ !cancelled() }}
+        id: windows-shell
+        run: bash scripts/ci/windows-next-shell.sh
+      - name: Loaded native Windows task-mode samples
+        if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.windows_flake_rounds != 0 }}
+        timeout-minutes: 20
+        env:
+          ZERUS_WINDOWS_FLAKE_ROUNDS: ${{ inputs.windows_flake_rounds }}
+        run: |
+          HGS_TEST_BIN=$(cygpath -w "$PWD/artifacts/zerus-next-windows-shell/hgs.exe")
+          HGS_WINDOWS_FRONTEND_FIXTURE=$(cygpath -w "$PWD/artifacts/zerus-next-windows-shell/windows-frontend-tests.exe")
+          export HGS_TEST_BIN HGS_WINDOWS_FRONTEND_FIXTURE
+          cp tests/windows_flake_samples.py artifacts/zerus-next-windows-shell/native-tests/
+          cd tests
+          python -m unittest -v windows_flake_samples.ModeSamples </dev/null
+      - name: Retain disposable Windows shell
+        if: ${{ !cancelled() && hashFiles('artifacts/zerus-next-windows-shell/hgs-tray.exe') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zerus-next-windows-shell
+          path: artifacts/zerus-next-windows-shell
+          retention-days: 3
+          if-no-files-found: error
+      - name: Retain Windows shell loader diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-shell-loader
+          path: artifacts/windows-shell-loader
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Save native client Rust cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+  cli:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_linux == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: CLI (ubuntu-24.04)
+    needs: source
+    # Budget the cold CLI build, integrations, release and native contracts.
+    timeout-minutes: 105
+    env:
+      CARGO_TERM_COLOR: always
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      # Each fixture can run several native processes and background workers.
+      ZERUS_PYTHON_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Resolve the latest official Hermes release
+        id: hermes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/ci/qwen-hermes.py --resolve-hermes >> "$GITHUB_OUTPUT"
+      - name: Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-tmux-deps.sh fish
+      - name: Pinned tmux with verified input-mode support
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
+          echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      # Resolve one latest official release, record its complete registry-only
+      # source lock before installation, and retain the install identity for the
+      # mandatory native suites. node_modules stays outside source/caches/artifacts.
+      - name: Keyless official DeepSeek contract fixture
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 scripts/ci/dsh_fixture.py --prefix "$RUNNER_TEMP/dsh" \
+            --evidence "$GITHUB_WORKSPACE/artifacts/test-results/dsh-fixture"
+          echo "$RUNNER_TEMP/dsh/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "ZERUS_TEST_DSH_RECEIPT=$GITHUB_WORKSPACE/artifacts/test-results/dsh-fixture/installed.json" >> "$GITHUB_ENV"
+      - name: Run bash scripts/ci/cli.sh
+        run: bash scripts/ci/cli.sh all ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}
+      - name: Save Rust cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Keyless latest Codex, Claude Code and OpenCode compatibility
+        if: ${{ !inputs.parallel_cli_tests }}
+        run: bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'
+      - name: Keyless latest Cursor CLI and Grok Build ACP compatibility
+        run: python3 scripts/ci/cursor-native.py --hgs "$GITHUB_WORKSPACE/target/debug/hgs"
+      - name: Keyless latest Antigravity terminal compatibility
+        run: python3 scripts/ci/agy-native.py --hgs "$PWD/target/debug/hgs" --output artifacts/test-results/agy.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Keyless latest Qwen Code and Hermes Agent compatibility
+        env:
+          ZERUS_CI_HERMES_RELEASE: ${{ steps.hermes.outputs.release }}
+        shell: bash
+        run: |
+          echo 'uv==0.13.14 --hash=sha256:85c4e2d5f0523ada5960ac12795462083e0b5a28a32498637563704d7bff4632' \
+            | python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /dev/stdin
+          python scripts/ci/qwen-hermes.py --hgs "$PWD/target/debug/hgs" --output artifacts/test-results/qwen-hermes.json
+      - name: Retain test logs
+        if: always() && (github.event_name != 'schedule' || failure())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-results-${{ runner.os }}-${{ runner.arch }}
+          path: artifacts/test-results
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  cli-macos-core:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true' && needs.cli-macos-debug.result == 'success') }}"
+    runs-on: ${{ 'hgdev-release-macos-15' }}
+    name: macOS CLI integration and release
+    needs: [source, cli-macos-debug]
+    timeout-minutes: 75
+    env:
+      # Match the private Effort test profile and avoid a second libtest link.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      ZERUS_PYTHON_JOBS: 3
+      SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+      MAC_DEBUG_ID: ${{ needs.cli-macos-debug.outputs.artifact_id }}
+      MAC_DEBUG_SHA: ${{ needs.cli-macos-debug.outputs.manifest_sha256 }}
+      MAC_DEBUG_ATTEMPT: ${{ needs.cli-macos-debug.outputs.producer_attempt }}
+      MAC_DEBUG_RUST: ${{ needs.cli-macos-debug.outputs.rust_release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: macOS test dependencies
+        run: brew install tmux python
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Admit the completed producer identity before artifact lookup
+        run: |
+          python3 scripts/ci/macos-debug-artifact.py admit --artifact-id "$MAC_DEBUG_ID" \
+            --manifest-sha256 "$MAC_DEBUG_SHA" --producer-attempt "$MAC_DEBUG_ATTEMPT" --rust-release "$MAC_DEBUG_RUST"
+      - name: Download only this completed producer's immutable artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.cli-macos-debug.outputs.artifact_id }}
+          path: ${{ runner.temp }}/mac-cli-debug
+      - name: Select the producer's exact stable Rust release
+        run: rustup toolchain install "$MAC_DEBUG_RUST" --profile minimal && rustup default "$MAC_DEBUG_RUST"
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}complete
+          restore-keys: |
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}debug
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Verify and publish the exact debug executables
+        run: |
+          python3 scripts/ci/macos-debug-artifact.py install --directory "$RUNNER_TEMP/mac-cli-debug" \
+            --artifact-id "$MAC_DEBUG_ID" --manifest-sha256 "$MAC_DEBUG_SHA" \
+            --producer-attempt "$MAC_DEBUG_ATTEMPT" --rust-release "$MAC_DEBUG_RUST" --check-rust
+      - name: Original smoke, Python integration and release build
+        run: bash scripts/ci/cli.sh remaining
+      - name: Save Rust cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Retain test logs
+        if: always() && (github.event_name != 'schedule' || failure())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-core-results-macOS-${{ runner.arch }}
+          path: artifacts/test-results
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  cli-macos-native:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true' && needs.cli-macos-debug.result == 'success') }}"
+    runs-on: ${{ 'hgdev-release-macos-15' }}
+    name: macOS latest real-agent contracts
+    needs: [source, cli-macos-debug]
+    timeout-minutes: 35
+    cache-mode: none
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+      MAC_DEBUG_ID: ${{ needs.cli-macos-debug.outputs.artifact_id }}
+      MAC_DEBUG_SHA: ${{ needs.cli-macos-debug.outputs.manifest_sha256 }}
+      MAC_DEBUG_ATTEMPT: ${{ needs.cli-macos-debug.outputs.producer_attempt }}
+      MAC_DEBUG_RUST: ${{ needs.cli-macos-debug.outputs.rust_release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: macOS test dependencies
+        run: brew install tmux python
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Admit the completed producer identity before artifact lookup
+        run: |
+          python3 scripts/ci/macos-debug-artifact.py admit --artifact-id "$MAC_DEBUG_ID" \
+            --manifest-sha256 "$MAC_DEBUG_SHA" --producer-attempt "$MAC_DEBUG_ATTEMPT" --rust-release "$MAC_DEBUG_RUST"
+      - name: Download only this completed producer's immutable artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.cli-macos-debug.outputs.artifact_id }}
+          path: ${{ runner.temp }}/mac-cli-debug
+      - name: Verify and publish the exact debug executables
+        run: |
+          python3 scripts/ci/macos-debug-artifact.py install --directory "$RUNNER_TEMP/mac-cli-debug" \
+            --artifact-id "$MAC_DEBUG_ID" --manifest-sha256 "$MAC_DEBUG_SHA" \
+            --producer-attempt "$MAC_DEBUG_ATTEMPT" --rust-release "$MAC_DEBUG_RUST"
+      - name: Keyless latest Cursor CLI and Grok Build ACP compatibility
+        run: python3 scripts/ci/cursor-native.py --hgs "$GITHUB_WORKSPACE/target/debug/hgs"
+      - name: Keyless latest Codex, Claude Code and OpenCode compatibility
+        run: python3 scripts/ci/agent-compatibility.py --hgs "$GITHUB_WORKSPACE/target/debug/hgs"
+      - name: Retain test logs
+        if: always() && (github.event_name != 'schedule' || failure())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-native-results-macOS-${{ runner.arch }}
+          path: artifacts/test-results
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  cli-macos:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    # Preserve the public historical full-suite admission name.
+    name: CLI (macos-15)
+    needs: [source, cli-macos-debug, cli-macos-core, cli-macos-native]
+    timeout-minutes: 5
+    cache-mode: none
+    env:
+      RESULTS: ${{ toJSON(needs) }}
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          expected = {'source', 'cli-macos-debug', 'cli-macos-core', 'cli-macos-native'}
+          if set(results) != expected or any(row['result'] != 'success' for row in results.values()):
+              raise SystemExit('The selected macOS CLI producer, integration/release and native jobs must all succeed.')
+          PY
+
+  # Root CLI Clippy for macOS, all targets, check only (zerus-3ldf4,
+  # zerus-8evem). The macOS CLI jobs build and test the root hgs but never
+  # lint it, so macOS-only unused items reached main unseen (zerus-snrs7). It
+  # restores the CLI producer's cache and never saves one; it publishes and
+  # admits nothing.
+  clippy-macos:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ 'hgdev-release-macos-15' }}
+    name: macOS CLI Clippy (check only)
+    # Let the debug producer and long Rust suite enter the Mac queue first.
+    # A red fast check must not hide independent failures.
+    needs: [source, fast]
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc +1.100.1 -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore the CLI cache (never saved here)
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}debug
+          restore-keys: |
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}complete
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Root CLI Clippy for macOS, all targets
+        run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+
+  # Compiler caches use one entry per saving run and restore the newest by
+  # prefix. A save follows a successful build that compiled something, keeping
+  # only the entries this build used. Cache directories stay outside the
+  # workspace, so they never reach packages, the portable zip or artifacts.
+  arch-package:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_arch == 'true') }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Arch package
+    needs: source
+    # A cold run reached the connector suite at the old 75-minute limit.
+    # Keep the complete check() within the same budget as the source recipe.
+    timeout-minutes: 105
+    container:
+      image: archlinux@sha256:996c3a1d6b0d87b01242f6fcd8cfa3ad3eece1a67ab5c8f108e20af1d7b97bdd
+    env:
+      ZERUS_DEV_BUILD_NUMBER: ${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && github.run_number || '' }}
+      CCACHE_DIR: /home/user/.cache/ccache
+      CCACHE_MAXSIZE: 100M
+    steps:
+      - name: Bootstrap Git before checkout
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+          fetch-depth: 0
+      # The makepkg ccache drop-in exists only in this disposable container; the
+      # published recipes are unchanged. Its compiler flags differ from the
+      # desktop build, so it has a cache family of its own.
+      - name: Arch packaging dependencies and unprivileged builder
+        run: |
+          bash scripts/ci/install-arch-deps.sh base-devel git rust nodejs npm webkit2gtk-4.1 gtk3 alsa-lib gstreamer gst-plugins-base-libs libappindicator dbus gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav tmux openssh python ccache namcap desktop-file-utils xorg-server-xvfb
+          grep -qx 'BUILDENV=(!distcc color !ccache check !sign)' /etc/makepkg.conf ||
+            { echo 'The default makepkg BUILDENV changed; review the ccache drop-in.' >&2; exit 1; }
+          echo 'BUILDENV=(!distcc color ccache check !sign)' > /etc/makepkg.conf.d/ccache.conf
+          useradd -m user
+          chown -R user:user "$GITHUB_WORKSPACE"
+      - name: Cache epoch
+        id: epoch
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Cargo registry
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/user/.cargo/registry
+            /home/user/.cargo/git
+          key: arch-cargo-v1-${{ steps.epoch.outputs.month }}-${{ hashFiles('Cargo.lock', 'services/mobile/connector/Cargo.lock', 'client/src-tauri/Cargo.lock', 'client/media/Cargo.lock', 'client/core/Cargo.lock') }}
+          restore-keys: arch-cargo-v1-${{ steps.epoch.outputs.month }}-
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/user/.cache/ccache
+          key: arch-package-ccache-v1-${{ github.run_id }}
+          restore-keys: arch-package-ccache-v1-
+      - name: Reset ccache statistics
+        id: ccache-start
+        run: |
+          chown -R user:user /home/user
+          runuser -u user -- ccache -z
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - name: Build and check package
+        id: build
+        env:
+          SOURCE_CHECK_COMMIT: ${{ inputs.arch_check_in_source && github.sha || '' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          if [ -n "$SOURCE_CHECK_COMMIT" ]; then
+            runuser -u user -- bash scripts/build-arch-package.sh --checked-source "$SOURCE_CHECK_COMMIT"
+          else
+            runuser -u user -- bash scripts/build-arch-package.sh 2>&1 |
+              runuser -u user -- python3 scripts/ci/arch-package-evidence.py
+          fi
+      - name: ccache statistics
+        id: ccache
+        if: ${{ !cancelled() && steps.ccache-start.outcome == 'success' }}
+        env:
+          SAVE: ${{ inputs.save_caches && steps.build.outcome == 'success' }}
+          STARTED: ${{ steps.ccache-start.outputs.started }}
+        run: |
+          runuser -u user -- ccache -sv
+          misses=$(runuser -u user -- ccache --print-stats | awk -F'\t' '$1 == "cache_miss" { print $2 + 0 }')
+          if [ "$SAVE" = true ] && [ "${misses:-0}" -gt 0 ]; then
+            runuser -u user -- ccache --evict-older-than "$(( $(date +%s) - STARTED + 60 ))s"
+            echo save=true >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save ccache
+        if: inputs.save_caches && steps.ccache.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/user/.cache/ccache
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+      - name: Save Cargo registry
+        if: inputs.save_caches && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/user/.cargo/registry
+            /home/user/.cargo/git
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Verify installed system bundle in disposable home
+        shell: bash
+        run: |
+          set -euo pipefail
+          pacman -U --noconfirm artifacts/*.pkg.tar.zst
+          runuser -u user -- python3 scripts/check-installed-package.py 2>&1 | tee artifacts/test-results/installed-package.log
+      # Dev, nightly and release assembly download this artifact from the same run.
+      - name: Retain Arch package and test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-x86_64-${{ needs.source.outputs.commit }}
+          path: artifacts
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  windows-tests:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    name: Windows unit and connector contracts
+    needs: source
+    # Keep time for the connector suite after a cold build and disk-heavy tests.
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      # Line tables keep test backtraces readable and bound the cached target size.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 4
+      ZERUS_BUILD_JOBS: 4
+    steps:
+      # Before checkout: the runner's Git converts text files to CRLF by default,
+      # which changes fixtures, scripts and embedded text.
+      - name: Check out text files unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # One exact interpreter for every Python step; the runner image's default
+      # changes with the image.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.15'
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock', 'client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Build opted-in Windows membership qualification fixture
+        if: inputs.retain_membership_probe
+        env:
+          QUALIFICATION_SOURCE: ${{ needs.source.outputs.commit }}
+        run: |
+          mkdir -p artifacts/test-results
+          python scripts/ci/outside-job.py --custody-only --timeout 1800 \
+            --log artifacts/test-results/membership-build.log -- python scripts/ci/windows-membership-artifact.py
+      - name: Retain opted-in Windows membership qualification fixture
+        if: inputs.retain_membership_probe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: membership-qualification-windows-release-${{ needs.source.outputs.commit }}
+          path: artifacts/membership-qualification-windows
+          if-no-files-found: error
+          retention-days: 1
+      - name: Compare opted-in hosted Windows membership phases
+        if: inputs.retain_membership_probe
+        env:
+          QUALIFICATION_SOURCE: ${{ needs.source.outputs.commit }}
+        run: |
+          python scripts/ci/outside-job.py --custody-only --timeout 660 \
+            --log artifacts/test-results/membership-hosted.log -- python scripts/ci/windows-membership-hosted.py
+      - name: Retain opted-in hosted membership timing data
+        if: ${{ always() && inputs.retain_membership_probe }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: membership-hosted-timing-windows-${{ needs.source.outputs.commit }}
+          path: artifacts/membership-hosted-timing
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Windows mobile target contracts
+        run: |
+          mkdir -p artifacts/test-results
+          cargo test --locked --test mobile_target_contract </dev/null 2>&1 \
+            | tee artifacts/test-results/windows-mobile-target.log
+      - name: Pinned all-target lints
+        run: |
+          mkdir -p artifacts/test-results
+          cargo +1.100.1 clippy --locked --all-targets -- -D warnings 2>&1 | tee artifacts/test-results/clippy.log
+      - name: Root unit tests (isolated modules run separately)
+        id: root-tests
+        run: |
+          mkdir -p artifacts/test-results
+          cargo test --locked -- --skip desktop::notifications::windows::native::tests --skip swarm::fence::tests::legacy_writes:: </dev/null 2>&1 \
+            | tee artifacts/test-results/rust.log
+      # Each simulated remote opens a real store. Concurrent ten-store
+      # fixtures can exhaust the last healthy peer's 333 ms share on Windows.
+      # Keep the actual deadlines and run the complete module serially.
+      - name: Legacy write deadlines (isolated process)
+        if: ${{ !cancelled() && steps.root-tests.conclusion != 'skipped' }}
+        run: |
+          mkdir -p artifacts/test-results
+          cargo test --locked --bin hgs swarm::fence::tests::legacy_writes:: -- --test-threads=1 </dev/null 2>&1 \
+            | tee artifacts/test-results/windows-legacy-writes.log
+          grep -Fq 'test swarm::fence::tests::legacy_writes::g1_remaining_preparation_review::g1_source_late_prepares_keep_background_adoption_available ' artifacts/test-results/windows-legacy-writes.log
+      - name: Windows notification tests (isolated process)
+        if: ${{ !cancelled() && steps.root-tests.conclusion != 'skipped' }}
+        run: |
+          mkdir -p artifacts/test-results
+          set +e
+          cargo test --locked --bin hgs desktop::notifications::windows::native::tests -- --nocapture </dev/null 2>&1 \
+            | tee artifacts/test-results/notifications.log
+          status=("${PIPESTATUS[@]}")
+          set -e
+          code=${status[0]}
+          tee_code=${status[1]}
+          if [ "$code" -ne 0 ] || [ "$tee_code" -ne 0 ]; then
+            echo "NOTIFICATION_TESTS exit_code=$code tee_exit=$tee_code last_reported=$(grep -oE '^test [^ ]+' artifacts/test-results/notifications.log | tail -1 || true)"
+            if [ "$code" -ne 0 ]; then
+              exit "$code"
+            fi
+            exit "$tee_code"
+          fi
+      - name: Windows connector filesystem contracts
+        run: |
+          cargo +1.100.1 clippy --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --lib windows_management::tests </dev/null \
+            2>&1 | tee artifacts/test-results/windows-gateway-locks.log
+          cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --features test-hooks --lib hooks::tests </dev/null \
+            2>&1 | tee artifacts/test-results/windows-gateway-stderr.log
+          # The fixture captures only its own redacted child startup diagnostics.
+          cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --features test-hooks --test windows_gateway </dev/null \
+            2>&1 | tee artifacts/test-results/windows-gateway-config.log
+          cargo +1.100.1 test --locked --offline -j2 --manifest-path services/mobile/connector/Cargo.toml --target-dir target -p zerus-windows-private --lib -- --test-threads=2 </dev/null \
+            2>&1 | tee artifacts/test-results/windows-gateway-launch-builder.log
+      - name: Retain Windows unit and connector logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unit-results-${{ needs.source.outputs.commit }}
+          path: artifacts/test-results
+          retention-days: 7
+
+  windows-encrypted-runtime:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    name: Windows encrypted runtime contracts
+    needs: source
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      # Line tables keep test backtraces readable and bound the cached target size.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 4
+      ZERUS_BUILD_JOBS: 4
+    steps:
+      # Before checkout: the runner's Git converts text files to CRLF by default,
+      # which changes fixtures, scripts and embedded text.
+      - name: Check out text files unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # One exact interpreter for every Python step; the runner image's default
+      # changes with the image.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.15'
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock', 'client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Windows encrypted runtime contracts
+        run: |
+          mkdir -p artifacts/test-results
+          cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --lib encrypted_runtime </dev/null \
+            2>&1 | tee artifacts/test-results/windows-encrypted-runtime.log
+      - name: Retain Windows encrypted runtime log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-encrypted-runtime-results-${{ needs.source.outputs.commit }}
+          path: artifacts/test-results/windows-encrypted-runtime.log
+          retention-days: 7
+
+  windows-desktop:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    name: Windows client, desktop and portable zip
+    needs: source
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      WINDOWS_INSTALLER_VERSION: ${{ inputs.windows_installer_version }}
+      CARGO_TERM_COLOR: always
+      # Line tables keep test backtraces readable and bound the cached target size.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 4
+      ZERUS_BUILD_JOBS: 4
+    steps:
+      # Before checkout: the runner's Git converts text files to CRLF by default,
+      # which changes fixtures, scripts and embedded text.
+      - name: Check out text files unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # One exact interpreter for every Python step; the runner image's default
+      # changes with the image.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.15'
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock', 'client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      # The runner gives every step a synchronous pipe as stdin. Windows OpenSSH
+      # (and the fake client, which refuses it) must never inherit it, so steps
+      # that start hgs, ssh or the desktop app read from /dev/null.
+      - name: Release CLI and connector for host and package checks
+        run: |
+          mkdir -p artifacts/test-results
+          bash scripts/ci/fetch-package-crates.sh x86_64-pc-windows-msvc
+          cargo build --release --locked
+          cargo build --locked --example fake_ssh
+          cargo build --locked --example fake_agent
+          cargo +1.100.1 build --locked --release --manifest-path services/mobile/connector/Cargo.toml --target-dir target
+      - name: Windows client integration tests
+        run: |
+          HGS_TEST_BIN=$(cygpath -w "$PWD/target/release/hgs.exe")
+          HGS_TEST_FAKE_SSH=$(cygpath -w "$PWD/target/debug/examples/fake_ssh.exe")
+          export HGS_TEST_BIN HGS_TEST_FAKE_SSH
+          python -m unittest discover -s tests -p test_outside_job.py -v </dev/null 2>&1 | tee artifacts/test-results/outside-job.log
+          python -m unittest discover -s tests -p test_windows_client.py -v </dev/null 2>&1 | tee artifacts/test-results/windows-client.log
+          python -m unittest discover -s tests -p test_repositories.py -v </dev/null 2>&1 | tee artifacts/test-results/windows-repositories.log
+      - name: Native Windows bootstrap and framed transport
+        timeout-minutes: 6
+        run: |
+          HGS_TEST_FAKE_AGENT=$(cygpath -w "$PWD/target/debug/examples/fake_agent.exe")
+          export HGS_TEST_FAKE_AGENT
+          cd tests
+          python ../scripts/ci/outside-job.py --custody-only --timeout 300 \
+            --log ../artifacts/test-results/windows-native-transport.log -- \
+            python -m unittest -v test_windows_bootstrap test_remote_windows.WindowsNativeTransport </dev/null
+      - name: Loaded native Windows transport samples
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_flake_rounds != 0 }}
+        timeout-minutes: 25
+        env:
+          ZERUS_WINDOWS_FLAKE_ROUNDS: ${{ inputs.windows_flake_rounds }}
+        run: |
+          HGS_TEST_FAKE_AGENT=$(cygpath -w "$PWD/target/debug/examples/fake_agent.exe")
+          export HGS_TEST_FAKE_AGENT
+          cd tests
+          python ../scripts/ci/outside-job.py --custody-only --timeout 1400 \
+            --log ../artifacts/test-results/windows-transport-samples.log -- \
+            python -m unittest -v windows_flake_samples.TransportSamples </dev/null
+      # Microsoft's ConPTY pair (spec D6) from the NuGet package pinned in
+      # packaging/windows/conpty.json: the package's SHA-256 is checked before it
+      # is opened, then each of the two files'. Nothing from it runs here; the
+      # host tests and the portable zip below use this folder.
+      - name: Pinned ConPTY pair
+        run: python scripts/fetch-conpty.py --output "$RUNNER_TEMP/conpty" </dev/null
+      # Isolated session hosts of the release build (docs/windows-host-testing.md),
+      # also from a copy next to the pinned ConPTY pair, and the terminal backend
+      # contract against the host, its default here.
+      # The runner puts every step in a job that forbids breakaway, where hgs
+      # refuses to start a host (spec D4), so the suites run outside it, started
+      # through WMI. Every wait in them has a deadline.
+      - name: Windows session host tests
+        timeout-minutes: 20
+        run: |
+          HGS_TEST_BIN=$(cygpath -w "$PWD/target/release/hgs.exe")
+          HGS_TEST_FAKE_AGENT=$(cygpath -w "$PWD/target/debug/examples/fake_agent.exe")
+          HGS_TEST_FAKE_SSH=$(cygpath -w "$PWD/target/debug/examples/fake_ssh.exe")
+          HGS_TEST_CONPTY_DIR=$(cygpath -w "$RUNNER_TEMP/conpty")
+          export HGS_TEST_BIN HGS_TEST_FAKE_AGENT HGS_TEST_FAKE_SSH HGS_TEST_CONPTY_DIR
+          cd tests
+          # Also hosts the suites start from temporary image copies (hgs-host-* folders).
+          python ../scripts/ci/outside-job.py --timeout 900 --end "$HGS_TEST_BIN" --end '*\hgs-host-*\hgs.exe' \
+            --log ../artifacts/test-results/windows-host.log -- \
+            python -m unittest -v test_windows_host test_windows_host_conpty test_windows_host_survival \
+            test_windows_lifecycle test_windows_hooks test_windows_speech test_activity_summary test_backend_contract </dev/null
+      # A detached connector has fixture-owned handle custody. Keep this gate
+      # outside the legacy host harness's PID/tree and wildcard image cleanup.
+      - name: Windows mobile gateway isolated custody gate
+        timeout-minutes: 20
+        run: |
+          HGS_TEST_BIN=$(cygpath -w "$PWD/target/release/hgs.exe")
+          HGS_TEST_FAKE_AGENT=$(cygpath -w "$PWD/target/debug/examples/fake_agent.exe")
+          HGS_TEST_CONPTY_DIR=$(cygpath -w "$RUNNER_TEMP/conpty")
+          HGS_TEST_CONNECTOR=$(cygpath -w "$PWD/target/release/zerus-mobile-connector.exe")
+          export HGS_TEST_BIN HGS_TEST_FAKE_AGENT HGS_TEST_CONPTY_DIR HGS_TEST_CONNECTOR
+          python scripts/ci/outside-job.py --custody-only --timeout 900 \
+            --log artifacts/test-results/windows-mobile-gateway.log -- \
+            python -m unittest discover -s tests -p test_windows_mobile_gateway.py -v </dev/null
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the locked Zerus Next frontend
+        timeout-minutes: 5
+        working-directory: client
+        run: npm ci </dev/null
+      - name: Build the Tauri Windows switch desktop
+        timeout-minutes: 25
+        working-directory: client
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/windows-next
+          CARGO_BUILD_JOBS: 4
+        run: |
+          npm run tauri -- build --ci --no-bundle --config src-tauri/tauri.windows.conf.json --features video </dev/null \
+            2>&1 | tee ../artifacts/test-results/windows-next-build.log
+          test -f ../target/windows-next/release/hgs-tray.exe
+      - name: Save Rust cache
+        if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Frontend runtime license notices
+        run: python client/scripts/collect-notices.py artifacts/windows-frontend-licenses </dev/null
+      # The app installer checks but never silently installs a shared runtime.
+      # Only this disposable CI runner may use the verified bootstrapper.
+      - name: WebView2 Evergreen prerequisite for Windows package tests
+        timeout-minutes: 6
+        run: python scripts/ci/ensure-webview2.py </dev/null
+      - name: Portable zip from the tested executables
+        run: |
+          python scripts/package-windows.py --cli target/release/hgs.exe --gui target/windows-next/release/hgs-tray.exe \
+            --connector target/release/zerus-mobile-connector.exe --frontend-licenses artifacts/windows-frontend-licenses \
+            --conpty "$RUNNER_TEMP/conpty" --output artifacts/zerus-windows-x86_64.zip </dev/null 2>&1 | tee artifacts/test-results/package.log
+          python scripts/check-windows-portable.py artifacts/zerus-windows-x86_64.zip --run --selftest \
+            </dev/null 2>&1 | tee artifacts/test-results/portable.log
+      # The per-user installer (packaging/windows/zerus.iss) from that zip, with
+      # the runner image's Inno Setup 6: its payload is the zip's files byte for
+      # byte. Assembly carries both unchanged and checks their CI build metadata.
+      - name: Per-user installer from the portable zip
+        run: |
+          python scripts/package-windows-installer.py artifacts/zerus-windows-x86_64.zip \
+            --version "${WINDOWS_INSTALLER_VERSION:-$(cat VERSION)}" \
+            --info artifacts/installer/windows-installer-info.json \
+            --output artifacts/installer/zerus-windows-x86_64-setup.exe </dev/null 2>&1 | tee artifacts/test-results/installer-package.log
+      # Retain release inputs BEFORE the survival test: even a runner-level
+      # timeout must not lose the zip/installer. Job success still gates release
+      # assembly; the test result is never converted to continue-on-error.
+      # Installer diagnostics are retained separately afterwards.
+      - name: Retain Windows portable zip and test logs
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x86_64-${{ needs.source.outputs.commit }}
+          path: artifacts
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+          compression-level: 0
+
+      # Install, upgrade over it and uninstall while a session host of the
+      # installed build runs from its staged image, outside the step's job as the
+      # host suites run.
+      - name: Installer upgrade keeps the session host
+        timeout-minutes: 15
+        run: |
+          HGS_TEST_BIN=$(cygpath -w "$PWD/target/release/hgs.exe")
+          HGS_TEST_INSTALLER=$(cygpath -w "$PWD/artifacts/installer/zerus-windows-x86_64-setup.exe")
+          HGS_TEST_PORTABLE_ZIP=$(cygpath -w "$PWD/artifacts/zerus-windows-x86_64.zip")
+          HGS_TEST_INSTALLER_VERSION="${WINDOWS_INSTALLER_VERSION:-$(cat VERSION)}"
+          HGS_TEST_INSTALLER_LOG_DIR=$(cygpath -w "$PWD/artifacts/test-results/installer-setup")
+          export HGS_TEST_BIN HGS_TEST_INSTALLER HGS_TEST_PORTABLE_ZIP HGS_TEST_INSTALLER_VERSION HGS_TEST_INSTALLER_LOG_DIR
+          cd tests
+          python ../scripts/ci/outside-job.py --timeout 600 --end "$HGS_TEST_BIN" --end '*\hgs-host-*\hgs.exe' \
+            --log ../artifacts/test-results/installer.log -- \
+            python -u -m unittest -v test_windows_installer_survival </dev/null
+      - name: Retain installer survival diagnostics
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-logs-${{ needs.source.outputs.commit }}
+          path: artifacts/test-results/installer*
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  # The latest win32-x64 Claude Code and Codex packages selected by
+  # scripts/ci/agent-compatibility.py through isolated session hosts of the
+  # release build, each agent against a local fake API. A job of its own, so a
+  # failure points at the host and windows-desktop keeps its time margin.
+  windows-host:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    name: Windows real agents through the session host
+    needs: source
+    timeout-minutes: 80
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Check out text files unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.15'
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      # The windows-desktop family, which only that job saves: this job restores
+      # it and never saves, so the two jobs cannot race for one key.
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock', 'client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - run: cargo build --release --locked
+      - name: Build the isolated Windows tab test host
+        run: cargo rustc --release --locked --example windows_send_witness -- --cfg zerus_tab_fixture
+      - name: Pinned ConPTY pair
+        run: python scripts/fetch-conpty.py --output "$RUNNER_TEMP/conpty" </dev/null
+      # The runner downloads and verifies each win32-x64 pin, extracts only its
+      # executable into a zerus-native-compat-* folder and runs that agent's class
+      # of tests/test_windows_native_agents.py; a skipped or empty suite fails.
+      # The suites start session hosts, so like the host suites of windows-desktop
+      # they run outside the step's job, and their leftovers end by executable
+      # path: hosts of the release build, the copies and staged images in the
+      # hgs-host-* folders of the suites, and the extracted agents. UTF-8 mode keeps
+      # non-ASCII prompts in the logs from failing on a Windows code page.
+      - name: Real Claude Code and Codex through the session host
+        timeout-minutes: 50
+        env:
+          PYTHONUTF8: 1
+        run: |
+          mkdir -p artifacts/test-results
+          HGS_TEST_BIN=$(cygpath -w "$PWD/target/release/hgs.exe")
+          HGS_TEST_CONPTY_DIR=$(cygpath -w "$RUNNER_TEMP/conpty")
+          export HGS_TEST_BIN HGS_TEST_CONPTY_DIR
+          python scripts/ci/outside-job.py --timeout 2700 --end "$HGS_TEST_BIN" --end '*\hgs-host-*\*.exe' \
+            --end '*\zerus-native-compat-*\*.exe' --log artifacts/test-results/windows-real-agents.log -- \
+            python scripts/ci/agent-compatibility.py </dev/null
+      - name: Retain test logs
+        if: always() && (github.event_name != 'schedule' || failure())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-host-results
+          path: artifacts/test-results
+          retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
+
+  gate:
+    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')) }}"
+    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    name: Suite results
+    needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli-parallel, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ toJSON(needs) }}
+      PR_DESKTOP: ${{ needs.source.outputs.pr_desktop }}
+      RUN_QUICK: ${{ needs.source.outputs.run_quick }}
+      RUN_CLIENT_CORE: ${{ needs.source.outputs.run_client_core }}
+      RUN_CLIENT_FRONTEND: ${{ needs.source.outputs.run_client_frontend }}
+      RUN_RELAY: ${{ needs.source.outputs.run_relay }}
+      RUN_CONNECTOR: ${{ needs.source.outputs.run_connector }}
+      RUN_ANDROID: ${{ needs.source.outputs.run_android }}
+      PARALLEL_CLI_TESTS: ${{ inputs.parallel_cli_tests }}
+      RUN_LINUX: ${{ needs.source.outputs.run_linux }}
+      RUN_ARCH: ${{ needs.source.outputs.run_arch }}
+      RUN_MACOS: ${{ needs.source.outputs.run_macos }}
+      RUN_WINDOWS: ${{ needs.source.outputs.run_windows }}
+      RUN_IOS: ${{ needs.source.outputs.run_ios }}
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          def selected_suite(name):
+              value = os.environ.get(name)
+              if value not in ('true', 'false'):
+                  raise SystemExit(f"Missing or invalid coverage decision for {name}")
+              return value == 'true'
+          desktop = selected_suite('PR_DESKTOP')
+          selected = {
+              'source': True,
+              'fast': True,
+              'quick': selected_suite('RUN_QUICK'),
+              'client-core': selected_suite('RUN_CLIENT_CORE'),
+              'client-frontend': selected_suite('RUN_CLIENT_FRONTEND'),
+              'relay': selected_suite('RUN_RELAY'),
+              'connector': selected_suite('RUN_CONNECTOR'),
+              'android': selected_suite('RUN_ANDROID'),
+              'client-native-linux': selected_suite('RUN_LINUX') or desktop,
+              'client-native-macos-core': selected_suite('RUN_MACOS') or desktop,
+              'client-native-macos-tauri': selected_suite('RUN_MACOS') or desktop,
+              'client-native-windows': selected_suite('RUN_WINDOWS') or desktop,
+              'cli-parallel': selected_suite('PARALLEL_CLI_TESTS'),
+              'cli': selected_suite('RUN_LINUX'),
+              'cli-macos-debug': selected_suite('RUN_MACOS'),
+              'cli-macos-core': selected_suite('RUN_MACOS'),
+              'cli-macos-native': selected_suite('RUN_MACOS'),
+              'cli-macos': selected_suite('RUN_MACOS'),
+              'clippy-macos': selected_suite('RUN_MACOS'),
+              'arch-package': selected_suite('RUN_ARCH'),
+              'connector-macos': selected_suite('RUN_MACOS'),
+              'ios': selected_suite('RUN_IOS'),
+              'windows-tests': selected_suite('RUN_WINDOWS'),
+              'windows-encrypted-runtime': selected_suite('RUN_WINDOWS'),
+              'windows-desktop': selected_suite('RUN_WINDOWS'),
+              'windows-host': selected_suite('RUN_WINDOWS'),
+          }
+          if selected['cli-parallel'] and not (selected['cli'] and selected['cli-macos']):
+              raise SystemExit("Parallel CLI tests require Linux and macOS")
+          if desktop and not (selected['client-core'] and selected['client-frontend']):
+              raise SystemExit("Incomplete desktop selection")
+          for name, enabled in selected.items():
+              expected = 'success' if enabled else 'skipped'
+              actual = results[name]['result']
+              if actual != expected:
+                  raise SystemExit(f"{name}: {actual}, expected {expected}")
+          if results.keys() != selected.keys():
+              raise SystemExit("Unaccounted CI dependencies")
+          print('All selected CI suites passed; unselected suites were skipped.')
+          PY
