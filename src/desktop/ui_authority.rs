@@ -48,6 +48,8 @@ const ACTIVATION_PROOF_INTERVAL: Duration = Duration::from_millis(500);
 mod program_helper_image;
 
 pub(super) struct Scope {
+    #[cfg(all(windows, feature = "bundled-workflows"))]
+    pub(super) setup_config: Option<Config>,
     location: Location,
     frontend_images: Vec<PathBuf>,
     /// Windows: the portable zip's app as its own staging bound it to this
@@ -106,6 +108,8 @@ impl Scope {
                 configuration: location.configuration.clone(),
             },
             frontend_images,
+            #[cfg(all(windows, feature = "bundled-workflows"))]
+            setup_config: Some(config.clone()),
             portable: super::portable_frontend::materialize(),
             #[cfg(target_os = "linux")]
             sealed_reference: None,
@@ -2415,6 +2419,8 @@ mod tests {
                 root: "/fixture".into(),
                 configuration: "a".repeat(64),
             },
+            #[cfg(all(windows, feature = "bundled-workflows"))]
+            setup_config: None,
             frontend_images: Vec::new(),
             portable: None,
             #[cfg(target_os = "linux")]
@@ -2484,6 +2490,8 @@ mod tests {
         let location = Location { root: "/fixture".into(), configuration: "a".repeat(64) };
         assert!(Validated::fixture(&serde_json::to_value(&request).unwrap()).into_request().is_err());
         let generic_scope = Scope { location: Location { root: location.root.clone(), configuration: location.configuration.clone() },
+            #[cfg(all(windows,feature="bundled-workflows"))]
+            setup_config:None,
             frontend_images: Vec::new(), portable: None, #[cfg(target_os = "linux")] sealed_reference: None };
         assert!(authenticate(&generic_scope, std::process::id(), &serde_json::to_value(Envelope {
             abi: zerus_client_core::desktop::ui_requests::ABI.into(), attempt: id(101), request: request.clone(),
@@ -4300,6 +4308,8 @@ mod tests {
                 root: temp.path().join("state/desktop"),
                 configuration: "a".repeat(64),
             },
+            #[cfg(all(windows, feature = "bundled-workflows"))]
+            setup_config: None,
             frontend_images: vec![image.clone()],
             portable: None,
             #[cfg(target_os = "linux")]
@@ -4335,6 +4345,8 @@ mod tests {
                 root: temp.path().join("state/desktop"),
                 configuration: "a".repeat(64),
             },
+            #[cfg(all(windows, feature = "bundled-workflows"))]
+            setup_config: None,
             frontend_images: vec![installed.clone()],
             portable: None,
             #[cfg(target_os = "linux")]

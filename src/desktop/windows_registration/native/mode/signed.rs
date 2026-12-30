@@ -1,13 +1,19 @@
-//! A signed first background choice enters the ordinary mode engine only
+//! A signed first background choice or passive refresh enters the mode engine only
 //! after the bounded worker has independently verified the same envelope.
 //! It cannot select another mode, supply a session, grant ownership, resume a
 //! transition or enter the cancellation, recovery or reviewed-choice routes.
 use super::super::start::console;
+pub(in crate::desktop) use super::refresh::passive::{refresh_passive, review_passive};
 use super::*;
 use sha2::{Digest, Sha256};
 use zerus_client_core::desktop::windows::process::Original;
 
 pub(in crate::desktop) fn spawn(config: &Config, envelope: &Value) -> Result<Value> {
+    let result_command = if envelope["claim"]["action"] == "refresh_passive" {
+        "refresh-result"
+    } else {
+        "mode-result"
+    };
     let binary = crate::self_exec::current()?;
     let frame = serde_json::to_vec(&json!({
         "schema":1,"operation":"signed_background","envelope":envelope
@@ -28,14 +34,14 @@ pub(in crate::desktop) fn spawn(config: &Config, envelope: &Value) -> Result<Val
     let result = zerus_client_core::run::run_hidden_limited(&binary, &invocation, &refs, CAP)
         .map_err(|error| {
             anyhow::anyhow!(
-                "Signed mode helper unavailable ({error:?}). Inspect the original mode-result."
+                "Signed mode helper unavailable ({error:?}). Inspect the original {result_command}."
             )
         })?;
     let zerus_client_core::actions::Exit::Code {
         code: 0, stdout, ..
     } = result
     else {
-        bail!("Signed mode helper unconfirmed. Inspect the original mode-result.");
+        bail!("Signed mode helper unconfirmed. Inspect the original {result_command}.");
     };
     let reply: Value = serde_json::from_slice(&stdout)?;
     ensure!(
@@ -128,6 +134,40 @@ impl Admission for Signed<'_> {
     }
 }
 
+pub(super) fn scheduler(_apartment: &Apartment) -> Result<Native> {
+    // SAFETY: this thread retains its COM apartment and uses the caller's
+    // own credentials for the local Task Scheduler.
+    let scheduler: ITaskService =
+        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }?;
+    unsafe {
+        scheduler.Connect(
+            &VARIANT::default(),
+            &VARIANT::default(),
+            &VARIANT::default(),
+            &VARIANT::default(),
+        )
+    }?;
+    Ok(Native {
+        folder: unsafe { scheduler.GetFolder(&BSTR::from("\\")) }?,
+        scheduler,
+    })
+}
+
+pub(super) fn admission<'a>(
+    expected: &'a Value,
+    check_controller: &'a dyn Fn() -> Result<()>,
+    session: u32,
+    logon: i64,
+) -> Result<impl Admission + 'a> {
+    Ok(Signed {
+        expected,
+        check_controller,
+        worker: Original::open(std::process::id())?,
+        session,
+        logon,
+    })
+}
+
 pub(in crate::desktop) fn enable(
     config: &Config,
     location: &Location,
@@ -142,13 +182,7 @@ pub(in crate::desktop) fn enable(
             && expected["background"]["logon"].as_str() == Some(logon.to_string().as_str()),
         "Interactive session changed."
     );
-    let admission = Signed {
-        expected,
-        check_controller,
-        worker: Original::open(std::process::id())?,
-        session,
-        logon,
-    };
+    let admission = admission(expected, check_controller, session, logon)?;
     admission.check()?;
     let sid = crate::host::token::user_sid()?;
     let (passive, background) = plans(config, location, &sid)?;
@@ -164,21 +198,9 @@ pub(in crate::desktop) fn enable(
                 && expected["background"]["record"] == record_id(&record)?,
             "Desktop mode history changed. Inspect the original choice."
         );
-        let _apartment = Apartment::new()?;
-        let scheduler: ITaskService =
-            unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }?;
-        unsafe {
-            scheduler.Connect(
-                &VARIANT::default(),
-                &VARIANT::default(),
-                &VARIANT::default(),
-                &VARIANT::default(),
-            )
-        }?;
-        let mut native = Native {
-            folder: unsafe { scheduler.GetFolder(&BSTR::from("\\")) }?,
-            scheduler: scheduler.clone(),
-        };
+        let apartment = Apartment::new()?;
+        let mut native = scheduler(&apartment)?;
+        let scheduler = native.scheduler.clone();
         let reply = effect(
             Runtime {
                 config,
@@ -204,4 +226,50 @@ pub(in crate::desktop) fn enable(
         );
     }
     result(config, location, request)
+}
+
+/// A signed first grant must name the same live Task Scheduler instance
+/// as the service accepting it. Run on the connection thread, never the actor.
+pub(in crate::desktop) fn first_instance(
+    config: &Config,
+    location: &Location,
+    task: &Value,
+) -> Result<Value> {
+    let (session, logon) = console()?;
+    let sid = crate::host::token::user_sid()?;
+    let (plan, background) = plans(config, location, &sid)?;
+    let _lock = Lock::acquire(&sid)?;
+    let record = load(location, &plan)?;
+    ensure!(
+        record.pending.is_none()
+            && record.reviewed.is_empty()
+            && record.choices.is_empty()
+            && record.first_choices.is_empty()
+            && record
+                .first_lost(read_anchor(config, location, &plan)?.as_deref())
+                .is_none()
+            && refresh::lost(config, location, &plan, &record)?.is_none(),
+        "Only an uninterrupted initial registration can grant access remotely."
+    );
+    let apartment = Apartment::new()?;
+    let mut native = scheduler(&apartment)?;
+    ensure!(
+        selected(&mut native, &plan, &background)? == Mode::Passive,
+        "Expected the registered passive service."
+    );
+    let until = Instant::now() + std::time::Duration::from_secs(5);
+    let running =
+        instances::original_in_session(&native, location, &plan, &wanted(&plan)?, until, session)?
+            .context("The original passive task is unavailable.")?;
+    let (loaded, selected) = running.refresh_images()?;
+    let (epoch, generation) = running.scope();
+    ensure!(
+        loaded == selected
+            && task["service_epoch"] == epoch
+            && task["service_generation"] == generation
+            && console()? == (session, logon)
+            && Instant::now() < until,
+        "Passive service or sign-in changed."
+    );
+    Ok(json!({"instance":running.observation(),"registration":record_id(&record)?}))
 }

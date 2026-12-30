@@ -1,5 +1,5 @@
-//! Durable ownership decisions. Only the original native frontend permit can
-//! increase authority; completing a prepared takeover only decreases it.
+//! Desktop ownership decisions come from a native permit or the Windows
+//! service's verified, single-use first grant. A takeover only reduces authority.
 use super::{
     handoff,
     store::{HandoffLock, Location, Store},
@@ -20,7 +20,11 @@ use zerus_client_core::desktop::{
 const RECEIPTS: i64 = 4096;
 const RECORD_BYTES: usize = 8192;
 
+#[cfg(any(test, all(windows, feature = "bundled-workflows")))]
+mod initial_passive;
 pub(super) mod observation;
+#[cfg(any(test, all(windows, feature = "bundled-workflows")))]
+pub(super) use initial_passive::InitialPassive;
 // Current ownership DATA for the one original program-stop helper. This is
 // independent of (and cannot construct) its consumed native stop permission.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -197,6 +201,14 @@ pub(super) fn registration_status(location: &Location) -> Result<Status> {
 
 #[cfg(any(windows, test))]
 fn registration_row(location: &Location) -> Result<(Row, super::revoke::hold::Verification)> {
+    let (db, verification) = registration_database(location)?;
+    Ok((row(&db, &location.configuration)?, verification))
+}
+
+#[cfg(any(windows, test))]
+fn registration_database(
+    location: &Location,
+) -> Result<(Connection, super::revoke::hold::Verification)> {
     let (db, verification) = super::revoke::hold::database(location)?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
@@ -212,7 +224,7 @@ fn registration_row(location: &Location) -> Result<(Row, super::revoke::hold::Ve
         configuration == location.configuration,
         "ownership configuration changed"
     );
-    Ok((row(&db, &location.configuration)?, verification))
+    Ok((db, verification))
 }
 
 /// Read-only registration evidence for one already granted incarnation. This
@@ -408,7 +420,7 @@ fn refused(request: &Request, current: Status, code: &str) -> Result<Receipt> {
     })
 }
 
-/// The only increasing entry consumes a typed native permit. A grant records
+/// The frontend entry consumes a typed native permit. A grant records
 /// consent for this exact image/build; it does not start a host or opt approvals in.
 pub(super) fn frontend(
     location: &Location,
@@ -429,6 +441,28 @@ pub(super) fn frontend(
         || permit.check_ownership(),
     )
 }
+/// A signed Windows first grant is confined to revision zero and cannot
+/// replace, rearm or take over. The actor owns the same handoff lock,
+/// transaction, receipt, epoch and resource checks as a frontend grant.
+#[cfg(all(windows, feature = "bundled-workflows"))]
+pub(super) fn first_grant(
+    location: &Location,
+    store: &mut Store,
+    epoch: &str,
+    permit: super::windows_setup::grant::Permit<'_>,
+) -> Result<Receipt> {
+    let (request, origin) = permit.command()?;
+    apply_guarded(
+        location,
+        store,
+        epoch,
+        (request, origin),
+        None,
+        |_| anyhow::bail!("Cannot replace an earlier grant"),
+        || permit.check(),
+    )
+}
+
 #[cfg(test)]
 fn apply(
     location: &Location,

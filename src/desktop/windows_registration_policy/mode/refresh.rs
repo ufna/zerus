@@ -66,18 +66,23 @@ const HISTORY: usize = 48; // The shared 8 KiB bound can refuse sooner.
 #[serde(rename_all = "snake_case")]
 pub(in crate::desktop) enum Kind {
     OriginalInstanceRefresh,
+    InitialPassiveRefresh,
 }
 
-/// Selection/history only. Native code retains and rechecks the actual Grant,
-/// checked database, images, original task/process/pipe and handoff exclusion.
+/// Selection/history only. A never-granted passive refresh records its own
+/// database binding and cannot substitute for a grant-bearing target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::desktop) struct Scope {
     pub kind: Kind,
     pub mode: Mode,
     pub journal: String,
-    pub owner_epoch: String,
-    pub grant_binding: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_epoch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_binding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passive_binding: Option<String>,
     pub selection: String,
     pub original_generation: u64,
     pub original_image: String,
@@ -90,12 +95,24 @@ fn hex(value: &str, n: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 impl Scope {
-    fn validate(&self) -> Result<()> {
+    pub(in crate::desktop) fn validate(&self) -> Result<()> {
+        let binding = match self.kind {
+            Kind::OriginalInstanceRefresh => {
+                self.passive_binding.is_none()
+                    && self.owner_epoch.as_deref().is_some_and(canonical_id)
+                    && self.grant_binding.as_deref().is_some_and(|s| hex(s, 64))
+            }
+            Kind::InitialPassiveRefresh => {
+                self.mode == Mode::Passive
+                    && self.owner_epoch.is_none()
+                    && self.grant_binding.is_none()
+                    && self.passive_binding.as_deref().is_some_and(|s| hex(s, 64))
+            }
+        };
         ensure!(
-            hex(&self.selection, 64)
+            binding
+                && hex(&self.selection, 64)
                 && canonical_id(&self.journal)
-                && canonical_id(&self.owner_epoch)
-                && hex(&self.grant_binding, 64)
                 && hex(&self.original_image, 48)
                 && hex(&self.replacement_image, 48)
                 && self.original_image != self.replacement_image
@@ -155,6 +172,23 @@ pub fn drained(value: &serde_json::Value) -> Result<bool> {
 }
 
 impl Record {
+    /// Only a still-unused passive installation can refresh ahead of its
+    /// first grant. Earlier settled passive upgrades may remain on record.
+    pub(in crate::desktop) fn initial_refresh_available(&self, scope: &Scope) -> bool {
+        self.pending.is_none()
+            && self.completed.is_none()
+            && self.cancelled.is_none()
+            && self.reviewed.is_empty()
+            && self.choices.is_empty()
+            && self.first_choices.is_empty()
+            && self.refreshes.iter().all(|r| {
+                r.phase == ChoicePhase::Settled
+                    && r.scope.kind == Kind::InitialPassiveRefresh
+                    && r.scope.journal == scope.journal
+                    && r.scope.passive_binding == scope.passive_binding
+            })
+    }
+
     pub fn pending_refresh(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.refresh.is_some())
     }
@@ -167,6 +201,10 @@ impl Record {
     ) -> Result<Reserved> {
         self.ensure_review_slot()?;
         scope.validate()?;
+        ensure!(
+            scope.kind != Kind::InitialPassiveRefresh || self.initial_refresh_available(&scope),
+            "The original passive registration or its history changed."
+        );
         original.validate()?;
         ensure!(self.pending.is_none() && canonical_id(request)
             && self.completed.as_deref() != Some(request)

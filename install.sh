@@ -4,6 +4,18 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prefix="${HGS_INSTALL_PREFIX:-$HOME/.local}"
+if [ "${1:-}" = "--windows-portable-pair" ]; then
+    if [[ ( $# != 5 && ( $# != 8 || ${6:-} != --promote ) ) || -n "${HGS_INSTALL_PREFIX:-}" ]]; then
+        echo "Usage: install.sh --windows-portable-pair OLD_DIR CANDIDATE_DIR REVIEW_JSON REVIEW_SHA256 [--promote INVENTORY_JSON INVENTORY_SHA256]" >&2
+        exit 2
+    fi
+    case "$(uname -s)" in
+        MINGW*|MSYS*) ;;
+        *) echo "Use Git Bash on the Windows host." >&2; exit 2 ;;
+    esac
+    shift
+    exec "${ZERUS_WINDOWS_PYTHON:-python.exe}" -I -B "$here/scripts/windows_portable_pair.py" "$@"
+fi
 if [ "${1:-}" = "--windows-host-cli" ]; then
     if [ "$#" -ne 4 ] || [[ ! "$3" =~ ^[0-9a-f]{64}$ || ! "$4" =~ ^[0-9a-f]{64}$ ]]; then
         echo "Usage: install.sh --windows-host-cli /path/to/hgs.exe NEW_SHA256 CURRENT_SHA256" >&2

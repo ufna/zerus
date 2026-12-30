@@ -11,6 +11,46 @@ mod observation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod programs;
 
+#[test]
+fn initial_passive_requires_the_same_untouched_database_without_a_handoff() {
+    let mut f = Fixture::new();
+    let passive = InitialPassive::capture(&f.location).unwrap();
+    let binding = passive.binding(&f.location).unwrap();
+    assert_eq!(f.current().journal.as_deref(), Some(passive.journal()));
+    assert_eq!(binding.len(), 64);
+    assert_eq!(f.count(), 0);
+    let other = Fixture::new();
+    other
+        .store
+        .db
+        .execute(
+            "UPDATE desktop_ownership SET journal=?1 WHERE id=1",
+            [passive.journal()],
+        )
+        .unwrap();
+    assert!(passive.check(&other.location).is_err());
+    assert_ne!(
+        InitialPassive::capture(&other.location)
+            .unwrap()
+            .binding(&other.location)
+            .unwrap(),
+        binding
+    );
+    std::fs::write(
+        other
+            .location
+            .root
+            .join(zerus_desktop_migration::HANDOFF_FILE),
+        b"",
+    )
+    .unwrap();
+    assert!(InitialPassive::capture(&other.location).is_err());
+    let grant = f.request(Action::Grant);
+    assert!(f.apply(grant).service_granted());
+    assert!(passive.check(&f.location).is_err());
+    assert!(InitialPassive::capture(&f.location).is_err());
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn held_original_rollback_excludes_a_real_rearm_and_refuses_when_rearm_already_won() {
@@ -368,7 +408,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let base = temp.path().canonicalize().unwrap();
         let location = Location {
             root: base.join("state/desktop"),

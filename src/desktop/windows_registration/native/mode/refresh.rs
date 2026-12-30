@@ -2,6 +2,8 @@
 //! durable result. No mode toggle, definition UPDATE, reinstall or revoke lane.
 use super::*;
 use policy::mode::refresh::{self as journal, Ready, Scope, Target};
+#[cfg(feature = "bundled-workflows")]
+pub(super) mod passive;
 mod timing;
 use self::timing::Timing;
 
@@ -305,7 +307,7 @@ pub(super) fn effect(
         background,
         ..
     } = runtime;
-    let mut record = load(location, passive)?;
+    let record = load(location, passive)?;
     if record.refreshes.iter().any(|r| r.request == request) {
         return Ok(view(location, &record, request));
     }
@@ -347,63 +349,73 @@ pub(super) fn effect(
     fence.check()?;
     marker(config, &plan.argv[0])?;
     fence.check()?;
-    let boot = boot::current()?;
-    let (pid, birth) = admission.consumer();
     let scope = Scope {
         kind: journal::Kind::OriginalInstanceRefresh,
         mode: target.mode,
         journal: target.journal,
-        owner_epoch: target.owner_epoch,
+        owner_epoch: Some(target.owner_epoch),
         selection: target.selection,
-        grant_binding: fence
-            .grant
-            .as_ref()
-            .expect("captured")
-            .refresh_binding(location)?,
+        passive_binding: None,
+        grant_binding: Some(
+            fence
+                .grant
+                .as_ref()
+                .expect("captured")
+                .refresh_binding(location)?,
+        ),
         original_generation: target.original_generation,
         original_image: target.original_image,
         replacement_image: target.replacement_image,
     };
-    let reserved = record.reserve_refresh(
-        request,
-        original.observation(),
-        scope.clone(),
-        policy::mode::review::Consumer { pid, birth, boot },
-    )?;
-    let check = &mut || {
-        fence.check()?;
-        original.check()
-    };
-    write_anchor(config, location, plan, request, check)?;
-    save(location, passive, &record, check)?;
-    let mut session = OriginalSession {
-        #[cfg(debug_assertions)]
+    OriginalSession {
         config,
         fence,
         native,
         plan,
         original,
-        replacement: scope.replacement_image,
+        replacement: scope.replacement_image.clone(),
         ready: None,
         timing,
         deadlines,
-    };
-    if let Err(error) = journal::engine::run(&mut session, &mut record, reserved) {
-        return Err(error.context(format!(
-            "Original refresh timing: {}",
-            session.timing.snapshot()
-        )));
+        console_session: None,
     }
-    let mut reply = view(location, &record, request);
-    reply["timing"] = session.timing.snapshot();
-    reply["read_only"] = false.into();
-    reply["changed"] = true.into();
-    reply["manager_changed"] = true.into();
-    Ok(reply)
+    .execute(request, record, scope)
+}
+
+impl OriginalSession<'_> {
+    fn execute(mut self, request: &str, mut record: Record, scope: Scope) -> Result<Value> {
+        let location = self.fence.location;
+        let boot = boot::current()?;
+        let (pid, birth) = self.fence.admission.consumer();
+        let reserved = record.reserve_refresh(
+            request,
+            self.original.observation(),
+            scope,
+            policy::mode::review::Consumer { pid, birth, boot },
+        )?;
+        let check = &mut || {
+            self.fence.check()?;
+            self.original.check()
+        };
+        write_anchor(self.config, location, self.plan, request, check)?;
+        save(location, self.plan, &record, check)?;
+        if let Err(error) = journal::engine::run(&mut self, &mut record, reserved) {
+            return Err(error.context(format!(
+                "Original refresh timing: {}",
+                self.timing.snapshot()
+            )));
+        }
+        let mut reply = view(location, &record, request);
+        reply["timing"] = self.timing.snapshot();
+        reply["read_only"] = false.into();
+        reply["changed"] = true.into();
+        reply["manager_changed"] = true.into();
+        Ok(reply)
+    }
 }
 
 struct OriginalSession<'a> {
-    #[cfg(debug_assertions)]
+    console_session: Option<u32>,
     config: &'a Config,
     fence: Fence<'a>,
     native: &'a Native,
@@ -576,14 +588,22 @@ impl journal::engine::Session for OriginalSession<'_> {
         self.fence.until = self.deadlines.limit_runex(Instant::now())?;
         self.check()?;
         self.timing.mark("runex.begin", self.fence.until, None);
-        let result = instances::start(
-            self.native,
-            self.fence.location,
-            self.plan,
-            &wanted(self.plan)?,
-            self.fence.until,
-            &mut || checked_fence(&mut self.fence, &self.deadlines),
-        );
+        let location = self.fence.location;
+        let until = self.fence.until;
+        let shape = wanted(self.plan)?;
+        let check = &mut || checked_fence(&mut self.fence, &self.deadlines);
+        let result = match self.console_session {
+            Some(session) => instances::start_in_session(
+                self.native,
+                location,
+                self.plan,
+                &shape,
+                until,
+                session,
+                check,
+            ),
+            None => instances::start(self.native, location, self.plan, &shape, until, check),
+        };
         self.timing.mark("runex.end", self.fence.until, None);
         result
     }

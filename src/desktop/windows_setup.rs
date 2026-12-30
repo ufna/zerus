@@ -11,7 +11,11 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 
 #[cfg(windows)]
+pub(super) mod grant;
+#[cfg(windows)]
 mod native;
+#[cfg(windows)]
+pub(in crate::desktop) use grant::{Ticket, OP};
 #[cfg(any(windows, test))]
 mod receiver;
 #[cfg(windows)]
@@ -24,7 +28,7 @@ mod tests;
 const DOMAIN: &[u8] = b"Zerus Windows setup v1\n";
 const TTL_MS: i64 = 60_000;
 const STORE: &str = "windows-setup-v1";
-const USAGE: &str = "usage: hgs @HOST desktop windows-setup review ACTION --machine UUID --json | apply ACTION --machine UUID --review SHA256 --json (repair-folders, install-service, install-notifications, start-service, enable-background)";
+const USAGE: &str = "usage: hgs @HOST desktop windows-setup review ACTION --machine UUID --json | apply ACTION --machine UUID --review SHA256 --json (repair-folders, install-service, install-notifications, start-service, refresh-passive, grant-background, enable-background)";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +38,8 @@ enum Action {
     InstallNotifications,
     StartService,
     EnableBackground,
+    RefreshPassive,
+    GrantBackground,
 }
 impl Action {
     fn parse(name: &str) -> Result<Self> {
@@ -42,6 +48,8 @@ impl Action {
             "install-service" => Ok(Self::InstallService),
             "install-notifications" => Ok(Self::InstallNotifications),
             "start-service" => Ok(Self::StartService),
+            "refresh-passive" => Ok(Self::RefreshPassive),
+            "grant-background" => Ok(Self::GrantBackground),
             "enable-background" => Ok(Self::EnableBackground),
             _ => bail!(USAGE),
         }
@@ -59,13 +67,46 @@ struct Controller {
     allow_start_service: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     allow_background: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    allow_refresh_passive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_grant: Option<Pair>,
 }
 
+// Independently deployed hashes. No request chooses a program or an installation path.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+struct Pair {
+    gui: String,
+    cli: String,
+    version: String,
+    commit: String,
+}
+impl Pair {
+    fn valid(&self) -> bool {
+        hash(&self.gui)
+            && hash(&self.cli)
+            && self.gui != self.cli
+            && self.commit.len() == 40
+            && self
+                .commit
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && !self.version.is_empty()
+            && self.version.len() <= 64
+            && self
+                .version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    }
+}
 impl Controller {
     fn allows(&self, action: Action) -> bool {
         match action {
             Action::StartService => self.allow_start_service,
             Action::EnableBackground => self.allow_background,
+            Action::RefreshPassive => self.allow_refresh_passive,
+            Action::GrantBackground => self.first_grant.as_ref().is_some_and(Pair::valid),
             Action::RepairFolders | Action::InstallService | Action::InstallNotifications => true,
         }
     }
@@ -176,6 +217,71 @@ fn settled_choice(detail: &Value, request: &str, scope: &Value) -> bool {
         && bound["owner_epoch"] == mode["owner_epoch"]
 }
 
+// The same person message may authorize both a refresh and a distinct first
+// mode choice. They cannot share an original ID in the registration journal.
+fn passive_refresh_id(request: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"Zerus initial passive refresh v1\n");
+    digest.update(request);
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest.finalize()[..16]);
+    bytes[6] = (bytes[6] & 15) | 0x80;
+    bytes[8] = (bytes[8] & 63) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
+}
+
+fn settled_refresh(detail: &Value, request: &str, scope: &Value) -> bool {
+    let id = passive_refresh_id(request);
+    let receipt = &detail["receipt"];
+    let expected = &scope["passive"];
+    let ready = &receipt["ready"];
+    detail["schema"] == 1
+        && detail["read_only"] == true
+        && detail["refresh_abi"] == "desktop-registration-refresh-v1"
+        && detail["request_id"] == id
+        && detail["outcome"] == "settled"
+        && detail["configuration"] == scope["configuration"]
+        && receipt["request"] == id
+        && receipt["phase"] == "settled"
+        && receipt["scope"] == expected["scope"]
+        && receipt["original"] == expected["original"]
+        && receipt["scope"]["kind"] == "initial_passive_refresh"
+        && receipt["scope"]["mode"] == "passive"
+        && receipt["scope"]["journal"].as_str().is_some_and(uuid)
+        && receipt["scope"]["passive_binding"]
+            .as_str()
+            .is_some_and(hash)
+        && receipt["scope"]["owner_epoch"].is_null()
+        && receipt["original"]["epoch"] == scope["task"]["service_epoch"]
+        && receipt["scope"]["original_generation"] == scope["task"]["service_generation"]
+        && ready["instance"]["epoch"].as_str().is_some_and(uuid)
+        && ready["instance"]["epoch"] != scope["task"]["service_epoch"]
+        && ready["generation"].is_u64()
+}
+
+fn confirmed_grant(detail: &Value, request: &str, scope: &Value) -> bool {
+    let owner = &detail["current"];
+    detail["accepted"] == true
+        && detail["durable"] == true
+        && detail["request_id"] == request
+        && detail["action"] == "grant"
+        && detail["revision"] == 1
+        && detail["configuration"] == scope["configuration"]
+        && detail["journal"] == scope["grant"]["journal"]
+        && detail["journal"].as_str().is_some_and(uuid)
+        && owner["request_id"] == request
+        && owner["revision"] == 1
+        && owner["state"] == "service"
+        && owner["rearm_required"] == false
+        && owner["identity_current"] == true
+        && owner["configuration"] == scope["configuration"]
+        && owner["owner_epoch"].as_str().is_some_and(uuid)
+        && owner["journal"] == detail["journal"]
+        && detail["outcome"]["state"] == "granted"
+        && detail["outcome"]["owner_epoch"] == owner["owner_epoch"]
+        && detail["connected_at_startup"] == true
+}
+
 fn scope_digest(target: &str, action: Action, scope: &Value) -> Result<String> {
     ensure!(
         scope.is_object() && serde_json::to_vec(scope)?.len() <= 8192,
@@ -261,4 +367,29 @@ pub(super) fn dispatch(config: &Config, target: &str, args: &[String]) -> Result
         return receiver::dispatch(config, &words);
     }
     bail!(USAGE)
+}
+
+#[cfg(any(windows, test))]
+fn first_actor(status: &Value, scope: &Value) -> bool {
+    let life = &status["lifecycle"];
+    let owner = &status["desktop_ownership"];
+    life["mode"] == "passive"
+        && life["effective_mode"] == "passive"
+        && life["ipc_ready"] == true
+        && life["configuration"] == scope["configuration"]
+        && life["epoch"].as_str().is_some_and(uuid)
+        && life["epoch"] == scope["task"]["service_epoch"]
+        && life["generation"].is_u64()
+        && life["generation"] == scope["task"]["service_generation"]
+        && status["writers_enabled"] == false
+        && status["executable_upgrade"].is_null()
+        && owner["configuration"] == scope["configuration"]
+        && owner["revision"] == 0
+        && owner["journal"].as_str().is_some_and(uuid)
+        && owner["journal"] == scope["grant"]["journal"]
+        && owner["state"] == "passive"
+        && owner["rearm_required"] == false
+        && owner["identity_current"] == false
+        && owner["request_id"].is_null()
+        && owner["owner_epoch"].is_null()
 }
