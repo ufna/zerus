@@ -128,6 +128,11 @@ impl Fixture {
         self.work.as_mut().unwrap().next_point_budget = Some(Duration::from_secs(2));
     }
 
+    // Some tests specifically exercise full physical generation rotation.
+    fn force_clone(&mut self) {
+        self.work.as_mut().unwrap().next_point_budget = Some(Duration::ZERO);
+    }
+
     fn check_idle_membership(&mut self) {
         let step = repair::background_for(&self.state, store::Index::Certified, &mut self.work).unwrap();
         assert!(step.continuing && !step.complete && step.published_cut.is_none());
@@ -667,6 +672,7 @@ fn watch_can_publish_one_complete_generation_behind_and_then_catch_up() {
     fixture.write_gate("armed", "");
     let mut stream = fixture.stream("final");
     fixture.held("final", &mut stream);
+    fixture.force_clone();
     let added = fixture.add(2);
     fixture.publish(generation);
     fixture.write_gate("final-release", "");
@@ -693,6 +699,7 @@ fn an_ordinary_read_retains_one_generation_and_refuses_more_than_three_steps_beh
         let cut = reader.admit(None).unwrap();
         let first = reader.cut_page(&cut, None, 1).unwrap();
         for i in 0..advances {
+            fixture.force_clone();
             fixture.add(10 + i);
             (generation, _) = fixture.publish(generation);
         }
@@ -732,6 +739,7 @@ fn ordinary_listing_publishes_the_admitted_generation_after_three_rebuilds() {
         std::thread::sleep(Duration::from_millis(5));
     }
     for i in 0..3 {
+        fixture.force_clone();
         fixture.add(10 + i);
         (generation, _) = fixture.publish(generation);
     }
@@ -772,10 +780,12 @@ fn retired_and_retained_continuations_restart_with_a_certified_replacement() {
         fixture.add(ROWS);
         let (second, _) = fixture.publish(first);
         if retire {
+            fixture.force_clone();
             fixture.add(ROWS + 1);
             let (third, _) = fixture.publish(second);
             // Collection runs at the start of a worker batch and retains
             // the active generation and its immediate predecessor.
+            fixture.force_clone();
             fixture.add(ROWS + 2);
             fixture.publish(third);
         }
@@ -831,6 +841,155 @@ fn cold_watch_paths_do_not_invalidate_the_first_published_roster() {
     assert!(step.complete && step.published_cut.is_none());
     assert_eq!(step.cloned_rows, 0);
     assert_eq!(repair::directories_at(&Directory::open(&fixture.state).unwrap()).unwrap(), before);
+}
+
+#[test]
+fn saved_membership_preserves_sorted_pages_and_invalidates_inflight_watch() {
+    // Includes removing the only row, the first, the middle and the last.
+    for (count, index) in [(1, 0), (7, 0), (7, 3), (7, 6)] {
+        let mut fixture = Fixture::new(count);
+        fixture.publish(0);
+        let before = fixture.reader().active_cut().unwrap().unwrap();
+        let original = fixture.reader().page_limit(None, 128).unwrap().rows;
+        let applied = watch::WatchCut::observe(&fixture.state).unwrap();
+        let walking = WatchWalk::start(&fixture.state, WatchAdmission::Initial).unwrap();
+        let name = string(&original[index].1["record"], "name");
+        fs::remove_file(fixture.binding(name)).unwrap();
+        let deleted = fixture.publish_point(&before);
+        assert!(matches!(applied.saved_change(&fixture.state).unwrap(), watch::SavedChange::Rebuild));
+        let Err(error) = walking.finish(&fixture.state) else { panic!("pre-deletion walk was accepted") };
+        assert!(publication_pending(&error));
+        let old = pages::Cursor::after_cut(&before, "");
+        if index == 3 {
+            // The repair collector can reclaim source tombstones while
+            // the journal and the preceding snapshot are still retained.
+            let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+            assert_eq!(writer.db.execute("DELETE FROM sources WHERE tombstone=1", []).unwrap(), 1);
+        }
+        let reader = fixture.reader();
+        for limit in [1, 3, 10] {
+            let mut cursor = Some(old.clone());
+            let mut rows = Vec::new();
+            while let Some(after) = cursor {
+                let page = reader.page_limit(Some(&after), limit).unwrap();
+                assert!(!page.fresh && !page.rows.is_empty() && page.rows.len() <= limit);
+                rows.extend(page.rows);
+                assert!(rows.len() <= count);
+                cursor = page.next;
+            }
+            assert_eq!(rows, original);
+        }
+        let page = reader.page_limit(None, 128).unwrap();
+        assert!(page.fresh && page.next.is_none());
+        let mut expected = original;
+        expected.remove(index);
+        assert_eq!(page.rows, expected);
+        drop(reader);
+        // Missing history must fail even before a page reaches the deleted key.
+        let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+        let sql = if index == 3 {
+            "DELETE FROM source_changes WHERE revision=?1"
+        } else {
+            "DELETE FROM point_versions WHERE until_revision=?1"
+        };
+        assert_eq!(writer.db.execute(sql, [deleted.high_water]).unwrap(), 1);
+        assert!(fixture.reader().page_limit(Some(&old), 1).is_err());
+    }
+}
+
+#[test]
+fn saved_insert_then_remove_rotates_the_proof_and_counts_both_roster_steps() {
+    let mut fixture = Fixture::new(4);
+    fixture.publish(0);
+    let pinned = pages::Reader::open_unpaged(&fixture.state).unwrap();
+    let before = pinned.admit(None).unwrap();
+    let original = fixture.reader().page_limit(None, 128).unwrap().rows;
+    let writes = fixture.reader().membership_writes().unwrap();
+    let mut cut = before.clone();
+    for i in 0..2 {
+        let name = fixture.add(10 + i);
+        let old = pages::Cursor::after_cut(&cut, "");
+        cut = fixture.publish_point(&cut);
+        let reader = fixture.reader();
+        let prior = reader.page_limit(Some(&old), 128).unwrap();
+        assert!(!prior.fresh && prior.rows == original);
+        let added = reader.page_limit(None, 128).unwrap();
+        assert!(added.fresh && added.rows.len() == original.len() + 1);
+        pinned.verify_end(&before).unwrap();
+        drop(reader);
+        fs::remove_file(fixture.binding(&name)).unwrap();
+        let middle = pages::Cursor::after_cut(&cut, "");
+        cut = fixture.publish_point(&cut);
+        let reader = fixture.reader();
+        assert!(reader.page_limit(Some(&old), 1).is_err());
+        assert_eq!(reader.page_limit(Some(&middle), 128).unwrap().rows, added.rows);
+        assert_eq!(reader.page_limit(None, 128).unwrap().rows, original);
+        assert_eq!(reader.membership_writes().unwrap(), writes + 2 * (i as i64 + 1));
+    }
+    assert!(publication_pending(&pinned.verify_end(&before).unwrap_err()));
+}
+
+#[test]
+fn ambiguous_saved_edits_and_canonical_publications_use_ordinary_repair() {
+    for case in ["reused", "starting", "canonical", "paired"] {
+        let mut fixture = Fixture::new(2);
+        let (generation, _) = fixture.publish(0);
+        let existing = fixture.binding(fixture.names.first().unwrap());
+        let name = fixture.add(5);
+        let path = fixture.binding(&name);
+        let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        match case {
+            "reused" => {
+                let prior: Value = serde_json::from_slice(&fs::read(existing).unwrap()).unwrap();
+                row["conversation_id"] = prior["conversation_id"].clone();
+                storage::atomic(&path, &row.to_string()).unwrap();
+            }
+            "starting" => {
+                row["starting"] = json!(true);
+                storage::atomic(&path, &row.to_string()).unwrap();
+            }
+            "canonical" => {
+                write_at(&fixture.state, &path, &row, |publication| {
+                    assert!(publication.is_some());
+                    storage::atomic_observed(&path, &row.to_string(), publication)
+                }).unwrap();
+            }
+            _ => fs::remove_file(existing).unwrap(),
+        }
+        fixture.stage_next_point();
+        let stats = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(matches!(stats.started, Some(accounting::Started::Clone(_))), "{case}: {stats:?}");
+        assert!(stats.published_cut.is_none_or(|cut| cut.generation > generation));
+    }
+}
+
+#[test]
+fn recreating_a_binding_during_removal_cannot_publish_its_absence() {
+    let mut fixture = Fixture::new(4);
+    fixture.publish(0);
+    let name = fixture.names.first().unwrap().clone();
+    let path = fixture.binding(&name);
+    let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    row["prompt"] = json!("Back before commit");
+    fs::remove_file(&path).unwrap();
+    fixture.stage_next_point();
+    fixture.work.as_mut().unwrap().before_point_commit = Some(Box::new(move || {
+        storage::atomic(&path, &row.to_string()).map_err(anyhow::Error::msg)?;
+        Ok(())
+    }));
+    let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert!(fixture.work.as_ref().unwrap().before_point_commit.is_none());
+    if !step.complete {
+        fixture.publish(0);
+    }
+    let reader = fixture.reader();
+    let page = reader.page_limit(None, 128).unwrap();
+    assert!(page.fresh && page.rows.len() == 4);
+    assert!(page.rows.iter().any(|(_, seed)| seed["record"]["name"] == name
+        && seed["record"]["prompt"] == "Back before commit"));
+    assert_eq!(reader.membership_writes().unwrap(), 0);
+    assert_eq!(reader.db.query_row("SELECT count(*) FROM source_changes WHERE tombstone=1", [],
+        |row| row.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[test]
@@ -1157,11 +1316,12 @@ fn idle_membership_yields_the_gate_and_rechecks_inotify_before_accepting_the_res
 #[test]
 fn a_deletion_supersedes_a_successful_idle_membership_check() {
     let mut fixture = Fixture::new(4);
-    let (generation, _) = fixture.publish(0);
+    fixture.publish(0);
+    let cut = fixture.reader().active_cut().unwrap().unwrap();
     fs::write(fixture.state.join("unrelated-cache"), b"cache").unwrap();
     fixture.check_idle_membership();
     fixture.remove_first_source();
-    let (after, _) = fixture.publish(generation);
+    let after = fixture.publish_point(&cut).generation;
     let reader = fixture.reader();
     let count: i64 = reader.db.query_row(
         "SELECT count(*) FROM snapshots WHERE generation=?1",
@@ -1223,21 +1383,27 @@ fn a_full_native_page_can_continue_once_and_never_admits_a_partial_burst() {
         fixture.stage_next_point();
         let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
         assert!(!step.continuing && step.entries <= 256);
-        if case == "last_page" {
+        if case == "still_full" {
+            let generation = step.published_cut.map(|c| c.generation)
+                .unwrap_or_else(|| fixture.publish(cut.generation).0);
+            assert!(generation > cut.generation);
+        } else {
+            // The final drain observed exactly one changed key. An
+            // intervening deletion supersedes the earlier prompt edit.
             assert_eq!(step.cloned_rows, 0);
             let after = step.published_cut.unwrap();
             assert_eq!(after.generation, cut.generation);
             assert_eq!(after.high_water, cut.high_water + 1);
-            assert!(fixture.reader().covers(&after));
-        } else {
-            let generation = step.published_cut.map(|c| c.generation)
-                .unwrap_or_else(|| fixture.publish(cut.generation).0);
-            assert!(generation > cut.generation);
+            let reader = fixture.reader();
+            assert!(reader.covers(&after));
             if case == "delete" {
-                let reader = fixture.reader();
-                let count: i64 = reader.db.query_row("SELECT count(*) FROM snapshots WHERE generation=?1",
-                    [generation], |row| row.get(0)).unwrap();
-                assert_eq!(count, 3);
+                let page = reader.page_limit(None, 128).unwrap();
+                assert!(page.fresh && page.rows.len() == 3);
+                assert!(page.rows.iter().all(|(_, v)| v["record"]["name"] != name));
+                let prior = pages::Cursor::after_cut(&cut, "");
+                let old = reader.page_limit(Some(&prior), 128).unwrap();
+                assert_eq!(old.rows.len(), 4);
+                assert!(old.rows.iter().all(|(_, v)| v["record"]["prompt"] != "First page"));
             }
         }
     }
@@ -2298,6 +2464,7 @@ fn cold_queue_reconciles_changes_on_both_sides_of_the_cursor() {
 fn wal_pressure_preserves_a_partial_clone_and_queued_events() {
     let mut fixture = Fixture::new(ROWS);
     let (generation, revision) = fixture.publish(0);
+    fixture.force_clone();
     fixture.add(ROWS);
     let index = store::Index::Certified;
     await_writer_release(&fixture.state);

@@ -108,10 +108,11 @@ impl Store {
         let after = cursor.map_or("", |c| c.after.as_str());
         // Exclude the addition before LIMIT and in the continuation probe.
         // Even a one-row page must advance when the next key is new.
-        let (versions, skip) = match &previous {
-            Some(point::Predecessor::Added(source)) => (&[][..], source.as_str()),
-            Some(point::Predecessor::Replaced(rows)) => (rows.as_slice(), ""),
-            None => (&[][..], ""),
+        let (versions, skip, removed) = match &previous {
+            Some(point::Predecessor::Added(source)) => (&[][..], source.as_str(), None),
+            Some(point::Predecessor::Replaced(rows)) => (rows.as_slice(), "", None),
+            Some(point::Predecessor::Removed(row)) => (&[][..], "", Some(row)),
+            None => (&[][..], "", None),
         };
         let mut statement = self.db.prepare_cached(
             "SELECT substr(source,1,257),CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END,
@@ -122,15 +123,27 @@ impl Store {
         let mut rows = Vec::new();
         let mut bytes = 0;
         let until = Instant::now() + Duration::from_millis(250);
-        while let Some(row) = query.next()? {
+        // Merge one retained deletion into the indexed stream without
+        // sorting or materializing a page of potentially large seeds.
+        let mut pending = removed.filter(|v| v.source.as_str() > after);
+        let mut current = query.next()?;
+        while rows.len() < limit {
             anyhow::ensure!(
                 Instant::now() < until,
                 "Display page verification timed out"
             );
-            let source = row.get_ref(0)?.as_str()?;
-            let (seed, stamp) = match versions.iter().find(|v| v.source == source) {
-                Some(previous) => (previous.seed.as_str(), previous.stamp.as_str()),
-                _ => (row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?),
+            let next = match current { Some(row) => Some(row.get_ref(0)?.as_str()?), None => None };
+            let prior = pending.filter(|v| next.is_none_or(|key| v.source.as_str() < key));
+            let (source, seed, stamp) = if let Some(v) = prior {
+                pending = None;
+                (v.source.as_str(), v.seed.as_str(), v.stamp.as_str())
+            } else if let (Some(row), Some(key)) = (current, next) {
+                match versions.iter().find(|v| v.source == key) {
+                    Some(v) => (key, v.seed.as_str(), v.stamp.as_str()),
+                    None => (key, row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?),
+                }
+            } else {
+                break;
             };
             anyhow::ensure!(
                 source.len() <= 256 && seed.len() <= model::SEED_BYTES && stamp.len() <= 1024,
@@ -159,13 +172,16 @@ impl Store {
                 fresh &= self.source_stamp(&key).ok().flatten().as_deref() == Some(stamp);
             }
             rows.push((key.0, value));
+            if prior.is_none() {
+                current = query.next()?;
+            }
         }
         anyhow::ensure!(
             rows.len() <= limit && bytes <= BYTES,
             "Display page exceeds its bound"
         );
         let last = rows.last().map(|r| r.0.as_str()).unwrap_or(after);
-        let more: bool = self.db.query_row(
+        let more = removed.is_some_and(|row| row.source.as_str() > last) || self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM snapshots WHERE generation=?1 AND source>?2 AND source<>?3)",
             params![generation, last, skip],
             |r| r.get(0),
@@ -366,11 +382,11 @@ impl Reader {
         #[cfg(test)]
         pause_reader(&self.0.root.path, "closed");
         let current = Store::read_index(&self.0.root.path, self.0.index)?;
-        // Every launch inserted in place consumes one of the three allowed
+        // Each in-place membership edit consumes one of the three allowed
         // roster advances, just as a new physical generation would.
-        let additions = current.membership_writes()?.checked_sub(self.0.membership_writes()?);
+        let edits = current.membership_writes()?.checked_sub(self.0.membership_writes()?);
         let cut = current.ready_certified_cut(None, None, None)?;
-        if !matches!((additions, cut), (Some(n @ 0..=3), Some(cut)) if cut.follows_within(original, 3 - n))
+        if !matches!((edits, cut), (Some(n @ 0..=3), Some(cut)) if cut.follows_within(original, 3 - n))
         {
             return Err(PublicationPending::Listing(
                 "Session listing changed before publication; no complete body returned",

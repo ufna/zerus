@@ -30,7 +30,7 @@ def sample(state, expected):
             cx.execute("BEGIN")
             row = cx.execute(
                 "SELECT m.generation,m.revision,g.dirs FROM meta m JOIN generations g "
-                "ON m.generation=g.generation WHERE m.id=1 AND m.ready=1 AND g.complete=1"
+                "ON m.generation=g.generation WHERE m.id=1 AND m.ready=1 AND g.complete=1 AND m.revision=g.high_water"
             ).fetchone()
             if not row:
                 return False, None
@@ -51,7 +51,53 @@ def sample(state, expected):
         raise
 
 
-def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle, quiet_after):
+def watch_membership(fixture, cli, env, timeout, saved, first_id, pairs):
+    """Measure consecutive edits separately from worker-only readiness."""
+    watch = scale["Watch"](cli, env, fixture.root, timeout, private_log=True)
+    try:
+        initial = watch.first_catalog()
+        if (initial["rows"] != saved or initial["unique_keys"] != saved
+                or len(initial["cursors"]) != 1 or initial["listing_failures"]):
+            raise RuntimeError("Incomplete initial Watch roster")
+        cursor, = initial["cursors"]
+        previous = watch.listing_counters("initial")
+        timings = []
+        for i in range(2 * pairs):
+            start = time.monotonic()
+            if i % 2 == 0:
+                record, path = fixture.saved(first_id + i // 2)
+                key = "run:" + record["run_id"]
+                expected = ([key], [])
+            else:
+                path.unlink()
+                expected = ([], [key])
+            while True:
+                frame = watch.next(start + timeout)
+                if frame and frame.get("topic") == "catalog":
+                    break
+            ms = round(1000 * (time.monotonic() - start))
+            cursor += 1
+            if (frame["t"] != "delta" or frame["cursor"] != cursor or watch.listing_failures
+                    or ([row["key"] for row in frame["upsert"]],
+                        [row["key"] for row in frame["remove"]]) != expected):
+                raise RuntimeError(f"Unexpected Watch membership transition at edit {i}")
+            current = watch.listing_counters(f"edit-{i}")
+            walks = current["counts"]["full_walks"] - previous["counts"]["full_walks"]
+            timing = dict(edit="add" if i % 2 == 0 else "remove", delta_ms=ms, walks=walks)
+            walk = current["walk"]
+            if walks == 1 and walk["accepted"] and 0 < walk["queued_us"] <= walk["start_us"] <= walk["finish_us"]:
+                timing.update(cause=walk["cause"],
+                              queue_ms=round((walk["start_us"] - walk["queued_us"]) / 1000),
+                              walk_ms=round((walk["finish_us"] - walk["start_us"]) / 1000))
+            timings.append(timing)
+            previous = current
+        watch.close()
+        return timings
+    finally:
+        watch.stop()
+
+
+def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle, quiet_after, watch_pairs):
     fixture = ListingIndex()
     fixture.setUp(root=root)
     state = fixture.state
@@ -135,16 +181,28 @@ def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle, qu
             prior = current
         after = counts()
         fence.wait(timeout=timeout + 30)
+        cpu = process_cpu(worker)
         addition = fixture.saved(saved + rounds)[1]
         expected.add(addition.name)
         final = wait()
+        final["worker_cpu_ms"] = round(1000 * (process_cpu(worker) - cpu))
+        time.sleep(.25)
+        added = counts()
+        final["work"] = scale["counter_delta"](after, added)
         # A current directory witness must also exclude a deleted source,
         # even if its creation and removal callbacks arrive together.
+        cpu = process_cpu(worker)
         addition.unlink()
         expected.remove(addition.name)
         removed = wait()
-        return dict(initial=initial, samples=samples, work=scale["counter_delta"](before, after),
-                    final_addition=final, final_deletion=removed)
+        removed["worker_cpu_ms"] = round(1000 * (process_cpu(worker) - cpu))
+        time.sleep(.25)
+        removed["work"] = scale["counter_delta"](added, counts())
+        result = dict(initial=initial, samples=samples, work=scale["counter_delta"](before, after),
+                      final_addition=final, final_deletion=removed)
+        if watch_pairs:
+            result["watch"] = watch_membership(fixture, cli, env, timeout, saved, saved + rounds + 1, watch_pairs)
+        return result
 
 
 def check_stable(result):
@@ -169,10 +227,18 @@ def main():
                         help="Also require each presence command to preserve the binding root stamp")
     parser.add_argument("--require-stable", action="store_true",
                         help="Fail if the candidate rebuilds or loses readiness during heartbeats")
+    parser.add_argument("--require-point-edits", action="store_true",
+                        help="Require a single ready revision without copies for each isolated edit")
+    parser.add_argument("--watch-pairs", type=int, default=0,
+                        help="After worker checks, time up to 10 add/remove pairs through Watch")
     parser.add_argument("--rounds", type=int, default=14, help="Heartbeat count, or zero for startup only")
     parser.add_argument("--overlap", action="store_true",
                         help="add a binding 240 ms after each Mac marker or isolated presence write")
     args = parser.parse_args()
+    if not 0 <= args.watch_pairs <= 10 or (args.watch_pairs and (args.overlap or not args.rounds)):
+        parser.error("--watch-pairs requires 0–10 pairs and non-overlapping heartbeat rounds")
+    if args.require_point_edits and not args.require_stable:
+        parser.error("--require-point-edits needs --require-stable")
     if args.require_isolated and not (args.presence_command and args.require_stable):
         parser.error("--require-isolated needs --presence-command and --require-stable")
     if not 1 <= args.saved <= 100000:
@@ -194,7 +260,7 @@ def main():
         try:
             with tempfile.TemporaryDirectory(prefix="zmb-") as root:
                 return trial(Path(root).resolve(), cli.resolve(strict=True), args.rounds, args.overlap,
-                             fence, args.saved, args.presence_command, args.settle, args.quiet_after)
+                             fence, args.saved, args.presence_command, args.settle, args.quiet_after, args.watch_pairs)
         except threading.BrokenBarrierError:
             raise
         except Exception as error:
@@ -210,6 +276,15 @@ def main():
     print(json.dumps({key: task.result() for key, task in results.items()}), flush=True)
     if args.require_stable:
         check_stable(results["candidate"].result())
+    if args.require_point_edits:
+        result = results["candidate"].result()
+        generation, revision = result["initial"]["cut"]
+        for key in ("final_addition", "final_deletion"):
+            sample = result[key]
+            revision += 1
+            if (sample["saw_unready"] or tuple(sample["cut"]) != (generation, revision)
+                    or any(sample["work"].values())):
+                raise RuntimeError(f"{key} did not publish one isolated revision: {sample}")
     if args.require_isolated and any(s["root_changed"] for s in results["candidate"].result()["samples"]):
         raise RuntimeError("Presence changed the session directory stamp")
 

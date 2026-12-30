@@ -96,7 +96,7 @@ pub(super) fn verify_active_rows(store: &Store, cut: &Cut) -> anyhow::Result<()>
 /// its current file. The caller still has to fence the native feed at commit.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn verify_base(
-    store: &Store, base: i64, cut: &Cut, rewritten: &std::collections::BTreeMap<&str, &str>, until: Instant,
+    store: &Store, base: i64, cut: &Cut, rewritten: &std::collections::BTreeMap<&str, Option<&str>>, until: Instant,
 ) -> anyhow::Result<bool> {
     let mut statement = store.db.prepare(
         "WITH latest AS (
@@ -119,8 +119,8 @@ fn verify_base(
         let record = &Seed::decode(&key, &seed)?["record"];
         // For a repeated saved or live key the prior commit independently witnessed
         // the exact old source and stamp. Require its observed successor.
-        let expected = rewritten.get(key.0.as_str()).copied().unwrap_or(&stamp);
-        if store.source_stamp(&key)?.as_deref() != Some(expected)
+        let expected = rewritten.get(key.0.as_str()).copied().unwrap_or(Some(&stamp));
+        if store.source_stamp(&key)?.as_deref() != expected
             || !(repair::saved_prompt_eligible(&key, record) || repair::live_activity_eligible(&key, record))
         {
             return Ok(false);
@@ -129,9 +129,20 @@ fn verify_base(
     Ok(true)
 }
 
+// A tombstone is not a replacement row. Close the prior interval only
+// after proving every latest revision against its current source. Only
+// the resident publisher can attest to the old version of a removed row.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn removal_base(
+    store: &Store, cut: &Cut, rewritten: &std::collections::BTreeMap<&str, Option<&str>>, until: Instant,
+) -> anyhow::Result<bool> {
+    let Some((rows, _)) = active_proof(store, cut)? else { return Ok(false) };
+    verify_base(store, cut.high_water - rows, cut, rewritten, until)
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn reserve_proof(
-    store: &Store, cut: &Cut, bytes: i64, count: i64, rewritten: &std::collections::BTreeMap<&str, &str>, until: Instant,
+    store: &Store, cut: &Cut, bytes: i64, count: i64, rewritten: &std::collections::BTreeMap<&str, Option<&str>>, until: Instant,
 ) -> anyhow::Result<bool> {
     let Some((rows, used)) = active_proof(store, cut)? else { return Ok(false) };
     let fits = |rows, used| rows + count <= PROOF_ROWS && used + bytes <= PROOF_BYTES;
@@ -300,7 +311,7 @@ pub(super) fn retain(
             params![previous.epoch, previous.generation, previous.high_water, previous_slot, overlay],
         )?;
     }
-    if overlay.is_none() {
+    if overlay.is_none_or(|marker| marker.starts_with('-')) {
         store.db.execute(
             "INSERT OR REPLACE INTO point_frontier VALUES(1,?1,?2,?3)",
             params![cut.epoch, cut.generation, cut.high_water],
@@ -376,6 +387,7 @@ pub(super) const ABSENT: &str = "absent";
 pub(super) enum Predecessor {
     Replaced(Vec<Version>),
     Added(String),
+    Removed(Version),
 }
 
 /// Reconstruct every closed interval of the preceding publication. Missing
@@ -399,6 +411,31 @@ pub(super) fn predecessor(
     let source = addition.unwrap_or(&overlay);
     let cut = Cut { epoch: epoch.to_owned(), generation, high_water: old, database: store.object()? };
     anyhow::ensure!(store.matches_certificate(&cut), "Retained display certificate is unavailable");
+    if let Some(source) = overlay.strip_prefix('-') {
+        anyhow::ensure!(count == 1, "Invalid display removal interval");
+        let key = Key(source.to_owned());
+        key.validate()?;
+        // Older readers reject this marker and the absent snapshot. Never
+        // infer a removal from missing data or a damaged retained version.
+        // Match the journal tombstone. The mutable sources table may
+        // already be collecting tombstones for a subsequent rebuild.
+        let (seed, stamp): (String, String) = store.db.query_row(
+            "SELECT v.seed,v.stamp FROM point_versions v
+             JOIN source_changes c ON c.revision=v.until_revision AND c.source=v.source
+             WHERE v.until_revision=?1 AND v.generation=?2 AND v.source=?3 AND v.from_revision BETWEEN 1 AND ?4
+               AND length(CAST(v.seed AS BLOB)) BETWEEN 1 AND 262144
+               AND length(CAST(v.stamp AS BLOB)) BETWEEN 1 AND 1024
+               AND v.bytes=length(CAST(v.seed AS BLOB))+length(CAST(v.stamp AS BLOB))+length(CAST(v.source AS BLOB))+64
+               AND c.tombstone=1 AND c.stamp IS NULL AND c.seed IS NULL
+               AND c.bytes=length(CAST(c.source AS BLOB))+64
+               AND NOT EXISTS(SELECT 1 FROM snapshots WHERE generation=?2 AND source=?3)",
+            params![current, generation, source, old], |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        anyhow::ensure!(store::valid_version(&stamp)
+            && repair::plain_saved(&key, &Seed::decode(&key, &seed)?["record"]),
+            "Invalid retained saved binding");
+        return Ok(Predecessor::Removed(Version { source: key.0, seed, stamp }));
+    }
     let mut statement = store.db.prepare_cached(
         "SELECT v.source,v.seed,v.stamp,v.until_revision,v.from_revision,v.bytes FROM point_versions v
           JOIN snapshots s ON s.generation=v.generation AND s.source=v.source
