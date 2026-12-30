@@ -1,5 +1,6 @@
 import { bundledWorkflows } from "../../../extensions/bundledWorkflows";
-import { For, Show, batch, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, Show, batch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import { inTauri } from "../../../bridge";
 import {
   extensionOption, extensionOptions, optionIds, setExtensionOption, type OptionId,
 } from "../../../extensions/options";
@@ -16,6 +17,7 @@ import { reviewListing } from "../../../extensions/packageImpact";
 import { featureDetails } from "../../../extensions/featureDetails";
 import { activityDisplayNames } from "../../../extensions/inspectorSlots";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
+import { providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
 import { inspectorLabel, metricLabel, packages, validPackageId, type PackagePreview } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
 import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
@@ -24,6 +26,7 @@ import { Icon } from "../../lib/icons";
 import { ExtensionOrder } from "./ExtensionOrder";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { ProviderAdapters, providerRequirements, providerSummary } from "./ProviderAdapters";
+import { LocalProviders, localProviderKey } from "./LocalProviders";
 import { LocalPackages } from "./ExtensionPackages";
 import { ExtensionCatalog, LinkedCatalogPackage } from "./ExtensionCatalog";
 import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
@@ -178,6 +181,9 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
   .filter(id => extensionOptions[id].owner === owner).map(id => names(extensionOptions[id].label));
 
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
+  const desktop = inTauri();
+  onMount(() => { if (desktop) void providerRegistry.refresh(); });
+  const installedProviders = () => desktop ? providerRegistry.inventory()?.providers ?? [] : [];
   const [query, setQuery] = createSignal("");
   const [filter, setFilter] = createSignal<Filter | Secondary>("all");
   const [publisherQuery, setPublisherQuery] = createSignal("");
@@ -212,6 +218,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   // package and a trusted registration can legitimately share the same ID.
   const exactId = createMemo(() => {
     const id = query().trim().toLowerCase();
+    if (installedProviders().some(item => item.id === id)) return id;
     if (!validPackageId(id)) return;
     if (Object.hasOwn(extensions, id) || providerAdapters.some(entry => entry.id === id)
       || extensionCatalog.some(entry => entry.kind === "package" && entry.id === id)
@@ -247,6 +254,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       names(filters.providers), names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
         [key, names(capabilities[key].label), names(capabilities[key].hint)])));
   });
+  const providerFields = createMemo(() => [names(filters.providers), names(trNoop("Local providers")), names(trNoop("Add provider…")),
+    names(trNoop("Workspace pages")), names(trNoop("Session tabs")), "Python .py provider.view/1"]);
+  const providers = createMemo(() => installedProviders().filter(item => exactId()
+    ? item.id === exactId() : matches(item.id, item.name, ...providerFields())));
   const matchPackage = (item: PackagePreview, origin: "installed" | "catalog", extra: string[] = []) => {
     const manifest = item.manifest;
     const registered = reviewListing(item, origin);
@@ -310,16 +321,21 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     ? teamsPreviewState() === "off" : !isRequiredExtension(id) && settingsAvailable() && !extensionConfigured(id);
   const launcherStatus = saveStatus();
   const hidden = createMemo(() => adapters().filter(entry => entry.launcher && !launcherVisible(entry.launcher)));
+  const disabledProviders = createMemo(() => providers().filter(item => !item.enabled));
   const counts = createMemo(() => ({
-    providers: adapters().length,
+    providers: adapters().length + providers().length,
     features: features().length,
     packages: local().length,
     catalog: catalog().length + listings().length + unavailable().length,
-    all: adapters().length + features().length + local().length,
-    disabled: hidden().length + features().filter(disabled).length + local().filter(p => !p.enabled).length,
+    all: adapters().length + providers().length + features().length + local().length,
+    disabled: hidden().length + disabledProviders().length + features().filter(disabled).length + local().filter(p => !p.enabled).length,
   }));
   const showing = (kind: Filter) => filter() === "all" || filter() === kind;
   const visibleAdapters = createMemo(() => showing("providers") ? adapters() : filter() === "disabled" ? hidden() : []);
+  const visibleProviders = () => filter() === "disabled" ? disabledProviders() : providers();
+  const showProviders = () => desktop && (showing("providers") || filter() === "disabled") &&
+    (!!visibleProviders().length || (showing("providers") && !exactId() && matches(...providerFields())) ||
+      (!!providerRegistry.issue() && !providerRegistry.inventory()));
   const toolsMatch = () => words().length > 0 && (localGroup() || activityTools());
   const showPackages = () => showing("packages") ? toolsMatch() || !!local().length || packages.failed() ||
     (filter() === "packages" && !words().length) : filter() === "disabled" && local().some(p => !p.enabled);
@@ -361,13 +377,24 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       row?.scrollIntoView?.({ block: "nearest" });
     });
   }
+  function addedProvider(item: InstalledProvider) {
+    if (!visibleProviders().includes(item)) setQuery("");
+    setExpanded(localProviderKey(item));
+    queueMicrotask(() => {
+      if (!tools.isConnected) return;
+      const row = tools.parentElement?.querySelector<HTMLButtonElement>(`[data-provider-id="${item.id}"] .extension-disclosure`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ block: "nearest" });
+    });
+  }
   // A sidebar search can jump to an item excluded by the current filters.
   createEffect(on(() => props.reveal, destination => {
     if (!destination) return;
     const install = destination.anchor?.startsWith("install-");
     const metric = destination.anchor?.startsWith("wasm-");
     // A website cannot replace an open confirmation or supersede a write.
-    if ((install || metric) && (document.querySelector("dialog[open]") || packages.saving() || repository()?.pending === "write")) return;
+    if ((install || metric) && (document.querySelector("dialog[open]") || packages.saving() || repository()?.pending === "write"
+      || (providerRegistry.pending() && providerRegistry.pending() !== "list"))) return;
     claimReview();
     reset();
     setPublisherQuery("");
@@ -395,6 +422,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       setFilter("wasm");
     }
     if (destination.anchor === "extension-sources") setFilter("sources");
+    if (destination.anchor === "local-providers") setFilter("providers");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setDeveloper(destination.anchor === "catalog-versions" || destination.anchor === "catalog-import" ||
       extensionCatalog.some(item => item.kind === "kit" && destination.anchor === "catalog-" + item.id));
@@ -480,7 +508,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       return;
     }
     const target = root?.querySelector<HTMLElement>(".extension-disclosure, .ec-card, .pc-developers > summary")
-      ?? root?.querySelector<HTMLElement>(".ec-discover, .ec-import > summary, [data-setting=extension-packages] button:enabled");
+      ?? root?.querySelector<HTMLElement>(".ec-discover, .ec-import > summary, .local-providers .btn:enabled, [data-setting=extension-packages] button:enabled");
     target?.focus();
   };
 
@@ -572,7 +600,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       {launcherStatus.error}
       <Show when={catalogMatches()}>
         <div class="ec-matches">
-          <Show when={noMatches() && !showPackages()}>
+          <Show when={noMatches() && !showPackages() && !showProviders()}>
             <span role="status">{tr("No matches in this view.")}</span>
           </Show>
           <button type="button" class="btn small ec-discover" onClick={() => select("catalog")}>
@@ -597,6 +625,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           showDeveloper={(developer() && !words().length) || developerMatch()}
           source={source} listings={listings()} unavailable={unavailable()} />
       </Show>
+      <Show when={showProviders()}>
+        <LocalProviders entries={visibleProviders()} selected={expanded()} select={setExpanded} added={addedProvider} />
+      </Show>
       <Show when={visibleAdapters().length}>
         <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}
           disabled={launcherStatus.disabled()} onChange={(id, on) => launcherStatus.save(() => setLauncherVisible(id, on))} />
@@ -610,7 +641,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <For each={ids()}>{id => <ExtensionSetting id={id} expanded={expanded() === id} select={setExpanded} />}</For>
         </Group></Show>;
       }}</For>
-      <Show when={noMatches() && !metricsMatch() && !showPackages() && !catalogMatches() && !developerMatch() && !importMatch()
+      <Show when={noMatches() && !metricsMatch() && !showPackages() && !showProviders() && !catalogMatches() && !developerMatch() && !importMatch()
         && !(filter() === "catalog" && repository())}>
         <div class="catalog-empty" role="status">{tr("No matching extensions")}
           <button type="button" class="btn small" onClick={() => filter() === "catalog" ? setQuery("") : reset()}>{tr("Clear filters")}</button>

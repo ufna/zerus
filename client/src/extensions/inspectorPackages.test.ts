@@ -64,6 +64,7 @@ it("shares the reader, manages card order across revocation and preserves dorman
     return stop;
   });
   ipc.invoke.mockImplementation(async name => {
+    if (name === "local_provider") return { available: true, providers: [] };
     expect(name).toBe("extension_packages_list");
     return snapshot;
   });
@@ -112,7 +113,7 @@ it("shares the reader, manages card order across revocation and preserves dorman
   const moved = [...builtinPlan.slice(0, -1), progress, "agents", children];
   expect(parts()).toEqual([...moved.slice(0, -1), breakdown, grouped, children]);
   expect(ipc.listen).toHaveBeenCalledOnce();
-  expect(ipc.invoke).toHaveBeenCalledOnce();
+  expect(ipc.invoke.mock.calls).toEqual([["local_provider", { request: { op: "list" } }], ["extension_packages_list"]]);
   await change([b, inactive]);
   expect(sources()[progress]).toEqual(["studio.beta"]);
   expect(sources()[breakdown]).toEqual([]);

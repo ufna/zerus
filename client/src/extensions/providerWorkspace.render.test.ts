@@ -9,7 +9,8 @@ import { Rail } from "../ui/components/Rail";
 import { ProviderPage, ProviderTab } from "../ui/providers/ProviderScreen";
 import type { Session } from "../ui/sessions/types";
 import { setExtensionsPaused } from "./diagnostics";
-import { providerNames, providerWorkspace } from "./providerWorkspace";
+import { providerRegistry } from "./localProviders";
+import { localProviders, providerNames, providerWorkspace } from "./providerWorkspace";
 import { workspacePages, workspaceTabs } from "./workspace";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -41,11 +42,15 @@ beforeAll(async () => {
   expect(requests()).toEqual([]);
   expect(workspacePages.find(p => p.id === "providers")?.visible?.()).toBe(false);
   inDesktop.mockReturnValue(true);
-  ipc.invoke.mockResolvedValueOnce({ providers: [provider, second] });
+  ipc.invoke.mockResolvedValueOnce({ providers: [provider, second] })
+    .mockResolvedValueOnce({ available: false, reason: "operator", providers: [] });
   discover()();
   discover()();
-  await settle();
+  await vi.waitFor(() => expect(localProviders()).toEqual([provider, second]));
   expect(requests()).toEqual([{ op: "list" }]);
+  expect(ipc.invoke.mock.calls.filter(([name]) => name === "local_provider")).toEqual([
+    ["local_provider", { request: { op: "list" } }],
+  ]);
   inDesktop.mockRestore();
   ipc.invoke.mockReset();
 });
@@ -68,6 +73,21 @@ it("admits only bounded lists of distinct publisher-qualified providers", () => 
     ["a".repeat(63) + ".b"], ["a.b", "c.d", "e.f", "g.h", "i.j"]])
     expect(providerNames({ providers })).toEqual([]);
   expect(providerNames({ providers: [provider], path: "other" })).toEqual([]);
+});
+
+it("keeps an external operator's selection separate from installed tools with the same ID", async () => {
+  vi.spyOn(bridge, "inTauri").mockReturnValue(true);
+  const item = { id: provider, name: "Forecast", digest: "a".repeat(64), generation: "5".repeat(32), enabled: true };
+  const operator = { available: false, reason: "operator" };
+  ipc.invoke.mockResolvedValueOnce({ ...operator, providers: [item] }).mockResolvedValueOnce({ ...operator, providers: [] });
+  const snapshot = await providerRegistry.refresh();
+  await providerRegistry.add();
+  await providerRegistry.change("remove", snapshot!.providers[0]);
+  expect(ipc.invoke.mock.calls).toEqual([
+    ["local_provider", { request: { op: "list" } }],
+    ["local_provider", { request: { op: "remove", id: item.id, generation: item.generation } }],
+  ]);
+  expect(localProviders()).toEqual([provider, second]);
 });
 
 it("shows only discovered surfaces, closes on pause or selection change, reads only active group projections in the background", () => {

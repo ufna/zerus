@@ -76,6 +76,12 @@ function channel() {
 }
 
 const operations = new Map<string, ReturnType<typeof channel>>();
+// Late command replies belong to the old channel. Deleting its entry keeps
+// a replacement installation from inheriting either its pin or its outcome.
+export function retireProvider(provider: string) {
+  operations.delete(provider);
+}
+
 export function providerOperations(provider: string) {
   let state = operations.get(provider);
   if (!state) operations.set(provider, state = channel());

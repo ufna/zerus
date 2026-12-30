@@ -68,7 +68,11 @@
   .extension-card .chip { max-width: 100%; height: auto; min-height: 20px; white-space: normal; line-height: 1.35; }
   .extension-summary, .extension-panel { color: var(--z-color-text-2); line-height: 1.45; }
   .extension-control { justify-content: flex-end; padding-inline-end: 12px; }
-  .adapter-list .set-group-head { flex-wrap: wrap; }
+  .adapter-list .set-group-head, .local-providers .set-group-head { flex-wrap: wrap; }
+  .local-providers .set-group-head .extension-actions { margin-inline-start: auto; }
+  .local-providers .set-foot[role=alert] { color: var(--z-color-danger); }
+  .local-provider .extension-panel p { margin: 6px 0; }
+  .local-provider .extension-panel code { user-select: all; white-space: normal; font-size: var(--fs-xs); }
   .adapter-scope { font-size: var(--fs-sm); color: var(--z-color-text-2); }
   .adapter-visibility { display: flex; }
   .extension-status { font-weight: 500; color: var(--z-color-text-3); }

@@ -1,4 +1,73 @@
-# Process provider author kit, trial 1
+# Process provider author kit
+
+## Install a local tool
+
+1. Review [Focus queue](../examples/extensions/focus-queue.py). Save the
+   plain Python file. It keeps its own queue across the workspace page
+   and session tab.
+2. Open **Settings → Extensions → My extensions → Local providers**.
+   Choose **Add provider…** and select the file. Zerus checks the header
+   and syntax, stores a copy and shows it disabled. It never imports
+   the selected code during installation or while listing tools.
+3. Check the ID and SHA-256 against the source you reviewed. Select
+   **Enable…** and confirm in the native dialog. Zerus runs a test page
+   on disposable data before enabling the tool. A failed check leaves it
+   disabled. Only enable code from someone you trust. Local files carry
+   no verified publisher identity.
+4. Choose **Open**, add two entries and move the first one to the end.
+   Reopen **Local providers** from the sidebar after restarting Zerus.
+   The order should persist. A session's **Local providers** tab can
+   open the same tool. It gets an opaque display selection. Conversation
+   contents, machine names and session commands stay outside this API.
+5. **Disable** hides the tool and keeps its data. Enabling again needs a
+   new confirmation. **Remove…** asks before deleting the installed copy
+   and its private data. The original source file stays in place. Editing
+   it never changes the approved copy. There is no in-place update yet.
+
+The desktop supports up to four local tools. It requires Python 3.9 or
+later at `/usr/bin/python3`. On Linux it uses Bubblewrap at
+`/usr/bin/bwrap` with user namespaces. On macOS it uses the standard
+Xcode or Command Line Tools Python framework and `/usr/bin/sandbox-exec`.
+If the isolated test worker cannot start, the manager reports an unavailable
+runtime. There is no unrestricted fallback. Setting
+`ZERUS_PROVIDER_V1_SOCKET` explicitly selects the separate development
+operator for that run. Restart without it to use the installed tools.
+
+### Write a tool
+
+Use the following first line in a UTF-8 `.py` file of at most 65,536 bytes.
+Choose your own ID (two lowercase ASCII letter, digit or hyphen components
+separated by one dot, up to 64 characters total) and a printable name of
+1 to 64 characters. The API version names the display contract and is
+independent of the Zerus build.
+
+```python
+# zerus-provider: {"id":"example.hello","name":"Hello","api":"provider.view/1"}
+API = {"view": 1}
+
+def view(path, event):
+    return {"title": "Hello", "revision": 1,
+            "rows": [{"label": "Location", "value": event["surface"]}],
+            "actions": []}
+```
+
+For forms and buttons declare `command` and `outcome` alongside `view`
+and follow the display methods below. A fresh worker receives a private
+copy of the last checkpoint. The host can keep changes after each valid
+reply, including a view, except during the disposable enable check. Write
+an edit and its receipt together. After a lost reply check the outcome of
+that same request. Never resend the edit. Disabling retires unused offers
+and preserves unresolved commands. The example uses a single atomic file
+replacement and remembers its 256 most recent command receipts.
+
+Only these three callbacks are available. The tool has no session operator
+port, background schedule, remote control or catalog distribution.
+Filesystem and network restrictions, short deadlines and file limits
+reduce accidental damage. They are intended for trusted code. The
+checkpoint limit is 16 MiB across 128 files and directories. Use ordinary
+files and close SQLite connections before returning.
+
+## Source SDK experiments
 
 Use one UTF-8 Python file up to 65,536 bytes, with the Python 3.9 standard
 library only. No imports from Zerus. The process gets a private working

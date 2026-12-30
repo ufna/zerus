@@ -1,5 +1,12 @@
 Session and process providers (hgs guide providers)
 
+For a local tool with a page and a session tab, start with
+examples/extensions/focus-queue.py and docs/provider-sdk.md. Keep its
+first-line JSON header, choose your own id and name, and implement view,
+command and outcome in one Python file. Use provider.view/1. This grants
+no session control. Install in Settings > Extensions > Local providers.
+The person approves execution in a native dialog. Never simulate consent.
+
 The source SDK offers a separate session/1 experiment in
 docs/provider-sessions.md. A trusted Linux operator can approve an exact
 program and fresh launch slots once. The native_step entry point uses

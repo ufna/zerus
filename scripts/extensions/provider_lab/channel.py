@@ -1,4 +1,4 @@
-"""Private, bounded channel for the two trusted lab fixtures. No live operations."""
+"""Private, bounded channel for trusted modules. Only a host can attach a port."""
 
 from hashlib import sha256
 import importlib.util
@@ -14,16 +14,19 @@ import time
 
 if __name__ != "__main__":
     if __package__:
-        from .lab import EFFECTS
+        from .protocol import EFFECTS
     else:
-        from lab import EFFECTS
+        from protocol import EFFECTS
 
 MAX_BYTES = 4096
 VIEW_BYTES = 65536
-DISPLAY_METHODS = ("view", "command", "outcome", "groups")
+DESKTOP_METHODS = ("view", "command", "outcome")
+DISPLAY_METHODS = DESKTOP_METHODS + ("groups",)
 METHODS = DISPLAY_METHODS + ("migrate", "notify")
 MAX_CALLS = 4
 SECONDS = 5
+DESKTOP_FILE_LIMIT = 16 * 1024 * 1024
+DESKTOP_MEMORY_LIMIT = 256 * 1024 * 1024
 
 
 class ProtocolError(Exception):
@@ -80,7 +83,40 @@ def _receive(pipe, deadline=None, limit=MAX_BYTES):
     return msg
 
 
-def _serve():
+def _desktop_limits():
+    """Bound accidental hangs and resource use before importing a trusted guest."""
+    import errno
+    import resource
+    import signal
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (DESKTOP_FILE_LIMIT, DESKTOP_FILE_LIMIT))
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (DESKTOP_MEMORY_LIMIT, DESKTOP_MEMORY_LIMIT))
+        resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+    # Each desktop launch handles one request. A sleeping guest should still
+    # exit if its parent disappears before the normal channel deadline.
+    signals = (signal.SIGALRM, signal.SIGXCPU)
+    for sig in signals:
+        signal.signal(sig, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+    signal.alarm(SECONDS + 1)
+
+    # Refuse to import a module if the staged kit is unexpectedly writable.
+    try:
+        fd = os.open(__file__, os.O_WRONLY)
+    except OSError as error:
+        if error.errno not in (errno.EROFS, errno.EPERM, errno.EACCES):
+            raise
+    else:
+        os.close(fd)
+        raise ProtocolError("writable desktop kit")
+
+
+def _serve(*, desktop=False):
+    if desktop:
+        _desktop_limits()
     if os.name == "posix":
         import fcntl
         # Held until process exit, including if the supervising process dies.
@@ -94,6 +130,8 @@ def _serve():
         while True:
             frame = _receive(pipe)
             token = frame["step"]
+            if desktop and frame.get("method") not in DESKTOP_METHODS:
+                raise ProtocolError("desktop method")
             if "method" in frame:
                 # UI and lifecycle calls run without a host operation port.
                 method = frame["method"]
@@ -123,11 +161,22 @@ def _serve():
             _send(pipe, {"step": token, "done": report})
 
 
-def _command(code, state, isolate, *, read_only=False):
+def _command(code, state, isolate, *, read_only=False, desktop=False):
+    if desktop and (not isolate or read_only):
+        raise ProtocolError("desktop requires isolated private state")
     if not isolate:
         if read_only:
             raise ProtocolError("read-only state requires isolation")
         return [sys.executable, "-ISB", str(code / "channel.py")]
+    if desktop and sys.platform == "darwin":
+        if __package__:
+            from . import mac_worker
+        else:
+            import mac_worker
+        command = mac_worker.command(code, state)
+        if not command:
+            raise ProtocolError("macOS isolation unavailable")
+        return command
     if sys.platform != "linux" or not Path("/usr/bin/bwrap").is_file():
         raise ProtocolError("Linux isolation unavailable")
     multiarch = "usr/lib/x86_64-linux-gnu"
@@ -172,7 +221,8 @@ def _step(pipe, dispatch, effects, *, native=False):
 class Worker:
     """One child per installation. The parent chooses the grant before spawn."""
 
-    def __init__(self, host, root, generation, fixture, isolate, *, state_dir=None, read_only=False):
+    def __init__(self, host, root, generation, fixture, isolate, *, state_dir=None,
+                 read_only=False, desktop=False):
         with fixture.open("rb") as source:
             program = source.read(65537)
         grant = host.active(generation)
@@ -180,6 +230,7 @@ class Worker:
             raise ProtocolError("unapproved fixture")
         self.generation = generation
         self.read_only = read_only
+        self.desktop = desktop
         state = root.resolve() / generation if state_dir is None else state_dir
         state.mkdir(mode=0o700, exist_ok=True)
         if state.is_symlink() or not state.is_dir():
@@ -189,10 +240,17 @@ class Worker:
         with child:
             try:
                 code = Path(self.kit.name).resolve()
+                if desktop:
+                    state = state.resolve(strict=True)
+                    if code == state or state in code.parents or code in state.parents:
+                        raise ProtocolError("desktop state overlaps kit")
                 (code / "fixture.py").write_bytes(program)
                 (code / "channel.py").write_bytes(Path(__file__).read_bytes())
+                command = _command(code, state, isolate, read_only=read_only, desktop=desktop)
+                if desktop:
+                    command.append("--desktop")
                 self.process = subprocess.Popen(
-                    _command(code, state, isolate, read_only=read_only), cwd=state, env={}, close_fds=True,
+                    command, cwd=state, env={}, close_fds=True,
                     stdin=child, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             except BaseException:
@@ -202,7 +260,7 @@ class Worker:
 
     def step(self, host, effects, *, native=False):
         try:
-            if self.read_only or not host.active(self.generation):
+            if self.desktop or self.read_only or not host.active(self.generation):
                 raise ProtocolError("inactive installation")
             return _step(self.pipe, host.connect(self.generation), effects, native=native)
         except BaseException:
@@ -212,7 +270,8 @@ class Worker:
     def invoke(self, host, method, event):
         """One pure protocol round trip. A callback frame is never dispatched."""
         try:
-            if (method not in METHODS or (method == "groups") != self.read_only
+            methods = DESKTOP_METHODS if self.desktop else METHODS
+            if (method not in methods or (method == "groups") != self.read_only
                     or not host.active(self.generation)):
                 raise ProtocolError("inactive or invalid method")
             token = secrets.token_hex(16)
@@ -241,7 +300,9 @@ class Worker:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--desktop"]):
+        raise SystemExit(2)
     try:
-        _serve()
+        _serve(desktop=sys.argv[1:] == ["--desktop"])
     except EOFError:
         pass

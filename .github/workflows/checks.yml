@@ -593,7 +593,9 @@ jobs:
           set -euo pipefail
           test -x "$HGS_TEST_BIN"
           command -v tmux
-          python3 -B -m unittest -v scripts.extensions.provider_lab.test_session_views \
+          python3 -B -m unittest -v scripts.extensions.provider_lab.test_desktop \
+            scripts.extensions.provider_lab.test_mac_worker \
+            scripts.extensions.provider_lab.test_session_views \
             scripts.extensions.provider_lab.test_session_update
           python3 -B tests/test_provider_session_host.py -v
           python3 -B tests/test_provider_workflow.py -v
@@ -1253,6 +1255,21 @@ jobs:
             ~/.cargo/git
           key: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
           restore-keys: client-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Review the local provider runtime on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A runner can select a nonstandard Xcode outside the two
+          # supported framework roots. Report that case explicitly.
+          prefix="$(env -i /usr/bin/python3 -ISB -c 'import sys; print(sys.base_prefix)')"
+          case "$prefix" in
+            /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/*|/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/*)
+              echo "ZERUS_TEST_DESKTOP_PROVIDER=1" >> "$GITHUB_ENV"
+              env -u DEVELOPER_DIR ZERUS_LAB_MAC=1 /usr/bin/python3 -B -m unittest -v \
+                scripts.extensions.provider_lab.test_desktop scripts.extensions.provider_lab.test_mac_worker
+              ;;
+            *) echo "::warning::No supported Apple Python framework selected. Local provider execution remains untested on this runner." ;;
+          esac
       - name: Tauri tests
         timeout-minutes: 40
         run: bash scripts/ci/client-native.sh macos tauri-test

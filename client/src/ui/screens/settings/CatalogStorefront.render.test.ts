@@ -10,8 +10,9 @@ import ru from "../../../i18n.ru.json";
 import { settingsReady } from "../../../store/settings";
 import { ExtensionsSection } from "./Extensions";
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: ipc.invoke }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), providers: vi.fn().mockResolvedValue({ available: true, providers: [] }) }));
+vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: (cmd: string, ...args: unknown[]) =>
+  cmd === "local_provider" ? ipc.providers(...args) : ipc.invoke(cmd, ...args) }));
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: async () => () => {} }));
 
 const host = document.createElement("section");
@@ -44,6 +45,7 @@ async function mount(initial: InstalledPackage[] = []) {
   document.body.append(host);
   dispose = render(() => createComponent(ExtensionsSection, { get reveal() { return reveal(); } }), host);
   await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
+  expect(ipc.providers).toHaveBeenCalledExactlyOnceWith({ request: { op: "list" } });
   host.querySelector<HTMLButtonElement>(".extension-more")!.click();
   host.querySelector<HTMLButtonElement>('[role=option][data-value="developer"]')!.click();
   return next;

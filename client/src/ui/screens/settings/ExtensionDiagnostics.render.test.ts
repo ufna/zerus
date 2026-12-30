@@ -122,7 +122,7 @@ it("labels the pause across manager tabs while preserving switches, filters and 
   await settingsReady;
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   ipc.listen.mockResolvedValue(() => {});
-  ipc.invoke.mockResolvedValue(snapshot);
+  ipc.invoke.mockImplementation(async name => name === "local_provider" ? { available: true, providers: [] } : snapshot);
   document.body.append(host);
   release.push(render(() => createComponent(ExtensionsSection, {}), host));
   const plan = '[data-setting="session.plan"]';
@@ -155,7 +155,7 @@ it("labels the pause across manager tabs while preserving switches, filters and 
   host.querySelector<HTMLButtonElement>('[data-area="manage"]')!.click();
   expect(statuses()).toEqual(["Enabled", "Enabled"]);
   expect(saved()).toEqual(before);
-  expect(ipc.invoke.mock.calls.map(([name]) => name)).toEqual(["extension_packages_list"]);
+  expect(ipc.invoke.mock.calls).toEqual([["local_provider", { request: { op: "list" } }], ["extension_packages_list"]]);
   expect(ipc.listen).toHaveBeenCalledOnce();
 });
 

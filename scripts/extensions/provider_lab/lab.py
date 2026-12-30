@@ -4,25 +4,24 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
-import secrets
 import sqlite3
 from typing import Optional
+
+if __package__:
+    from .protocol import EFFECTS, opaque, valid_id
+else:
+    from protocol import EFFECTS, opaque, valid_id
 
 # Each operation has its own (major, minor), independent of the app release.
 VERSIONS = {key: (1, 0) for key in ("targets", "start", "send", "interrupt")}
 VERSIONS["events"] = VERSIONS["snapshot"] = (1, 1)  # Optional lifecycle observations.
 VERSIONS["receipt"] = (2, 0)  # Requires the complete original request.
-EFFECTS = ("start", "send", "interrupt")
 FIELDS = {
     "targets": (), "snapshot": (), "events": ("after",),
     "start": ("id", "target"), "send": ("id", "session", "text"),
     "interrupt": ("id", "session", "expected"),
 }
 WINDOW, PAGE = 16, 5
-
-
-def opaque():
-    return secrets.token_hex(16)
 
 
 @dataclass(frozen=True)
@@ -50,10 +49,6 @@ def negotiate(requirements):
 
 def refused(reason):
     return {"status": "refused", "reason": reason}
-
-
-def valid_id(value):
-    return isinstance(value, str) and re.fullmatch(r"[a-z0-9.-]{1,64}", value)
 
 
 def valid_request(req):

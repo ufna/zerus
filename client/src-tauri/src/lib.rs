@@ -75,6 +75,8 @@ pub mod lifecycle;
 #[cfg(target_os = "linux")]
 mod linux_accessibility;
 #[cfg(feature = "live")]
+mod local_provider;
+#[cfg(feature = "live")]
 mod login_item;
 #[cfg(target_os = "macos")]
 mod macos_notification_diagnostics;
@@ -1939,6 +1941,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         settings::extension_packages::extension_packages_list,
         settings::resident::extension_resident,
         provider_views::provider_views,
+        local_provider::local_provider,
         settings::wasm_metrics::extension_wasm,
         settings::extension_packages::extension_package_contracts,
         settings::extension_packages::extension_package_preview,

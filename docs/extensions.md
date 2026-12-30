@@ -10,6 +10,11 @@ Use [Executable metrics](executable-extensions.md#use-the-desktop-manager)
 for separately reviewed local WebAssembly files. The two stores have
 separate grants, limits and revisions.
 
+To run a trusted Python tool on this computer, open **My extensions → Local
+providers → Add provider…**. [Install the Focus queue example](provider-sdk.md#install-a-local-tool)
+to try its page, session tab and commands. The desktop asks for trust on
+enable. Adding a local tool gives it no control over agents.
+
 [Create your first package](extension-author.md) with the installed
 `hgs extension` commands. Use `create` for a starter, `dev` for a synthetic
 preview, `validate` to check permissions and compatibility and `submit` for

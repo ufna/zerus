@@ -7,10 +7,10 @@ import time
 
 if __package__:
     from .channel import ProtocolError, UnsupportedMethod
-    from .lab import opaque, valid_id
+    from .protocol import opaque, valid_id
 else:
     from channel import ProtocolError, UnsupportedMethod
-    from lab import opaque, valid_id
+    from protocol import opaque, valid_id
 
 
 MEMBER_PREFIX = "member."
@@ -75,6 +75,19 @@ def _token(key):
     _check(isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key))
 
 
+def validate_status(report):
+    _check(type(report) is dict and set(report) == {"status"} and report["status"] in
+           ("applied", "refused", "stale", "unknown"))
+
+
+def create_tickets(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS view_tickets(
+        token TEXT PRIMARY KEY, activation TEXT, surface TEXT, selection TEXT,
+        digest TEXT, expires INTEGER, status TEXT)""")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS command_in_flight "
+               "ON view_tickets(activation) WHERE status='unknown'")
+
+
 class Views:
     """One serialized gateway. Retain 64 offers and 256 command receipts."""
 
@@ -85,11 +98,7 @@ class Views:
         self.sdk, self.project, self.names = sdk, project, tuple(providers)
         self.resolve_member = resolve_member
         self.db = sdk.host.db
-        self.db.execute("""CREATE TABLE IF NOT EXISTS view_tickets(
-            token TEXT PRIMARY KEY, activation TEXT, surface TEXT, selection TEXT,
-            digest TEXT, expires INTEGER, status TEXT)""")
-        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS command_in_flight "
-                        "ON view_tickets(activation) WHERE status='unknown'")
+        create_tickets(self.db)
 
     def _pending(self, activation):
         return self.sdk.host.row("SELECT surface,selection,token FROM view_tickets WHERE "
@@ -224,8 +233,7 @@ class Views:
         return self._finish(key, report)
 
     def _finish(self, key, report):
-        _check(set(report) == {"status"} and report["status"] in
-               ("applied", "refused", "stale", "unknown"))
+        validate_status(report)
         with self.db:
             if report["status"] != "unknown" and hasattr(self.sdk, "decision"):
                 self.sdk.decision(key, report["status"])

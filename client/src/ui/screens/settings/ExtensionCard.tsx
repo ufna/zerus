@@ -3,8 +3,10 @@ import { tr } from "../../../i18n";
 import { Icon } from "../../lib/icons";
 import "../../styles/extension-card.css";
 
-type Kind = "provider" | "feature" | "package";
-const classes = { provider: "adapter-row", feature: "extension-setting", package: "pkg-installed" };
+type Kind = "provider" | "feature" | "package" | "local-provider";
+const classes = {
+  provider: "adapter-row", feature: "extension-setting", package: "pkg-installed", "local-provider": "local-provider",
+};
 
 // Keep disclosure separate from the primary control. Looking at a card
 // must never toggle a launcher, change a preference or grant a package.
@@ -31,13 +33,15 @@ export function ExtensionCard(props: {
   const title = panel + "-title";
   const summary = panel + "-summary";
   const installed = props.kind === "package";
+  const local = props.kind === "local-provider";
   const kindLabel = () => props.kind === "provider" ? tr("Provider adapter")
-    : installed ? tr("Local package") : tr("Built-in feature");
+    : local ? tr("Local provider") : installed ? tr("Local package") : tr("Built-in feature");
 
   // Installed IDs may coincide with built-ins. Only trusted registrations
   // participate in settings anchors, and the panel ID is always generated.
   return <article class={"extension-card " + classes[props.kind]} data-kind={props.kind} data-expanded={open()}
-    data-setting={installed ? undefined : props.id} data-package-id={installed ? props.id : undefined}
+    data-setting={installed || local ? undefined : props.id} data-package-id={installed ? props.id : undefined}
+    data-provider-id={local ? props.id : undefined}
     tabindex={installed ? -1 : undefined} aria-label={installed ? props.id : props.title}>
     <div class="extension-card-head">
       <button type="button" class="extension-disclosure" classList={{ "adapter-toggle": props.kind === "provider" }}
@@ -63,7 +67,7 @@ export function ExtensionCard(props: {
         <div class="extension-identity">
           <span>{kindLabel()}</span>
           <Show when={props.location}><span class="extension-location">{props.location}</span></Show>
-          <Show when={props.title !== props.id}><code dir="ltr">{props.id}</code></Show>
+          <Show when={!local && props.title !== props.id}><code dir="ltr">{props.id}</code></Show>
         </div>
         {props.children}
       </Show>
