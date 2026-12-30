@@ -317,6 +317,22 @@ Neither a real roster migration, external acceptance of native tasks,
 an automatic change of scheduler nor transfer of running attempts is
 established by this test.
 
+## Replacing a worker on a running task
+
+The [replacement exercise](../examples/team-handover/replacement.md) starts
+a real Tasks attempt in a private team. Kill the selector controller after it
+records the choice. Recover the exact command, apply it through the Teams
+CLI writer and check its receipt again after reopening the store. Start the
+replacement and process two identical reports in order, old worker first.
+Only the replacement's report may advance the task. Reclaim a separate
+review, record the owner's decision and require a single handout of the hard
+dependent task. Verify both tasks reach Done.
+
+The calculators and reviewer use three separate session grants. The test
+models the original team members, caller and integration records. It delays
+collection of the first answer. A real failure of a team member, migration
+of a live roster and continuous external scheduling remain separate tests.
+
 ## Independent provider test
 
 1. Freeze CLI and desktop hashes per computer. Give a separate author only

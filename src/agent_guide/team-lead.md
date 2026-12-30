@@ -5,7 +5,7 @@ Team lead (hgs guide team-lead)
 
   hgs team queue  ranked tasks
   hgs team status  members, revision, limits
-  hgs guide team-choices  ask the owner
+  hgs guide team-choices  ask or replace
 
 JSON on stdin. Refresh status on stale_revision.
 
@@ -55,6 +55,6 @@ Rules
   members, change settings or decide cards.
 - Check project limits.
 
-Member page: hgs guide team.
+See hgs guide team.
 
 A private process namespace blocks reporting.

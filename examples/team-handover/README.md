@@ -1,7 +1,8 @@
 # Hand a reported task to an independent reviewer
 
 For a scheduler that takes pending work and hands back a partial queue,
-see [the queue exercise](queue.md).
+see [the queue exercise](queue.md). To replace the worker on an active task,
+see [the replacement exercise](replacement.md).
 
 This source example lends one review from a paused Teams queue to an
 isolated Python module. It runs one new session and sends it one question.
@@ -53,6 +54,8 @@ python3 -IB -m unittest discover -s examples/team-handover -v
   python3 -B tests/handover_fixture.py --test "$runner"
   "$runner" queue_transfer_tests
   python3 -B tests/queue_handover_fixture.py --test "$runner"
+  "$runner" replacement_tests
+  python3 -B tests/replacement_fixture.py --test "$runner"
 )
 ```
 

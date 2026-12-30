@@ -52,6 +52,15 @@ pub(super) fn references(request: &Request) -> Result<Vec<String>, Problem> {
     if let Some(pause) = value.get("pause").and_then(|v| v.as_str()) {
         refs.push(format!("pause:{pause}"));
     }
+    if let Operation::ReassignAttempt {
+        attempt,
+        from_member,
+        ..
+    } = &request.operation
+    {
+        refs.push(format!("effect:{attempt}"));
+        refs.push(format!("from_member:{from_member}"));
+    }
     if let Operation::RecordLand { qualification } = &request.operation {
         for scope in [&qualification.stage, &qualification.target] {
             refs.push(format!("node:{}", scope.node));
@@ -71,6 +80,12 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
         .map(str::to_owned)
         .map_or_else(|| kind(ctx.op), Ok)?;
     let mut body = match ctx.op {
+        Operation::ReassignAttempt {
+            node,
+            member,
+            from_member,
+            ..
+        } => format!("Selected {member} to replace {from_member} on task #{node}."),
         Operation::ParkQueue { items, program } => {
             let ids = items
                 .iter()

@@ -46,6 +46,7 @@ it("preserves raw text for a different kind or a mismatched task identity", () =
 
 it("distinguishes reserving and returning a review or a queue", () => {
   locale.language = "ru";
+  expect(journalSentence("reassign_attempt")).toBe("Выбран новый исполнитель задачи");
   expect(journalSentence("park_review")).toBe("Задача зарезервирована для внешнего ревью");
   expect(journalSentence("reclaim_review")).toBe("Ревью задачи возвращено команде");
   expect(journalSentence("park_queue")).toBe("Задачи из очереди зарезервированы для внешнего планировщика");
@@ -59,6 +60,8 @@ it("localizes the journal templates without translating notes or implying accept
   const note = "Please check %1 and %3";
   const notes = `#2 (${receipt}) ${note}\n#5 (${transfer}) Ready`;
   const examples = [
+    ["reassign_attempt", "Selected m4 to replace m1 on task #2.",
+      "Для задачи №2 выбран m4 вместо m1."],
     ["park_queue", `Reserved tasks #2, #5 for program ${program}. The team stays paused.`,
       `Задачи #2, #5 зарезервированы для программы ${program}. Команда остаётся на паузе.`],
     ["park_review", `Review of task #2 reserved for program ${program}. The team stays paused.`,

@@ -48,7 +48,7 @@ fn apply(f: &mut Fixture, r: &ops::Request) -> ops::Reply {
     apply_fixture(&mut f.h.store, &person(), r, now()).unwrap()
 }
 
-fn restart(f: &mut Fixture) {
+pub(super) fn restart(f: &mut Fixture) {
     f.h.store.db.take().unwrap().close().unwrap();
     f.h.store = Store::open(&f.config.state).unwrap();
 }
@@ -352,9 +352,14 @@ fn damaged_hold_or_legacy_fence_prevents_resume() {
 #[test]
 #[ignore = "tests/handover_fixture.py supplies an isolated SDK reviewer"]
 fn external_review_round_trip() {
-    use std::io::Read;
     let mut f = Fixture::with_review_probe("codex", true, None, true);
     report_from_cli(&mut f, "Add 19 and 23\nResult 42", false);
+    accept_and_finish(external_review(f), 1);
+    println!("HANDOVER_RETURNED=1");
+}
+
+pub(super) fn external_review(mut f: Fixture) -> Fixture {
+    use std::io::{BufRead, Read};
     let history = f.document().revision();
     let node = f.body.node;
     f.h.run(&person(), Pause).unwrap();
@@ -401,8 +406,9 @@ fn external_review_round_trip() {
     std::io::stdout().flush().unwrap();
     let mut data = String::new();
     std::io::stdin()
+        .lock()
         .take(4097)
-        .read_to_string(&mut data)
+        .read_line(&mut data)
         .unwrap();
     assert!(data.len() <= 4096);
     let mut result: Value = serde_json::from_str(&data).unwrap();
@@ -426,12 +432,19 @@ fn external_review_round_trip() {
         1
     );
     f.h.run(&person(), Resume).unwrap();
+    assert_eq!(f.document().revision(), history);
+    f
+}
+
+pub(super) fn accept_and_finish(mut f: Fixture, submissions: usize) -> Fixture {
+    let node = f.body.node;
+    let history = f.document().revision();
     let decision = request(revision(&f), Accept { node });
     let accepted = apply(&mut f, &decision);
     assert_ne!(f.h.accept_decision(node), 0);
     assert_eq!(accepted, apply(&mut f, &decision));
     assert_eq!(f.document().revision(), history);
-    assert_eq!(f.count(), 1);
+    assert_eq!(f.count(), submissions);
     f.h.run(
         &service(),
         Operation::RecordIntegration {
@@ -451,5 +464,5 @@ fn external_review_round_trip() {
         "done"
     );
     assert_eq!(f.document().revision(), completed);
-    println!("HANDOVER_RETURNED=1");
+    f
 }

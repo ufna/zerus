@@ -337,6 +337,25 @@ impl Fixture {
         lead_only: bool,
         assign_lead: bool,
     ) -> Self {
+        Self::with_task(
+            agent,
+            native_person,
+            review,
+            lead_only,
+            assign_lead,
+            "Implement the fixture change",
+            "Check the fixture behaviour",
+        )
+    }
+    fn with_task(
+        agent: &str,
+        native_person: bool,
+        review: Option<zerus_replica::ReviewOwner>,
+        lead_only: bool,
+        assign_lead: bool,
+        title: &str,
+        description: &str,
+    ) -> Self {
         let h = Harness::empty();
         let config = Config {
             home: h.temp.path().display().to_string(),
@@ -415,8 +434,8 @@ impl Fixture {
                 ProjectStore::open(&f.config.state.join("replica"), "example-project").unwrap();
             let (mut task, _) = tasks
                 .new_named_task(
-                    "Implement the fixture change",
-                    "Check the fixture behaviour",
+                    title,
+                    description,
                     &[],
                     Stage::Todo,
                     Target::Any,
@@ -469,6 +488,14 @@ impl Fixture {
         f
     }
     fn bind(&mut self, member: &str, machine: &str) -> SessionKey {
+        let sample = ops::tests::fixture()
+            .members
+            .into_iter()
+            .find(|m| m.id == member)
+            .unwrap();
+        self.bind_worktree(member, machine, sample.worktree)
+    }
+    fn bind_worktree(&mut self, member: &str, machine: &str, worktree: String) -> SessionKey {
         use sha2::{Digest, Sha256};
         let launch = uuid::Uuid::new_v4().to_string();
         let name = format!("codex/deliver-{member}");
@@ -477,11 +504,6 @@ impl Fixture {
             session: name.clone(),
             session_id: format!("launch_id:{launch}"),
         };
-        let sample = ops::tests::fixture()
-            .members
-            .into_iter()
-            .find(|m| m.id == member)
-            .unwrap();
         self.h
             .run(
                 &ops::tests::service(),
@@ -492,7 +514,7 @@ impl Fixture {
                         session_id: key.session_id.clone(),
                     },
                     account: "fixture".into(),
-                    worktree: sample.worktree,
+                    worktree,
                     ownership_nonce: uuid::Uuid::new_v4().to_string(),
                 },
             )
@@ -1018,6 +1040,7 @@ mod autonomy;
 mod completion_tests;
 mod handover_tests;
 mod queue_transfer_tests;
+mod replacement_tests;
 
 #[test]
 fn restarts_after_reservation_receipt_and_settlement_never_send_again() {

@@ -4678,6 +4678,8 @@
   "Task of a member stopped by its provider returned": "Задача участника, остановленного провайдером, возвращена",
   "Task queue returned to the team": "Очередь задач возвращена команде",
   "Task reassigned": "Задача переназначена",
+  "Replacement selected for the task": "Выбран новый исполнитель задачи",
+  "Selected %1 to replace %2 on task #%3.": "Для задачи №%3 выбран %1 вместо %2.",
   "Task released": "Задача отпущена",
   "Task reserved for external review": "Задача зарезервирована для внешнего ревью",
   "Task returned": "Задача возвращена",

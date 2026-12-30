@@ -593,7 +593,7 @@ fn dispatch(ctx: &mut Context<'_>, config: Option<&crate::config::Config>) -> Re
         Operation::Verdict { .. } => pipeline::verdict(ctx),
         Operation::Accept { .. } => decisions::accept(ctx),
         Operation::Return { .. } => decisions::return_task(ctx),
-        Operation::Reassign { .. } => decisions::reassign(ctx),
+        Operation::Reassign { .. } | Operation::ReassignAttempt { .. } => decisions::reassign(ctx),
         Operation::Cancel { .. } => decisions::cancel(ctx),
         Operation::RecordIntegration { .. } => decisions::integration(ctx),
         Operation::RecordIntegrationConflict { .. } => decisions::conflict(ctx),

@@ -133,6 +133,7 @@ pub fn authority(actor: &Actor, op: &Operation, team: &Team) -> Result<()> {
         | Operation::Release { .. }
         | Operation::Return { .. }
         | Operation::Reassign { .. }
+        | Operation::ReassignAttempt { .. }
         | Operation::Cancel { .. } => person || lead,
     };
     if allowed {
