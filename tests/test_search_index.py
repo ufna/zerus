@@ -434,6 +434,13 @@ class SearchIndex(unittest.TestCase):
         self.fixture()
         self.warm_source()
         report = self.state / "content-search-v1/worker.json"
+        if os.name == "nt":
+            # An elevated Python process may default to Administrators.
+            # Seed the file with the real writer, then simulate stale contents
+            # in place without replacing its verified user ownership.
+            subprocess.run([str(HGS), "__state", "content-search-worker"], env=self.env,
+                           capture_output=True, check=True, timeout=15)
+            self.assertTrue(report.is_file())
         report.write_text(json.dumps(dict(state="running", started=10, error="never publish this")))
         report.chmod(0o600)
         status = self.invoke("--index-status")
