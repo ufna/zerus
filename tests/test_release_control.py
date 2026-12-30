@@ -159,6 +159,20 @@ class Focus(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(focus.execute(dict(cases=['cli:' + RUST], repeat=2, related=False)), 1)
 
+    def test_external_worker_discovers_sibling_fixtures_through_both_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp) / 'tests'
+            tests.mkdir()
+            (tests/'clock_fixture.py').write_text('tick = 1\n')
+            (tests/'test_clock.py').write_text(
+                "import unittest, clock_fixture\nfrom tests import clock_fixture as other\n"
+                "class Clock(unittest.TestCase):\n"
+                "    def test_tick(self): self.assertEqual(clock_fixture.tick, other.tick)\n")
+            result = subprocess.check_output(
+                [sys.executable, '-E', '-S', '-B', str(CI/'release_focus.py'), 'unittest', 'test_clock', 'all'],
+                cwd=tmp, text=True, stderr=subprocess.PIPE, timeout=15)
+            self.assertEqual(json.loads(result), ['test_clock.Clock.test_tick'])
+
     def test_python_loader_requires_actual_unskipped_exact_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

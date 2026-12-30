@@ -141,7 +141,9 @@ def python(names, modules, related, reverse):
 def run_unittest(module, mode, names):
     import unittest
 
-    sys.path.insert(0, str(Path('tests').resolve()))
+    # A worker staged outside the checkout starts with the harness on
+    # sys.path. Fixtures use both bare names and the tests namespace.
+    sys.path[:0] = [str(Path('tests').resolve()), str(Path.cwd())]
     loader = unittest.TestLoader()
     tests = loader.discover('tests', pattern=module + '.py')
     if loader.errors:
