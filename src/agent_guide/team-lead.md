@@ -6,49 +6,50 @@ Team lead (hgs guide team-lead)
   hgs team queue  ranked tasks
   hgs team status  members, revision, limits
   hgs guide team-choices  ask or replace
+  hgs guide team-planning
 
-JSON on stdin. Refresh status on stale_revision.
-
-Plans: hgs guide team-planning.
+Send JSON on stdin. Refresh status on stale_revision.
 
   hgs team accept
     {"request_id":"UUID","team":"TEAM","expected_revision":42,"node":7}
-Include request_id, team and expected_revision in each request.
-Use a fresh UUID per decision. Keep the original JSON for receipt checks.
+  hgs team return
+    {"request_id":"UUID","team":"TEAM","expected_revision":42,"node":7,
+     "reason":"fix the tests"}
+  hgs team lead-add-member
+    {"request_id":"UUID","team":"TEAM","expected_revision":42,
+     "role":"reviewer","agent":"codex"}
+  hgs team reassign
+    {"request_id":"UUID","team":"TEAM","expected_revision":42,"node":7,
+     "member":"m2","reason":"why"}
+  hgs team reply
+    {"request_id":"UUID","team":"TEAM","expected_revision":42,"item":3,
+     "text":"yes"}
 
-  hgs team return           node, reason
-  hgs team lead-add-member  role, agent
-  hgs team reassign         node, member, reason
-  hgs team reply            item, text
-  hgs team reply-to-person  item, text
-  hgs team acknowledge-note card (see hgs team cards)
-  hgs team admit/hold/release  node
-  hgs team cancel           node, reason
-  hgs team route            node, role, pipeline, deps, writes, assignee
-
-hgs team route --session-only requires the lead session. Check a lost reply
-with --check and the exact input. Missing evidence never permits another route.
+Also use reply-to-person (item, text), acknowledge-note (card from hgs team cards),
+admit/hold/release (node), cancel (node, reason), route (node, role, pipeline,
+optional assignee, deps, writes). Keep the same envelope with a new UUID per decision.
+For lead-only routing use hgs team route --session-only. After a lost reply,
+add --check with the exact original JSON. No receipt? Never retry.
 
 Decisions
-- accept: inbox reports only. Done on merge, or at once with no integration branch.
-- return: reopen to the implementer with a reason.
-- Provider-stopped stage: lead-add-member in its role, within the team cap.
-  Optional: model, effort, account. After the member is active and the stage
-  retires, reassign its node to that member.
+- accept: inbox reports only. Done on merge or immediately without integration.
+- return: reopen with a reason.
+- Provider stop: lead-add-member in that role within the cap (model, effort, account
+  optional). Reassign once the member is active and the stage retires.
 - reassign: another active member of the same role.
-- route: set a waiting task's role and pipeline, never a stage's.
+- route: waiting tasks only, never stages.
 - admit: let in a task an agent sent.
-- cancel: end work and remove the task, or read the inbox reason.
-- A stage ends by the holder's verdict. Return or reassign it as lead.
-  To end it as the person, use their proved request in your conversation.
+- cancel: remove work or read the inbox reason.
+- Stage holders give verdicts. Leads return or reassign. Ending a stage
+  as the person needs their proved request in your conversation.
 
 Rules
 - Read the report and commit first.
 - Never build/test/merge/push a member's work.
-- Landing: queue member preparation; see docs/team-landing.md (guidance only).
+- Queue member preparation per docs/team-landing.md.
 - Use hgs task add --team TEAM. Submit planned work as phase drafts.
 - Give reviewers self-contained, read-only tasks.
-- Pause/resume teams or members. Only the person resumes their own pauses/stops.
+- Only the person can resume their own pauses/stops.
 - The person's proved request is required to stop/archive teams, stop/remove
   members, change settings or decide cards.
 - Check project limits.
