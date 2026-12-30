@@ -405,9 +405,16 @@ cargo test --locked --bin hgs -- --ignored --nocapture inspect_retired_reader_wi
 ```
 
 It reads the real profile and scheduler, checks the selected CLI's help
-marker and verifies an automatically removed temporary file in the config
-directory. It exercises journal reservation in memory only. It never writes
-the anchor, reserves a signed request or offers a service transition.
+marker and publishes a temporary file under the same directory sharing
+restrictions as the signed worker. It reads back and removes that file.
+Journal reservation runs in memory only. The test never writes a real
+anchor, reserves a signed request or offers a service transition.
+
+The controller pins the config directory against write and delete sharing.
+A path-based rename can fail when Windows reopens that parent for writing.
+Both the passive refresh and first mode choice publish their anchors through
+the original private file handle. They keep the directory pinned and repeat
+the admission check after flushing the file and before changing its name.
 
 ## Original task and rollback custody
 

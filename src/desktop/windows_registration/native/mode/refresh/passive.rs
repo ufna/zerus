@@ -247,18 +247,33 @@ fn inspect_retired_reader_without_offering_a_transition() -> Result<()> {
         scope,
         consumer,
     )?;
-    let mut scratch = tempfile::NamedTempFile::new_in(&config.dir)?;
-    platform::make_private(scratch.as_file())?;
+    // Keep the receiver's native sharing restrictions across a real
+    // publication. Only the random scratch name belongs to this test.
+    let scratch = tempfile::Builder::new()
+        .suffix(".json")
+        .tempfile_in(&config.dir)?
+        .into_temp_path();
+    let pin = crate::state::repositories::directory::Directory::open(&config.dir)
+        .map_err(anyhow::Error::msg)?;
     ensure!(
-        platform::verify_private_file(scratch.as_file())?,
-        "Unexpected temporary file permissions"
+        anchor_layout_separate(&config, &location),
+        "Unsafe config layout"
     );
-    scratch.write_all(b"{}")?;
-    scratch.as_file().sync_all()?;
-    for _ in 0..6 {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut verify = || {
         fence.check()?;
-        original.check()?;
-    }
+        original.check()
+    };
+    verify()?;
+    publish_anchor(&config, &location, &plan, &id, &scratch, &mut verify)?;
+    let bytes = crate::desktop::handoff::read_private(&scratch, ANCHOR_BYTES)?;
+    ensure!(
+        serde_json::from_slice::<Value>(&bytes)?["request"] == id,
+        "Scratch readback changed"
+    );
+    pin.verify().map_err(anyhow::Error::msg)?;
+    drop(pin);
+    scratch.close()?;
     eprintln!("fences {:?}", start.elapsed());
     Ok(())
 }

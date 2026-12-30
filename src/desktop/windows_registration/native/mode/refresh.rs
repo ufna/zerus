@@ -8,7 +8,7 @@ mod timing;
 use self::timing::Timing;
 
 const ANCHOR_BYTES: usize = 1024;
-fn anchor_path(config: &Config, location: &Location) -> std::path::PathBuf {
+pub(super) fn anchor_path(config: &Config, location: &Location) -> std::path::PathBuf {
     config
         .dir
         .join(format!("windows-refresh-{}.json", location.configuration))
@@ -46,7 +46,7 @@ pub(super) fn lost(
 ) -> Result<Option<String>> {
     Ok(record.refresh_lost(anchor(config, location, plan)?.as_deref()))
 }
-fn write_anchor(
+pub(super) fn write_anchor(
     config: &Config,
     location: &Location,
     plan: &Plan,
@@ -56,20 +56,7 @@ fn write_anchor(
     ensure!(anchor_layout_separate(config, location),
         "Refresh needs the config folder outside the desktop state loss domain; no effect was offered.");
     check()?;
-    let bytes = serde_json::to_vec(&json!({"schema":1,"configuration":location.configuration,
-        "sid":plan.sid,"request":request}))?;
-    let mut file = tempfile::NamedTempFile::new_in(&config.dir)?;
-    platform::make_private(file.as_file())?;
-    ensure!(
-        platform::verify_private_file(file.as_file())?,
-        "Refresh anchor is not private."
-    );
-    file.write_all(&bytes)?;
-    file.as_file().sync_all()?;
-    check()?;
-    platform::persist(file, anchor_path(config, location)).map_err(|e| e.error)?;
-    platform::sync_dir(&config.dir)?;
-    check()
+    publish_anchor(config, location, plan, request, &anchor_path(config, location), check)
 }
 fn plan_for<'a>(mode: Mode, passive: &'a Plan, background: &'a Plan) -> &'a Plan {
     if mode == Mode::Passive {

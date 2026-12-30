@@ -39,6 +39,17 @@ pub(super) fn publish(
     replace: bool,
     observe: Option<&mut dyn FnMut(&File)>,
 ) -> Result<File> {
+    publish_checked(directory, name, bytes, replace, observe, || Ok(()))
+}
+
+pub(super) fn publish_checked(
+    directory: &Directory,
+    name: &str,
+    bytes: &[u8],
+    replace: bool,
+    observe: Option<&mut dyn FnMut(&File)>,
+    before_rename: impl FnOnce() -> Result<()>,
+) -> Result<File> {
     phase!("validate_name");
     // A bounded single native component; never accept a path, stream, device
     // prefix or a Win32 trailing-dot/space alias for the published name.
@@ -68,6 +79,9 @@ pub(super) fn publish(
     if let Some(hook) = BEFORE_RENAME.with(|slot| slot.borrow_mut().take()) {
         hook(directory, name);
     }
+    // Let the owner refuse publication after the data flush and before
+    // committing the name. Recheck a retained target after this callback.
+    before_rename()?;
     if let Some(target) = &target {
         target.verify(directory, name)?;
     }
