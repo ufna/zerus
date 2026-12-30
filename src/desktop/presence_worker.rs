@@ -52,7 +52,14 @@ pub(super) struct Runtime {
 
 impl Runtime {
     pub fn start(location: &Location) -> Result<Self> {
-        Self::spawn(location, INTERVAL, || {
+        Self::start_fenced(location, presence_admission::fence(location)?)
+    }
+
+    pub(super) fn start_fenced(
+        location: &Location,
+        fence: presence_admission::Guard,
+    ) -> Result<Self> {
+        Self::spawn(location, fence, INTERVAL, || {
             let mut sampler = Sampler::new();
             move || sampler.sample()
         })
@@ -60,6 +67,7 @@ impl Runtime {
 
     fn spawn<F: FnMut() -> Sample + 'static>(
         location: &Location,
+        fence: presence_admission::Guard,
         interval: Duration,
         make_sampler: impl FnOnce() -> F + Send + 'static,
     ) -> Result<Self> {
@@ -70,6 +78,7 @@ impl Runtime {
             .to_owned();
         Self::spawn_with(
             location,
+            fence,
             interval,
             make_sampler,
             move |sample| presence::write_sample(&state, sample, presence::now()),
@@ -79,12 +88,12 @@ impl Runtime {
 
     fn spawn_with<F: FnMut() -> Sample + 'static>(
         location: &Location,
+        fence: presence_admission::Guard,
         interval: Duration,
         make_sampler: impl FnOnce() -> F + Send + 'static,
         mut write: impl FnMut(Sample) -> Result<bool> + Send + 'static,
         mut now: impl FnMut() -> Instant + Send + 'static,
     ) -> Result<Self> {
-        let fence = presence_admission::fence(location)?;
         fence.verify(location)?;
         let stop = Arc::new(AtomicBool::new(false));
         let observation = Arc::new(Mutex::new(Observation {
@@ -226,7 +235,8 @@ mod tests {
         let (_temp, location) = fixture();
         let (entered, observed) = mpsc::sync_channel(1);
         let (release, blocked) = mpsc::sync_channel(1);
-        let mut runtime = Runtime::spawn(&location, INTERVAL, move || {
+        let fence = presence_admission::fence(&location).unwrap();
+        let mut runtime = Runtime::spawn(&location, fence, INTERVAL, move || {
             move || {
                 entered.send(()).unwrap();
                 blocked.recv().unwrap();
@@ -257,7 +267,8 @@ mod tests {
     #[test]
     fn worker_publishes_without_actor_polling_then_stops() {
         let (_temp, location) = fixture();
-        let mut runtime = Runtime::spawn(&location, INTERVAL, || {
+        let fence = presence_admission::fence(&location).unwrap();
+        let mut runtime = Runtime::spawn(&location, fence, INTERVAL, || {
             || Sample {
                 idle: Some(Idle {
                     elapsed: Duration::from_secs(7),
@@ -290,7 +301,8 @@ mod tests {
             .unwrap()
             .join("desktop-presence.json");
         std::fs::create_dir(&leaf).unwrap();
-        let mut runtime = Runtime::spawn(&location, INTERVAL, || {
+        let fence = presence_admission::fence(&location).unwrap();
+        let mut runtime = Runtime::spawn(&location, fence, INTERVAL, || {
             || Sample {
                 idle: Some(Idle {
                     elapsed: Duration::ZERO,
@@ -318,8 +330,11 @@ mod tests {
     #[test]
     fn worker_panic_is_an_error_instead_of_a_drained_receipt() {
         let (_temp, location) = fixture();
-        let mut runtime =
-            Runtime::spawn(&location, INTERVAL, || || panic!("fixture sampler failure")).unwrap();
+        let fence = presence_admission::fence(&location).unwrap();
+        let mut runtime = Runtime::spawn(&location, fence, INTERVAL, || {
+            || panic!("fixture sampler failure")
+        })
+        .unwrap();
         let end = Instant::now() + Duration::from_secs(5);
         while !runtime.worker.as_ref().unwrap().is_finished() {
             assert!(Instant::now() < end);
@@ -348,6 +363,7 @@ mod tests {
         let base = Instant::now();
         let mut runtime = Runtime::spawn_with(
             &location,
+            presence_admission::fence(&location).unwrap(),
             Duration::ZERO,
             move || {
                 move || {

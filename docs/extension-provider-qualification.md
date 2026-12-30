@@ -161,8 +161,55 @@ sets SQLite query-only mode. Only the full service migrates and recovers
 the original ledger. A queued task message test verifies exact receipt
 preservation on refusal and recovery as unknown without replay.
 
-Registration, background writers, automatic restart into this mode,
-in-place task conversion and swarm synchronization remain unavailable.
+### Background handover with an independent provider
+
+The same Unix test also replaces a regular `serve --background` process
+with `desktop qualify-background` and restores the regular service.
+Each process must obtain the production presence writer fence. A second
+writer must fail. The middle process runs the sampler and reads local
+fleet packets through the ordinary supervisor. The test waits for packets,
+checks the sender identity and requires the old process to exit before
+starting the next one. Another run kills the reduced process after its
+first local packets and verifies that the original service recovers the
+presence writer without gaining desktop privileges. The fixture disables
+the detached listing indexer. A separate archive catalog refresh can run
+independently when archives exist. This check covers the local watch
+supervisor and presence worker, not every possible helper. The
+temporary profile has private paths, no peers and, on Linux, no display or
+session bus. Failure to acquire the fence or to prove that configuration
+must preserve both the epoch and generation.
+
+Background ownership covers presence and the local fleet reader only.
+It cannot confer authority to approve or execute desktop operations.
+The reduced actor requires an untouched passive desktop ledger, refuses
+prior ownership or revocation and keeps the effect journal revoked. It
+has the same three IPC operations as the passive trial. Never run this
+mode on an installed profile.
+
+Run the combined proof on Linux with Bubblewrap, private tmux support,
+the ordinary CLI and desktop installed, and client dependencies present.
+
+```bash
+ZERUS_TEST_BWRAP=1 bash scripts/extensions/qualify_workflows.sh
+```
+
+In the [combined trial](../tests/test_provider_cutover.py), the ordinary
+CLI exports a private project of 30 queued tasks. Foundry owns the
+[mapping](../examples/foundry/README.md), source history and new execution
+plan. The test compares complete records across export, since reading
+histories can rotate the CLI index. It then freezes the built-in files
+throughout execution. An independent operator uses the stripped CLI for
+all sessions. It swaps the background service during a pending upgrade,
+restores it at the build pause and rolls back the provider. The
+[repository companion](../examples/provider-build/README.md) checks
+authority for a single local result ref. The test checks the original
+records again after removal. Tide continues with a separate store.
+Run both Teams preview settings. Terminals answer by script. No user
+project, untrusted executable, remote Git mutation or existing branch
+update is part of this test.
+
+Registration, automatic restart into this mode, in-place task conversion
+and swarm synchronization remain unavailable.
 The replica handshake reports unavailability. The reduced CLI keeps
 ordinary archive refresh, account evidence, native session checks, data
 packages and compatibility readers. The retired package archive decoder

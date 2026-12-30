@@ -446,6 +446,27 @@ fn reconnect_retires_counts_rejects_old_generations_and_replaces_service_epoch()
 }
 
 #[test]
+fn local_only_watch_ignores_peers_in_metadata() {
+    let fake = Fake::new(json!({
+        "":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![]),meta(json!(["a","b"]))]},{"serve":true}]]}
+    }));
+    let mut runtime = fake.start("epoch");
+    runtime.local_only = true;
+    loop {
+        let event = next(&mut runtime);
+        if matches!(&event.packet, feed::Packet::Watch { frame, .. }
+            if matches!(&frame.body, Body::Snapshot(s) if s.topic == topic::CATALOG_META))
+        {
+            break;
+        }
+    }
+    assert!(runtime.desired.is_empty());
+    assert_eq!(runtime.computers.len(), 1);
+    assert_eq!(runtime.status()["workers"], 1);
+    stop(&mut runtime);
+}
+
+#[test]
 fn local_metadata_admits_aliases_but_peer_metadata_cannot_and_capacity_is_explicit() {
     let fake = Fake::new(json!({
         "":{"runs":[[{"lines":[hello(),snapshot(0,true,vec![]),meta(json!(["peer"]))]},{"serve":true}]]},

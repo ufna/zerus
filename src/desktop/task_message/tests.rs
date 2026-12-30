@@ -190,7 +190,7 @@ fn qualification_leaves_a_queued_original_for_full_service_recovery() -> anyhow:
     };
     let before = snapshot()?;
     let attempted = uuid::Uuid::new_v4().to_string();
-    let error = Store::open_qualification(&location, &attempted, &owner, &handoff)
+    let error = Store::open_qualification(&location, &attempted, &owner, &handoff, false)
         .err()
         .expect("the passive service must refuse a queued task message");
     assert!(

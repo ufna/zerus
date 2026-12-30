@@ -10,6 +10,61 @@ Run the local contract tests from the repository root with
 `python3 -B -m unittest discover -s examples/foundry -v`. The fake operator
 needs no Zerus installation, accounts or network.
 
+## Import a project into a private draft
+
+Run the [migration test](../../tests/test_provider_migration.py) from the
+repository root. It creates a disposable home and project with the installed
+full CLI. The session port and build attestation are scripted. On Linux
+with Bubblewrap, the opt-in below also runs the session operator's real
+schema upgrade and rollback with synthetic owners. Omit
+`ZERUS_LAB_BWRAP=1` to skip that test.
+
+```sh
+ZERUS_LAB_BWRAP=1 HGS_TEST_BIN="$HOME/.local/bin/hgs" python3 -B tests/test_provider_migration.py -v
+```
+
+[import_project.py](import_project.py) runs separately as a trusted offline
+companion. It reads a quiet project with the operator's ordinary CLI access.
+The worker receives no CLI access or additional grant. This trial copies
+one batch and leaves the original Tasks project intact. Do not schedule
+the same work in both products.
+
+Use the exact project ID. Take the UUID and history revision of each row
+from `hgs task list --project ID --stage todo --limit 30 --json`. Supply a
+private JSON array of 30 records in the desired dependency order. A record
+has the form `{"uuid":"…","history_revision":"…","add":7}`. Choose each
+addition from 1 to 9. The mapping explicitly defines the arithmetic work.
+Foundry keeps titles, full prompts, comments, source session targets and
+other exported fields in its private SQLite `source_tasks` table. Each
+job references its source UUID. Workers receive only Foundry's ordinary
+calculation prompts. The source text and routing information remain
+archival data and confer no authority.
+
+In the isolated profile, run
+`python3 -B examples/foundry/import_project.py --hgs "$full" --project "$id" --mapping "$mapping" --output "$new_directory"`.
+Choose a new directory under a private parent. The companion stages
+the checkpoint and its initialization marker together in that parent.
+It publishes them with an exclusive rename on Linux or macOS and refuses
+publication if that operation is unavailable. Even an empty directory
+created during import remains untouched. Concurrent importers check
+the winner against their own source documents and ordered mapping.
+It checks the list again after reading each task by UUID. This detects
+observed changes during export. There is no cross-product lock or ongoing
+synchronization. A matching retry returns `unchanged` and keeps later
+Foundry edits and results. A different source, mapping or existing batch
+requires a separate destination.
+
+The project must contain exactly 30 ordinary To do tasks with no damaged
+records, team or review assignments, execution, cancellations or attachments.
+Each history must fit one page of up to 80 entries including creation and
+comments only. Each serialized task must fit 128 KiB and the mapping file
+must fit 16 KiB. An incomplete or unsupported project fails before publication.
+The draft needs an explicit **Start batch** command. The test edits the
+draft under schema 2 and rolls back to schema 1 with an assignment pending.
+It checks the original documents, the recovered assignment, the completed
+batch and the unchanged source. This does not transfer active executions
+or write results back into Tasks.
+
 ## Run with ordinary sessions
 
 1. Follow the [session operator guide](../../docs/provider-sessions.md) to

@@ -1,6 +1,6 @@
 //! Durable desktop service kernel with explicit service-owned fleet activation.
-// The qualification CLI can only serve a disposable passive profile. It
-// cannot register a service, claim background work or grant writer access.
+// The qualification CLI can serve only a disposable profile. Its optional
+// background owner is limited to local fleet observation and presence.
 #![cfg_attr(not(feature = "bundled-workflows"), allow(dead_code, unused_imports))]
 mod approval_audit;
 #[allow(dead_code)] // Discovery is bound to the original notification factory at cutover.
@@ -245,8 +245,8 @@ pub fn launch_configuration(args: &[String]) -> cli::Result<()> {
 #[cfg(not(feature = "bundled-workflows"))]
 pub fn dispatch(config: &Config, target: &str, args: &[String], dry: bool) -> cli::Result<i32> {
     #[cfg(unix)]
-    if !dry && target.is_empty() && args == ["qualify-passive"] {
-        return qualification::run(config);
+    if !dry && target.is_empty() && (args == ["qualify-passive"] || args == ["qualify-background"]) {
+        return qualification::run(config, args == ["qualify-background"]);
     }
     // This also excludes the offline revoke and frontend fallbacks. Both
     // can open an owned store and advance the installed service's epoch.
@@ -841,7 +841,8 @@ fn serve(
         #[cfg(feature = "bundled-workflows")]
         let store = Store::open_owned(&location, &epoch, &lock).context("open desktop store")?;
         #[cfg(not(feature = "bundled-workflows"))]
-        let store = Store::open_qualification(&location, &epoch, &lock, &lease.handoff)?;
+        let store =
+            Store::open_qualification(&location, &epoch, &lock, &lease.handoff, background_mode)?;
         // A status deadline must not start while startup still owns the actor
         // for migrations/recovery. Publish only once that work has completed.
         #[allow(unused_mut)]
@@ -972,10 +973,21 @@ fn serve(
     let mut task_runtime = task_controls::enabled().then(task_controls::Runtime::default);
     #[cfg(any(windows, all(test, target_os = "linux")))]
     let mut retirement_drained = false;
+    #[cfg(not(feature = "bundled-workflows"))]
+    let mut qualified = None;
     let run_result = (|| -> Result<()> {
+        #[cfg(not(feature = "bundled-workflows"))]
+        if let Some(fence) = lease.presence {
+            qualified = Some(
+                qualification::Background::start(&location, &epoch, wake.clone(), fence)
+                    .context(StartupRefused)?,
+            );
+        }
+        #[cfg(feature = "bundled-workflows")]
         if background_mode {
             background_blocked = !revoke::background_permitted(&location, &store)?;
         }
+        #[cfg(feature = "bundled-workflows")]
         if background_mode && !background_blocked {
             background = Some(
                 background::Runtime::start(
@@ -1017,6 +1029,15 @@ fn serve(
                 let drained = background.as_mut().map_or(Ok(()), |runtime| {
                     runtime.drain(&mut store, Duration::from_millis(10))
                 });
+                #[cfg(not(feature = "bundled-workflows"))]
+                if let Some(runtime) = &mut qualified {
+                    if runtime.drain()? {
+                        qualified = None;
+                    } else {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                }
                 if drained.is_ok() && feed.stop(&mut store).is_ok() {
                     #[cfg(any(windows, all(test, target_os = "linux")))]
                     {
@@ -1074,6 +1095,10 @@ fn serve(
                 }
             }
             let mut full_batch = false;
+            #[cfg(not(feature = "bundled-workflows"))]
+            if let Some(runtime) = &mut qualified {
+                full_batch = runtime.poll();
+            }
             let mut ready = None;
             if let Some(runtime) = background.as_mut().filter(|_| !upgrade.requested()) {
                 let previous = seq;
@@ -1243,6 +1268,10 @@ fn serve(
                         runtime.decorate(&mut value);
                     } else if background_blocked {
                         value["background_start"] = json!({"admitted":false,"code":"explicit_handoff_required","durably_blocked":true});
+                    }
+                    #[cfg(not(feature = "bundled-workflows"))]
+                    if let Some(runtime) = &qualified {
+                        runtime.decorate(&mut value);
                     }
                     lifecycle::decorate_mode(&mut value, background_mode);
                     upgrade.decorate(&mut value);
@@ -2152,6 +2181,10 @@ fn serve(
                 } else if background_blocked {
                     value["background_start"] = json!({"admitted":false,"code":"explicit_handoff_required","durably_blocked":true});
                 }
+                #[cfg(not(feature = "bundled-workflows"))]
+                if let Some(runtime) = &qualified {
+                    runtime.decorate(&mut value);
+                }
                 lifecycle::decorate_mode(&mut value, background_mode);
                 upgrade.decorate(&mut value);
                 fanout.publish(protocol::encode(&frame(&epoch, seq, "heartbeat", value))?.into());
@@ -2196,6 +2229,12 @@ fn serve(
     }
     #[cfg(feature = "bundled-workflows")]
     drop(person_actions);
+    #[cfg(not(feature = "bundled-workflows"))]
+    if let Some(runtime) = &mut qualified {
+        while !runtime.drain()? {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
     let drained = if replaced {
         // Even an unrelated listener/store error during replacement must not
         // turn the normal four-second shutdown wait into abandonment. An

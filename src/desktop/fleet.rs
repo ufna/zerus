@@ -42,6 +42,7 @@ pub struct FleetEvent {
 }
 pub struct Runtime {
     epoch: String,
+    local_only: bool,
     hgs: PathBuf,
     timing: Timing,
     sender: source::Sender,
@@ -84,6 +85,7 @@ impl Runtime {
         );
         Self {
             epoch: epoch.into(),
+            local_only: false,
             hgs: PathBuf::new(),
             timing: Timing::default(),
             sender,
@@ -139,11 +141,40 @@ impl Runtime {
         timing: Timing,
         wake: source::CatalogWake,
     ) -> Result<Self> {
+        Self::start_channel(
+            hgs,
+            epoch,
+            timing,
+            wake,
+            source::channel_with_legacy(spawn, factory),
+            false,
+        )
+    }
+
+    #[cfg(all(unix, not(feature = "bundled-workflows")))]
+    pub(super) fn qualification(epoch: &str, wake: source::CatalogWake) -> Result<Self> {
+        Self::start_channel(
+            crate::self_exec::current()?,
+            epoch,
+            Timing::default(),
+            wake,
+            source::channel(super::qualification::spawn_local),
+            true,
+        )
+    }
+
+    fn start_channel(
+        hgs: PathBuf,
+        epoch: &str,
+        timing: Timing,
+        wake: source::CatalogWake,
+        (mut sender, receiver): (source::Sender, source::Receiver),
+        local_only: bool,
+    ) -> Result<Self> {
         ensure!(
             !epoch.is_empty() && epoch.len() <= 128,
             "invalid fleet epoch"
         );
-        let (mut sender, receiver) = source::channel_with_legacy(spawn, factory);
         sender.set_catalog_wake(wake);
         let local = sender.spawn(&hgs, &ComputerId::local(), timing.clone())?;
         let mut computers = BTreeMap::new();
@@ -162,6 +193,7 @@ impl Runtime {
         );
         Ok(Self {
             epoch: epoch.into(),
+            local_only,
             hgs,
             timing,
             sender,
@@ -339,7 +371,7 @@ impl Runtime {
         }
         // Only the selected local stream may change the configured alias set.
         // Its host/machine_id are observations, never aliases or write authority.
-        if identity.computer.is_local() {
+        if !self.local_only && identity.computer.is_local() {
             let metadata = match &event {
                 source::Event::Frame { frame, .. } => match &frame.body {
                     Body::Snapshot(s) if s.topic == topic::CATALOG_META => s.value.as_ref(),
@@ -697,6 +729,23 @@ impl Runtime {
             && self.computers.values().any(|c| {
                 c.accepting && matches!(c.status, ComputerStatus::Live | ComputerStatus::Polled)
             })
+    }
+
+    pub fn decorate(&self, value: &mut Value) -> &'static str {
+        let status = self.status();
+        let ready = status["transport_ready"] == true;
+        let code = match status["state"].as_str() {
+            Some("drained") => "drained",
+            Some("stopping") => "draining",
+            _ if ready => "running",
+            _ => "starting_or_degraded",
+        };
+        value["upstreams"] = status["computers"].clone();
+        value["background_runtime"] = status.clone();
+        value["components"]["fleet"] = code.into();
+        value["lifecycle"]["background"]["fleet"] = json!({"ready":ready,
+            "code":code,"status":status});
+        code
     }
 
     pub fn status(&self) -> Value {

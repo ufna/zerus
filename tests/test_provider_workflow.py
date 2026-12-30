@@ -74,6 +74,8 @@ class Workflow(unittest.TestCase):
         self.kit = test_pause.REPO / "scripts/extensions/provider_lab"
         with patch.object(sys, "path", [str(test_pause.REPO), str(test_pause.REPO / "examples/provider-build"), *sys.path]):
             import provider_build
+            import repository_authority
+            self.authority = repository_authority
             self.build_error = provider_build.ReviewError
             from scripts.extensions.provider_lab import session_update, session_views
         self.updates = session_update
@@ -91,7 +93,7 @@ class Workflow(unittest.TestCase):
         self.addCleanup(host.close)
         return host
 
-    def snapshot(self):
+    def snapshot(self, *, initial=False):
         state = self.root / "state"
         return {str(p.relative_to(state)): digest(p) for key in ("teams", "replica", "tasks")
                 for p in (state / key).rglob("*") if p.is_file()}
@@ -170,6 +172,9 @@ class Workflow(unittest.TestCase):
         # under an agent. Never ask for a person-only change.
         env.update(HGS_SESSION="codex/fixture", HGS_RUN_ID="run-" + str(uuid.uuid4()))
         test_tasks.agent_record(self.root / "state", env, env["HGS_SESSION"], env["HGS_RUN_ID"])
+        return self.seed_tasks(call, env)
+
+    def seed_tasks(self, call, env):
         record = json.loads(call("task", "add", "--project", "orchard", "--json",
                                  body="Preserve this fixture task"))["task"]
 
@@ -177,6 +182,12 @@ class Workflow(unittest.TestCase):
             return json.loads(call("task", "get", record["ref"]))["task"]
         self.assertEqual(read()["uuid"], record["uuid"])
         return read
+
+    def stage_upgrade(self, batch, v2):
+        self.assertEqual(self.updates.upgrade(batch, v2, digest(v2), schema=2), "pending")
+
+    def restore(self, batch, path):
+        self.assertEqual(self.updates.rollback(batch, digest(path)), "active")
 
     def run_batch(self, preview):
         read_task = self.task_record()
@@ -189,9 +200,10 @@ class Workflow(unittest.TestCase):
             marker = self.root / "state/teams/preview"
             marker.parent.mkdir(exist_ok=True, parents=True)
             marker.write_text("on\n")
-        before = self.snapshot()
+        before = self.snapshot(initial=True)
         fixed = [self.cli, *self.kit.glob("*.py"), test_pause.REPO / "examples/foundry/foundry.py",
-                 test_pause.REPO / "examples/provider-build/provider_build.py"]
+                 test_pause.REPO / "examples/provider-build/provider_build.py",
+                 test_pause.REPO / "examples/provider-build/repository_authority.py"]
         binaries = {p: digest(p) for p in fixed}
         path = test_pause.REPO / "examples/foundry/foundry.py"
         tide = self.install("tide", self.kit/"tide.py", [["codex"], ["codex"]], 4)
@@ -229,7 +241,7 @@ class Workflow(unittest.TestCase):
         v2.write_bytes(path.read_bytes().replace(b'"title": "Foundry"', b'"title": "Foundry 2"'))
         self.assertNotEqual(digest(v2), digest(path))
         prior = batch.generation
-        self.assertEqual(self.updates.upgrade(batch, v2, digest(v2), schema=2), "pending")
+        self.stage_upgrade(batch, v2)
         self.assertEqual(request(crew), {"status": "unavailable"})
         batch.close()
         batch = self.test.Host(self.root/"foundry", cli=self.cli)
@@ -245,7 +257,7 @@ class Workflow(unittest.TestCase):
         fresh = upgraded(dict(self.page, op="view"))
         self.assertEqual(fresh["view"]["title"], "Foundry 2")
         self.drive(batch, lambda r: r["status"] == "build")
-        self.assertEqual(self.updates.rollback(batch, digest(path)), "active")
+        self.restore(batch, path)
         self.assertEqual(upgraded(crew), {"status": "unavailable"})
         restored = self.views([batch]).request
         prior_tabs = self.crew_tabs(restored, batch, batch_group)
@@ -261,7 +273,17 @@ class Workflow(unittest.TestCase):
                                      (pause["ticket"], dict(receipt, artifactSha256="0"*64))):
                 with self.assertRaises(self.build_error):
                     build.verify(ticket, evidence)
-            envelope = dict(generation=batch.generation, package=digest(path), receipt=receipt)
+            # A build proves the artifact. Only the trusted companion can
+            # approve a separate create-only ref in this disposable repository.
+            scope = self.authority.proposal(batch, build, pause["ticket"], receipt)
+            approval = self.authority.approve(batch, build, pause["ticket"], receipt, scope)
+            publication = self.authority.publish(batch, approval, build, pause["ticket"], receipt)
+            self.assertEqual(publication, dict(status="confirmed", head=receipt["head"],
+                                               ref="refs/provider-results/" + receipt["lease"]))
+            self.assertEqual(self.authority.publish(batch, approval, build, pause["ticket"], receipt),
+                             publication)
+            envelope = dict(generation=batch.generation, package=digest(path), receipt=receipt,
+                            publication=publication)
             proof = sha256(json.dumps(envelope, sort_keys=True).encode()).hexdigest()
             with (self.root / "build-proof.json").open("x") as output:
                 json.dump(envelope, output, sort_keys=True)

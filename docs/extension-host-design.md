@@ -163,6 +163,12 @@ A worker that still owns resources delays the full service's revoked
 status even if the visible components have stopped. Active migration
 still requires an explicit owner for every outstanding operation.
 
+The [background handover](extension-provider-qualification.md#background-handover-with-an-independent-provider)
+reuses the presence writer and local fleet supervisor. The reduced actor
+never acquires the desktop effect writer. Task import, workflow state,
+build verification and conditional Git publication belong to the separate
+provider tools. Service replacement cannot grant repository access.
+
 ### Remaining static edges
 
 * The full build still knows the task topic and frames, desktop message and start
