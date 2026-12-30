@@ -218,19 +218,31 @@ fn interleaved_fleet_publication_reserves_proof_and_retries_later_slots() {
             .unwrap();
         targets.push(identity);
     }
+    // Each source has one transcript row and one journal row. A deadline
+    // can interrupt even a visited target between those two records. Resume
+    // its original cursor instead of skipping ahead by progress.targets.
+    fixture.expired_slices.set(1);
     for batch in targets.chunks(8) {
-        let progress = store
-            .step(
-                &fixture.state,
-                batch,
-                &Budget {
-                    files: 128,
-                    ..fixture.budget(128)
-                },
-                &AtomicBool::new(false),
-            )
-            .unwrap();
-        assert_eq!(progress.targets, batch.len(), "{:?}", progress.errors);
+        let mut consumed = 0;
+        for _ in 0..32 {
+            let remaining = &batch[consumed / 2..];
+            let budget = Budget {
+                files: 128,
+                ..fixture.budget(128)
+            };
+            let progress = store
+                .step(&fixture.state, remaining, &budget, &AtomicBool::new(false))
+                .unwrap();
+            assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+            assert!(progress.files <= budget.files && progress.bytes <= budget.bytes);
+            consumed += progress.records;
+            if consumed >= batch.len() * 2 {
+                assert_eq!(progress.targets, remaining.len());
+                break;
+            }
+            assert!(progress.stopped && Instant::now() >= budget.deadline);
+        }
+        assert_eq!(consumed, batch.len() * 2);
     }
     for (files, records, bytes) in [(6, 128, 4 << 20), (32, 1, 4 << 20), (32, 128, 2048)] {
         let mut cursor = None;

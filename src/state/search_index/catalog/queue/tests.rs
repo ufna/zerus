@@ -1,7 +1,7 @@
 use super::*;
 
 fn fixture(archive: bool) -> (tempfile::TempDir, PathBuf, Store) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::platform::user_tempdir();
     let state = temp.path().join("state");
     fs::create_dir(&state).unwrap();
     let conversation = uuid::Uuid::new_v4().to_string();
@@ -693,7 +693,7 @@ fn a_fresh_slice_resumes_a_proof_that_only_exhausted_the_previous_slice() {
 }
 
 fn prepared_archives(count: usize) -> (tempfile::TempDir, PathBuf, Store) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::platform::user_tempdir();
     let state = temp.path().join("state");
     fs::create_dir_all(state.join("archives")).unwrap();
     for n in 0..count {

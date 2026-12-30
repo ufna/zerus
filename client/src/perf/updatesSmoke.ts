@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { updates } from "../store/updates";
-import { page, setPage } from "../store/ui";
+import { counts, page, selectedKey, setPage } from "../store/ui";
 import { applyBatch, catalog } from "../store/catalog";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -21,8 +21,20 @@ function require(ok: boolean, what: string) {
   if (!ok) throw new Error(what);
 }
 
+function statusChip(selector: string) {
+  const button = document.querySelector<HTMLButtonElement>(selector)!;
+  const gap = document.querySelector(".statusbar .grow")!;
+  require(!!button, `missing status chip ${selector}`);
+  require(button.classList.contains("chip-accent"), `${selector} is not an accent chip`);
+  require(!button.querySelector(".zlogo"), `${selector} still has the spinning logo`);
+  require((button.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, `${selector} is not left of the gap`);
+  return button;
+}
+
 async function statusbarSmoke() {
   log("statusbar start");
+  // Let the replay populate the catalog before driving the machine controls.
+  await until(() => catalog.order.some(key => catalog.rows[key]?.tracked), "no tracked sessions in the statusbar replay");
   const batch = (status: string, attempt = 0) => applyBatch({
     upserts: [], removes: [], replaces: [], activity: [],
     computers: [{ computer: "build-02", status, attempt }],
@@ -63,16 +75,10 @@ async function statusbarSmoke() {
   require(!retry(), "Machine retry shows without a connection error");
   log("statusbar calm checks passed");
 
-  const gap = document.querySelector(".statusbar .grow")!;
-  for (const selector of [".status-update", ".status-restart", ".statusbar .warn-chip"]) {
-    const button = document.querySelector<HTMLButtonElement>(selector)!;
-    require(!!button, `missing status chip ${selector}`);
-    require(button.classList.contains("chip-accent"), `${selector} is not an accent chip`);
-    require(!button.querySelector(".zlogo"), `${selector} still has the spinning logo`);
-    require((button.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, `${selector} is not left of the gap`);
-  }
+  require(!document.querySelector(".status-update"), "New version must give way to Restart");
+  statusChip(".status-restart");
+  const fix = statusChip(".statusbar .warn-chip");
   log("statusbar chips passed");
-  const fix = document.querySelector<HTMLButtonElement>(".statusbar .warn-chip")!;
   require(fix.textContent === "Fix login item" && fix.title === "macOS limits background priority for this login item", "the macOS login-item chip is wrong");
   fix.click();
   log("statusbar fix clicked");
@@ -94,13 +100,28 @@ async function statusbarSmoke() {
   [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Cancel")!.click();
   await until(() => !dialog.open, "login-item confirmation did not close");
   log("statusbar dialog closed");
-  setPage("sessions");
-  await until(() => !!document.querySelector(".vrow .rowhit"), "Sessions did not return after the login-item dialog");
+  const attention = counts().attention;
+  const label = attention > 0 ? `Sessions — ${attention} need attention` : "Sessions";
+  const sessions = document.querySelector<HTMLButtonElement>(`.rail-btn[aria-label="${label}"]`);
+  require(sessions?.getAttribute("data-tip") === `${label} (Ctrl+2)`, "Sessions shortcut is missing");
+  sessions!.click();
+  await until(() => page() === "sessions" && !!document.querySelector(".sp-scroll"), "Sessions did not return after the login-item dialog");
   require(!!document.querySelector(".sp-foot .cleanup-review"), "the permanent worktree review is missing from the session footer");
   require(!document.querySelector(".statusbar .cleanup-review"), "the review icon stayed in the bottom status bar");
   log("statusbar Sessions returned");
-  document.querySelector<HTMLElement>(".vrow .rowhit")!.click();
-  await until(() => !!document.querySelector(".usage-refresh"), "the selected session's usage refresh did not render");
+  // The virtual list also mounts group and subagent rows, which do not own usage.
+  const trackedCard = () => [...document.querySelectorAll<HTMLElement>('.sp-scroll .vrow[data-type="card"]')].find(row => {
+    const session = catalog.rows[row.dataset.key ?? ""];
+    return session?.tracked && !session.archiveId && row.querySelector(".rowhit");
+  });
+  await until(() => !!trackedCard(), "no tracked session card rendered").catch(error => {
+    log(`statusbar rows=${catalog.order.length} mounted=${document.querySelectorAll(".vrow").length} height=${document.querySelector(".sp-scroll")?.clientHeight}`);
+    throw error;
+  });
+  const card = trackedCard()!;
+  const key = card.dataset.key!;
+  card.querySelector<HTMLElement>(".rowhit")!.click();
+  await until(() => selectedKey() === key && document.querySelector<HTMLButtonElement>(".usage-refresh")?.title === "Refresh usage", "the selected session's usage refresh did not become ready");
   log("statusbar usage shown");
 
   const refresh = document.querySelector<HTMLButtonElement>(".usage-refresh")!;
@@ -108,15 +129,15 @@ async function statusbarSmoke() {
   const icon = refresh.querySelector("svg")!;
   require(icon.getAttribute("width") === "12" && icon.getAttribute("height") === "12", "usage refresh is not 12 px");
   require(document.querySelector(".rail-new")?.getAttribute("data-tip") === "New session (Ctrl+N)", "New session shortcut is missing");
-  require(document.querySelector('[aria-label="Sessions"]')?.getAttribute("data-tip") === "Sessions (Ctrl+2)", "Sessions shortcut is missing");
   const tips = [...document.querySelectorAll(".rail [data-tip]")].map((el) => el.getAttribute("data-tip"));
   require(tips.includes("Settings (Ctrl+,)"), "Settings shortcut is missing");
-  require(tips.some((tip) => tip?.startsWith("Home — Zerus Next ") && tip.endsWith(" (Ctrl+1)")), "brand tooltip is missing its shortcut");
   const version = document.querySelector<HTMLButtonElement>(".rail-version")!;
-  require(version.getAttribute("data-tip")?.endsWith(". Open About") === true, "version tooltip does not open About");
+  const [app, action] = (version.getAttribute("data-tip") ?? "").split("\n");
+  require(app.startsWith("Zerus") && action === "Open About", "version tooltip does not open About");
+  require(tips.includes(`Home — ${app} (Ctrl+1)`), "brand tooltip is missing its shortcut");
   log("statusbar Rail passed");
   version.click();
-  await until(() => page() === "settings" && !!document.querySelector("#set-nav-about"), "the version button did not open About");
+  await until(() => page() === "settings" && !!document.querySelector('#set-nav-about[aria-selected="true"]'), "the version button did not open About");
   log("statusbar About shown");
 }
 
@@ -157,7 +178,8 @@ export async function updatesSmoke(allowed: boolean) {
     } else if (state === "available") {
       require(text().includes("Update available") && text().includes("View release"), "available card is incomplete");
       require(text().includes("Download dev source"), "conditional download action is missing");
-      require(updateButton()?.title === "Zerus 0.47.0 is available. Open Updates.", "New version tooltip differs from Qt");
+      require(!restartButton(), "Restart shown before installation");
+      require(statusChip(".status-update").title === "Zerus 0.47.0 is available. Open Updates.", "New version tooltip is wrong");
       updateButton()!.click();
       await sleep(100);
       require(page() === "settings", "New version opened a session instead of Settings");
@@ -171,15 +193,9 @@ export async function updatesSmoke(allowed: boolean) {
       require(text().includes("Showing the last verified catalog."), "cached notice is missing");
       require(text().includes("Check failed. Try again later."), "check error is missing");
     } else if (state === "restart-required") {
-      require(!!updateButton() && !!restartButton(), "restart state does not show both workspace actions");
-      require((updateButton()!.compareDocumentPosition(restartButton()!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, "Restart is not after New version");
-      require(restartButton()!.title === "Zerus was updated on disk. Drafts are kept; sessions keep running.", "Restart tooltip differs from Qt");
-      const gap = document.querySelector(".statusbar .grow")!;
-      for (const button of [updateButton()!, restartButton()!]) {
-        require(button.classList.contains("chip-accent"), "update action is not an accent chip");
-        require(!button.querySelector(".zlogo"), "update action still has the spinning logo");
-        require((button.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, "update action is not left of the gap");
-      }
+      require(!updateButton(), "New version must give way to Restart");
+      const restart = statusChip(".status-restart");
+      require(restart.title === "Zerus was updated on disk. Drafts are kept; sessions keep running.", "Restart tooltip is wrong");
     }
     log(`updates-smoke ${state}: ready`);
     await sleep(3000);

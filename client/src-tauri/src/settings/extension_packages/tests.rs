@@ -8,6 +8,38 @@ use std::fs;
 use tempfile::TempDir;
 use zerus_client_core::fsx;
 
+pub(super) struct ProfileDir {
+    _home: TempDir,
+    path: std::path::PathBuf,
+}
+
+impl ProfileDir {
+    pub(super) fn new() -> Self {
+        let home = TempDir::new().unwrap();
+        // SQLite NOFOLLOW also checks temporary directory aliases on Darwin.
+        #[cfg(not(windows))]
+        let path = home.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // An elevated runner may give the TempDir to Administrators. Let the
+        // client create the profile with the user's SID and protected DACL.
+        #[cfg(windows)]
+        let path = {
+            let path = home.path().join("profile");
+            fsx::ensure_private_dir(&path).unwrap();
+            path
+        };
+        Self { _home: home, path }
+    }
+
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
 const EXAMPLE: &str = include_str!("../../../../src/extensions/examples/fleet-review.json");
 const GROUPS: &str = include_str!("../../../../src/extensions/examples/activity-groups.json");
 const ID: &str = "studio.fleet-review";
@@ -45,7 +77,7 @@ fn change(store: &Packages, request: Value) -> Result<Value> {
 
 #[test]
 fn readers_of_one_profile_can_overlap_a_package_change() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     change(&store, package(EXAMPLE, 0, None)).unwrap();
     let digest = Preview::parse(EXAMPLE).unwrap().digest;
@@ -71,7 +103,7 @@ fn readers_of_one_profile_can_overlap_a_package_change() {
 
 #[test]
 fn lifecycle_is_explicit_pinned_and_durable_with_only_one_rollback() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     assert_eq!(
         json!(store.read().unwrap()),
@@ -145,7 +177,7 @@ fn lifecycle_is_explicit_pinned_and_durable_with_only_one_rollback() {
 #[test]
 fn catalog_withdrawal_keeps_the_installed_copy_until_explicit_disable_and_rollback() {
     let _slot = CATALOG_TEST.lock().unwrap();
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let text = EXAMPLE.replace(ID, "orbit.fleet-review");
     let first = Preview::parse(&text).unwrap();
@@ -319,7 +351,7 @@ fn independent_session_widgets_round_trip_and_fit_with_rollback() {
         include_str!("../../../../src/extensions/examples/tool-outcomes-widget.json");
     const SECOND: &str =
         include_str!("../../../../src/extensions/examples/message-mix-widget.json");
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let mut revision = 0;
     for text in [FIRST, SECOND] {
@@ -356,7 +388,7 @@ fn independent_session_widgets_round_trip_and_fit_with_rollback() {
 }
 
 fn full_store_size(mut full: Value) -> usize {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     for (i, item) in full["contributes"]
         .as_array_mut()
@@ -399,7 +431,7 @@ fn full_store_size(mut full: Value) -> usize {
 
 #[test]
 fn tampering_or_corruption_never_publishes_or_overwrites_a_partial_store() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     change(&store, package(EXAMPLE, 0, None)).unwrap();
     let path = temp.path().join("extension-packages-v1.json");
@@ -432,7 +464,7 @@ fn tampering_or_corruption_never_publishes_or_overwrites_a_partial_store() {
 
 #[test]
 fn fresh_reads_and_rejected_changes_leave_no_evidence_but_an_orphan_lock_blocks_reset() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     assert_eq!(store.read().unwrap().revision, 0);
     assert_eq!(change(&store, package(EXAMPLE, 1, None)), Err(Error::Stale));
@@ -455,7 +487,7 @@ fn fresh_reads_and_rejected_changes_leave_no_evidence_but_an_orphan_lock_blocks_
 
 #[test]
 fn a_partial_restore_cannot_replace_the_latest_numbered_store_or_restart_it() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let path = temp.path().join("extension-packages-v1.json");
     let lock = path.with_extension("lock");
@@ -525,7 +557,7 @@ fn legacy_authority_is_checkpointed_and_rollback_cannot_restore_a_retired_key() 
         }
         hex
     };
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let path = temp.path().join("extension-packages-v1.json");
     let lock = path.with_extension("lock");
     let store = Packages::new(temp.path(), false);
@@ -579,7 +611,7 @@ fn legacy_authority_is_checkpointed_and_rollback_cannot_restore_a_retired_key() 
 
 #[test]
 fn identical_live_and_replay_documents_have_independent_checkpoints() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let live = Packages::new(temp.path(), false);
     let replay = Packages::new(temp.path(), true);
     let installed = change(&live, package(EXAMPLE, 0, None)).unwrap();
@@ -600,7 +632,7 @@ fn identical_live_and_replay_documents_have_independent_checkpoints() {
 #[test]
 fn checkpoint_requires_a_private_regular_single_link_file() {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     change(&store, package(EXAMPLE, 0, None)).unwrap();
     let path = temp.path().join("extension-packages-v1.checkpoint");
@@ -626,7 +658,7 @@ fn checkpoint_requires_a_private_regular_single_link_file() {
 
 #[test]
 fn stale_install_text_unknown_mutation_fields_and_concurrent_writers_are_refused() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let mut wrong = package(EXAMPLE, 0, None);
     wrong["digest"] = json!("0".repeat(64));
@@ -658,7 +690,7 @@ fn stale_install_text_unknown_mutation_fields_and_concurrent_writers_are_refused
 #[test]
 fn linked_or_public_store_and_linked_lock_are_refused() {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let path = temp.path().join("extension-packages-v1.json");
     let lock = path.with_extension("lock");
@@ -688,7 +720,7 @@ fn linked_or_public_store_and_linked_lock_are_refused() {
 
 #[test]
 fn deployed_v1_bytes_survive_the_contract_move_and_a_mixed_update_rolls_back() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let path = temp.path().join("extension-packages-v1.json");
     change(&store, package(EXAMPLE, 0, None)).unwrap();
@@ -726,7 +758,7 @@ fn deployed_v1_bytes_survive_the_contract_move_and_a_mixed_update_rolls_back() {
 
 #[test]
 fn adding_an_inspector_card_requires_exact_grants_and_fresh_activation() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let both = include_str!("../../../../src/extensions/examples/inspector.json");
     let mut progress: Value = serde_json::from_str(both).unwrap();
@@ -763,7 +795,7 @@ fn adding_an_inspector_card_requires_exact_grants_and_fresh_activation() {
 
 #[test]
 fn activity_package_accepts_only_the_render_grant_and_no_snapshot_data() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let text = include_str!("../../../../src/extensions/examples/activity.json");
     let request = package(text, 0, None);
@@ -797,7 +829,7 @@ fn activity_package_accepts_only_the_render_grant_and_no_snapshot_data() {
 
 #[test]
 fn review_pins_activity_rules_and_rollback_preserves_the_original_version() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let request = package(GROUPS, 0, None);
     let mut replaced = request.clone();

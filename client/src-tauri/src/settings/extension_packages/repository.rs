@@ -291,12 +291,12 @@ impl Change {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::settings::extension_packages::tests::ProfileDir;
     use std::fs;
-    use tempfile::TempDir;
 
     #[test]
     fn status_is_profile_local_offline_and_does_not_create_an_enrollment() {
-        let dir = TempDir::new().unwrap();
+        let dir = ProfileDir::new();
         let live = Packages::new(dir.path(), false);
         let replay = Packages::new(dir.path(), true);
         let left = live.repository_store().unwrap();

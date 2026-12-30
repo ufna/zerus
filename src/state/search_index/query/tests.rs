@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::search_index::tests::prepare_discovery;
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, Store) {
     source_fixture(true)
@@ -28,7 +29,7 @@ fn source_fixture(archive: bool) -> (tempfile::TempDir, PathBuf, PathBuf, PathBu
     (temp, state, path, transcript, store)
 }
 fn cold_source_fixture(archive: bool) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, Store) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::platform::user_tempdir();
     let state = temp.path().join("state");
     fs::create_dir_all(state.join("archives")).unwrap();
     let conversation = uuid::Uuid::new_v4().to_string();
@@ -65,32 +66,6 @@ fn cold_source_fixture(archive: bool) -> (tempfile::TempDir, PathBuf, PathBuf, P
     .unwrap();
     let store = Store::open(&state.join("content-search-v1")).unwrap();
     (temp, state, path, transcript, store)
-}
-fn prepare_discovery(
-    store: &Store,
-    state: &Path,
-    mut next_budget: impl FnMut() -> DiscoveryBudget,
-) {
-    // Keep discovery separate from ingestion: a consume pass cannot make an
-    // unfinished directory walk complete. Retry only a bounded yielded phase,
-    // without polling for expected message counts or query hits.
-    for _ in 0..32 {
-        let budget = next_budget();
-        let progress = store
-            .discover(state, &budget, &AtomicBool::new(false))
-            .unwrap();
-        assert!(progress.entries <= budget.entries);
-        assert!(progress.path_bytes <= budget.path_bytes);
-        assert!(!progress.changed, "private fixture catalog changed");
-        if progress.complete {
-            return;
-        }
-        assert!(
-            Instant::now() >= budget.deadline,
-            "fixture discovery did not finish or yield at its deadline"
-        );
-    }
-    panic!("fixture discovery did not finish within 32 bounded slices");
 }
 fn prepare_consumption(store: &mut Store, state: &Path, mut next_budget: impl FnMut() -> Budget) {
     for _ in 0..32 {

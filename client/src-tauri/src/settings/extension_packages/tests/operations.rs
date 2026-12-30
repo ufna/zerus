@@ -19,7 +19,7 @@ fn signed_input(mut request: Value) -> Value {
 
 #[test]
 fn commands_bind_the_current_revision_and_digest_and_install_disabled() {
-    let root = TempDir::new().unwrap();
+    let root = ProfileDir::new();
     let dir = root.path().join("fresh");
     let list = json!({"action":"list"});
     assert_eq!(
@@ -81,7 +81,7 @@ fn commands_bind_the_current_revision_and_digest_and_install_disabled() {
 
 #[test]
 fn signed_editions_bind_authority_and_block_warned_copies_after_desktop_rollback() {
-    let root = TempDir::new().unwrap();
+    let root = ProfileDir::new();
     let dir = root.path();
     let first = EXAMPLE.replace(ID, NAME);
     let next = first.replace("0.1.0", "0.2.0");
@@ -147,7 +147,7 @@ fn signed_editions_bind_authority_and_block_warned_copies_after_desktop_rollback
 
 #[test]
 fn requests_are_bounded_and_fail_closed_without_echoing_input() {
-    let dir = TempDir::new().unwrap();
+    let dir = ProfileDir::new();
     for raw in [
         r#"{"action":"list","action":"list"}"#,
         r#"{"action":"list","text":"private"}"#,
@@ -232,7 +232,7 @@ fn incident_for(
 
 #[test]
 fn emergency_hold_arriving_during_review_protects_install_enable_update_and_rollback() {
-    let dir = TempDir::new().unwrap();
+    let dir = ProfileDir::new();
     let path = dir.path();
     let store = Packages::new(path, false);
     let pin = Preview::parse(EXAMPLE).unwrap().digest;
@@ -264,7 +264,7 @@ fn emergency_hold_arriving_during_review_protects_install_enable_update_and_roll
     send(path, package(EXAMPLE, 2, None)).unwrap();
     change(&store, control("enable", 3, &pin)).unwrap();
 
-    let other = TempDir::new().unwrap();
+    let other = ProfileDir::new();
     let path = other.path();
     let store = Packages::new(path, false);
     change(&store, package(EXAMPLE, 0, None)).unwrap();
@@ -302,7 +302,7 @@ fn emergency_hold_arriving_during_review_protects_install_enable_update_and_roll
 
 #[test]
 fn invalid_authority_or_expired_admission_cannot_initialize_a_profile() {
-    let dir = TempDir::new().unwrap();
+    let dir = ProfileDir::new();
     let pin = Preview::parse(EXAMPLE).unwrap().digest;
     let at = now();
     for time in [at - 7200, at + 7200] {
@@ -327,8 +327,7 @@ fn invalid_authority_or_expired_admission_cannot_initialize_a_profile() {
 
 #[test]
 fn blocking_an_extension_freezes_jobs_without_trapping_the_installation() {
-    let root = std::env::temp_dir().canonicalize().unwrap();
-    let dir = TempDir::new_in(root).unwrap();
+    let dir = ProfileDir::new();
     let path = dir.path();
     let text = include_str!("../../../../../../crates/extension-contract/examples/board.json");
     let digest = Preview::parse(text).unwrap().digest;

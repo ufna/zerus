@@ -238,6 +238,7 @@ fn label_path(state: &Path, stem: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::search_index::tests::prepare_discovery;
 
     fn budget() -> Budget {
         Budget {
@@ -260,7 +261,7 @@ mod tests {
 
     #[test]
     fn realistic_two_hundred_session_discovery_covers_large_private_histories() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         for n in 0..200 {
             let name = format!("codex/example/search-{n}");
             let key = format!("{:x}", Sha256::digest(name.as_bytes()));
@@ -270,14 +271,21 @@ mod tests {
             save(dir.path(), "", &key, &record);
         }
         let mut store = Store::open(&dir.path().join("content-search-v1")).unwrap();
-        for _ in 0..128 {
-            store
-                .discover(
-                    dir.path(),
-                    &DiscoveryBudget::interactive(),
-                    &AtomicBool::new(false),
-                )
-                .unwrap();
+        // An expired setup slice has zero pending paths even when discovery
+        // hasn't staged a single header. Exercise that case on fast disks too.
+        let mut first = true;
+        prepare_discovery(&store, dir.path(), || {
+            let mut budget = DiscoveryBudget::interactive();
+            if first {
+                budget.deadline = Instant::now();
+                first = false;
+            }
+            budget
+        });
+        assert_eq!(store.catalog_status().unwrap()["queued_paths"], 200);
+        // A slow page can yield after one path. Let the queue make bounded
+        // progress, then check the first foreground read at its real deadline.
+        for _ in 0..256 {
             store
                 .consume(
                     dir.path(),
@@ -292,6 +300,7 @@ mod tests {
                 break;
             }
         }
+        assert_eq!(store.catalog_status().unwrap()["pending_paths"], 0);
         let started = Instant::now();
         let sources = legacy_sources(dir.path()).unwrap();
         eprintln!(
@@ -306,6 +315,7 @@ mod tests {
             "ordinary sized private histories must not hide later sessions"
         );
         assert_eq!(sources.records.len(), 200);
+        assert_eq!(sources.metadata_io, 0, "warm search reread private histories");
         assert!(sources
             .records
             .iter()

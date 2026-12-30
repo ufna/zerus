@@ -413,8 +413,7 @@ mod tests {
     mod jobs;
 
     use super::*;
-    use crate::settings::extension_packages::{Action, Change};
-    use tempfile::TempDir;
+    use crate::settings::extension_packages::{tests::ProfileDir, Action, Change};
     use zerus_extension_contract::Preview;
 
     const GROUPED: &str = include_str!("../../../../src/extensions/examples/activity-groups.json");
@@ -466,8 +465,8 @@ mod tests {
             .unwrap();
     }
 
-    fn fixture(text: &str) -> (TempDir, Packages, Value) {
-        let dir = TempDir::new().unwrap();
+    fn fixture(text: &str) -> (ProfileDir, Packages, Value) {
+        let dir = ProfileDir::new();
         let store = Packages::new(dir.path(), false);
         let package = Preview::parse(text).unwrap();
         store
@@ -558,7 +557,7 @@ mod tests {
         use crate::settings::extension_packages::{Installed, Snapshot};
         use zerus_client_core::fsx;
 
-        let dir = TempDir::new().unwrap();
+        let dir = ProfileDir::new();
         let mut manifest: Value = serde_json::from_str(GROUPED).unwrap();
         manifest["requires"]["minimum"] = json!([{"slot":"session.inspector/1","minor":4}]);
         let mut package = Installed::from(Preview::for_catalog(&manifest.to_string()).unwrap());

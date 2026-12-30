@@ -7,7 +7,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(count: usize) -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path().join("state");
         fs::create_dir(&state).unwrap();
         for id in 0..count {

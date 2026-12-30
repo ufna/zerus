@@ -258,14 +258,8 @@ CREATE TABLE handoffs(
 ) STRICT;
 PRAGMA user_version=1;";
 
-    pub(in super::super) fn home() -> tempfile::TempDir {
-        let home = tempfile::TempDir::new_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        home
+    pub(in super::super) fn home() -> super::super::super::tests::ProfileDir {
+        super::super::super::tests::ProfileDir::new()
     }
 
     // Only the test fixture can create or insert a historical row.
@@ -273,15 +267,15 @@ PRAGMA user_version=1;";
         let payload = encode(record)?;
         let folder = dir.join(FOLDER);
         if !folder.exists() {
-            let mut builder = fs::DirBuilder::new();
             let mut options = fs::OpenOptions::new();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-                builder.mode(0o700);
+                fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
                 options.mode(0o600);
             }
-            builder.create(&folder).unwrap();
+            #[cfg(windows)]
+            zerus_client_core::fsx::ensure_private_dir(&folder).unwrap();
             let path = folder.join(FILE);
             options.create_new(true).write(true).open(&path).unwrap();
             Connection::open(path)?.execute_batch(SCHEMA)?;

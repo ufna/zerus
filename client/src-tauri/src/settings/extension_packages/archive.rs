@@ -220,11 +220,11 @@ mod tests {
 
     #[test]
     fn concurrent_disarm_can_commit_and_invalidates_the_read() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().canonicalize().unwrap();
-        let packages = Packages::new(&root, false);
+        let home = super::super::tests::ProfileDir::new();
+        let root = home.path();
+        let packages = Packages::new(root, false);
         let id = uuid::Uuid::new_v4().to_string();
-        board::provision(&root, &id).unwrap();
+        board::provision(root, &id).unwrap();
         let path = root
             .join("extension-boards-v1")
             .join(format!("{id}.sqlite"));
@@ -239,7 +239,7 @@ mod tests {
             changed: false,
         };
         let result = stream(&packages, &mut writer);
-        assert!(writer.changed);
+        assert!(writer.changed, "export did not reach the plan ({result:?})");
         assert_eq!(result.unwrap_err(), Error::Busy);
     }
 }

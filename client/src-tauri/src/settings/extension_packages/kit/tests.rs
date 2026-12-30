@@ -1,7 +1,6 @@
 use super::*;
-use crate::settings::extension_packages::{Action, Change};
+use crate::settings::extension_packages::{tests::ProfileDir, Action, Change};
 use serde_json::json;
-use tempfile::TempDir;
 use zerus_extension_contract::Preview;
 
 const STUDIO: &str = include_str!("../../../../../src/extensions/examples/profiles/studio.json");
@@ -10,7 +9,7 @@ const GROUPS: &str = include_str!("../../../../../src/extensions/examples/activi
 const INSPECTOR: &str = include_str!("../../../../../src/extensions/examples/inspector.json");
 const OTHER: &str = include_str!("../../../../../src/extensions/examples/fleet-review.json");
 
-fn saved(temp: &TempDir, chosen: &str) -> Settings {
+fn saved(temp: &ProfileDir, chosen: &str) -> Settings {
     let profile: Value = serde_json::from_str(chosen).unwrap();
     let path = temp.path().join("settings.json");
     let values = json!({
@@ -45,7 +44,7 @@ fn put(store: &Packages, text: &str, current: Option<String>) -> String {
 
 #[test]
 fn kit_matches_example_in_pin_order_without_install_state_or_unrelated_packages() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let settings = saved(&temp, STUDIO);
     let inspector = put(&store, INSPECTOR, None);
@@ -81,7 +80,7 @@ fn kit_matches_example_in_pin_order_without_install_state_or_unrelated_packages(
 
 #[test]
 fn export_refuses_missing_stale_and_rollback_copies_and_unsaved_or_plain_profiles() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     let settings = saved(&temp, STUDIO);
     let export = |profile: &str, revision| store.kit_for_export(&settings, profile, revision);
@@ -102,7 +101,7 @@ fn export_refuses_missing_stale_and_rollback_copies_and_unsaved_or_plain_profile
 
 #[test]
 fn saved_pins_must_match_every_manifest_field_including_permission_order() {
-    let temp = TempDir::new().unwrap();
+    let temp = ProfileDir::new();
     let store = Packages::new(temp.path(), false);
     put(&store, GROUPS, None);
     put(&store, INSPECTOR, None);

@@ -95,10 +95,11 @@ impl Packages {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::extension_packages::tests::ProfileDir;
 
     #[test]
     fn startup_replacement_and_deletion_invalidate_once_after_stabilizing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ProfileDir::new();
         let path = dir.path().join("packages.json");
         let mut watch = Watch::default();
         let mut changed = || watch.invalidate(sample(&path));

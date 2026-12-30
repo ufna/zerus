@@ -61,6 +61,8 @@ tauri-plugin-opener = "2"
 tokio = { version = "1", default-features = false, features = ["sync", "process", "io-util", "time", "macros", "rt", "rt-multi-thread"] }
 # Windows canonical paths lose their \\?\ prefix before a notice or an opener sees them.
 dunce = "1"
+# Stage extension archives beside their destination on every desktop platform.
+tempfile = "3"
 zerus-watch-protocol = { path = "../../crates/watch-protocol" }
 zerus-extension-contract = { path = "../../crates/extension-contract", optional = true }
 zerus-extension-repository = { path = "../../crates/extension-repository", optional = true }
@@ -85,8 +87,6 @@ tauri-plugin-global-shortcut = { version = "2.3", optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 tokio = { version = "1", default-features = false, features = ["net"] }
-# Close-only mutation custody remains held by helpers and their descendants.
-tempfile = "3"
 # Bound activation connect as well as write when an exiting GUI stops accepting.
 socket2 = "0.6"
 
@@ -138,8 +138,6 @@ embed-resource = "3"
 
 [dev-dependencies]
 ed25519-dalek = "3"
-# Portable action tests also run on Windows.
-tempfile = "3"
 # The subscriber's silence deadline is tested without thirty wall-clock seconds.
 tokio = { version = "1", default-features = false, features = ["test-util"] }
 
