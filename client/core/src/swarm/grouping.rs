@@ -150,7 +150,7 @@ pub struct Grouping {
     revision: Option<u64>,
     /// id, name, colour, accessible.
     projects: Vec<(String, String, Option<String>, bool)>,
-    listed: HashSet<String>,
+    listed: HashMap<String, usize>,
     default: String,
     membership: Arc<BTreeMap<String, String>>,
     rows: HashMap<At, Slot>,
@@ -194,7 +194,7 @@ impl Grouping {
             loaded: false,
             revision: None,
             projects: Vec::new(),
-            listed: HashSet::new(),
+            listed: HashMap::new(),
             default: INBOX.into(),
             membership: Arc::default(),
             rows: HashMap::new(),
@@ -229,7 +229,7 @@ impl Grouping {
     pub fn group_for(&self, member: &str) -> String {
         self.membership
             .get(member)
-            .filter(|project| self.listed.contains(project.as_str()))
+            .filter(|project| self.listed.contains_key(project.as_str()))
             .cloned()
             .unwrap_or_else(|| self.default.clone())
     }
@@ -281,7 +281,7 @@ impl Grouping {
                 .membership
                 .get(&member)
                 .map(String::as_str)
-                .filter(|project| self.listed.contains(*project));
+                .filter(|project| self.listed.contains_key(*project));
             if self.layout.run_project(machine, run) != project {
                 run_changed = self.layout.remember_run(machine, run, project);
             }
@@ -604,11 +604,11 @@ impl Grouping {
         self.membership
             .get(&member)
             .map(String::as_str)
-            .filter(|project| self.listed.contains(*project))
+            .filter(|project| self.listed.contains_key(*project))
             .or_else(|| {
                 self.layout
                     .run_project(&row.machine, &row.run_id)
-                    .filter(|project| self.listed.contains(*project))
+                    .filter(|project| self.listed.contains_key(*project))
             })
             .unwrap_or(&self.default)
             .to_owned()
@@ -747,9 +747,14 @@ impl Grouping {
                 true,
             ));
         }
-        self.listed = self.projects.iter().map(|(id, ..)| id.clone()).collect();
+        self.listed = self
+            .projects
+            .iter()
+            .enumerate()
+            .map(|(index, (id, ..))| (id.clone(), index))
+            .collect();
         self.default = default_project(organization, self.layout.default_project());
-        if !self.listed.contains(&self.default) {
+        if !self.listed.contains_key(&self.default) {
             self.default = self.projects[0].0.clone();
         }
         self.membership = membership;
@@ -879,7 +884,7 @@ impl Grouping {
             if let Some(default) = self
                 .layout
                 .default_project()
-                .filter(|id| self.listed.contains(*id))
+                .filter(|id| self.listed.contains_key(*id))
             {
                 self.default = default.into();
             }
@@ -979,6 +984,33 @@ impl Grouping {
             .collect()
     }
 
+    /// Walk up the displayed project order, including the end of the
+    /// preceding expanded section when a launch is near a header. Limit
+    /// both empty header visits and member visits, even on a sparse host.
+    fn preceding<'a>(
+        &'a self,
+        project: &'a str,
+        member: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let start = self.listed.get(project).copied().unwrap_or(0);
+        let earlier = self.projects[..start]
+            .iter()
+            .rev()
+            .take(crate::batch::PAGE_TAIL)
+            .filter(|(id, ..)| !self.layout.collapsed(id))
+            .flat_map(|(id, ..)| {
+                self.layout
+                    .ordered_members(id)
+                    .rev()
+                    .map(move |m| (id.as_str(), m))
+            });
+        self.layout
+            .predecessors(project, member)
+            .map(move |m| (project, m))
+            .chain(earlier)
+            .take(crate::batch::PAGE_TAIL)
+    }
+
     /// Same-machine display hints for an early local launch. Limit visits
     /// before filtering so a shared project cannot trigger a roster scan.
     pub fn launch_neighbours(&self, machine: &str, name: &str) -> Vec<String> {
@@ -988,10 +1020,11 @@ impl Grouping {
         let member = super::member(machine, name);
         let project = self.group_for(&member);
         let mut names: Vec<_> = self
-            .layout
-            .predecessors(&project, &member)
-            .take(crate::batch::PAGE_TAIL)
-            .filter_map(|m| m.split_once('\n'))
+            .preceding(&project, &member)
+            // A saved tail can still contain a former member. Only use
+            // another project's slots while its current assignment agrees.
+            .filter(|(owner, m)| *owner == project || self.group_for(m) == *owner)
+            .filter_map(|(_, m)| m.split_once('\n'))
             .filter(|(host, n)| {
                 *host == machine
                     && !n.is_empty()
@@ -1059,18 +1092,32 @@ impl Grouping {
         (self.loaded && self.projects.len() == 1) || (at_page_start && self.can_cluster())
     }
 
-    /// A bounded delivery hint for the rows immediately above an appended
-    /// session. Gaps or a custom order can make page neighbours unrelated.
-    pub(crate) fn near_predecessor(&self, target: &At, candidate: &At, places: usize) -> bool {
-        if target.0 != candidate.0 {
-            return false;
+    /// Check both page tails against the current layout once per pull.
+    /// A project move, reorder or collapse can invalidate earlier hints.
+    pub(crate) fn predecessor_filter<'a>(&'a self, target: &'a At) -> impl Fn(&At) -> bool + 'a {
+        let row = self.rows.get(target);
+        let earlier: Vec<_> = row
+            .into_iter()
+            .filter(|slot| self.listed.get(&slot.group).is_some_and(|&index| index > 0))
+            .flat_map(|slot| {
+                self.preceding(&slot.group, &slot.member)
+                    .filter(|(project, _)| *project != slot.group)
+            })
+            .collect();
+        move |candidate| {
+            if target.0 != candidate.0 {
+                return false;
+            }
+            let (Some(row), Some(other)) = (row, self.rows.get(candidate)) else {
+                return false;
+            };
+            if row.group == other.group {
+                return other.rank < row.rank
+                    && row.rank - other.rank
+                        <= crate::batch::PAGE_TAIL as u64 * super::layout::GAP;
+            }
+            earlier.contains(&(other.group.as_str(), other.member.as_str()))
         }
-        let (Some(row), Some(other)) = (self.rows.get(target), self.rows.get(candidate)) else {
-            return false;
-        };
-        row.group == other.group
-            && other.rank < row.rank
-            && row.rank - other.rank <= places as u64 * super::layout::GAP
     }
 
     /// Keep a page local to a few projects. Only sort a bounded slice of
@@ -1525,6 +1572,92 @@ mod tests {
             .launch_neighbours("other", "claude/p/new")
             .is_empty());
         assert_eq!(grouping.layout.to_json(), before);
+    }
+
+    #[test]
+    fn launch_predecessors_cross_only_nearby_expanded_headers_with_one_shared_budget() {
+        let mut layout = Layout::default();
+        for i in 0..50 {
+            layout.rank("alpha", &format!("host\nclaude/p/{i}"));
+        }
+        layout.rank("alpha", "other\nclaude/p/remote");
+        layout.rank("alpha", "host\narchive\nold");
+        layout.rank("beta", "host\nclaude/p/b");
+        layout.rank("ungrouped", "host\nclaude/p/u");
+        let mut grouping = Grouping::new(layout);
+        let mut org = organization(&[], &["host\nclaude/p/b"]);
+        org["projects"][0]["sessions"] = json!((0..50)
+            .map(|i| format!("host\nclaude/p/{i}"))
+            .collect::<Vec<_>>());
+        present(&mut grouping, &org, 1);
+        let names = |start| (start..50).map(|i| format!("claude/p/{i}"));
+        let last = "claude/p/u".to_owned();
+        let lookup = |g: &Grouping| g.launch_neighbours("host", "claude/p/new");
+        assert_eq!(
+            lookup(&grouping),
+            names(30)
+                .chain(["claude/p/b".into(), last.clone()])
+                .collect::<Vec<_>>()
+        );
+        grouping.layout.set_collapsed("beta", true);
+        assert_eq!(
+            lookup(&grouping),
+            names(29).chain([last.clone()]).collect::<Vec<_>>()
+        );
+        org["projects"].as_array_mut().unwrap().swap(0, 2);
+        present(&mut grouping, &org, 2);
+        assert_eq!(lookup(&grouping), [last.clone()]);
+
+        let mut projects = vec![json!({"id":"alpha"})];
+        projects.extend((0..crate::batch::PAGE_TAIL).map(|i| json!({"id":format!("empty{i}")})));
+        projects.push(json!({"id":"ungrouped"}));
+        present(&mut grouping, &json!({"projects": projects}), 3);
+        assert_eq!(lookup(&grouping), [last]);
+    }
+
+    #[test]
+    fn the_preceding_project_tail_is_rechecked_before_a_split_pull() {
+        for collapsed in [false, true] {
+            let mut grouping = Grouping::default();
+            let org = organization(&["host\nclaude/p/previous"], &[]);
+            present(&mut grouping, &org, 1);
+            let mut pending = crate::Coalescer::new();
+            let mut push = |key: &str, journal| {
+                let change = upsert(key, "host", &format!("claude/p/{key}"));
+                grouping.observe(&change);
+                pending.hint_catalog_row(&ComputerId::local(), key, journal);
+                pending.push(change);
+            };
+            // Fill the queue with unrelated rows ranked after the launch.
+            push("launch", false);
+            for i in 0..300 {
+                push(&format!("base{i}"), false);
+            }
+            push("launch", true);
+            push("previous", false);
+            pending.hint_catalog_neighbours(&ComputerId::local(), "launch", &grouping);
+            grouping.layout.set_collapsed("alpha", collapsed);
+            for i in 300..400 {
+                let key = format!("base{i}");
+                let change = upsert(&key, "host", &format!("claude/p/{key}"));
+                grouping.observe(&change);
+                pending.hint_catalog_row(&ComputerId::local(), &key, false);
+                pending.push(change);
+            }
+            let (first, more) = pending.take_window(128, &[], &grouping);
+            assert!(more);
+            assert_eq!(first.upserts[0].key, "launch");
+            assert_eq!(first.upserts[1].key == "previous", !collapsed);
+            let mut all = first.upserts;
+            while !pending.is_empty() {
+                all.extend(pending.take_window(128, &[], &grouping).0.upserts);
+            }
+            assert_eq!(all.len(), 402);
+            assert_eq!(
+                all.iter().map(|r| &r.key).collect::<HashSet<_>>().len(),
+                402
+            );
+        }
     }
 
     #[test]

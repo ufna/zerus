@@ -62,6 +62,17 @@ pub(super) fn page(computer: &str, page: &CatalogPage) {
     }
 }
 
+pub(super) fn neighbours(available: usize, requested: bool, searched: bool, rows: usize) {
+    if probe().is_some() {
+        eprintln!(
+            "zerus-client perf: live-status {}",
+            serde_json::json!({"native_neighbours": {
+                "available": available, "requested": requested, "searched": searched, "rows": rows
+            }})
+        );
+    }
+}
+
 pub(super) fn checked(prefix: usize) {
     if let Some(p) = probe() {
         let mut sample = p.sample.lock().unwrap();
