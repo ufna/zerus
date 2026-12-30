@@ -16,7 +16,8 @@ function firstVisible(layout: ListLayout, top: number) {
 }
 
 /** A page can fill a gap between the top neighbour and a just-revealed
- * card. Keep the card's position only for growth consistent with inserts. */
+ * card. Preserve the explicit reveal across inserts and a local rank
+ * correction at the bottom of the list. Never follow a distant reorder. */
 export function revealedTop(old: ListLayout, next: ListLayout, top: number, height: number, key: string) {
   const before = old.get(key);
   if (before === undefined || old.start(before) < top || old.start(before + 1) > top + height) return;
@@ -24,7 +25,12 @@ export function revealedTop(old: ListLayout, next: ListLayout, top: number, heig
   if (after === undefined) return;
   const shift = next.start(after) - old.start(before);
   if (shift === 0) return clamp(next, top, height);
-  if (next.count > old.count && shift > 0 && shift <= next.total - old.total) return top + shift;
+  const growth = next.total - old.total;
+  if (next.count > old.count && shift > 0 && shift <= growth) return top + shift;
+  // Previously loaded neighbours can move from below the new session
+  // to above it. In that case the shift exceeds the size of the page.
+  if (next.count >= old.count && growth >= 0 && shift > growth &&
+      old.total - old.start(before) <= height) return clamp(next, top + shift, height);
 }
 
 /** Keep a visible neighbour in place. The first survivor may itself have

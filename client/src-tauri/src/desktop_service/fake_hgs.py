@@ -329,6 +329,22 @@ def desktop_request():
     elif op == 'catalog_page':
         number = counter('page-number')
         page = dict(common, start_revision='0', revision='0', items=[row('row')])
+        if case := config.get('arrival_walk'):
+            if number == 1:
+                page.update(items=[row('first')], next_cursor=cursor)
+            elif number == 2:
+                assert value['cursor'] == cursor
+                page.update(revision='1', stale=True, complete=False, next_cursor=str(uuid.UUID(int=301)))
+            elif number == 4 and case == 'mismatch':
+                assert value['cursor'] is None
+                page.update(items=[row('restarted')], start_revision='2', revision='2')
+            else:
+                assert value['cursor'] == str(uuid.UUID(int=301))
+                (root / 'tail-started').touch()
+                wait(root / 'release-tail')
+                page.update(items=[row('last')], revision='2', stale=True, complete=False)
+                if case == 'updated':
+                    page['items'].append(resumed('run:launch', 'launch', 'paused'))
         if config.get('progressive'):
             page.update(items=[resumed('run:row', 'row', 'running')])
         if config.get('progressive') and not (root / 'publish').exists():
@@ -432,6 +448,38 @@ def desktop_request():
             return
         page = dict(common, projection=value['projection'], since_revision=value['since_revision'],
                     through_revision=value['since_revision'], revision=value['since_revision'], items=[])
+        if case := config.get('arrival_walk'):
+            if number == 3 and case == 'mismatch':
+                assert value['since_revision'] == '2'
+                print(json.dumps(page))
+                return
+            assert value['since_revision'] == '0' and value['cursor'] is None
+            start = dict(op='upsert', revision='1', **resumed('run:launch', 'launch', 'running'))
+            start['row'].pop('state')
+            start['row'].update(runtime_state='live', process_state='running')
+            if case == 'unverified':
+                start['row'].update(process_state='unverified')
+            page.update(through_revision='1', revision='1', items=[start])
+            if number == 1 and case == 'paged':
+                page.update(next_cursor=str(uuid.UUID(int=302)))
+            elif number == 1 and case == 'stale':
+                page.update(revision='2', stale=True)
+            elif number == 1 and case == 'mixed':
+                page['items'].append(change('z-old', '1', True))
+            elif number == 1 and case == 'refused':
+                page = dict(request_id=request_id, accepted=False, code='catalog_walk_capacity')
+            elif number == 1 and case == 'wrong-key':
+                start['row'].update(run_id='other')
+            elif number == 2 and case == 'mismatch':
+                start['row'].update(activity='busy')
+            elif number > 1:
+                page.update(through_revision='2', revision='2')
+                if case == 'updated':
+                    page['items'].append(dict(op='upsert', revision='2', **resumed('run:launch', 'launch', 'paused')))
+                elif case == 'removed':
+                    page['items'].append(change('run:launch', '2', True))
+                else:
+                    page['items'].append(change('next', '2'))
         if config.get('notification_fixture'):
             revision = (root / 'notification-version').read_text() if (root / 'notification-version').exists() else '0'
             page.update(through_revision=revision, revision=revision)

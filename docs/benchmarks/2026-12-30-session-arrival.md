@@ -110,4 +110,6 @@ Parallel load and the different bases limit attribution of elapsed time.
 There is no general throughput or subsecond guarantee. The remaining
 time between the service write and batch receipt includes the native walk
 and renderer pull cadence. Measure those separately before changing
-journal traversal or increasing frame size.
+journal traversal or increasing frame size. The
+[follow-up walk measurement](2026-12-30-catalog-walk.md) separates
+these stages and checks the selected card again after rank changes.

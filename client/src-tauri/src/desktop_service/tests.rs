@@ -435,6 +435,91 @@ fn startup_preview_reaches_the_window_without_arming_actions() {
 }
 
 #[test]
+fn arrival_walk_does_not_finish_membership_or_rewind_an_updated_or_removed_launch() {
+    let _process = crate::PROCESS_TREE.read().unwrap();
+    tauri::async_runtime::block_on(async {
+        for case in [
+            "added",
+            "updated",
+            "removed",
+            "mixed",
+            "paged",
+            "stale",
+            "refused",
+            "unverified",
+            "wrong-key",
+            "mismatch",
+        ] {
+            let fixture = Fixture::new(json!({"arrival_walk":case}));
+            let _release = ReleaseFixtureGate(fixture.0.join("release-tail"));
+            let (service, pump) = fixture.start(true);
+            let early = matches!(case, "added" | "updated" | "removed" | "mismatch");
+            eventually("last page still blocked", || {
+                fixture.0.join("tail-started").exists()
+                    && pump.row("", "row").is_some()
+                    && (!early || pump.row("", "run:launch").is_some())
+            })
+            .await;
+            assert!(!pump.live(""));
+            assert!(pump.row("", "last").is_none());
+            assert_eq!(pump.row("", "run:launch").is_some(), early, "{case}");
+            let partial = pump.take(Duration::ZERO);
+            assert_eq!(partial.upserts.iter().any(|r| r.key == "run:launch"), early);
+            fs::write(fixture.0.join("release-tail"), []).unwrap();
+            eventually("ordered replay and finish", || pump.live("")).await;
+            if case == "mismatch" {
+                assert!(pump.row("", "restarted").is_some());
+                assert!(pump.row("", "run:launch").is_none());
+                service.join().await.unwrap();
+                continue;
+            }
+            assert!(pump.row("", "last").is_some());
+            let final_batch = pump.take(Duration::ZERO);
+            let launch = pump.row("", "run:launch");
+            match case {
+                "removed" => assert!(launch.is_none()),
+                "updated" => assert_eq!(launch.unwrap().status, "paused"),
+                "unverified" => assert_eq!(launch.unwrap().process_state, "unverified"),
+                _ => {
+                    assert_eq!(launch.unwrap().status, "ready");
+                    assert!(pump.row("", "next").is_some());
+                }
+            }
+            if case == "added" {
+                assert!(!final_batch.upserts.iter().any(|r| r.key == "run:launch"));
+            }
+            let calls = fixture.calls();
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| c["value"]["op"] == "catalog_page")
+                    .count(),
+                3
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| c["value"]["op"] == "catalog_changes")
+                    .count(),
+                2
+            );
+            let closed: Vec<_> = calls
+                .iter()
+                .filter(|c| c["value"]["op"] == "catalog_close")
+                .collect();
+            assert_eq!(closed.len(), usize::from(case == "paged"));
+            if case == "paged" {
+                assert_eq!(
+                    closed[0]["value"]["cursor"],
+                    uuid::Uuid::from_u128(302).to_string()
+                );
+            }
+            service.join().await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn dirty_walk_finishes_its_cursor_and_coalesces_one_refresh_without_deleting_rows() {
     let _process = crate::PROCESS_TREE.read().unwrap();
     tauri::async_runtime::block_on(async {

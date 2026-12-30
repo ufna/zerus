@@ -92,7 +92,14 @@ def main():
             return dict(key='run:' + run, row=dict(name='codex/example/review', run_id=run, conversation_id=conversation,
                                                    agent='codex', state=state))
 
-        wait('client-connected')
+        def wait_for_watch(marker):
+            # Preflight status can mark the GUI connected before its watch
+            # subscribes. A passive fixture has no background runtime roster
+            # to rediscover a feed that already sent its only catalog hint.
+            wait(marker)
+            fixture.until(lambda: fixture.cli('desktop', 'status', '--json')['subscribers'] > 0)
+
+        wait_for_watch('client-connected')
         if args.scenario in PARITY_FRAMES:
             # The recorded native stream, in order. After each catalog frame the
             # GUI test compares the service rows with native delivery and
@@ -179,7 +186,7 @@ def main():
             time.sleep(.7)  # Exercise more than one unavailable reconnect attempt.
             second, next_status = fixture.serve()
             assert next_status['epoch'] != status['epoch']
-            wait('client-reconnected')
+            wait_for_watch('client-reconnected')
             feed, frames = seed_begin()
             (fixture.root / 'staging-started').touch()
             wait('staging-retained')

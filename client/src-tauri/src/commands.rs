@@ -1335,6 +1335,7 @@ pub async fn next_batch(
             std::time::Instant::now,
         );
         // Codex's question replies are parsed here, never in the webview.
+        crate::desktop_service::arrival::pulled(&batch);
         annotate(&mut batch);
         // The followed processes go to the Processes hub, not to the webview.
         processes.observe(&mut batch);
