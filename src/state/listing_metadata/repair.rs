@@ -74,6 +74,10 @@ struct PointInputs {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl PointInputs {
     fn read(root: &Path, batch: &changes::Batch) -> Self {
+        Self::read_bounded(root, batch, STEP_BYTES)
+    }
+
+    fn read_bounded(root: &Path, batch: &changes::Batch, limit: usize) -> Self {
         let mut inputs = Self::default();
         if batch.restart || !batch.caught_up || batch.keys.len() > point::PROOF_ROWS as usize {
             return inputs;
@@ -89,7 +93,7 @@ impl PointInputs {
             let Ok(parent) = store::binding_parent(root, folder) else { break };
             let Ok(Some(file)) = parent.open_existing_optional(leaf) else { break };
             let Ok((stamp, length)) = store::version_and_length(&file) else { break };
-            if length > storage::ID_RECORD_BYTES || length > (STEP_BYTES - inputs.bytes) as u64 {
+            if length > storage::ID_RECORD_BYTES || length > (limit - inputs.bytes) as u64 {
                 break;
             }
             inputs.bytes += length as usize;
@@ -1393,26 +1397,125 @@ fn extend_batch(batch: &mut changes::Batch, extra: changes::Batch) -> bool {
     true
 }
 
-// A launch also writes unrelated files in the state directory. A raw
-// inotify wakeup alone could spend our one retry on another startup row.
-// Leave the gate open until a binding or control arrives, within one
-// bounded continuation. Charge every drained event to that next slice.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unknown_launch(record: &Value) -> bool {
+    record["phase"] == "unknown" && record["activity"] == "unknown"
+        && string(record, "conversation_id").is_empty()
+}
+
+// Keep one deadline outside the gate. A launch can publish a second
+// unknown record before the native session reports its conversation.
+// The rename and close can arrive in separate inotify drains. Allow a
+// probe for each, sharing one byte budget. A further hint, a second key,
+// loss or an inconclusive read all return to ordinary admission.
 #[cfg(target_os = "linux")]
-fn wait_for_launch_change(changes: &mut changes::Changes, batch: &mut changes::Batch) -> anyhow::Result<()> {
+fn wait_for_launch_change(
+    root: &Path,
+    pending: &mut Prepared,
+    mut sample: impl FnMut(usize, i32) -> anyhow::Result<changes::Batch>,
+) -> anyhow::Result<()> {
+    let batch = &mut pending.batch;
     let until = Instant::now() + Duration::from_millis(300);
+    let mut probes = 0;
     while batch.entries < STEP_ENTRIES {
         let millis = until.saturating_duration_since(Instant::now()).as_millis();
         if millis == 0 {
             break;
         }
-        changes.wait_for_activity(millis as i32);
-        let extra = changes.drain(STEP_ENTRIES - batch.entries)?;
+        let extra = sample(STEP_ENTRIES - batch.entries, millis as i32)?;
         let binding = !extra.keys.is_empty();
-        if !extend_batch(batch, extra) || binding || batch.restart || !batch.caught_up {
+        if !extend_batch(batch, extra) || batch.restart || !batch.caught_up {
             break;
         }
+        if !binding {
+            continue;
+        }
+        if batch.keys.len() != 1 || probes == 2 || batch.entries == STEP_ENTRIES || Instant::now() >= until {
+            break;
+        }
+        probes += 1;
+        let charged = pending.inputs.bytes;
+        pending.inputs = PointInputs::read_bounded(root, batch, point::PROOF_BYTES as usize - charged);
+        pending.inputs.bytes += charged;
+        let key = &batch.keys[0];
+        let Some((_, row)) = pending.inputs.rows.get(&key.0) else { break };
+        let Ok(seed) = &row.seed else { break };
+        let Ok(decoded) = Seed::decode(key, seed) else { break };
+        if decoded["record"]["startup_kind"] != "new" || !unknown_launch(&decoded["record"]) {
+            break;
+        }
+        // The intermediate bytes still count against the next slice.
+        // A ready row follows the usual stamp and route checks instead.
+        pending.inputs.rows.clear();
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn launch_wait_can_span_one_intermediate_startup_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = crate::platform::canonical(tmp.path()).unwrap();
+    let name = "codex/example/launch";
+    let key = Key(format!("{}.json", storage::label_key(name)));
+    let path = root.join(&key.0);
+    let mut record = json!({"version":1,"name":name,"agent":"codex","startup_kind":"new",
+        "phase":"unknown","activity":"unknown","conversation_id":""});
+    let hint = || changes::Batch {
+        entries: 1, keys: vec![key.clone()], caught_up: true, ..Default::default()
+    };
+    let mut pending = Prepared::new(hint(), PointPass::AfterLaunchWait);
+    let mut hints = 0;
+    wait_for_launch_change(&root, &mut pending, |limit, _| {
+        hints += 1;
+        assert_eq!(limit, STEP_ENTRIES - hints);
+        if hints == 3 {
+            record["phase"] = json!("idle");
+            record["activity"] = json!("idle");
+            record["conversation_id"] = json!("ready");
+        }
+        assert!(hints <= 3);
+        if hints != 2 {
+            storage::atomic(&path, &record.to_string()).unwrap();
+        }
+        Ok(hint())
+    }).unwrap();
+    assert_eq!(hints, 3);
+    assert_eq!(pending.batch.entries, 4);
+    assert!(pending.inputs.bytes > 0 && pending.inputs.rows.is_empty());
+
+    // A ready first hint is immediately available for normal admission.
+    let mut pending = Prepared::new(hint(), PointPass::AfterLaunchWait);
+    wait_for_launch_change(&root, &mut pending, |limit, _| {
+        assert_eq!(limit, STEP_ENTRIES - 1);
+        Ok(hint())
+    }).unwrap();
+    assert!(pending.inputs.rows.contains_key(&key.0));
+
+    // The same unknown record cannot spend a second interval. Keep
+    // the raw read charge, even when the hint describes a duplicate.
+    record["phase"] = json!("unknown");
+    record["activity"] = json!("unknown");
+    record["conversation_id"] = json!("");
+    storage::atomic(&path, &record.to_string()).unwrap();
+    let mut pending = Prepared::new(hint(), PointPass::AfterLaunchWait);
+    wait_for_launch_change(&root, &mut pending, |_, _| Ok(hint())).unwrap();
+    assert_eq!(pending.batch.entries, 4);
+    assert_eq!(pending.inputs.bytes, 2 * record.to_string().len());
+    assert!(pending.inputs.rows.is_empty());
+
+    for mut extra in [
+        changes::Batch { restart: true, ..hint() },
+        changes::Batch { entries: STEP_ENTRIES - 1, ..hint() },
+        changes::Batch { keys: vec![Key("second".into())], ..hint() },
+    ] {
+        let mut pending = Prepared::new(hint(), PointPass::AfterLaunchWait);
+        wait_for_launch_change(&root, &mut pending, |limit, _| {
+            assert_eq!(limit, STEP_ENTRIES - 1);
+            Ok(std::mem::take(&mut extra))
+        }).unwrap();
+        assert_eq!(pending.inputs.bytes, 0);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -1581,9 +1684,7 @@ fn try_point(
             let may_wait = candidate.pass == PointPass::Initial;
             #[cfg(target_os = "macos")]
             let may_wait = may_wait || (candidate.pass == PointPass::Redrain && candidate.synced.is_none());
-            if may_wait && record["phase"] == "unknown"
-                && record["activity"] == "unknown" && string(record, "conversation_id").is_empty()
-            {
+            if may_wait && unknown_launch(record) {
                 return Ok(PointResult::AwaitLaunch);
             }
             if !live_activity_eligible(key, record) || record["_listing"]["live_public"] != true
@@ -2245,17 +2346,25 @@ impl Background {
                         PointResult::AwaitLaunch => {
                             // A new launch can write the same binding several
                             // times before the first native session event.
-                            // Yield the gate for one bounded wait. Keep
-                            // only the key and redrain under normal admission.
+                            // Yield the gate for one bounded wait. Redrain
+                            // and revalidate under normal admission.
                             drop(store);
                             point_stats.entries = candidate.batch.entries;
                             candidate.batch.entries = 0;
                             candidate.batch.caught_up = false;
+                            let next = Prepared::new(candidate.batch, PointPass::AfterLaunchWait);
                             #[cfg(target_os = "linux")]
-                            wait_for_launch_change(changes, &mut candidate.batch)?;
+                            let next = {
+                                let mut next = next;
+                                wait_for_launch_change(&self.root, &mut next, |limit, millis| {
+                                    changes.wait_for_activity(millis);
+                                    changes.drain(limit)
+                                })?;
+                                next
+                            };
                             #[cfg(target_os = "macos")]
                             changes.wait_for_activity();
-                            self.prepared = Some(Prepared::new(candidate.batch, PointPass::AfterLaunchWait));
+                            self.prepared = Some(next);
                             point_stats.continuing = true;
                             return Ok(point_stats);
                         }

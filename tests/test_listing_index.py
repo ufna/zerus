@@ -2149,6 +2149,7 @@ class MacListingIndex(ListingIndex):
             "test_parent_outside_the_requested_page_keeps_its_state",
             "test_invalid_cursor_refuses_before_canonical_writer_admission",
             "test_certified_page_distinguishes_directory_timestamps_from_membership",
+            "test_presence_writes_leave_the_certified_roster_untouched",
             "test_resident_worker_refreshes_timestamp_only_witness",
             "test_continuation_refuses_replaced_binding_from_the_previous_page",
             "test_explicit_pages_have_a_coverage_contract",
