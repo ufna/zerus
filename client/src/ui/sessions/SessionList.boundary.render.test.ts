@@ -55,6 +55,7 @@ it.each(["scroll", "live", "click", "keyboard", "disconnect"])("keeps the reveal
   await new Promise(resolve => requestAnimationFrame(resolve));
   const held = node(neighbour);
   expect(held).toBeDefined();
+  const measure = vi.spyOn(held!, "getBoundingClientRect");
   const top = list.scrollTop;
   const early = page(0, 50), late = page(100, 400);
   apply({ upserts: [...early.upserts, ...late.upserts], groups: [...early.groups, ...late.groups] });
@@ -62,6 +63,8 @@ it.each(["scroll", "live", "click", "keyboard", "disconnect"])("keeps the reveal
   apply(page(400, 600));
   expect(node(neighbour) === held).toBe(true);
   expect(list.scrollTop).toBe(top + 275 * 94);
+  expect(measure).not.toHaveBeenCalled();
+  measure.mockRestore();
   if (reason === "live") {
     apply({ computers: initial.computers });
     expect(computerConnected("")).toBe(true);

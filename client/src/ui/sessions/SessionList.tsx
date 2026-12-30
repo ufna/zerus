@@ -610,7 +610,6 @@ function useRows(strip: boolean) {
     // summaries, compact rows). A second change can interrupt either kind.
     const el = viewport.element();
     if (!el) return next;
-    play = motion.prepare(el, old, next);
     if ((el.scrollTop > 0 || revealed) && stateFilter() !== "archived") {
       // Only the explicit reveal owns an anchor. Any intervening scroll
       // or navigation gives control back to the ordinary visible neighbours.
@@ -630,10 +629,11 @@ function useRows(strip: boolean) {
         revealed = undefined;
         if (el.scrollTop > 0) restoreOffset = anchoredTop(old, next, el.scrollTop, el.clientHeight);
       }
-      // Render the target range in this commit. Waiting for the scroll
-      // event can unmount all surviving nodes on a large prepend or trim.
-      if (restoreOffset !== undefined) viewport.predict(restoreOffset);
     }
+    play = motion.prepare(el, old, next, restoreOffset);
+    // Render the target range in this commit. Waiting for the scroll
+    // event can unmount all surviving nodes on a large prepend or trim.
+    if (restoreOffset !== undefined) viewport.predict(restoreOffset);
     return next;
   }));
   createEffect(on(layout, () => {

@@ -2,7 +2,7 @@
 """Compare a real detached launch, its first desktop row and the certified snapshot."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import closing, ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 live = runpy.run_path(str(HERE / "live-status.py"))
 scale = runpy.run_path(str(HERE / "watch-scale.py"))
+quiet_host = runpy.run_path(str(HERE / "host_load.py"))["quiet_host"]
 
 
 def heartbeat(state, isolated):
@@ -403,15 +404,22 @@ def run(args, fixture):
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
     tokens = [str(uuid.uuid4()) for _ in range(args.rounds)]
     profile = {"ZERUS_DESKTOP_LIVE_PROFILE": "launches:" + ",".join(tokens)} if args.stages else {}
-    started = time.monotonic()
-    with scale["counted_worker"](args.hgs, env, root, 120, prepared=True) as (worker, log), \
-         live["process"](fixture, [args.hgs, "desktop", "serve", "--background"], **profile) as (service, reports):
-        children = [worker, service]
-        live["wait_for"](lambda: json.loads(fixture.hgs("desktop", "status", "--json"))["running"], children)
-        paths = [state / "desktop/state.sqlite3", metadata / "certified/index.sqlite3"]
-        live["wait_for"](lambda: all(p.is_file() for p in paths), children)
-        with closing(sqlite3.connect(paths[0].as_uri() + "?mode=ro", uri=True)) as db, \
-             closing(sqlite3.connect(paths[1].as_uri() + "?mode=ro", uri=True)) as index:
+
+    def guard():
+        return quiet_host(live) if args.quiet_host else nullcontext()
+
+    with ExitStack() as stack:
+        with guard() as startup_host:
+            started = time.monotonic()
+            worker, log = stack.enter_context(scale["counted_worker"](args.hgs, env, root, 120, prepared=True))
+            service, reports = stack.enter_context(live["process"](
+                fixture, [args.hgs, "desktop", "serve", "--background"], **profile))
+            children = [worker, service]
+            live["wait_for"](lambda: json.loads(fixture.hgs("desktop", "status", "--json"))["running"], children)
+            paths = [state / "desktop/state.sqlite3", metadata / "certified/index.sqlite3"]
+            live["wait_for"](lambda: all(p.is_file() for p in paths), children)
+            db, index = [stack.enter_context(closing(sqlite3.connect(p.as_uri() + "?mode=ro", uri=True)))
+                         for p in paths]
             startup = {}
 
             def warm():
@@ -429,28 +437,35 @@ def run(args, fixture):
             live["index_position"](fixture, {anchor: binding}, "idle")
             time.sleep(1)
 
-            def work():
-                report = scale["last_counter"](log, scale["WORKER_ACCOUNTING"])
-                return scale["listing_work"](report)
+        if startup_host:
+            startup["host"] = startup_host
 
-            seen = {}
-            for i, token in enumerate(tokens):
+        def work():
+            report = scale["last_counter"](log, scale["WORKER_ACCOUNTING"])
+            return scale["listing_work"](report)
+
+        startup.update(worker_cpu_ms=round(1000 * live["process_cpu"](worker)), work=work())
+        seen = {}
+        for i, token in enumerate(tokens):
+            with guard() as host:
                 before = work()
                 cpu = live["process_cpu"](worker)
                 result = trial(args, fixture, db, index, children, seen, i, token, reports, tags[i])
-                for _ in range(7):
-                    time.sleep(.1)
-                    check_visible(db, seen)
-                result["work"] = scale["counter_delta"](before, work())
-                result["worker_cpu_ms"] = round(1000 * (live["process_cpu"](worker) - cpu))
-                if i == 0:
-                    result["startup"] = dict(startup, worker_cpu_ms=round(1000 * cpu), work=before)
-                print(json.dumps(result), flush=True)
-            for _ in range(10 * args.settle):
+            if host:
+                result["host"] = host
+            for _ in range(7):
                 time.sleep(.1)
                 check_visible(db, seen)
-            if len(seen) != args.rounds:
-                raise RuntimeError("Missing or repeated launch key")
+            result["work"] = scale["counter_delta"](before, work())
+            result["worker_cpu_ms"] = round(1000 * (live["process_cpu"](worker) - cpu))
+            if i == 0:
+                result["startup"] = startup
+            print(json.dumps(result), flush=True)
+        for _ in range(10 * args.settle):
+            time.sleep(.1)
+            check_visible(db, seen)
+        if len(seen) != args.rounds:
+            raise RuntimeError("Missing or repeated launch key")
 
 
 def main():
@@ -464,6 +479,8 @@ def main():
     parser.add_argument("--gui", type=Path)
     parser.add_argument("--cold-layout", action="store_true",
                         help="Start each window without saved ranks in the private home")
+    parser.add_argument("--quiet-host", action="store_true",
+                        help="Wait for a quiet Linux or macOS host and flag trials with builds or heavy load")
     parser.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
     parser.add_argument("--isolated-presence", action="store_true",
                         help="Simulate presence writes in the indexed worker's private directory")
@@ -477,6 +494,8 @@ def main():
     parser.add_argument("--hold-receipt-ms", type=int, default=0,
                         help="Withhold the fixture receipt until this long after the idle binding appears")
     args = parser.parse_args()
+    if args.quiet_host and sys.platform not in ("linux", "darwin"):
+        parser.error("--quiet-host requires Linux with PSI or macOS")
     if args.cold_layout and not args.gui:
         parser.error("--cold-layout requires --gui")
     if args.window_state != "delay" and not args.gui:
