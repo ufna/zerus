@@ -1026,6 +1026,20 @@ impl Grouping {
         self.loaded && self.projects.len() > 1
     }
 
+    /// A bounded delivery hint for the rows immediately above an appended
+    /// session. Gaps or a custom order can make page neighbours unrelated.
+    pub(crate) fn near_predecessor(&self, target: &At, candidate: &At, places: usize) -> bool {
+        if target.0 != candidate.0 {
+            return false;
+        }
+        let (Some(row), Some(other)) = (self.rows.get(target), self.rows.get(candidate)) else {
+            return false;
+        };
+        row.group == other.group
+            && other.rank < row.rank
+            && row.rank - other.rank <= places as u64 * super::layout::GAP
+    }
+
     /// Keep a page local to a few projects. Only sort a bounded slice of
     /// existing keys, retain no row payloads and never change actual ranks.
     pub fn cluster<T>(
@@ -1414,6 +1428,50 @@ mod tests {
             assigned(&grouping.take().0),
             [("run:2", "ungrouped")],
             "a returning row is sent again"
+        );
+    }
+
+    #[test]
+    fn a_new_session_brings_the_pending_cards_just_above_it_in_the_same_project() {
+        let mut grouping = Grouping::default();
+        let mut pending = crate::Coalescer::new();
+        present(
+            &mut grouping,
+            &organization(&["workstation\nclaude/p/s798"], &[]),
+            1,
+        );
+        for i in 0..800 {
+            let key = format!("row{i:03}");
+            let change = upsert(&key, "workstation", &format!("claude/p/s{i}"));
+            grouping.observe(&change);
+            pending.hint_catalog_row(&ComputerId::local(), &key, false);
+            pending.push(change);
+        }
+        // The journal can land a pull later than the final baseline page.
+        let (first, more) = pending.take_window(128, &[], &grouping);
+        assert!(more);
+        let change = upsert("tail", "workstation", "claude/p/launched");
+        grouping.observe(&change);
+        pending.hint_catalog_row(&ComputerId::local(), "tail", true);
+        pending.push(change);
+        let (second, more) = pending.take_window(128, &[], &grouping);
+        assert!(more);
+        assert_eq!(second.upserts.len(), 128);
+        assert_eq!(second.upserts[0].key, "tail");
+        // The ordinary cluster may also include alpha's row798. It must
+        // not displace a neighbour in the promoted project prefix.
+        assert_eq!(second.upserts[1].key, "row799");
+        assert_eq!(second.upserts[2].key, "row797");
+        assert!(!second.upserts.iter().any(|r| r.key == "row750"));
+        let mut all = first.upserts;
+        all.extend(second.upserts);
+        while !pending.is_empty() {
+            all.extend(pending.take_window(128, &[], &grouping).0.upserts);
+        }
+        assert_eq!(all.len(), 801);
+        assert_eq!(
+            all.iter().map(|r| &r.key).collect::<HashSet<_>>().len(),
+            801
         );
     }
 

@@ -9,7 +9,7 @@ import { timeLiveBatches } from "./liveBatch";
 // Only the live status and launch benchmarks set this mode. No row identity
 // leaves the webview. Wall time is shared with the hook driver on this host.
 export function observeLiveStatus(label: string) {
-  const parsed = /^(latency-[0-9a-f]{12})(?::([1-9][0-9]{0,6}))?(:select)?(?::(ready|opening))?$/.exec(label);
+  const parsed = /^(latency-[0-9a-f]{12})(?::([1-9][0-9]{0,6}))?(:select)?(?::(ready|opening|arrival))?$/.exec(label);
   if (!parsed) return;
   const tag = parsed[1];
   const expected = Number(parsed[2] ?? 0);
@@ -20,11 +20,14 @@ export function observeLiveStatus(label: string) {
   setStripMode(false);
   const report = (data: object) => void invoke("perf_log", { line: "live-status " + JSON.stringify(data) });
   const launch = parsed[4];
+  const early = launch === "arrival";
   if (launch && (!parsed[3] || expected < 2)) return;
   report({ started: true, rows: catalog.order.length, at: Date.now() });
   createRoot(() => {
     let key: string | undefined;
     let arrival: { at: number; rows: number } | undefined;
+    let selectedAt: number | undefined;
+    let complete = false;
     let last: string | undefined;
     let generation = 0;
     if (launch === "ready") {
@@ -60,17 +63,22 @@ export function observeLiveStatus(label: string) {
         // The name index avoids materializing every row in the probe.
         const target = launch ? activityTarget("", name)?.key : undefined;
         if (target) arrival ??= { at: Date.now(), rows };
-        if (expected && rows !== expected) return;
+        if (!early && expected && rows !== expected) return;
         key = launch ? target : orderedRows().find(s => s.name === name)?.key;
       }
       if (!key) return;
       const session = catalog.rows[key];
       const status = session?.status ?? "missing";
-      if (status === last) return;
+      // Recheck the same selection after the tail arrives, even if its
+      // status never changed. Do not select or scroll a second time.
+      const full = early && catalog.order.length === expected;
+      if (status === last && full === complete) return;
+      complete = full;
       last = status;
       const applied = Date.now();
       const seq = ++generation;
       if (seq === 1 && parsed[3]) {
+        selectedAt = applied;
         setSelectedKey(key);
         revealRow(key);
       }
@@ -80,7 +88,8 @@ export function observeLiveStatus(label: string) {
         if (seq !== generation) return;
         const el = document.querySelector<HTMLElement>(selector);
         const box = el?.getBoundingClientRect();
-        const bounds = el?.closest(".sp-scroll")?.getBoundingClientRect();
+        const scroll = el?.closest(".sp-scroll");
+        const bounds = scroll?.getBoundingClientRect();
         const selected = selectedKey() === key;
         const inView = box && bounds &&
           box.width > 0 && box.height > 0 && box.top >= Math.max(0, bounds.top) &&
@@ -92,6 +101,7 @@ export function observeLiveStatus(label: string) {
         const visible = (!parsed[3] || selected) && !document.hidden && matches && hit;
         if (visible && first !== undefined) {
           report({ seq, status, selected, batch, arrival, applied, first, frame: Date.now(), rows: catalog.order.length,
+            ...(early ? { full, selectedAt, top: scroll?.scrollTop, badgeY: box.top - bounds.top, height: bounds.height } : {}),
             totals: launch ? totals() : undefined });
         } else if (Date.now() - applied < 10000) {
           const time = visible ? Date.now() : undefined;
@@ -99,6 +109,7 @@ export function observeLiveStatus(label: string) {
         } else report({
           seq, status, timeout: true, badge: !!el, hidden: document.hidden, selected,
           matches: !!matches, inView: !!inView, shown: !!shown, hit: !!hit,
+          ...(early && box && bounds ? { top: scroll?.scrollTop, badgeY: box.top - bounds.top, height: bounds.height } : {}),
         });
       };
       requestAnimationFrame(() => check());

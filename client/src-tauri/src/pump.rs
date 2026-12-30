@@ -305,6 +305,15 @@ impl Pump {
         self.wake(inner);
     }
 
+    pub(crate) fn push_catalog(&self, change: Change, journal: bool) {
+        let mut inner = self.lock();
+        if let Change::Upsert { computer, key, .. } = &change {
+            inner.coalescer.hint_catalog_row(computer, key, journal);
+        }
+        inner.publish(change);
+        self.wake(inner);
+    }
+
     pub(crate) fn startup_preview(&self, host: &str, sample: Vec<(String, ViewRow)>) {
         let mut inner = self.lock();
         if sample.is_empty() {

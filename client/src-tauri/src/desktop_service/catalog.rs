@@ -396,7 +396,15 @@ impl Frame {
     ) -> Result<(), &'static str> {
         let listed = Arc::new(std::mem::take(&mut self.names));
         for change in std::mem::take(&mut self.upserts) {
-            row(shared, computer, source, epoch, stop, change).await?;
+            deliver(
+                shared,
+                computer,
+                source,
+                epoch,
+                stop,
+                CatalogValue::JournalUpsert(Box::new(change)),
+            )
+            .await?;
         }
         for (key, reason) in std::mem::take(&mut self.removals) {
             let value = match reason {
