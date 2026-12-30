@@ -155,7 +155,7 @@ mod native {
     pub(super) fn service_pin(pid: u32, expected: &str) -> Option<Value> {
         let before = birth(pid)?;
         let environment = checked_environment(pid, &before, |pid| {
-            crate::state::task_reconcile::environment(pid).map_err(|_| uncertain())
+            crate::state::process_environment::read(pid).map_err(|_| uncertain())
         })
         .ok()?;
         let mut values = environment

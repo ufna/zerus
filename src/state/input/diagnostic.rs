@@ -17,7 +17,7 @@ pub(super) fn no_color(record: &Value) -> bool {
         if !process_alive(record) {
             return false;
         }
-        let Ok(bytes) = crate::state::task_reconcile::environment(pid) else {
+        let Ok(bytes) = crate::state::process_environment::read(pid) else {
             return false;
         };
         let present = bytes.split(|b| *b == 0).any(|entry| entry.starts_with(b"NO_COLOR="));

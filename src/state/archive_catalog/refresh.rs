@@ -259,6 +259,7 @@ pub(super) fn catalog(until: Instant) -> IndexResult<Connection> {
     read_catalog(true, until)
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn catalog_without_request() -> Result<Connection> {
     Ok(read_catalog(false, Instant::now() + PAGE_BUDGET)?)
@@ -311,93 +312,97 @@ fn guard_for(state: &RootPin, name: &str) -> Result<Option<storage::Guard>> {
 pub(super) fn request() {}
 #[cfg(not(test))]
 pub(super) fn request() {
-    request_worker(false, false);
+    let _ = request_worker(Trigger::Read);
 }
 
 /// A guarded archive may follow a cleanup that just changed the directory
 /// stamp. A worker launched for the previous generation cannot cover it.
 pub(in crate::state) fn request_for_writer() {
     #[cfg(not(test))]
-    request_worker(false, true);
+    let _ = request_worker(Trigger::Write);
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn request_for_team() {
-    request_worker(true, false);
-}
-
-#[cfg(any(not(test), target_os = "linux", target_os = "macos"))]
-fn request_worker(team: bool, writer: bool) {
-    let launch = (|| -> Result<()> {
-        let Some(_launch) = guard("launch.lock")? else {
-            return Ok(());
-        };
-        let Some(probe) = guard("worker.lock")? else {
-            return Ok(());
-        };
-        let (leaf, interval) = if team {
-            ("teams-attempt.json", 300.0)
-        } else {
-            ("attempt.json", 5.0)
-        };
-        let path = root().join(AUX).join(leaf);
-        let current = now();
-        let raw = match labels::read_file(&path, 4096) {
-            Ok(raw) => raw,
-            // Recover an oversized regular reservation without reading it.
-            Err(_)
-                if team
-                    && fs::symlink_metadata(&path)
-                        .is_ok_and(|meta| meta.is_file() && meta.len() > 4096) =>
-            {
-                None
-            }
-            Err(error) => return Err(fail(error)),
-        };
-        let last = raw
-            .as_deref()
-            .and_then(|raw| serde_json::from_slice::<Value>(raw).ok());
-        let at = last.as_ref().and_then(|row| row["at"].as_f64());
-        // A malformed or future-dated reservation admits one replacement
-        // under both locks. Reserve it before spawning, including on failure.
-        let recent = at.is_some_and(|at| (0.0..interval).contains(&(current - at)));
-        if recent && !writer {
-            return Ok(());
-        }
-        let mut attempt = json!({"at":current});
-        if !team {
-            let stamp = directory()?;
-            if recent && last.as_ref().is_some_and(|row| row["directory"] == stamp) {
-                return Ok(());
-            }
-            attempt["directory"] = json!(stamp);
-        }
-        atomic(&path, &attempt.to_string())?;
-        // The child acquires the same worker exclusion as the ordinary
-        // catalog refresh. Release the probe before it can try to acquire it.
-        drop(probe);
-        launch_worker(team)?;
-        Ok(())
-    })();
-    if team {
-        if let Err(error) = launch {
-            eprintln!("hgs: could not request Teams archive catalog repair: {error}");
-        }
+    if let Err(error) = request_worker(Trigger::TeamRepair) {
+        eprintln!("hgs: could not request Teams archive catalog repair: {error}");
     }
 }
 
 #[cfg(any(not(test), target_os = "linux", target_os = "macos"))]
-fn worker_args(team: bool) -> Vec<&'static str> {
-    let mut args = vec!["__state", "archive-catalog-worker"];
-    if team {
-        args.push("--teams-repair");
+#[derive(PartialEq, Eq)]
+pub(super) enum Trigger {
+    Read,
+    Write,
+    #[cfg(feature = "bundled-workflows")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    TeamRepair,
+}
+
+#[cfg(any(not(test), target_os = "linux", target_os = "macos"))]
+pub(super) fn request_worker(trigger: Trigger) -> Result<()> {
+    let (leaf, interval, args): (_, _, &[&str]) = match trigger {
+        Trigger::Read | Trigger::Write => {
+            ("attempt.json", 5.0, &["__state", "archive-catalog-worker"])
+        }
+        #[cfg(feature = "bundled-workflows")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Trigger::TeamRepair => (
+            "teams-attempt.json",
+            300.0,
+            &["__state", "archive-catalog-worker", "--teams-repair"],
+        ),
+    };
+    let track_directory = matches!(trigger, Trigger::Read | Trigger::Write);
+    let Some(_launch) = guard("launch.lock")? else {
+        return Ok(());
+    };
+    let Some(probe) = guard("worker.lock")? else {
+        return Ok(());
+    };
+    let path = root().join(AUX).join(leaf);
+    let current = now();
+    let raw = match labels::read_file(&path, 4096) {
+        Ok(raw) => raw,
+        // Recover an oversized regular reservation without reading it.
+        Err(_)
+            if !track_directory
+                && fs::symlink_metadata(&path)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() > 4096) =>
+        {
+            None
+        }
+        Err(error) => return Err(fail(error)),
+    };
+    let last = raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_slice::<Value>(raw).ok());
+    let at = last.as_ref().and_then(|row| row["at"].as_f64());
+    // A malformed or future-dated reservation admits one replacement
+    // under both locks. Reserve it before spawning, including on failure.
+    let recent = at.is_some_and(|at| (0.0..interval).contains(&(current - at)));
+    if recent && trigger != Trigger::Write {
+        return Ok(());
     }
-    args
+    let mut attempt = json!({"at":current});
+    if track_directory {
+        let stamp = directory()?;
+        if recent && last.as_ref().is_some_and(|row| row["directory"] == stamp) {
+            return Ok(());
+        }
+        attempt["directory"] = json!(stamp);
+    }
+    atomic(&path, &attempt.to_string())?;
+    // The child acquires the same worker exclusion as the ordinary
+    // catalog refresh. Release the probe before it can try to acquire it.
+    drop(probe);
+    launch_worker(args)
 }
 
 #[cfg(not(test))]
-fn launch_worker(team: bool) -> Result<()> {
-    spawn_worker(&worker_args(team))
+fn launch_worker(args: &[&str]) -> Result<()> {
+    spawn_worker(args)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -406,9 +411,9 @@ thread_local! {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-fn launch_worker(team: bool) -> Result<()> {
+fn launch_worker(args: &[&str]) -> Result<()> {
     if let Some(test) = TEST_WORKER.with(std::cell::Cell::get) {
-        spawn_worker(&worker_args(team), test)?;
+        spawn_worker(args, test)?;
     }
     Ok(())
 }
@@ -594,6 +599,7 @@ fn native_identity(db: &Connection, id: &str) -> Result<(String, bool, bool)> {
     Ok((stamp, sound, valid))
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn has_identity(db: &Connection, id: &str, stamp: &str) -> bool {
     native_identity(db, id).is_ok_and(|(indexed, sound, valid)| indexed == stamp && sound && valid)
@@ -1164,6 +1170,7 @@ pub(super) fn worker() -> Result<i32> {
     worker_inner(false, Duration::from_secs(60))
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(in crate::state) fn team_worker() -> Result<i32> {
     worker_inner(true, Duration::from_secs(60))
@@ -1184,6 +1191,8 @@ fn worker_inner(team: bool, budget: Duration) -> Result<i32> {
     // builder step at a time. No session I/O or inline rebuild on the reader.
     let writer = || -> Result<Option<storage::Guard>> {
         state.verify()?;
+        #[cfg(feature = "bundled-workflows")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if team {
             let file = state.directory.open_private_lock(".lock")?;
             let lock = storage::lock_open_until(file, until)?.ok_or(INCOMPLETE)?;

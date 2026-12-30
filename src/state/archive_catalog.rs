@@ -167,6 +167,7 @@ std::thread_local! {
 
 mod refresh;
 pub(super) use refresh::request_for_writer;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use refresh::team_worker;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -260,8 +261,10 @@ pub(super) fn removed(db: Catalog, path: &Path) {
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod teams;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use teams::{find_run, member_archive_pending, with_member_archive_probe};
 

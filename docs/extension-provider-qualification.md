@@ -94,7 +94,10 @@ and in-crate Rust tests use the default `bundled-workflows` feature. Never
 install the reduced binary or point it at a live home. It refuses to own
 the desktop service or synchronize a swarm. Its replica handshake reports
 unavailability so a peer cannot treat the missing writer as an empty store.
-It retains shared types, native session checks and legacy custody data.
+The private task routing worker and Teams archive repair are unavailable.
+Ordinary archive refresh and the process checks behind send diagnostics
+and OpenCode still work. Shared types, offline package authoring, native
+session checks and legacy custody data remain in this build.
 Unused helpers can produce compiler warnings in this build.
 
 On Linux, use a clean checkout, a recent desktop and a reusable Cargo
@@ -110,10 +113,15 @@ trap 'rm -rf -- "$scratch"' EXIT
 git archive HEAD -- . ':(top,exclude)src/teams' ':(top,exclude)src/desktop/teams' \
   ':(top,exclude)src/approval_log/team.rs' ':(top,exclude)src/approval_log/team' \
   ':(top,exclude)extensions/tasks/cli' ':(top,exclude)extensions/agent-teams' \
+  ':(top,exclude)src/state/task_binding_index.rs' ':(top,exclude)src/state/task_reconcile.rs' \
+  ':(top,exclude)src/state/input/task_refusal.rs' ':(top,exclude)src/state/input/task_refusal' \
+  ':(top,exclude)src/state/archive_catalog/teams.rs' ':(top,exclude)src/state/archive_catalog/teams' \
   | tar -xf - -C "$scratch"
 (
   cd "$scratch"
   sed -i '/^\[\[bin\]\]$/{n;s/^name = "hgs"$/name = "hgs-core-qualification"/;}' Cargo.toml
+  cargo tree --locked --no-default-features --prefix none > "$scratch/depends"
+  if grep -q '^zerus-mobile-task-edit ' "$scratch/depends"; then exit 1; fi
   cargo build --locked --no-default-features --bin hgs-core-qualification
 )
 core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"

@@ -293,7 +293,7 @@ fn process_exit_during_environment_inspection_is_unknown() {
     let mut child = OwnChild::new("{}");
     let before = birth(child.child.id()).unwrap();
     let result = checked_environment(child.child.id(), &before, |pid| {
-        let bytes = crate::state::task_reconcile::environment(pid).map_err(|_| uncertain())?;
+        let bytes = crate::state::process_environment::read(pid).map_err(|_| uncertain())?;
         child.stop();
         Ok(bytes)
     });
