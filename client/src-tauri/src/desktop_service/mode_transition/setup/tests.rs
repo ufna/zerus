@@ -156,7 +156,20 @@ fn startup_requires_the_selected_configuration_and_an_owned_task() {
 #[test]
 #[ignore = "read-only check against an isolated Windows HGS_TEST_BIN"]
 fn installed_cli_registration_status_uses_the_real_pinned_transport() {
-    native::probe_fixture(PathBuf::from(std::env::var_os("HGS_TEST_BIN").unwrap()));
+    native::probe_fixture(
+        PathBuf::from(std::env::var_os("HGS_TEST_BIN").unwrap()),
+        false,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "read-only check against an installed Windows CLI with a running service and registered notifications"]
+fn installed_service_and_notifications_are_visible_to_settings() {
+    native::probe_fixture(
+        PathBuf::from(std::env::var_os("HGS_TEST_BIN").unwrap()),
+        true,
+    );
 }
 
 #[test]
