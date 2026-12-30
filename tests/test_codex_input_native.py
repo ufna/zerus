@@ -9,6 +9,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -1032,7 +1033,11 @@ class NativeCodexMentionsV2Input(NativeCodexInput):
 class StartupFixture(test_pause.Harness):
     """Production launch/hooks/first send, with a keyless localhost model only."""
     def setUp(self):
-        super().setUp()
+        # macOS normally gives us /var or /tmp, both links into /private.
+        # Receipt replay deliberately refuses links above the machine catalog.
+        # Choose a physical root before constructing the profile and socket.
+        with mock.patch.object(tempfile, 'tempdir', str(Path(tempfile.gettempdir()).resolve())):
+            super().setUp()
         (self.bin / 'codex').unlink()
         (self.bin / 'codex').symlink_to(Path(os.environ['HGS_CODEX_TEST_BIN']).resolve())
         # Account discovery during Switch can otherwise run an unrelated
