@@ -22,6 +22,9 @@ def affected(path):
     if (not path or '\\' in path or any(ord(char) < 32 or ord(char) == 127 for char in path)
             or any(part in ('', '.', '..') for part in path.split('/'))):
         return FULL
+    # The Wasm contract test embeds the documented digest at compile time.
+    if path == 'docs/executable-extensions.md':
+        return FULL
     # Never infer documentation from an extension alone. Some Markdown is
     # compiled into hgs, and license inputs ship in the platform packages.
     if path in ('README.md', 'client/README.md', 'CONTRIBUTING.md', 'AGENTS.md', 'CLAUDE.md', 'SECURITY.md') or (
@@ -31,9 +34,9 @@ def affected(path):
     # source supplement need the desktop tests on every supported OS.
     if path in CATALOGS:
         return DESKTOP
-    # The Rust team worktree tests compile NewTeam.tsx into hgs.
+    # Rust team tests include the worktree UI and the extension registry.
     if path in ('client/src/ui/teams/NewTeam.tsx', 'client/src/main.tsx',
-                'client/src/bridge.ts', 'client/src/types.ts'):
+                'client/src/bridge.ts', 'client/src/types.ts', 'client/src/extensions/registry.ts'):
         return FULL
     if path.startswith('client/src/') and path.endswith(('.ts', '.tsx', '.css')):
         return {'client_frontend'}
