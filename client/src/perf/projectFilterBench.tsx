@@ -54,6 +54,9 @@ async function run() {
   const paged = Number(import.meta.env.VITE_BENCH_PAGES);
   if (paged) {
     if (![2_000, 10_000, 50_000, 100_000].includes(paged)) throw new Error("Unsupported catalog size");
+    const projects = Number(import.meta.env.VITE_BENCH_PAGE_PROJECTS ?? 500);
+    if (!Number.isInteger(projects) || projects < 2 || projects > 500 || paged % projects) throw new Error("Unsupported project count");
+    const destination = "p" + (projects - 1);
     const { initial, rows, row } = projectListFixture(paged, projects, mixed);
     const pageSize = Number(import.meta.env.VITE_BENCH_PAGE_SIZE ?? 1000);
     const adaptive = import.meta.env.VITE_BENCH_ADAPTIVE === "1" ? catalogBudget() : undefined;
@@ -137,11 +140,11 @@ async function run() {
         arrow = incoming;
       }
     }
-    measure("move", () => apply({ groups: [{ ...initial.groups[0], group: "p499" }] }));
-    setProjectFilter(["p499"]);
+    measure("move", () => apply({ groups: [{ ...initial.groups[0], group: destination }] }));
+    setProjectFilter([destination]);
     await settle();
     check(panel, paged / projects + 1);
-    if (taskProject()?.id !== "p499" || filterCounts().all !== paged / projects + 1) throw new Error("Lost moved session");
+    if (taskProject()?.id !== destination || filterCounts().all !== paged / projects + 1) throw new Error("Lost moved session");
     setProjectFilter([]);
     await settle();
     check(panel, paged);

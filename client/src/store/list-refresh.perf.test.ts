@@ -562,25 +562,62 @@ it("retains a linked project across other pages but rechecks late and replaced p
   expect(card()).toMatchObject({ parentKey: "\nrun:0" });
 });
 
-it("keeps a completed tree across pages and falls back when a link crosses the boundary", () => {
+function treeFixture() {
   const { initial, row, rows } = projectListFixture(96, 2);
-  const key = (i: number) => "\nrun:" + i;
-  const named = (i: number) => {
-    const item = row(i);
-    return { ...item, row: { ...item.row, session_id: "s" + i } };
+  const key = (n: number) => "\nrun:" + n;
+  const named = (n: number, working = false) => {
+    const item = row(n, working);
+    return { ...item, row: { ...item.row, session_id: "s" + n } };
   };
-  const child = (i: number, parent: number) => {
-    const item = named(i);
+  const child = (n: number, parent: number, working = false) => {
+    const item = named(n, working);
     return { ...item, row: { ...item.row, parent: { machine: "box", name: row(parent).row.name,
       session_id: "s" + parent, run_id: "run-" + parent, conversation_id: "conv-" + parent, state: "running" } } };
   };
-  const card = (i: number) => listRows().find(r => r.type === "card" && r.id === key(i));
+  const card = (n: number) => listRows().find(r => r.type === "card" && r.id === key(n));
   const shape = (rs: Row[]) => rs.map(r => r.type === "header" ? [r.id, r.total, r.working, r.attention, r.unread]
     : r.type === "card" ? [r.id, r.depth ?? 0, r.parentKey, r.lastChild, r.team, r.compactRow, r.fromParent] : r.id);
   const check = () => {
     expect(shape(listRows())).toEqual(shape(rowsAllOpen()));
     expect(shownSummary()).toEqual(summarize(listRows(), s => computerFresh(s.computer)));
   };
+  return { initial, row, rows, key, named, child, card, check };
+}
+
+it("keeps a short tree when pages extend its own block, including a parent arriving after the child", () => {
+  const { initial, key, named, child, card, check } = treeFixture();
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  apply({ ...initial, machines: [{ computer: "", machine: machineMeta("host", {}, { machine_id: "box" }) }],
+    replaces: [{ computer: "", rows: [child(0, 4), named(2)] }] });
+  expect(card(0)).toMatchObject({ fromParent: { key: undefined } });
+  apply({ upserts: [named(4)] });
+  check();
+  const first = card(0), lead = card(4);
+  expect(first).toMatchObject({ parentKey: key(4), lastChild: true });
+  for (let i = 6; i < 80; i += 4) {
+    apply({ upserts: [named(i), named(i + 2)], groups: [initial.groups[i], initial.groups[i + 2]] });
+    expect(card(0)).toBe(first);
+    expect(card(4)).toBe(lead);
+    check();
+  }
+  // Both ends can move within an existing block, without changing membership.
+  apply({ upserts: [child(0, 4, true), child(12, 4)] });
+  check();
+  expect(card(4)).toMatchObject({ team: { total: 2, working: 1 } });
+  expect(card(0)).toMatchObject({ lastChild: false });
+  apply({ groups: [{ ...initial.groups[12], rank: 0 }] });
+  expect(card(0)).toMatchObject({ lastChild: true });
+  check();
+  apply({ upserts: [child(0, 78), named(12)] });
+  check();
+  expect(card(0)).toMatchObject({ parentKey: key(78) });
+  apply({ removes: Array.from({ length: 36 }, (_, i) => ({ computer: "", key: "run:" + (8 + 2 * i) })) });
+  check();
+  expect(card(0)).toMatchObject({ fromParent: { key: undefined } });
+});
+
+it("keeps a completed tree across pages and falls back when a link crosses the boundary", () => {
+  const { initial, row, rows, key, named, child, card, check } = treeFixture();
   apply({ replaces: [{ computer: "", rows: [] }] });
   apply({ ...initial, machines: [{ computer: "", machine: machineMeta("host", {}, { machine_id: "box" }) }],
     replaces: [{ computer: "", rows: rows.slice(0, 32) }], upserts: [named(0), child(4, 0)] });

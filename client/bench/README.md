@@ -130,7 +130,10 @@ buffer after scrolling to the end of the list.
 
 Use the same entry point and set `VITE_BENCH_PAGES=2000`, `10000`, `50000` or
 `100000` on the **build** command. This replaces the filter sequence with
-1,000-row upsert batches across 500 projects. Allow a 300-second timeout
+1,000-row upsert batches across 500 projects. Set `VITE_BENCH_PAGE_PROJECTS`
+to a divisor of the session count between 2 and 500 to vary the project
+size. With 100 projects and `VITE_BENCH_MIXED=1`, each project has a
+parent and child among its first three rows. Allow a 300-second timeout
 when testing a previous build. The default order fills one project at a
 time. Set `VITE_BENCH_SCATTER=1` to cycle through the projects in
 round-robin order. `VITE_BENCH_PAGE_SIZE` selects the number of new
