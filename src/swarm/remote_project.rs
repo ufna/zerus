@@ -33,6 +33,7 @@ impl RemoteProject {
     pub(crate) fn capture(
         config: &crate::config::Config,
         alias: &str,
+        expected: Option<&str>,
         parent: Value,
     ) -> Option<Self> {
         if !config.dir.join("swarm/catalog.json").is_file() {
@@ -43,7 +44,10 @@ impl RemoteProject {
             std::time::Instant::now() + std::time::Duration::from_secs(3),
         )
         .ok()??;
-        Self::origin(&guard.data, alias, parent)
+        let project = Self::origin(&guard.data, alias, parent)?;
+        expected
+            .is_none_or(|id| id == project.target)
+            .then_some(project)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

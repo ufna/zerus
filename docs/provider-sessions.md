@@ -24,6 +24,11 @@ No remote process holds a standing delegation to launch further work.
 Installation is a Python API in this checkout. There is no desktop switch for
 this experiment. A data package cannot obtain this access.
 
+When a tracked agent runs the operator, its new remote sessions can inherit
+that agent's [Swarm project](reference.md#projects-and-p2p-synchronization) through the guarded launch. The
+installation's project UUID scopes the operator's work. It does not choose
+a project in the session list or grant a module permission to move sessions.
+
 ## What an author implements
 
 Export `native_step(path, call)` from the reviewed Python file. Keep the

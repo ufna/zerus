@@ -261,8 +261,14 @@ case "$remote" in
     if sh -c "$remote" >/dev/null; then exit 1; fi
     touch "$HOME/spent"
     exit 0;;
-  *launch-parent-v1*)
+  *launch-parent-v1*|*guarded-create-v1*)
+    case "$remote" in
+      *guarded-create-v1*child-startup-trust-v1*) exit 92;;
+    esac
     if test -f "$HOME/changed"; then remote=$(printf '%s' "$remote" | sed 's/Example task/Different task/g'); fi
+    if test -f "$HOME/no-guard"; then remote=$(printf '%s' "$remote" | sed 's/guarded-create-v1/absent-guard-v1/g'); fi
+    if test -f "$HOME/no-agy"; then remote=$(printf '%s' "$remote" | sed 's/agy-terminal-v1/absent-agy-v1/g'); fi
+    if test -f "$HOME/no-parent"; then remote=$(printf '%s' "$remote" | sed 's/launch-parent-v1/absent-parent-v1/g'); fi
     if test -f "$HOME/old"; then remote=$(printf '%s' "$remote" | sed 's/child-project-v1/absent-project-v1/g'); fi;;
 esac
 exec sh -c "$remote"
@@ -312,6 +318,49 @@ exec sh -c "$remote"
         self.assertNotIn('placement', record['parent'])
         self.assertNotIn('startup', record['parent'])
         return name
+
+    def test_guarded_provider_launch_preserves_machine_and_project(self):
+        issuer = self.remote_fixture()
+
+        def launch(expected, flag=None, error=None, agent='codex'):
+            request = str(uuid.uuid4())
+            tag = 'ext-' + request[:12]
+            argv = [str(HGS), '@test', '--expect-machine', expected, agent, str(self.folder),
+                    '--new', '-n', tag, '-d', '--launch-id', request,
+                    '--account', 'native-' + agent, '--', '--model', 'test-model']
+            if flag:
+                (self.root / flag).touch()
+            try:
+                result = subprocess.run(argv, env=issuer, capture_output=True, text=True, timeout=30)
+            finally:
+                if flag:
+                    (self.root / flag).unlink()
+            receipt = self.state / 'launches' / (request + '.json')
+            if error:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertFalse(receipt.exists())
+                self.assertFalse((self.root / 'spent').exists())
+                return
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            name = json.loads(receipt.read_text())['name']
+            self.assertTrue(name.startswith('codex/') and name.endswith('/' + tag))
+            self.until(lambda: self.binding(name).get('conversation_id'), 'guarded child never started')
+            record = self.binding(name)
+            self.assertEqual(record['launch_id'], request)
+            self.assertEqual(record.get('parent', {}).get('source'), None if flag == 'no-parent' else 'forwarded')
+            self.assertEqual(self.project_of(name), 'ungrouped' if flag else 'work')
+
+        launch(str(uuid.uuid4()), error='identity changed')
+        launch(self.node, 'no-guard', 'update the selected computer')
+        launch(self.node, 'no-agy', 'update the selected computer', agent='agy')
+        launch(self.node, 'no-parent')
+        launch(self.node, 'old')
+        launch(self.node, 'offline')
+        self.assertFalse((self.root / 'spent').exists())
+        launch(self.node)
+        self.assertTrue((self.root / 'spent').exists())
+        self.assertFalse((self.state / 'approval-audit').exists())
 
     def test_remote_project_is_independent_of_startup_consent(self):
         issuer = self.remote_fixture()

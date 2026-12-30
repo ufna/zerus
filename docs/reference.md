@@ -5418,11 +5418,15 @@ without a membership or with an unresolved project choice leaves the child to
 folder inference, as does a claimed or adopted parent.
 
 On Linux and macOS, a new child launched with `hgs @peer` also inherits its
-parent's project across computers in the same Swarm. Both computers must
-support `child-project-v1` and have verified peer bindings. The origin proves
-the launcher and resolves one active project by its session ID. The receiving
-CLI checks the exact launch with the origin over its configured SSH route
-before taking session locks. The project must exist on the receiving computer.
+parent's project across computers in the same Swarm. This includes
+`hgs @peer --expect-machine ID codex ...` and other guarded agent launches.
+The peer must support the machine check and match the requested ID before
+processing a parent link. Guarded creation delegates no startup confirmations.
+Both computers must support `child-project-v1` and have verified peer bindings.
+The origin proves the launcher and resolves one active project by its
+session ID. The receiving CLI checks the exact launch with the origin over
+its configured SSH route before taking session locks. The project must
+exist on the receiving computer.
 Its copy of the parent's membership may still be syncing, but a conflicting
 choice or explicit unassignment prevents inheritance. An older peer, an
 unreachable origin or a forwarded link alone leaves the child to folder
