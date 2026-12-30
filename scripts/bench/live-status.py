@@ -52,19 +52,61 @@ def pressure_percent(start, end):
     return result
 
 
+class Reports(queue.Queue):
+    def get(self, *args, **kwargs):
+        event = super().get(*args, **kwargs)
+        if isinstance(event, Exception):
+            raise event
+        return event
+
+
+def live_report(payload, pending):
+    """Match the two launch records in either order. Older windows send one."""
+    try:
+        event = json.loads(payload)
+    except ValueError:
+        raise RuntimeError("Malformed live-status report (possibly truncated by perf_log)") from None
+    if not isinstance(event, dict):
+        raise RuntimeError("Invalid live-status report")
+    if "frameDetails" not in event and "withDetails" not in event:
+        return event
+    seq = event.get("seq")
+    if type(seq) is not int or seq < 1:
+        raise RuntimeError("Invalid launch frame sequence")
+    peer = pending.pop(seq, None)
+    if peer is None:
+        if len(pending) >= 4:
+            raise RuntimeError("Unmatched launch frame reports")
+        pending[seq] = event
+        return None
+    header, detail = (peer, event) if "frameDetails" in event else (event, peer)
+    fields = detail.get("frameDetails")
+    if (header.pop("withDetails", None) is not True or "frame" not in header
+            or not isinstance(fields, dict) or not isinstance(fields.get("totals"), dict)
+            or fields.keys() - {"arrival", "batch", "totals"} or fields.keys() & header.keys()):
+        raise RuntimeError("Invalid launch frame pair")
+    return {**header, **fields}
+
+
 @contextlib.contextmanager
 def process(fixture, argv, **env):
     child = subprocess.Popen(argv, env={**fixture.env, **env}, cwd=fixture.root,
                              pass_fds=(fixture.custody.writer,), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
-    messages = queue.Queue(maxsize=64)
+    messages = Reports(maxsize=64)
     overflow = threading.Event()
 
     def listen():
+        pending = {}
         for line in child.stderr:
             try:
                 if line.startswith("zerus-client perf: live-status "):
-                    messages.put_nowait(json.loads(line.split("live-status ", 1)[1]))
+                    try:
+                        event = live_report(line.split("live-status ", 1)[1], pending)
+                    except RuntimeError as error:
+                        event = error
+                    if event is not None:
+                        messages.put_nowait(event)
                 elif line.startswith("ZERUS_DESKTOP_LIVE="):
                     messages.put_nowait(json.loads(line.split("=", 1)[1]))
             except queue.Full:

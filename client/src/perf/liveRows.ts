@@ -1,6 +1,6 @@
 // Count new row elements after the launch first becomes visible. Moving an
 // existing element during a reorder should not count as another mount.
-export function watchRows(scroll: Element, selected: string, groupOf: (key: string) => string) {
+export function watchRows(scroll: Element, selected: string, groupOf: (key: string) => string, onSample?: () => void) {
   const seen = new WeakSet(scroll.querySelectorAll(".vrow"));
   let mounted = 0;
   const observer = new MutationObserver(records => {
@@ -35,6 +35,7 @@ export function watchRows(scroll: Element, selected: string, groupOf: (key: stri
         if (Math.abs(y - firstY) > 1) stats.moved++;
       } else visible.push({ top, key });
     }
+    onSample?.();
     stats.frames++;
     if (!found) stats.missing++;
     const keys = visible.sort((a, b) => a.top - b.top).map(row => row.key);

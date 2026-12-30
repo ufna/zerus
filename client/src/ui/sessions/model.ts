@@ -1,3 +1,4 @@
+import { keepTail, type RevealTail } from "./reveal-tail";
 import { speedMatches } from "./speed";
 import { terminalHidden, terminalVisibility } from "../../store/discovered";
 import { countBlocks, countRow } from "../../store/countBlocks";
@@ -7,7 +8,7 @@ import { groupProjects } from "./session-groups";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { mapArray, createMemo, createSignal, untrack } from "solid-js";
 import { archive, archiveRows, fleet } from "../../store/archive";
-import { catalog, computerConnected, computerFresh, hasDraftKey, lookupParent, orderedRows } from "../../store/catalog";
+import { catalog, catalogFilling, computerConnected, computerFresh, hasDraftKey, lookupParent, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
 import { createMembershipReader, defaultProject, grouping, groups } from "../../store/organization";
@@ -608,7 +609,7 @@ function exactRows(rows: Row[]) {
   return { rows: () => rows, parts: [rows], groups: undefined };
 }
 
-const visibleList = createMemo(() => {
+const rankedList = createMemo(() => {
   const model = sections();
   if (!model) return exactRows(archiveRows());
   if (model.single) {
@@ -630,6 +631,46 @@ const visibleList = createMemo(() => {
   }
   return { ...combined, groups };
 });
+// All consumers of the displayed order, including Shift ranges, keyboard
+// navigation and the strip, must see the same rows. Never write these
+// temporary positions to organization ranks.
+type Held = RevealTail & { project: string; ranks: number[]; status: string };
+const [tail, setTail] = createSignal<Held>();
+const rankOf = (id: string) => groups[id]?.rank ?? Number.MAX_SAFE_INTEGER;
+export function holdRevealTail(value?: RevealTail) {
+  const project = value && groups[value.ids[0]]?.group;
+  const status = value && catalog.computers[value.computer]?.status;
+  setTail(value && project && status ? { ...value, project, status, ranks: value.ids.map(rankOf) } : undefined);
+}
+
+const tailView = createMemo(() => {
+  const request = tail();
+  if (!request) return;
+  const { project, ids, ranks } = request;
+  let count = 0;
+  // A cancelled request stays cancelled if the user returns to the same
+  // selection or a later page happens to restore the previous geometry.
+  return createMemo(() => {
+    if (count < 0) return;
+    const view = rankedList(), scope = sections()?.scope;
+    if (selectedKey() === request.key && catalogFilling(request.computer) &&
+        catalog.computers[request.computer]?.status === request.status &&
+        view.groups && scope?.headings && !scope.selected && !scope.sessionGroups.size &&
+        !projectFilter().length && showAll(scope) && relations().get(project)?.flat() &&
+        "h:" + (listedProject(request.key) ?? defaultProject()) === request.header &&
+        ids.every((id, i) => groups[id]?.group === project && rankOf(id) === ranks[i])) {
+      const result = untrack(() => keepTail(view.parts, request, project, ranks[0], rankOf));
+      if (result && result.count >= count) {
+        count = result.count;
+        return { ...combinedRows(result.parts), groups: view.groups };
+      }
+    }
+    count = -1;
+  });
+});
+export const heldNeighbours = createMemo(() => tailView()?.() ? tail()?.ids : undefined);
+const visibleList = createMemo(() => tailView()?.() ?? rankedList());
+
 // Only commands that need the complete order pay for a flat array. Keep
 // its identity for the same projection, including a return from a filter.
 export const listRows = () => visibleList().rows();

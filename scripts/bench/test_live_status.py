@@ -16,6 +16,30 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_bounded_launch_reports_match_by_sequence_and_preserve_legacy_frames(self):
+        read = bench["live_report"]
+        pending = {}
+        frame = dict(seq=1, frame=2, withDetails=True)
+        detail = dict(seq=1, frameDetails=dict(totals=dict(batches=7)))
+        legacy = dict(seq=1, frame=2, totals=dict(batches=7))
+        self.assertEqual(read(json.dumps(legacy), pending), legacy)
+        for a, b in [(frame, detail), (detail, frame)]:
+            self.assertIsNone(read(json.dumps(a), pending))
+            self.assertEqual(read(json.dumps(b), pending), legacy)
+            self.assertEqual(pending, {})
+        for i in range(1, 5):
+            self.assertIsNone(read(json.dumps(dict(frame, seq=i)), pending))
+        with self.assertRaises(RuntimeError):
+            read(json.dumps(dict(detail, seq=5)), pending)
+        with self.assertRaises(RuntimeError):
+            read(json.dumps(frame), pending)
+        with self.assertRaisesRegex(RuntimeError, "truncated"):
+            read('{"seq":1,"frame":', pending)
+        messages = bench["Reports"]()
+        messages.put_nowait(RuntimeError("bad line"))
+        with self.assertRaisesRegex(RuntimeError, "bad line"):
+            messages.get_nowait()
+
     def test_baseline_excludes_cut_and_does_not_infer_missing_reasons(self):
         baseline = bench["baseline_work"]
         self.assertIsNone(baseline((1, 0, None)))

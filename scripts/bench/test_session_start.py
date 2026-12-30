@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import runpy
 import sqlite3
+import sys
+import tempfile
 import unittest
 
 
@@ -10,6 +12,25 @@ bench = runpy.run_path(str(Path(__file__).with_name("session-start.py")))
 
 
 class SessionStart(unittest.TestCase):
+    def test_cold_layout_only_resets_disposable_ranks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "fixture"
+            base = root / ("Library/Application Support" if sys.platform == "darwin" else ".local/share")
+            path = base / "dev.zerus.next" / "organization-layout.json"
+            path.parent.mkdir(parents=True)
+            draft = path.with_name("draft.json")
+            draft.write_text("draft")
+            path.write_text("layout")
+            self.assertEqual(bench["cold_layout"](root), 1)
+            self.assertEqual(bench["cold_layout"](root), 0)
+            self.assertEqual(draft.read_text(), "draft")
+            (base / "com.hgdev.hgs-tray").symlink_to(tmp, target_is_directory=True)
+            external = Path(tmp) / path.name
+            external.write_text("outside")
+            with self.assertRaises(RuntimeError):
+                bench["cold_layout"](root)
+            self.assertTrue(external.exists())
+
     def test_launch_window_excludes_ordinary_pages_and_filter_requests(self):
         receive = bench["native_neighbours"]
         counts = dict(available=24, requested=True, searched=True, rows=17)
@@ -25,7 +46,10 @@ class SessionStart(unittest.TestCase):
         receive = bench["visible_neighbours"]
         counts = dict(frames=10, missing=1, changed=3, entered=12, otherProject=4, moved=1)
         self.assertEqual(receive(dict(counts, extra="ignored")), counts)
-        for invalid in [None, {}, dict(counts, frames=True), dict(counts, moved=-1),
+        measured = dict(counts, held=3, loading=8)
+        self.assertEqual(receive(measured), measured)
+        for invalid in [dict(measured, held=9), dict(measured, loading=11), dict(counts, held=1),
+                        None, {}, dict(counts, frames=True), dict(counts, moved=-1),
                         dict(counts, changed=10), dict(counts, missing=10),
                         dict(counts, changed=0), dict(counts, otherProject=13)]:
             with self.assertRaises(RuntimeError):

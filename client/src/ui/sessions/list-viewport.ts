@@ -1,7 +1,7 @@
 import { batch, createSignal, onCleanup, onMount } from "solid-js";
 import type { ListLayout } from "./list-layout";
 
-const OVERSCAN = 6;
+export const OVERSCAN = 6;
 const INITIAL_OVERSCAN = 2;
 const clamp = (layout: ListLayout, top: number, height: number) => Math.max(0, Math.min(top, layout.total - height));
 
@@ -78,7 +78,7 @@ export function visibleKeys(layout: ListLayout, offset: number, height: number, 
   return keys;
 }
 
-export function listViewport(layout: () => ListLayout) {
+export function listViewport(layout: () => ListLayout, moved?: () => void) {
   const [offset, setOffset] = createSignal(0);
   const [height, setHeight] = createSignal(0);
   // Avoid constructing a full scroll buffer of complex cards on every
@@ -87,8 +87,17 @@ export function listViewport(layout: () => ListLayout) {
   let element: HTMLElement | undefined;
   function ref(el: HTMLElement) {
     element = el;
-    const scrolled = () => batch(() => { setOverscan(OVERSCAN); setOffset(el.scrollTop); });
-    const resize = () => batch(() => { setHeight(el.clientHeight); setOffset(el.scrollTop); });
+    const scrolled = () => batch(() => {
+      // Predicted and programmatic scrolls have already set the offset.
+      if (el.scrollTop !== offset()) moved?.();
+      setOverscan(OVERSCAN);
+      setOffset(el.scrollTop);
+    });
+    const resize = () => batch(() => {
+      if (el.clientHeight !== height()) moved?.();
+      setHeight(el.clientHeight);
+      setOffset(el.scrollTop);
+    });
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     el.addEventListener("scroll", scrolled, { passive: true });

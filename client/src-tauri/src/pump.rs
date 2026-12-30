@@ -713,6 +713,10 @@ impl Pump {
                 .iter_mut()
                 .find(|row| row.computer.is_local())
             {
+                // Capture this on the computer update. The coalescer
+                // withholds the closing Live update until the last local
+                // insert. A service snapshot can arrive much earlier.
+                local.catalog_pending = status == ComputerStatus::Live && inner.local_catalog_delayed;
                 local.status = status.name().into();
                 local.attempt = status.attempt();
             }
@@ -1880,6 +1884,32 @@ mod tests {
             "fleet_computers":[{"id":"studio","status":"reconnecting","attempt":2,"incarnation":incarnation,
                 "retry":{"phase":"waiting","serial":serial,"attempt":2,"delay_ms":10000,"remaining_ms":remaining}}]
         })).unwrap()
+    }
+
+    #[test]
+    fn local_transport_stays_live_until_the_window_receives_its_last_catalog_page() {
+        let pump = Pump::default();
+        pump.service(waiting_service(1, 1, 0));
+        pump.local_service_ready();
+        let local = |status| Change::Computer { computer: ComputerId::local(), status };
+        pump.push(local(ComputerStatus::Reconnecting { attempt: 0 }));
+        let first = pump.take(Duration::ZERO);
+        assert!(first.computers[0].catalog_pending);
+        assert_eq!(first.computers[0].status, "live");
+        assert!(pump.composer_online(""));
+        for i in 0..129 {
+            pump.push(upsert(&format!("row{i}"), &format!("codex/example/a{i}")));
+        }
+        pump.local_catalog_current();
+        pump.push(local(ComputerStatus::Live));
+        let page = pump.take_window(Duration::ZERO, 128, Instant::now);
+        assert_eq!(page.upserts.len(), 128);
+        assert!(!page.desktop_service.unwrap().local_catalog_delayed);
+        assert!(page.computers.is_empty());
+        let last = pump.take_window(Duration::ZERO, 128, Instant::now);
+        assert_eq!(last.upserts.len(), 1);
+        assert!(!last.computers[0].catalog_pending);
+        assert_eq!(last.computers[0].status, "live");
     }
 
     #[test]

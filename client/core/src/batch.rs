@@ -51,6 +51,10 @@ pub struct ReplaceOut {
 /// `reconnecting` (with its `attempt`) or `ended`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComputerOut {
+    /// Presentation only. The local service can accept messages while
+    /// the first catalog is still arriving at the renderer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub catalog_pending: bool,
     pub computer: ComputerId,
     pub status: String,
     pub attempt: u32,
@@ -640,6 +644,7 @@ impl Coalescer {
                 self.computers.insert(computer, status);
             } else {
                 batch.computers.push(ComputerOut {
+                    catalog_pending: false,
                     computer,
                     status: status.name().to_owned(),
                     attempt: status.attempt(),
@@ -674,6 +679,7 @@ impl Coalescer {
         }
         for (computer, status) in std::mem::take(&mut self.computers) {
             batch.computers.push(ComputerOut {
+                catalog_pending: false,
                 computer,
                 status: status.name().to_owned(),
                 attempt: status.attempt(),
@@ -1349,11 +1355,13 @@ mod tests {
             batch.computers,
             vec![
                 ComputerOut {
+                    catalog_pending: false,
                     computer: local(),
                     status: "live".into(),
                     attempt: 0
                 },
                 ComputerOut {
+                    catalog_pending: false,
                     computer: peer,
                     status: "reconnecting".into(),
                     attempt: 2

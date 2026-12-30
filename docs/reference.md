@@ -12899,6 +12899,27 @@ normal delivery path. See the
 [neighbour delivery measurements](benchmarks/2026-12-30-launch-neighbours.md)
 and [visible cards at project boundaries](benchmarks/2026-12-30-project-boundaries.md).
 
+In the desktop window a live local transport can still be delivering
+the roster. On a local computer update, optional `catalog_pending`
+records this display state. An omitted flag on the next computer
+update clears it. Batches without an update for this computer leave it
+alone. The closing Live update follows the last queued local insert.
+Connection, freshness and composer checks keep their separate signals.
+
+During initial delivery a newly revealed project can lack saved
+predecessors. In the unfiltered list the window can keep up to 24
+ordinary cards from the preceding flat project beside the revealed
+header, including the scroll buffer. It checks their identities, ranks
+and membership against current rows on each page. Incoming cards appear
+immediately before this short run. Status changes and counters continue
+to use live data. The list, keyboard and range selection share the
+display order. This never changes stored ranks or desktop delivery.
+
+The regular order returns when the source finishes, on manual scrolling,
+a height change, drag, selection or filter change, or when the run loses
+its place in the project. Choosing one of those cards follows it to its
+rank. See the [cold opening measurements](benchmarks/2026-12-31-cold-project.md).
+
 On the existing watch stream, `{"op":"subscribe","topic":"catalog.meta","interval_ms":2000}`
 requests fast machine readings for 30 seconds. Overview renews every ten
 seconds. The matching `unsubscribe` releases the request immediately.

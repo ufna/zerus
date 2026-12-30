@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot } from "solid-js";
-import { activityTarget, catalog, orderedRows } from "../store/catalog";
+import { activityTarget, catalog, catalogFilling, orderedRows } from "../store/catalog";
 import { grouping, groupOf } from "../store/organization";
 import { revealRow, selectedKey, setPage, setSelectedKey, setStateFilter, setStripMode } from "../store/ui";
 import { badgeKind } from "../ui/sessions/SessionCard";
 import { timeLiveBatches } from "./liveBatch";
+import { heldNeighbours } from "../ui/sessions/model";
+import { frameLines } from "./liveFrame";
 import { watchRows } from "./liveRows";
 
 // Only the live status and launch benchmarks set this mode. No row identity
@@ -30,6 +32,7 @@ export function observeLiveStatus(label: string) {
     let selectedAt: number | undefined;
     let rows: ReturnType<typeof watchRows> | undefined;
     let measured = false;
+    let held = 0, loading = 0;
     let complete = false;
     let last: string | undefined;
     let generation = 0;
@@ -102,16 +105,20 @@ export function observeLiveStatus(label: string) {
         const shown = el && inView && getComputedStyle(el).visibility === "visible";
         const hit = el && shown && el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
         const visible = (!parsed[3] || selected) && !document.hidden && matches && hit;
-        if (early && visible && scroll && key) rows ??= watchRows(scroll, key, groupOf);
+        if (early && visible && scroll && key) rows ??= watchRows(scroll, key, groupOf, () => {
+          if (heldNeighbours()?.length) held++;
+          if (session && catalogFilling(session.computer)) loading++;
+        });
         if (visible && first !== undefined) {
           if (full && rows && !measured) {
             measured = true;
-            report({ neighbours: rows.finish() });
+            report({ neighbours: { ...rows.finish(), held, loading } });
           }
-          report({ seq, status, selected, batch, arrival, applied, first, frame: Date.now(), rows: catalog.order.length,
+          const lines = frameLines({ seq, status, selected, batch, arrival, applied, first, frame: Date.now(), rows: catalog.order.length,
             ...(early ? { full, selectedAt, top: scroll?.scrollTop, badgeY: box.top - bounds.top, height: bounds.height,
               mounted: rows?.count(), below: scroll!.scrollHeight - scroll!.scrollTop - scroll!.clientHeight } : {}),
             totals: launch ? totals() : undefined });
+          for (const line of lines) void invoke("perf_log", { line });
         } else if (Date.now() - applied < 10000) {
           const time = visible ? Date.now() : undefined;
           requestAnimationFrame(() => check(time));
