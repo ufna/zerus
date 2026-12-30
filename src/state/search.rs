@@ -13,7 +13,7 @@ use std::time::Duration;
 
 pub(super) mod context;
 mod history;
-pub(super) mod media;
+pub(super) use super::transcript_media as media;
 mod skip;
 mod scope;
 pub(super) use scope::Scope;

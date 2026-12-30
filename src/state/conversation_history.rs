@@ -24,14 +24,14 @@ const BUDGET: usize = 2 * 1024 * 1024;
 // a large private tool result. Finish that row within an explicit memory cap
 // before deciding whether it contributes a public message.
 const SOURCE_LINE_BYTES: usize = 16 * 1024 * 1024;
-const SOURCE_READER_VERSION: &str = "2";
+const SOURCE_READER_VERSION: &str = "3";
 const ROW_BYTES: usize = 32 * 1024;
 const RECONCILE_VERSION: &str = "3";
 // Stored provider rows follow the current public projection (zerus-e9qx).
 const PROJECTION_VERSION: &str = "1";
 const PROJECTION_ROWS: usize = 64;
 // A call stops before another row once this much transcript was read. Each row's
-// line is read whole, up to SOURCE_LINE_BYTES, so one call reads under 20 MiB.
+// line is read in blocks, with separate physical and projected byte limits.
 const PROJECTION_BYTES: usize = 4 * 1024 * 1024;
 // The projection change ledger's bound; at the bound the upgrade changes nothing.
 const LEDGER_ENTRIES: i64 = 100_000;
@@ -341,9 +341,23 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
         return Ok(());
     }
     let detail = string(&row, "detail").to_owned();
-    let native_match_hash = if stream != "attachment" && stream != "voice" && stream != "inherited"
-        && ["UserPromptSubmit", "UserPromptQueued", "UserMessage", "TurnStarted"].contains(&string(&row, "type"))
-    { Some(hash(&detail)) } else { None };
+    let native_match_hash = if stream != "attachment"
+        && stream != "voice"
+        && stream != "inherited"
+        && [
+            "UserPromptSubmit",
+            "UserPromptQueued",
+            "UserMessage",
+            "TurnStarted",
+        ]
+        .contains(&string(&row, "type"))
+    {
+        Some(hash(&detail))
+    } else {
+        None
+    };
+    transcript_media::clean_event(&mut row);
+    let detail = string(&row, "detail").to_owned();
     if detail.len() > ROW_BYTES {
         let mut end = ROW_BYTES;
         while !detail.is_char_boundary(end) {
@@ -553,14 +567,34 @@ fn paths(record: &Value) -> Result<Vec<PathBuf>> {
     }
     Ok(vec![path])
 }
-fn source_chunk(file: &mut impl Read, budget: usize, extend_row: bool) -> Result<Vec<u8>> {
+/// Most calls read only a prefix of the file. If it is entirely within
+/// one record, finish that record in blocks. Keep physical offsets even
+/// where projecting images reduces the row to a few bytes.
+fn source_chunk(
+    file: &mut impl Read,
+    budget: usize,
+    extend: bool,
+) -> Result<transcript_media::Record> {
     let mut bytes = Vec::new();
-    (&mut *file).take(budget as u64).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if extend_row && budget > 0 && bytes.len() == budget && !bytes.contains(&b'\n') {
-        BufReader::new((&mut *file).take((SOURCE_LINE_BYTES - bytes.len()) as u64))
-            .read_until(b'\n', &mut bytes).map_err(|e| e.to_string())?;
+    (&mut *file)
+        .take(budget as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if extend && budget > 0 && bytes.len() == budget && !bytes.contains(&b'\n') {
+        let mut reader = BufReader::new(std::io::Cursor::new(bytes).chain(file));
+        return transcript_media::read_row(
+            &mut reader,
+            SOURCE_LINE_BYTES,
+            transcript_media::MAX_WIRE,
+        )
+        .map_err(|e| e.to_string());
     }
-    Ok(bytes)
+    Ok(transcript_media::Record {
+        wire: bytes.len(),
+        complete: bytes.ends_with(b"\n"),
+        body: Some(bytes),
+        spans: vec![],
+    })
 }
 fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Result<(bool, Value)> {
     let paths = paths(native)?;
@@ -656,18 +690,25 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
         }
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| e.to_string())?;
-        let mut skipping = !(repair || replay_owned) && get(db, &format!("skip:{number}"))?.as_deref() == Some("1");
-        let bytes = source_chunk(&mut file, budget, !skipping)?;
-        budget = budget.saturating_sub(bytes.len());
+        let mut skipping = !(repair || replay_owned)
+            && get(db, &format!("skip:{number}"))?.as_deref() == Some("1");
+        let chunk = source_chunk(&mut file, budget, !skipping)?;
+        budget = budget.saturating_sub(chunk.wire);
         let mut consumed = 0;
+        if chunk.body.is_none() || (!chunk.complete && chunk.wire == transcript_media::MAX_WIRE) {
+            set(db, "gap", "oversized_source_line")?;
+            skipping = !chunk.complete;
+            consumed = chunk.wire;
+        }
+        let bytes = chunk.body.filter(|_| consumed == 0).unwrap_or_default();
+        let omitted = chunk.wire.saturating_sub(bytes.len());
         for part in bytes.split_inclusive(|byte| *byte == b'\n').take(512) {
             if !part.ends_with(b"\n") {
-                if skipping || (consumed == 0 && part.len() == SOURCE_LINE_BYTES
-                    && offset + (bytes.len() as u64) < len) {
+                if skipping {
                     skipping = true;
                     consumed += part.len();
                     set(db, "gap", "oversized_source_line")?;
-                } else if offset + bytes.len() as u64 == len {
+                } else if offset + chunk.wire as u64 == len {
                     partial_final = true;
                     // A final unterminated public row is useful, but cannot establish a
                     // complete source. Keep its offset for a later finalized revision.
@@ -691,7 +732,7 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
                 break;
             }
             let position = offset + consumed as u64;
-            consumed += part.len();
+            consumed += part.len() + omitted;
             if skipping {
                 skipping = false;
                 continue;
@@ -969,8 +1010,13 @@ fn receipts(db: &Connection, parent: &Value, r: &Request) -> Result<bool> {
                 return Ok(false);
             }
         };
-        if page.coverage == receipt_index::Coverage::Gap {
-            set(db, "gap", "receipt_source_gap")?;
+        // A gap belongs to this receipt frontier, never to the native
+        // transcript. Recheck a failed original on a clean bounded replay.
+        let reported = page.coverage == receipt_index::Coverage::Gap;
+        let mut failed = false;
+        if cursor.is_empty() {
+            db.execute("DELETE FROM meta WHERE key='receipt_failed'", [])
+                .map_err(|e| e.to_string())?;
         }
         for row in page.rows {
             let name = format!("{}.json", row.locator.id);
@@ -1003,12 +1049,24 @@ fn receipts(db: &Connection, parent: &Value, r: &Request) -> Result<bool> {
                     // A changed, missing or rebound original is an explicit
                     // gap for this receipt; never rewrite it and never infer
                     // that untouched receipts are absent.
-                    set(db, "gap", "receipt_source_gap")?;
+                    failed = true;
+                    set(db, "receipt_failed", "1")?;
                 }
             }
         }
-        set(db, "receipt_cursor", &page.cursor)?;
-        return Ok(page.ready && !page.restart_required && page.drained && !page.pending);
+        let settled = page.ready && !page.restart_required && page.drained && !page.pending;
+        let replay = get(db, "receipt_failed")?.is_some();
+        if reported || replay {
+            set(db, "receipt_gap", "1")?;
+        } else if settled {
+            db.execute("DELETE FROM meta WHERE key='receipt_gap' OR (key='gap' AND value='receipt_source_gap')", [])
+                .map_err(|e|e.to_string())?;
+        }
+        let retry = settled && !reported && replay;
+        set(db, "receipt_cursor", if retry { "" } else { &page.cursor })?;
+        // Never spin on an unverifiable original. A later history read can
+        // revisit the bounded chain without re-sending anything.
+        return Ok(settled && (!retry || failed));
     }
 }
 fn mac(secret: &str, text: &str) -> String {
@@ -1376,14 +1434,20 @@ fn ledger_room(db: &Connection) -> Result<bool> {
 fn native_line(paths: &[PathBuf], row: &Value, native: &Value, read: &mut usize) -> Option<Value> {
     let (file, byte) = string(row, "source_offset").split_once(':')?;
     let mut source = File::open(paths.get(file.parse::<usize>().ok()?)?).ok()?;
-    source.seek(SeekFrom::Start(byte.parse::<u64>().ok()?)).ok()?;
-    let mut line = Vec::new();
-    BufReader::new(source.take(SOURCE_LINE_BYTES as u64)).read_until(b'\n', &mut line).ok()?;
-    *read += line.len();
-    if !line.ends_with(b"\n") {
+    source
+        .seek(SeekFrom::Start(byte.parse::<u64>().ok()?))
+        .ok()?;
+    let projected = transcript_media::read_row(
+        &mut BufReader::new(source),
+        SOURCE_LINE_BYTES,
+        transcript_media::MAX_WIRE,
+    )
+    .ok()?;
+    *read += projected.wire;
+    if !projected.complete {
         return None;
     }
-    let value: Value = serde_json::from_slice(&line).ok()?;
+    let value: Value = serde_json::from_slice(&projected.body?).ok()?;
     let session = match value.get("sessionId") {
         None => true,
         Some(Value::String(session)) => !session.is_empty() && native["conversation_id"].as_str() == Some(session.as_str()),
@@ -1858,6 +1922,7 @@ fn reconcile_voice(db: &Connection, parent: &Value, request: &Request) -> Result
 fn public_row(db: &Connection, secret: &str, epoch: &str, complete: bool,
     (id, at, ordinal, body, incoming): (&str, f64, &str, &str, Option<i64>)) -> Result<Value> {
     let mut value: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    transcript_media::clean_event(&mut value);
     let mut aliases = db
         .prepare("SELECT original FROM aliases WHERE id=? ORDER BY original LIMIT 8")
         .map_err(|e| e.to_string())?;
@@ -2014,7 +2079,7 @@ fn page(
     };
     Ok(
         json!({"history_epoch":epoch,"events":events,"next_before":if has_before{rows.first().map(|(id,at,ordinal,_,_)|cursor(&secret,&epoch,*at,ordinal,id))}else{None},"next_after":if has_after{rows.last().map(|(id,at,ordinal,_,_)|cursor(&secret,&epoch,*at,ordinal,id))}else{None},"has_more_before":has_before,"has_more_after":has_after,
-  "head":{"incoming_seq":total,"total_incoming":total,"complete":complete},"indexing":!complete&&get(db,"gap")?.is_none()&&(status["provider"]=="indexing"||status["provider"]=="source_reset"||status["journal"]=="indexing"||status["attachments"]=="indexing"||status["canonical"]=="indexing"||status["inherited"]=="indexing"||status["inherited_provider"]=="indexing"),"truncated":detail_truncated||!complete||status["notice"].is_string(),"source_status":status}),
+  "head":{"incoming_seq":total,"total_incoming":total,"complete":complete},"indexing":!complete&&status["gap"].is_null()&&(status["provider"]=="indexing"||status["provider"]=="source_reset"||status["journal"]=="indexing"||status["attachments"]=="indexing"||status["canonical"]=="indexing"||status["inherited"]=="indexing"||status["inherited_provider"]=="indexing"),"truncated":detail_truncated||!complete||status["notice"].is_string(),"source_status":status}),
     )
 }
 /// Opens the history index of `parent` in `directory` for a projection read,
@@ -2397,7 +2462,8 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if let Some(reset) = get(&db, "order_reset")? {
         status["canonical_order_reset"] = json!(reset);
     }
-    let gap = get(&db, "gap")?;
+    let gap =
+        get(&db, "gap")?.or(get(&db, "receipt_gap")?.map(|_| "receipt_source_gap".to_owned()));
     if let Some(gap) = &gap {
         status["gap"] = json!(gap);
     }

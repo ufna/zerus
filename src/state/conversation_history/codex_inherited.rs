@@ -3,6 +3,10 @@ use crate::state::codex_fork_history::{self, End, Source};
 
 #[derive(Default, Deserialize, serde::Serialize)]
 struct Progress {
+    #[serde(default)]
+    media_aware: bool,
+    #[serde(default)]
+    oversized: bool,
     identity: String,
     offset: u64,
     rows: u64,
@@ -91,13 +95,21 @@ fn scan(
         // cannot extend that checkpoint or rotate the child's history epoch.
         return Ok((true, false, progress.offset));
     }
+    // Check an older checkpoint before replay. The former reader could
+    // skip a complete parent row without leaving a persistent warning.
+    if !progress.media_aware {
+        progress = Progress {
+            media_aware: true,
+            ..Progress::default()
+        };
+    }
     let len = source.len;
     let done = |progress: &Progress, end| match end {
         End::Bytes(_) => progress.offset == len,
         End::Rows(rows) => progress.rows == rows,
     };
     if done(&progress, source.end) {
-        return Ok((true, true, progress.offset));
+        return Ok((true, !progress.oversized, progress.offset));
     }
     if *budget == 0 {
         return Ok((false, true, progress.offset));
@@ -107,25 +119,36 @@ fn scan(
         return Ok((true, false, progress.offset));
     }
     let mut limited = (&mut source.file).take(source.len - start);
-    let bytes = match source_chunk(&mut limited, *budget, !progress.skipping) {
+    let chunk = match source_chunk(&mut limited, *budget, !progress.skipping) {
         Ok(bytes) => bytes,
         Err(_) => return Ok((true, false, progress.offset)),
     };
-    *budget = budget.saturating_sub(bytes.len());
+    *budget = budget.saturating_sub(chunk.wire);
     let mut available = true;
+    if chunk.body.is_none() || (!chunk.complete && chunk.wire == transcript_media::MAX_WIRE) {
+        progress.offset += chunk.wire as u64;
+        progress.skipping = !chunk.complete;
+        progress.oversized = true;
+        if chunk.complete {
+            progress.rows += 1;
+        }
+        available = false;
+    }
+    let bytes = chunk.body.filter(|_| available).unwrap_or_default();
+    let omitted = chunk.wire.saturating_sub(bytes.len());
     for line in bytes.split_inclusive(|byte| *byte == b'\n').take(512) {
         if done(&progress, source.end) {
             break;
         }
         let offset = progress.offset;
         if !line.ends_with(b"\n") {
-            if progress.skipping || line.len() == SOURCE_LINE_BYTES {
+            if progress.skipping {
                 progress.offset += line.len() as u64;
                 progress.skipping = true;
             }
             break;
         }
-        progress.offset += line.len() as u64;
+        progress.offset += (line.len() + omitted) as u64;
         progress.rows += 1;
         if std::mem::take(&mut progress.skipping) {
             continue;
@@ -154,12 +177,12 @@ fn scan(
     let done = done(&progress, source.end);
     let tail_unavailable = !done
         && (progress.offset == source.len
-            || (start + bytes.len() as u64 == source.len
+            || (start + chunk.wire as u64 == source.len
                 && progress.offset == start
                 && !bytes.ends_with(b"\n")));
     Ok((
         done || tail_unavailable || !available,
-        available && !tail_unavailable,
+        available && !progress.oversized && !tail_unavailable,
         progress.offset,
     ))
 }

@@ -23,10 +23,71 @@ const MAX_GAPS: usize = 8;
 struct Hit {
     end: u64,
     len: u32,
+    // Relative offsets only. A cache hit re-reads the public slices on the
+    // verified descriptor, and authenticates the same projected line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spans: Vec<Range<u64>>,
     body: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     job: bool,
     digest: String,
+}
+
+impl Hit {
+    fn size(&self) -> Option<u64> {
+        let wire = u64::from(self.len);
+        if wire == 0 || wire > transcript_media::MAX_WIRE as u64 {
+            return None;
+        }
+        if self.spans.is_empty() {
+            return (wire <= LINE_BYTES as u64).then_some(wire);
+        }
+        if self.spans.len() > 256
+            || self.spans.first()?.start != 0
+            || self.spans.last()?.end != wire
+        {
+            return None;
+        }
+        let mut size = self.spans.len() as u64 - 1;
+        let mut prev = 0;
+        for span in &self.spans {
+            if span.start < prev || span.end <= span.start || span.end > wire {
+                return None;
+            }
+            size += span.end - span.start;
+            prev = span.end;
+        }
+        (size <= LINE_BYTES as u64).then_some(size)
+    }
+
+    fn line(&self, file: &mut File) -> Option<Vec<u8>> {
+        let start = self.end.checked_sub(u64::from(self.len))?;
+        let mut line = Vec::with_capacity(self.size()? as usize);
+        let prefix = usize::from(start > 0);
+        let whole = 0..u64::from(self.len);
+        let parts = if self.spans.is_empty() {
+            std::slice::from_ref(&whole)
+        } else {
+            &self.spans
+        };
+        for (i, span) in parts.iter().enumerate() {
+            if i > 0 {
+                line.push(b' ');
+            }
+            let extra = if i == 0 { prefix } else { 0 };
+            let bytes = read_at(
+                file,
+                start + span.start - extra as u64,
+                (span.end - span.start) as usize + extra,
+            )
+            .ok()?;
+            if extra != 0 && bytes[0] != b'\n' {
+                return None;
+            }
+            line.extend_from_slice(&bytes[extra..]);
+        }
+        (line.ends_with(b"\n") && hash(&line) == self.digest).then_some(line)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,11 +195,10 @@ impl Index {
                 .all(|gap| gap.start < gap.end && gap.end <= self.size)
             && self.gaps.windows(2).all(|pair| pair[0].end < pair[1].start)
             && self.hits.len() <= 2 * CANDIDATES + JOBS
-            && self.hits.iter().all(|h| {
-                h.end <= self.size
-                    && h.end >= u64::from(h.len)
-                    && (1..=LINE_BYTES as u32).contains(&h.len)
-            })
+            && self
+                .hits
+                .iter()
+                .all(|h| h.end <= self.size && h.end >= u64::from(h.len) && h.size().is_some())
             && self.hits.windows(2).all(|pair| pair[0].end < pair[1].end)
             && edge(file, self.size).is_ok_and(|digest| digest == self.edge)
     }
@@ -170,7 +230,7 @@ impl Index {
         self.hits.retain(|hit| {
             let i = if hit.job { 2 } else { usize::from(hit.body) };
             counts[i] += 1;
-            bytes[i] += u64::from(hit.len);
+            bytes[i] += hit.size().unwrap_or(RAW_BYTES + 1);
             counts[i] <= [CANDIDATES, CANDIDATES, JOBS][i]
                 && bytes[i] <= [RAW_BYTES, RAW_BYTES, JOB_BYTES][i]
         });
@@ -185,38 +245,42 @@ impl Index {
         };
         let hi = gap.end;
         let lo = gap.start.max(hi.saturating_sub(PAGE));
-        let mut pos = lo;
-        if lo != 0 && read_at(file, lo - 1, 1)?[0] != b'\n' {
-            pos = lo.saturating_sub(LINE_BYTES as u64);
-        }
-        let split = pos > 0 && pos != lo && read_at(file, pos - 1, 1)?[0] != b'\n';
+        let min = lo.saturating_sub(transcript_media::MAX_WIRE as u64);
+        let begin = transcript_media::line_start(file, lo, min, || Ok(()))?;
+        let mut pos = begin.unwrap_or(lo);
+        // No other line can end between the recovered boundary and lo.
+        let next = gap.start.max(pos);
         file.seek(SeekFrom::Start(pos))?;
         let mut reader = BufReader::with_capacity(64 * 1024, file.take(hi - pos));
-        if split {
+        if begin.is_none() {
             pos += reader.skip_until(b'\n')? as u64;
         }
-        let mut line = Vec::new();
         while pos < hi {
-            line.clear();
-            let n = (&mut reader)
-                .take(LINE_BYTES as u64)
-                .read_until(b'\n', &mut line)?;
+            let record =
+                transcript_media::read_row(&mut reader, LINE_BYTES, transcript_media::MAX_WIRE)?;
+            let n = record.wire;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
             pos += n as u64;
-            if !line.ends_with(b"\n") {
-                pos += reader.skip_until(b'\n')? as u64;
-                if pos < hi && n == 0 {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
+            if !record.complete {
+                if pos < hi {
+                    pos += reader.skip_until(b'\n')? as u64;
                 }
                 continue;
             }
             if pos <= lo {
                 continue;
             }
+            let Some(line) = record.body else {
+                continue;
+            };
             let (messages, job) = source.decode(&line);
             if !messages.is_empty() || job.is_some() {
                 self.hits.push(Hit {
                     end: pos,
                     len: n as u32,
+                    spans: record.spans,
                     body: messages
                         .first()
                         .is_some_and(|m| m["type"] == "UserMessageBody"),
@@ -229,10 +293,10 @@ impl Index {
             }
         }
         self.compact();
-        if self.gaps.last().unwrap().start == lo {
+        if self.gaps.last().unwrap().start == next {
             self.gaps.pop();
         } else {
-            self.gaps.last_mut().unwrap().end = lo;
+            self.gaps.last_mut().unwrap().end = next;
         }
         // Older gaps cannot improve a full, contiguous suffix.
         let mut counts = [0; 2];
@@ -253,23 +317,15 @@ impl Index {
         let mut budget = 2 * RAW_BYTES;
         let mut job_budget = JOB_BYTES;
         for (i, hit) in self.hits.iter().enumerate() {
-            let len = u64::from(hit.len);
+            let len = hit.size()?;
             if hit.job {
                 job_budget = job_budget.checked_sub(len)?;
             } else {
                 budget = budget.checked_sub(len)?;
             }
-            let start = hit.end - len;
-            let prefix = usize::from(start > 0);
-            let bytes = read_at(file, start.saturating_sub(1), len as usize + prefix).ok()?;
-            let line = &bytes[prefix..];
-            if (prefix != 0 && bytes[0] != b'\n')
-                || !line.ends_with(b"\n")
-                || hash(line) != hit.digest
-            {
-                return None;
-            }
-            let (messages, job) = source.decode(line);
+            let start = hit.end - u64::from(hit.len);
+            let line = hit.line(file)?;
+            let (messages, job) = source.decode(&line);
             if job.is_some() != hit.job {
                 return None;
             }
@@ -374,7 +430,7 @@ pub(super) fn page(
     );
     let fingerprint = hash(
         format!(
-            "{key}:{}:{}:{}{}",
+            "media-v1:{key}:{}:{}:{}{}",
             identity.device,
             identity.inode,
             hash(first),
@@ -616,7 +672,9 @@ mod tests {
         assert_eq!(last.window["pending"], true);
         assert_ne!(last.window["generation"], warm.window["generation"]);
         assert_eq!(last.messages, warm.messages[1..]);
-        assert_eq!(cold.read().window["partial"], true);
+        assert_eq!(last.window["partial"], true);
+        // The split record was already inspected. The next page starts at
+        // its true boundary, without walking its middle a second time.
         let done = cold.read();
         assert_eq!(done.window["partial"], false);
         assert_eq!(done.messages, warm.messages);

@@ -98,6 +98,7 @@ fn assistant_message(event: &Value) -> Option<Value> {
         .collect::<Vec<_>>()
         .join("\n");
     let at = event["time"].as_f64()? / 1000.0;
+    let text = transcript_media::text(&text);
     if text.trim().is_empty() || at <= 0.0 {
         return None;
     }
@@ -148,7 +149,7 @@ fn user_message(event: &Value) -> Option<Value> {
     let retained: Vec<_> = parts
         .iter()
         .map(|part| {
-            let text = string(part, "text");
+            let text = transcript_media::text(string(part, "text"));
             let shown = journal::clipped(&json!(text), remaining);
             remaining = remaining.saturating_sub(text.chars().count());
             shown
@@ -223,7 +224,7 @@ fn wire_messages(bytes: &[u8], clipped_start: bool) -> Vec<Value> {
         }
         let step = string(item, "stepUuid");
         let part = string(item, "uuid");
-        let text = string(&item["part"], "text");
+        let text = transcript_media::text(string(&item["part"], "text"));
         let at = event["time"].as_f64().unwrap_or(0.0) / 1000.0;
         if step.is_empty()
             || part.is_empty()
@@ -373,6 +374,19 @@ mod tests {
         json!({"type":"turn.prompt", "agentId":"main", "turnId":id,
             "promptId":format!("prompt-{id}"), "origin":{"kind":"user"}, "time":100000,
             "input":[{"type":"text", "text":prompt}]})
+    }
+
+    #[test]
+    fn media_is_removed_before_clipping_each_public_part() {
+        let prompt = format!("before data:image/png;base64,{} after", "Q".repeat(48000));
+        let raw = lines(&[user_turn(1, &prompt)]);
+        let messages = wire_messages(&raw, false);
+        assert_eq!(messages.len(), 1);
+        for value in [&messages[0]["detail"], &messages[0]["message_parts"][0]] {
+            let text = value.as_str().unwrap();
+            assert!(text.starts_with("before") && text.ends_with("after"));
+            assert!(!text.contains("QQQ"));
+        }
     }
 
     #[test]

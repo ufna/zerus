@@ -9,7 +9,7 @@ mod automation;
 mod index;
 pub(super) use index::backfill;
 
-// A transcript line longer than this is never a public message.
+// Limit retained text independently from the native attachment envelope.
 const LINE_BYTES: usize = 1024 * 1024;
 
 /// The Codex or Claude transcript of the record's exact conversation; None for
@@ -238,8 +238,9 @@ pub(super) fn recent(record: &Value, output: &mut Value) -> Result<(Vec<Value>, 
     let mut messages = page.messages;
     let mut unavailable = chain.unavailable;
     let mut budget = 8 * 1024 * 1024;
+    let mut wire = budget + transcript_media::MAX_WIRE as u64;
     for mut source in chain.sources {
-        match inherited_tail(&mut source, &mut budget) {
+        match inherited_tail(&mut source, &mut budget, &mut wire) {
             Ok((rows, available)) => {
                 unavailable |= !available;
                 messages.extend(rows);
@@ -265,38 +266,54 @@ pub(super) fn recent(record: &Value, output: &mut Value) -> Result<(Vec<Value>, 
     Ok((messages, unavailable, fork_history))
 }
 
-fn inherited_tail(source: &mut codex_fork_history::Source, budget: &mut u64) -> Result<(Vec<Value>, bool)> {
-    use codex_fork_history::End;
+fn inherited_tail(
+    source: &mut codex_fork_history::Source,
+    budget: &mut u64,
+    wire: &mut u64,
+) -> Result<(Vec<Value>, bool)> {
+    use codex_fork_history::{End, NOTICE};
+    if *budget == 0 || *wire == 0 {
+        return Ok((Vec::new(), false));
+    }
     let start = match source.end {
         End::Bytes(_) => source.len.saturating_sub(*budget),
         End::Rows(_) => 0,
     };
-    let mut skip = false;
-    if start > 0 {
-        source.file.seek(SeekFrom::Start(start - 1)).map_err(|_| codex_fork_history::NOTICE)?;
-        let mut previous = [0];
-        source.file.read_exact(&mut previous).map_err(|_| codex_fork_history::NOTICE)?;
-        skip = previous[0] != b'\n';
+    let min = source.len.saturating_sub(*wire);
+    let begin = transcript_media::line_start(&mut source.file, start, min, || Ok(()))
+        .map_err(|_| NOTICE)?;
+    let mut offset = begin.unwrap_or(start);
+    let mut file = source.file.try_clone().map_err(|_| NOTICE)?;
+    file.seek(SeekFrom::Start(offset)).map_err(|_| NOTICE)?;
+    let mut reader = BufReader::new(file.take((*wire).min(source.len - offset)));
+    if begin.is_none() {
+        let n = reader.skip_until(b'\n').map_err(|_| NOTICE)? as u64;
+        *wire -= n;
+        *budget = budget.saturating_sub(n);
+        offset += n;
     }
-    source.file.seek(SeekFrom::Start(start)).map_err(|_| codex_fork_history::NOTICE)?;
-    let mut bytes = Vec::new();
-    (&mut source.file).take((*budget).min(source.len - start)).read_to_end(&mut bytes)
-        .map_err(|_| codex_fork_history::NOTICE)?;
-    *budget -= bytes.len() as u64;
-    let mut offset = start;
     let mut rows = Vec::new();
-    let mut remaining = match source.end { End::Rows(end) => end, End::Bytes(_) => u64::MAX };
-    for part in bytes.split_inclusive(|byte| *byte == b'\n') {
-        if remaining == 0 || !part.ends_with(b"\n") {
+    let mut remaining = match source.end {
+        End::Rows(end) => end,
+        End::Bytes(_) => u64::MAX,
+    };
+    while remaining > 0 && *budget > 0 && *wire > 0 && offset < source.len {
+        let record = transcript_media::read_row(&mut reader, LINE_BYTES, *wire as usize)
+            .map_err(|_| NOTICE)?;
+        *wire -= record.wire as u64;
+        let size = record.body.as_ref().map_or(record.wire, Vec::len) as u64;
+        if !record.complete || size > *budget {
+            *budget = 0;
             break;
         }
+        *budget -= size;
         let position = offset;
-        offset += part.len() as u64;
+        offset += record.wire as u64;
         remaining -= 1;
-        if std::mem::take(&mut skip) || part.len() > LINE_BYTES {
+        let Some(line) = record.body else { continue };
+        let Ok(value) = serde_json::from_slice(&line) else {
             continue;
-        }
-        let Ok(value) = serde_json::from_slice(part) else { continue };
+        };
         if let Some((mut row, _)) = search::provider_event("codex", &value) {
             if !repeated(&rows, &row) {
                 source.mark(&mut row, position);
@@ -304,7 +321,13 @@ fn inherited_tail(source: &mut codex_fork_history::Source, budget: &mut u64) -> 
             }
         }
     }
-    Ok((rows, match source.end { End::Rows(_) => remaining == 0, End::Bytes(_) => *budget > 0 || offset == source.len }))
+    Ok((
+        rows,
+        match source.end {
+            End::Rows(_) => remaining == 0,
+            End::Bytes(_) => offset == source.len,
+        },
+    ))
 }
 
 /// What a [`Tail`] read found.
@@ -328,7 +351,7 @@ pub(crate) struct Tail {
     identity: (u64, u64),
     head: [u8; 32],
     offset: u64,
-    partial: Vec<u8>,
+    partial: transcript_media::Row,
     // The bytes up to the next newline belong to a line read only in part.
     skipping: bool,
     recent: Vec<Value>,
@@ -339,7 +362,7 @@ impl Tail {
     /// A transcript yields what each read finds after this many bytes at most.
     pub(crate) const READ_BYTES: usize = 2 * 1024 * 1024;
     /// Further behind than this, a tail ends rather than catch up.
-    const BEHIND_BYTES: u64 = 16 * 1024 * 1024;
+    const BEHIND_BYTES: u64 = transcript_media::MAX_WIRE as u64;
 
     /// A tail at the transcript's current end; None for other agents, a path
     /// that does not name the conversation, or a transcript that is not there.
@@ -365,7 +388,7 @@ impl Tail {
             identity: (identity.device, identity.inode),
             head,
             offset,
-            partial: Vec::new(),
+            partial: transcript_media::Row::default(),
             skipping,
             recent: Vec::new(),
             since: if paginated { 0.0 } else { own_since(record) },
@@ -410,15 +433,12 @@ impl Tail {
             let (piece, after) = rest.split_at(end + 1);
             rest = after;
             if std::mem::take(&mut self.skipping) {
-                self.partial.clear();
                 continue;
             }
-            let line = if self.partial.is_empty() { piece } else {
-                self.partial.extend_from_slice(piece);
-                self.partial.as_slice()
-            };
-            if line.len() <= LINE_BYTES {
-                for mut message in tail_messages(&self.agent, &self.conversation, line) {
+            let mut row = std::mem::take(&mut self.partial);
+            row.feed(piece, true, LINE_BYTES);
+            if let Some((line, _)) = row.finish() {
+                for mut message in tail_messages(&self.agent, &self.conversation, &line) {
                     message["transcript_end"] = json!(self.offset - rest.len() as u64);
                     if own(&message, self.since) && !repeated(&self.recent, &message) {
                         self.recent.push(message.clone());
@@ -426,18 +446,12 @@ impl Tail {
                     }
                 }
             }
-            self.partial.clear();
         }
         if self.recent.len() > 4 {
             self.recent.drain(..self.recent.len() - 4);
         }
         if !self.skipping {
-            self.partial.extend_from_slice(rest);
-            // A line this long is not a public message: skip the rest of it.
-            if self.partial.len() > LINE_BYTES {
-                self.partial.clear();
-                self.skipping = true;
-            }
+            self.partial.feed(rest, false, LINE_BYTES);
         }
         TailRead::Messages(messages)
     }
@@ -805,7 +819,7 @@ mod tests {
 mod full_own_message {
     use super::*;
     #[test]
-    fn handwritten_oversize_native_row_does_not_supply_the_missing_older_body() {
+    fn a_large_image_preserves_distinct_bodies_with_the_same_preview() {
         let temp = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let path = temp.path().join(format!("rollout-{id}.jsonl"));
@@ -831,8 +845,9 @@ mod full_own_message {
         .unwrap();
         let shown = read_activity(&json!({"agent":"codex","conversation_id":id,"transcript":path}))
             .unwrap();
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0]["detail"], b);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0]["detail"], a);
+        assert_eq!(shown[1]["detail"], b);
     }
 
     #[test]

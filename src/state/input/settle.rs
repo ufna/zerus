@@ -57,8 +57,9 @@ const STABLE: Duration = Duration::from_millis(150);
 const POLL: Duration = Duration::from_millis(50);
 /// The most composer text a receipt keeps.
 pub(crate) const RESIDUE_CHARS: usize = 2_000;
-/// The most transcript bytes read after the send's starting offset.
-const TRANSCRIPT_BYTES: u64 = 16 * 1024 * 1024;
+/// Physical and retained limits are independent. Native prompt text is never redacted for proof.
+const TRANSCRIPT_BYTES: u64 = transcript_media::MAX_WIRE as u64;
+const PROOF_BYTES: usize = 16 << 20;
 /// A retired send can examine one recent suffix without reopening its typing window.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const QUEUED_PROOF_BYTES: u64 = 2 * 1024 * 1024;
@@ -698,7 +699,9 @@ pub(in crate::state) struct Transcript {
     /// How many bytes after the start have been read.
     read: u64,
     /// The last line read without its newline yet.
-    partial: Vec<u8>,
+    partial: transcript_media::Row,
+    partial_wire: u64,
+    retained: usize,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     outbox_start: Option<u64>,
 }
@@ -745,7 +748,9 @@ impl Transcript {
             unavailable,
             next: start,
             read: 0,
-            partial: Vec::new(),
+            partial: transcript_media::Row::default(),
+            partial_wire: 0,
+            retained: 0,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             outbox_start: None,
         }
@@ -814,12 +819,15 @@ impl Transcript {
             self.source = Some((file.try_clone().ok()?, source));
         }
         let mut bytes = Vec::new();
-        let at = self.next.checked_add(self.partial.len() as u64)?;
+        let at = self.next.checked_add(self.partial_wire)?;
         if metadata.len() < at {
             return None;
         }
         file.seek(SeekFrom::Start(at)).ok()?;
-        (&mut file).take(budget).read_to_end(&mut bytes).ok()?;
+        (&mut file)
+            .take(budget.min(2 << 20))
+            .read_to_end(&mut bytes)
+            .ok()?;
         #[cfg(test)]
         AFTER_TRANSCRIPT_READ.with(|slot| {
             if let Some(hook) = slot.take() {
@@ -833,18 +841,23 @@ impl Transcript {
         }
         self.length = length;
         self.read += bytes.len() as u64;
-        self.partial.extend_from_slice(&bytes);
-        let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else {
-            return Some(Vec::new());
-        };
-        let complete: Vec<u8> = self.partial.drain(..=end).collect();
-        self.next += complete.len() as u64;
-        Some(
-            complete
-                .split(|&b| b == b'\n')
-                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-                .collect(),
-        )
+        let mut rows = Vec::new();
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            let last = part.ends_with(b"\n");
+            self.partial_wire += part.len() as u64;
+            self.partial
+                .evidence(part, last, PROOF_BYTES.checked_sub(self.retained)?);
+            if !last {
+                break;
+            }
+            let (body, _) = std::mem::take(&mut self.partial).finish()?;
+            self.next += std::mem::take(&mut self.partial_wire);
+            self.retained += body.len();
+            if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                rows.push(value);
+            }
+        }
+        Some(rows)
     }
 
     /// The first new row that records `message` as submitted or queued, and
@@ -931,8 +944,9 @@ pub(in crate::state) fn late_queued_proof(
     let deadline_at = anchor["deadline_at"].as_f64()?;
     if anchor["path"].as_str()? != path.to_str()?
         || (anchor["device"].as_u64()?, anchor["inode"].as_u64()?) != identity
-        || length.checked_sub(start)? > QUEUED_PROOF_BYTES
-        || enter_at < submitted || deadline_at <= enter_at
+        || length.checked_sub(start)? > TRANSCRIPT_BYTES
+        || enter_at < submitted
+        || deadline_at <= enter_at
         || deadline_at > enter_at + WINDOW.as_secs_f64()
     {
         return None;
@@ -946,18 +960,31 @@ pub(in crate::state) fn late_queued_proof(
         }
     }
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut suffix = Vec::new();
-    (&mut file).take(length - start).read_to_end(&mut suffix).ok()?;
-    if suffix.len() as u64 != length - start || suffix.last() != Some(&b'\n') {
+    let mut remaining = length.checked_sub(start)?;
+    if remaining == 0 {
         return None;
     }
+    let mut suffix = std::io::BufReader::new((&mut file).take(remaining));
+    let mut budget = QUEUED_PROOF_BYTES as usize;
     let mut queued = QueuedProof::default();
-    for line in suffix.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
-        let row: Value = serde_json::from_slice(line).ok()?;
+    while remaining > 0 {
+        let rec =
+            transcript_media::read_with(&mut suffix, budget, remaining as usize, true).ok()?;
+        if !rec.complete {
+            return None;
+        }
+        remaining -= rec.wire as u64;
+        let line = rec.body?;
+        budget = budget.checked_sub(line.len())?;
+        if line == b"\n" {
+            continue;
+        }
+        let row: Value = serde_json::from_slice(&line).ok()?;
         queued.observe(&row, conversation, message, enter_at, deadline_at);
     }
     let (_, named, current) = transcript_source(&path).ok()?;
-    if named != identity || current.len() != length
+    if named != identity
+        || current.len() != length
         || current.modified().ok()? != metadata.modified().ok()?
     {
         return None;
@@ -2024,6 +2051,26 @@ extra")).is_err());
     }
 
     #[test]
+    fn image_bytes_do_not_consume_the_text_proof_or_change_its_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let text = "continue data:image/png;base64,abcd";
+        let row = typed(
+            json!([
+                {"type":"image","source":{"type":"base64","data":"A".repeat(3 << 20)}},
+                {"type":"text","text":text}
+            ]),
+            PASTED,
+        );
+        fs::write(&path, format!("{row}\n")).unwrap();
+        let mut transcript = Transcript::at(path, 0);
+        assert_eq!(kind(&mut transcript, text), None);
+        assert_eq!(transcript.read, 2 << 20);
+        assert!(transcript.partial.pending().len() <= 128 << 10);
+        assert_eq!(kind(&mut transcript, text), Some(Proof::Transcript));
+    }
+
+    #[test]
     fn the_transcript_is_read_once_incrementally_and_bounded() {
         // zerus-iitw8.6: each poll reads only what was appended since.
         let dir = tempfile::tempdir().unwrap();
@@ -2041,7 +2088,7 @@ extra")).is_err());
         let (head, tail) = row.split_at(row.len() / 2);
         write!(file, "{other}\n{head}").unwrap();
         assert_eq!(kind(&mut transcript, "continue"), None);
-        assert_eq!(transcript.partial, head.as_bytes());
+        assert_eq!(transcript.partial.pending(), head.as_bytes());
         writeln!(file, "{tail}").unwrap();
         assert_eq!(kind(&mut transcript, "continue"), Some(Proof::Transcript));
         assert_eq!(transcript.read, (2 * other.len() + row.len() + 3) as u64, "every byte read once");

@@ -17,6 +17,7 @@ pub(super) const REPLY_LIMIT: usize = 32_000;
 pub(super) const MESSAGE_TEXT_LIMIT: usize = 32_000;
 
 pub(super) fn activity_message_body(source: &str, text: &str, at: f64, id: &str) -> Value {
+    let text = transcript_media::text(text);
     json!({"type":"UserMessageBody", "source":source, "agent_id":"", "at":at, "message_id":id,
         "detail":clipped(&json!(text), MESSAGE_TEXT_LIMIT),
         "message_text_truncated":text.chars().count() > MESSAGE_TEXT_LIMIT})
@@ -34,6 +35,7 @@ fn retain_message_text(data: &mut Value, event: &Value) {
     let Some(text) = event["prompt"].as_str() else {
         return;
     };
+    let text = transcript_media::text(text);
     data["message_text"] = json!(clipped(&json!(text), MESSAGE_TEXT_LIMIT));
     data["message_text_truncated"] = json!(text.chars().count() > MESSAGE_TEXT_LIMIT);
 }
@@ -178,10 +180,10 @@ pub(super) fn mark_system_prompt(record: &Value, event: &mut Value, prompt: &str
         report.lines().map(|line| line.trim_start_matches('#').trim()).find(|line| !line.is_empty()).unwrap_or("Subagent report").to_owned()
     };
     event["origin"] = notice["kind"].clone();
-    event["detail"] = json!(clipped(&json!(summary), 1200));
+    event["detail"] = json!(clipped(&json!(transcript_media::text(&summary)), 1200));
     event["task_status"] = notice["status"].clone();
     if !report.is_empty() {
-        event["report"] = json!(clipped(&notice["report"], 32000));
+        event["report"] = json!(clipped(&json!(transcript_media::text(report)), 32000));
         event["from_agent"] = notice["agent_id"].clone();
     }
     if notice["kind"] == "peer_message" {
@@ -225,7 +227,7 @@ fn detail(event: &Value) -> String {
             "error_type",
         ] {
             if !string(event, key).is_empty() {
-                return clipped(&event[key], 1200);
+                return clipped(&json!(transcript_media::text(string(event, key))), 1200);
             }
         }
     }
@@ -245,7 +247,12 @@ fn detail(event: &Value) -> String {
     ]
     .into_iter()
     .find(|(value, _)| value.as_str().map(|s| !s.is_empty()).unwrap_or(false))
-    .map(|(value, limit)| clipped(value, limit))
+    .map(|(value, limit)| {
+        clipped(
+            &json!(transcript_media::text(value.as_str().unwrap_or_default())),
+            limit,
+        )
+    })
     .unwrap_or_default()
 }
 
@@ -287,6 +294,8 @@ pub(super) fn child_policy_notice(
 /// refuses the record. The event value is built by the caller; the journal
 /// supplies only its name, conversation and arrival order.
 pub(super) fn activity_notice(parent: &Value, event: &Value) -> Result<()> {
+    let mut event = event.clone();
+    transcript_media::clean_event(&mut event);
     let mut db = event_db()?;
     let tx = db.transaction().map_err(|error| error.to_string())?;
     tx.execute(
@@ -1461,6 +1470,7 @@ fn message_events(db: &Connection, name: &str, conversation: Option<&str>, scope
         let (seq, payload, own, source, conversation) = row.map_err(|e| e.to_string())?;
         if events.len() == MESSAGE_EVENTS_LIMIT { truncated = true; break; }
         let mut event: Value = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+        transcript_media::clean_event(&mut event);
         event["seq"] = json!(seq);
         mark_inherited(&mut event, own, lineage_label(record, &source));
         if !own && record["agent"] == "codex" {
@@ -2018,6 +2028,7 @@ pub(super) fn timeline_event(record: &Value, seq: i64, payload: &str) -> Result<
     let mut event: Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
     event["seq"] = json!(seq);
     mark_system_prompt(record, &mut event, "");
+    transcript_media::clean_event(&mut event);
     Ok(event)
 }
 
