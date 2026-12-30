@@ -1,4 +1,4 @@
-"""Private tmux, genuine guarded hgs sends and native provider results.
+"""Private tmux, native owner admission, guarded sends and provider results.
 
 HGS_TEST_BIN=/absolute/path/to/hgs ZERUS_TEST_BWRAP=1 python3 -B tests/test_provider_session_host.py
 """
@@ -147,19 +147,40 @@ class SessionHost(unittest.TestCase):
         self.sends = []
         self.lookups = {}
         self.calls = []
+        self.admissions = {}
 
         def run(host, argv, stdin):
             self.assertEqual(str(argv[0]), str(test_pause.HGS))
+            # The operator must never fall back to raw launch or delivery,
+            # even if it runs on the same machine as the owner.
+            self.assertNotIn("--launch-id", argv)
+            if "authorize" in argv:
+                scope = json.loads(stdin)
+                self.assertEqual(scope["owner"], self.machine)
+                self.assertEqual(scope["generation"], host.generation)
+                self.assertEqual(scope["slots"], [
+                    dict(slot, target=target, slot=i)
+                    for target, approved in host.targets.items()
+                    for i, slot in enumerate(approved["slots"])
+                ])
+            if "start" in argv or "send" in argv:
+                op = "start" if "start" in argv else "send"
+                self.assertEqual(argv[1:], ["extension", "provider", op, "--json"])
+                action = json.loads(stdin)
+                request = action["request"]
+                self.assertNotIn(request, self.admissions)
+                self.admissions[request] = (host.generation, op, action["input_sha256"])
             if "send" in argv:
-                self.assertEqual(argv[1:4], ["--expect-machine", self.machine, "send"])
-                self.assertEqual(argv[5:], ["--delivery-outcome-v2", "--json"])
-                data = json.loads(stdin)
-                binding = fixture.binding(argv[4])
+                data = json.loads(action["wire"])
+                name = action["origin"]["name"]
+                binding = fixture.binding(name)
+                self.assertEqual(data["request_id"], request)
+                self.assertEqual(action["input_sha256"], self.lookups[request]["input_sha256"])
                 self.assertEqual(data["expected_run_id"], binding["run_id"])
                 self.assertEqual(data["expected_conversation_id"], binding["conversation_id"])
                 self.assertIs(data["only_when_idle"], True)
-                self.assertFalse(self.lookups[data["request_id"]]["key"] in data["text"])
-                self.sends.append((argv[4], data["request_id"], sha256(stdin).hexdigest()))
+                self.assertNotIn(self.lookups[request]["key"], data["text"])
+                self.sends.append((name, request, sha256(action["wire"].encode()).hexdigest()))
             if "expect" in argv:
                 lookup = json.loads(stdin)
                 del lookup["origin"]
@@ -182,7 +203,7 @@ class SessionHost(unittest.TestCase):
         self.enterContext(patch.object(Host, "_run", run))
         self.enterContext(patch.object(Host, "connect", watch))
 
-    def install(self, name, agent, source):
+    def install(self, name, agent, source, *, per_hour=None):
         root = self.fixture.root / name
         program = root.with_suffix(".py")
         program.write_text(source)
@@ -190,6 +211,8 @@ class SessionHost(unittest.TestCase):
         review = dict(package="test." + name, project=self.project, sha256=sha256(program.read_bytes()).hexdigest(),
                       expires=int(time.time()) + 600, limit=20,
                       targets=[dict(machine=self.machine, slots=[slot])])
+        if per_hour is not None:
+            review["per_hour"] = per_hour
         return self.Host.install(root, program, review, cli=test_pause.HGS)
 
     def pump_until(self, host, predicate):
@@ -228,9 +251,14 @@ class SessionHost(unittest.TestCase):
     def check_mismatched_delivery(self, host):
         name, message, digest = self.sends[1]
         original = host._run
+        checks = []
 
         def mismatch(argv, stdin):
+            if argv[1:] == ["extension", "provider", "action", "--json"]:
+                checks.append("action")
+                return original(argv, stdin)
             self.assertEqual(argv[1:], ["--expect-machine", self.machine, "delivery", "receipt", name, "--json"])
+            checks.append("delivery")
             query = json.loads(stdin)
             self.assertEqual(query["schema"], 2)
             self.assertEqual(query["message_request_id"], message)
@@ -242,6 +270,7 @@ class SessionHost(unittest.TestCase):
 
         with patch.object(host, "_run", mismatch):
             host.pump()
+        self.assertEqual(checks, ["action", "delivery"])
         self.assertEqual(host.audit()[-1]["state"], "unknown")
 
     def lose_send_reply(self, host):
@@ -266,6 +295,123 @@ class SessionHost(unittest.TestCase):
         (rc, out, err), = map(json.loads, log.read_text().splitlines())
         self.assertEqual(rc, 0, err)
         self.assertEqual(json.loads(out), {"status": "confirmed"})
+
+    def assert_owner_refusal(self, op, body):
+        # A known non-admission or a rejected credential is conclusive.
+        # An unknown outcome, timeout or malformed request is not a pass.
+        result = self.fixture.custody.run(
+            [str(test_pause.HGS), "extension", "provider", op, "--json"],
+            env=self.fixture.env, cwd=self.fixture.project, input=json.dumps(body),
+            capture_output=True, text=True, timeout=12)
+        if result.returncode:
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(json.loads(result.stderr)["error"], ("authority", "conflict"))
+        else:
+            self.assertEqual(json.loads(result.stdout)["status"], "refused")
+
+    def test_owner_checks_launch_slot_and_rejects_result_only_grant(self):
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            target, = host.targets
+            action = dict(host._owner(self.machine), target=target, slot=0,
+                          request=native.uid(), input_sha256="b" * 64)
+            self.assert_owner_refusal("start", dict(action, **self.fixture.grant()))
+            self.assert_owner_refusal("start", dict(action, target=native.uid().replace("-", "")))
+            self.assert_owner_refusal("start", dict(action, request=native.uid(), slot=1))
+            self.assertFalse((self.fixture.root / "argv.jsonl").exists())
+            self.enqueue_send(host)
+            # A second request cannot spend the original slot a second time.
+            self.assert_owner_refusal("start", dict(action, request=native.uid()))
+            self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
+
+    def test_owner_can_revoke_between_ticket_and_delivery(self):
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            self.enqueue_send(host)
+            original = host._run
+            pending = []
+
+            def revoke_before_send(argv, stdin):
+                if "send" in argv:
+                    action = json.loads(stdin)
+                    lookup = self.lookups[action["request"]]
+                    self.assertEqual(self.fixture.cli("receipt", lookup), {"status": "waiting", "active": True})
+                    owner = dict(grant=action["grant"], key=action["key"])
+                    self.assertEqual(self.fixture.cli("revoke", owner), {"status": "revoked"})
+                    pending.append(action)
+                return original(argv, stdin)
+
+            with patch.object(host, "_run", revoke_before_send):
+                self.pump_until(host, lambda: bool(pending))
+            action, = pending
+            self.pump_until(host, lambda: host.audit()[-1]["state"] == "refused")
+            self.assertEqual(host._status(), "active")
+            self.assert_owner_refusal("send", action)
+            self.assertFalse(self.fixture.cli("receipt", self.lookups[action["request"]])["active"])
+            self.assertFalse((self.fixture.root / "state/input_receipts" / (action["request"] + ".json")).exists())
+            self.assertFalse((self.fixture.root / "answers-codex").exists())
+
+    def test_owner_hourly_limit_covers_launch_and_send_together(self):
+        with closing(self.install("tally", "codex", TALLY, per_hour=1)) as host:
+            self.enqueue_send(host)
+            self.pump_until(host, lambda: host.audit()[-1]["state"] == "refused")
+            start, message = host.audit()
+            self.assertEqual(start["state"], "confirmed")
+            self.assertEqual(host._status(), "active")
+            # The operator still has 18 effects left in its ordinary budget.
+            # The owner's one admission this hour went to the launch.
+            self.assertEqual(len(self.sends), 1)
+            receipt = self.fixture.cli("receipt", self.lookups[message["request"]])
+            self.assertEqual(receipt["status"], "abandoned")
+            self.assertFalse((self.fixture.root / "answers-codex").exists())
+
+    def test_owner_rejects_other_live_worker_even_with_matching_wire_guards(self):
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            self.enqueue_send(host)
+            other = self.fixture.launch("codex", "other")
+            origin = json.loads(self.fixture.hgs("extension", "provider", "origin", other, "--json"))
+            original = host._run
+            captured = []
+
+            def hold(argv, stdin):
+                if "send" in argv:
+                    captured.append(json.loads(stdin))
+                    raise TimeoutError("disconnected before owner admission")
+                return original(argv, stdin)
+
+            with patch.object(host, "_run", hold):
+                self.pump_until(host, lambda: bool(captured))
+            action, = captured
+            wire = json.loads(action["wire"])
+            wire.update(expected_run_id=origin["run_id"], expected_conversation_id=origin["conversation_id"])
+            self.assertNotEqual(action["origin"]["launch_id"], origin["launch_id"])
+            self.assert_owner_refusal("send", dict(action, origin=origin,
+                                                   wire=json.dumps(wire, sort_keys=True, separators=(",", ":"))))
+            self.assertFalse((self.fixture.root / "state/input_receipts" / (action["request"] + ".json")).exists())
+            self.assertFalse((self.fixture.root / "answers-codex").exists())
+
+    def test_exact_send_recovers_receipt_but_changed_wire_conflicts(self):
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            self.enqueue_send(host)
+            original = host._run
+            submitted = []
+
+            def capture(argv, stdin):
+                response = original(argv, stdin)
+                if "send" in argv:
+                    submitted.append((json.loads(stdin), json.loads(response)))
+                return response
+
+            with patch.object(host, "_run", capture):
+                self.pump_until(host, lambda: bool(submitted))
+            action, receipt = submitted[0]
+            self.assertEqual(receipt["status"], "submitted")
+            self.wait_for_result("codex")
+            self.assertEqual(self.fixture.cli("action", self.lookups[action["request"]]), receipt)
+            self.assertEqual(self.fixture.cli("send", action), receipt)
+            changed = dict(action, wire=action["wire"].replace("Add 19 and 23", "Add 19 and 29"))
+            self.assertNotEqual(changed["wire"], action["wire"])
+            self.fixture.cli("send", changed, error="conflict")
+            self.pump_until(host, lambda: host.step() == {"sum": 42})
+            self.wait_for_result("codex")  # Exactly one real terminal input.
 
     def test_isolated_programs_recover_their_own_result_after_restart(self):
         with closing(self.install("tally", "codex", TALLY)) as tally, \
@@ -303,7 +449,7 @@ class SessionHost(unittest.TestCase):
                 out = original(argv, stdin)
                 if "send" in argv:
                     reply = json.loads(out)
-                    self.assertEqual(reply["digest"], sha256(stdin).hexdigest())
+                    self.assertEqual(reply["digest"], sha256(json.loads(stdin)["wire"].encode()).hexdigest())
                     self.assertEqual(reply["transport"], "terminal")
                     return json.dumps(dict(reply, digest="0" * 64)).encode()
                 return out
@@ -332,13 +478,15 @@ class SessionHost(unittest.TestCase):
         class Interrupted(BaseException):
             pass
 
+        issued = []
         with closing(self.install("tally", "codex", TALLY)) as host:
             self.assertEqual(host.step(), dict(phase="start", status="unknown"))
             original = host._run
 
             def interrupt(argv, stdin):
                 out = original(argv, stdin)
-                if "--launch-id" in argv:
+                if "start" in argv:
+                    issued.append((json.loads(stdin), json.loads(out)))
                     raise Interrupted
                 return out
 
@@ -347,18 +495,53 @@ class SessionHost(unittest.TestCase):
 
         name, = self.fixture.t("list-sessions", "-F", "#{session_name}").splitlines()
         self.fixture.wait(lambda: self.fixture.binding(name).get("conversation_id"))
+        (action, receipt), = issued
+        self.assertEqual(receipt["name"], name)
+        self.assertEqual(self.fixture.cli("start", action), receipt)
         other = self.fixture.launch("codex", "other")
         with closing(self.Host(self.fixture.root / "tally", cli=test_pause.HGS)) as host:
-            host.pump()
             self.assertEqual(host.step(), dict(phase="start", status="unknown"))
             with self.assertRaisesRegex(ValueError, "wrong launch"):
                 host.recover_start("a", other)
-            host.recover_start("a", name)
-            self.assertEqual(host.step(), dict(phase="start", status="confirmed"))
+            # A fresh operator recovers the original launch without a new
+            # start request. It must still match the running worker.
+            with patch.object(host, "_run", wraps=host._run) as calls:
+                host.pump()
+                calls.assert_called_once()
+                argv, data = calls.call_args.args
+                self.assertEqual(argv[1:], ["extension", "provider", "action", "--json"])
+                self.assertEqual(json.loads(data), {k: action[k] for k in ("grant", "key", "request", "input_sha256")})
+            self.pump_until(host, lambda: host.step() == dict(phase="start", status="confirmed"))
             entry, = host.audit()
             self.assertEqual(entry["name"], name)
             self.assertEqual(entry["request"], self.fixture.binding(name)["launch_id"])
         self.assertCountEqual(self.fixture.t("list-sessions", "-F", "#{session_name}").splitlines(), [name, other])
+
+    def test_manual_start_recovery_needs_both_owner_receipt_and_live_worker(self):
+        with closing(self.install("tally", "codex", TALLY)) as host:
+            self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+            original = host._run
+
+            def no_receipt(argv, stdin):
+                out = original(argv, stdin)
+                return b'{"status":"unknown"}' if "start" in argv or "action" in argv else out
+
+            with patch.object(host, "_run", no_receipt):
+                host.pump()
+                host.pump()
+                name, = self.fixture.t("list-sessions", "-F", "#{session_name}").splitlines()
+                self.fixture.wait(lambda: self.fixture.binding(name).get("conversation_id"))
+                self.assertEqual(self.fixture.binding(name)["launch_id"], host.audit()[0]["request"])
+                with self.assertRaises(ValueError):
+                    host.recover_start("a", name)
+            self.assertEqual(host.audit()[0]["state"], "unknown")
+            # Only when the owner's original settled receipt is readable
+            # can the same name be bound and used for further messages.
+            host.recover_start("a", name)
+            self.assertEqual(host.step(), dict(phase="start", status="confirmed"))
+            self.assertEqual(host.step(), dict(phase="send", status="unknown"))
+            self.pump_until(host, lambda: host.step() == {"sum": 42})
+            self.assertEqual(len(self.sends), 1)
 
     def test_only_a_native_refusal_can_retire_a_blocked_send(self):
         self.fixture.env["ZERUS_FIXTURE_DRAFT"] = "existing draft"

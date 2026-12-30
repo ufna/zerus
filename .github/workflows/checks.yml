@@ -548,6 +548,7 @@ jobs:
           test -x "$HGS_TEST_BIN"
           python3 -B scripts/extensions/test_submit.py
           python3 -B scripts/extensions/test_sync.py
+          python3 -B tests/test_provider_authority.py -v
           python3 -B -m unittest discover -s scripts/extensions/provider_lab
           cargo +1.100.1 fmt --check --manifest-path crates/extension-repository/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target --all-targets -- -D warnings

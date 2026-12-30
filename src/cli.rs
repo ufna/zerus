@@ -2471,7 +2471,7 @@ fn names_parent(args: &[String]) -> bool {
 /// Public and private native send entries use the same caller admission.
 /// A proven hosted source may retain its call context in an already-attributed
 /// child; the private state entry skips attribution, never this proof.
-fn check_send_caller(local_send: bool) -> Result<Option<state::dsh::PidNamespace>> {
+pub(crate) fn check_send_caller(local_send: bool) -> Result<Option<state::dsh::PidNamespace>> {
     let proven_hosted = crate::state::session_graph::hosted_agent_call()
         && ["HGS_SESSION", "HGS_RUN_ID"]
             .iter()
@@ -5304,6 +5304,10 @@ pub(crate) fn launch(
     }
     if options.detached {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !state::live_checkout::DirectoryId::check_preparation(Path::new(&spec.cwd)) {
+            return Err(Error::new(1, "The reviewed working folder has changed."));
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let startup = allocation.as_ref().filter(|_| child_candidate && !parent.is_empty()).and_then(|allocation| {
             state::child_trust::Launch {
                 config, agent: &command_name, account: options.account.as_deref().unwrap_or(""),
@@ -5315,7 +5319,7 @@ pub(crate) fn launch(
             state::launch_identity::address::reserve(launch, ids, &session)
                 .map_err(|error| Error::new(1, error))?;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !state::live_checkout::DirectoryId::check_launch(Path::new(&spec.cwd)) {
             return Err(Error::new(1, "The reviewed working folder has changed."));
         }

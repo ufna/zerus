@@ -39,7 +39,11 @@ class Operator(unittest.TestCase):
         self.calls.append(args)
         if args[-1] == "version":
             return b"hgs"
-        if args[-2] == "grant":
+        if args[-1] == "--describe":
+            return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+        if args[-2] == "caller":
+            return b'{"status":"verified"}'
+        if args[-2] == "authorize":
             return host._bytes(dict(owner=self.machine, key=json.loads(data)["key"], grant=str(uuid.uuid4())))
         if args[-2] == "revoke":
             return b'{"status":"revoked"}'
@@ -55,10 +59,300 @@ class Operator(unittest.TestCase):
     def start(self, n):
         return self.port(dict(op="start", id=str(n), target=self.targets[n]))
 
+    def test_noncanonical_slot_is_rejected_before_contacting_any_owner(self):
+        for folder in ("/tmp/", "/tmp//project", "/tmp/./project", "//tmp/project", "/tmp/../project"):
+            self.review["targets"][1]["slots"][0]["folder"] = folder
+            with self.subTest(folder=folder), self.assertRaisesRegex(ValueError, "invalid launch slot"):
+                host.Host.install(self.root, self.program, self.review, cli=self.cli)
+            self.assertFalse(self.root.exists())
+            self.assertFalse(self.calls)
+
+    def test_owner_gets_only_its_own_slots_and_secrets_travel_in_stdin(self):
+        remote = str(uuid.uuid4())
+        self.review["per_hour"] = 2
+        self.review["targets"][1].update(machine=remote, alias="east")
+        self.review["targets"][1]["slots"].append(
+            dict(agent="codex", folder="/tmp/approved", account="personal", model="fixture"))
+        approvals = {}
+
+        def transport(argv, stdin):
+            if argv[-1] == "version":
+                return b"hgs"
+            if argv[-1].endswith("--describe"):
+                return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+            if argv[-2] == "caller":
+                self.assertIsNone(stdin)
+                return b'{"status":"verified"}'
+            body = json.loads(stdin)
+            route = " ".join(argv)
+            self.assertNotIn(body["key"], route)
+            self.assertNotIn("personal", route)
+            if "authorize" in route:
+                approvals[body["owner"]] = body
+                self.assertNotIn("east", stdin.decode())
+                return host._bytes(dict(grant=str(uuid.uuid4()), owner=body["owner"], key=body["key"]))
+            self.assertEqual(argv[0], "/usr/bin/ssh")
+            self.assertIn("-oStrictHostKeyChecking=yes", argv)
+            self.assertIn(remote, route)
+            self.assertIn("extension provider start --json", route)
+            self.assertEqual(set(body), {"key", "grant", "target", "slot", "request", "input_sha256"})
+            self.assertEqual(body["key"], approvals[remote]["key"])
+            self.assertEqual(body["target"], self.targets[1])
+            self.assertEqual(body["slot"], 0)
+            return b'{"status":"refused"}'
+
+        self.transport.side_effect = transport
+        h = self.install()
+        for i, machine in enumerate((self.machine, remote)):
+            self.assertEqual(approvals[machine]["per_hour"], 2)
+            self.assertEqual(approvals[machine]["slots"], [
+                dict(spec, target=self.targets[i], slot=n)
+                for n, spec in enumerate(self.review["targets"][i]["slots"])
+            ])
+        self.start(1)
+        h.pump()
+        self.assertEqual(h.audit()[0]["state"], "refused")
+        for args in (["send", "untrusted"], ["codex", "/tmp"]):
+            with self.assertRaisesRegex(ValueError, "unsupported owner query"):
+                h._call(self.machine, args)
+
+    def test_unverified_local_caller_cannot_reach_the_remote_owner(self):
+        remote = str(uuid.uuid4())
+        self.review["targets"] = [dict(machine=remote, alias="east", slots=[dict(agent="codex", folder="/tmp")])]
+        invocations = []
+
+        def transport(argv, stdin):
+            self.assertEqual(argv, [str(self.cli), "extension", "provider", "caller", "--json"])
+            self.assertIsNone(stdin)
+            invocations.append(argv)
+            return b'{"status":"verified","extra":true}'
+
+        self.transport.side_effect = transport
+        with self.assertRaisesRegex(RuntimeError, "unverified local caller"):
+            self.install()
+        with closing(host.Host(self.root, cli=self.cli)) as pending:
+            with self.assertRaisesRegex(RuntimeError, "unverified local caller"):
+                pending._provider(remote, "authorize", {})
+            for op in ("start", "send"):
+                self.assertEqual(pending._provider(remote, op, {}), {"status": "refused"})
+            pending.remove()
+        self.assertEqual(len(invocations), 4)
+
+    def test_approval_rejected_before_enrollment(self):
+        for limit in (False, 0, 10001, 1.5):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "invalid approval"):
+                self.review["per_hour"] = limit
+                self.install()
+        del self.review["per_hour"]
+        large = dict(agent="codex", folder="/" + "x"*4095)
+        self.review["targets"] = [dict(machine=self.machine, slots=[large]*8)] * 8
+        with self.assertRaisesRegex(ValueError, "oversized owner approval"):
+            self.install()
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.calls)
+
+    def test_legacy_inbox_permits_cleanup_only(self):
+        h = self.install()
+        self.start(0)
+        with h.db:
+            scope = json.loads(h.db.execute("SELECT approval FROM owners").fetchone()[0])
+            for key in ("slots", "owner", "per_hour"):
+                del scope[key]
+            h.db.execute("UPDATE installation SET targets=?", (host._bytes(list(h.targets.items())),))
+            h.db.execute("UPDATE owners SET approval=?", (host._bytes(scope),))
+        h.close()
+        self.calls.clear()
+        with closing(host.Host(self.root, cli=self.cli)) as old:
+            self.assertIsNone(old.active(old.generation))
+            self.assertEqual(old.connect(old.generation)({"op": "targets"}), host.lab.refused("inactive"))
+            with self.assertRaisesRegex(ValueError, "inactive"):
+                old.pump()
+            old.remove()
+            self.assertEqual(old._status(), "removed")
+            self.assertEqual(old.audit()[0]["state"], "reserved")
+        self.assertEqual(self.calls, [[str(self.cli), "extension", "provider", "revoke", "--json"]])
+
+    def test_unacknowledged_authorization_is_closed_without_reissuing(self):
+        def lose(argv, stdin):
+            if argv[-1] == "version":
+                return b"hgs"
+            if argv[-1] == "--describe":
+                return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+            self.assertEqual(argv[-2], "authorize")
+            self.approval = json.loads(stdin)
+            raise TimeoutError("dropped")
+
+        self.transport.side_effect = lose
+        with self.assertRaises(TimeoutError):
+            self.install()
+        with closing(host.Host(self.root, cli=self.cli)) as old:
+            with patch.object(old, "_provider", return_value={"status": "revoked"}) as provider:
+                old.remove()
+            provider.assert_called_once_with(self.machine, "close", {k: self.approval[k]
+                                             for k in ("owner", "package", "project", "generation", "key")})
+            self.assertEqual(old._status(), "removed")
+
+    def test_old_peer_never_receives_authority_or_requires_a_close(self):
+        remote = str(uuid.uuid4())
+        self.review["targets"][1].update(machine=remote, alias="east")
+
+        def transport(argv, stdin):
+            if argv[0] == "/usr/bin/ssh":
+                self.assertIn("extension provider --describe", argv[-1])
+                self.assertIsNone(stdin)
+                return b'{"api":"provider.result/1"}'
+            return self.fake(argv, stdin)
+
+        self.transport.side_effect = transport
+        with self.assertRaisesRegex(ValueError, "unsupported session owner"):
+            self.install()
+        with closing(host.Host(self.root, cli=self.cli)) as pending:
+            self.assertIsNone(pending.active(pending.generation))
+            self.assertEqual(dict(pending.db.execute("SELECT machine,attempted FROM owners")),
+                             {self.machine: 1, remote: 0})
+            pending.remove()
+            self.assertEqual(pending._status(), "removed")
+        self.assertEqual(self.calls[-1], [str(self.cli), "extension", "provider", "revoke", "--json"])
+
+    def test_revoke_fences_the_next_owner_during_enrollment(self):
+        other = str(uuid.uuid4())
+        self.review["targets"][1]["machine"] = other
+
+        def transport(argv, stdin):
+            if argv[-2] == "authorize":
+                # Another operator commits this fence before waiting for
+                # enrollment to finish its first slow round trip.
+                with closing(host._open(self.root)) as db, db:
+                    db.execute("UPDATE installation SET state='closing'")
+            return self.fake(argv, stdin)
+
+        self.transport.side_effect = transport
+        with self.assertRaisesRegex(ValueError, "enrollment closed"):
+            self.install()
+        self.assertEqual(sum(call[-2] == "authorize" for call in self.calls), 1)
+        with closing(host.Host(self.root, cli=self.cli)) as pending:
+            attempted = dict(pending.db.execute("SELECT machine,attempted FROM owners"))
+            self.assertEqual(attempted, {self.machine: 1, other: 0})
+            pending.revoke()
+            self.assertEqual(pending._status(), "revoked")
+
+    def test_unknown_starts_query_original_receipt_only(self):
+        h = self.install()
+        self.start(0)
+        row = h.db.execute("SELECT * FROM effects").fetchone()
+        lookup = dict(h._owner(self.machine), request=row["request"], input_sha256=host._hash(row["body"]))
+        mismatch = dict(status="started", name="codex/demo/x", request=str(uuid.uuid4()), owner=self.machine,
+                        run_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()))
+        responses = [TimeoutError(), {"status": "absent"}, {"status": "unknown"}, mismatch,
+                     dict(mismatch, request=row["request"], run_id=uuid.uuid4().hex),
+                     dict(mismatch, request=row["request"], session_id=str(uuid.UUID(int=0))),
+                     dict(mismatch, request=row["request"], owner=str(uuid.uuid4())), {"status": "refused"}]
+        with patch.object(h, "_provider", side_effect=responses) as provider:
+            h.pump()
+            for _ in range(len(responses)-1):
+                self.assertEqual(h.audit()[0]["state"], "unknown")
+                h.pump()
+                provider.assert_called_with(self.machine, "action", lookup)
+            self.assertEqual(h.audit()[0]["state"], "refused")
+            h.pump()
+            self.assertEqual([call.args[1] for call in provider.call_args_list],
+                             ["start"] + ["action"]*(len(responses)-1))
+
+    def test_start_pins_survive_restart_and_refuse_a_different_live_run(self):
+        for field in ("run_id", "session_id"):
+            with self.subTest(field=field):
+                self.root = self.root.with_name(field)
+                h = self.install()
+                self.start(0)
+                row = h.db.execute("SELECT * FROM effects").fetchone()
+                pins = dict(run_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()))
+                started = dict(status="started", name="codex/demo/x", request=row["request"],
+                               owner=self.machine, **pins)
+                origin = dict(machine_id=self.machine, name=started["name"], launch_id=row["request"],
+                              conversation_id=str(uuid.uuid4()), **pins)
+                origin[field] = str(uuid.uuid4())
+                with patch.object(h, "_provider", return_value={"status": "unknown"}):
+                    h.pump()
+                with patch.object(h, "_provider", return_value=started), patch.object(h, "_origin", return_value=origin):
+                    with self.assertRaisesRegex(ValueError, "wrong launch"):
+                        h.recover_start("0", started["name"])
+                    h.pump()
+                with closing(host.Host(self.root, cli=self.cli)) as resumed:
+                    self.assertEqual(resumed.audit()[0]["state"], "launched")
+                    self.assertEqual(json.loads(resumed.db.execute("SELECT origin FROM effects").fetchone()[0]), pins)
+                    snap = dict(origin, cwd="/tmp", agent="codex", activity="idle")
+                    with patch.object(resumed, "_call", return_value=snap), patch.object(
+                            resumed, "_origin", return_value=origin):
+                        resumed.pump()
+                    self.assertEqual(resumed.audit()[0]["state"], "refused")
+
+    def test_closed_owner_before_and_after_ticket_registration(self):
+        for registered in (False, True):
+            with self.subTest(registered=registered):
+                self.root = self.root.with_name(str(registered))
+                h = self.install()
+                self.start(0)
+                start = h.db.execute("SELECT * FROM effects").fetchone()
+                origin = dict(name="agent", run_id="run", conversation_id="conversation", session_id="session")
+                h._record(start, "confirmed", origin=host._bytes(origin))
+                item = dict(op="send", id="work", session=start["handle"], text="test")
+                self.assertEqual(self.port(item), {"status": "unknown"})
+                if registered:
+                    replies = [dict(ticket=str(uuid.uuid4())), dict(status="refused"),
+                               dict(status="closed", active=False, late=None), dict(status="abandoned", active=False)]
+                    expected = ["expect", "send", "receipt", "abandon"]
+                else:
+                    replies = [host._Closed(), dict(status="absent", active=False)]
+                    expected = ["expect", "receipt"]
+                with patch.object(h, "_provider", side_effect=replies) as owner, \
+                        patch.object(h, "_origin", return_value=origin), \
+                        patch.object(h, "_call", return_value=dict(origin, activity="idle")):
+                    h.pump()
+                    h.pump()
+                self.assertEqual(h.audit()[-1]["state"], "refused")
+                self.assertEqual([x.args[1] for x in owner.call_args_list], expected)
+
+    def test_only_exact_refusal_retires_unknown_send_after_revocation(self):
+        h = self.install()
+        self.start(0)
+        start = h.db.execute("SELECT * FROM effects").fetchone()
+        origin = dict(name="agent", run_id="run", conversation_id="conversation", session_id="session")
+        h._record(start, "confirmed", origin=host._bytes(origin))
+        item = dict(op="send", id="work", session=start["handle"], text="test")
+        self.assertEqual(self.port(item), {"status": "unknown"})
+        with patch.object(h, "_provider", side_effect=[dict(ticket=str(uuid.uuid4())), TimeoutError()]), \
+                patch.object(h, "_origin", return_value=origin), \
+                patch.object(h, "_call", return_value=dict(origin, activity="idle")):
+            h.pump()
+        self.assertEqual(h.audit()[-1]["state"], "unknown")
+
+        def delivery(machine, args, data):
+            self.assertEqual(args[:2], ["delivery", "receipt"])
+            proof = {k.removeprefix("expected_"): v for k, v in json.loads(data).items()}
+            return dict(proof, name=origin["name"], status="unknown")
+
+        closed = dict(status="closed", active=False, late=5)
+        for action in (dict(status="absent"), dict(status="unknown"), dict(status="refused", stale=True)):
+            with self.subTest(action=action), patch.object(h, "_call", side_effect=delivery), \
+                    patch.object(h, "_provider", side_effect=[action, closed]) as owner:
+                h.pump()
+                self.assertEqual(h.audit()[-1]["state"], "unknown")
+                self.assertEqual([x.args[1] for x in owner.call_args_list], ["action", "receipt"])
+        replies = [dict(status="refused"), closed, dict(status="abandoned", active=False)]
+        with patch.object(h, "_provider", side_effect=replies) as owner:
+            h.pump()
+            h.pump()
+        self.assertEqual([x.args[1] for x in owner.call_args_list], ["action", "receipt", "abandon"])
+        self.assertEqual(h.audit()[-1]["state"], "refused")
+        self.assertIsNone(h.audit()[-1]["result"])
+
     def test_order_and_conflicts_survive_restart(self):
         ids = ["f"*32, "1"*32]
         with patch.object(host.lab, "opaque", side_effect=ids):
             h = self.install()
+        # A previous operator with raw launch commands cannot open this state.
+        with self.assertRaises(ValueError):
+            dict(json.loads(h.db.execute("SELECT targets FROM installation").fetchone()[0]))
         self.assertEqual(self.targets, ids)
         self.assertEqual(self.start(0), {"status": "unknown"})
         with closing(host.Host(self.root, cli=self.cli)) as reopened:

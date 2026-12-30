@@ -18,16 +18,15 @@ It has no SSH, CLI, account, operator database or session transcript access.
 This is a trusted-code trial. The trial does not limit all resource use,
 protect against a malicious operator, or confine the native agents.
 
-One trusted supervisor is the sole issuer of new actions. A remote worker's
-computer owns its launch and input guards and [result inbox](provider-results.md).
-No remote process holds a standing delegation to launch further work.
-Installation is a Python API in this checkout. There is no desktop switch for
-this experiment. A data package cannot obtain this access.
+The operator issues requests. Each executing computer admits its own starts
+and sends through `session.owner/1`. Its local approval, receipts and
+[result inbox](provider-results.md) survive a disconnected operator.
+Installation uses the source API in this checkout. A desktop
+`provider.view/1` file has no session access.
 
-When a tracked agent runs the operator, its new remote sessions can inherit
-that agent's [Swarm project](reference.md#projects-and-p2p-synchronization) through the guarded launch. The
-installation's project UUID scopes the operator's work. It does not choose
-a project in the session list or grant a module permission to move sessions.
+The project UUID scopes the approval. Workers start locally at each owner.
+Remote starts do not forward parent relationships, project membership or
+startup trust. The operator cannot move a session between projects.
 
 ## What an author implements
 
@@ -82,12 +81,12 @@ session calls are the four above.
 The operator selects a fresh absolute installation directory under a private
 parent and approves a program digest independently. Use a fresh project UUID
 for a disposable trial. Each target has a machine UUID and a list of launch
-slots. A slot names the exact existing directory on its owner, `agent`
+slots. A slot names the exact existing canonical directory on its owner, `agent`
 (`codex` or `claude`) and optionally `account` and `model`. Omission accepts the
 configured defaults for the launch. Prefer explicit IDs. For remote targets
 also specify a trusted SSH `alias` configured on both the operator and Zerus.
 Verify the SSH host key, machine ID and installed CLI before enrollment.
-The result inbox uses the owner's local CLI via batch SSH. Never let a module
+The operator uses the owner's local CLI via batch SSH. Never let a module
 choose an alias, path, executable, account or model.
 
 An example for a trusted caller in the source checkout follows. Supply
@@ -101,7 +100,7 @@ from scripts.extensions.provider_lab.session_host import Host
 
 review = dict(package="demo.queue", sha256=reviewed_digest,
               project=project_uuid, targets=targets,
-              limit=20, expires=int(time()) + 900)
+              limit=20, per_hour=12, expires=int(time()) + 900)
 with closing(Host.install(root, program, review, cli=cli)) as host:
     print(host.generation)
 ```
@@ -111,6 +110,75 @@ is within 24 hours, and up to eight targets with eight single-use slots each
 are supported. The reviewed package bytes and approval are saved privately.
 No further approval is needed per operation within that scope. Agent sign-in,
 startup trust, hook and tool permissions keep their own policies.
+
+The operator enforces the total across all destinations. Each owner also
+enforces that ceiling independently and counts starts and sends together
+over a rolling hour. Optional `per_hour` defaults to the original limit.
+Every admitted start consumes one slot, including an uncertain start.
+There is one outstanding result per worker. The operator cannot move a
+slot, change its launch settings or recover consumed capacity by upgrading.
+
+## Stop a module on this computer
+
+From a local terminal, list session approvals on the executing computer.
+This works without the coordinator. It exposes no key, prompt or ticket.
+
+```bash
+echo '{}' | hgs extension provider access --json
+```
+
+Check the package, project, generation and digest. Use the response's
+`owner` and the selected entry's `grant` in the following commands. For more
+than 25 entries, pass the returned `next` as `after`. The largest page is 100.
+
+```bash
+printf '{"owner":"%s","grant":"%s"}\n' "$owner" "$grant" | hgs extension provider suspend --json
+```
+
+Suspension prevents new admissions immediately on **this computer**.
+It also blocks replacement approvals for this package and project, including
+during an interrupted upgrade. Existing agents keep running. Work already
+admitted can finish. Other computers retain their own decisions. To permit
+fresh enrollment later, use the same two IDs with `unblock`. Nothing resumes
+automatically. Only the most recent approval can change this setting.
+Both local controls refuse agent callers. This protection assumes a trusted
+operator and trusted SSH account. It cannot confine someone with the user's
+full OS access.
+
+## Owner protocol
+
+The trusted operator checks `sessionAuthority.api` in
+`hgs extension provider --describe`. Older owners refuse enrollment.
+Each action uses `hgs extension provider OP --json`. Pass control material
+on standard input only. Before a remote effect the local `caller` check
+applies the same hosted-caller guard as ordinary forwarding. No arguments,
+environment or arbitrary commands come from the module.
+
+* `authorize` takes the [grant fields](provider-results.md), including a fresh
+  key, plus `owner`, `per_hour` and the owner's flattened `slots`. Each slot
+  includes its opaque 32-hex `target` and zero-based `slot`. Maximum 256 KiB.
+  Record the complete request before contacting the owner. Repeating the
+  identical approval recovers a lost response. An inbox created by `grant`
+  can never gain this authority. For rotation supply the previous
+  `{grant,key}` under `previous` after closing every original owner.
+* `start` binds `grant`, `key`, `request`, `input_sha256`, `target` and `slot`.
+  The owner constructs the launch itself and checks the directory identity.
+  Its receipt pins the initial session and run as well as the launch ID.
+* `send` adds the original `origin` and a string `wire` holding the exact
+  UTF-8 input to the guarded idle-only send. Maximum 16 KiB for the request
+  and 4096 bytes for the wire. The pending result ticket, worker identity,
+  launch settings and original request must match at admission.
+* The owner commits a unique request before invoking the native CLI. This
+  commit is admission. A duplicate reads the recorded decision. The owner
+  keeps a digest of the wire and the outcome. It never retries input.
+  `action` takes the first four fields of `start` to read that outcome.
+  Treat `absent` after a lost response as uncertain. Never retry a launch
+  or message because a receipt is missing.
+* `revoke` closes the local approval and inbox together. If enrollment lost
+  its response, `close` takes `owner`, `package`, `project`, `generation`
+  and `key` and fences even a delayed enrollment. Pre-authority operator
+  stores permit inspection and cleanup only. Enroll a fresh installation
+  for new work. Keep each operator store with its matching source version.
 
 Reopen with `Host(root, cli=cli)`. Reconcile a lost installation response with
 the original directory and `enroll()` only if enrollment is still pending.
@@ -181,9 +249,10 @@ Retain the complete private directory for recovery.
   changes, revocation and removal. An approval records the budget and
   scope at that point. It does not imply successful enrollment. Keep this
   audit private. Do not publish request payloads or credentials.
-* An uncertain start consumes its slot. Use `recover_start(effect_id, name)`
-  with a known session name. Only a matching live origin with the original
-  launch UUID can settle it. A different run or conversation never inherits
+* An uncertain start consumes its slot. The pump checks the original owner
+  receipt. Manual `recover_start(effect_id, name)` requires both that receipt
+  and a matching live origin. Without the receipt the start remains unknown.
+  A different run or conversation never inherits
   a handle. A moved or renamed session can need manual reconciliation.
 * Only a bound native refusal can prove non-delivery after admission.
   A valid result for the original request can settle a job even if separate
@@ -191,7 +260,8 @@ Retain the complete private directory for recovery.
 * `revoke()` fences new admissions before waiting on the operator lease.
   Already admitted actions can finish. If an owner is unreachable or the
   lease remains busy, closure is pending. Reconcile with `revoke()` again.
-  A successful return includes closure of the admitted inboxes. Closing
+  The operator attempts all reachable owners even when one is offline.
+  Success requires closure on every enrolled owner. Closing
   the Python object alone does not revoke approval.
 * `remove()` revokes first, then discards the installed executable and control
   material from the active records. It retains user state and audit history.
