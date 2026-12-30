@@ -22,7 +22,7 @@ import { rowFolderEntry } from "../../store/sessionFolders";
 import { groupOf } from "../../store/organization";
 import { taskDragOver, taskDrop } from "../../store/taskAssignment";
 import { For, Show, Suspense, batch, createMemo, createEffect, createSignal, lazy, on, onCleanup } from "solid-js";
-import { anchoredTop, listViewport } from "./list-viewport";
+import { anchoredTop, listViewport, revealedTop } from "./list-viewport";
 import { Icon } from "../lib/icons";
 import { tr, trNoop } from "../../i18n";
 import { listRows, hasParents, listedSessionIgnoringCollapse, membersByGroup, listParts, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
@@ -576,20 +576,34 @@ function useRows(strip: boolean) {
   const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], folderFilter(), search().trim()]));
   const viewport = listViewport(dimensions);
   let restoreOffset: number | undefined;
+  let revealed: { key: string; top: number } | undefined;
+  function reveal(key: string, index: number) {
+    viewport.scrollToIndex(index, { align: "auto" });
+    revealed = { key, top: viewport.offset() };
+  }
+  createEffect(on(selectedKey, key => { if (key !== revealed?.key) revealed = undefined; }));
   // Capture from the old layout before changing the spacer.
   // WebKit can otherwise drop its anchor when an insert and removal share a batch.
   const layout = createMemo(on([dimensions, scope], ([next, scope], previous): ReturnType<typeof dimensions> => {
     restoreOffset = undefined;
     play = undefined;
-    if (!previous || previous[1] !== scope) { viewport.resetBuffer(); motion.cancel(); return next; }
+    if (!previous || previous[1] !== scope) { revealed = undefined; viewport.resetBuffer(); motion.cancel(); return next; }
     const old = previous[0];
     // One owner for row translations, including height-only changes (team
     // summaries, compact rows). A second change can interrupt either kind.
     const el = viewport.element();
     if (!el) return next;
     play = motion.prepare(el, old, next);
-    if (el.scrollTop > 0 && stateFilter() !== "archived") {
-      restoreOffset = anchoredTop(old, next, el.scrollTop, el.clientHeight);
+    if ((el.scrollTop > 0 || revealed) && stateFilter() !== "archived") {
+      // Only the explicit reveal owns an anchor. Any intervening scroll
+      // or navigation gives control back to the ordinary visible neighbours.
+      if (revealed && revealed.key === selectedKey() && revealed.top === el.scrollTop) {
+        restoreOffset = revealedTop(old, next, el.scrollTop, el.clientHeight, revealed.key);
+      }
+      if (restoreOffset === undefined) {
+        revealed = undefined;
+        if (el.scrollTop > 0) restoreOffset = anchoredTop(old, next, el.scrollTop, el.clientHeight);
+      }
       // Render the target range in this commit. Waiting for the scroll
       // event can unmount all surviving nodes on a large prepend or trim.
       if (restoreOffset !== undefined) viewport.predict(restoreOffset);
@@ -598,6 +612,7 @@ function useRows(strip: boolean) {
   }));
   createEffect(on(layout, () => {
     if (restoreOffset !== undefined) viewport.scrollToOffset(restoreOffset);
+    if (revealed) revealed.top = viewport.offset();
     play?.();
     play = undefined;
   }));
@@ -625,7 +640,7 @@ function useRows(strip: boolean) {
     return Math.abs(viewport.offset() - next) < 1;
   });
   const totalSize = () => layout().total;
-  return { ref: viewport.ref, rows, parts, rowAt, scrollToIndex: viewport.scrollToIndex, byId, keys, gitKeys, startOf, layout, heightOf, indexOf, totalSize };
+  return { ref: viewport.ref, rows, parts, rowAt, reveal, scrollToIndex: viewport.scrollToIndex, byId, keys, gitKeys, startOf, layout, heightOf, indexOf, totalSize };
 }
 
 /** The panel slide in flight, and the timer that ends it. */
@@ -725,7 +740,7 @@ export function SessionList() {
     const frame = requestAnimationFrame(() => {
       if (revealing() !== id || selectedKey() !== id) return;
       setRevealing(undefined);
-      list.scrollToIndex(index, { align: "auto" });
+      list.reveal(id, index);
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }));

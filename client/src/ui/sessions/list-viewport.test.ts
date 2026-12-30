@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { listLayout, sameLayout, ROW_HEIGHT } from "./list-layout";
-import { anchoredTop, visibleKeys } from "./list-viewport";
+import { anchoredTop, revealedTop, visibleKeys } from "./list-viewport";
 import type { Row } from "./group-rows";
 
 const card = (id: string, compactRow = false): Row => ({
@@ -99,6 +99,32 @@ describe("project geometry and the session viewport", () => {
     expect(anchoredTop(old, build([[card("a0", true), ...rows.slice(1)]]), top, 720)).toBe(top - 54);
     expect(anchoredTop(old, build([prefix]), top, 720)).toBeUndefined();
     expect(anchoredTop(old, build([rows.slice(0, 201)]), top, 720)).toBe(94 * 201 - 720);
+  });
+
+  it("keeps a revealed last card visible when later pages fill a gap above it", () => {
+    const build = listLayout(false), rows = group("a", 160);
+    const old = build([rows]), height = 625, top = old.total - height;
+    for (const n of [1, 128, 4096]) {
+      const next = build([rows.slice(0, -1), group("b", n), rows.slice(-1)]);
+      expect(anchoredTop(old, next, top, height)).toBe(top);
+      expect(revealedTop(old, next, top, height, "a159")).toBe(next.total - height);
+      expect(revealedTop(old, next, top - 1, height, "a159")).toBeUndefined();
+      expect(revealedTop(old, next, top, height, "a0")).toBeUndefined();
+      expect(revealedTop(old, next, top, height, "missing")).toBeUndefined();
+      expect(revealedTop(old, next, top, height, "a157")).toBe(top);
+    }
+    const short = build([rows.slice(0, 3)]);
+    expect(revealedTop(short, old, 0, height, "a1")).toBe(0);
+    expect(revealedTop(short, build([group("b", 20), rows]), 0, height, "a1")).toBe(20 * 94);
+  });
+
+  it("releases a reveal on removal and distant reordering", () => {
+    const build = listLayout(false), rows = group("a", 160);
+    const old = build([rows]), top = 50 * 94;
+    const rest = [...rows.slice(0, 53), ...rows.slice(54)];
+    for (const next of [build([rest]), build([[rows[53], ...rest]]), build([rest, [card("new"), rows[53]]])]) {
+      expect(revealedTop(old, next, top, 720, "a53")).toBeUndefined();
+    }
   });
 
   it("holds the nearby sessions when an archived parent's child returns to its own rank", () => {

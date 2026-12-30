@@ -70,8 +70,34 @@ def frame_times(event, wall):
             raise RuntimeError("Unexpected launch arrival")
         result["arrival_ms"] = round(arrival["at"] - wall, 1)
         result["arrival_rows"] = arrival["rows"]
-        result["roster_wait_ms"] = event["applied"] - arrival["at"]
+        result["roster_wait_ms"] = event.get("selectedAt", event["applied"]) - arrival["at"]
     return result
+
+
+def window_frame(event, result, state, count, wall):
+    """Keep the first hit and require a second proof once all rows arrive."""
+    if event["status"] == "missing":
+        raise RuntimeError("Launched session was removed")
+    if not event.get("selected") or event["first"] < wall:
+        raise RuntimeError("Unexpected window selection")
+    if state == "arrival":
+        if (type(event.get("full")) is not bool or not 0 < event["rows"] <= count
+                or event["full"] != (event["rows"] == count)
+                or not wall <= event["arrival"]["at"] <= event["selectedAt"] <= event["applied"] <= event["first"]):
+            raise RuntimeError("Invalid launch arrival or final roster")
+        if event["full"]:
+            result.setdefault("full_frame", round(event["first"] - wall, 1))
+            if "badgeY" in event:
+                result.setdefault("full_badge_y", event["badgeY"])
+        elif "full_frame" in result:
+            raise RuntimeError("Lost rows after the final roster")
+    elif event["rows"] != count:
+        raise RuntimeError("Unexpected window row count")
+    if "frame" not in result:
+        result.update(frame_times(event, wall))
+        result["frame_rows"] = event["rows"]
+        if "badgeY" in event:
+            result["badge_y"] = event["badgeY"]
 
 
 def window_signal(event, result, state, expected):
@@ -92,11 +118,11 @@ def window_signal(event, result, state, expected):
     raise RuntimeError("Unexpected pre-launch window signal")
 
 
-def window(args, fixture, tag, count):
-    if not args.gui:
+def window(args, fixture, tag, count, client):
+    if not client:
         return nullcontext((None, None))
     phase = "" if args.window_state == "delay" else ":" + args.window_state
-    return live["process"](fixture, [args.gui], ZERUS_CLIENT_HGS=str(args.hgs),
+    return live["process"](fixture, [client], ZERUS_CLIENT_HGS=str(args.hgs),
                            ZERUS_CLIENT_DESKTOP_SERVICE="1", ZERUS_CLIENT_PERF="live-status",
                            ZERUS_CLIENT_PERF_LABEL=f"{tag}:{count}:select{phase}")
 
@@ -145,7 +171,12 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
         if control:
             executable = args.control_launcher
         result["launcher"] = "control" if control else "candidate"
-    with window(args, fixture, tag, count) as (gui, messages), ThreadPoolExecutor(1) as pool:
+    client = args.gui
+    if args.control_gui:
+        if control_turn(number):
+            client = args.control_gui
+        result["client"] = "control" if client == args.control_gui else "candidate"
+    with window(args, fixture, tag, count, client) as (gui, messages), ThreadPoolExecutor(1) as pool:
         if gui:
             result["window_state"] = args.window_state
             startup_pressure = live["pressure_sample"]() if sys.platform == "linux" else None
@@ -220,12 +251,7 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
                     if event.get("timeout"):
                         raise RuntimeError(event)
                     if "frame" in event:
-                        if event["status"] == "missing":
-                            raise RuntimeError("Launched session was removed")
-                        if not event.get("selected") or event["rows"] != count or event["first"] < wall:
-                            raise RuntimeError("Unexpected window row")
-                        if "frame" not in result:
-                            result.update(frame_times(event, wall))
+                        window_frame(event, result, args.window_state, count, wall)
             try:
                 path = live["binding_file"](state, name, record | {"run_id": run})
             except RuntimeError:
@@ -240,6 +266,7 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
                 return
             result.setdefault("index", elapsed())
             return ("cli" in result and "desktop_idle" in result and (not gui or "frame" in result)
+                    and (args.window_state != "arrival" or "full_frame" in result)
                     and (not args.hold_receipt_ms or "released" in result))
 
         try:
@@ -324,14 +351,17 @@ def run(args, fixture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hgs", type=Path, required=True)
-    parser.add_argument("--control-launcher", type=Path,
-                        help="Alternate only the launch command in one warm service (8 or 16 rounds)")
+    control = parser.add_mutually_exclusive_group()
+    control.add_argument("--control-launcher", type=Path,
+                         help="Alternate only the launch command in one warm service (8 or 16 rounds)")
+    control.add_argument("--control-gui", type=Path,
+                         help="Alternate two client builds against one warm service (8 or 16 rounds)")
     parser.add_argument("--gui", type=Path)
     parser.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
     parser.add_argument("--isolated-presence", action="store_true",
                         help="Simulate presence writes in the indexed worker's private directory")
-    parser.add_argument("--window-state", choices=("delay", "ready", "opening"), default="delay",
-                        help="Dispatch after two seconds, after the old roster is visible, or when the probe starts")
+    parser.add_argument("--window-state", choices=("delay", "ready", "opening", "arrival"), default="delay",
+                        help="Dispatch after two seconds, once ready, or at opening. Arrival selects as soon as the key arrives")
     parser.add_argument("--saved", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--settle", type=int, default=10, help="Seconds to check the final roster after all launches")
@@ -347,12 +377,16 @@ def main():
     if not 0 <= args.saved <= 100000 or not 1 <= args.rounds <= 20:
         parser.error("Use 0–100000 saved rows and 1–20 launches")
     args.hgs = args.hgs.resolve(strict=True)
+    if (args.control_launcher or args.control_gui) and args.rounds not in (8, 16):
+        parser.error("Use 8 or 16 rounds for a balanced comparison")
     if args.control_launcher:
-        if args.rounds not in (8, 16):
-            parser.error("Use 8 or 16 rounds to balance the two launchers")
         args.control_launcher = args.control_launcher.resolve(strict=True)
     if args.gui:
         args.gui = args.gui.resolve(strict=True)
+    if args.control_gui:
+        args.control_gui = args.control_gui.resolve(strict=True)
+        if not args.gui or args.gui.samefile(args.control_gui):
+            parser.error("--control-gui requires a distinct --gui")
     tempfile.tempdir = "/private/tmp" if sys.platform == "darwin" else "/tmp"
     with live["private_fixture"](args.hgs, args.gui) as fixture:
         run(args, fixture)

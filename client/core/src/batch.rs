@@ -13,7 +13,11 @@ use crate::{
 use crate::{TasksUpdate, TeamsUpdate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+// After at most 48 viewport rows, even a minimum 128-row window
+// must still make progress on the ordinary backlog under live churn.
+const JOURNAL_HINTS: usize = 32;
 
 /// Events one followed session keeps pending; beyond it the oldest go and the
 /// update becomes a window replacement.
@@ -282,6 +286,7 @@ pub struct Coalescer {
     replaces: BTreeMap<ComputerId, BTreeMap<String, ViewRow>>,
     rows: BTreeMap<SessionKey, RowChange>,
     row_barrier: bool,
+    journal: BTreeSet<SessionKey>,
     clustered: Option<std::collections::VecDeque<SessionKey>>,
     activity: BTreeMap<SessionKey, Vec<ActivityUpdate>>,
     /// Activity keys in the order they first changed.
@@ -464,6 +469,7 @@ impl Coalescer {
     /// every other pending event.
     pub fn detach_rows(&mut self) -> impl Sized + use<> {
         self.row_barrier = false;
+        self.journal.clear();
         self.clustered = None;
         (
             std::mem::take(&mut self.rows),
@@ -473,6 +479,19 @@ impl Coalescer {
 
     pub fn pending_rows(&self) -> usize {
         self.rows.len()
+    }
+
+    /// A validated journal upsert arrived behind an existing page backlog.
+    /// Hold just a bounded hint until the next pull. The pending map alone
+    /// decides whether the row exists and which value may be delivered.
+    pub fn prefer_journal_row(&mut self, computer: &ComputerId, key: &str) {
+        if self.rows.len() >= 128
+            && !self.row_barrier
+            && self.journal.len() < JOURNAL_HINTS
+            && computer.0.len() + key.len() <= 2048
+        {
+            self.journal.insert((computer.clone(), key.to_owned()));
+        }
     }
 
     /// Only split independent upserts. Destructive changes, generation
@@ -492,6 +511,7 @@ impl Coalescer {
         // First pull goes straight to the window. Later pulls can afford
         // one small key index to reduce reactive invalidation per frame.
         let mut clustered = self.clustered.take();
+        let journal = std::mem::take(&mut self.journal);
         // A completed walk must not turn its entire insert backlog into
         // one giant frame. Publish Live after that host's last insert. A
         // subsequent disconnect supersedes it and remains an atomic barrier.
@@ -505,6 +525,11 @@ impl Coalescer {
         };
         for interest in viewport.iter().take(48) {
             let id = (ComputerId(interest.computer.clone()), interest.key.clone());
+            if let Some(value) = rows.remove(&id) {
+                add(id, value);
+            }
+        }
+        for id in journal {
             if let Some(value) = rows.remove(&id) {
                 add(id, value);
             }
@@ -559,6 +584,7 @@ impl Coalescer {
 
     pub fn take(&mut self) -> Batch {
         self.row_barrier = false;
+        self.journal.clear();
         self.clustered = None;
         let mut batch = Batch::default();
         for ((computer, key), update) in std::mem::take(&mut self.git) {
@@ -928,6 +954,78 @@ mod tests {
             key: key.to_owned(),
             reason: reason.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn journal_hints_follow_visible_rows_and_keep_the_latest_value_once() {
+        let mut c = Coalescer::new();
+        let peer = ComputerId::from("peer");
+        for i in 0..640 {
+            c.push(upsert(&local(), &format!("old-{i:03}"), 1.));
+        }
+        c.take_window(128, &[], &Default::default());
+        // Simulate the remaining keys of a cluster prepared before the
+        // delta. A promoted key must also disappear from that backlog.
+        c.clustered = Some(c.rows.keys().cloned().collect());
+        c.prefer_journal_row(&local(), "old-639");
+        c.push(upsert(&local(), "old-639", 2.));
+        c.prefer_journal_row(&peer, "old-639");
+        c.push(upsert(&peer, "old-639", 3.));
+        c.push(upsert(&peer, "old-639", 4.));
+        let visible = crate::git::RowInterest {
+            computer: String::new(),
+            key: "old-639".into(),
+        };
+        let (first, more) = c.take_window(128, &[visible], &Default::default());
+        assert!(more);
+        assert_eq!(first.upserts.len(), 128);
+        assert_eq!(first.upserts[0].row.updated_at, Some(2.));
+        assert_eq!(first.upserts[1].computer, peer);
+        assert_eq!(first.upserts[1].row.updated_at, Some(4.));
+        let mut rows = first.upserts;
+        while !c.is_empty() {
+            rows.extend(c.take_window(128, &[], &Default::default()).0.upserts);
+        }
+        assert_eq!(rows.len(), 513);
+        assert_eq!(rows.iter().filter(|r| r.key == "old-639").count(), 2);
+    }
+
+    #[test]
+    fn journal_bursts_leave_room_for_pages_and_never_cross_a_barrier() {
+        let mut c = Coalescer::new();
+        for i in 0..512 {
+            c.push(upsert(&local(), &format!("base-{i:03}"), 1.));
+        }
+        for i in 0..256 {
+            let key = format!("live-{i:03}");
+            c.prefer_journal_row(&local(), &key);
+            c.push(upsert(&local(), &key, 1.));
+        }
+        assert_eq!(c.journal.len(), JOURNAL_HINTS);
+        let (batch, more) = c.take_window(128, &[], &Default::default());
+        assert!(more);
+        assert_eq!(batch.upserts.len(), 128);
+        assert_eq!(
+            batch
+                .upserts
+                .iter()
+                .filter(|r| r.key.starts_with("live-"))
+                .count(),
+            JOURNAL_HINTS
+        );
+        c.prefer_journal_row(&local(), "live-255");
+        c.push(remove(&local(), "live-255", Some("archived")));
+        let (batch, more) = c.take_window(128, &[], &Default::default());
+        assert!(!more);
+        assert_eq!(batch.removes.len(), 1);
+        assert!(!batch.upserts.iter().any(|r| r.key == "live-255"));
+        assert!(c.journal.is_empty());
+        for i in 0..256 {
+            c.push(upsert(&local(), &format!("old-{i:03}"), 1.));
+        }
+        c.prefer_journal_row(&local(), "old-255");
+        drop(c.detach_rows());
+        assert!(c.journal.is_empty());
     }
 
     #[test]

@@ -1,5 +1,8 @@
 # First session selection and creation cards, 2026-12-30
 
+For launches selected as soon as the key arrives, see the
+[window arrival follow-up](2026-12-30-session-arrival.md).
+
 ## Pending creation during catalog loading
 
 The desktop used to examine the accumulated catalog every time the next

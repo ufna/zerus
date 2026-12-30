@@ -15,6 +15,18 @@ function firstVisible(layout: ListLayout, top: number) {
   return first;
 }
 
+/** A page can fill a gap between the top neighbour and a just-revealed
+ * card. Keep the card's position only for growth consistent with inserts. */
+export function revealedTop(old: ListLayout, next: ListLayout, top: number, height: number, key: string) {
+  const before = old.get(key);
+  if (before === undefined || old.start(before) < top || old.start(before + 1) > top + height) return;
+  const after = next.get(key);
+  if (after === undefined) return;
+  const shift = next.start(after) - old.start(before);
+  if (shift === 0) return clamp(next, top, height);
+  if (next.count > old.count && shift > 0 && shift <= next.total - old.total) return top + shift;
+}
+
 /** Keep a visible neighbour in place. The first survivor may itself have
  * moved to a distant rank, e.g. a child after its parent is archived. */
 export function anchoredTop(old: ListLayout, next: ListLayout, top: number, height: number) {

@@ -280,6 +280,9 @@ enum CatalogValue {
     Preview(Vec<(String, zerus_client_core::ViewRow)>),
     Loading(Vec<(String, zerus_client_core::ViewRow)>),
     Row(Box<Change>),
+    /// Already checked against page coverage and journal ordering. Its
+    /// current value may reach the renderer ahead of queued baseline rows.
+    JournalUpsert(Box<Change>),
     /// A delta removal after its revision's upserts. One revision is one
     /// native catalog frame, whose removal is `replaced` when that frame lists
     /// the session's name again (`listed`); the journal drops the reason.
@@ -326,10 +329,11 @@ impl CatalogDelivery {
                 },
             );
         }
+        let journal = matches!(self.value, CatalogValue::JournalUpsert(_));
         match self.value {
             CatalogValue::Preview(sample) => pump.startup_preview(&self.computer, sample),
             CatalogValue::Loading(rows) => pump.loading_rows(&self.computer, rows),
-            CatalogValue::Row(mut change) => {
+            CatalogValue::Row(mut change) | CatalogValue::JournalUpsert(mut change) => {
                 if let Change::Upsert { row, .. } = change.as_mut() {
                     row.catalog_source = Some((
                         self.epoch.clone(),
@@ -338,7 +342,7 @@ impl CatalogDelivery {
                     ));
                 }
                 observe(&change);
-                pump.push(*change);
+                pump.push_catalog(*change, journal);
                 shared.details_changed.notify_one();
             }
             CatalogValue::Removal { key, listed } => {

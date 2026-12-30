@@ -31,8 +31,9 @@ class SessionStart(unittest.TestCase):
         started = dict(started=True, rows=2, at=1000)
         ready = dict(complete=1840, ready=1900, rows=8, totals={"batches": 3})
         self.assertTrue(signal(started, {}, "opening", 9))
+        self.assertTrue(signal(started, {}, "arrival", 9))
         self.assertTrue(signal({"started": True}, {}, "delay", 9))
-        for state in ("ready", "opening"):
+        for state in ("ready", "opening", "arrival"):
             with self.assertRaises(RuntimeError):
                 signal({"started": True}, {}, state, 9)
         result = {}
@@ -43,6 +44,34 @@ class SessionStart(unittest.TestCase):
         self.assertTrue(signal(ready, result, "ready", 9))
         self.assertEqual((result["catalog_ms"], result["ready_ms"], result["initial_rows"]), (840, 900, 2))
         self.assertEqual(result["to_ready"], {"batches": 3})
+
+    def test_early_hit_needs_a_full_roster_and_keeps_the_first_hit(self):
+        receive = bench["window_frame"]
+        event = dict(status="idle", selected=True, arrival=dict(at=1100, rows=4),
+                     selectedAt=1101, applied=1101, first=1130, full=False, rows=6, badgeY=362)
+        result = {}
+        receive(event, result, "arrival", 10, 1000)
+        self.assertNotIn("full_frame", result)
+        self.assertEqual((result["frame"], result["frame_rows"], result["roster_wait_ms"]), (130, 6, 1))
+        final = dict(event, full=True, rows=10, applied=1180, first=1200, badgeY=363)
+        receive(final, result, "arrival", 10, 1000)
+        self.assertEqual((result["frame"], result["full_frame"], result["frame_rows"]), (130, 200, 6))
+        self.assertEqual((result["badge_y"], result["full_badge_y"]), (362, 363))
+        with self.assertRaises(RuntimeError):
+            receive(event, result, "arrival", 10, 1000)
+        with self.assertRaises(RuntimeError):
+            receive(event, {}, "opening", 10, 1000)
+        for invalid in [dict(final, selected=False), dict(final, rows=9), dict(event, full=True),
+                        dict(event, selectedAt=1080), dict(event, status="missing")]:
+            with self.assertRaises(RuntimeError):
+                receive(invalid, {}, "arrival", 10, 1000)
+
+    def test_first_hit_can_already_have_the_complete_roster(self):
+        result = {}
+        event = dict(status="idle", selected=True, arrival=dict(at=1110, rows=10),
+                     selectedAt=1110, applied=1110, first=1130, full=True, rows=10)
+        bench["window_frame"](event, result, "arrival", 10, 1000)
+        self.assertEqual(result["frame"], result["full_frame"])
 
     def test_only_a_matched_batch_has_transport_timing(self):
         event = {"first": 1270, "frame": 1290, "applied": 1240}

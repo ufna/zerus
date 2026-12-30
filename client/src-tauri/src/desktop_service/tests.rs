@@ -479,12 +479,30 @@ fn dirty_walk_finishes_its_cursor_and_coalesces_one_refresh_without_deleting_row
             pump.row("", "unseen").is_none(),
             "fully consumed baseline plus delta establishes membership"
         );
+        // The native walk has finished but the renderer can still have
+        // many pages of plain rows waiting ahead of the live revision.
+        pump.take(Duration::ZERO);
+        for i in 0..1024 {
+            pump.push(Change::Upsert {
+                computer: ComputerId::local(),
+                key: format!("backlog-{i}"),
+                row: zerus_client_core::view::row(&json!({"name":format!("codex/example/b{i}")})),
+            });
+        }
         fs::write(fixture.0.join("finish-refresh"), []).unwrap();
         eventually("new high-water consumed", || {
             pump.row("", "fresh").is_some()
         })
         .await;
         assert_eq!(pump.row("", "covered").unwrap().status, "paused");
+        let next = pump.take(Duration::ZERO);
+        assert_eq!(next.upserts.len(), 512);
+        for key in ["fresh", "covered"] {
+            assert!(next
+                .upserts
+                .iter()
+                .any(|r| r.key == key && r.row.catalog_source.is_some()));
+        }
         assert_eq!(covered, "ready", "journal rolled back the late page");
         assert!(!partial.upserts.iter().any(|r| r.key == "covered"));
         // The covered upsert must still establish replacement by name.
