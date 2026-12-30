@@ -41,6 +41,21 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+it("skips geometry reads only when the scroll correction keeps every mounted slot still", () => {
+  const { motion, root, row } = fixture();
+  const read = vi.spyOn(row("a", 0), "getBoundingClientRect");
+  row("b", height);
+  row("c", 2 * height);
+  row("d", 3 * height);
+  const before = layout("a", "b", "c", "d");
+  const after = layout("x", "y", "a", "b", "c", "d");
+  expect(motion.prepare(root, before, after, 2 * height)).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  expect(motion.prepare(root, before, after, height)).toBeTypeOf("function");
+  expect(motion.prepare(root, before, layout("x", "y", "a", "c", "b", "d"), 2 * height)).toBeTypeOf("function");
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it("continues an unfinished launch in the same slot and leaves it alone on offscreen appends", () => {
   const { motion, root, row, starts, cancel } = fixture();
   const launch = creationRowId("example");
@@ -60,6 +75,9 @@ it("continues an unfinished launch in the same slot and leaves it alone on offsc
   expect(root.querySelector(".sp-exiting-row")).toBeNull();
   motion.prepare(root, live, layout("live", "next", "c", "d", "e"))?.();
   expect(cancel).not.toHaveBeenCalled();
+  // With an interrupted transition the actual pixels still matter.
+  expect(motion.prepare(root, live, layout("x", "live", "next", "c", "d"), height)).toBeTypeOf("function");
+  expect(cancel).toHaveBeenCalledTimes(2);
   motion.cancel();
   expect(cancel).toHaveBeenCalledTimes(2);
 });

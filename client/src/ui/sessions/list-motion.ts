@@ -29,19 +29,22 @@ export function listMotion() {
     exitLayer = undefined;
   };
 
-  function prepare(root: HTMLElement, previous: ListLayout, next: ListLayout) {
+  function prepare(root: HTMLElement, previous: ListLayout, next: ListLayout, restoreOffset?: number) {
     if (!previous.count || !next.count || motionReduced() || typeof root.animate !== "function" || !root.clientHeight) {
       cancel();
       return;
     }
     const mounted = rendered(root);
-    // A catalog page can change the total without touching any mounted
-    // slot. Leave the compositor alone during these offscreen updates.
-    const end = root.scrollTop + root.clientHeight;
-    if (previous.total >= end && next.total >= end && Array.from(mounted).every(row => {
+    // A prepend can move every logical row by exactly the scroll
+    // correction. Compare screen positions before sampling computed styles.
+    // Interrupted animations still own their current on-screen pixels.
+    const top = root.scrollTop, target = restoreOffset ?? top, shift = target - top;
+    if ((!shift || (!animations.length && !exits.size)) &&
+        previous.total >= top + root.clientHeight && next.total >= target + root.clientHeight &&
+        Array.from(mounted).every(row => {
       const key = row.dataset.key!;
       const from = previous.get(key), to = next.get(key);
-      return from !== undefined && to !== undefined && previous.start(from) === next.start(to)
+      return from !== undefined && to !== undefined && next.start(to) - previous.start(from) === shift
         && previous.height(from) === next.height(to);
     })) return;
     const viewport = root.getBoundingClientRect();
