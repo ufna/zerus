@@ -33,7 +33,7 @@ pub(super) fn fence(location: &Location) -> Result<Guard> {
     platform::no_follow(&mut options);
     #[cfg(windows)]
     platform::refuse_link(&mut options);
-    let file = options.open(state.join("desktop-presence.lock"))?;
+    let file = options.open(state.join(crate::presence::FENCE))?;
     ensure!(
         platform::verify_private_file(&file)?,
         "unsafe presence fence"

@@ -747,7 +747,7 @@ impl Directory {
 
     /// Replace metadata under caller-held exclusion, through this original
     /// directory. This does not establish any action or consent authority.
-    pub(in crate::state) fn replace_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn replace_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
         self.replace_file_retained(name, bytes).map(drop)
     }
     pub(in crate::state) fn replace_file_retained(&self, name: &str, bytes: &[u8]) -> Result<File> {

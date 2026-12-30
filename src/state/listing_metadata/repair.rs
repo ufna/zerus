@@ -33,6 +33,7 @@ struct PointProof {
 enum PointPass {
     Initial,
     Redrain,
+    AfterLaunchWait,
     #[cfg(target_os = "macos")]
     Restage,
 }
@@ -1573,7 +1574,14 @@ fn try_point(
             if !new_launch(store, cut.generation, key, record)? {
                 return Ok(PointResult::Rejected(CloneReason::MissingBase));
             }
-            if candidate.pass == PointPass::Initial && record["phase"] == "unknown"
+            // A marker can lag the launch file. In that case the first
+            // successful read is on the redrain, before the launch has
+            // ever yielded to its writer. Never repeat a launch wait or
+            // reuse a staged certificate to grant one.
+            let may_wait = candidate.pass == PointPass::Initial;
+            #[cfg(target_os = "macos")]
+            let may_wait = may_wait || (candidate.pass == PointPass::Redrain && candidate.synced.is_none());
+            if may_wait && record["phase"] == "unknown"
                 && record["activity"] == "unknown" && string(record, "conversation_id").is_empty()
             {
                 return Ok(PointResult::AwaitLaunch);
@@ -2247,7 +2255,7 @@ impl Background {
                             wait_for_launch_change(changes, &mut candidate.batch)?;
                             #[cfg(target_os = "macos")]
                             changes.wait_for_activity();
-                            self.prepared = Some(Prepared::new(candidate.batch, PointPass::Redrain));
+                            self.prepared = Some(Prepared::new(candidate.batch, PointPass::AfterLaunchWait));
                             point_stats.continuing = true;
                             return Ok(point_stats);
                         }
@@ -2311,7 +2319,7 @@ impl Background {
                 // certificate is staged. Only this race gets a final pass.
                 // A second settlement mismatch still requires a census.
                 #[cfg(target_os = "macos")]
-                PointPass::Redrain if interrupted => Some(PointPass::Restage),
+                PointPass::Redrain | PointPass::AfterLaunchWait if interrupted => Some(PointPass::Restage),
                 _ => None,
             };
             #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -45,6 +45,16 @@ fn publish(root: &Path, work: &mut Option<repair::Background>) -> coverage::Cut 
 
 #[test]
 fn a_new_launch_rechecks_native_delivery_and_keeps_the_old_roster() {
+    check_launch(false, true);
+}
+
+#[test]
+fn a_launch_first_read_on_redrain_still_yields_to_the_writer_once() {
+    check_launch(true, true);
+    check_launch(true, false);
+}
+
+fn check_launch(delayed: bool, completes: bool) {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();
     let folder = launches::folder_in(&root);
@@ -74,9 +84,31 @@ fn a_new_launch_rechecks_native_delivery_and_keeps_the_old_roster() {
     starting["phase"] = json!("unknown");
     starting["activity"] = json!("unknown");
     write(&starting);
+    if delayed {
+        // Fill a raw page before the delivery marker. The first drain
+        // cannot inspect the launch even though it has seen the key.
+        let key = Key::at(&root, &file).unwrap();
+        for _ in 0..257 {
+            work.as_ref().unwrap().deliver_key(&key);
+        }
+        let behind = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+        assert!(behind.continuing && behind.started.is_none());
+        assert_eq!(behind.entries, 256);
+    }
     work.as_mut().unwrap().await_points(1);
     let pending = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
     assert!(pending.continuing && pending.started.is_none() && pending.published_cut.is_none());
+    if !completes {
+        // The very same unknown row after the wait must take the ordinary
+        // recovery path instead of starting another wait.
+        let worker = work.as_mut().unwrap();
+        worker.deliver_key(&Key::at(&root, &file).unwrap());
+        worker.await_points(1);
+        let fallback = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+        assert!(!fallback.continuing);
+        assert_eq!(fallback.started, Some(accounting::Started::Clone(accounting::CloneReason::MissingBase)));
+        return;
+    }
     write(&row);
     work.as_mut().unwrap().next_point_budget = Some(changes::Changes::TEST_DELIVERY);
     let next = publish(&root, &mut work);

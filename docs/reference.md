@@ -11843,8 +11843,18 @@ A running Zerus desktop records input idle time and screen lock with
 adds `desktop_presence: {idle_seconds, locked, locked_seconds}`, aged to the moment
 of listing. It is omitted when the record is more than two minutes old (Zerus
 closed, crashed or the machine slept) or written by a clock that has since moved
-back. The record is `desktop-presence.json` in the hgs state directory and holds
-no other desktop information. The listing also includes
+back. The record holds no other desktop information. On Linux and macOS
+the listing worker prepares a private `presence-v1` directory and the
+shared presence lock before its initial scan. Once that directory exists,
+the service and CLI atomically replace `presence-v1/desktop-presence.json`
+under the state directory. A heartbeat leaves the session directory stamp
+unchanged. Uninitialized and Windows stores retain the root
+`desktop-presence.json` path. Current readers accept the root record on
+upgrade or rollback, preferring the more recently modified private file
+and the nested file on ties. The same expiry and lock-duration rules
+apply. A reader predating this change can only see root publications.
+Use `hgs ls --json --local` for current presence.
+The listing also includes
 `preferences: {mobile_delivery}` from the shared catalog, or the default when the
 catalog is missing or unreadable.
 
@@ -13402,9 +13412,13 @@ terminal binding, its original launch receipt, a matching live projection
 and complete shared writer history even for one write. The key must be
 absent from both the source index and the current snapshot. A reused name,
 session or conversation, a tombstone or a second key prevents insertion.
-For an initial unknown startup record the worker can release the writer
-gate once and wait for another binding event before checking the full
-batch again. Linux waits up to 300 ms. macOS uses the native idle wait.
+For an unknown startup record the worker can release the writer gate
+once and wait for another binding event before checking the full batch
+again. Linux waits up to 300 ms. macOS uses the native idle wait. A
+macOS delivery retry can be the first opportunity to read the new
+binding. This still permits one launch wait if there is no staged
+certificate. A second unknown observation takes ordinary repair.
+See the [presence and launch trials](benchmarks/2026-12-30-presence-launch.md).
 
 An insertion advances the revision and the certified membership counter
 together. The retained predecessor explicitly records that the key was
@@ -13469,7 +13483,7 @@ Loss, 128 queued events or a change that requires a new census ends the
 wait immediately. The queue holds at most 4,096 events and 1 MiB of
 path data, with a 4 KiB limit per path. Each step still drains at most
 256 events. Exceeding either queue limit requires a new census.
-The native queue skips the `process-index`, `scan-cache`, `content-search-v1`,
+The native queue skips the `process-index`, `presence-v1`, `scan-cache`, `content-search-v1`,
 `replica`, `telemetry` and `analytics` trees under the session root, plus the
 root Activity database `events.sqlite3` and its SQLite sidecars. A callback
 containing only these paths lets the worker sleep. Loss flags and the

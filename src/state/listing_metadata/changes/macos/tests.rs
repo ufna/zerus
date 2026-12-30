@@ -34,6 +34,8 @@ fn ignored_cache_paths_preserve_loss_markers_and_nearby_sources() {
     let root = Path::new("/state");
     for name in [
         "process-index/coverage-lost.json",
+        "presence-v1/desktop-presence.json",
+        "presence-v1/.desktop-presence.json.staging",
         "scan-cache",
         "scan-cache/.hgs-pending",
         "scan-cache/result.json",
