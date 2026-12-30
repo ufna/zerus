@@ -271,7 +271,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        Self::from_temp(tempfile::tempdir().unwrap())
+        Self::from_temp(crate::platform::user_tempdir())
     }
     fn from_temp(temp: tempfile::TempDir) -> Self {
         let location = Location {

@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::mpsc;
 fn fixture() -> (tempfile::TempDir, Location) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::platform::user_tempdir();
     let location = Location {
         root: temp.path().canonicalize().unwrap().join("state/desktop"),
         configuration: "a".repeat(64),

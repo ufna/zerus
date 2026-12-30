@@ -314,6 +314,65 @@ fn resnapshot_admission_never_waits_for_saturated_ingress() {
 }
 
 #[test]
+fn refused_catalog_uses_the_retry_schedule_even_when_the_fleet_requests_a_resnapshot() {
+    let refused = json!({"t":"error","topic":"catalog","code":"listing_failed",
+        "message":"Listing unavailable","fatal":false});
+    let other = json!({"t":"error","topic":"activity","code":"inspect_failed",
+        "message":"Unavailable","fatal":false});
+    let fake = FakeHgs::new(
+        "source_catalog_refused",
+        json!({"":{"runs":[
+            [{"lines":[hello("local"),refused]},{"serve":true}],
+            [{"lines":[hello("local"),refused]},{"serve":true}],
+            [{"lines":[hello("local"),other,catalog(&[("r","s")])]},{"serve":true}]
+        ]}}),
+    );
+    let (tx, rx) = source::channel(spawn);
+    let mut timing = quick();
+    timing.restart = [10, 20, 30, 40].map(Duration::from_secs).into();
+    let handle = tx
+        .spawn(&fake.path(), &ComputerId::local(), timing)
+        .unwrap();
+    for attempt in 1..=2 {
+        until(&rx, |event| match event {
+            Event::Frame {
+                generation, frame, ..
+            } => {
+                assert_eq!(*generation, u64::from(attempt));
+                if matches!(&frame.body, Body::Error(_)) {
+                    // The supervisor may already have retired this generation.
+                    handle.resnapshot(*generation);
+                }
+                false
+            }
+            Event::Retry {
+                retry: zerus_client_core::Retry::Waiting(next),
+                ..
+            } => {
+                assert_eq!(next.attempt, attempt);
+                assert_eq!(next.delay_ms, u64::from(attempt) * 10_000);
+                true
+            }
+            _ => false,
+        });
+        assert_eq!(fake.runs("", &["watch", "--json"]).len(), attempt as usize);
+        assert!(handle.reconnect());
+    }
+    until(&rx, |event| {
+        matches!(
+            event,
+            Event::Status {
+                generation: 3,
+                status: ComputerStatus::Live,
+                ..
+            }
+        )
+    });
+    handle.stop();
+    assert_eq!(fake.runs("", &["watch", "--json"]).len(), 3);
+}
+
+#[test]
 fn first_hello_and_increasing_sequences_are_required_before_projection() {
     for (name, lines, accepted) in [
         ("before_hello", vec![catalog(&[("r", "s")])], 0),

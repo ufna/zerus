@@ -48,7 +48,7 @@ impl Fixture {
         Self::with_startup(false)
     }
     fn with_startup(startup: bool) -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let location = Location {
             root: temp.path().canonicalize().unwrap().join("state/desktop"),
             configuration: "a".repeat(64),
