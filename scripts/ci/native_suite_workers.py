@@ -35,6 +35,22 @@ def case_ids(suite):
     return [suite.id()]
 
 
+# Rounded seconds per occurrence from the Linux 95x47 animated row. Starting
+# multiple agents and switching accounts costs more than a single input.
+# These are relative scheduling weights only. Never read a previous run's
+# artifacts or change the shared deadline based on them.
+_CASE_WEIGHTS = {
+    'test_codex_input_native.NativeCodexArchiveSwitch': 8,
+    'test_codex_child_policy_native.NativeCodexChildPolicy': 10,
+    'test_codex_voice_native.VoiceTerminal': 7,
+    'test_clear_context_native.NativeCodexClear': 5,
+}
+
+
+def suite_weight(rows):
+    return sum(_CASE_WEIGHTS.get(name.rpartition('.')[0], 4) for name in rows)
+
+
 def partition(inventory, worker_count=2):
     """Keep each original named suite intact and every occurrence, including duplicates."""
     if type(worker_count) is not int or worker_count not in (2, 3) or not worker_count <= len(inventory) <= 128 or any(
@@ -44,10 +60,11 @@ def partition(inventory, worker_count=2):
     if sum(map(len, inventory)) > 10000:
         raise ValueError('Native suite inventory is too large')
     assignments, loads = [[] for _ in range(worker_count)], [0] * worker_count
-    for index in sorted(range(len(inventory)), key=lambda value: (-len(inventory[value]), value)):
+    weights = [suite_weight(rows) for rows in inventory]
+    for index in sorted(range(len(inventory)), key=lambda value: (-weights[value], value)):
         worker = min(range(worker_count), key=lambda value: (loads[value], value))
         assignments[worker].append(index)
-        loads[worker] += len(inventory[index])
+        loads[worker] += weights[index]
     return [sorted(indexes) for indexes in assignments]
 
 

@@ -49,7 +49,14 @@ AGENTS = {
                 'test_codex_update.SupervisedUpdate.test_native_supervised_restart_in_same_pane',
                 'test_codex_rate_limit.NativeCodexRateLimit',
                 'test_external_agents_native.NativeExternalAgents', 'test_codex_async_questions_native',
-                'test_session_move.Move.test_native_codex', 'test_codex_input_native', 'test_codex_voice_native', 'test_child_startup.NativeChildStartup', 'test_codex_child_policy_native.NativeCodexChildPolicy',
+                'test_session_move.Move.test_native_codex',
+                # Keep the four independent class fixtures schedulable. The
+                # inventory test compares these with full module discovery.
+                'test_codex_input_native.NativeCodexArchiveSwitch',
+                'test_codex_input_native.NativeCodexInput',
+                'test_codex_input_native.NativeCodexMentionsV2Input',
+                'test_codex_input_native.NativeCodexStartup',
+                'test_codex_voice_native', 'test_child_startup.NativeChildStartup', 'test_codex_child_policy_native.NativeCodexChildPolicy',
                 'codex_wrapped_title_native.NativeWrappedTitle', 'test_busy_input_native.NativeBusyCodex', 'test_clear_input_native.NativeClearInputCodex',
                 'test_task_context_native.NativeCodexTaskContext', 'test_terminate_native.NativeCodexTermination'],
         windows=dict(suites=['test_windows_native_agents.NativeWindowsCodex'], timeout=900, coverage=HOST_COVERAGE)),
