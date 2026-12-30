@@ -127,6 +127,19 @@ pub(super) fn atomic(path: &Path, contents: &str) -> Result<()> {
     atomic_observed(path, contents, None)
 }
 
+/// Session metadata lives beside the desktop directory. On Windows a reader
+/// pinning that subtree denies write sharing on the parent. MoveFileEx would
+/// reopen it for writing, so publish through the same handle as session records.
+pub(super) fn atomic_session_metadata(path: &Path, contents: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        refuse_picker_io()?;
+        atomic_record_windows(path, contents, None)
+    }
+    #[cfg(not(windows))]
+    atomic(path, contents)
+}
+
 pub(super) fn atomic_observed(
     path: &Path,
     contents: &str,
