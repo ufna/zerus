@@ -105,6 +105,7 @@ fn auxiliary(root: &Path, path: &Path, flags: u32) -> bool {
         .strip_prefix("listing-metadata")
         .is_ok_and(|rel| rel != Path::new(Directory::LISTING_BARRIER))
         || relative.starts_with("process-index")
+        || relative.starts_with(crate::presence::DIRECTORY)
         // A page of saved rows can publish hundreds of derived transcript
         // results. They are never binding sources or control directories.
         || relative.starts_with("scan-cache")

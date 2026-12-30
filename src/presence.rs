@@ -13,6 +13,9 @@ use std::{
 };
 
 const FILE: &str = "desktop-presence.json";
+pub(crate) const FENCE: &str = "desktop-presence.lock";
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const DIRECTORY: &str = "presence-v1";
 /// Listings omit older presence: the GUI closed or crashed, or the machine slept.
 const STALE_SECONDS: f64 = 120.0;
 const MAX_INPUT_BYTES: u64 = 4096;
@@ -90,17 +93,53 @@ fn next(previous: Option<&Record>, input: &Input, at: f64) -> Record {
     }
 }
 
-fn read(path: &Path) -> Option<Record> {
+fn legacy_file(root: &Path) -> Option<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     crate::platform::no_follow(&mut options);
     #[cfg(windows)]
     crate::platform::refuse_link(&mut options);
-    let file = options.open(path).ok()?;
+    let file = options.open(root.join(FILE)).ok()?;
     if !crate::platform::verify_private_file(&file).ok()? {
         return None;
     }
+    Some(file)
+}
+
+// The listing worker prepares this directory before its first census.
+// Never create it on a read, follow an alias, or redirect a failed write
+// to the legacy location if the private directory is obstructed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn directory(root: &Path) -> Result<Option<crate::state::repositories::directory::Directory>> {
+    use crate::state::repositories::directory::Directory;
+    match fs::symlink_metadata(root.join(DIRECTORY)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => ensure!(result?.is_dir(), "invalid presence directory"),
+    }
+    let parent = Directory::open(&crate::platform::canonical(root)?).map_err(anyhow::Error::msg)?;
+    let child = parent.child(DIRECTORY).map_err(anyhow::Error::msg)?;
+    ensure!(child.private().map_err(anyhow::Error::msg)?, "unsafe presence directory");
+    Ok(Some(child))
+}
+
+fn read(root: &Path) -> Option<Record> {
+    let legacy = legacy_file(root);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let legacy = if let Some(dir) = directory(root).ok()? {
+        let current = dir.read_private_optional(FILE).ok()?;
+        dir.verify().ok()?;
+        // A previous CLI can still publish under the original fence after
+        // rollback. Choose by file time before applying the normal TTL.
+        match (legacy, current) {
+            (Some(old), Some(new)) if old.metadata().ok()?.modified().ok()?
+                > new.metadata().ok()?.modified().ok()? => Some(old),
+            (old, new) => new.or(old),
+        }
+    } else {
+        legacy
+    };
+    let file = legacy?;
     let mut bytes = Vec::new();
     file.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_INPUT_BYTES { return None; }
@@ -111,9 +150,13 @@ fn read(path: &Path) -> Option<Record> {
 
 fn write(root: &Path, input: &Input, at: f64) -> Result<Record> {
     crate::platform::private_dir(root).context("create the hgs state directory")?;
-    let path = root.join(FILE);
-    let record = next(read(&path).as_ref(), input, at);
+    let record = next(read(root).as_ref(), input, at);
     let bytes = serde_json::to_vec(&record)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(dir) = directory(root)? {
+        dir.replace_file(FILE, &bytes).map_err(anyhow::Error::msg)?;
+        return Ok(record);
+    }
     #[cfg(windows)]
     crate::platform::windows_rename::write_json(root, FILE, &bytes)?;
     #[cfg(not(windows))]
@@ -122,7 +165,7 @@ fn write(root: &Path, input: &Input, at: f64) -> Result<Record> {
         let mut file = tempfile::NamedTempFile::new_in(root)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
-        crate::platform::persist(file, &path).map_err(|e| e.error)?;
+        crate::platform::persist(file, root.join(FILE)).map_err(|e| e.error)?;
     }
     Ok(record)
 }
@@ -161,7 +204,7 @@ pub(crate) fn sample_values(sample: zerus_presence_sampler::Sample) -> Result<Op
 /// `desktop_presence` for `hgs ls --json --local`, aged to `at`. Records written
 /// more than two minutes ago, or that far in the future, are not listed.
 pub fn listing(root: &Path, at: f64) -> Option<Value> {
-    let record = read(&root.join(FILE))?;
+    let record = read(root)?;
     let age = at - record.written_at;
     if !(-STALE_SECONDS..=STALE_SECONDS).contains(&age) {
         return None;
@@ -231,7 +274,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::metadata(&state).unwrap().mode() & 0o777, 0o700);
-        assert!(read(&state.join(FILE)).is_some());
+        assert!(read(&state).is_some());
     }
 
     fn sample(seconds: u64, since_input: bool, locked: Option<bool>) -> Sample {
@@ -312,6 +355,58 @@ mod tests {
         assert_eq!(write(dir.path(), &input(40.0, true), 130.0).unwrap().locked_since, Some(100.0));
         assert_eq!(write(dir.path(), &input(0.0, false), 160.0).unwrap().locked_since, None);
         assert_eq!(write(dir.path(), &input(1.0, true), 190.0).unwrap().locked_since, Some(190.0));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn indexed_presence_keeps_the_binding_root_and_accepts_a_later_legacy_writer() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = test_directory();
+        let root = dir.path();
+        let legacy = root.join(FILE);
+        let input = Input { idle_seconds: 10.0, locked: true };
+        write(root, &input, 100.0).unwrap();
+        let original = fs::read(&legacy).unwrap();
+        let folder = root.join(DIRECTORY);
+        crate::platform::private_dir(&folder).unwrap();
+        let stamp = || {
+            let m = fs::metadata(root).unwrap();
+            (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+        };
+        let before = stamp();
+        assert!(write_sample(root, sample(35, true, Some(true)), 125.0).unwrap());
+        assert_eq!(listing(root, 130.0).unwrap()["locked_seconds"], 30.0);
+        assert_eq!(write(root, &input, 140.0).unwrap().locked_since, Some(100.0));
+        assert_eq!(stamp(), before);
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(fs::metadata(folder.join(FILE)).unwrap().mode() & 0o777, 0o600);
+        // Simulate a rollback with a newer unlocked sample in the old file.
+        let unlocked = next(None, &Input { idle_seconds: 1.0, locked: false }, 150.0);
+        fs::write(&legacy, serde_json::to_vec(&unlocked).unwrap()).unwrap();
+        let old_time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        fs::File::open(folder.join(FILE)).unwrap().set_modified(old_time).unwrap();
+        assert_eq!(listing(root, 151.0).unwrap()["locked"], false);
+        assert_eq!(write(root, &input, 160.0).unwrap().locked_since, Some(160.0));
+        assert!(listing(root, 281.0).is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn indexed_presence_does_not_follow_redirected_storage() {
+        let dir = test_directory();
+        let outside = test_directory();
+        let root = dir.path();
+        let folder = root.join(DIRECTORY);
+        std::os::unix::fs::symlink(outside.path(), &folder).unwrap();
+        assert!(write_sample(root, sample(0, true, Some(true)), 100.0).is_err());
+        assert!(!root.join(FILE).exists());
+        assert!(!outside.path().join(FILE).exists());
+        fs::remove_file(folder).unwrap();
+        crate::platform::private_dir(&root.join(DIRECTORY)).unwrap();
+        write_sample(outside.path(), sample(1, true, Some(false)), 100.0).unwrap();
+        std::os::unix::fs::symlink(outside.path().join(FILE), root.join(DIRECTORY).join(FILE)).unwrap();
+        assert!(listing(root, 100.0).is_none());
     }
 
     #[test]

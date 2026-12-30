@@ -26,13 +26,19 @@ class Presence(unittest.TestCase):
         tmux.write_text('#!/bin/sh\nif [ "$1" = -V ]; then echo "tmux 3.7"; fi\n')
         tmux.chmod(0o755)
         self.state = self.root / 'state'
-        self.file = self.state / 'desktop-presence.json'
         self.env = dict(os.environ, HOME=str(self.root), HGS_CONFIG_DIR=str(self.root / 'config'),
                         HGS_STATE_DIR=str(self.state), HGS_TAB='0',
                         PATH=str(self.root / 'bin') + ':' + os.environ['PATH'])
         for key in ('HGS_PEERS', 'HGS_SELF', 'TMUX', 'TMUX_PANE', 'HGS_RUN_ID', 'HGS_SESSION', 'HGS_EXECUTABLE'):
             self.env.pop(key, None)
         self.run_fixture = helper_custody.fixture_runner(self, HGS)
+
+    @property
+    def file(self):
+        # A first listing can start the certified worker between two
+        # publications. Read the actual destination after each write.
+        indexed = self.state / 'presence-v1' / 'desktop-presence.json'
+        return indexed if indexed.exists() else self.state / 'desktop-presence.json'
 
     def hgs(self, *args, data=None, ok=True):
         result = self.run_fixture([str(HGS), *args], input=None if data is None else json.dumps(data),
@@ -54,7 +60,8 @@ class Presence(unittest.TestCase):
         self.assertEqual(set(record), {'idle_seconds', 'locked', 'locked_since', 'written_at'})
         self.assertEqual((record['idle_seconds'], record['locked'], record['locked_since']), (3, False, None))
         self.assertGreaterEqual(record['written_at'], before - 1)
-        self.assertEqual([p.name for p in self.state.iterdir() if p.name.startswith('.tmp')], [])
+        self.assertEqual([p.name for p in self.file.parent.iterdir()
+                          if p.name.startswith(('.tmp', '.desktop-presence.json.'))], [])
         presence = self.listing()['desktop_presence']
         self.assertEqual(set(presence), {'idle_seconds', 'locked', 'locked_seconds'})
         self.assertGreaterEqual(presence['idle_seconds'], 3)

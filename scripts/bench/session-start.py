@@ -20,12 +20,15 @@ live = runpy.run_path(str(HERE / "live-status.py"))
 scale = runpy.run_path(str(HERE / "watch-scale.py"))
 
 
-def heartbeat(state):
+def heartbeat(state, isolated):
+    # The service owns the presence fence. Simulate the same file event
+    # in either location and exercise CLI writes in listing-membership.py.
+    folder = state / "presence-v1" if isolated else state
     marker = state / "listing-metadata/.hgs-display-barrier"
-    before = marker.stat().st_mtime_ns if sys.platform == "darwin" else None
-    temp = state / ".tmp-presence"
-    temp.write_text(json.dumps(dict(idle_seconds=500, locked=True, written_at=time.time())))
-    temp.replace(state / "desktop-presence.json")
+    before = marker.stat().st_mtime_ns if sys.platform == "darwin" and not isolated else None
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as temp:
+        json.dump(dict(idle_seconds=500, locked=True, written_at=time.time()), temp)
+    Path(temp.name).replace(folder / "desktop-presence.json")
     if before is not None:
         live["wait_for"](lambda: marker.stat().st_mtime_ns != before, [], timeout=10)
     time.sleep(.24)
@@ -146,7 +149,7 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
             if startup_pressure:
                 result["startup_pressure"] = live["pressure_percent"](startup_pressure, live["pressure_sample"]())
         if race:
-            heartbeat(state)
+            heartbeat(state, args.isolated_presence)
         result["load"] = round(os.getloadavg()[0], 1)
         result["generation"], complete = source(db)
         result["complete_at_start"] = bool(complete)
@@ -318,6 +321,8 @@ def main():
                         help="Alternate only the launch command in one warm service (8 or 16 rounds)")
     parser.add_argument("--gui", type=Path)
     parser.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
+    parser.add_argument("--isolated-presence", action="store_true",
+                        help="Simulate presence writes in the indexed worker's private directory")
     parser.add_argument("--window-state", choices=("delay", "ready", "opening"), default="delay",
                         help="Dispatch after two seconds, after the old roster is visible, or when the probe starts")
     parser.add_argument("--saved", type=int, default=8)

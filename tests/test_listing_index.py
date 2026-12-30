@@ -1616,6 +1616,31 @@ class ListingIndex(unittest.TestCase):
                     self.assertEqual((refused.returncode, refused.stdout), (1, ''))
                     self.assertIn('directory_stamp_changed=true', refused.stderr)
 
+    def test_presence_writes_leave_the_certified_roster_untouched(self):
+        self.saved(1)
+        generation = self.ready()
+        record = self.state / 'presence-v1' / 'desktop-presence.json'
+        lock = self.state / 'desktop-presence.lock'
+        stamp = self.state.stat()
+        for idle in (1, 31):
+            result = self.call('presence', 'set', '--json',
+                               input=json.dumps(dict(idle_seconds=idle, locked=True)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(record.read_bytes())['idle_seconds'], idle)
+            self.assertEqual(self.state.stat().st_mtime_ns, stamp.st_mtime_ns)
+            self.assertEqual(self.state.stat().st_ctime_ns, stamp.st_ctime_ns)
+        before = record.read_bytes()
+        with lock.open('r+') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refused = self.call('presence', 'set', '--json', input='{"idle_seconds":0,"locked":false}')
+            self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(record.read_bytes(), before)
+        status = json.loads(self.call('listing-index', 'status', '--json').stdout)
+        self.assertEqual((status['state'], status['generation']), ('ready', generation))
+        listing = json.loads(self.call('ls', '--local', '--json').stdout)
+        self.assertTrue(listing['desktop_presence']['locked'])
+        self.assertGreaterEqual(listing['desktop_presence']['idle_seconds'], 31)
+
     def test_resident_worker_refreshes_timestamp_only_witness(self):
         import sqlite3
         from contextlib import closing

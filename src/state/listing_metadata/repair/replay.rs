@@ -49,7 +49,7 @@ impl Background {
         stats.recheck = Some(accounting::Recheck {
             keys: batch.keys.len() as u64,
             roster: self.membership.is_some(),
-            redrain: pending.pass == PointPass::Redrain,
+            redrain: pending.pass != PointPass::Initial,
             admission,
             matched,
             expired: !matched && Instant::now() >= until,

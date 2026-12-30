@@ -263,6 +263,14 @@ pub(in crate::state) fn entry() -> Result<i32> {
         if binary.is_none() {
             return Ok(0);
         }
+        // Prepare the shared presence fence and its private publication
+        // directory before observing the binding root. Older writers and
+        // hosts without an index can still use the original root file.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if enabled(&root.path) {
+            let _ = root.open_private_lock(crate::presence::FENCE);
+            let _ = root.ensure_child(crate::presence::DIRECTORY);
+        }
         #[cfg(unix)]
         detail::start(&root.path, &executable, binary);
         let index = store::Index::Certified;

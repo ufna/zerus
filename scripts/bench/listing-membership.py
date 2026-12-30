@@ -93,6 +93,7 @@ def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle, qu
                 # Keep the original worker, stream and files for the warm half.
                 time.sleep(30)
             fence.wait(timeout=timeout + 30)
+            root_stamp = state.stat().st_mtime_ns
             previous = marker.stat().st_mtime_ns if overlap else None
             cpu = process_cpu(worker)
             presence = dict(idle_seconds=500 + i, locked=True)
@@ -104,21 +105,31 @@ def trial(root, cli, rounds, overlap, fence, saved, presence_command, settle, qu
                 temp = state / ".tmp-presence"
                 temp.write_text(json.dumps(presence | dict(written_at=time.time())))
                 temp.replace(state / "desktop-presence.json")
-            if overlap:
+            if overlap and root_stamp != state.stat().st_mtime_ns:
                 deadline = time.monotonic() + 8
                 while marker.stat().st_mtime_ns == previous:
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Did not observe a new membership marker")
                     time.sleep(.01)
+            if overlap:
                 time.sleep(.24)
                 ready, cut = sample(state, expected)
                 expected.add(fixture.saved(saved + i)[1].name)
             result = wait()
+            result["root_changed"] = root_stamp != state.stat().st_mtime_ns
+            if presence_command:
+                path = state / "presence-v1/desktop-presence.json"
+                if not path.exists():
+                    path = state / "desktop-presence.json"
+                data = json.loads(path.read_bytes())
+                if any(data.get(k) != v for k, v in presence.items()):
+                    raise RuntimeError("Presence write was not visible")
             result["worker_cpu_ms"] = round(1000 * (process_cpu(worker) - cpu))
             if overlap:
                 result["pending_before_addition"] = ready is True and cut is None
             samples.append(result)
             time.sleep(1.3)
+            result["settled_cpu_ms"] = round(1000 * (process_cpu(worker) - cpu))
             current = counts()
             result["work"] = scale["counter_delta"](prior, current)
             prior = current
@@ -154,11 +165,16 @@ def main():
     parser.add_argument("--settle", type=int, default=0, help="Seconds after creating the fixture before subscribing")
     parser.add_argument("--quiet-after", type=int, help="Leave the same worker running for 30 seconds after N writes")
     parser.add_argument("--presence-command", action="store_true", help="Publish with the actual CLI")
+    parser.add_argument("--require-isolated", action="store_true",
+                        help="Also require each presence command to preserve the binding root stamp")
     parser.add_argument("--require-stable", action="store_true",
                         help="Fail if the candidate rebuilds or loses readiness during heartbeats")
     parser.add_argument("--rounds", type=int, default=14, help="Heartbeat count, or zero for startup only")
-    parser.add_argument("--overlap", action="store_true", help="add a binding 240 ms after each Mac marker")
+    parser.add_argument("--overlap", action="store_true",
+                        help="add a binding 240 ms after each Mac marker or isolated presence write")
     args = parser.parse_args()
+    if args.require_isolated and not (args.presence_command and args.require_stable):
+        parser.error("--require-isolated needs --presence-command and --require-stable")
     if not 1 <= args.saved <= 100000:
         parser.error("Use 1–100000 saved bindings")
     if not 0 <= args.settle <= 120:
@@ -194,6 +210,8 @@ def main():
     print(json.dumps({key: task.result() for key, task in results.items()}), flush=True)
     if args.require_stable:
         check_stable(results["candidate"].result())
+    if args.require_isolated and any(s["root_changed"] for s in results["candidate"].result()["samples"]):
+        raise RuntimeError("Presence changed the session directory stamp")
 
 
 if __name__ == "__main__":

@@ -1430,6 +1430,7 @@ finally:
         self.assertNotEqual(first['epoch'], second['epoch'])
         self.assertEqual(second['generation'], first['generation'] + 1)
         self.assertFalse((self.state / 'desktop-presence.json').exists())
+        self.assertFalse((self.state / 'presence-v1/desktop-presence.json').exists())
         self.assertFalse((self.state / 'read-marks.json').exists())
         self.assertFalse((self.root / 'unexpected-tool').exists())
 
