@@ -23,7 +23,7 @@ harness = false
 # In-crate tests and installers target the complete distribution.
 [features]
 default = ["bundled-workflows"]
-bundled-workflows = []
+bundled-workflows = ["dep:zerus-mobile-task-edit"]
 
 [dependencies]
 anyhow = "1"
@@ -51,7 +51,7 @@ unicode-width = "0.2"
 uuid = { version = "1", features = ["serde", "v4"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls", "platform-verifier"] }
 zerus-replica = { path = "crates/replica" }
-zerus-mobile-task-edit = { path = "crates/mobile-task-edit" }
+zerus-mobile-task-edit = { path = "crates/mobile-task-edit", optional = true }
 zerus-team-plan = { path = "crates/team-plan" }
 zerus-file-lock = { path = "crates/file-lock" }
 zerus-watch-protocol = { path = "crates/watch-protocol" }

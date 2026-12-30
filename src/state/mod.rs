@@ -85,6 +85,7 @@ pub(crate) use input::dialog_clause;
 pub(crate) mod listing_fixture;
 #[cfg(all(test, unix))]
 pub(crate) mod fresh_member_fixture;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) use input::task_refusal;
 pub(crate) use input::{Lookup as ReceiptLookup, Submission};
 // The session resume actor's readiness rule (zerus-5wmh.66.4.9), on its
@@ -122,7 +123,9 @@ pub(crate) mod session_id;
 pub(crate) mod session_ops;
 mod session_detail;
 mod session_index;
+#[cfg(feature = "bundled-workflows")]
 mod task_binding_index;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) use task_binding_index::rows as task_binding_rows;
 // Process projection data. The advisory writer never grants caller authority.
 mod process_index;
@@ -274,6 +277,9 @@ mod search;
 pub(crate) mod search_index;
 pub(crate) mod session_graph;
 mod storage;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod process_environment;
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod task_reconcile;
 mod subagents;
@@ -2358,6 +2364,7 @@ fn dispatch_inner(
         return search_index::run_worker();
     }
     if args.first().map(String::as_str) == Some("archive-catalog-worker") {
+        #[cfg(feature = "bundled-workflows")]
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if args.len() == 2 && args[1] == "--teams-repair" {
             return archive_catalog::team_worker();
@@ -2385,6 +2392,9 @@ fn dispatch_inner(
         if args.len() != 1 {
             return Err("Unexpected task routing worker arguments".into());
         }
+        #[cfg(not(feature = "bundled-workflows"))]
+        return Err("Task session routing is unavailable in this build".into());
+        #[cfg(feature = "bundled-workflows")]
         return task_binding_index::worker();
     }
     if args.first().map(String::as_str) == Some("receipt-index-page") {

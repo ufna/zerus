@@ -42,6 +42,17 @@ def qualify(hgs, root):
         check(ok, f"{args}: exit {p.returncode}, {p.stderr[:220]}")
         return p.stdout
 
+    # A missing state root could mask a worker that still starts. Test the
+    # private entry points before any other operation can create a cache.
+    private = Path(env["HGS_STATE_DIR"])
+    private.mkdir(mode=0o700)
+    run("__state", "task-binding-index-worker", error="routing is unavailable in this build")
+    run("__state", "archive-catalog-worker", "--teams-repair",
+        error="Unexpected archive catalog worker arguments")
+    check(not any(private.iterdir()), "a disabled worker wrote session state")
+    run("__state", "archive-catalog-worker")
+    check((private / "archive-catalog-v1.sqlite3").is_file(), "ordinary archive refresh missing")
+
     help_text = run("--help")
     for marker in ("hgs task ", "hgs team ", "hgs desktop ", "desktop-v1"):
         check(marker not in help_text, f"advertised {marker}")

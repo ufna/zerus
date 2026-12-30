@@ -31,6 +31,12 @@ fn a_cold_catalog_leaves_archive_body_reads_to_background_work() {
     probe("cold");
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ordinary_read_and_write_requests_share_only_the_directory_reservation() {
+    probe("directory-reservation");
+}
+
 #[test]
 fn a_schema_less_catalog_file_reads_as_incomplete_coverage() {
     probe("cold-schema");
@@ -111,6 +117,20 @@ fn isolated_catalog_probe() {
     let Ok(case) = std::env::var("ZERUS_ARCHIVE_REFRESH_PROBE") else {
         return;
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if case == "directory-reservation" {
+        private_dir(&root()).unwrap();
+        let cache = root().join("archive-catalog-v2");
+        let path = cache.join("attempt.json");
+        refresh::request_worker(refresh::Trigger::Read).unwrap();
+        let attempt = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(attempt()["directory"], "absent");
+        private_dir(&root().join("archives")).unwrap();
+        refresh::request_worker(refresh::Trigger::Write).unwrap();
+        assert_eq!(attempt()["directory"], refresh::directory().unwrap());
+        assert!(!cache.join("teams-attempt.json").exists());
+        return;
+    }
     private_dir(&root().join("archives")).unwrap();
     let mut originals = Vec::new();
     let count = if matches!(case.as_str(), "slice" | "restart") {

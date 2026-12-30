@@ -52,6 +52,7 @@ mod diagnostic;
 pub(in crate::state) mod outcome;
 mod refusal;
 pub(crate) mod settle;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod task_refusal;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
