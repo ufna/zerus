@@ -84,6 +84,13 @@ pub(in crate::state) fn request(state: &Path) -> bool {
         {
             command.env_remove(key);
         }
+        // An isolated Windows test can run __state without installing a
+        // session host. Retain only its verified opt-in for this same state.
+        // The child's normal session gate checks isolation again.
+        #[cfg(windows)]
+        if crate::host::gate::unstaged_allowed(&state) {
+            command.env(crate::host::gate::ALLOW_UNSTAGED, "1");
+        }
         command
             .args(["__state", "content-search-worker"])
             .env("HGS_STATE_DIR", &state)
