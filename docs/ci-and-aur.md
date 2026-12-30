@@ -18,7 +18,9 @@ Fetch `origin/main`, then run `python3 scripts/ci/main_dev_number.py` on
 the build host or the trusted controller with GitHub CLI access. It checks
 first-parent history and reads the `hgdev-ci/client-frontend` link on that
 exact commit. An optional full commit hash selects the source on the controller.
-If the check is still queued without a link, wait for the URL. The printed
+If the check is still queued without a link, wait for the URL. Repeated
+status updates must point to the same run. Multiple run URLs on one commit
+or a full page of history require checking the original push. The printed
 integer is the final value of `ZERUS_DEV_BUILD_NUMBER`. Keep the original
 Forgejo URL and API run ID for logs. The queue number in the description
 has a separate sequence.

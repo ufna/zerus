@@ -16,21 +16,30 @@ LAST_MIRROR = 128
 RUN = re.compile(r"https://forge\.vpn\.hgdev\.com/ufna/zerus/actions/runs/([1-9][0-9]{0,8})")
 
 
-def number(status, commit):
-    if not re.fullmatch("[0-9a-f]{40}", commit) or status.get("sha") != commit or commit == CUTOVER:
-        raise ValueError("Expected the exact source commit")
-    if status.get("repository", {}).get("full_name") != REPOSITORY:
-        raise ValueError("Unexpected repository")
-    entries = status.get("statuses")
-    if not isinstance(entries, list) or not 1 <= len(entries) <= 100 or (
-        type(status.get("total_count")) is not int or status["total_count"] != len(entries)
-    ):
-        raise ValueError("Incomplete status inventory")
-    links = [row.get("target_url") for row in entries if row.get("context") == CONTEXT]
-    match = RUN.fullmatch(links[0]) if len(links) == 1 and isinstance(links[0], str) else None
-    if not match:
-        raise ValueError("Expected one Zerus Forgejo run URL. A queued check may not have one yet.")
-    index = int(match[1])
+def number(entries, commit):
+    if not re.fullmatch("[0-9a-f]{40}", commit) or commit == CUTOVER:
+        raise ValueError("Expected the exact post-cutover source commit")
+    # Combined status hides previous runs in the same context. One full
+    # page could conceal more history, so never guess from its newest entry.
+    if not isinstance(entries, list) or not 1 <= len(entries) < 100:
+        raise ValueError("Incomplete status history")
+    expected = f"https://api.github.com/repos/{REPOSITORY}/statuses/{commit}"
+    indices = set()
+    for row in entries:
+        if row.get("url") != expected:
+            raise ValueError("Unexpected repository or commit")
+        if row.get("context") != CONTEXT:
+            continue
+        link = row.get("target_url")
+        if link is None and row.get("state") == "pending":
+            continue
+        match = RUN.fullmatch(link) if isinstance(link, str) else None
+        if not match:
+            raise ValueError("Invalid Zerus Forgejo run URL")
+        indices.add(int(match[1]))
+    if len(indices) != 1:
+        raise ValueError("Expected one distinct Zerus Forgejo run URL. Check queue and reruns.")
+    index = indices.pop()
     build = LAST_GITHUB + index - LAST_MIRROR
     if index <= LAST_MIRROR or build >= 10**9:
         raise ValueError("Outside the new Dev sequence")
@@ -51,7 +60,7 @@ def resolve(revision):
         raise ValueError("Expected a first-parent revision of origin/main")
     read("git", "merge-base", "--is-ancestor", CUTOVER, commit)
     payload = read("gh", "api", "--hostname", "github.com",
-                   f"repos/{REPOSITORY}/commits/{commit}/status?per_page=100")
+                   f"repos/{REPOSITORY}/commits/{commit}/statuses?per_page=100")
     if len(payload) > 2 * 1024**2:
         raise ValueError("Oversized status inventory")
     return number(json.loads(payload), commit)
