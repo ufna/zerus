@@ -1,0 +1,214 @@
+diff --git a/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt b/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
+index 2555a5b12b17..c377aefbf371 100644
+--- a/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
++++ b/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
+@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
+         RecordingKeys.Result.Pass -> super.dispatchKeyEvent(event)
+     }
+     private var invitation by mutableStateOf<PairingInvite?>(null)
++    private var sessionVisit: SessionVisit? = null
+     private var updateRequest by mutableIntStateOf(0)
+     private val requestNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+         if (granted) SessionNotifications.initialize(this)
+@@ -173,6 +174,13 @@ class MainActivity : ComponentActivity() {
+     }
+     override fun onNewIntent(intent: Intent) { sanitizeLaunchIntent(intent); super.onNewIntent(intent); setIntent(intent); readIntent(intent) }
+     private fun sanitizeLaunchIntent(intent: Intent) {
++        sessionVisit = null
++        if (intent.data?.scheme == "zerus" && intent.data?.host == "open") {
++            if (intent.action == Intent.ACTION_VIEW) sessionVisit = SessionVisit.parse(intent.data.toString())
++            intent.data = null
++            intent.replaceExtras(Bundle())
++            return
++        }
+         intent.data?.toString()?.let { PairingInvite.parse(it) }?.let { invitation = it }
+         intent.data = null
+         // Analytics lifecycle must never see pairing URIs or campaign/referrer extras.
+@@ -182,6 +190,12 @@ class MainActivity : ComponentActivity() {
+         intent.replaceExtras(retained)
+     }
+     private fun readIntent(intent: Intent) {
++        sessionVisit?.let { visit ->
++            sessionVisit = null
++            model.restoreActivityChat(null)
++            model.openFromLink(visit)
++            return
++        }
+         if (invitation != null || intent.hasExtra("session") || intent.getBooleanExtra("open_updates", false))
+             model.restoreActivityChat(null)
+         if(intent.getBooleanExtra("open_updates", false)) { updateRequest++;intent.removeExtra("open_updates") }
+@@ -243,6 +257,16 @@ class MainActivity : ComponentActivity() {
+         onDispose { lifecycle.removeObserver(observer) }
+     }
+     LaunchedEffect(invitation) { invitation?.let { server = it.server; code = it.code; tab = 3; pairing = true; onInvitationUsed() } }
++    LaunchedEffect(tab, model.launchVisible) {
++        model.showCatalog(when {
++            model.launchVisible -> "all"
++            tab == 1 -> "projects"
++            tab == 4 -> "accounts"
++            tab == 3 -> "machines"
++            tab == 2 -> return@LaunchedEffect
++            else -> "sessions"
++        })
++    }
+     val refreshTarget = model.selected?.target
+     val reviewingNativeInput = refreshTarget != null && model.conversationQuestions.isNotEmpty()
+     LaunchedEffect(model, lifecycle, tab, refreshTarget, reviewingNativeInput, model.demo) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+diff --git a/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt b/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt
+index ea760ff335e1..9a14c43d8882 100644
+--- a/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt
++++ b/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt
+@@ -1222,6 +1222,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+     var receiptFlights by mutableStateOf<Set<String>>(emptySet()); private set
+     var notifications by mutableStateOf(store.notificationEnabled()); private set
+     var pushStatuses by mutableStateOf<Map<String, String>>(emptyMap()); private set
++    private var pendingVisit: SessionVisit? = null
+     private var pendingNotification: Triple<String, String, String>? = null
+     private var restoredChat: String? = null
+     internal fun restoreActivityChat(token: String?) {
+@@ -1290,12 +1291,14 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+                 storageReady = true
+                 // Select in the same main-thread turn that publishes the index.
+                 // Background unread decoration may immediately replace that list.
+-                if (installIndex && restored != null && restoredChat == token && pendingNotification == null &&
++                if (installIndex && restored != null && restoredChat == token && pendingNotification == null && pendingVisit == null &&
+                     selected == null && navigationId == 0L) {
+                     open(restored)
+                 }
+                 restoredChat = null
+-                if (connections.isNotEmpty()) refresh()
++                val visit = pendingVisit
++                if (visit != null) openFromLink(visit)
++                else if (connections.isNotEmpty()) refresh()
+                 launch { while(true) { delay(10_000);runCatching { watchScheduledSettings() } } }
+                 launch { persistence!!.state.collectLatest { updateMessageState(it) } }
+                 launch { messageRepository.error.collectLatest { failure ->
+@@ -2817,6 +2820,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+     }
+     fun clearError() { error = "" }
+     fun preview() {
++        pendingVisit = null
+         demo = true
+         val previewMachines = linkedMapOf("demo" to Demo.computer.label,"demo-laptop" to "Preview laptop","demo-build" to "Preview build machine with a long display name")
+         val project = ProjectSummary(ProjectKey("demo", "demo", "zerus"), "Zerus", "#67E8CB", listOf(
+@@ -2912,7 +2916,15 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+             else "Could not revoke this phone on the gateway. The connection is preserved. ${e.message}" }
+         finally { busy = false }
+     }
++    private var catalogView = "sessions"
++    fun showCatalog(view: String) {
++        if (catalogView == view) return
++        catalogView = view
++        refresh()
++    }
++
+     fun refresh(explicit: Boolean = false) {
++        val requestedView = visitCatalogView(pendingVisit, storageReady, catalogView)
+         if (demo) return
+         val start = catalogGate.begin("catalog", explicit)
+         catalogProgress = catalogGate.visible()
+@@ -2957,7 +2969,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+                     }
+                     if (!catalogGate.owns(operation.id) || connections != originalConnections) return@launch
+                     catalogRefresh=catalogRefresh.stage(operation.id,connection.id,CatalogRefreshStage.Reports)
+-                    val computers = api.computers(connection)
++                    val computers = api.computers(connection, requestedView, allowPartial = true)
+                     if (!catalogGate.owns(operation.id) || connections != originalConnections) return@launch
+                     if(connection.protocolVersion==2) {
+                         pendingEncryptedPairings-=connection.id
+@@ -3006,8 +3018,12 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+                 if(version!=notificationPreferenceRevision || retained!==catalogSessions || reads!==readState || ready!=readTrackingReady || heads!==currentHistoryHeads) continue
+                 preparedSessions=merged;break
+             }
+-            taskDigests = newDigests + taskDigests.filterKeys { it.connectionId in unavailable }
+-            taskDigestsAt = android.os.SystemClock.elapsedRealtime()
++            // An accounts or machines poll does not refresh project digests.
++            // Keep the last observation time so the task loop can request them.
++            if (requestedView !in setOf("accounts", "machines") || originalConnections.none { it.protocolVersion == 2 }) {
++                taskDigests = newDigests + taskDigests.filterKeys { it.connectionId in unavailable }
++                taskDigestsAt = android.os.SystemClock.elapsedRealtime()
++            }
+             accountsWriter?.edit { old -> AccountSnapshots.merge(old,newAccounts,successfulConnections,originalConnections.map { it.id }.toSet()) }
+             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                 sessions = preparedSessions; machines = newMachines.map { MachineNames.apply(it,messageState.machineAliases) }; machineOperations = newOperations; machineFeatures = newFeatures
+@@ -3023,6 +3039,14 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+             watchHistoryHeads()
+             selectedProject?.let { chosen -> selectedProject = projects.find { it.key == chosen.key } ?: chosen }
+             sessionProjectScope?.let { chosen -> sessionProjectScope = projects.find { it.key == chosen.key } ?: chosen }
++            if (storageReady && requestedView == "sessions" && connections == originalConnections && catalogGate.owns(operation.id)) {
++                pendingVisit?.let { visit ->
++                    pendingVisit = null
++                    val destination = visit.resolve(newSessions, newMachines)
++                    if (destination == null) error = "This session is unavailable. Check the connection to its computer."
++                    else open(destination)
++                }
++            }
+             pendingNotification?.let { (connection, computer, name) ->
+                 newSessions.find { it.target.connectionId == connection && it.target.computerId == computer && it.target.session == name && it.target.archiveId.isBlank() }?.let {
+                     pendingNotification = null; open(it)
+@@ -3033,7 +3057,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+             if (catalogGate.finish(operation.id)) {
+                 catalogRefresh=catalogRefresh.finish(operation.id,if(published) successfulConnections else emptySet(),System.currentTimeMillis()/1000.0)
+                 catalogTimer?.cancel(); catalogProgress = false; catalogBusy = false
+-                if (connections != originalConnections) refresh()
++                if (connections != originalConnections || visitCatalogView(pendingVisit, storageReady, catalogView) != requestedView) refresh()
+             }
+         }
+         }
+@@ -3055,7 +3079,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+                     val seen = mutableListOf<Machine>()
+                     for (connection in original) {
+                         try {
+-                            val computers = api.computers(connection)
++                            val computers = api.computers(connection, "tasks")
+                             val prepared = withContext(Dispatchers.Default) {
+                                 SessionCatalogParser.parse(connection, computers.optJSONArray("computers")?.objects().orEmpty())
+                             }
+@@ -3401,6 +3425,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+     fun openProject(project: ProjectSummary) { selectedProject = project }
+     fun clearProject() { selectedProject = null }
+     fun open(session: Session, preserveProject: Boolean = false) {
++        pendingVisit = null
+         RelayReadTiming.point(RelayReadTiming.Stage.OpenConversation)
+         contextNotice="";actionResultNotice="";firstUnreadEventId="";unreadBoundaryCaptured=false;restoreHistoryAttempt="";pendingHistoryPosition="";pendingHistoryPublication="";lastHistoryObservation=0L;lastHistoryReadCompletedAt=0L
+         hasOlder=false;hasNewer=false;historyEpoch="";historyIndexing=false;historyComplete=false;olderError="";lastHistoryWasLatest=false
+@@ -3519,7 +3544,31 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+             else -> inspectAgent(target, pending.agentId)
+         }
+     }
++    internal fun openFromLink(visit: SessionVisit) {
++        pendingNotification = null
++        pendingVisit = visit
++        // Cold VIEW intents arrive before the first private storage read.
++        // Startup resumes just the latest uncancelled visit after that read.
++        when (visit.start(storageReady, connections.isNotEmpty(), demo)) {
++            SessionVisit.Start.Wait -> return
++            SessionVisit.Start.Unpaired -> {
++                pendingVisit = null
++                error = "Connect this phone to the session's computer first."
++                return
++            }
++            SessionVisit.Start.Refresh -> refresh()
++        }
++        viewModelScope.launch {
++            delay(15000)
++            if (pendingVisit === visit) {
++                pendingVisit = null
++                error = "This session is unavailable. Check the connection to its computer."
++            }
++        }
++    }
++
+     fun openFromNotification(connection: String, computer: String, session: String) {
++        pendingVisit = null
+         pendingNotification = Triple(connection, computer, session); refresh()
+     }
+     private fun cancelDetail() {
+@@ -3543,6 +3592,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+     }
+     fun returnToList() { parentSelection = null; back() }
+     fun back() {
++        pendingVisit = null
+         if(selected?.target?.agentId?.isNotBlank() == true && parentSelection != null) { val parent=parentSelection!!;parentSelection=null;open(parent,true);return }
+         cancelCompactContinuation(); clearExpectation = null
+         flushDrafts()
