@@ -42,7 +42,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending ON requests(grant_id,launch) WHERE val
 const HELP: &str = "hgs extension provider --describe
 hgs extension provider origin NAME --json
 hgs extension provider grant|expect|result|receipt|abandon|revoke --json
-hgs extension provider authorize|start|send|action|close --json
+hgs extension provider authorize|start|first|send|action|close --json
 hgs extension provider access|suspend|unblock --json
 hgs extension provider caller --json
 Read one JSON object from standard input except for origin and caller. Linux and macOS.
@@ -282,8 +282,16 @@ fn request(
             Some((_, _, _, _, late, true)) => {
                 json!({"status":"abandoned","active":false,"late":late})
             }
-            Some((_, _, _, Some(value), _, _)) => {
-                json!({"status":"confirmed","value":value,"active":active})
+            Some((_, binding, ticket, Some(value), _, _)) => {
+                let mut reply = json!({"status":"confirmed","value":value,"active":active});
+                if active
+                    && decode::<Origin>(binding.as_bytes())?
+                        .conversation_id
+                        .is_empty()
+                {
+                    reply["origin"] = json!(authority::resolved(db, &ticket)?);
+                }
+                reply
             }
             Some((_, _, _, None, late, _)) if !active || late.is_some() => {
                 json!({"status":"closed","late":late,"active":false})
@@ -297,6 +305,9 @@ fn request(
     }
     if closed(db, &r.grant, revoked, expires)? {
         return Ok(json!({"status":"closed"}));
+    }
+    if origin.conversation_id.is_empty() {
+        authority::check_first(db, &r.grant, &origin)?;
     }
     let binding = serde_json::to_string(&origin).map_err(|_| "origin")?;
     if let Some((_, original, ticket, _, _, abandoned)) = existing {
@@ -357,9 +368,14 @@ fn result(
         .map_err(|_| "store")?
         .ok_or("result")?;
     let expected: Origin = serde_json::from_str(&raw).map_err(|_| "store")?;
-    if expected.machine_id != machine
-        || !caller().is_some_and(|worker| expected.same_worker(&worker))
-    {
+    let worker = caller().ok_or("result")?;
+    if expected.machine_id != machine || worker.machine_id != machine {
+        return Err("result");
+    }
+    let initial = expected.conversation_id.is_empty();
+    if initial {
+        authority::verify_first(db, &r.ticket, &expected, &worker, accepted.is_some())?;
+    } else if !expected.same_worker(&worker) {
         return Err("result");
     }
     let inactive = closed(db, &grant, revoked, expires)?;
@@ -377,6 +393,9 @@ fn result(
         )
         .map_err(|_| "store")?;
         return Ok(json!({"status":"closed"}));
+    }
+    if initial {
+        authority::bind_first(db, &r.ticket, &expected, &worker)?;
     }
     if db
         .execute(
@@ -421,7 +440,11 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
                 return Err("input");
             }
             request(&tx, machine, r, op == "abandon", |o| {
-                provider_origin::resolve_exact(&o.name, &o.session_id)
+                if o.conversation_id.is_empty() {
+                    provider_origin::resolve_first(&o.name, &o.session_id)
+                } else {
+                    provider_origin::resolve_exact(&o.name, &o.session_id)
+                }
             })?
         }
         "result" => result(&tx, machine, decode(bytes)?, provider_origin::caller)?,
@@ -446,7 +469,8 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Ok(
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
             "sessionAuthority":{"api":"session.owner/1","authorizeBytes":262144,"sendBytes":16384,
-              "grant":"authorize","operations":["start","send","action","close"],"management":["access","suspend","unblock"]},
+              "grant":"authorize","operations":["start","first","send","action","close"],"management":["access","suspend","unblock"],
+              "firstMessage":true,"first":["name","session_id"]},
             "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",
             "optionalGrantKey":"persist a random UUIDv4 before issue to recover an identical active grant","limit":[1,10000],
             "value":"unsigned 32-bit operator result","ids":"canonical lowercase non-nil UUIDs",
@@ -483,6 +507,7 @@ fn command(args: &[OsString]) -> Result<Value> {
                 | "revoke"
                 | "result"
                 | "authorize"
+                | "first"
                 | "start"
                 | "send"
                 | "action"
@@ -509,6 +534,18 @@ fn command(args: &[OsString]) -> Result<Value> {
         .map_err(|_| "input")?;
     if bytes.len() > limit {
         return Err("input");
+    }
+    if op == "first" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct First {
+            name: String,
+            session_id: String,
+        }
+        let query: First = decode(&bytes)?;
+        let origin =
+            provider_origin::resolve_first(&query.name, &query.session_id).ok_or("origin")?;
+        return serde_json::to_value(origin).map_err(|_| "origin");
     }
     let state = provider_origin::root().ok_or("store")?;
     let config = crate::config::Config::load().map_err(|_| "owner")?;

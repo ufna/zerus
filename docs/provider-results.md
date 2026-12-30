@@ -63,7 +63,10 @@ UUIDs, lower-case hexadecimal SHA-256 and unsigned 32-bit integer results.
 
 2. Use `hgs extension provider origin NAME --json` on a fresh, live session
    started with `--new --launch-id UUID`. A fresh Codex may need an authorized
-   bootstrap turn before a conversation UUID exists. Compare the returned
+   bootstrap turn before a conversation UUID exists. A separately authorized
+   [session operator](provider-sessions.md#owner-protocol) can send the first
+   job through its own launch slot. Ordinary inboxes always require an
+   established conversation. Compare the returned
    machine, session, launch, run and conversation against the original
    launch record. Save the whole object. Missing or ambiguous names,
    legacy launches without birth pins, resumed sessions and sessions without

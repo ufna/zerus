@@ -216,6 +216,10 @@ pub(super) fn first_message_summary(record: &Value, live_pane: bool) -> Value {
         "first_voice_can_send":reason.is_empty() && voice::first_eligible(record)})
 }
 
+/// Refusal-only constraint for a child offering exactly the first input.
+/// It does not replace the ordinary process, history or native prompt gates.
+pub(crate) const EXPECT_FIRST_INPUT: &str = "HGS_EXPECT_FIRST_INPUT_V1";
+
 /// The record's checks before a task input, with their typed refusal
 /// (zerus-63rru.79).
 fn checked_record_gate(
@@ -238,6 +242,16 @@ fn checked_record_gate(
         namespace_ordinary_input(&record)?;
     }
     compact_context::check_continuation(&record, &request.expected_compaction_id)?;
+    if let Some(expected) = std::env::var_os(EXPECT_FIRST_INPUT) {
+        if expected != request.request_id.as_str()
+            || !request.expected_conversation_id.is_empty()
+            || !first_message_ready(&record)
+            || effort::pending_applies(&record)
+            || recovery::job_active(&record)
+        {
+            return Err(Gate::NotIdle);
+        }
+    }
     if mode == SendMode::DesktopNativeAccept && !supports_native_accept(&record) {
         return Err("This session does not support guarded native terminal Send".into());
     }

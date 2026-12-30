@@ -16,7 +16,13 @@ pub(super) fn check_worker(slot: &Slot, wanted: &Origin) -> bool {
     )
 }
 
-fn invoke(args: Vec<String>, stdin: &[u8], directory: Option<DirectoryId>) -> Result<Vec<u8>> {
+enum Guard {
+    Launch(DirectoryId),
+    First(String),
+    Idle,
+}
+
+fn invoke(args: Vec<String>, stdin: &[u8], guard: Guard) -> Result<Vec<u8>> {
     // This one-shot CLI must own the child wait throughout timeout cleanup.
     // SAFETY: a null action reads the current signal disposition.
     let mut policy: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -53,8 +59,12 @@ fn invoke(args: Vec<String>, stdin: &[u8], directory: Option<DirectoryId>) -> Re
                 }
             }
             command.env("HGS_EXECUTABLE", installed);
-            if let Some(directory) = directory {
-                directory.guard_launch(command)?;
+            match guard {
+                Guard::Launch(directory) => directory.guard_launch(command)?,
+                Guard::First(request) => {
+                    command.env(crate::state::EXPECT_FIRST_INPUT, request);
+                }
+                Guard::Idle => {}
             }
             input.spawn(command)
         },
@@ -89,7 +99,11 @@ pub(super) fn start(
     if let Some(model) = &slot.model {
         args.extend(["--".into(), "--model".into(), model.clone()]);
     }
-    let name = started(&invoke(args, &[], Some(directory))?, &slot.agent, &tag)?;
+    let name = started(
+        &invoke(args, &[], Guard::Launch(directory))?,
+        &slot.agent,
+        &tag,
+    )?;
     let (session, run) = provider_origin::initial_launch(request, &name).ok_or("unknown")?;
     if !name.ends_with(&format!("/{tag}"))
         && zerus_client_core::creation::addressed_tag(&name, &session) != Some(tag.as_str())
@@ -132,13 +146,25 @@ pub(super) fn send(machine: &str, origin: &Origin, wire: &str, request: &str) ->
         "--delivery-outcome-v2".into(),
         "--json".into(),
     ];
-    submitted(&invoke(args, wire.as_bytes(), None)?, origin, wire, request)
+    let guard = if origin.conversation_id.is_empty() {
+        Guard::First(request.into())
+    } else {
+        Guard::Idle
+    };
+    submitted(
+        &invoke(args, wire.as_bytes(), guard)?,
+        origin,
+        wire,
+        request,
+    )
 }
 
 fn submitted(output: &[u8], origin: &Origin, wire: &str, request: &str) -> Result<Value> {
     let receipt: Value = decode(output).map_err(|_| "unknown")?;
     // Older receipts can carry a positive status alongside uncertainty.
-    if !receipt["delivery"].is_null() && receipt["delivery"] != "submitted" {
+    if (!receipt["delivery"].is_null() && receipt["delivery"] != "submitted")
+        || (origin.conversation_id.is_empty() && receipt["first_message"] != true)
+    {
         return Err("unknown");
     }
     let proof = json!({
@@ -207,6 +233,17 @@ mod tests {
             other[key] = json!("other");
             assert!(check(&other).is_err());
         }
+        let mut initial = receipt.clone();
+        initial["conversation_id"] = json!("");
+        let prior = Origin {
+            conversation_id: String::new(),
+            ..origin.clone()
+        };
+        let first = |r: &Value| submitted(r.to_string().as_bytes(), &prior, wire, &request);
+        assert!(first(&initial).is_err());
+        initial["first_message"] = json!(true);
+        assert!(first(&initial).is_ok());
+        assert!(check(&initial).is_err());
         let mut uncertain = receipt;
         uncertain["delivery"] = json!("uncertain");
         assert!(check(&uncertain).is_err());

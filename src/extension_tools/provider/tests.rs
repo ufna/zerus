@@ -77,6 +77,21 @@ impl Fixture {
 }
 
 #[test]
+fn an_inbox_cannot_issue_a_first_input_ticket_even_for_a_verified_process() {
+    let mut f = Fixture::new();
+    let lookup = f.lookup();
+    let established = f.origin.clone();
+    f.origin.conversation_id.clear();
+    assert_eq!(f.expect(&lookup), Err("authority"));
+    assert_eq!(
+        f.call("receipt", &lookup).unwrap(),
+        json!({"status":"absent","active":true})
+    );
+    f.origin = established;
+    assert!(f.expect(&lookup).is_ok());
+}
+
+#[test]
 fn grant_response_recovery_neither_changes_the_pin_nor_replenishes_quota() {
     let f = Fixture::new();
     let first = f.lookup();

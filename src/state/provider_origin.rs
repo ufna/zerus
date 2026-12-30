@@ -2,8 +2,8 @@
 //! A launch ID can survive a resume. Keep the entire origin with the request
 //! and compare it again at admission. A session name is only a lookup hint.
 use super::{
-    labels, native_launch, process_index_writer, repositories::directory::Directory, session_graph,
-    session_id, storage, terminating,
+    codex_tasks, input, labels, lifecycle, native_launch, process_index_writer,
+    repositories::directory::Directory, session_graph, session_id, storage, terminating,
 };
 use crate::{config::Config, platform::FileIdentity};
 use serde::{Deserialize, Serialize};
@@ -60,16 +60,32 @@ fn machine() -> Option<String> {
 }
 
 fn origin(record: &Value, machine: &str) -> Option<Origin> {
+    let conversation = record["conversation_id"].as_str().filter(|id| uuid(id))?;
+    pinned(record, machine, conversation)
+}
+
+fn first_origin(record: &Value, machine: &str) -> Option<Origin> {
+    if record["agent"] != "codex"
+        || !input::first_message_ready(record)
+        || !lifecycle::unconfirmed_fresh(record)
+        || input::previous_message_pending(record)
+        || !record["input_pending_request"].is_null()
+        || record.get("first_input_binding").is_some()
+        || !(record["turn_started"].is_null() || record["turn_started"].as_f64() == Some(0.0))
+    {
+        return None;
+    }
+    pinned(record, machine, "")
+}
+
+fn pinned(record: &Value, machine: &str, conversation: &str) -> Option<Origin> {
     let name = record["name"].as_str()?;
     let session = record["session_id"].as_str()?;
     let run = record["run_id"].as_str()?;
-    let conversation = record["conversation_id"].as_str()?;
     let launch = record["launch_id"].as_str()?;
     if !native_name(name)
         || record["agent"] != name.split_once('/')?.0
-        || ![machine, session, run, conversation, launch]
-            .into_iter()
-            .all(uuid)
+        || ![machine, session, run, launch].into_iter().all(uuid)
         || record["version"] != 1
         || record["run_identity_version"] != 1
         || record["startup_kind"] != "new"
@@ -203,6 +219,62 @@ pub(crate) fn resolve_exact(name: &str, session_id: &str) -> Option<Origin> {
     origin(&exact_record(name, session_id)?, &machine()?)
 }
 
+/// A provisional pin is usable for the opening send only. It never
+/// identifies a result caller or an already established conversation.
+pub(crate) fn resolve_first(name: &str, session_id: &str) -> Option<Origin> {
+    first_origin(&exact_record(name, session_id)?, &machine()?)
+}
+
+/// Join the two pins only for the native first input of this original run.
+/// A later SessionStart can keep pending fields but cannot rebind the input.
+pub(crate) fn first_delivery(
+    prior: &Origin,
+    current: &Origin,
+    request: &str,
+    digest: &str,
+) -> bool {
+    let Some(mut record) = exact_record(&current.name, &current.session_id) else {
+        return false;
+    };
+    let first = &record["first_input_binding"];
+    if record["agent"] != "codex"
+        || !uuid(request)
+        || !prior.name.starts_with("codex/")
+        || machine().and_then(|owner| origin(&record, &owner)).as_ref() != Some(current)
+        || !pinned(&record, &current.machine_id, "").is_some_and(|p| p.same_worker(prior))
+        || first["run_id"] != current.run_id
+        || first["conversation_id"] != current.conversation_id
+        || first["request_id"] != request
+        || first["digest"] != digest
+        || !first["prompt_sha256"].is_string()
+        || first["prompt_sha256"] != record["input_pending_text_sha256"]
+        || record["input_pending_request"] != request
+        || record["input_pending_digest"] != digest
+        || !record["input_pending_at"].as_f64().is_some_and(|at| {
+            at > 0.0
+                && record["input_seen_at"]
+                    .as_f64()
+                    .is_some_and(|seen| seen > at)
+        })
+        || !codex_tasks::bootstrap_start(&record)
+    {
+        return false;
+    }
+    // The receipt keeps the label at submission, even after a rename.
+    record["name"] = Value::String(prior.name.clone());
+    input::acceptance::pending_receipt_of(&record).is_some_and(|receipt| {
+        receipt["status"] == "submitted"
+            && receipt["first_message"] == true
+            && receipt["transport"] == "terminal"
+            && receipt["conversation_id"] == ""
+            && receipt["digest"] == digest
+            && receipt["delivery"].is_null()
+            && receipt
+                .get("resolved_conversation_id")
+                .is_none_or(|id| id == &record["conversation_id"])
+    })
+}
+
 fn exact_record(name: &str, session_id: &str) -> Option<Value> {
     if !native_name(name) || !uuid(session_id) {
         return None;
@@ -238,7 +310,16 @@ pub(crate) fn matches_launch(
         && (record["cwd"].is_null() || record["cwd"] == folder)
         && account.is_none_or(|id| super::account_binding(&record)["id"] == id)
         && model.is_none_or(|id| record["model"] == id)
-        && machine().and_then(|owner| origin(&record, &owner)).as_ref() == Some(wanted)
+        && machine()
+            .and_then(|owner| {
+                if wanted.conversation_id.is_empty() {
+                    first_origin(&record, &owner)
+                } else {
+                    origin(&record, &owner)
+                }
+            })
+            .as_ref()
+            == Some(wanted)
 }
 
 /// Use this process's markers only to locate the claimed record. The strict
@@ -337,6 +418,143 @@ mod tests {
         cmd
     }
 
+    // The supervisor fixture holds its synthetic worker open while this
+    // sibling verifies both sides of the first SessionStart in private state.
+    fn opening_send(current: &Origin) {
+        use crate::state::{
+            hooks::{acknowledge_first_input, bind_first_input},
+            journal::update_activity_at,
+        };
+        let name = &current.name;
+        let id = &current.session_id;
+        let original = exact_record(name, id).unwrap();
+        let path = storage::label_record_path(name);
+        let mut row = original.clone();
+        row["base"] = json!(["codex", "--no-alt-screen"]);
+        row["conversation_id"] = Value::Null;
+        row["activity"] = json!("unknown");
+        row["phase"] = json!("unknown");
+        write_private(&path, &row);
+        let first = resolve_first(name, id).unwrap();
+        assert!(first.conversation_id.is_empty());
+        assert_ne!(first.fingerprint, current.fingerprint);
+        assert!(matches_launch(&first, "codex", "/fixture", None, None));
+        assert!(resolve(name).is_none() && resolve_exact(name, id).is_none());
+        assert!(caller().is_none());
+        for (field, invalid) in [
+            ("turn_started", json!(1)),
+            ("input_pending_request", json!("earlier")),
+            ("base", json!(["codex", "existing prompt"])),
+            ("process_index_pin", Value::Null),
+            ("conversation_id", json!(false)),
+        ] {
+            let mut bad = row.clone();
+            bad[field] = invalid;
+            assert!(first_origin(&bad, MACHINE).is_none(), "{field}");
+        }
+
+        let request = Uuid::new_v4().to_string();
+        let digest = "a".repeat(64);
+        let proof = |prior: &Origin, now: &Origin| first_delivery(prior, now, &request, &digest);
+        row["input_pending_request"] = json!(request);
+        row["input_pending_digest"] = json!(digest);
+        row["input_pending_text_sha256"] = json!(format!("{:x}", Sha256::digest("job")));
+        row["input_pending_at"] = json!(1.0);
+        bind_first_input(&mut row, &current.conversation_id);
+        row["conversation_id"] = json!(current.conversation_id);
+        write_private(&path, &row);
+        assert!(resolve_first(name, id).is_none());
+        assert!(!matches_launch(&first, "codex", "/fixture", None, None));
+        let state = root().unwrap();
+        let dir = state.join("input_receipts");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join(format!("{request}.json"));
+        let receipt = json!({"request_id":request,"digest":digest,"name":name,"run_id":current.run_id,
+            "status":"submitted","submitted_at":1.0,"submitted_text":"job","first_message":true,
+            "transport":"terminal","conversation_id":""});
+        write_private(&file, &receipt);
+        let db = rusqlite::Connection::open(state.join("events.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+            CREATE INDEX events_session ON events(name,conversation,seq);",
+        )
+        .unwrap();
+        let start = |conversation: &str| {
+            db.execute(
+                "INSERT INTO events(name,conversation,payload) VALUES(?,?,?)",
+                rusqlite::params![
+                    name,
+                    conversation,
+                    json!({"type":"SessionStart","run_id":current.run_id}).to_string()
+                ],
+            )
+            .unwrap();
+        };
+        start(&current.conversation_id);
+        assert!(!proof(&first, current));
+        let prompt = json!({"hook_event_name":"UserPromptSubmit","prompt":"job",
+            "session_id":current.conversation_id});
+        let mut unrelated = row.clone();
+        unrelated["journal_name"] = json!(name);
+        unrelated["name"] = json!("codex/example/moved");
+        let renamed = storage::label_record_path(unrelated["name"].as_str().unwrap());
+        let mut other = prompt.clone();
+        other["prompt"] = json!("unrelated");
+        assert!(input::acceptance::allows_hook(&unrelated, &other));
+        update_activity_at(&mut unrelated, &other, 2.0);
+        acknowledge_first_input(&mut unrelated, &other, &Value::Null);
+        write_private(&renamed, &unrelated);
+        let moved = origin(&unrelated, MACHINE).unwrap();
+        assert!(!proof(&first, &moved));
+        update_activity_at(&mut unrelated, &prompt, 3.0);
+        acknowledge_first_input(&mut unrelated, &prompt, &json!(2.0));
+        write_private(&renamed, &unrelated);
+        assert!(!proof(&first, &moved));
+        fs::remove_file(renamed).unwrap();
+        assert!(input::acceptance::allows_hook(&row, &prompt));
+        update_activity_at(&mut row, &prompt, 2.0);
+        write_private(&path, &row);
+        assert!(!proof(&first, current));
+        acknowledge_first_input(&mut row, &prompt, &Value::Null);
+        update_activity_at(&mut row, &json!({"hook_event_name":"Stop"}), 3.0);
+        write_private(&path, &row);
+        assert!(proof(&first, current));
+        let mut wrong = first.clone();
+        wrong.fingerprint = "b".repeat(64);
+        assert!(!proof(&wrong, current));
+        for (field, value) in [
+            ("digest", json!("c".repeat(64))),
+            (
+                "resolved_conversation_id",
+                json!(Uuid::new_v4().to_string()),
+            ),
+            ("conversation_id", json!(current.conversation_id)),
+            ("status", json!("in_progress")),
+            ("first_message", json!(false)),
+        ] {
+            let mut bad = receipt.clone();
+            bad[field] = value;
+            write_private(&file, &bad);
+            assert!(!proof(&first, current), "{field}");
+        }
+        write_private(&file, &receipt);
+        row["journal_name"] = json!(name);
+        row["name"] = json!("codex/example/moved");
+        let moved = origin(&row, MACHINE).unwrap();
+        let renamed = storage::label_record_path(&moved.name);
+        write_private(&renamed, &row);
+        assert!(proof(&first, &moved));
+        let next = Uuid::new_v4().to_string();
+        start(&next);
+        bind_first_input(&mut row, &next);
+        row["conversation_id"] = json!(next);
+        write_private(&renamed, &row);
+        assert!(codex_tasks::bootstrap_start(&row));
+        assert!(!proof(&first, &origin(&row, MACHINE).unwrap()));
+        fs::remove_file(renamed).unwrap();
+        write_private(&path, &original);
+    }
+
     #[test]
     #[ignore = "private subprocess using fixture-only state and native process ancestry"]
     fn origin_fixture() {
@@ -377,6 +595,9 @@ mod tests {
         assert!(!matches("/other", None, None));
         assert!(!matches("/fixture", Some("other"), None));
         assert!(!matches("/fixture", None, Some("other")));
+        if mode == "sibling" && agent == "codex" {
+            opening_send(&current);
+        }
         assert_eq!(caller(), (mode == "tool").then_some(current));
         println!("origin verified");
     }

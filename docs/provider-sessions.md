@@ -164,8 +164,17 @@ environment or arbitrary commands come from the module.
 * `start` binds `grant`, `key`, `request`, `input_sha256`, `target` and `slot`.
   The owner constructs the launch itself and checks the directory identity.
   Its receipt pins the initial session and run as well as the launch ID.
+* Some new Codex sessions have a ready prompt before their first conversation
+  exists. Check `sessionAuthority.firstMessage` and the session's native
+  `first_message_can_send` flag. Only for that case, `first` accepts
+  `{name,session_id}` and returns a provisional origin. Its empty conversation
+  ID means exactly that the same launch still has no conversation. Only a
+  session approval that owns that launch can reserve this ticket.
 * `send` adds the original `origin` and a string `wire` holding the exact
-  UTF-8 input to the guarded idle-only send. Maximum 16 KiB for the request
+  UTF-8 input. Established conversations require `only_when_idle:true`.
+  The provisional send requires `only_when_idle:false` and an empty expected
+  conversation. The native child checks the first prompt again under the
+  input lock and refuses pending settings. Maximum 16 KiB for the request
   and 4096 bytes for the wire. The pending result ticket, worker identity,
   launch settings and original request must match at admission.
 * The owner commits a unique request before invoking the native CLI. This
@@ -186,9 +195,20 @@ Call `host.step()` for a bounded isolated module step and `host.pump()` to
 resolve launches, process owner receipts and admit at most one new action.
 Drive both from a background loop with backoff and the module's own stop
 condition. Keep this blocking I/O off the UI or agent service thread.
-A new Codex may need an initial human bootstrap before it has a conversation.
-Inspect the specific session listed in `audit()` and handle native prompts
-separately. The operator never answers native questions.
+For a fresh Codex the first job itself can open the conversation. The owner
+checks the exact launch and process, original first terminal receipt, prompt
+acknowledgement and first main SessionStart before accepting the result. The
+active result receipt for that job includes the verified `origin`. The operator
+saves it for future sends in the same transaction as the answer. The first
+delivery record retains its empty conversation ID for recovery. A group that
+needs a conversation ID waits for this result. A new conversation cannot
+inherit the request. If the owner admitted the first job but the terminal
+proved it was never offered, the launch shows `first_not_offered`. Further
+jobs for that handle return `refused/session` without spending another slot.
+Older owners without first-message support must have
+an established conversation. Inspect the specific session listed in
+`audit()` and handle native prompts separately. The operator never answers
+native questions.
 
 ## Display and trusted input
 

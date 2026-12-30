@@ -79,6 +79,8 @@ pub(crate) mod resident;
 mod native_launch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod provider_origin;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use input::EXPECT_FIRST_INPUT;
 pub(crate) use input::dialog_clause;
 // Its only callers are the Teams actor's tests, which run on Linux and macOS.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
