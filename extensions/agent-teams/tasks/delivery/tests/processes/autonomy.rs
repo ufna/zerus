@@ -61,6 +61,7 @@ fn assigned_lead_must_record_a_ready_result_and_explicitly_accept_it() {
 }
 
 mod choices;
+mod lead_route;
 
 fn running() -> Fixture {
     start(Fixture::new())

@@ -121,9 +121,12 @@ Three limits still matter for replacement.
   and ordering rules for old records. Keep compatibility reads separate
   from new provider behavior.
 
-For an existing built-in team, test interrupted, reversible routing under
-its actual lead before considering a new host operation. For a different
-team product, let it own its own roster and records from the start.
+For an existing built-in team, keep the [placement tool](../examples/team-handover/scheduling.md#place-work-through-the-current-lead)
+on the lead side. The selector only ranks positions. The bundled Teams
+command checks the acting session, revision and complete route receipt.
+No plugin can infer delivery or acceptance from that receipt. The general
+session host has no team, node, pipeline or handout operations. A separate
+team product owns its own roster and records from the start.
 
 ## Ownership today
 

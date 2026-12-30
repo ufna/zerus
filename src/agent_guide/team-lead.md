@@ -13,23 +13,21 @@ Plans: hgs guide team-planning.
 
   hgs team accept
     {"request_id":"UUID","team":"TEAM","expected_revision":42,"node":7}
-  hgs team return
-    {"request_id":"UUID","team":"TEAM","expected_revision":42,"node":7,
-     "reason":"what must change"}
-  hgs team lead-add-member
-    {"request_id":"UUID","team":"TEAM","expected_revision":42,
-     "role":"reviewer","agent":"codex"}
-  hgs team reassign
-    {"request_id":"UUID","team":"TEAM","expected_revision":42,"node":7,
-     "member":"m2","reason":"why"}
-  hgs team reply
-    {"request_id":"UUID","team":"TEAM","expected_revision":42,"item":3,
-     "text":"the answer"}
+Include request_id, team and expected_revision in each request.
+Use a fresh UUID per decision. Keep the original JSON for receipt checks.
 
-Owner question: hgs team reply-to-person (item, text).
-Owner note: hgs team cards; hgs team acknowledge-note (card).
+  hgs team return           node, reason
+  hgs team lead-add-member  role, agent
+  hgs team reassign         node, member, reason
+  hgs team reply            item, text
+  hgs team reply-to-person  item, text
+  hgs team acknowledge-note card (see hgs team cards)
+  hgs team admit/hold/release  node
+  hgs team cancel           node, reason
+  hgs team route            node, role, pipeline, deps, writes, assignee
 
-Same envelope: route (node, role, pipeline), admit/hold/release (node), cancel (node, reason).
+hgs team route --session-only requires the lead session. Check a lost reply
+with --check and the exact input. Missing evidence never permits another route.
 
 Decisions
 - accept: inbox reports only. Done on merge, or at once with no integration branch.

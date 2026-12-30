@@ -8197,11 +8197,21 @@ hgs team land-ready --team TEAM --receipt UUID
 hgs team current
 hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
+hgs team route --session-only [--check] < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
 hgs team add-member|swap-member|rename-team|set-goal < request.json
 hgs team ask|ask-owner|ask-routine|review-verdict|verdict < request.json
 hgs team record-land|land-verdict < request.json
 ```
+
+For an [external placement suggestion](../examples/team-handover/scheduling.md#place-work-through-the-current-lead),
+`route --session-only` requires the target team's bound lead session.
+It refuses person authority, including a direct person request in that
+session. The original route checks still apply. `--check` is read-only
+and requires the same lead and full original input. It returns the saved
+reply or refusal. Different content for that UUID returns `duplicate`.
+An absent receipt returns `not_found` and grants no right to retry. Keep
+the request when a response is lost. No command here delivers a handout.
 
 A lead can use `ask-owner` on an active task. Read `active_attempt` from
 `evidence` and use the exact generation and attempt UUID. The lead and

@@ -38,6 +38,80 @@ fn bind_lead_and_m1(harness: &Harness) {
 }
 
 #[test]
+fn session_only_route_rejects_person_proof_even_on_a_bound_lead() {
+    use super::super::{run_admitted, CliPerson};
+    let h = Harness::new();
+    bind_lead_and_m1(&h);
+    let node = h.add(1);
+    let input = ask(
+        &h,
+        80,
+        json!({"node":node,"role":"developer","pipeline":"reviewed"}),
+    );
+    let revision = h.revision();
+    let proof = CliPerson::prove(&person_caller()).unwrap();
+    for line in ["route --session-only", "route --session-only --check"] {
+        for caller in [person_caller(), m1_caller()] {
+            let (reply, exit) = h.cli(&caller, line, &input);
+            assert_eq!((exit, code(&reply)), (1, "not_allowed"), "{reply}");
+        }
+        // A person proof takes precedence even if the caller also holds
+        // the lead seat. It must not be discarded to satisfy this flag.
+        let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+        let (reply, exit) =
+            run_admitted(&h.config, &lead_caller(), &args, Some(&input), Some(&proof));
+        assert_eq!((exit, code(&reply)), (1, "not_allowed"), "{reply}");
+    }
+    for line in [
+        "route --check",
+        "route --check --session-only",
+        "pause --session-only",
+    ] {
+        assert_eq!(h.cli(&lead_caller(), line, &input).1, 1);
+    }
+    assert_eq!(h.revision(), revision);
+}
+
+#[test]
+fn route_check_reads_only_the_original_leads_saved_outcome() {
+    let h = Harness::new();
+    bind_lead_and_m1(&h);
+    let node = h.add(1);
+    let input = ask(
+        &h,
+        81,
+        json!({"node":node,"role":"developer","pipeline":"reviewed"}),
+    );
+    let check = |body: &str| h.cli(&lead_caller(), "route --session-only --check", body);
+    let apply = |body: &str| h.cli(&lead_caller(), "route --session-only", body);
+    let count = || {
+        h.store()
+            .db
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get::<_, u64>(0))
+            .unwrap()
+    };
+    let before = (h.revision(), count());
+    let (missing, exit) = check(&input);
+    assert_eq!((exit, code(&missing)), (1, "not_found"), "{missing}");
+    assert_eq!((h.revision(), count()), before);
+
+    let saved = apply(&input);
+    assert_eq!(saved.1, 0, "{saved:?}");
+    let mut stale: Value = serde_json::from_str(&input).unwrap();
+    stale["request_id"] = json!(uid(0x6000));
+    let rejected = apply(&stale.to_string());
+    assert_eq!(code(&rejected.0), "stale_revision");
+    let after = (h.revision(), count());
+    assert_eq!(check(&input), saved);
+    assert_eq!(check(&stale.to_string()), rejected);
+    let mut changed: Value = serde_json::from_str(&input).unwrap();
+    changed["assignee"] = json!("m1");
+    assert_eq!(code(&check(&changed.to_string()).0), "duplicate");
+    assert_eq!((h.revision(), count()), after);
+}
+
+#[test]
 fn create_from_a_template_records_the_team_and_launches_nothing() {
     let harness = Harness::new();
     let input = ask(

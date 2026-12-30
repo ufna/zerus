@@ -347,8 +347,11 @@ Separately run the same selector against a private Teams actor. Verify
 that a lead can choose a different ready job and member, and then leave
 the remaining work to native dispatch. The service remains the only issuer
 of handouts. Simulated task observations and terminal receipts cannot
-establish a live takeover of a built-in roster. Keep the independent product
-test open until the complete deployment and failure matrix passes.
+establish a live takeover of a built-in roster. Run the separate
+[live lead exercise](../examples/team-handover/scheduling.md#live-acceptance).
+This tests reversible placement of unrouted queue tasks through an existing
+lead. Keep the independent product test open until the complete deployment
+and failure matrix passes.
 
 ## Independent provider test
 
