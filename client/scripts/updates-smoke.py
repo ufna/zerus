@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gui_sandbox  # noqa: E402  (shared GUI isolation, zerus-5a99f)
 
