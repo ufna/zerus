@@ -96,3 +96,77 @@ opening took 1,010–1,417 ms overall and predates the arrival marker.
 Use `arrival_ms`, `arrival_rows` and `roster_wait_ms` to separate that
 test condition from the first observed batch containing the target.
 The production selection path has no such benchmark barrier.
+
+## Loading projects with linked sessions
+
+The previous placement code could only reuse a tree ending at a project
+block boundary with at least one further block. A whole project often
+fits in one block. Appending unrelated rows to a short tree then repeated
+parent placement and descendant counting across the entire project.
+
+The desktop now splits immediately after the last verified child or parent
+in project rank order. It retains the tree while those ordered session
+objects and their links stay the same. A growing block can contribute both
+tree rows and ordinary cards. Header and footer counts still cover each
+row once. The general algorithm still handles missing or external parents,
+deeper links, cycles, collapsed teams, rosters and filtered placement.
+
+For comparison against `a0a926090`, a temporary variant of
+`list-refresh.perf.test.ts` used 10,000 mixed sessions in 100 projects.
+Each project had one child linked to its preceding parent among the
+first three rows. The driver applied 128 upserts and their assignments
+per batch and read the visible count and ordered list. Counting the input
+lengths of linked sections' calls to `groupRows` gave these totals.
+
+| Arrival order | Old tree rows | New tree rows | Old calls | New calls |
+| --- | ---: | ---: | ---: | ---: |
+| Project by project | 10,864 | 300 | 175 | 100 |
+| Round robin across projects | 12,448 | 300 | 1,220 | 100 |
+
+These are visits during tree construction. Every incoming row still needs
+catalog insertion, counters and presentation. Parent lookup still runs
+when another page can introduce a later match.
+
+The timing runs used the same fixture without counting visits. Bounded
+ordering keeps the first 128 keys in arrival order, then sorts successive
+windows of up to 8,192 keys by project. Each line shows two runs per build
+in old, new, new, old order. Times in ms include only the reactive model,
+without DOM, IPC or an agent. CPU time is the Node process user plus
+system delta during the load, including its helper threads.
+
+| Host and order | Old elapsed | New elapsed | Old CPU | New CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Mac bounded | 814, 819 | 648, 649 | 1,004, 1,010 | 817, 811 |
+| Mac round robin | 1,245, 1,205 | 1,054, 1,033 | 1,684, 1,630 | 1,468, 1,433 |
+| Arch bounded | 5,151, 3,595 | 3,649, 2,532 | 3,575, 3,402 | 2,746, 2,434 |
+| Arch round robin | 5,800, 5,267 | 4,831, 4,643 | 5,685, 5,181 | 5,041, 4,391 |
+
+Arch was under substantial concurrent load. Its elapsed times vary even
+within a single build. Use the independent Mac runs and the work counts
+when judging the effect. The committed regression in
+`client/src/store/list-refresh.perf.test.ts` verifies reuse across a growing
+block and compares placement with a full traversal after rank, membership,
+parent and status changes.
+
+The [mounted benchmark](../../client/bench/README.md#session-catalog-pages)
+on WebKitGTK used `VITE_BENCH_PAGES=10000`,
+`VITE_BENCH_PAGE_PROJECTS=100`, `VITE_BENCH_LOOKAHEAD=8192`, and
+`VITE_BENCH_MIXED=1 VITE_BENCH_LIVE=1 VITE_BENCH_SCATTER=1 VITE_BENCH_ADAPTIVE=1`.
+The two builds differed only in the session list model. Each run checked
+the visible badge on successive pages and a project move after loading.
+All 16 runs passed. They alternated in ABBA BAAB and BAAB ABBA order
+on private Xvfb. The observed CPU PSI some values fell into two bands
+with no samples between 13.3% and 37.8%. The table splits them after
+measurement to avoid combining very different loads.
+
+| CPU pressure | Model | Runs | Median load (s) | Load range (s) | Synchronous batches over 50 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4–14% | Old | 4 | 1.72 | 1.16–2.12 | 3/206 |
+| 4–14% | New | 5 | 1.19 | 1.07–1.28 | 1/214 |
+| 37–65% | Old | 4 | 6.09 | 4.74–7.62 | 161/316 |
+| 37–65% | New | 3 | 5.06 | 3.21–6.88 | 72/230 |
+
+This synthetic list has shallow trees near the beginning of each project.
+Later endpoints leave less work to skip. The small samples and varying
+contention limit the timing comparison. The busy runs still show large
+frame delays. They do not measure service delivery or physical scanout.

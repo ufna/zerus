@@ -359,7 +359,7 @@ function showAll(input: ProjectInput) {
 // Combine the per-block headers into the one project header. Even a block
 // with no visible cards still contributes to its counters.
 function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
-                     tree?: { length: number; parts: () => Row[][] }) {
+                     tree?: { tail: () => ProjectBlock[]; parts: () => Row[][] }) {
   const { inputs: blocks, totals } = view;
   const header = input.headings ? input.grouping.headers[0] : undefined;
   const counts = () => {
@@ -369,7 +369,7 @@ function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
   if (showAll(input)) {
     // All members are shown. The same totals cover the footer and
     // header. A height preference only changes this block's layout.
-    const tail = tree ? () => blocks().slice(tree.length) : blocks;
+    const tail = tree?.tail ?? blocks;
     const cards = createMemo(mapArray(tail, ({ rows }) => createMemo(() => {
       const out: Row[] = [];
       appendFlatCards(out, rows, { compact: compactSection() }, false);
@@ -410,24 +410,52 @@ function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
 }
 
 // Only separate a trailing run of ordinary cards when we can prove that
-// every edge lies in the preceding blocks. Missing or external parents,
+// every edge lies in the preceding rows. Missing or external parents,
 // collapsed teams and deeper trees retain the full placement algorithm
 // (including its depth limit, cycle ordering and synthetic containers).
-function treePrefix(blocks: ProjectBlock[], targets: Map<string, string>, children: number) {
-  if (blocks.length < 2 || !children || children !== targets.size) return;
+function treePrefix(rows: Session[], targets: Map<string, string>, children: number, previous?: Session[]) {
+  if (!children || children !== targets.size) return;
   const pending = new Set(targets.keys());
   for (const key of targets.values()) {
     if (targets.has(key) || teamCollapsed(key)) return;
     pending.add(key);
   }
-  // Row keys are immutable for this membership. Reuse depends on the
-  // ordered blocks and the resolved links, never on a card's status.
+  // A single page can fill a whole project block. Stop at the last
+  // endpoint, even inside that block. Keys are immutable for membership.
   return untrack(() => {
-    for (let i = 0; i < blocks.length - 1; i++) {
-      for (const row of blocks[i].rows) pending.delete(row.key);
-      if (!pending.size) return blocks.slice(0, i + 1);
+    for (let i = 0; i < rows.length; i++) {
+      pending.delete(rows[i].key);
+      if (pending.size) continue;
+      const end = i + 1;
+      if (previous?.length === end && previous.every((row, j) => row === rows[j])) return previous;
+      return end === rows.length ? rows : rows.slice(0, end);
     }
   });
+}
+
+// Keep the existing flat blocks beyond the cut. Only the block containing
+// the last endpoint can have a partial tail. Reuse that slice while the
+// enclosing block stays intact, even when later blocks change.
+function afterTree(inputs: () => ProjectBlock[], length: number) {
+  const boundary = createMemo(() => {
+    const blocks = inputs();
+    let remaining = length;
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      if (remaining <= block.rows.length) return { block, skip: remaining, next: i + 1 };
+      remaining -= block.rows.length;
+    }
+  }, undefined, { equals: (a, b) => a?.block === b?.block && a?.skip === b?.skip && a?.next === b?.next });
+  const remainder = createMemo(() => {
+    const cut = boundary();
+    if (cut && cut.skip < cut.block.rows.length) return { id: cut.block.id, rows: cut.block.rows.slice(cut.skip) };
+  });
+  return () => {
+    const blocks = inputs().slice(boundary()?.next);
+    const part = remainder();
+    if (part) blocks.unshift(part);
+    return blocks;
+  };
 }
 
 function linkedSection(view: ReturnType<typeof projectView>, project: ProjectInput) {
@@ -449,11 +477,10 @@ function linkedSection(view: ReturnType<typeof projectView>, project: ProjectInp
   const build = (rows: Session[], forceHeader: boolean) => groupRows({ ...project, forceHeader, visible,
     members: new Map([[id, rows]]), parentKey: row => targets().get(row.key) });
   const eligible = createMemo(() => !project.selected && showAll(project) && !view.totals().rosters);
-  const prefix = createMemo<ProjectBlock[] | undefined>(previous => {
+  const prefix = createMemo<Session[] | undefined>(previous => {
     if (project.sessionGroups.size || !eligible()) return;
-    const head = treePrefix(inputs(), targets(), linked().length);
-    return head && previous && head.length === previous.length && head.every((block, i) => previous[i] === block)
-      ? previous : head;
+    const rows = members();
+    return rows && treePrefix(rows, targets(), linked().length, previous);
   });
   const layout = createMemo(() => {
     const head = prefix();
@@ -461,9 +488,8 @@ function linkedSection(view: ReturnType<typeof projectView>, project: ProjectInp
       const rows = members();
       return rows ? build(rows, true) : [];
     });
-    const rows = head.flatMap(block => block.rows);
-    const tree = listSection(() => build(rows, false));
-    return flatSection(view, project, { length: head.length, parts: tree.parts });
+    const tree = listSection(() => build(head, false));
+    return flatSection(view, project, { tail: afterTree(inputs, head.length), parts: tree.parts });
   });
   return { parts: () => layout().parts(), summary: () => layout().summary() };
 }
