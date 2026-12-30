@@ -82,7 +82,8 @@ pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c
        hgs @host desktop windows-setup apply ACTION --machine UUID --review SHA256 --json   signed owner request
        hgs desktop windows-setup controller --machine UUID --json   public controller policy for a Windows profile
        hgs desktop windows-setup controller --machine UUID [--allow-start-service] [--allow-background] --json   explicit Windows service permissions
-       Windows setup service actions: start-service | enable-background
+       hgs desktop windows-setup controller --machine UUID [--allow-refresh-passive] [--first-grant GUI_SHA256 CLI_SHA256 VERSION COMMIT] --json
+       Windows setup service actions: start-service | enable-background | refresh-passive | grant-background
        hgs desktop registration --json    preview this user's passive service definition
        hgs desktop registration --json --background    preview Unix background definition
        hgs desktop registration mode-check --json   verify an interactive mode-switch caller

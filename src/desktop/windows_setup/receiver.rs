@@ -65,7 +65,20 @@ pub(super) fn execute(
             dir.private().map_err(anyhow::Error::msg)?,
             "Windows setup directory changed"
         );
-        verify(&policy(dir)?, envelope, machine, action, &review, now())
+        let current = policy(dir)?;
+        if action == Action::GrantBackground {
+            ensure!(
+                scope["grant"]["installation"]
+                    == serde_json::to_value(
+                        current
+                            .first_grant
+                            .as_ref()
+                            .context("Windows grant withdrawn")?
+                    )?,
+                "Approved Windows installation changed."
+            );
+        }
+        verify(&current, envelope, machine, action, &review, now())
     };
     recheck()?;
     // A lost reply, partial change or process death consumes the same slot.
@@ -97,10 +110,15 @@ pub(super) fn dispatch(config: &Config, words: &[&str]) -> Result<Value> {
             "Expected a read-only setup query"
         );
         let scope = native::review(config, action)?;
+        if action == Action::GrantBackground {
+            grant::check_actor(config, &machine, &scope)?;
+        }
         let controller = directory(config, false).and_then(|d| policy(&d)).ok();
         return Ok(json!({"schema":1,"machine":machine,
             "allow_start_service":controller.as_ref().is_some_and(|p| p.allow_start_service),
             "allow_background":controller.as_ref().is_some_and(|p| p.allow_background),
+            "allow_refresh_passive":controller.as_ref().is_some_and(|p| p.allow_refresh_passive),
+            "first_grant":controller.as_ref().and_then(|p|p.first_grant.as_ref()),
             "controller_sha256":controller.as_ref().map(digest).transpose()?,
             "review":scope_digest(&machine,action,&scope)?,"scope":scope}));
     }
@@ -116,7 +134,14 @@ pub(super) fn dispatch(config: &Config, words: &[&str]) -> Result<Value> {
         chrono::Utc::now().timestamp_millis(),
     )?;
     let scope = native::review(config, action)?;
-    if action == Action::EnableBackground {
+    if action == Action::GrantBackground {
+        ensure!(
+            scope_digest(&machine, action, &scope)? == envelope.claim.review,
+            "Windows grant scope changed"
+        );
+        return grant::submit(config, &envelope, &scope);
+    }
+    if matches!(action, Action::EnableBackground | Action::RefreshPassive) {
         ensure!(
             scope_digest(&machine, action, &scope)? == envelope.claim.review,
             "Windows setup scope changed"
@@ -126,15 +151,23 @@ pub(super) fn dispatch(config: &Config, words: &[&str]) -> Result<Value> {
             &serde_json::to_value(envelope)?,
         );
     }
-    admitted(config, &machine, &dir, action, &scope, &envelope)
+    admitted(config, &machine, &dir, action, &scope, &envelope, None)
 }
 
 /// The bounded mode helper must prove the original signature and read the
 /// current profile itself before spending the single destination slot.
 #[cfg(windows)]
-pub(in crate::desktop) fn background_worker(config: &Config, input: Value) -> Result<Value> {
+pub(in crate::desktop) fn background_worker(
+    config: &Config,
+    input: Value,
+    overall: std::time::Instant,
+) -> Result<Value> {
     let envelope: Envelope = serde_json::from_value(input)?;
-    let action = Action::EnableBackground;
+    let action = envelope.claim.action;
+    ensure!(
+        matches!(action, Action::EnableBackground | Action::RefreshPassive),
+        "Unexpected signed mode operation"
+    );
     let machine = crate::swarm::existing_local_node_id(config)
         .context("Windows machine identity unavailable")?;
     let dir = directory(config, false)?;
@@ -148,7 +181,15 @@ pub(in crate::desktop) fn background_worker(config: &Config, input: Value) -> Re
     )?;
     crate::host::token::private_creation::prepare()?;
     let scope = native::review(config, action)?;
-    admitted(config, &machine, &dir, action, &scope, &envelope)
+    admitted(
+        config,
+        &machine,
+        &dir,
+        action,
+        &scope,
+        &envelope,
+        Some(overall),
+    )
 }
 
 #[cfg(windows)]
@@ -159,6 +200,7 @@ fn admitted(
     action: Action,
     scope: &Value,
     envelope: &Envelope,
+    overall: Option<std::time::Instant>,
 ) -> Result<Value> {
     execute(
         dir,
@@ -168,16 +210,23 @@ fn admitted(
         envelope,
         || chrono::Utc::now().timestamp_millis(),
         |check| {
-            native::apply(config, action, scope, &envelope.claim.request, || {
-                check()?;
-                ensure!(
-                    crate::swarm::existing_local_node_id(config)
-                        .context("Windows machine identity unavailable")?
-                        == machine,
-                    "Windows machine identity changed"
-                );
-                Ok(())
-            })
+            native::apply(
+                config,
+                action,
+                scope,
+                &envelope.claim.request,
+                overall,
+                || {
+                    check()?;
+                    ensure!(
+                        crate::swarm::existing_local_node_id(config)
+                            .context("Windows machine identity unavailable")?
+                            == machine,
+                        "Windows machine identity changed"
+                    );
+                    Ok(())
+                },
+            )
         },
     )
 }

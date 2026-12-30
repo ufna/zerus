@@ -31,12 +31,22 @@ pub(super) fn scope() -> Scope {
         kind: Kind::OriginalInstanceRefresh,
         mode: Mode::Passive,
         journal: id(),
-        owner_epoch: id(),
-        grant_binding: "a".repeat(64),
+        owner_epoch: Some(id()),
+        grant_binding: Some("a".repeat(64)),
+        passive_binding: None,
         selection: "c".repeat(64),
         original_generation: 7,
         original_image: "a".repeat(48),
         replacement_image: "b".repeat(48),
+    }
+}
+pub(super) fn initial_scope() -> Scope {
+    Scope {
+        kind: Kind::InitialPassiveRefresh,
+        owner_epoch: None,
+        grant_binding: None,
+        passive_binding: Some("d".repeat(64)),
+        ..scope()
     }
 }
 fn pending() -> (Record, String) {
@@ -58,6 +68,63 @@ fn ready(record: &mut Record) -> Ready {
         instance,
         generation: 9,
     }
+}
+
+#[test]
+fn initial_passive_metadata_is_distinct_from_a_granted_refresh() {
+    let granted = serde_json::to_value(scope()).unwrap();
+    assert!(granted.get("passive_binding").is_none());
+    let mut initial = initial_scope();
+    let view = serde_json::to_value(&initial).unwrap();
+    assert!(view.get("owner_epoch").is_none());
+    assert!(view.get("grant_binding").is_none());
+    assert_eq!(view["kind"], "initial_passive_refresh");
+    initial.validate().unwrap();
+    initial.mode = Mode::Background;
+    assert!(initial.validate().is_err());
+    initial.mode = Mode::Passive;
+    initial.grant_binding = Some("d".repeat(64));
+    assert!(initial.validate().is_err());
+    initial.grant_binding = None;
+    initial.owner_epoch = Some(id());
+    assert!(initial.validate().is_err());
+    initial.owner_epoch = None;
+    initial.kind = Kind::OriginalInstanceRefresh;
+    assert!(initial.validate().is_err());
+    initial.kind = Kind::InitialPassiveRefresh;
+    initial.passive_binding = None;
+    assert!(initial.validate().is_err());
+}
+
+#[test]
+fn initial_passive_upgrade_leaves_the_first_choice_available_but_never_reuses_its_id() {
+    let mut record = Record::empty(&plan()).unwrap();
+    let scope_before = initial_scope();
+    assert!(record.initial_refresh_available(&scope_before));
+    let request = id();
+    record
+        .reserve_refresh(&request, instance(23), scope_before.clone(), consumer())
+        .unwrap();
+    assert!(!record.initial_refresh_available(&scope_before));
+    let mut cancelled = reopened(&record);
+    cancelled.cancel(&request).unwrap();
+    assert!(!cancelled.initial_refresh_available(&scope_before));
+    let ready = ready(&mut record);
+    record.finish_refresh(&request, ready).unwrap();
+    let mut record = reopened(&record);
+    assert!(record.initial_refresh_available(&scope_before));
+    let changed = initial_scope();
+    assert!(!record.initial_refresh_available(&changed));
+    assert!(record
+        .reserve_refresh(&id(), instance(25), changed, consumer())
+        .is_err());
+    assert!(record.first_choice(&first::First { request }).is_err());
+    assert!(record.first_choice(&first::First { request: id() }).is_ok());
+    record.refreshes[0].scope = scope();
+    assert!(!record.initial_refresh_available(&scope_before));
+    record.refreshes.clear();
+    record.completed = Some(id());
+    assert!(!record.initial_refresh_available(&scope_before));
 }
 
 #[test]
@@ -211,7 +278,7 @@ fn missing_or_mismatched_original_receipt_scope_never_decodes() {
                     .refresh
                     .as_mut()
                     .unwrap()
-                    .owner_epoch = id()
+                    .owner_epoch = Some(id())
             }
             3 => changed.refreshes[0].original = instance(999),
             4 => changed.pending.as_mut().unwrap().consumer = None,
@@ -291,8 +358,8 @@ fn the_target_is_closed_bounded_selection_data_never_a_serialized_permission() {
         original: receipt.original.clone(),
         original_generation: receipt.scope.original_generation,
         journal: receipt.scope.journal.clone(),
-        owner_epoch: receipt.scope.owner_epoch.clone(),
-        grant_binding: receipt.scope.grant_binding.clone(),
+        owner_epoch: receipt.scope.owner_epoch.clone().unwrap(),
+        grant_binding: receipt.scope.grant_binding.clone().unwrap(),
         original_image: receipt.scope.original_image.clone(),
         replacement_image: receipt.scope.replacement_image.clone(),
     };

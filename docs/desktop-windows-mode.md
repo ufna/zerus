@@ -190,8 +190,9 @@ identities, images, ancestry and console facts are rechecked before effects.
 Decoded status, SID, session number and a mode-check result confer no consent.
 
 First install the passive registration and start its passive actor. The
-authenticated frontend then submits its explicit Service Grant/Rearm against
-that actor. Only a current stored Service grant for the actual selected
+authenticated frontend submits its Service Grant or Rearm against that
+actor. A separately authorized [first grant](#start-and-first-background-choice)
+is available only on an untouched Windows installation. Only a current stored Service grant for the actual selected
 configuration and installed identity permits the background selection. Starting
 with `--background`, refreshing a task or reading status cannot create or clear
 that grant. A retained revoke always requires a fresh explicit frontend Rearm.
@@ -353,7 +354,7 @@ most two seconds, clipped to the remaining Start and overall deadlines.
 Ordinary mode, first-choice and post-review choice deadlines remain independent
 of Refresh.
 
-This first controller supports a current, identity-current Service Grant only.
+The interactive refresh controller supports a current, identity-current Service Grant only.
 Revoked, blocked, changed-origin and unsupported actors are explicitly refused;
 refresh cannot obtain a Grant through retirement. In particular, it does not
 fix the revoked-service return-to-Next case in either GUI mode, including the
@@ -362,6 +363,32 @@ transition needs its own native admission/startup proof and G1 review. Native
 Task Scheduler/Caller tests on a disposable runner, portable transition models
 and Linux actor controls remain separate from installed Settings and the
 owner-gated Fast Startup/Restart qualification.
+
+### Refresh before the first grant
+
+After a CLI update the passive service can still be running its original
+image. A separately delegated, signed `refresh-passive` action can replace
+that one retired reader in the active Windows console session. Check that the
+staged CLI matches the reviewed build and that the registered service reports
+`manual_refresh_required` and a complete retirement drain. If the running
+image is already current, skip this step.
+
+The review binds the original process, task, session, sign-in, boot, service
+epoch and generation, both image identities and the untouched ownership
+journal. The mode worker checks the same private database throughout the
+operation. Only revision zero with no owner, previous request, retained
+revoke, handoff marker or outstanding operation qualifies. An earlier
+ownership decision requires the normal Settings flow. The action never
+grants, rearms, changes the task definition or selects background mode.
+
+The worker uses the same refresh engine, deadlines, handoff exclusion and
+original-instance checks described above. A settled `initial_passive_refresh`
+receipt records a passive database binding and the new instance. It has no
+grant binding or owner epoch. Its refresh UUID is distinct from any later
+mode choice on the same person request. On uncertainty keep this UUID and
+inspect `hgs desktop registration refresh-result --json --request-id UUID`
+and current status. Never replay a missing result. Keep the updated CLI
+available to read this history. Older CLIs cannot interpret this new receipt.
 
 ## Original task and rollback custody
 
@@ -830,12 +857,14 @@ inside `--expect-machine`, cannot substitute for this command.
 | `install-service` | Create the missing per-user logon task in passive mode. The installed and selected CLI must match. |
 | `install-notifications` | Create missing Toast registration for an existing owned service task. |
 | `start-service` | Start the existing idle passive task in its owner's active console session. Requires `allow_start_service`. |
+| `refresh-passive` | Replace a drained, retired passive reader before its first grant. Requires `allow_refresh_passive`. The selected mode stays passive. |
+| `grant-background` | Bind the unused ownership journal to the reviewed installed app and save that configuration for the next window startup. Requires the independently pinned `first_grant` pair. |
 | `enable-background` | Switch a running passive task to background mode using the first-choice protocol. Requires `allow_background` and an existing current Service Grant. |
 
-Registration alone schedules a passive service at logon. Starting it now
-and selecting background mode are independent, explicitly delegated actions.
-No operation grants ownership, removes a registration, starts a process
-as another user or requests elevation.
+Registration alone schedules a passive service at logon. Starting it now,
+refreshing a retired reader, granting first access and selecting background
+mode each require their own authorization. None can undo a revoke, remove
+a registration, start a process as another user or request elevation.
 
 ### Deploy trust once
 
@@ -859,8 +888,8 @@ It accepts one controller per profile. Remove the public record to revoke
 future admission. Retain the reservation files across updates and rotation.
 
 Existing trust records authorize only the original setup actions. With the
-owner's explicit approval, export a replacement public record with either
-or both optional permissions and provision it through that same trusted
+owner's explicit approval, export a replacement public record with the
+required permissions and provision it through that same trusted
 channel. Omit a flag to withhold the corresponding permission.
 
 ```sh
@@ -912,8 +941,39 @@ and boot. It refuses an absent, replaced, busy or interrupted registration.
 The result identifies the original Task Scheduler instance and the verified
 desktop service epoch and generation.
 
+For a first deployment from a verified build, use the same release for the
+app and the registered CLI. The app must be in the per-user Programs/Zerus
+folder with its matching CLI. Compare the installed hashes to those from
+the trusted build machine. Keep any older portable copy closed on later
+launches. A portable window can stage its own different CLI even when the
+version numbers are equal.
+
+For the owner-requested first grant, provision the public controller using
+the verified build identities. Each operation is optional and separately
+scoped. The example includes the mode switch and an initial passive refresh.
+
+```sh
+hgs desktop windows-setup controller --machine "$machine" --allow-background --allow-refresh-passive --first-grant "$gui_sha256" "$cli_sha256" "$version_name" "$source_commit" --json
+```
+
+If the passive CLI was replaced on disk, wait for the original reader to
+report `manual_refresh_required` and finish draining. Review and apply
+`refresh-passive` once. Check its `refresh-result` under the refresh UUID,
+which differs from the later mode choice ID. With the new passive service
+running, review and apply `grant-background` once. Only the current actor
+can admit this operation. It verifies the signature and its private
+controller permissions again, checks the active sign-in and the exact
+service, retains the reviewed image handles and requires the original
+untouched ownership journal. The actor commits a regular first grant under
+the handoff lock. It then saves the same configuration as **Connect at
+startup** for future GUI launches. It leaves the GUI login item, running
+window and automatic approval settings unchanged. A lost response can
+mean the grant committed before the preference was saved. Check service
+ownership and Windows integration separately before continuing. Never
+repeat a first grant to repair the preference.
+
 For `enable-background`, review the running passive service and the current
-Service Grant. The installed Windows app must already have granted ownership.
+Service Grant from the authenticated app or the signed first grant.
 If ownership is missing, revoked or bound to a replaced app, use the Windows
 Service settings to grant or resume first. A valid grant survives closing
 the app. This remote command cannot choose a mode after an interrupted or

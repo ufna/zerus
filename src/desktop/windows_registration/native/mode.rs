@@ -34,7 +34,8 @@ const RECORD: &str = stop::RECORD;
 #[cfg(feature = "bundled-workflows")]
 pub(in crate::desktop) mod signed;
 
-// Only a first background choice can enter with a signed controller request.
+// Only a first background choice or a never-granted passive refresh can enter
+// with a signed controller request.
 // Ordinary commands keep both of their original interactive caller checks.
 trait Admission {
     fn check(&self) -> Result<()>;
@@ -899,7 +900,11 @@ fn operation(args: &[String]) -> Result<Value> {
         ensure!(request["schema"] == 1 && request.as_object().is_some_and(|o| o.len() == 3),
             "Invalid signed background request.");
         let config = Config::load().map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        return crate::desktop::windows_setup::background_worker(&config, request["envelope"].clone());
+        return crate::desktop::windows_setup::background_worker(
+            &config,
+            request["envelope"].clone(),
+            refresh_overall,
+        );
     }
     ensure!(
         request["schema"] == 1 && matches!(op, "switch" | "cancel_rollback" | "review" | "refresh" | "refresh_info" | "refresh_cancel"),

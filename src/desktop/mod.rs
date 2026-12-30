@@ -725,6 +725,8 @@ fn projection(
 }
 
 struct Admission {
+    #[cfg(all(windows, feature = "bundled-workflows"))]
+    first_grant: Option<Box<windows_setup::Ticket>>,
     window: Option<Box<ui_authority::Authorized>>,
     #[cfg(all(unix, feature = "bundled-workflows"))]
     person: Option<Box<ui_authority::person::Ticket>>,
@@ -1327,6 +1329,19 @@ fn serve(
                     #[cfg(feature = "bundled-workflows")]
                     let reply = if let Some(reply) = common {
                         reply
+                    } else if hello.op == "windows_first_grant" {
+                        let refused = || json!({"code":"first_grant_unconfirmed"});
+                        #[cfg(windows)]
+                        let reply = admission
+                            .first_grant
+                            .and_then(|ticket| {
+                                ticket.apply(config, &location, &mut store, &value).ok()
+                            })
+                            .unwrap_or_else(refused);
+                        #[cfg(not(windows))]
+                        let reply = refused();
+                        heartbeat = Instant::now();
+                        frame(&epoch, seq, "response", reply)
                     } else if hello.op == "owner_action" {
                         let unconfirmed = || json!({"code":"owner_action_unconfirmed"});
                         #[cfg(unix)]
@@ -2284,6 +2299,21 @@ fn client(
         return import_evidence::held::client(stream, hello, send, stopped, location);
     }
     ensure!(!stopped.load(Ordering::SeqCst), "desktop is stopping");
+    #[cfg(all(windows, feature = "bundled-workflows"))]
+    if hello.op == windows_setup::grant::CHECK {
+        ensure!(
+            hello.abi == ABI && hello.configuration == location.configuration,
+            "Invalid Windows service review"
+        );
+        let preview = windows_setup::grant::preview(
+            location,
+            transport::peer_pid(&stream)?,
+            hello.request.as_ref().context("missing Windows review")?,
+        ).unwrap_or_else(|_| json!({"code":"profile"}));
+        let reply = frame("", 0, "response", preview);
+        stream.write_all(&protocol::encode(&reply)?)?;
+        return Ok(());
+    }
     if approval_audit::worker::recognizes(&hello) {
         drop(reader);
         return approval_audit::worker::client(stream, hello, send);
@@ -2313,6 +2343,19 @@ fn client(
     };
     let queue = Arc::new(Queue::default());
     let admission = Admission {
+        #[cfg(all(windows, feature = "bundled-workflows"))]
+        first_grant: if hello.op == windows_setup::OP
+            && hello.abi == ABI
+            && hello.configuration == location.configuration
+        {
+            Some(Box::new(windows_setup::Ticket::authenticate(
+                location,
+                transport::peer_pid(&stream)?,
+                hello.request.as_ref().context("missing Windows request")?,
+            )?))
+        } else {
+            None
+        },
         window: authority.map(Box::new),
         #[cfg(all(unix, feature = "bundled-workflows"))]
         person: if hello.op == "owner_action"
@@ -2486,6 +2529,8 @@ fn exchange(location: &Location, op: &str, request: Option<Value>) -> Result<Opt
     // A timeout remains an unknown result, never permission to start Qt.
     if op == import_evidence::held::OP {
         stream.set_read_timeout(Some(import_evidence::TOTAL))?;
+    } else if matches!(op, "windows_first_grant" | "windows_first_grant_check") {
+        stream.set_read_timeout(Some(Duration::from_secs(22)))?;
     } else if revoking || op == "frontend_request" {
         stream.set_read_timeout(Some(if activation_wait {
             zerus_client_core::desktop::activation::CLIENT_WAIT

@@ -583,7 +583,66 @@ keeps the existing ConPTY files and leaves the local sessions marker alone.
 It never starts a host, changes a service registration or updates the GUI.
 Check the stable CLI and host image hashes again after the update. If the
 outcome is uncertain, inspect both before considering further changes.
-Launching a portable GUI can stage its bundled CLI again.
+Launching a portable GUI can stage its bundled CLI again. **Equal CLI
+versions permit restaging even when the builds differ.** Starting an older
+portable GUI can therefore undo a same-version CLI fix.
+
+#### Keep a Windows source build together
+
+For private evaluation, build both release executables from the same clean
+main commit. Set `ZERUS_DEV_BUILD_NUMBER` to that main push's CI number for
+the production GUI. The existing portable runtime must have the same CLI
+version and the current pinned ConPTY files. Keep the previous runtime in
+its own folder. This procedure never publishes an asset.
+
+On the trusted build machine, prepare a UTF-8 JSON object with the following
+fields. Use lowercase SHA-256 values from the reviewed build and verified
+release files. Preserve the digest of the complete JSON separately.
+
+| Field | Value |
+|---|---|
+| `source_commit` | Full 40-character main commit |
+| `dev_build_number` | Positive integer CI number |
+| `cli_version` | CLI version string, for example `1.60.0` |
+| `old` | Map of lowercase filenames to hashes for `hgs.exe`, `hgs-tray.exe`, `zerus-mobile-connector.exe` and every app-local Microsoft VC runtime DLL |
+| `new` | Map of filenames to hashes for only `hgs.exe` and `hgs-tray.exe` |
+
+Use Git Bash and native Python 3.11 or newer on Windows. Set
+`ZERUS_WINDOWS_PYTHON` if the interpreter is outside PATH. Supply absolute
+local paths, with only the two new files in the candidate folder. Keep the
+review and the candidate in separate locations.
+
+```sh
+./install.sh --windows-portable-pair "$old" "$candidate" "$review" "$review_sha256"
+```
+
+The installer checks the two pairs, verifies ConPTY against
+`packaging/windows/conpty.json` and keeps the reviewed Microsoft runtime
+and mobile connector. It checks the new CLI version and GUI build identity
+in a temporary profile before publishing the complete `Zerus-Dev-N` folder
+beside the old copy. The old folder stays intact, even if open.
+
+To replace a separate **idle portable** copy in
+`%LOCALAPPDATA%\Programs\Zerus`, use the same command with the extra
+arguments `--promote "$inventory" "$inventory_sha256"`. The runtime source
+must be another folder in `Programs`. Review the entire existing destination
+against its original portable release. The inventory is a SHA-256-pinned
+UTF-8 JSON object mapping every relative filename, including license files,
+to its lowercase SHA-256. Preserve case and use forward slashes. Promotion
+refuses installer-managed copies, busy executables, links, unexpected files
+and an existing rollback. It moves the whole original to `Zerus-Before-N`,
+rechecks it and renames the prepared folder to `Zerus`. If publication
+fails it tries to restore the previous folder. After an interruption inspect
+both names before doing anything else. Keep the backup until verified.
+
+Neither path switches a running app, updates the staged host, changes
+settings or grants service access. Once the previous window has exited,
+start only the new GUI. Check any shortcuts or login items for an older
+path. With local sessions enabled, verify `cli.sha256`, `frontend.cli_current`
+and `frontend.frontend_current` with `hgs.exe session-host status --json`.
+Check [background service status](desktop-windows-mode.md) separately.
+
+#### Running local sessions
 
 The session host starts with the first launch, resume or fork and exits a few
 seconds after its last session has ended; listings never start it. Sessions keep

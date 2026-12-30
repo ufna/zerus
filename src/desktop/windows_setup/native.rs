@@ -20,7 +20,7 @@ use zerus_client_core::desktop::windows::image::PinnedImage;
 const CHANGED: &str = "Windows setup changed. Review the current state again.";
 const UNCONFIRMED: &str = "Windows setup result unconfirmed. Inspect the current registration.";
 
-fn image_scope(image: &PinnedImage, deadline: Instant) -> Result<Value> {
+pub(super) fn image_scope(image: &PinnedImage, deadline: Instant) -> Result<Value> {
     let (volume, index) = image.id();
     let path = image.path().to_str().context("Invalid Windows CLI path")?;
     let digest = image.sha256(256 * 1024 * 1024, deadline)?;
@@ -76,8 +76,9 @@ fn notifications(config: &Config, location: &Location) -> Result<bool> {
     status["registered"].as_bool().context(CHANGED)
 }
 
-struct Review {
-    scope: Value,
+pub(super) struct Review {
+    pub(super) grant: Option<super::grant::Installation>,
+    pub(super) scope: Value,
     location: Location,
     sid: String,
     cli: PinnedImage,
@@ -86,7 +87,7 @@ struct Review {
 }
 
 impl Review {
-    fn open(config: &Config, action: Action) -> Result<Self> {
+    pub(super) fn open(config: &Config, action: Action) -> Result<Self> {
         ensure!(
             host::token::Token::of_thread()?.is_none(),
             "Windows setup cannot impersonate another user"
@@ -116,6 +117,7 @@ impl Review {
             "cli":image_scope(&cli, until)?,"stable":null,
             "folders":report["folders"],"review":report["review"],"task":null,"notifications":null,
         });
+        let mut grant = None;
         let stable = if action == Action::RepairFolders {
             // A legacy profile can block even a read of service status.
             None
@@ -143,7 +145,10 @@ impl Review {
                     CHANGED
                 );
                 scope["start"] = tasks::start::start_scope(config, &location)?;
-            } else if action == Action::EnableBackground {
+            } else if matches!(
+                action,
+                Action::EnableBackground | Action::GrantBackground | Action::RefreshPassive
+            ) {
                 ensure!(
                     scope["task"]["registered"] == true
                         && scope["task"]["selected_mode"] == "passive"
@@ -155,7 +160,24 @@ impl Review {
                         && scope["task"]["service_generation"].is_u64(),
                     "Background mode requires a registered and running passive service"
                 );
-                scope["background"] = tasks::signed::review(config, &location)?;
+                match action {
+                    Action::EnableBackground => {
+                        scope["background"] = tasks::signed::review(config, &location)?
+                    }
+                    Action::RefreshPassive => {
+                        scope["passive"] = tasks::signed::review_passive(config, &location)?
+                    }
+                    Action::GrantBackground => {
+                        ensure!(
+                            scope["notifications"] == true && cli.id() == stable.id(),
+                            "First grant requires the staged CLI and notification registration."
+                        );
+                        grant = Some(super::grant::Installation::open(
+                            config, &location, &mut scope, until,
+                        )?);
+                    }
+                    _ => unreachable!(),
+                }
             } else if action == Action::InstallService {
                 ensure!(scope["task"]["registered"] == false, CHANGED);
                 tasks::check_missing(config, &location)?;
@@ -172,6 +194,7 @@ impl Review {
             "Windows setup review too large"
         );
         Ok(Self {
+            grant,
             scope,
             location,
             sid,
@@ -191,6 +214,7 @@ pub(super) fn apply(
     action: Action,
     expected: &Value,
     request: &str,
+    overall: Option<Instant>,
     recheck: impl Fn() -> Result<()>,
 ) -> Result<Value> {
     let Review {
@@ -200,6 +224,7 @@ pub(super) fn apply(
         cli,
         stable,
         mut ownership,
+        grant: _,
     } = Review::open(config, action)?;
     ensure!(&scope == expected, CHANGED);
     let check = || {
@@ -268,6 +293,32 @@ pub(super) fn apply(
                 UNCONFIRMED
             );
         }
+        Action::GrantBackground => {
+            anyhow::bail!("Only the passive service can admit a first grant")
+        }
+        Action::RefreshPassive => {
+            let id = super::passive_refresh_id(request);
+            detail = tasks::signed::refresh_passive(
+                config,
+                &location,
+                &scope,
+                &id,
+                &check,
+                overall.context(CHANGED)?,
+            )?;
+            let after = task(config, &location, &sid)?;
+            let ready = &detail["receipt"]["ready"];
+            ensure!(
+                super::settled_refresh(&detail, request, &scope)
+                    && after["registered"] == true
+                    && after["selected_mode"] == "passive"
+                    && after["running_mode"] == "passive"
+                    && after["service_epoch"] == ready["instance"]["epoch"]
+                    && after["service_generation"] == ready["generation"]
+                    && scope["notifications"] == notifications(config, &location)?,
+                UNCONFIRMED
+            );
+        }
         Action::EnableBackground => {
             detail = tasks::signed::enable(config, &location, &scope, request, &check)?;
             let after = task(config, &location, &sid)?;
@@ -286,8 +337,8 @@ pub(super) fn apply(
         }
     }
     let mut result = json!({"schema":1,"action":action,"configuration":location.configuration,
-        "changed":true,"started":matches!(action,Action::StartService|Action::EnableBackground),
-        "stopped":action==Action::EnableBackground});
+        "changed":true,"started":matches!(action,Action::StartService|Action::EnableBackground|Action::RefreshPassive),
+        "stopped":matches!(action,Action::EnableBackground|Action::RefreshPassive)});
     if !detail.is_null() {
         result["detail"] = detail;
     }

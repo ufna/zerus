@@ -43,3 +43,14 @@ pub(in crate::desktop) fn start_registered(
     verify()?;
     native::start::run(location, &plan, &sid, interactive_session()?, verify)
 }
+
+pub(in crate::desktop) fn check_console(scope: &Value) -> Result<()> {
+    let (session, logon) = native::start::console()?;
+    ensure!(
+        scope["session"] == session
+            && scope["logon"].as_str() == Some(logon.to_string().as_str())
+            && scope["boot"] == native::mode::boot_id()?,
+        "The reviewed sign-in changed."
+    );
+    Ok(())
+}

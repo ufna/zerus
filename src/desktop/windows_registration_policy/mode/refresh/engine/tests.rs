@@ -229,6 +229,41 @@ fn reserved(model: &mut Model) -> (Record, Reserved) {
 }
 
 #[test]
+fn initial_passive_refresh_uses_the_same_original_instance_checks() {
+    for changed in [false, true] {
+        let mut model = Model::new();
+        let mut record = Record::empty(&model.plan).unwrap();
+        let request = super::super::tests::id();
+        let original = super::super::tests::instance(23);
+        let scope = super::super::tests::initial_scope();
+        let token = record
+            .reserve_refresh(
+                &request,
+                original.clone(),
+                scope.clone(),
+                super::super::tests::consumer(),
+            )
+            .unwrap();
+        model.current = !changed;
+        let result = run(&mut model, &mut record, token);
+        let durable = model.durable();
+        let receipt = &durable.refreshes[0];
+        assert_eq!(receipt.scope, scope);
+        assert_eq!(receipt.original, original);
+        if changed {
+            assert!(result.is_err());
+            assert_eq!(receipt.phase, ChoicePhase::Unknown);
+            assert_eq!((model.stops, model.starts), (0, 0));
+        } else {
+            result.unwrap();
+            assert_eq!(receipt.phase, ChoicePhase::Settled);
+            assert_eq!((model.stops, model.starts), (1, 1));
+            assert!(durable.initial_refresh_available(&scope));
+        }
+    }
+}
+
+#[test]
 fn the_actual_engine_keeps_each_original_resource_ahead_of_every_stop() {
     for resource in 0..3 {
         let mut model = Model::new();

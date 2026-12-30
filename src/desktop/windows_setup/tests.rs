@@ -21,6 +21,8 @@ fn setup() -> (tempfile::TempDir, Directory, Value, Envelope) {
         public_key: hex::encode(key.verifying_key().as_bytes()),
         allow_start_service: false,
         allow_background: false,
+        first_grant: None,
+        allow_refresh_passive: false,
     };
     dir.write_new("controller.json", &serde_json::to_vec(&policy).unwrap())
         .unwrap();
@@ -393,4 +395,159 @@ fn start_receipt_requires_verified_instance_in_the_reviewed_sign_in() {
     }
     detail["session"] = json!(5);
     assert!(!started_instance(&detail, &scope));
+}
+
+fn test_pair() -> Pair {
+    Pair {
+        gui: "a".repeat(64),
+        cli: "b".repeat(64),
+        version: "0.51.1-dev.15".into(),
+        commit: "c".repeat(40),
+    }
+}
+
+#[test]
+fn old_permissions_and_replaced_installations_cannot_issue_a_first_grant() {
+    let (root, dir, _, mut env) = setup();
+    let mut pin = receiver::policy(&dir).unwrap();
+    pin.allow_start_service = true;
+    pin.allow_background = true;
+    assert!(!pin.allows(Action::GrantBackground));
+    assert!(!pin.allows(Action::RefreshPassive));
+    pin.allow_refresh_passive = true;
+    assert!(!pin.allows(Action::GrantBackground));
+    pin.first_grant = Some(test_pair());
+    let replace = |p: &Controller| {
+        std::fs::remove_file(root.path().join(STORE).join("controller.json")).unwrap();
+        dir.write_new("controller.json", &serde_json::to_vec(p).unwrap())
+            .unwrap();
+    };
+    replace(&pin);
+    let scope = json!({"grant":{"journal":SOURCE,"installation":test_pair()},"task":{"service_epoch":REQUEST,"service_generation":7}});
+    let action = Action::GrantBackground;
+    env.claim.action = action;
+    env.claim.review = scope_digest(PC, action, &scope).unwrap();
+    env.signature = hex::encode(
+        SigningKey::from_bytes(&[7; 32])
+            .sign(&env.claim.bytes().unwrap())
+            .to_bytes(),
+    );
+    for path in [
+        "/grant/installation/gui",
+        "/grant/installation/cli",
+        "/grant/journal",
+        "/task/service_epoch",
+        "/task/service_generation",
+    ] {
+        let mut changed = scope.clone();
+        *changed.pointer_mut(path).unwrap() = json!("changed");
+        assert!(receiver::execute(
+            &dir,
+            PC,
+            action,
+            &changed,
+            &env,
+            || NOW,
+            |_| panic!("wrong review")
+        )
+        .is_err());
+    }
+    assert!(receiver::execute(
+        &dir,
+        PC,
+        action,
+        &scope,
+        &env,
+        || NOW,
+        |check| {
+            check()?;
+            pin.first_grant.as_mut().unwrap().gui = "d".repeat(64);
+            replace(&pin);
+            check()?;
+            panic!("different public deployment policy")
+        }
+    )
+    .is_err());
+    pin.first_grant = Some(test_pair());
+    replace(&pin);
+    assert!(
+        receiver::execute(&dir, PC, action, &scope, &env, || NOW, |_| panic!("replay")).is_err()
+    );
+    for bad in ["", "../gui.exe", "abc", &"A".repeat(64), &"b".repeat(64)] {
+        assert!(!Pair {
+            gui: bad.into(),
+            ..test_pair()
+        }
+        .valid());
+    }
+}
+
+#[test]
+fn first_grant_only_accepts_original_idle_actor_and_current_exact_receipt() {
+    let scope = json!({"configuration":"cfg","task":{"service_epoch":SOURCE,"service_generation":3},"grant":{"journal":PC}});
+    let mut state = json!({"lifecycle":{"mode":"passive","effective_mode":"passive","ipc_ready":true,"configuration":"cfg","epoch":SOURCE,"generation":3},
+        "writers_enabled":false,"desktop_ownership":{"journal":PC,"configuration":"cfg","revision":0,"state":"passive","request_id":null,
+        "owner_epoch":null,"rearm_required":false,"identity_current":false}});
+    assert!(first_actor(&state, &scope));
+    for (path, v) in [
+        ("/lifecycle/mode", json!("background")),
+        ("/lifecycle/epoch", json!(PC)),
+        ("/lifecycle/generation", json!(4)),
+        ("/desktop_ownership/journal", json!(SOURCE)),
+        ("/desktop_ownership/revision", json!(1)),
+        ("/desktop_ownership/state", json!("revoked")),
+        ("/desktop_ownership/rearm_required", json!(true)),
+        ("/writers_enabled", json!(true)),
+    ] {
+        let mut other = state.clone();
+        *other.pointer_mut(path).unwrap() = v;
+        assert!(!first_actor(&other, &scope));
+    }
+    state["executable_upgrade"] = json!({"state":"manual_refresh_required"});
+    assert!(!first_actor(&state, &scope));
+    let detail = json!({"accepted":true,"durable":true,"request_id":REQUEST,"revision":1,"action":"grant","configuration":"cfg","journal":PC,
+        "current":{"configuration":"cfg","request_id":REQUEST,"state":"service","rearm_required":false,"identity_current":true,"journal":PC,"revision":1,"owner_epoch":SOURCE},
+        "outcome":{"state":"granted","owner_epoch":SOURCE},"connected_at_startup":true});
+    assert!(confirmed_grant(&detail, REQUEST, &scope));
+    for path in [
+        "/accepted",
+        "/durable",
+        "/action",
+        "/revision",
+        "/current/revision",
+        "/current/request_id",
+        "/current/owner_epoch",
+        "/current/journal",
+        "/outcome/state",
+        "/connected_at_startup",
+    ] {
+        let mut other = detail.clone();
+        *other.pointer_mut(path).unwrap() = Value::Null;
+        assert!(!confirmed_grant(&other, REQUEST, &scope));
+    }
+}
+
+#[test]
+fn passive_refresh_needs_distinct_original_and_an_exact_settled_receipt() {
+    let id = passive_refresh_id(REQUEST);
+    assert!(uuid(&id) && id != REQUEST && id != passive_refresh_id(PC));
+    let scope = json!({"configuration":"cfg","task":{"service_epoch":SOURCE,"service_generation":3},
+        "passive":{"original":{"epoch":SOURCE},"scope":{"kind":"initial_passive_refresh","journal":PC,"passive_binding":"a".repeat(64),
+        "mode":"passive","original_generation":3}}});
+    let detail = json!({"schema":1,"configuration":"cfg","read_only":true,"refresh_abi":"desktop-registration-refresh-v1",
+        "outcome":"settled","request_id":id,"receipt":{"request":id,"phase":"settled","original":scope["passive"]["original"],
+        "scope":scope["passive"]["scope"],"ready":{"instance":{"epoch":PC},"generation":4}}});
+    assert!(settled_refresh(&detail, REQUEST, &scope));
+    for path in [
+        "/receipt/scope/journal",
+        "/receipt/phase",
+        "/receipt/request",
+        "/request_id",
+        "/receipt/ready/instance/epoch",
+        "/receipt/ready/generation",
+    ] {
+        let mut other = detail.clone();
+        *other.pointer_mut(path).unwrap() = Value::Null;
+        assert!(!settled_refresh(&other, REQUEST, &scope));
+    }
 }
