@@ -17,6 +17,9 @@ use crate::{ids, rank, Error, Result};
 use loro::{ContainerTrait, ExportMode, LoroDoc, LoroMap, LoroValue, UpdateOptions, VersionVector};
 use sha2::{Digest, Sha256};
 
+#[path = "task_media.rs"]
+mod media;
+
 #[path = "task_attempts.rs"]
 mod attempts;
 pub use attempts::{Settled, Settlement};
@@ -531,6 +534,9 @@ impl TaskDoc {
     }
 
     fn supports_schema(&self) -> bool {
+        if !self.known_media_format() {
+            return false;
+        }
         self.schema() <= TASK_SCHEMA
             || (!cfg!(feature = "test-without-team")
                 && self.schema() == TEAM_REVIEW_SCHEMA
@@ -563,11 +569,11 @@ impl TaskDoc {
         }
     }
 
-    /// The schema the document stores, as merged: what an older build reads
-    /// when it decides whether it may write, before any rule of this build
-    /// (`schema` raises it for a cut-over task).
+    /// Logical schema encoded in the merged metadata, before any floor
+    /// repair. The media encoding bit keeps older writers out of a document
+    /// containing binary references. (`schema` raises it for a cut-over task).
     pub fn stored_schema(&self) -> i64 {
-        integer(&self.meta(), "schema").unwrap_or(0)
+        self.media_schema()
     }
 
     /// Whether the task was cut over to the execution schema: it records
@@ -611,7 +617,7 @@ impl TaskDoc {
             .insert("floor", serde_json::to_string(&floor)?)?;
         self.meta().insert(
             "schema",
-            execution::EXECUTION_TASK_SCHEMA.max(self.stored_schema()),
+            self.encode_schema(execution::EXECUTION_TASK_SCHEMA.max(self.stored_schema())),
         )?;
         self.doc.commit();
         Ok(true)
@@ -797,6 +803,7 @@ impl TaskDoc {
         let meta = self.meta();
         let fields = self.fields();
         let writable = !self.projection_only && self.supports_schema();
+        let mut media_budget = crate::MAX_ATTACHMENT_TOTAL;
         let mut log = Vec::new();
         let list = self.doc.get_list("log");
         for index in 0..list.len() {
@@ -825,17 +832,9 @@ impl TaskDoc {
                         Err(_) if !writable => None,
                         delivery => delivery?,
                     },
-                    attachments: match string(&entry, "attachments") {
-                        Some(raw) => match serde_json::from_str::<Vec<TaskAttachment>>(&raw)
-                            .map_err(Error::from)
-                            .and_then(|files| {
-                                check_attachments(&files)?;
-                                Ok(files)
-                            }) {
-                            Err(_) if !writable => Vec::new(),
-                            files => files?,
-                        },
-                        None => Vec::new(),
+                    attachments: match self.decode_media(&entry, &mut media_budget) {
+                        Err(_) if !self.supports_schema() => Vec::new(),
+                        files => files?,
                     },
                     stale: string(&entry, "stale").and_then(|s| Stale::parse(&s)),
                     reported_attempt: string(&entry, "reported_attempt"),
@@ -922,8 +921,8 @@ impl TaskDoc {
             Err(_) if !writable => Target::Any,
             target => target?,
         };
-        let attachments = match self.attachments() {
-            Err(_) if !writable => Vec::new(),
+        let attachments = match self.decode_media(&fields, &mut media_budget) {
+            Err(_) if !self.supports_schema() => Vec::new(),
             files => files?,
         };
         let stage = self.stage()?;
@@ -1074,6 +1073,7 @@ impl TaskDoc {
         } else if self.execution_managed() {
             self.upgrade_schema(execution::EXECUTION_TASK_SCHEMA)?;
         }
+        self.guard_media_format()?;
         self.doc.commit();
         Ok(())
     }
@@ -1081,7 +1081,8 @@ impl TaskDoc {
     /// Whether the stored schema is below the execution schema its attempts
     /// need: a lower upgrade by an older replica won the merge.
     pub fn needs_schema_repair(&self) -> bool {
-        (self.team_review_floor() && self.stored_schema() < TEAM_REVIEW_SCHEMA)
+        self.media_guard_missing()
+            || (self.team_review_floor() && self.stored_schema() < TEAM_REVIEW_SCHEMA)
             || (self.meta().get("cutover").is_some() && self.stored_schema() < TASK_SCHEMA)
             || (self.execution_managed() && self.stored_schema() < execution::EXECUTION_TASK_SCHEMA)
     }
@@ -1102,7 +1103,7 @@ impl TaskDoc {
     /// concurrent lower upgrade replaced.
     fn upgrade_schema(&self, required: i64) -> Result<()> {
         if self.stored_schema() < required {
-            self.meta().insert("schema", required)?;
+            self.meta().insert("schema", self.encode_schema(required))?;
         }
         Ok(())
     }
@@ -1140,12 +1141,7 @@ impl TaskDoc {
     }
 
     pub fn attachments(&self) -> Result<Vec<TaskAttachment>> {
-        let files: Vec<TaskAttachment> = match string(&self.fields(), "attachments") {
-            Some(text) => serde_json::from_str(&text)?,
-            None => Vec::new(),
-        };
-        check_attachments(&files)?;
-        Ok(files)
+        self.decode_media(&self.fields(), &mut { crate::MAX_ATTACHMENT_TOTAL })
     }
 
     pub fn set_attachments(
@@ -1164,25 +1160,9 @@ impl TaskDoc {
         if files == current {
             return Ok(());
         }
-        let encoded = serde_json::to_string(files)?;
-        // Every replacement appends the whole set to the operation history.
-        // Stop before the document outgrows what a phone can assemble, but
-        // keep removals available so an oversized legacy task can be reduced.
-        let retained = self.snapshot()?.len();
-        if retained
-            .saturating_add(encoded.len())
-            .saturating_add(64 * 1024)
-            > crate::MAX_TASK_DOCUMENT
-            && !removal_only(&current, files)
-        {
-            return Err(Error::new(
-                "this task's attachment history is full; remove attachments or start a new task",
-            ));
-        }
-        // Never lower this after removal: old binaries must not mutate a task
-        // whose media history they cannot preserve or deliver.
+        let plan = self.prepare_media(files, removal_only(&current, files))?;
         self.upgrade_schema(BASE_TASK_SCHEMA)?;
-        self.fields().insert("attachments", encoded)?;
+        self.write_media(&self.fields(), plan)?;
         self.count_requirement()?;
         self.log("attachments", actor, now, "Updated attachments", None)?;
         self.commit()?;
@@ -1994,10 +1974,15 @@ impl TaskDoc {
                 "this task's history is full; it accepts no more comments",
             ));
         }
+        let media = if files.is_empty() {
+            None
+        } else {
+            Some(self.prepare_media(files, false)?)
+        };
         let entry = self.log("comment", actor, now, text, None)?;
-        if !files.is_empty() {
+        if let Some(plan) = media {
             self.upgrade_schema(DISCUSSION_TASK_SCHEMA)?;
-            entry.insert("attachments", serde_json::to_string(files)?)?;
+            self.write_media(&entry, plan)?;
         }
         self.commit()?;
         Ok(())
@@ -2093,12 +2078,17 @@ impl TaskDoc {
         {
             return Err(Error::new("task discussion is full"));
         }
+        let media = if files.is_empty() {
+            None
+        } else {
+            Some(self.prepare_media(files, false)?)
+        };
         self.upgrade_schema(MESSAGE_TASK_SCHEMA)?;
         let entry = self.log("message", actor, now, text, session)?;
         entry.insert("request_id", id)?;
         entry.insert("delivery", serde_json::to_string(delivery)?)?;
-        if !files.is_empty() {
-            entry.insert("attachments", serde_json::to_string(files)?)?;
+        if let Some(plan) = media {
+            self.write_media(&entry, plan)?;
         }
         self.commit()?;
         Ok(true)
@@ -3984,6 +3974,53 @@ mod tests {
             crowded.doc.commit();
             assert!(crowded.view().unwrap_err().to_string().contains("too many"));
         }
+    }
+
+    #[test]
+    fn task_media_reuses_binary_objects_and_rejects_bad_manifests() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mut task = task(Stage::Todo);
+        let bytes = (0..4096_u32)
+            .flat_map(|x| Sha256::digest(x.to_le_bytes()))
+            .collect::<Vec<_>>();
+        let mut file = TaskAttachment {
+            name: "first.bin".into(),
+            mime: "application/octet-stream".into(),
+            data_base64: STANDARD.encode(&bytes),
+            reference: String::new(),
+        };
+        let one = |f: &TaskAttachment| vec![f.clone()];
+        task.fields()
+            .insert("attachments", serde_json::to_string(&one(&file)).unwrap())
+            .unwrap();
+        task.doc.commit();
+        assert_eq!(task.attachments().unwrap(), one(&file));
+        file.name = "renamed.bin".into();
+        task.set_attachments(&one(&file), &Actor::Person, 2)
+            .unwrap();
+        let vv = task.version();
+        assert!(integer(&task.meta(), "schema").unwrap() > TEAM_REVIEW_SCHEMA);
+        assert!(task.view().unwrap().writable);
+        let manifest = string(&task.fields(), "attachments").unwrap();
+        assert!(manifest.len() < 512 && !manifest.contains("data_base64"));
+        file.name = "comment.bin".into();
+        task.comment_with_attachments("Again", &one(&file), &Actor::Person, 3)
+            .unwrap();
+        assert!(task.export_since(&vv).unwrap().len() < 4096);
+        let blobs = task.doc.get_map("attachment_blobs");
+        assert_eq!(blobs.len(), 1);
+        let restored = TaskDoc::from_bytes(&task.snapshot().unwrap()).unwrap();
+        assert_eq!(
+            restored.view().unwrap().log.last().unwrap().attachments,
+            one(&file)
+        );
+        restored.meta().insert("attachment_format", 2_i64).unwrap();
+        assert!(restored.writable().is_err());
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        blobs
+            .insert(&hash, LoroValue::Binary(vec![0; bytes.len()].into()))
+            .unwrap();
+        assert!(task.view().is_err());
     }
 
     #[test]
