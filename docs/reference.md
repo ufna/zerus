@@ -13414,7 +13414,11 @@ absent from both the source index and the current snapshot. A reused name,
 session or conversation, a tombstone or a second key prevents insertion.
 For an unknown startup record the worker can release the writer gate
 once and wait for another binding event before checking the full batch
-again. Linux waits up to 300 ms. macOS uses the native idle wait. A
+again. Linux waits up to 300 ms. Within that deadline it can check
+two notifications for the same binding and keep waiting while each
+still describes a new session without a conversation. These checks
+share 512 KiB of the next slice's input budget. A second key or a
+third binding event ends the wait. macOS uses the native idle wait. A
 macOS delivery retry can be the first opportunity to read the new
 binding. This still permits one launch wait if there is no staged
 certificate. A second unknown observation takes ordinary repair.

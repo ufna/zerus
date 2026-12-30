@@ -47,6 +47,16 @@ Both workers kept the same cut during the writes. A real addition and
 deletion then matched the expected keys. The comparison includes polling
 and the driver's own SQLite read. It does not time UI frames.
 
+On the Mac, a simultaneous comparison of Dev 6696 and Dev 6698 at 66k
+used eight CLI writes per worker with a 30-second pause after four.
+Verification fell from 1,704–1,790 ms to 42–55 ms (medians 1,730 and
+44.5 ms). Worker CPU through settling fell from 1,600–1,710 ms to
+10–20 ms. All eight previous writes changed the root stamp and all
+eight new writes preserved it. A separate disposable desktop service
+published two consecutive samples without changing the root stamp.
+Directly adding or deleting a saved file without a launch receipt still
+took about six seconds per change on both versions.
+
 ## Launch retry
 
 On Dev 6682 after restart, all 32 private launches on a 10k catalog
@@ -65,6 +75,43 @@ already waited for that launch. Tests fill a native page before the
 marker, then check both a completed binding and a persistent unknown.
 The wait never authorizes an insertion. The receipt, versions, delivery
 and complete writer history are checked again.
+
+The Mac release CLI from Dev 6702 completed 44 launches without copies,
+censuses, feed restarts or changes of desktop generation. There were
+16 launches per presence layout at 10k saved and 12 on a small catalog.
+Median time to the desktop row was 498 ms across the 44 launches.
+The tests do not show a reduction in median time to the desktop row.
+
+## Linux launch notifications
+
+On Arch with 66k saved, four fresh catalogs with eight launches each
+showed two `missing_base` copies. Both occurred on the first launch.
+The desktop rows took 335 and 591 ms while the index took 1,980 and
+3,071 ms. CPU pressure during those launches was 1.18% and 11.92%
+respectively. The first launch matters more than a long warm series
+for reproducing this case.
+
+An observer saw two unknown binding publications about 2 ms apart
+followed by idle about 55 ms later. A trial allowing one extra read
+still copied three of 32 times. A separate instrumented release run
+showed why. Two same-key notifications reached separate drains only
+0.19 ms apart. Both reads saw the startup state. The second notification
+ended the wait and forced a copy of 66,001 rows.
+
+The Linux waiter can now inspect two notifications for the same key.
+They share one 300 ms deadline, the normal 256-event budget and up to
+512 KiB charged to the next slice. Repeated unknowns still end in
+ordinary repair. The final publication retains the original identity,
+route, receipt, source history and delivery checks.
+
+The final Arch release candidate completed four fresh 66k catalogs with
+eight launches each and no copies, censuses, interrupted desktop sources
+or feed restarts. Index times ranged from 145 to 169 ms. The median
+time to the desktop row was 306 ms, close to the prior 305 ms. CPU
+pressure was lower (0.34–2.65% per launch). The sample supports the
+specific race fix but cannot establish a latency bound under contention.
+With the receipt deliberately withheld until 400 ms after idle, all
+three small-fixture launches still took ordinary repair.
 
 ## Reproduction
 
