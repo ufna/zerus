@@ -573,6 +573,15 @@ fn discard(path: &Path) {
 /// `images` and point `current` at it.
 pub fn stage_image(source: &Path, images: &Path, version: &str) -> Result<ImageReport, StageError> {
     let (parts, pair) = parts(source)?;
+    publish_image(images, version, parts, pair)
+}
+
+fn publish_image(
+    images: &Path,
+    version: &str,
+    parts: Vec<Part>,
+    pair: Pair,
+) -> Result<ImageReport, StageError> {
     let name = image_name(&parts[0].sha256).to_owned();
     fs::create_dir_all(images).map_err(at(images))?;
     let target = images.join(&name);
@@ -698,6 +707,58 @@ pub fn install_cli(layout: &Layout, source: &Path) -> Result<CliReport, StageErr
     fs::create_dir_all(&layout.images).map_err(at(&layout.images))?;
     let _lock = lock(&layout.images)?;
     stage_cli(source, &layout.cli)
+}
+
+/// Refresh an already enabled same-version installation without creating a
+/// marker, changing a frontend binding or importing DLLs from the build folder.
+/// Check the reviewed files under the same lock as a normal app installation.
+#[cfg(any(windows, test))]
+pub(super) fn update_enabled(
+    layout: &Layout,
+    source: &Path,
+    version: &str,
+    expected: &str,
+) -> Result<InstallReport, StageError> {
+    let images = &layout.images;
+    let changed = || {
+        StageError::Io(
+            images.clone(),
+            io::Error::other(
+                "expected the reviewed enabled, unbound host and its bundled ConPTY pair",
+            ),
+        )
+    };
+    let _chain = private_chain(images).map_err(at(images))?;
+    let _lock = lock(images)?;
+    let absent = fs::symlink_metadata(images.join(FRONTEND_BINDING))
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    if !absent
+        || !fs::symlink_metadata(&layout.marker).is_ok_and(|s| s.is_file())
+        || !fs::symlink_metadata(&layout.cli).is_ok_and(|s| s.is_file())
+        || sha256(&layout.cli).map_err(at(&layout.cli))? != expected
+        || read_pointer(images).as_deref() != Some(image_name(expected))
+        || version_of(images, expected).as_deref() != Some(version)
+    {
+        return Err(changed());
+    }
+    let original = images.join(image_name(expected));
+    let (mut files, pair) = parts(&original.join(EXECUTABLE))?;
+    if pair != Pair::Bundled || files[0].sha256 != expected {
+        return Err(changed());
+    }
+    let cli = stage_cli(source, &layout.cli)?;
+    files[0].source = layout.cli.clone();
+    files[0].sha256.clone_from(&cli.sha256);
+    let image = publish_image(images, version, files, pair)?;
+    if image.image.sha256 != cli.sha256 || !image.image.bundled {
+        return Err(changed());
+    }
+    Ok(InstallReport {
+        cli,
+        image,
+        enabled: false,
+        frontend: None,
+    })
 }
 
 /// Enable local sessions (D2): stage `source`, the running hgs of version
@@ -1427,6 +1488,44 @@ mod tests {
         stage_image(&two, &images, "1.1.0").unwrap();
         assert_eq!(current_image_in(&images), Some(images.join(&second)));
         assert_eq!(names(&images), sorted([POINTER, &second, "unrelated"]));
+    }
+
+    #[test]
+    fn update_keeps_the_existing_pair_marker_and_refuses_a_later_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(
+            &dir.path().join("home").to_string_lossy(),
+            &dir.path().join("config"),
+        );
+        let one = source(dir.path(), "old", b"abc", &PAIR);
+        let two = source(dir.path(), "new", b"xyz", &PAIR);
+        assert!(update_enabled(&layout, &two, "1.0.0", ABC).is_err());
+        assert!(!layout.enabled());
+        install(&layout, &one, "1.0.0").unwrap();
+        let marker = fs::read(&layout.marker).unwrap();
+        let binding = layout.images.join(FRONTEND_BINDING);
+        fs::write(&binding, b"preserve even an unreadable record").unwrap();
+        assert!(update_enabled(&layout, &two, "1.0.0", ABC).is_err());
+        assert_eq!(
+            fs::read(&binding).unwrap(),
+            b"preserve even an unreadable record"
+        );
+        fs::remove_file(binding).unwrap();
+        assert!(update_enabled(&layout, &two, "2.0.0", ABC).is_err());
+        assert!(update_enabled(&layout, &two, "1.0.0", &"1".repeat(64)).is_err());
+        assert_eq!(fs::read(&layout.cli).unwrap(), b"abc");
+        let result = update_enabled(&layout, &two, "1.0.0", ABC).unwrap();
+        assert!(result.cli.changed && !result.enabled && result.frontend.is_none());
+        assert_eq!(fs::read(&layout.marker).unwrap(), marker);
+        assert_eq!(fs::read(&layout.cli).unwrap(), b"xyz");
+        let current = current_image_in(&layout.images).unwrap();
+        for file in PAIR {
+            assert_eq!(
+                fs::read_to_string(current.join(file)).unwrap(),
+                format!("old {file}")
+            );
+        }
+        assert!(update_enabled(&layout, &two, "1.0.0", ABC).is_err());
     }
 
     #[test]

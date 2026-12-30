@@ -4,6 +4,26 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prefix="${HGS_INSTALL_PREFIX:-$HOME/.local}"
+if [ "${1:-}" = "--windows-host-cli" ]; then
+    if [ "$#" -ne 4 ] || [[ ! "$3" =~ ^[0-9a-f]{64}$ || ! "$4" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Usage: install.sh --windows-host-cli /path/to/hgs.exe NEW_SHA256 CURRENT_SHA256" >&2
+        exit 2
+    fi
+    case "$(uname -s)" in
+        MINGW*|MSYS*) ;;
+        *) echo "Use Git Bash on the Windows host." >&2; exit 2 ;;
+    esac
+    if [[ "$2" != /*/hgs.exe || ! -f "$2" || -L "$2" || -n "${HGS_INSTALL_PREFIX:-}" ]]; then
+        echo "Expected a regular Windows CLI and the default installation." >&2
+        exit 2
+    fi
+    actual="$(sha256sum < "$2")"
+    if [ "${actual%% *}" != "$3" ]; then
+        echo "The Windows CLI does not match the reviewed build." >&2
+        exit 1
+    fi
+    exec "$2" session-host update --from "$4" --json
+fi
 if [ "${1:-}" = "--connector-only" ]; then
     if [ "$#" -ne 3 ]; then
         echo "Usage: install.sh --connector-only BINARY SHA256" >&2
