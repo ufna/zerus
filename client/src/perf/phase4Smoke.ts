@@ -192,7 +192,7 @@ async function sendStep(path: string) {
   const submitted = composer.view()?.local.find((row) => row.status === "sent");
   if (!submitted || submitted.uncertain || submitted.error) throw new Error("the submitted row is not settled");
   const sent = await waitCall("send", 1);
-  const name = path.split("/").pop()!;
+  const name = path.split(/[\\/]/).pop()!;
   if (!sent[0].stdin.includes(name)) throw new Error("the attachment name is not in the send payload");
   if (sent[0].argv.some((word) => word.includes("phase 4 smoke"))) throw new Error("message text appeared in argv");
 }
