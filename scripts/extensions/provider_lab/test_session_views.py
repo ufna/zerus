@@ -42,37 +42,57 @@ def outcome(path, event):
 '''
 
 
-@unittest.skipUnless(os.environ.get("ZERUS_LAB_BWRAP") == "1", "opt-in Linux mounts")
-class Panels(unittest.TestCase):
+class Installation(unittest.TestCase):
+    source = PROGRAM
+    targets = slots = 1
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        machine = str(uuid.uuid4())
+        self.machine = str(uuid.uuid4())
         self.program = self.root / "example.py"
-        self.program.write_text(PROGRAM)
+        self.program.write_text(self.source)
         def fake(args, data):
             if args[-1] == "version":
                 return b"hgs"
             if args[-2] == "grant":
-                return session_host._bytes(dict(owner=machine, key=json.loads(data)["key"], grant=str(uuid.uuid4())))
+                grant = dict(owner=self.machine, key=json.loads(data)["key"], grant=str(uuid.uuid4()))
+                return session_host._bytes(grant)
             if args[-2] == "revoke":
                 return b'{"status":"revoked"}'
             raise AssertionError("no other effects")
         self.enterContext(patch.object(session_host.Host, "_run", side_effect=fake))
         self.digest = sha256(self.program.read_bytes()).hexdigest()
-        review = dict(package="fixture.panels", project=str(uuid.uuid4()), sha256=self.digest,
-                      expires=int(time.time()) + 600, limit=1, targets=[
-                          dict(machine=machine, slots=[dict(agent="codex", folder="/tmp")])])
-        self.host = session_host.Host.install(self.root / "app", self.program, review, cli="/opt/example/hgs")
+        target = dict(machine=self.machine, slots=[dict(agent="codex", folder="/tmp")] * self.slots)
+        self.review = dict(package="fixture.panels", project=str(uuid.uuid4()), sha256=self.digest,
+                           expires=int(time.time()) + 600, limit=self.targets * self.slots,
+                           targets=[target] * self.targets)
+        self.host = session_host.Host.install(self.root / "app", self.program, self.review, cli="/opt/example/hgs")
         self.addCleanup(self.host.close)
         self.service = session_views.SessionViews([self.host])
         self.page = dict(provider="fixture.panels", surface="page", selection=None)
         self.tab = dict(self.page, surface="tab", selection="2"*32)
+        self.groups = dict(provider="fixture.panels", op="groups")
+
+
+@unittest.skipUnless(os.environ.get("ZERUS_LAB_BWRAP") == "1", "opt-in Linux mounts")
+class Panels(Installation):
 
     def offer(self, context):
         snapshot = self.service.request(dict(context, op="view"))
         return dict(context, op="command", id="edit", token=snapshot["token"])
+
+    def test_unsupported_groups_leave_offers_usable(self):
+        offer = self.offer(self.page)
+        empty = {"generation": self.host.generation, "groups": []}
+        self.assertEqual(self.service.request(self.groups), empty)
+        with patch.object(session_views._Display, "invoke") as invoke:
+            self.assertEqual(self.service.request(self.groups), empty)
+            invoke.assert_not_called()
+        self.assertEqual(self.service.request(offer), {"status": "applied"})
+        self.host.revoke()
+        self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
 
     def test_registry_and_selection_fences_on_one_live_checkpoint(self):
         page, tab = self.offer(self.page), self.offer(self.tab)
@@ -201,3 +221,224 @@ class Panels(unittest.TestCase):
             self.assertEqual(result["view"]["revision"], 1)
             self.assertEqual(sorted(result), ["token", "view"])
         self.assertFalse(path.exists())
+
+
+@unittest.skipUnless(os.environ.get("ZERUS_LAB_BWRAP") == "1", "opt-in Linux mounts")
+class ReadOnlyGroups(Installation):
+    source = '''
+import errno
+from pathlib import Path
+def probe(path):
+    try:
+        path.write_text("changed")
+    except OSError as error:
+        assert error.errno == errno.EROFS
+    else:
+        raise AssertionError("writable group checkpoint")
+probe(Path("checkpoint"))
+API = {"groups": 1}
+def groups(path, event):
+    probe(path)
+    probe(path.with_name("sidecar"))
+    return {"groups": []}
+'''
+
+    def test_import_and_method_cannot_initialize_or_modify_state(self):
+        state = self.host.state_dir
+        empty = dict(generation=self.host.generation, groups=[])
+        self.assertEqual(self.service.request(self.groups), empty)
+        self.assertFalse(state.exists())
+        state.mkdir()
+        checkpoint = state / "checkpoint"
+        checkpoint.write_text("saved")
+        self.assertEqual(self.service.request(self.groups), empty)
+        self.assertEqual(checkpoint.read_text(), "saved")
+        self.assertEqual(list(state.iterdir()), [checkpoint])
+        self.program.write_text(self.source.replace('API = {"groups": 1}', 'API = {}'))
+        digest = sha256(self.program.read_bytes()).hexdigest()
+        self.assertEqual(session_update.upgrade(self.host, self.program, digest), "active")
+        service = session_views.SessionViews([self.host])
+        self.assertEqual(service.request(self.groups), dict(generation=self.host.generation, groups=[]))
+        self.assertEqual((self.host.state_dir / "checkpoint").read_text(), "saved")
+
+
+class Groups(Installation):
+    targets = slots = 8
+    source = PROGRAM + '''
+API["groups"] = 1
+def groups(path, event):
+    assert event == {}
+    return _load(path)
+'''
+
+    def start(self, n=0):
+        target = list(self.host.targets)[n // self.slots]
+        port = self.host.connect(self.host.generation)
+        effect = dict(op="start", id=str(n), target=target)
+        self.assertEqual(port(effect), {"status": "unknown"})
+        row = self.host.db.execute("SELECT * FROM effects WHERE id=?", (str(n),)).fetchone()
+        origin = dict(machine_id=self.machine, launch_id=row["request"], run_id=str(uuid.uuid4()),
+                      conversation_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()),
+                      name=f"codex/private/{n}", fingerprint="a"*64)
+        owner = ["hgs: started " + origin["name"], dict(origin, cwd="/tmp", agent="codex", activity="idle"), origin]
+        with patch.object(self.host, "_call", side_effect=owner):
+            self.host.pump()
+            self.host.pump()
+        handle = port(dict(op="receipt", request=effect))["session"]
+        return dict(handle=handle, label=f"Member {n}", primary=False), origin
+
+    def project(self, report):
+        with patch.object(session_views._Display, "invoke", return_value=report) as invoke:
+            result = self.service.request(self.groups)
+            invoke.assert_called_once_with(self.host.generation, "groups", {})
+            return result
+
+    @unittest.skipUnless(os.environ.get("ZERUS_LAB_BWRAP") == "1", "opt-in Linux mounts")
+    def test_isolated_guest_order_and_handles_across_upgrade_and_rollback(self):
+        first, a = self.start()
+        second, b = self.start(1)
+        group = dict(id="g", label="Project", members=[second, dict(first, primary=True)])
+        self.host.state_dir.mkdir()
+        (self.host.state_dir / "checkpoint").write_text(json.dumps({"groups": [group]}))
+        expected = dict(group, members=[
+            dict(label="Member 1", primary=False, machine=self.machine, launch=b["launch_id"],
+                 run=b["run_id"], conversation=b["conversation_id"]),
+            dict(label="Member 0", primary=True, machine=self.machine, launch=a["launch_id"],
+                 run=a["run_id"], conversation=a["conversation_id"])])
+        self.program.write_text(self.source + "\n# compatible update")
+        digest = sha256(self.program.read_bytes()).hexdigest()
+        for transition in ("install", "upgrade", "rollback"):
+            if transition == "upgrade":
+                self.assertEqual(session_update.upgrade(self.host, self.program, digest), "active")
+            elif transition == "rollback":
+                self.assertEqual(session_update.rollback(self.host, self.digest), "active")
+            if transition != "install":
+                self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
+                self.service = session_views.SessionViews([self.host])
+            with self.subTest(transition=transition), patch.object(session_host.Host, "_run") as cli, \
+                    patch.object(session_host.Host, "connect") as port:
+                self.assertEqual(self.service.request(self.groups),
+                                 dict(generation=self.host.generation, groups=[expected]))
+                cli.assert_not_called()
+                port.assert_not_called()
+                self.assertFalse(self.host._has("view_tickets"))
+        self.assertEqual([r["op"] for r in self.host.audit()], ["start", "start"])
+
+    def test_valid_boundaries_and_whole_report_limits(self):
+        self.assertEqual(self.project({"groups": []}), dict(generation=self.host.generation, groups=[]))
+        label = "🌱" * 64
+        members = [dict(self.start(n)[0], label=label) for n in range(64)]
+        groups = [dict(id=str(n), label=label, members=members[n:n+4]) for n in range(0, 64, 4)]
+        result = self.project(dict(groups=groups))
+        self.assertEqual([g["id"] for g in result["groups"]], [g["id"] for g in groups])
+        self.assertEqual(sum(len(g["members"]) for g in result["groups"]), 64)
+        self.assertLess(len(session_host._bytes(result)), channel.VIEW_BYTES)
+        with self.assertRaises(channel.ProtocolError):
+            self.project({"groups": [dict(id=str(n), label=label, members=[members[n]]) for n in range(17)]})
+        extra = dict(members[0], handle=uuid.uuid4().hex)
+        with patch.object(session_views, "_member_origin", return_value={}), self.assertRaises(channel.ProtocolError):
+            self.project({"groups": [dict(groups[0], members=members), dict(groups[1], members=[extra])]})
+
+    def test_invalid_claims_reject_the_whole_projection(self):
+        a, _ = self.start()
+        b, _ = self.start(1)
+        group = dict(id="g", label="Project", members=[a])
+        invalid = [None, {}, {"groups": {}}, dict(groups=[], token="x")]
+        invalid.extend(dict(groups=[bad]) for bad in (
+            None, {}, dict(group, id="BAD"), dict(group, path="/tmp"), dict(group, members=[]),
+            dict(group, members=[a, a]), dict(group, members=[dict(a, primary=True), dict(b, primary=True)])))
+        invalid.extend([dict(groups=[group, dict(group, members=[b])]),
+                        dict(groups=[group, dict(group, id="second")])])
+        for label in ("", " padded", "x ", "a\x00b", "a\u202eb", "a\ud800b", "🌱"*65, 12):
+            invalid.append(dict(groups=[dict(group, label=label)]))
+            invalid.append(dict(groups=[dict(group, members=[dict(a, label=label)])]))
+        for bad in (None, {}, dict(a, machine=self.machine), dict(a, primary=1), dict(a, primary=None),
+                    dict(a, handle="A"*32), dict(a, handle="f"*31), dict(a, handle="f"*32)):
+            invalid.append(dict(groups=[dict(group, members=[b, bad])]))
+        for report in invalid:
+            with self.subTest(report=report), self.assertRaises(channel.ProtocolError):
+                self.project(report)
+
+    def test_only_confirmed_bound_start_can_resolve_a_handle(self):
+        member, origin = self.start()
+        report = {"groups": [dict(id="g", label="Project", members=[member])]}
+        damaged = [None, b"{", b"[]", b"{}", b'{"a":1,"a":2}']
+        for key in ("machine_id", "launch_id", "run_id", "conversation_id"):
+            damaged.append(session_host._bytes(dict(origin, **{key: str(uuid.UUID(int=0))})))
+        damaged.extend(session_host._bytes(dict(origin, **change)) for change in (
+            dict(machine_id=str(uuid.uuid4())), dict(launch_id=str(uuid.uuid4())),
+            dict(run_id=uuid.uuid4().hex), dict(conversation_id=42)))
+        for raw in damaged:
+            with self.host.db:
+                self.host.db.execute("UPDATE effects SET origin=?", (raw,))
+            with self.subTest(raw=raw), self.assertRaises(channel.ProtocolError):
+                self.project(report)
+        for op, state in (("start", "unknown"), ("start", "refused"), ("send", "confirmed")):
+            with self.host.db:
+                self.host.db.execute("UPDATE effects SET op=?,state=?,origin=?",
+                                     (op, state, session_host._bytes(origin)))
+            with self.subTest(op=op, state=state), self.assertRaises(channel.ProtocolError):
+                self.project(report)
+
+    def test_bad_request_and_busy_installation_never_reach_guest(self):
+        with patch.object(session_views._Display, "invoke") as invoke:
+            for req in (dict(self.groups, selection=None), dict(self.groups, provider="other.demo"),
+                        dict(self.groups, event={}), dict(self.groups, handle=uuid.uuid4().hex)):
+                with self.assertRaises(channel.ProtocolError):
+                    self.service.request(req)
+            with self.host._lock():
+                self.assertEqual(self.service.request(self.groups),
+                                 {"status": "busy", "generation": self.host.generation})
+                with self.host.db:
+                    self.host.db.execute("UPDATE installation SET state='closing'")
+                self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
+            self.host.revoke()
+            self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
+            invoke.assert_not_called()
+
+    def test_handles_do_not_cross_installations_or_resolve_ambiguous_starts(self):
+        member, _ = self.start()
+        report = {"groups": [dict(id="g", label="Project", members=[member])]}
+        other = session_host.Host.install(self.root / "other", self.program,
+                                          dict(self.review, package="other.demo"), cli=self.host.cli)
+        self.addCleanup(other.close)
+        self.service = session_views.SessionViews([self.host, other])
+        with patch.object(session_views._Display, "invoke", return_value=report), \
+                self.assertRaises(channel.ProtocolError):
+            self.service.request(dict(self.groups, provider="other.demo"))
+        self.start(1)
+        with self.host.db:
+            self.host.db.execute("DROP INDEX one_start")
+            self.host.db.execute("UPDATE effects SET handle=?", (member["handle"],))
+        with self.assertRaises(channel.ProtocolError):
+            self.project(report)
+
+    def test_pending_upgrade_blocks_reads_until_cancelled(self):
+        port = self.host.connect(self.host.generation)
+        port(dict(op="start", id="pending", target=next(iter(self.host.targets))))
+        self.program.write_text(self.source + "\n# compatible update")
+        digest = sha256(self.program.read_bytes()).hexdigest()
+        self.assertEqual(session_update.upgrade(self.host, self.program, digest), "pending")
+        with patch.object(session_views._Display, "invoke") as invoke:
+            self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
+            invoke.assert_not_called()
+        self.assertEqual(session_update.cancel(self.host), "active")
+        self.assertEqual(self.project({"groups": []}), dict(generation=self.host.generation, groups=[]))
+
+    def test_recheck_revocation_before_returning_groups(self):
+        def closing(*args):
+            # Revocation can fence the installation before obtaining the lease.
+            with self.host.db:
+                self.host.db.execute("UPDATE installation SET state='closing'")
+            return {"groups": []}
+        with patch.object(session_views._Display, "invoke", closing):
+            self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
+
+    def test_expiry_and_transient_errors_are_not_cached_as_unsupported(self):
+        with patch.object(session_views._Display, "invoke", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.service.request(self.groups)
+        self.assertEqual(self.project({"groups": []}), dict(generation=self.host.generation, groups=[]))
+        with self.host.db:
+            self.host.db.execute("UPDATE installation SET expires=0")
+        for _ in range(2):
+            self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})

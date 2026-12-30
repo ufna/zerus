@@ -5,12 +5,13 @@ import { render } from "solid-js/web";
 import fixture from "./fixtures/agent-team-views.json";
 import type { TeamList, TeamView } from "../../store/teams";
 import { applyBatch, toSession } from "../../store/catalog";
-import { agentTeamIndex, agentTeamProjects, agentTeamSession } from "./agent-teams";
+import { agentTeamIndex, agentTeamSession } from "../../extensions/agentTeamGroups";
+import { groupProjects } from "./session-groups";
 import { groupRows, type Row } from "./group-rows";
 import { SessionCard, CompactCard } from "./SessionCard";
 import presentation from "./fixtures/team-session-presentation.json";
 import type { ViewRow } from "../../types";
-import { openSessionTeam, sessionRowName } from "./SessionList";
+import { openSessionGroup, sessionRowName } from "./SessionList";
 import { listRows, rowHeight } from "./model";
 import { teams } from "../../store/teams";
 import { applyMachines } from "../../store/machines";
@@ -34,7 +35,7 @@ function sessions(): Session[] {
 }
 function rows(input = sessions().reverse(), availability: { value: boolean | undefined } = { value: true }, detail: TeamView | undefined = undefined, collapsed = false): Row[] {
   const index = agentTeamIndex(availability.value, list.teams, detail, input, () => machine);
-  return groupRows({ grouping: { loaded: false } as never, members: new Map([["project", input]]), agentTeams: index,
+  return groupRows({ grouping: { loaded: false } as never, members: new Map([["project", input]]), sessionGroups: index,
     teamCollapsed: () => collapsed, visible: () => true, online: () => true, projects: [], expanded: () => false, compact: () => false });
 }
 let dispose: (() => void) | undefined;
@@ -43,8 +44,8 @@ function show(rows: Row[] | (() => Row[]), compact = false, toggle?: () => void)
   const host = document.createElement("div"); document.body.append(host);
   dispose = render(() => createComponent(For, { get each() { return typeof rows === "function" ? rows() : rows; }, children: (row: Row) => {
     if (row.type !== "card") return null;
-    return compact ? createComponent(CompactCard, { session: row.session, onOpenTeam: () => openSessionTeam(row.session.key), agentTeamSummary: row.agentTeamSummary, agentTeamRole: row.agentTeamRole, agentTeamName: row.agentTeamName, team: row.team, onToggleTeam: toggle, selected: false, onExpand() {} })
-      : createComponent(SessionCard, { session: row.session, onOpenTeam: () => openSessionTeam(row.session.key), agentTeamSummary: row.agentTeamSummary, agentTeamRole: row.agentTeamRole, agentTeamName: row.agentTeamName, team: row.team, onToggleTeam: toggle, selected: false, expandable: false, expanded: false, onToggleChildren() {} });
+    return compact ? createComponent(CompactCard, { session: row.session, onOpenGroup: () => openSessionGroup(row.session.key, row.group), group: row.group, team: row.team, onToggleTeam: toggle, selected: false, onExpand() {} })
+      : createComponent(SessionCard, { session: row.session, onOpenGroup: () => openSessionGroup(row.session.key, row.group), group: row.group, team: row.team, onToggleTeam: toggle, selected: false, expandable: false, expanded: false, onToggleChildren() {} });
   } }), host);
   return host;
 }
@@ -58,17 +59,17 @@ describe("Agent Teams in Sessions", () => {
       name: s.name, title: s.title, launch_id: s.launchId, run_id: s.runId, conversation_id: s.conversationId ?? "", session_id: s.sessionId,
     } })) });
     teams.apply([{ computer: "", key: "list", kind: "list", payload: list }]);
-    expect(listRows().filter((r) => r.type === "card" && r.agentTeamName)).toHaveLength(1);
-    expect(listRows().filter((r) => r.type === "card").map((r) => r.agentTeamRole)).toEqual(["lead", "developer", "developer", "reviewer"]);
+    expect(listRows().filter((r) => r.type === "card" && r.group?.title?.())).toHaveLength(1);
+    expect(listRows().filter((r) => r.type === "card").map((r) => r.group?.label)).toEqual(["lead", "developer", "developer", "reviewer"]);
     expect(listRows().filter((r) => r.type === "card" && r.depth === 1).every((r) => r.type === "card" && r.session.caption === "Waiting for a task")).toBe(true);
     teams.apply([{ computer: "", key: "list", kind: "failed", payload: { code: "teams_inactive", message: "off" } }]);
-    expect(listRows().some((r) => r.type === "card" && r.agentTeamName)).toBe(false);
-    expect(listRows().filter((r) => r.type === "card").every((r) => !r.agentTeamRole)).toBe(true);
+    expect(listRows().some((r) => r.type === "card" && r.group?.title?.())).toBe(false);
+    expect(listRows().filter((r) => r.type === "card").every((r) => !r.group?.label)).toBe(true);
   });
 
   it("renders the real team's name, lead first, members ordered by role and member id", () => {
     const result = rows();
-    expect(result[0]).toMatchObject({ type: "card", agentTeamName: "Fixes", team: { total: 3, collapsed: false } });
+    expect(result[0]).toMatchObject({ type: "card", group: { primary: true }, team: { total: 3, collapsed: false } });
     expect(result.slice(1).every((r) => r.type === "card" && r.depth === 1 && r.parentKey === result[0].id)).toBe(true);
     expect(result.filter((r) => r.type === "card").map((r) => r.session.title)).toEqual(["Session lead", "Session m1", "Session m2", "Session m3"]);
     const host = show(result);
@@ -95,8 +96,8 @@ describe("Agent Teams in Sessions", () => {
     const result = rows([impostor, ...members]);
     const plain = result.find((r) => r.type === "card" && r.id === "impostor");
     expect(plain).toMatchObject({ session: { caption: "Status unknown" } });
-    expect(plain?.type === "card" ? plain.agentTeamRole : "missing").toBeUndefined();
-    expect(result.filter((r) => r.type === "card" && r.agentTeamRole)).toHaveLength(4);
+    expect(plain?.type === "card" ? plain.group?.label : "missing").toBeUndefined();
+    expect(result.filter((r) => r.type === "card" && r.group?.label)).toHaveLength(4);
   });
 
   it("requires the machine as well as the launch, and falls back to a bound run id", () => {
@@ -113,9 +114,9 @@ describe("Agent Teams in Sessions", () => {
     const ss = sessions();
     const view = structuredClone(team);
     view.members[1].role = "quality";
-    expect(agentTeamIndex(true, list.teams, view, ss, () => machine).get(ss[1].key)?.role).toBe("quality");
+    expect(agentTeamIndex(true, list.teams, view, ss, () => machine).get(ss[1].key)?.label).toBe("quality");
     view.members[1].session!.session_id = "launch_id:another";
-    expect(agentTeamIndex(true, list.teams, view, ss, () => machine).get(ss[1].key)?.role).toBe("developer");
+    expect(agentTeamIndex(true, list.teams, view, ss, () => machine).get(ss[1].key)?.label).toBe("developer");
   });
 
   it.each([false, undefined])("leaves preview %s sessions, order and status unchanged", (available) => {
@@ -146,17 +147,17 @@ describe("Agent Teams in Sessions", () => {
       expect(agentTeamSession(changed, member, true)).toBe(changed);
     }
     expect(agentTeamSession(s, member, false)).toBe(s);
-    expect(agentTeamSession(sessions()[0], { ...member, lead: true }, true).caption).toBe("Ready");
+    expect(agentTeamSession(sessions()[0], { ...member, primary: true }, true).caption).toBe("Ready");
   });
 
   it("keeps members together in the lead's project without changing assignments", () => {
     const ss = sessions();
     const index = agentTeamIndex(true, list.teams, team, ss, () => machine);
     const assigned = new Map([["other", ss.slice(1)], ["lead-project", [ss[0]]]]);
-    const grouped = agentTeamProjects(assigned, index);
+    const grouped = groupProjects(assigned, index);
     expect(grouped.get("lead-project")).toHaveLength(4);
     expect(assigned.get("other")).toHaveLength(3);
-    expect(agentTeamProjects(assigned, new Map())).toBe(assigned);
+    expect(groupProjects(assigned, new Map())).toBe(assigned);
   });
 
   it("does not establish membership from a conflicting binding or inactive team", () => {
@@ -186,7 +187,7 @@ it("keeps an ordinary parent's children unchanged beside a folded team", () => {
   const ordinary = { ...ss[0], key: "ordinary-parent", launchId: "ordinary", runId: "ordinary" };
   const child = { ...ss[1], key: "ordinary-child", launchId: "ordinary-child", runId: "ordinary-child" };
   const index = agentTeamIndex(true, list.teams, undefined, ss, () => machine);
-  const result = groupRows({ grouping: { loaded: false } as never, members: new Map([["project", [child, ...ss, ordinary]]]), agentTeams: index,
+  const result = groupRows({ grouping: { loaded: false } as never, members: new Map([["project", [child, ...ss, ordinary]]]), sessionGroups: index,
     visible: () => true, online: () => true, projects: [], expanded: () => false, compact: () => false,
     parentKey: (s) => s.key === child.key ? ordinary.key : undefined, teamCollapsed: (key) => key === ss[0].key });
   expect(result.map((r) => r.id)).toEqual([ss[0].key, ordinary.key, child.key]);

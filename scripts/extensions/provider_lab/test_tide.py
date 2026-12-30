@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 
 if __package__:
-    from .tide import native_step, outcome, step, view
+    from .tide import API, groups, native_step, outcome, step, view
 else:
-    from tide import native_step, outcome, step, view
+    from tide import API, groups, native_step, outcome, step, view
 
 
 class TideTest(unittest.TestCase):
@@ -14,6 +14,27 @@ class TideTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.path = Path(scratch.name) / "state"
+
+    def test_groups_keep_confirmed_probes_without_opening_a_panel(self):
+        self.assertEqual(API["groups"], 1)
+        self.assertEqual(groups(self.path, {}), {"groups": []})
+        self.assertEqual(list(self.path.parent.iterdir()), [])
+        replies = iter([
+            {"targets": ["1" * 32, "2" * 32]}, {"status": "absent"}, {"status": "unknown"},
+            {"status": "confirmed", "session": "a" * 32},
+            {"status": "confirmed", "result": 271},
+            {"status": "confirmed", "session": "b" * 32},
+            {"status": "confirmed", "result": 0},
+        ])
+        west = {"handle": "a" * 32, "label": "West", "primary": False}
+        east = {"handle": "b" * 32, "label": "East", "primary": False}
+        for members in ([], [west], [west], [west, east], [west, east]):
+            native_step(self.path, lambda _: next(replies))
+            before = self.path.read_bytes()
+            group = {"id": "main", "label": "Tide probes", "members": members}
+            self.assertEqual(groups(self.path, {}), {"groups": [group] if members else []})
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_no_absence_proof_from_a_missing_panel(self):
         view(self.path, {"surface": "page"})

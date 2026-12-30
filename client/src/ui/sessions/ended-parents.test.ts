@@ -180,3 +180,20 @@ describe("the live list wires containers in (zerus-sa9qn.17)", () => {
     });
   });
 });
+
+describe("project-local group placement", () => {
+  const pair = (primary = true) => new Map([1, 2].map(n => [session(n).key, {
+    placement: "local" as const, label: "Peer", group: "example", order: n, primary: primary && n === 1,
+  }]));
+  it("retains peer order even when a different row reveals a former parent", () => {
+    const input = [session(2), session(3), session(1), session(4, link(5, { state: "archived" }))];
+    expect(shape(rows(input, { sessionGroups: pair(false) }))).toEqual(["s1", "s2", "s3", "[s5 archived]", "  s4"]);
+  });
+  it("only nests roots and preserves both real and unresolved parent links", () => {
+    const render = (...ss: Session[]) => shape(rows(ss, { sessionGroups: pair() }));
+    expect(render(session(2), session(1))).toEqual(["s1", "  s2"]);
+    expect(render(session(2), session(1, 2))).toEqual(["s2", "  s1"]);
+    expect(render(session(1), session(2, link(3, { state: "archived" })))).toEqual(["s1", "[s3 archived]", "  s2"]);
+    expect(render(session(1), session(2, 3))).toEqual(["s1", "s2"]);
+  });
+});

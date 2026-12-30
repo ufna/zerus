@@ -41,6 +41,15 @@ class ViewTests(unittest.TestCase):
     def click(self, route):
         return dict(route, token=self.view(route)["token"], op="command", id="next")
 
+    def test_simulator_declines_groups_without_calling_the_guest(self):
+        req = dict(op="groups", provider="sea.tide")
+        with patch.object(self.sdk, "invoke") as invoke:
+            self.assertEqual(self.ui.request(req), {"status": "unsupported"})
+            for bad in (dict(req, provider="other.demo"), dict(req, selection=None), dict(req, token=self.token)):
+                with self.assertRaises(views.ProtocolError):
+                    self.ui.request(bad)
+            invoke.assert_not_called()
+
     def test_exact_binding_and_single_use(self):
         page, tab = self.click(self.page), self.click(self.tab)
         for wrong in (dict(page, **self.tab), dict(tab, selection="2"*32)):

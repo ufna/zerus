@@ -5,7 +5,7 @@ import teams from "./fixtures/agent-team-views.json";
 import type { TeamList } from "../../store/teams";
 import type { ViewRow } from "../../types";
 import { toSession } from "../../store/catalog";
-import { agentTeamIndex, agentTeamSession } from "./agent-teams";
+import { agentTeamIndex, agentTeamSession } from "../../extensions/agentTeamGroups";
 vi.hoisted(() => vi.stubGlobal("location", new URL("http://localhost/")));
 const machine = "00000000-0000-4000-8000-0000000000aa";
 const row = (kind: keyof typeof core) => toSession("", "run:startup", core[kind] as unknown as ViewRow);

@@ -34,12 +34,26 @@ needs no Zerus installation, accounts or network.
    64 sends). Revoke the installation and retire remaining disposable
    sessions separately.
 
+## Session group
+
+Foundry's optional `groups(path, {})` reads confirmed starts from the ledger
+without creating a database or advancing the batch. It returns no groups
+until the lead starts. The **Foundry batch** group lists the lead as primary,
+then the workers and reviewer. Worker C takes B's place only when C's start
+is confirmed. The ledger keeps B's original receipt for recovery.
+
+The [session operator](../../docs/provider-sessions.md) resolves these handles
+to launch identities. Foundry and [Tide](../../scripts/extensions/provider_lab/tide.py)
+both use the local group ID `main`. Tide lists its West and East probes as
+peers with no primary. Each program chooses its own labels and member order.
+
+## Recovery
+
 Foundry commits each request to SQLite before submission. For a pending
 result, check the operator audit. A missing reserved receipt, refusal or
 unexpected calculation stops the batch as `blocked` with a reason. No timeout
 or idle session authorizes a resend. The store retains the latest 256 command
 outcomes and the accepted build notification across schema 1 and 2.
-
 
 The operator pauses further writes while recovering the sole unresolved
 input. Foundry commits its outcome together with the change, so a missing

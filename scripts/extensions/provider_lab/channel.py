@@ -20,7 +20,8 @@ if __name__ != "__main__":
 
 MAX_BYTES = 4096
 VIEW_BYTES = 65536
-METHODS = ("view", "command", "outcome", "migrate", "notify")
+DISPLAY_METHODS = ("view", "command", "outcome", "groups")
+METHODS = DISPLAY_METHODS + ("migrate", "notify")
 MAX_CALLS = 4
 SECONDS = 5
 
@@ -122,8 +123,10 @@ def _serve():
             _send(pipe, {"step": token, "done": report})
 
 
-def _command(code, state, isolate):
+def _command(code, state, isolate, *, read_only=False):
     if not isolate:
+        if read_only:
+            raise ProtocolError("read-only state requires isolation")
         return [sys.executable, "-ISB", str(code / "channel.py")]
     if sys.platform != "linux" or not Path("/usr/bin/bwrap").is_file():
         raise ProtocolError("Linux isolation unavailable")
@@ -135,7 +138,8 @@ def _command(code, state, isolate):
         "--ro-bind", "/usr/bin/python3", "/usr/bin/python3",
         "--ro-bind", "/usr/lib", "/usr/lib", "--symlink", "usr/lib", "/lib",
         "--symlink", lib64, "/lib64", "--ro-bind", str(code), "/kit",
-        "--bind", str(state), "/state", "--remount-ro", "/", "--chdir", "/state",
+        "--ro-bind" if read_only else "--bind", str(state), "/state",
+        "--remount-ro", "/", "--chdir", "/state",
         "/usr/bin/python3", "-ISB", "/kit/channel.py",
     ]
 
@@ -168,13 +172,14 @@ def _step(pipe, dispatch, effects, *, native=False):
 class Worker:
     """One child per installation. The parent chooses the grant before spawn."""
 
-    def __init__(self, host, root, generation, fixture, isolate, *, state_dir=None):
+    def __init__(self, host, root, generation, fixture, isolate, *, state_dir=None, read_only=False):
         with fixture.open("rb") as source:
             program = source.read(65537)
         grant = host.active(generation)
         if not grant or len(program) > 65536 or sha256(program).hexdigest() != grant["digest"]:
             raise ProtocolError("unapproved fixture")
         self.generation = generation
+        self.read_only = read_only
         state = root.resolve() / generation if state_dir is None else state_dir
         state.mkdir(mode=0o700, exist_ok=True)
         if state.is_symlink() or not state.is_dir():
@@ -187,7 +192,7 @@ class Worker:
                 (code / "fixture.py").write_bytes(program)
                 (code / "channel.py").write_bytes(Path(__file__).read_bytes())
                 self.process = subprocess.Popen(
-                    _command(code, state, isolate), cwd=state, env={}, close_fds=True,
+                    _command(code, state, isolate, read_only=read_only), cwd=state, env={}, close_fds=True,
                     stdin=child, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             except BaseException:
@@ -197,7 +202,7 @@ class Worker:
 
     def step(self, host, effects, *, native=False):
         try:
-            if not host.active(self.generation):
+            if self.read_only or not host.active(self.generation):
                 raise ProtocolError("inactive installation")
             return _step(self.pipe, host.connect(self.generation), effects, native=native)
         except BaseException:
@@ -207,7 +212,8 @@ class Worker:
     def invoke(self, host, method, event):
         """One pure protocol round trip. A callback frame is never dispatched."""
         try:
-            if method not in METHODS or not host.active(self.generation):
+            if (method not in METHODS or (method == "groups") != self.read_only
+                    or not host.active(self.generation)):
                 raise ProtocolError("inactive or invalid method")
             token = secrets.token_hex(16)
             deadline = time.monotonic() + SECONDS

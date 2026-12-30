@@ -4,8 +4,7 @@ import { shortSessionId } from "./session-address";
 import { sessionTitle } from "../../store/rename";
 import { statusMotion } from "./row-motion";
 import { advisorBinding, type AdvisorBinding } from "../../bridge";
-import { TeamStrip } from "./TeamStrip";
-import type { TeamSummary } from "../../store/teams";
+import type { SessionGroupMember } from "./session-groups";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { steadyTitle } from "../lib/steady-title";
 import { ChatBadge } from "./ChatBadge";
@@ -545,9 +544,7 @@ function RowDensityButton(props: { expanded: boolean; onToggle: () => void; desc
 
 export function SessionCard(props: {
   session: Session;
-  agentTeamRole?: string;
-  agentTeamName?: string;
-  agentTeamSummary?: TeamSummary;
+  group?: SessionGroupMember;
   selected: boolean;
   expandable: boolean;
   expanded: boolean;
@@ -557,14 +554,14 @@ export function SessionCard(props: {
   onOpenAdvisor?: (session: Session) => void;
   team?: Team;
   onToggleTeam?: () => void;
-  onOpenTeam?: () => void;
+  onOpenGroup?: () => void;
   fromParent?: ParentBadge;
   onOpenParent?: (key: string) => void;
 }) {
   const s = () => props.session;
   const kind = () => badgeKind(s());
   return (
-    <div class="scard tiled" classList={{ selected: props.selected, offline: statusOf(s()) === "offline", muted: !!s().muted, "agent-team-lead": !!props.agentTeamSummary }} data-emphasis={emphasis(s())}>
+    <div class="scard tiled" classList={{ selected: props.selected, offline: statusOf(s()) === "offline", muted: !!s().muted, "has-group-strip": !!props.group?.strip }} data-emphasis={emphasis(s())}>
       <span class="sc-tile"><AgentTile agent={s().agent} /><ChatBadge session={s()} /></span>
       <div class="sc-l1">
         {/* Supervision and Mute are independent: the arrow before the name,
@@ -591,13 +588,13 @@ export function SessionCard(props: {
         <MachineBadge alias={s().machine} computer={s().computer} offline={statusOf(s()) === "offline"} />
       </div>
       <div class="sc-l3">
-        <Show when={props.agentTeamName}>{(name) => <span class="sc-team-role">{tr("Team: %1", name())}</span>}</Show>
-        <Show when={props.agentTeamRole}>{(role) => <span class="sc-team-role">{role()}</span>}</Show>
+        <Show when={props.group?.title?.()}>{(name) => <span class="sc-team-role">{name()}</span>}</Show>
+        <Show when={props.group?.label}>{(role) => <span class="sc-team-role">{role()}</span>}</Show>
         <Show when={props.fromParent}>{(parent) => <FromParent parent={parent()} live={!s().discovered && s().parent?.state === "live"} onOpen={props.onOpenParent} />}</Show>
         <Show when={s().reviewLater}><Icon name="attention" size={14} class="sc-review" /></Show>
         <RequestRefusal session={s()} onOpenActivity={props.onOpenActivity} />
         <Show when={s().providerRefusal !== "current" || !refusalCaption(s())}>
-          <Show when={s().discovered && !props.fromParent && !props.agentTeamName && !props.agentTeamRole}
+          <Show when={s().discovered && !props.fromParent && !props.group?.title?.() && !props.group?.label}
             fallback={<span class="ell">{detailText(s())}</span>}>
             <span class="sc-missing-status" title={tr("Status unknown")}>—</span>
           </Show>
@@ -615,7 +612,7 @@ export function SessionCard(props: {
         </Show>
         <Show when={props.team}>{(team) => <TeamToggle team={team()} onToggle={props.onToggleTeam} />}</Show>
       </div>
-      <Show when={props.agentTeamSummary}>{(team) => <TeamStrip team={team()} onOpen={() => props.onOpenTeam?.()} />}</Show>
+      <Show when={props.group?.strip} keyed>{strip => strip(() => props.onOpenGroup?.())}</Show>
     </div>
   );
 }
@@ -779,13 +776,13 @@ export function ContainerCard(props: { container: Container; selected: boolean; 
   );
 }
 
-export function CompactCard(props: { session: Session; agentTeamRole?: string; agentTeamName?: string; agentTeamSummary?: TeamSummary; selected: boolean; onExpand: () => void; team?: Team; onToggleTeam?: () => void; onOpenTeam?: () => void;
+export function CompactCard(props: { session: Session; group?: SessionGroupMember; selected: boolean; onExpand: () => void; team?: Team; onToggleTeam?: () => void; onOpenGroup?: () => void;
   fromParent?: ParentBadge; onOpenParent?: (key: string) => void; onOpenActivity?: () => void; onOpenAdvisor?: (session: Session) => void }) {
   const s = () => props.session;
   // Tooltips hold still under the pointer (zerus-5ryrx).
   const described = steadyTitle(() => compactDescription(s()));
   return (
-    <div class="scard compact" classList={{ "agent-team-lead": !!props.agentTeamSummary, selected: props.selected, two: !!props.team }} data-emphasis={emphasis(s())}
+    <div class="scard compact" classList={{ "has-group-strip": !!props.group?.strip, selected: props.selected, two: !!props.team }} data-emphasis={emphasis(s())}
       aria-description={tr("Collapsed session row. Press Right to expand.")}>
       <div class="cc-line">
       <span class="cc-tile"><AgentTile agent={s().agent} size={22} /><ChatBadge session={s()} /></span>
@@ -801,8 +798,8 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
         <AdvisorMark session={s()} onOpen={props.onOpenAdvisor} />
         <Show when={s().muted}><Icon name="mute" size={14} class="sc-mute" /></Show>
       </span>
-      <Show when={props.agentTeamName}>{(name) => <span class="sc-team-role">{tr("Team: %1", name())}</span>}</Show>
-      <Show when={props.agentTeamRole}>{(role) => <span class="sc-team-role">{role()}</span>}</Show>
+      <Show when={props.group?.title?.()}>{(name) => <span class="sc-team-role">{name()}</span>}</Show>
+      <Show when={props.group?.label}>{(role) => <span class="sc-team-role">{role()}</span>}</Show>
       <Show when={s().status !== "ended" && s().state !== "archived" && s().gitMetadataState !== "not_repo"
           && (s().git || s().gitRoot || s().branch || s().gitMetadataState === "ok" || s().gitMetadataState === "unavailable")}>
         <CompactGitMarks session={s()} />
@@ -814,7 +811,7 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
       <RowDensityButton expanded={false} onToggle={props.onExpand} description={compactDescription(s())} />
       </div>
       <Show when={props.team}>{(team) => <CompactTeam team={team()} onToggle={props.onToggleTeam} />}</Show>
-      <Show when={props.agentTeamSummary}>{(team) => <TeamStrip team={team()} onOpen={() => props.onOpenTeam?.()} />}</Show>
+      <Show when={props.group?.strip} keyed>{strip => strip(() => props.onOpenGroup?.())}</Show>
     </div>
   );
 }

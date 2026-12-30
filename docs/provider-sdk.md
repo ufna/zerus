@@ -1,8 +1,8 @@
 # Process provider author kit, trial 1
 
 Use one UTF-8 Python file up to 65,536 bytes, with the Python 3.9 standard
-library only. No imports from Zerus. The process gets a writable private
-working directory. Use the supplied pathlib.Path as a SQLite database
+library only. No imports from Zerus. The process gets a private working
+directory. It is read-only for `groups` and writable for ordinary steps. Use the supplied pathlib.Path as a SQLite database
 or other checkpoint. Keep the directory below 16 MiB and 128 entries.
 No network, shell, credentials, subprocesses, symlinks or external files.
 Workers can be replaced at every call. Return a JSON object in five seconds.
@@ -45,9 +45,33 @@ one effect, 4 KiB per JSON frame. Each request is an exact dictionary.
 
 ## Optional methods
 
-Set module attribute `API = {"view":1, "command":1, "outcome":1, "migrate":1, "notify":1}`
+Set module attribute `API = {"view":1, "command":1, "outcome":1, "migrate":1, "notify":1, "groups":1}`
 for the methods provided. Each receives `(path, event)` without a call port.
 
+* `groups` is optional in the [session operator](provider-sessions.md#session-groups).
+  Advertise `"groups":1` and implement `groups(path, event)`. The event is
+  `{}`. The module is imported under a read-only mount. Open existing
+  databases for reading only and return `{"groups":[]}` before the first
+  checkpoint. Use only handles from confirmed starts in this installation.
+
+  ```json
+  {"groups":[{"id":"main","label":"Measurements","members":[
+    {"handle":"0123456789abcdef0123456789abcdef","label":"West","primary":false},
+    {"handle":"fedcba9876543210fedcba9876543210","label":"East","primary":false}
+  ]}]}
+  ```
+
+  Substitute your actual handles. Return up to 16 nonempty groups with
+  unique IDs matching `[a-z0-9.-]{1,64}`. Use each 32-character lowercase
+  hexadecimal handle at most once across at most 64 total members. Labels
+  are trimmed printable text of 1–64 Unicode code points. All fields are
+  required, extra fields are rejected. The member order is yours. One
+  optional primary per group can collect peers. Set every `primary` to
+  `false` for peers without hierarchy. Never send a machine name, session
+  name, path or route. An invalid report drops the entire projection.
+  The display simulator has no confirmed session launches and returns
+  `unsupported`. See [Foundry](../examples/foundry/foundry.py) and
+  [Tide](../scripts/extensions/provider_lab/tide.py) for working examples.
 * `view` receives `{"surface":"page","selection":null}` or
   `{"surface":"tab","selection":"..."}`. The latter is a temporary
   opaque 32-hex UI selection, with no authority. Return a stable object
