@@ -186,8 +186,21 @@ prior ownership or revocation and keeps the effect journal revoked. It
 has the same three IPC operations as the passive trial. Never run this
 mode on an installed profile.
 
+The reduced sampler must report a running writer and either a published
+observation or unknown inputs. A transient unavailable status is retried.
+A failed worker or write cannot qualify. Headless Linux often reports
+unknown inputs. On macOS, the production sampler can read the interactive
+desktop's aggregate lock and idle state. Only the disposable profile
+receives writes.
+
 Run the combined proof on Linux with Bubblewrap, private tmux support,
-the ordinary CLI and desktop installed, and client dependencies present.
+a verified installation of the ordinary CLI and desktop, and client
+dependencies present. The script checks the frozen ordinary binaries
+against the same installation record and reads the desktop build identity.
+Wait for both installers to finish if an update split the pair. The report
+names both source commits. A different ordinary commit (`sameSource:
+false`) qualifies a transition across versions. Only `sameSource: true`
+qualifies both assemblies from the same commit.
 
 ```bash
 ZERUS_TEST_BWRAP=1 bash scripts/extensions/qualify_workflows.sh
