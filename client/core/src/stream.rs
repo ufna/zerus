@@ -2439,7 +2439,12 @@ pub(crate) fn source_lifecycle(
 ) -> Vec<Change> {
     match &frame.body {
         Body::Hello(_) => state.apply(computer, frame),
-        Body::Error(error) if error.fatal => state.end(computer, Instant::now()),
+        // The fleet invalidates the whole projection on a catalog error.
+        // Use the normal retry schedule even for a nonfatal listing refusal.
+        // An immediate resnapshot would launch a new watch on every refusal.
+        Body::Error(error) if error.fatal || error.topic.as_deref() == Some(topic::CATALOG) => {
+            state.end(computer, Instant::now())
+        }
         _ => Vec::new(),
     }
 }

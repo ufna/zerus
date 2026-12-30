@@ -630,6 +630,7 @@ fn upstream_gap_sequence_hole_or_fatal_error_retires_projection_and_resnapshots_
     for invalidation in [
         json!({"t":"gap","topic":"catalog","reason":"overflow"}),
         json!({"t":"heartbeat","seq":50,"at":1.0}),
+        json!({"t":"error","topic":"catalog","code":"listing_failed","fatal":false,"message":"Listing unavailable"}),
         json!({"t":"error","topic":"catalog","code":"listing_failed","fatal":true,"message":"Invalid catalog"}),
     ] {
         let fake = Fake::new(json!({"":{"runs":[

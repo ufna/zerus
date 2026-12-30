@@ -49,7 +49,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let location = Location {
             root: temp.path().canonicalize().unwrap().join("state/desktop"),
             configuration: "a".repeat(64),
