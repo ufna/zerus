@@ -52,6 +52,18 @@ jobs:
     timeout-minutes: 270
     environment: macos-signing
     steps:
+      - name: Resolve the product build number
+        id: hgci_product
+        if: ${{ inputs.channel == 'dev' }}
+        shell: bash
+        env:
+          MIRROR_INDEX: ${{ github.run_number }}
+        run: |
+          [[ $MIRROR_INDEX =~ ^[1-9][0-9]{0,8}$ ]] || exit 1
+          (( MIRROR_INDEX > 128 )) || exit 1
+          number=$(( 6823 + MIRROR_INDEX - 128 ))
+          (( number < 1000000000 )) || exit 1
+          echo "number=$number" >> "$GITHUB_OUTPUT"
       - name: Require upstream main
         env:
           WORKFLOW_REF: ${{ github.ref }}
@@ -67,7 +79,7 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel }}
           RELEASE: ${{ inputs.unsigned_release }}
-          RUN_NUMBER: ${{ github.run_number }}
+          RUN_NUMBER: ${{ (inputs.channel != 'dev' && github.run_number || steps.hgci_product.outputs.number) }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 - <<'PY'
