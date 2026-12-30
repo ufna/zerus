@@ -455,6 +455,39 @@ pub(crate) struct NativeBatch<'a> {
     usable: bool,
 }
 impl NativeBatch<'_> {
+    // Auxiliary state is installed lazily on the first split media row.
+    // Even an older writer advancing a cursor invalidates its partial row.
+    pub(super) fn media_cursor(&self, key: &Identity) -> Result<Option<Vec<u8>>> {
+        if !self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='native_media' AND type='table')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT spans FROM native_media WHERE source=? AND length(spans)<=16384",
+                [key.0.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(super) fn save_media_cursor(&self, key: &Identity, spans: &[u8]) -> Result<()> {
+        ensure!(spans.len() <= 16384, "Native metadata cursor exceeds limit");
+        self.tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS native_media(source BLOB PRIMARY KEY, spans BLOB NOT NULL CHECK(length(spans)<=16384)) WITHOUT ROWID;
+             CREATE TRIGGER IF NOT EXISTS media_reset AFTER UPDATE ON cursors BEGIN DELETE FROM native_media WHERE source=OLD.source; END;
+             CREATE TRIGGER IF NOT EXISTS media_drop AFTER DELETE ON cursors BEGIN DELETE FROM native_media WHERE source=OLD.source; END;")?;
+        self.tx.execute(
+            "INSERT INTO native_media VALUES(?,?)",
+            params![key.0.as_slice(), spans],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn cursor(&self, key: &Identity) -> Result<Option<(Identity, u64)>> {
         cursor(&self.tx, key)
     }
