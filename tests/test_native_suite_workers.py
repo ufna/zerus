@@ -158,6 +158,11 @@ class NativeSuiteWorkers(unittest.TestCase):
         self.assertEqual(processes, [])
         self.assertIn('socket bound', ' '.join(record.get('problems', [])) + str(record))
 
+    def test_partition_accounts_for_repeated_native_launches(self):
+        switch = 'test_codex_input_native.NativeCodexArchiveSwitch.test_switch'
+        inventory = [['first'] * 3, ['second'] * 2, [switch] * 2, ['last']]
+        self.assertEqual(workers.partition(inventory), [[2, 3], [0, 1]])
+
     def test_partition_keeps_whole_suite_order_and_duplicate_occurrences(self):
         inventory = [['duplicate.clear', 'first'], ['middle'], ['duplicate.clear'], ['tail']]
         assignments = workers.partition(inventory)
@@ -330,18 +335,23 @@ class NativeSuiteWorkers(unittest.TestCase):
         with patch.object(sys, 'path', [str(ROOT / 'tests'), *sys.path]):
             loader = unittest.TestLoader()
             inventory = [workers.case_ids(group) for group in loader.loadTestsFromNames(compat.AGENTS['codex']['suites'])]
+            inputs = workers.case_ids(loader.loadTestsFromName('test_codex_input_native'))
         self.assertEqual(loader.errors, [])
+        # A new class or inherited method must not silently disappear when
+        # the input module is scheduled as independent class fixtures.
+        self.assertEqual([name for group in inventory for name in group
+                          if name.startswith('test_codex_input_native.')], inputs)
+        input_groups = [group for group in inventory if group[0].startswith('test_codex_input_native.')]
+        self.assertGreater(len(input_groups), 1)
         original = collections.Counter(name for group in inventory for name in group)
         assignments = workers.partition(inventory, 3)
         actual = collections.Counter(name for indexes in assignments for index in indexes for name in inventory[index])
         self.assertEqual(actual, original)
         # The exact inventory grows as Codex native tests are added, so pin the
         # balancing property, not the total: each suite stays intact and the
-        # greedy partition leaves the busiest worker within one suite of the
-        # least loaded.
-        loads = [sum(len(inventory[index]) for index in indexes) for indexes in assignments]
-        self.assertEqual(sum(loads), sum(original.values()))
-        self.assertLessEqual(max(loads) - min(loads), max(len(group) for group in inventory))
+        # greedy partition balances estimated work including expensive launches.
+        loads = [sum(workers.suite_weight(inventory[index]) for index in indexes) for indexes in assignments]
+        self.assertLessEqual(max(loads) - min(loads), max(loads) // 10)
         for name in ('test_codex_input_native.NativeCodexStartup.test_resumed_and_restored_hook_review_blocks_input_until_the_person_answers',
                      'test_clear_input_native.NativeClearInputCodex.test_clear_input_discards_a_residue_and_codex_keeps_running'):
             self.assertEqual(actual[name], 1)

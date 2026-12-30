@@ -1121,8 +1121,11 @@ gets short private HOME/XDG/TMP/state/config paths before importing fixtures and
 cannot write shared source bytecode. The workers read same-byte, mode-0500 copies
 of the already reviewed CLI and Claude image; neither caller binary is chmodded.
 All workers must discover the same full ordered suite inventory before any
-runs. Whole original suite subtrees keep every occurrence, including imported
-duplicate Clear coverage. Qualification requires the exact assigned START/END
+runs. Linux schedules the independent Codex input classes separately and
+checks their ordered inventory against full module discovery. The scheduler
+uses fixed relative weights for slower fixtures. It never reads timing data
+from an earlier run. Whole named suites keep every occurrence, including
+imported duplicate Clear coverage. Qualification requires the exact assigned START/END
 orders, zero failures/errors/skips, agreeing result artifacts, and all direct
 worker exits. Per-worker raw logs and `default.workers.json` retain this proof;
 only the validated aggregate uses `ZERUS_NATIVE_RESULT`.
