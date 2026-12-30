@@ -114,17 +114,76 @@ impl PersonRequest {
 /// The person request of the session that runs this command, or why there is
 /// none.
 pub(crate) fn person_request() -> Result<PersonRequest, String> {
+    let record = requesting_session()?;
+    let config = crate::config::Config::load().map_err(|e| e.to_string())?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    proven(&config, &record, now_ms)
+}
+
+fn requesting_session() -> Result<Value, String> {
     if state::session_graph::hosted_agent_call() {
         return Err(format!(
             "a DeepSeek tool call holds no person request; {ASK}"
         ));
     }
-    let record = state::session_graph::caller_record().ok_or_else(|| {
-        format!("no live Zerus session of this computer runs this command; {ASK}")
-    })?;
-    let config = crate::config::Config::load().map_err(|e| e.to_string())?;
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    proven(&config, &record, now_ms)
+    state::session_graph::caller_record()
+        .ok_or_else(|| format!("no live Zerus session of this computer runs this command; {ASK}"))
+}
+
+/// This narrower proof can sign only the Windows setup request. A steer
+/// cannot construct a PersonRequest or supply a fresh one-use identity.
+#[cfg(all(unix, feature = "bundled-workflows"))]
+#[derive(PartialEq)]
+pub(crate) struct WindowsSetupRequest {
+    pub source: String,
+    pub request: String,
+    identity: Value,
+    pub clarified: bool,
+    pub expires_ms: i64,
+}
+
+#[cfg(all(unix, feature = "bundled-workflows"))]
+impl WindowsSetupRequest {
+    pub fn identity(&self) -> &Value {
+        &self.identity
+    }
+
+    pub fn current(config: &crate::config::Config) -> Result<Self, String> {
+        let record = requesting_session()?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let lifetime = crate::desktop::person_mark::TURN_MS;
+        if record.get(person_turn::FIELD).is_some() {
+            let proof = proven(config, &record, now)?;
+            return Ok(Self {
+                identity: proof.identity(),
+                source: proof.machine,
+                request: proof.request_id,
+                clarified: false,
+                expires_ms: proof.bound_at + lifetime,
+            });
+        }
+        let source = state::session_graph::caller_machine(config).map_err(str::to_owned)?;
+        let (request, latest, bound) = person_turn::setup::confirmed(config, &record, &source, now)
+            .ok_or_else(|| format!("this session has no Windows setup request now; {ASK}"))?;
+        Ok(Self {
+            identity: json!({"machine":source,"session":record["name"],"session_id":session_identity(&record),
+                "run_id":record["run_id"],"conversation_id":record["conversation_id"],
+                "request_id":request,"origin":"desktop","clarification_id":latest}),
+            source,
+            request,
+            clarified: true,
+            expires_ms: bound + lifetime,
+        })
+    }
+
+    pub fn recheck(&self, config: &crate::config::Config) -> Result<(), String> {
+        if self != &Self::current(config)? {
+            return Err(
+                "The Windows setup request changed. Review the current state again.".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// A saved binding's immutable identity: its launch ID, else its run ID.

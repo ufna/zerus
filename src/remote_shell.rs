@@ -303,14 +303,30 @@ fn encode<S: AsRef<str>>(shell: &Login, words: &[S]) -> Result<String> {
         return Err(Error::new(1, "A remote argument contains NUL"));
     }
     let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
-    let data = STANDARD.encode(serde_json::to_vec(&words).unwrap());
-    let script = include_str!("remote_shell/windows.ps1")
+    let template = match words.as_slice() {
+        ["--expect-machine", machine, "desktop", "windows-setup", verb @ ("inspect" | "accept"), "grant-background", "--json"] =>
+        {
+            // These are the only two substitutions in the fixed console command.
+            if !uuid::Uuid::parse_str(machine)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == *machine)
+            {
+                return Err(Error::new(1, "Invalid Windows first-grant destination"));
+            }
+            include_str!("remote_shell/first_grant.ps1")
+                .replace("__MACHINE__", machine)
+                .replace("__VERB__", verb)
+        }
+        _ => include_str!("remote_shell/windows.ps1").replace(
+            "__HGS_ARGUMENTS__",
+            &STANDARD.encode(serde_json::to_vec(&words).unwrap()),
+        ),
+    };
+    let script = template
         .lines()
         .map(str::trim)
         .filter(|line| !line.starts_with('#') && !line.is_empty())
         .collect::<Vec<_>>()
-        .join("\n")
-        .replace("__HGS_ARGUMENTS__", &data);
+        .join("\n");
     // UTF-8 keeps the fixed bootstrap below cmd's smaller command limit.
     // Only Base64 data reaches either login shell.
     let encoded = STANDARD.encode(script.as_bytes());
@@ -777,6 +793,58 @@ esac
         assert!(parse_probe(b"hgs-remote-v2|%OS%|%SystemRoot%|unknown|unknown").is_none());
         assert!(parse_probe(b"hgs-remote-v2|%OS%|%SystemRoot%|:OS|:SystemRoot\nhidden").is_none());
         assert!(encode(&Login::Posix, &["send"]).is_err());
+    }
+
+    #[test]
+    fn only_a_canonical_windows_first_grant_uses_the_console_client() {
+        let destination = "abc12345-1234-41ab-b123-123456789abc";
+        for shell in [
+            Login::Cmd(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into()),
+            Login::PowerShell(String::new()),
+        ] {
+            let script = |words: &[&str]| {
+                let command = encode(&shell, words).unwrap();
+                let inner = command
+                    .split("FromBase64String('")
+                    .nth(1)
+                    .unwrap()
+                    .split('\'')
+                    .next()
+                    .unwrap();
+                String::from_utf8(STANDARD.decode(inner).unwrap()).unwrap()
+            };
+            for verb in ["inspect", "accept"] {
+                let words = [
+                    "--expect-machine",
+                    destination,
+                    "desktop",
+                    "windows-setup",
+                    verb,
+                    "grant-background",
+                    "--json",
+                ];
+                let text = script(&words);
+                assert!(text.contains(&format!(r".\hgs.exe {}", words.join(" "))));
+                assert!(text.contains("Principal.RunLevel=0"));
+                assert!(text.contains("Principal.LogonType=3"));
+                assert!(text.contains("$task.RunEx($null,12,[int]$session,$who.Value)"));
+                assert!(text.contains("DeleteTask($name,0)"));
+                for bad in [
+                    "abc&dir",
+                    "00000000-0000-0000-0000-000000000000",
+                    &destination.to_uppercase(),
+                ] {
+                    let mut other = words;
+                    other[1] = bad;
+                    assert!(encode(&shell, &other).is_err());
+                }
+                for index in [0, 2, 3, 4, 5, 6] {
+                    let mut other = words;
+                    other[index] = "other";
+                    assert!(!script(&other).contains("Schedule.Service"));
+                }
+            }
+        }
     }
 
     #[test]

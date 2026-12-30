@@ -93,6 +93,46 @@ fn request(
     crate::swarm::remote_hgs_input(config, alias, &words, input)
 }
 
+// Each action has its own one-use reservation. Keep the first destination
+// separately so a clarification cannot redirect the remaining actions. A
+// direct request may still address several PCs, in which case it must stay
+// direct. The caller holds the same Root lock used by every signing writer.
+pub(super) fn bind_target(
+    dir: &Directory,
+    claim: &Claim,
+    scope: &Value,
+    clarified: bool,
+) -> Result<()> {
+    let id = digest(&(&claim.source, &claim.request))?;
+    let name = format!("target-{id}");
+    let multiple = format!("multiple-{id}");
+    let target = digest(&(&claim.target, &scope["sid"], &scope["configuration"]))?;
+    let exists = |name| {
+        dir.read_private_optional(name)
+            .map_err(anyhow::Error::msg)
+            .map(|file| file.is_some())
+    };
+    if exists(&multiple)? {
+        ensure!(
+            !clarified,
+            "A multi-computer setup needs a direct person request."
+        );
+    } else if !exists(&name)? {
+        dir.write_new_file(&name, target.as_bytes())
+            .map_err(anyhow::Error::msg)?
+            .sync_all()?;
+    } else if read_private(dir, &name, 64)? != target.as_bytes() {
+        ensure!(
+            !clarified,
+            "The original Windows setup destination changed."
+        );
+        dir.write_new_file(&multiple, b"multiple")
+            .map_err(anyhow::Error::msg)?
+            .sync_all()?;
+    }
+    dir.verify().map_err(anyhow::Error::msg)
+}
+
 pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<Value> {
     if let ["controller", "--machine", target, flags @ .., "--json"] = words {
         ensure!(
@@ -117,7 +157,7 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
         "Select a configured Windows peer and its exact machine UUID"
     );
     let proof = requested
-        .map(|_| crate::caller::person_request().map_err(anyhow::Error::msg))
+        .map(|_| crate::caller::WindowsSetupRequest::current(config).map_err(anyhow::Error::msg))
         .transpose()?;
     let preview = request(config, alias, machine, "inspect", name, &Value::Null)?;
     let review = scope_digest(machine, action, &preview["scope"])?;
@@ -136,9 +176,8 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
     ensure!(expected == review, "Windows setup changed since review");
     let dir = directory(config, false)?;
     let signing = signing_key(&dir, false)?;
-    let reference = proof.reference();
     let policy = Controller {
-        source: reference.machine.clone(),
+        source: proof.source.clone(),
         target: machine.into(),
         public_key: hex::encode(signing.verifying_key().as_bytes()),
         allow_start_service: preview["allow_start_service"] == true,
@@ -154,27 +193,25 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
     // it with the end of the source turn, never with either SSH exchange.
     let guard = crate::state::person_authority_until(Instant::now() + Duration::from_secs(2))
         .map_err(anyhow::Error::msg)?;
-    proof.recheck().map_err(anyhow::Error::msg)?;
+    proof.recheck(config).map_err(anyhow::Error::msg)?;
     let issued_ms = chrono::Utc::now().timestamp_millis();
-    let seconds = proof.summary(issued_ms)["expires_in_seconds"]
-        .as_i64()
-        .unwrap_or_default();
     let claim = Claim {
-        source: reference.machine,
+        source: proof.source.clone(),
         target: machine.into(),
         action,
         review: review.clone(),
-        request: reference.request_id,
-        identity_sha256: digest(&proof.identity())?,
+        request: proof.request.clone(),
+        identity_sha256: digest(proof.identity())?,
         issued_ms,
-        expires_ms: issued_ms + TTL_MS.min(seconds * 1000),
+        expires_ms: (issued_ms + TTL_MS).min(proof.expires_ms),
     };
     claim.validate(issued_ms)?;
+    bind_target(&dir, &claim, &preview["scope"], proof.clarified)?;
     claim.reserve(&dir, "sent")?;
     let signature = hex::encode(signing.sign(&claim.bytes()?).to_bytes());
     let request_id = claim.request.clone();
     let envelope = serde_json::to_value(Envelope { claim, signature })?;
-    proof.recheck().map_err(anyhow::Error::msg)?;
+    proof.recheck(config).map_err(anyhow::Error::msg)?;
     drop(guard);
     // No retry on a timeout or malformed response. Neither an acknowledgement
     // nor an unrelated request can be mistaken for this action's receipt.

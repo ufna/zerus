@@ -3654,9 +3654,7 @@ fn submit_core(
     // Preserve attachments after any possible input: the agent may read them later.
     let _ = attachments.map(tempfile::TempDir::keep);
     acceptance::bind_native_context(&mut record, &receipt);
-    // Any input from anyone ends the person turn; the person's own next
-    // message starts a new one at its own prompt (zerus-46l1q).
-    super::person_turn::end(&mut record);
+    super::person_turn::begin_input(&mut record, &receipt);
     let previous_codex_input = journal::codex_busy::previous_input(&record, &receipt);
     record["input_pending_at"] = json!(submitted_at);
     // Clear input reads this send's receipt to tell an input still in its proof
@@ -3905,9 +3903,13 @@ fn submit_core(
     }
     if let Some((witness, turn, enter_at, enter_clock)) = codex_append {
         // Codex's prompt hook takes Root before the in-turn user row appears.
-        // The submitted receipt is durable. The match only groups Activity.
+        // The submitted receipt is durable. Setup never reads the Activity match.
         drop(guard.take());
-        if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
+        if let Some((append_at, _observed_start)) = witness.append_after(&text, enter_at, enter_clock) {
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            if _observed_start {
+                person_turn::setup::finish(&record, &receipt, &turn, enter_at, append_at);
+            }
             let _ = journal::codex_busy::record_match(&record, &receipt, &turn, enter_at, append_at);
         }
     }

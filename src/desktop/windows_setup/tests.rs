@@ -8,6 +8,31 @@ const REQUEST: &str = "33333333-3333-4333-8333-333333333333";
 const NOW: i64 = 123456789;
 const INSTALL: Action = Action::InstallService;
 
+#[cfg(unix)]
+#[test]
+fn clarification_cannot_switch_setup_target_or_refresh_a_spent_slot() {
+    let (_root, dir, scope, envelope) = setup();
+    let mut claim = envelope.claim;
+    sender::bind_target(&dir, &claim, &scope, false).unwrap();
+    claim.reserve(&dir, "sent").unwrap();
+    claim.identity_sha256 = "b".repeat(64);
+    sender::bind_target(&dir, &claim, &scope, true).unwrap();
+    assert!(claim.reserve(&dir, "sent").is_err());
+    claim.action = Action::InstallNotifications;
+    sender::bind_target(&dir, &claim, &scope, true).unwrap();
+    claim.reserve(&dir, "sent").unwrap();
+    for field in ["sid", "configuration"] {
+        let mut changed = scope.clone();
+        changed[field] = json!("other");
+        assert!(sender::bind_target(&dir, &claim, &changed, true).is_err());
+    }
+    claim.target = uuid::Uuid::new_v4().to_string();
+    assert!(sender::bind_target(&dir, &claim, &scope, true).is_err());
+    sender::bind_target(&dir, &claim, &scope, false).unwrap();
+    claim.target = PC.into();
+    assert!(sender::bind_target(&dir, &claim, &scope, true).is_err());
+}
+
 fn setup() -> (tempfile::TempDir, Directory, Value, Envelope) {
     let root = crate::platform::user_tempdir();
     let dir = Directory::open(&root.path().canonicalize().unwrap())

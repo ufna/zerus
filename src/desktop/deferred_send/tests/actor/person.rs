@@ -14,6 +14,81 @@ fn submitted_only() -> Fixture {
     })
 }
 
+#[cfg(feature = "bundled-workflows")]
+#[test]
+fn windows_setup_rereads_both_desktop_admissions_and_their_exact_terminal_receipts() {
+    use crate::state::{person_turn::setup, session_graph, with_test_state_root};
+    use sha2::{Digest, Sha256};
+    let mut f = submitted_only();
+    let name = "codex/example/setup";
+    session_record(&f.config.state, name, "codex", RUN, CONVERSATION);
+    let mut record = json!({"agent":"codex","name":name,"run_id":RUN,"conversation_id":CONVERSATION,
+        "session_id":MACHINE,"launch_id":"launch","main_done":false,
+        "advisor_codex_turn":{"run_id":RUN,"conversation_id":CONVERSATION,"native_turn":"turn"}});
+    let target = session_graph::target_receipt_for_machine(&record, MACHINE).unwrap();
+    let mut admit = |body: &str, opening: bool| {
+        let intent = original_for(
+            &f.location.configuration,
+            &f.epoch,
+            name,
+            RUN,
+            CONVERSATION,
+            body,
+        );
+        assert!(f.admit(&intent).accepted);
+        f.until("submitted", |f| f.row(&intent).receipt.drained);
+        let id = &intent.plan.request_id;
+        let mark = person_mark::lookup(&f.config, id).unwrap();
+        let at = chrono::Utc::now().timestamp_millis();
+        let mut receipt = json!({"request_id":id,"name":name,"run_id":RUN,"conversation_id":CONVERSATION,
+            "submitted_at":at as f64 / 1000.0,"submitted_text":body,"digest":mark.input_sha256,
+            "status":"submitted","transport":"terminal","first_message":false,"graph_target":target});
+        if opening {
+            receipt["codex_terminal_turn_id"] = json!("turn");
+        }
+        write_receipt(&f.config.state, id, receipt.to_string().as_bytes());
+        record["input_pending_request"] = json!(id);
+        record["input_pending_at"] = receipt["submitted_at"].clone();
+        record["input_pending_digest"] = json!(mark.input_sha256);
+        record["input_pending_text_sha256"] = json!(hex::encode(Sha256::digest(body.as_bytes())));
+        (record.clone(), id.clone(), mark.at, at)
+    };
+    let (mut original, id, at, bound) = admit("Start the service", true);
+    let (_, latest, admitted, now) = admit("Include notifications", false);
+    original["turn"] = json!({"origin":"desktop","native_turn":"turn","run_id":RUN,"conversation_id":CONVERSATION,
+        "setup_session":"launch_id:launch","request_id":id,"admitted_at":at,"bound_at":bound});
+    record["input_seen_at"] = json!(now as f64 / 1000.0);
+    record["person_turn_spent"] = json!(latest);
+    record["codex_setup_clarification"] = json!({"request":latest,"opening":original,
+        "admitted_at":admitted,"hook_at":record["input_seen_at"],"append_at":record["input_seen_at"]});
+    f.runtime.request_stop();
+    f.until("stopped", |f| f.runtime.drained());
+    with_test_state_root(&f.config.state, || {
+        let proof = || setup::confirmed(&f.config, &record, MACHINE, now);
+        assert_eq!(proof(), Some((id.clone(), latest.clone(), bound)));
+        for request in [&id, &latest] {
+            let path = f
+                .config
+                .state
+                .join(format!("input_receipts/{request}.json"));
+            let bytes = std::fs::read(&path).unwrap();
+            let mut changed: Value = serde_json::from_slice(&bytes).unwrap();
+            changed["submitted_text"] = json!("another input");
+            write_receipt(&f.config.state, request, changed.to_string().as_bytes());
+            assert!(proof().is_none());
+            write_receipt(&f.config.state, request, &bytes);
+        }
+        f.store
+            .db
+            .execute(
+                "DELETE FROM desktop_person_marks WHERE request_id=?1",
+                [&id],
+            )
+            .unwrap();
+        assert!(proof().is_none());
+    });
+}
+
 #[test]
 fn a_person_admission_writes_one_mark_with_the_originals_exact_identities() {
     let mut f = submitted_only();

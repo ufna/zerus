@@ -1,5 +1,6 @@
 //! Observe the Codex rollout from the original Send boundary. A new turn has
-//! its own identity. An append to an existing turn only supports presentation.
+//! its own identity. An append cannot prove a new turn. Only the original
+//! held observer can also witness continuity of an already authorized turn.
 use super::{codex_header, codex_turn, stamp, text, timestamp};
 use crate::state::string;
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,7 @@ impl RolloutPosition {
             inode: self.inode,
             offset: self.offset,
             active_turn: None,
+            observed_start: false,
             prefix: None,
             awaiting_growth: None,
         })
@@ -169,6 +171,7 @@ pub(in crate::state::input) struct BeforeEnter {
     inode: u64,
     offset: u64,
     active_turn: Option<Value>,
+    observed_start: bool,
     prefix: Option<[u8; 32]>,
     // At most APPEND_LIMIT bytes, only while validating a racing append.
     awaiting_growth: Option<Vec<u8>>,
@@ -195,10 +198,11 @@ impl BeforeEnter {
         if stamp(&file)? != before {
             return None;
         }
-        let active_turn = (record["activity"] == "busy")
+        let (active_turn, observed_start) = (record["activity"] == "busy")
             .then(|| active_turn(&mut file, offset))
             .flatten()
-            .filter(|_| stamp(&file) == Some(before));
+            .filter(|_| stamp(&file) == Some(before))
+            .map_or((None, false), |(turn, started)| (Some(turn), started));
         Some(Self {
             file,
             path: path.into(),
@@ -206,6 +210,7 @@ impl BeforeEnter {
             inode,
             offset,
             active_turn,
+            observed_start,
             prefix: Some(captured),
             awaiting_growth: None,
         })
@@ -249,12 +254,17 @@ impl BeforeEnter {
         expected: &str,
         enter_at: f64,
         started: Instant,
-    ) -> Option<f64> {
+    ) -> Option<(f64, bool)> {
         let turn = self.active_turn.clone()?;
         let until = started + BUSY_OBSERVE_FOR;
-        self.observe(until, until, |row| {
+        let observed_start = std::cell::Cell::new(self.observed_start);
+        let at = self.observe(until, until, |row| {
+            if row["type"] == "wire.gap" {
+                observed_start.set(false);
+            }
             busy_prompt(row, &turn, enter_at, f64::INFINITY, |body| body == expected)
-        })
+        })?;
+        Some((at, observed_start.get()))
     }
 
     pub(in crate::state::input) fn turn_after(
@@ -396,13 +406,14 @@ fn busy_prompt(
     (at >= enter_at && at < until && body.is_some_and(expected)).then_some(Some(at))
 }
 
-fn active_turn(file: &mut File, end: u64) -> Option<Value> {
+fn active_turn(file: &mut File, end: u64) -> Option<(Value, bool)> {
     let start = end.saturating_sub(BUSY_TAIL);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut tail = Vec::new();
     file.take(end - start).read_to_end(&mut tail).ok()?;
     let mut turn = None;
     let mut boundary = false;
+    let mut observed_start = false;
     for (index, line) in tail.split_inclusive(|byte| *byte == b'\n').enumerate() {
         if start != 0 && index == 0 {
             continue;
@@ -411,11 +422,15 @@ fn active_turn(file: &mut File, end: u64) -> Option<Value> {
         if row["type"] == "gap" {
             return None;
         }
+        if row["type"] == "wire.gap" {
+            observed_start = false;
+        }
         let payload = &row["payload"];
         match (row["type"].as_str(), payload["type"].as_str()) {
             (Some("event_msg"), Some("task_started" | "turn_started")) => {
                 turn = codex_turn(payload);
                 boundary = true;
+                observed_start = true;
             }
             (Some("event_msg"), Some("task_complete" | "turn_complete" | "turn_aborted")) => {
                 turn = None;
@@ -431,7 +446,8 @@ fn active_turn(file: &mut File, end: u64) -> Option<Value> {
             _ => {}
         }
     }
-    turn
+    // The fallback turn from a context or usage row remains display-only.
+    turn.map(|turn| (turn, observed_start))
 }
 
 #[cfg(test)]
@@ -573,6 +589,39 @@ mod tests {
             first(row)
         });
         assert_eq!(changed, None);
+    }
+
+    #[test]
+    fn setup_continuity_needs_a_witnessed_start_and_no_intervening_gap() {
+        let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}});
+        let context = json!({"type":"turn_context","payload":{"turn_id":"turn"}});
+        let gap = json!({"type":"wire.gap"});
+        let prompt = json!({"type":"event_msg","timestamp":"2025-01-01T00:00:00Z",
+            "payload":{"type":"user_message","message":"more"}});
+        for (opening, before, after, trusted) in [
+            (&start, None, None, true),
+            (&context, None, None, false),
+            (&start, Some(&gap), None, false),
+            (&start, None, Some(&gap), false),
+        ] {
+            let mut rollout = tempfile::NamedTempFile::new().unwrap();
+            let header = json!({"type":"session_meta","payload":{"id":"conversation"}});
+            writeln!(rollout, "{header}\n{opening}").unwrap();
+            if let Some(row) = before {
+                writeln!(rollout, "{row}").unwrap();
+            }
+            let record = json!({"agent":"codex","activity":"busy",
+                "conversation_id":"conversation","transcript":rollout.path()});
+            let witness = BeforeEnter::capture(&record).unwrap();
+            if let Some(row) = after {
+                writeln!(rollout, "{row}").unwrap();
+            }
+            writeln!(rollout, "{prompt}").unwrap();
+            assert_eq!(
+                witness.append_after("more", 1_735_689_599.0, Instant::now()),
+                Some((1_735_689_600.0, trusted))
+            );
+        }
     }
 
     #[test]

@@ -1003,6 +1003,28 @@ mean the grant committed before the preference was saved. Check service
 ownership and Windows integration separately before continuing. Never
 repeat a first grant to repair the preference.
 
+### First grant from Windows OpenSSH
+
+The interactive service may be unable to inspect even the creation time
+of a same-user process from an elevated SSH login. For the two first-grant
+messages alone (`inspect` and `accept`), the Windows SSH transport runs the
+installed CLI as the signed-in user at normal privilege. The other actions
+keep their existing transport. Both computers still use the same signed
+setup protocol and the actor still verifies the actual client process,
+loaded CLI, installation and task. No process access rules change.
+
+The transport registers a temporary task with no trigger or retry, for
+the current user SID and an interactive logon only. The command accepts
+only a canonical destination UUID and one of the two verbs. Three local
+named pipes carry input and results. The task registration is removed
+before the request is written. Closing the connection cannot start another
+attempt. The only task that hosts the service is its existing logon task.
+If the interactive sign-in is unavailable or the exchange is interrupted,
+check ownership and the saved connection preference before deciding what
+remains to do. Never replay an unconfirmed grant.
+
+### First background selection
+
 For `enable-background`, review the running passive service and the current
 Service Grant from the authenticated app or the signed first grant.
 If ownership is missing, revoked or bound to a replaced app, use the Windows
