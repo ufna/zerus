@@ -137,8 +137,17 @@ Claude message updates contribute only increments for their request. Input
 excludes cache reads and writes. Reasoning is included in Output. A dash
 means unavailable. Partial coverage is always visible. The info panel shows
 the first and last retained observations, known reasoning coverage and the
-unassigned amount. A skipped line, large attachment, interrupted baseline,
-unsupported provider or missed hook can leave gaps.
+unassigned amount. A missed hook, unsupported provider, interrupted baseline
+or skipped line can leave gaps.
+
+For a recognized inline image that splits a native observation, the reader
+advances over the payload in bounded passes. A continuation stores only ranges
+and parser state alongside the existing source cursor. The next invocation
+reserves 16 KiB of the same 64 KiB budget to reassemble metadata from the
+verified file. Cursor updates, partial ranges and usage events commit together.
+A replaced file, an unknown oversized row, more than 16 KiB of retained
+metadata on a split row, or more than 40 MiB on the wire can still leave a
+gap. Large images can delay observations until later hooks.
 
 | Additional source | Token observation |
 | --- | --- |

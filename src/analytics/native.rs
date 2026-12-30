@@ -8,6 +8,7 @@ use super::{
     model::*,
     store::{is_rejected_metadata, Store},
 };
+use crate::state::transcript_media::{Projection, MAX_WIRE};
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -235,6 +236,44 @@ fn rows(record: &Value, row: &Value, hook: &str) -> Vec<Event> {
     events
 }
 
+// Keep only byte ranges between hooks. Reserve part of the next pass for
+// re-reading retained metadata from the same verified file, never the blob.
+const META_BYTES: usize = 16 << 10;
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct MediaRow {
+    start: u64,
+    projection: Projection,
+}
+
+impl MediaRow {
+    fn valid(&self, end: u64) -> bool {
+        end.checked_sub(self.start)
+            .is_some_and(|n| n <= MAX_WIRE as u64)
+            && self.projection.size_for(META_BYTES).is_some()
+            && self
+                .projection
+                .spans()
+                .iter()
+                .all(|r| r.start >= self.start && r.end <= end)
+    }
+
+    fn metadata(&self, file: &mut std::fs::File) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let mut previous = self.start;
+        for r in self.projection.spans() {
+            if previous < r.start {
+                bytes.push(b' ');
+            }
+            file.seek(SeekFrom::Start(r.start))?;
+            let start = bytes.len();
+            bytes.resize(start + (r.end - r.start) as usize, 0);
+            file.read_exact(&mut bytes[start..])?;
+            previous = r.end;
+        }
+        Ok(bytes)
+    }
+}
+
 fn read(db: &mut Store, record: &Value, hook: &Value) -> Result<()> {
     // Setup and metadata reads consume the same budget as event processing.
     let deadline = Instant::now() + Duration::from_millis(50);
@@ -334,19 +373,11 @@ fn read_with_budget(
     if offset == meta.len() {
         return db.commit();
     }
-    // If a previous bounded pass stopped inside an oversized line, skip its
-    // remainder. No unbounded allocation or repeated scan from its start.
+    // The fingerprint and boundary validation apply to continuations too.
     let mut detail =
         super::store::detail::Detail::begin(&db, record, &key, &fingerprint, continuous)?;
     if let Some(d) = &mut detail {
         d.start_after(inherited_before);
-        // Large inline attachments can otherwise strand the observer many
-        // hooks behind live work. Restart at the tail with a fresh baseline.
-        if meta.len().saturating_sub(offset) > 4 * BYTES {
-            offset = meta.len() - BYTES;
-            d.interrupt();
-            db.note_gap(Gap::Observation, now)?;
-        }
     }
     let mut boundary = true;
     if offset > 0 {
@@ -357,30 +388,82 @@ fn read_with_budget(
     }
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
-    (&mut file).take(BYTES).read_to_end(&mut bytes)?;
+    let mut media = if continuous && !boundary {
+        db.media_cursor(&key)?
+            .and_then(|b| serde_json::from_slice::<MediaRow>(&b).ok())
+            .filter(|m| m.valid(offset))
+    } else {
+        None
+    };
+    let limit = if media.is_some() {
+        BYTES - META_BYTES as u64
+    } else {
+        BYTES
+    };
+    (&mut file).take(limit).read_to_end(&mut bytes)?;
     'lines: for (count, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
         if count >= RECORDS || exhausted() {
             db.note_gap(Gap::Observation, now)?;
             break;
         }
-        if !line.ends_with(b"\n") {
-            if offset + (line.len() as u64) < meta.len() {
-                offset += line.len() as u64;
-                if let Some(d) = &mut detail {
-                    d.interrupt()
-                }
-                db.note_gap(Gap::Observation, now)?;
-            }
+        let wire = line.len() as u64;
+        let complete = line.ends_with(b"\n");
+        if !complete && (offset + wire >= meta.len() || count > 0) {
+            // Wait for LF or let the next pass inspect the full prefix.
             break;
         }
-        if !boundary {
-            offset += line.len() as u64;
+        let projected;
+        let line = if media.is_some() || (!complete && boundary) {
+            // Do not change the durable cursor until this line's events
+            // have committed. A deadline must replay the same continuation.
+            let mut next = media.clone().unwrap_or_else(|| MediaRow {
+                start: offset,
+                projection: Projection::default(),
+            });
+            match next
+                .projection
+                .observe(offset, line, complete, META_BYTES)
+                .filter(|n| *n > 0 && next.valid(offset + *n as u64))
+            {
+                Some(n) if !complete => {
+                    media = Some(next);
+                    offset += n as u64;
+                    break;
+                }
+                Some(_) => {
+                    projected = next.metadata(&mut file)?;
+                    &projected[..]
+                }
+                None => {
+                    media = None;
+                    offset += wire;
+                    db.note_gap(Gap::Observation, now)?;
+                    if let Some(d) = &mut detail {
+                        d.interrupt();
+                        if meta.len().saturating_sub(offset) > 4 * BYTES {
+                            offset = meta.len() - BYTES;
+                            break;
+                        }
+                    }
+                    boundary = true;
+                    continue;
+                }
+            }
+        } else if !boundary {
+            offset += wire;
             boundary = true;
             db.note_gap(Gap::Observation, now)?;
+            if let Some(d) = &mut detail {
+                d.interrupt();
+            }
             continue;
-        }
+        } else {
+            line
+        };
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
-            offset += line.len() as u64;
+            media = None;
+            boundary = true;
+            offset += wire;
             if let Some(d) = &mut detail {
                 d.interrupt()
             }
@@ -407,12 +490,17 @@ fn read_with_budget(
                 Err(error) => return Err(error),
             }
         }
-        offset += line.len() as u64;
+        media = None;
+        boundary = true;
+        offset += wire;
     }
     if let Some(d) = detail {
         d.save(&db, now)?;
     }
     db.save_cursor(&key, &fingerprint, offset, now)?;
+    if let Some(m) = media {
+        db.save_media_cursor(&key, &serde_json::to_vec(&m)?)?;
+    }
     db.commit()
 }
 
@@ -971,6 +1059,55 @@ mod tests {
         assert_ne!(on["salt"], cleared["salt"]);
         assert_eq!(read_page()["rows"], json!([]));
         assert_eq!(total(&db, "input_tokens"), 1030);
+    }
+
+    #[test]
+    fn split_media_preserves_the_usage_baseline_and_stores_only_ranges() {
+        use super::super::store::detail::handle;
+        let (dir, mut db, record, at) = fixture();
+        let run = |q| handle(dir.path(), q, at - 1).unwrap();
+        let before = run(json!({"action":"status"}));
+        run(
+            json!({"action":"configure","epoch":before["epoch"],"days":14,"mib":16,"enabled":true,"confirm":true}),
+        );
+        append(&record, &usage(at, 10));
+        drain(&mut db, &record);
+        let path = dir.path().join("analytics/analytics.sqlite3");
+        let storage = rusqlite::Connection::open(&path).unwrap();
+        storage.execute("DELETE FROM gaps", []).unwrap();
+        append(
+            &record,
+            &json!({"type":"response_item","payload":{"type":"message","content":[
+            {"type":"input_text","text":"PRIVATE_SENTINEL"},
+            {"type":"input_image","image_url":format!("data:image/png;base64,{}", "B".repeat(512<<10))}]}}),
+        );
+        append(&record, &usage(at + 1, 25));
+        read_with_budget(&mut db, &record, &json!({}), || false).unwrap();
+        let partial: Vec<u8> = storage
+            .query_row("SELECT spans FROM native_media", [], |r| r.get(0))
+            .unwrap();
+        assert!(partial.len() < 256 && !String::from_utf8_lossy(&partial).contains("PRIVATE"));
+        drain(&mut db, &record);
+        assert_eq!(
+            storage
+                .query_row("SELECT count(*) FROM native_media", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            storage
+                .query_row(
+                    "SELECT count(*) FROM gaps WHERE code=?",
+                    [Gap::Observation.name()],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(total(&db, "input_tokens"), 15);
+        let res = run(json!({"action":"read","from":at-200,"until":at+500}));
+        assert_eq!(res["rows"].as_array().unwrap().len(), 1);
     }
 
     #[test]

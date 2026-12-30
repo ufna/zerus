@@ -731,6 +731,16 @@ impl Migration {
                         // permission to replay. Publish a change so history
                         // consumers revisit an already imported original too.
                         self.catalog.error(walk.source, &filename, reason)?;
+                        if reason == "missing" {
+                            if let Some(old) = self.catalog.cached_row(walk.source, &id)? {
+                                history_errors::missing(
+                                    &self.catalog.db,
+                                    walk.source,
+                                    &filename,
+                                    &old,
+                                )?;
+                            }
+                        }
                         let stamp = format!("gap:{reason}");
                         let previous: String = sql(self.catalog.db.query_row(
                             "SELECT stamp FROM receipt_rows WHERE source=? AND request=?",

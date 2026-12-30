@@ -7656,6 +7656,15 @@ on stdin. Omit `attachments` to keep description files while editing, or pass an
 empty array to remove them. Listings contain file metadata and omit history;
 `get` includes the retained bytes.
 
+Inside a task, new attachments use a versioned manifest and a task-local
+binary map keyed by SHA-256. Descriptions and history entries retain file
+order, names, MIME types and references. Reusing the same bytes from the
+local document sends only the new reference. Offline replicas carry the
+objects with the task. The cumulative limit still counts each attachment.
+Old inline entries stay readable and no background rewrite is required.
+Removing a reference does not erase immutable replica history. Older clients
+that cannot read the new storage schema must update before editing that task.
+
 Choose **New task** on the desktop Tasks board. Enter a title and optional
 description, attach or paste files and choose To do or Backlog. New tasks
 default to **Unassigned**. Choose the session marked **Activity** or another

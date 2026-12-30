@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 mod admission;
 mod advisor;
+mod history_errors;
 mod migration;
 mod pin;
 mod point;
@@ -681,6 +682,9 @@ impl Catalog {
                 ))?;
             }
         }
+        if create {
+            history_errors::install(&db)?;
+        }
         if let Some(transaction) = upgrade.take() {
             sql(transaction.commit())?;
         }
@@ -770,7 +774,8 @@ impl Catalog {
             if (!promoted && prior.fingerprint != binding.fingerprint)
                 || (!prior.conversation.is_empty() && prior.conversation != binding.conversation)
             {
-                return self.error(source, filename, "binding_changed");
+                self.error(source, filename, "binding_changed")?;
+                return history_errors::attribute(&self.db, source, filename, &prior, &binding);
             }
             // An unchanged original can have corrupted cached projection fields.
             // Restore those too; preserve the immutable fingerprint and the
@@ -1642,7 +1647,14 @@ impl Catalog {
             && current_directory
                 .as_ref()
                 .is_ok_and(|value| *value == stamp);
-        let coverage = if ready && errors == 0 {
+        // This narrows public-history file coverage only. Delivery proofs,
+        // inspection and question routing still require the original evidence.
+        let unrelated = ready
+            && errors > 0
+            && files
+            && scope.source != Source::Question
+            && history_errors::unrelated(&self.db, scope, errors)?;
+        let coverage = if ready && (errors == 0 || unrelated) {
             Coverage::Complete
         } else if ready || (indexed > 0 && stamp == "absent") {
             // Ready with errors, or an indexed source whose directory is gone.

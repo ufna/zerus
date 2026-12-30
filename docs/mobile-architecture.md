@@ -974,15 +974,25 @@ its partial oldest data must not replace the recent conversation already shown.
 
 Provider indexing normally shares a two MiB byte budget per call and reads at
 most 512 JSONL rows per provider file.
-When that byte window cannot finish one row, the reader may finish that row up
-to a 16 MiB cap, then exhausts the call's remaining byte budget. Large tool
-results are parsed and excluded from public history; large public messages keep
-an explicitly truncated display projection. Malformed rows and rows beyond the
-cap still prevent complete read evidence. Existing indexes blocked by the older
-two MiB row limit replay their provider source in bounded reads after checking
+If the byte window cannot finish its first row, the reader may finish that
+row in blocks and exhaust the call's remaining budget. The maximum is 40 MiB
+on the wire, including inline attachments, and 16 MiB after removing media.
+The shared reader keeps physical offsets for search, Activity, public history
+and Codex recovery. Only text and explicit image names enter public messages.
+Large tool results stay private. Large public messages keep an explicitly
+truncated display projection. Malformed rows and rows beyond either cap
+still prevent complete read evidence. Existing indexes blocked by an older
+row limit replay their provider source in bounded reads after checking
 its old identity and checkpoint. A private-only repair preserves existing public
 IDs, cursors and incoming sequences. Recovered incoming rows that change the
 canonical order use the normal epoch reset; rewritten sources also reset it.
+
+The history reader distinguishes native coverage from receipt coverage.
+A missing indexed original affects its known scope. A proven conflict affects
+both the previously indexed scope and the replacement. Unknown errors or an
+incomplete catalog still prevent a clean frontier. Scoping applies only to
+history and never grants authority for delivery, a retry or a question answer.
+A clean receipt pass can repair a previous gap without sending anything.
 
 Stop hooks may contain only the first 1,200 Unicode characters of a reply plus
 an ellipsis. Cross-source reconciliation recognizes that native clipping shape

@@ -184,6 +184,20 @@ class PublicHistoryContract(unittest.TestCase):
             for recent, paged in zip(activity[:2], history["events"][:2]):
                 self.assertIn(recent["original_id"], paged["original_ids"])
 
+    def test_split_image_in_a_codex_parent_keeps_both_text_parts_and_the_cut(self):
+        parent = str(uuid.uuid4())
+        media = {"type": "input_image", "image_url": "data:image/png;base64," + "A" * (9 << 20)}
+        row = dict(type="response_item", timestamp=1_700_000_001, payload=dict(
+            type="message", role="user", id="parent-media", content=[
+                dict(type="input_text", text="before"), media, dict(type="input_text", text="after")]))
+        source, cut = self.paginated_rollout(parent, [row])
+        with source.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(self.message(2, text="Outside")) + "\n")
+        child, _ = self.paginated_rollout(self.conversation, [self.message(3, text="Child")], cut)
+        self.write_binding(transcript=str(child), fork_parent_id=parent, created=1_700_000_003)
+        for rows in (self.inspect_activity()["provider_messages"], self.complete()["events"]):
+            self.assertEqual([item["detail"] for item in rows], ["before\nafter", "Child"])
+
     def test_paginated_codex_fork_finds_copied_parent_before_native_indexing(self):
         thread = str(uuid.uuid4())
         _, cut = self.paginated_rollout(thread, [self.message(0)])
@@ -648,6 +662,93 @@ class PublicHistoryContract(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('gap','oversized_source_line')")
             db.execute("DELETE FROM meta WHERE key='source_reader_version'")
+
+    def image_history(self, agent):
+        encoded = "PicturePayloadMarker" + "A" * (9 << 20)
+        if agent == "claude":
+            self.name = "claude/history-fixture/mobile"
+            self.transcript = self.root / f"{self.conversation}.jsonl"
+            self.write_binding(agent=agent, name=self.name, transcript=str(self.transcript))
+            def row(i, role, content):
+                return dict(type=role, timestamp=1_700_000_000 + i, sessionId=self.conversation,
+                            uuid=str(uuid.uuid4()), message=dict(role=role, content=content))
+            media = dict(type="image", source=dict(type="base64", media_type="image/png", data=encoded))
+            parts = [dict(type="text", text="beforeimage"), media, dict(type="text", text="middle"),
+                     media, dict(type="text", text="afterimage")]
+            with self.transcript.open("w") as stream:
+                for item in [row(0, "assistant", "start"), row(1, "user", parts), row(2, "assistant", "end")]:
+                    stream.write(json.dumps(item) + "\n")
+            self.transcript.chmod(0o600)
+        else:
+            media = dict(type="input_image", image_url="data:image/png;base64," + encoded)
+            parts = [dict(type="input_text", text="beforeimage"), media, dict(type="input_text", text="middle"),
+                     media, dict(type="input_text", text="afterimage")]
+            row = dict(type="response_item", timestamp=1_700_000_001,
+                       payload=dict(type="message", role="user", id="with-media", content=parts))
+            self.write_source([self.message(0), row, self.message(2)])
+        for _ in range(2):
+            activity = self.inspect_activity()
+            history = self.complete()
+            self.assertEqual(history["head"]["total_incoming"], 2)
+            for view in (activity["user_message_bodies"], history["events"]):
+                details = [entry["detail"] for entry in view]
+                self.assertIn("beforeimage\nmiddle\nafterimage", details)
+                self.assertNotIn("PicturePayloadMarker", json.dumps(view))
+        self.legacy_oversized_gap()
+        repaired = self.complete()
+        self.assertEqual(repaired["history_epoch"], history["history_epoch"])
+        self.assertEqual(repaired["events"], history["events"])
+
+    def test_codex_two_images_cross_activity_pages_and_history_limits(self):
+        self.image_history("codex")
+
+    def test_claude_two_images_cross_activity_pages_and_history_limits(self):
+        self.image_history("claude")
+
+    def test_inline_image_is_not_republished_from_legacy_hook_text(self):
+        message = "left data:image/png;base64,PicturePayloadMarker" + ("A" * 280) + " right"
+        self.journal([dict(type="UserPromptSubmit", at=1_700_000_000, run_id=self.run,
+                           detail=message, message_text=message, message_text_truncated=False)])
+        for view in (self.inspect_activity(), self.complete()["events"]):
+            body = json.dumps(view)
+            self.assertIn("left", body)
+            self.assertIn("right", body)
+            self.assertNotIn("PicturePayloadMarker", body)
+        index = next((self.state / "public_history").glob("*.sqlite3"))
+        with closing(sqlite3.connect(index)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages WHERE instr(body,'PicturePayloadMarker')").fetchone()[0], 0)
+
+    def test_foreign_text_receipt_conflict_and_recovery_do_not_poison_incoming(self):
+        self.write_source([self.message(0)])
+        path = self.receipt(str(uuid.uuid4()), conversation=str(uuid.uuid4()), attachments=False)
+        original = json.loads(path.read_text())
+        original.update(name="codex/fixture/another", run_id=str(uuid.uuid4()))
+        path.write_text(json.dumps(original))
+        self.receipt_worker()
+        before = self.complete()
+        index = next((self.state / "public_history").glob("*.sqlite3"))
+        with closing(sqlite3.connect(index)) as db, db:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('gap','receipt_source_gap')")
+        for changed, expected in [(dict(original, digest="foreign"), 1),
+                                  (dict(original, conversation_id=self.conversation), 1),
+                                  (original, 0)]:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(changed))
+            tmp.chmod(0o600)
+            tmp.replace(path)
+            self.receipt_worker()
+            with closing(sqlite3.connect(self.state / "delivery-receipts-v1.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT errors FROM receipt_sources WHERE source='terminal'").fetchone()[0], expected)
+            if changed["conversation_id"] == self.conversation:
+                self.assert_receipt_gap(self.history(), before["history_epoch"])
+            else:
+                after = self.complete()
+                self.assertEqual(after["head"], before["head"])
+                self.assertEqual(after["events"], before["events"])
+
+        path.unlink()
+        self.receipt_worker()
+        self.assertEqual(self.complete()["head"], before["head"])
 
     def test_large_private_tool_rows_do_not_block_latest_or_read_sequence(self):
         self.write_source([self.message(0), self.large_tool_output(), self.message(1)])

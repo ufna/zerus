@@ -272,6 +272,9 @@ impl TaskDoc {
             .insert("cutover", serde_json::to_string(&seal)?)?;
         self.meta().insert("schema", SCHEMA)?;
         self.doc.commit();
+        // Keep the historical two-operation seal byte-exact. Restore any
+        // storage guard in its own causally later change before publication.
+        self.repair_schema()?;
         Ok(seal)
     }
 }

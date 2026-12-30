@@ -126,15 +126,29 @@ impl Window {
             return;
         };
         let mut text = String::new();
+        let mut separated = false;
         for part in parts {
             if part["type"] != kind {
+                // A text-only checkpoint may omit media, never reinterpret
+                // unknown blocks, dependent tool results or private content.
+                if matches!(
+                    string(part, "type"),
+                    "input_image" | "image" | "image_url" | "local_image"
+                ) {
+                    separated = true;
+                    continue;
+                }
                 return;
             }
             let Some(value) = part["text"].as_str() else {
                 self.repair = true;
                 return;
             };
-            text.push_str(value);
+            if separated && !text.is_empty() && !text.ends_with('\n') && !value.starts_with('\n') {
+                text.push('\n');
+            }
+            separated = false;
+            text.push_str(&transcript_media::text(value));
         }
         if text.trim().is_empty() || text.len() > TEXT_LIMIT {
             return;
@@ -274,7 +288,33 @@ pub(super) fn check(
             return Err(INVALID.into());
         }
         remaining -= bytes.len();
-        chunks.push((bytes, foreign, start != 0));
+        // The beginning of the bounded tail may be in the middle of
+        // a single large user image. Reconstruct only that record, only
+        // if its projection fits the space previously occupied by its tail.
+        let mut clipped = start != 0;
+        if clipped {
+            let fragment = bytes.iter().position(|b| *b == b'\n').ok_or(INVALID)? + 1;
+            let min = (start + fragment as u64).saturating_sub(transcript_media::MAX_WIRE as u64);
+            let begin = transcript_media::line_start(file, start, min, || {
+                budget.check().map_err(std::io::Error::other)
+            })
+            .map_err(|_| INVALID)?;
+            if let Some(begin) = begin {
+                file.seek(SeekFrom::Start(begin)).map_err(|_| INVALID)?;
+                let mut reader =
+                    std::io::BufReader::new(file.take(start + fragment as u64 - begin));
+                let row =
+                    transcript_media::read_row(&mut reader, fragment, transcript_media::MAX_WIRE)
+                        .map_err(|_| INVALID)?;
+                if let Some(line) = row.body.filter(|_| {
+                    row.complete && row.wire == (start + fragment as u64 - begin) as usize
+                }) {
+                    bytes.splice(..fragment, line);
+                    clipped = false;
+                }
+            }
+        }
+        chunks.push((bytes, foreign, clipped));
         if start != 0 {
             window.partial = true;
             break;
@@ -288,6 +328,15 @@ pub(super) fn check(
         for line in rows.filter(|line| !line.is_empty()) {
             // A malformed old row can be superseded by a complete checkpoint.
             // Never guess a new ordinal after an unreadable final record.
+            let reduced;
+            let line = if line.len() > (128 << 10) {
+                let mut row = transcript_media::Row::default();
+                row.feed(line, true, WINDOW);
+                reduced = row.finish().ok_or(INVALID)?.0;
+                &reduced[..]
+            } else {
+                line
+            };
             last = serde_json::from_slice(line).unwrap_or(Value::Null);
             if !last.is_object() {
                 window.repair = true;
@@ -334,6 +383,19 @@ mod tests {
     fn checkpoint(path: &Path) -> Value {
         let data = fs::read_to_string(path).unwrap();
         serde_json::from_str(data.lines().next_back().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn mixed_message_checkpoint_preserves_text_but_never_replays_image_data() {
+        let mut w = Window::default();
+        w.message(&json!({"role":"user","content":[
+            {"type":"input_text","text":"before"},
+            {"type":"input_image","image_url":"data:image/png;base64,private"},
+            {"type":"input_text","text":"after"}
+        ]}));
+        assert_eq!(w.messages[0].1, message("before\nafter"));
+        w.message(&json!({"role":"user","content":[{"type":"input_text","text":"bad"},{"type":"tool_result"}]}));
+        assert_eq!(w.messages.len(), 1);
     }
 
     #[test]

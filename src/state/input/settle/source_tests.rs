@@ -94,7 +94,8 @@ fn source_probe() {
         "unknown read must not advance the cursor"
     );
     assert_eq!(transcript.read, 0);
-    assert!(transcript.partial.is_empty());
+    assert_eq!(transcript.partial_wire, 0);
+    assert!(transcript.partial.pending().is_empty());
     if kind != "fifo" {
         assert_eq!(
             fs::read_to_string(path.with_extension("kept")).unwrap(),
