@@ -153,7 +153,7 @@ mod tests {
         for change in [
             "CREATE TRIGGER unexpected AFTER UPDATE ON service BEGIN UPDATE desktop_task_message_budget SET active=1; END",
             "CREATE TABLE desktop_task_control_slots(active)",
-            "INSERT INTO desktop_question_routes VALUES(printf('%064d',0),printf('%036d',0),printf('%036d',0),printf('%036d',0),'item',0,'reserved','')",
+            "INSERT INTO desktop_question_routes(key,request_id,child_session_id,parent_session_id,question_id,created,state,code) VALUES(printf('%064d',0),printf('%036d',0),printf('%036d',0),printf('%036d',0),'item',0,'reserved','')",
             "UPDATE desktop_writer SET revoked=0",
             "UPDATE desktop_ownership SET state='draining'",
             "INSERT INTO desktop_ownership_requests VALUES('pending',1,'','','',0)",
