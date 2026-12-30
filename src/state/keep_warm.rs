@@ -156,7 +156,7 @@ fn persist(path: &Path, store: &Store) -> Result<()> {
     if serialized.len() as u64 >= MAX_FILE {
         return Err("keep-warm settings exceed limits".into());
     }
-    atomic(path, &format!("{serialized}\n"))
+    atomic_session_metadata(path, &format!("{serialized}\n"))
 }
 
 /// The store, or None when it is unreadable: unknown, never a default "off".

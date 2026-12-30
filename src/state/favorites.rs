@@ -148,7 +148,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             if data.len() as u64 >= MAX_BYTES {
                 return Err("favorites exceed limits".into());
             }
-            atomic(&root().join("favorites.json"), &data)?;
+            atomic_session_metadata(&root().join("favorites.json"), &data)?;
         }
         println!("{reply}");
         Ok(i32::from(reply["ok"] != true))

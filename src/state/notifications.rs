@@ -477,7 +477,7 @@ fn persist(path: &Path, store: &Store) -> Result<()> {
     if serialized.len() as u64 >= MAX_FILE {
         return Err("notification preference file exceeds limits".into());
     }
-    atomic(path, &format!("{serialized}\n"))
+    atomic_session_metadata(path, &format!("{serialized}\n"))
 }
 
 pub(super) fn dispatch(args: &[String]) -> Result<i32> {
@@ -974,7 +974,11 @@ mod tests {
 
     #[test]
     fn separate_preference_file_roundtrips_and_preserves_binding_read_marks_and_journal() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::platform::user_tempdir();
+        #[cfg(windows)]
+        let _held = repositories::directory::Directory::open(
+            &crate::platform::canonical(directory.path()).unwrap(),
+        ).unwrap();
         let paths: Vec<_> = [
             "binding.json",
             "read-marks.json",

@@ -363,7 +363,7 @@ impl RenameGuard {
             return Ok(());
         };
         map.insert(new.to_owned(), marks);
-        atomic(
+        atomic_session_metadata(
             &self.path,
             &format!("{}\n", json!({"version": 1, "sessions": self.sessions})),
         )
@@ -573,7 +573,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         insert_with_owners(&mut sessions, &owner, &request.conversation, next.clone(), || {
             records().map(|records| records.iter().map(|record| journal::journal_name(record).to_owned()).collect())
         }, |key| dsh::exists(key) || opencode::exists(key))?;
-        atomic(&path(), &format!("{}\n", json!({"version": 1, "sessions": sessions})))?;
+        atomic_session_metadata(&path(), &format!("{}\n", json!({"version": 1, "sessions": sessions})))?;
     }
     println!("{}", json!({"ok": true, "applied": {"reply_id": reply, "attention_signature": attention}, "read": next}));
     Ok(0)
@@ -655,9 +655,29 @@ mod tests {
         assert_eq!(sessions, before);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn read_marks_publish_and_transfer_while_a_descendant_pins_the_state_root() {
+        let dir = crate::platform::user_tempdir();
+        let root = crate::platform::canonical(dir.path()).unwrap();
+        let child = root.join("desktop");
+        fs::create_dir(&child).unwrap();
+        let held = repositories::directory::Directory::open(&child).unwrap();
+        let path = root.join("read-marks.json");
+        let original = json!({"version":1,"sessions":{"owner":{"conversation":{"reply_id":"one","at":1.0}}}});
+        atomic_session_metadata(&path, &original.to_string()).unwrap();
+        let mut reader = fs::File::open(&path).unwrap();
+        RenameGuard::at(&path).unwrap().transfer("owner", "renamed").unwrap();
+        assert_eq!(load_writable(&path).unwrap()["renamed"], original["sessions"]["owner"]);
+        let mut previous = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut previous).unwrap();
+        assert_eq!(previous, original.to_string());
+        held.verify().unwrap();
+    }
+
     #[test]
     fn writable_storage_preserves_legacy_marks_and_refuses_unreadable_state() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::user_tempdir();
         let path = dir.path().join("read-marks.json");
         assert_eq!(load_writable(&path).unwrap(), json!({}));
         let legacy = json!({"version":1,"sessions":{"owner":{"conversation":{"reply_id":"one","at":1.0}}}});
