@@ -68,7 +68,9 @@ async function run() {
     const scattered = import.meta.env.VITE_BENCH_SCATTER === "1";
     const emptyHost = import.meta.env.VITE_BENCH_EMPTY_HOST === "1";
     if (emptyHost) initial.computers.push({ computer: "empty", status: "live", attempt: 0 });
-    const order = rows.map((_, i) => i);
+    const rankGap = import.meta.env.VITE_BENCH_RANK_GAP === "1";
+    const indices = rows.map((_, i) => i);
+    const order = rankGap ? indices.slice(0, 128).concat(indices.slice(paged / 2), indices.slice(128, paged / 2)) : indices;
     const lookahead = Number(import.meta.env.VITE_BENCH_LOOKAHEAD ?? 0);
     if (lookahead) {
       if (!Number.isInteger(lookahead) || lookahead < 128 || lookahead > 8192) throw new Error("Unsupported grouping window");
@@ -118,6 +120,15 @@ async function run() {
     await frame();
     const shownMs = performance.now() - started;
     check(panel, paged);
+    if (rankGap) {
+      let n = 0;
+      for (const card of listRows()) if (card.type === "card") {
+        const index = Math.floor(n / (paged / projects)) + (n % (paged / projects)) * projects;
+        if (card.id !== "\nrun:" + index) throw new Error(`Rank mismatch at ${n}`);
+        n++;
+      }
+      if (n !== paged) throw new Error("Missing cards after filling the rank gap");
+    }
     setSelectedKey("\nrun:0");
     if (import.meta.env.VITE_BENCH_GIT === "1") {
       const key = "/fixture/checkout", first = row(0);
@@ -152,7 +163,7 @@ async function run() {
     await settle();
     check(panel, paged);
     return { harness: "Mounted session list, synthetic upsert pages", platform: {}, size: paged, projects,
-      pageSize: adaptive ? "adaptive" : pageSize, scattered, lookahead, live, emptyHost, viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
+      pageSize: adaptive ? "adaptive" : pageSize, scattered, rankGap, lookahead, live, emptyHost, viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
   }
   const { initial, row } = projectListFixture(size, projects, mixed);
   if (mixed) {

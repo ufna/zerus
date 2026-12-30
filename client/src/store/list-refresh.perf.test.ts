@@ -419,6 +419,20 @@ it("skips rebuilding unfiltered chooser maps on status bursts but recounts chang
   }
 });
 
+it("keeps arrival order for tied, interleaved ranks through repeated gap fills", () => {
+  const all = Array.from({ length: 2053 }, (_, i) => ({ id: i, rank: (i * 331) % 97 }));
+  for (const size of [1, 17, 128, 513]) {
+    let rows: typeof all = [];
+    for (let from = 0; from < all.length; from += size) {
+      const page = all.slice(from, from + size).sort((a, b) => a.rank - b.rank);
+      rows = mergeRankedPage(rows, page, row => row.rank);
+    }
+    const expected = all.slice().sort((a, b) => a.rank - b.rank);
+    expect(rows.length).toBe(expected.length);
+    expect(rows.every((row, i) => row === expected[i])).toBe(true);
+  }
+});
+
 it("merges ranked pages stably without reading ranks across a loaded prefix", () => {
   const old = Array.from({ length: 10_000 }, (_, i) => ({ rank: i, id: i }));
   const page = (ranks: number[]) => ranks.map((rank, i) => ({ rank, id: 10_000 + i }));
@@ -434,6 +448,45 @@ it("merges ranked pages stably without reading ranks across a loaded prefix", ()
   expect(joined.at(-1)).toBe(old.at(-1));
   expect(joined.at(-2)).toBe(added.at(-1));
   expect(reads).toBeLessThan(270);
+  reads = 0;
+  const early = page([1, 1, 1.5, 2]);
+  const shifted = mergeRankedPage(old, early, row => { reads++; return row.rank; });
+  expect(shifted.slice(1, 7)).toEqual([old[1], early[0], early[1], early[2], old[2], early[3]]);
+  expect(shifted.at(-1)).toBe(old.at(-1));
+  expect(reads).toBeLessThan(60);
+});
+
+it("keeps unchanged card blocks across rank gaps, without retaining removed or reordered members", () => {
+  setStateFilter("all");
+  setProjectFilter([]);
+  setSelectedKey(undefined);
+  const { initial, row } = projectListFixture(2048, 1);
+  apply(initial);
+  const key = (i: number) => "\nrun:" + i;
+  const card = (i: number) => listRows().find(r => r.id === key(i));
+  const middle = card(600), last = card(2020);
+  expect(middle?.type).toBe("card");
+  expect(last?.type).toBe("card");
+  const insert = [32, 1024].map((at, i) => ({
+    ...initial.groups[at], key: "run:" + (2048 + i), rank: initial.groups[at].rank - 1,
+  }));
+  apply({ upserts: [row(2048), row(2049)], groups: insert });
+  expect(card(600) === middle).toBe(true);
+  expect(card(2020) === last).toBe(true);
+  expect(filterCounts().all).toBe(2050);
+  apply({ upserts: [row(600, true)] });
+  expect(shownSummary().working).toBe(1);
+  expect(card(600) === middle).toBe(true);
+  apply({ removes: [{ computer: "", key: "run:2048" }], groups: [
+    { ...initial.groups[601], rank: initial.groups[600].rank - 1 },
+  ] });
+  expect(card(2048)).toBeUndefined();
+  expect(card(2020) === last).toBe(true);
+  const expected = groupMembers(catalog.order, catalog.rows, groups, defaultProject());
+  expect(listRows().filter(r => r.type === "card").map(r => r.id))
+    .toEqual(expected.get("p0")!.map(s => s.key));
+  expect(filterCounts().all).toBe(2049);
+  expect(shownSummary().working).toBe(1);
 });
 
 it("extends only affected projects and keeps stable ranks and task order across coalesced pages", () => {

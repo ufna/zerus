@@ -144,6 +144,11 @@ instead of a fixed page size. `samples.pageRows` counts newly admitted rows.
 With `VITE_BENCH_LOOKAHEAD=8192`, keep the first 128 scattered rows, then
 group successive windows of keys by project. This models the order of a
 resident replay and excludes native sorting, serialization and IPC.
+Set `VITE_BENCH_RANK_GAP=1` to queue the upper half of the saved ranks
+after the first 128 rows, then fill the skipped interval. This happens
+before the chosen project ordering. The benchmark checks the final rank
+of every card. Use two projects and `VITE_BENCH_LIVE=1` to check a visible
+status while inserting pages ahead of a long displayed suffix.
 With `VITE_BENCH_GIT=1` the completed list receives 1,000 Git updates,
 one per animation callback. Every frame must show the expected file count
 and retain the original incoming-commits node and verified colors.
