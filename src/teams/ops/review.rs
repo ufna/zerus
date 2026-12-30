@@ -213,11 +213,26 @@ pub(super) struct Prepared {
     _store: ProjectStore,
     copy: copy::Copy,
     items: Vec<(u32, Evidence)>,
+    pending: Vec<QueuePin>,
 }
 
 pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepared>> {
     let db = store.db.as_ref().ok_or_else(missing)?;
+    let mut pending = Vec::new();
     let id = match &request.operation {
+        Operation::ParkQueue { items, .. } => {
+            handover::validate_pins(items)?;
+            pending.clone_from(items);
+            None
+        }
+        Operation::ReclaimQueue { transfer, results } if !results.is_empty() => {
+            let hold = handover::queue_hold(db, &request.team)?.ok_or_else(stale)?;
+            if *transfer != hold.transfer {
+                return Err(stale());
+            }
+            pending = hold.items;
+            None
+        }
         Operation::AskOwner { node, .. }
         | Operation::AnswerChoice { node, .. }
         | Operation::AskRoutine { node, .. }
@@ -231,12 +246,14 @@ pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepare
             ..
         }
         | Operation::RecordReport { node, .. }
-        | Operation::Verdict { node, .. } => *node,
+        | Operation::Verdict { node, .. } => Some(*node),
         Operation::DecideCard { card, decision } => {
             let node: Option<u32> = db.query_row(
                 "SELECT node FROM cards WHERE team=?1 AND seq=?2 AND (kind IN ('implementation_choice','task_review') OR (?3='approve' AND kind IN ('integration','pipeline_acceptance')))",
                 params![request.team,card,decision], |r|r.get(0)).optional().map_err(storage)?;
-            let Some(node) = node else { return Ok(None) };
+            if node.is_none() {
+                return Ok(None);
+            }
             node
         }
         _ => return Ok(None),
@@ -252,10 +269,13 @@ pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepare
         return Ok(None);
     }
     let team = rows::team(db, &request.team)?.ok_or_else(missing)?;
-    let node = rows::node(db, &team.id, id)?.ok_or_else(missing)?;
-    let mut nodes = vec![id];
-    if let Operation::Verdict { .. } = &request.operation {
-        nodes.push(node.stage_of.ok_or_else(stale)?);
+    let mut nodes = pending.iter().map(|pin| pin.node).collect::<Vec<_>>();
+    if let Some(id) = id {
+        let node = rows::node(db, &team.id, id)?.ok_or_else(missing)?;
+        nodes.push(id);
+        if let Operation::Verdict { .. } = &request.operation {
+            nodes.push(node.stage_of.ok_or_else(stale)?);
+        }
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     let copy = copy::Copy::pin(store.state(), &team.project)?;
@@ -280,14 +300,58 @@ pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepare
         copy::task_bytes(project.dir(), &task.uuid, &mut remaining)?;
         let doc = admitted.load_complete(&task.uuid).map_err(storage)?;
         admitted.cutover_ready(&doc).map_err(storage)?;
-        items.push((id, Evidence::read(&doc, &team)?));
+        if let Some(pin) = pending.iter().find(|pin| pin.node == id) {
+            let view = doc.view().map_err(storage)?;
+            if pin.task != task
+                || view.project != task.project
+                || view.uuid != task.uuid
+                || doc.revision() != pin.history_revision
+                || !view.writable
+                || view.stage != Stage::Todo
+                || view.target != zerus_replica::Target::Any
+                || view.session.is_some()
+                || view.cancelled_at.is_some()
+                || view.team_invalid
+                || !view
+                    .team
+                    .as_ref()
+                    .is_some_and(|k| k.team == team.id && k.home == team.home)
+                || view.execution.is_some_and(|e| {
+                    e.current.is_some()
+                        || e.conflict
+                        || !e.unknown.is_empty()
+                        || !e.unexplained.is_empty()
+                })
+                || doc.check_team_review().is_err()
+            {
+                return Err(stale());
+            }
+        } else {
+            items.push((id, Evidence::read(&doc, &team)?));
+        }
     }
     drop(admitted);
     Ok(Some(Prepared {
         _store: project,
         copy,
         items,
+        pending,
     }))
+}
+
+/// Compare the pins a second time under the Teams writer while the same
+/// project lock is still held. A changed transfer cannot use the old reads.
+pub(super) fn pending(ctx: &Context<'_>, pins: &[QueuePin]) -> Result<()> {
+    let prepared = ctx
+        .review
+        .as_ref()
+        .map_err(Clone::clone)?
+        .as_ref()
+        .ok_or_else(stale)?;
+    if prepared.pending != pins || !prepared.copy.current() {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 pub(super) fn evidence<'a>(ctx: &'a Context<'_>, node: &Node) -> Result<&'a Evidence> {

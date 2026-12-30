@@ -49,10 +49,14 @@ pub(super) fn status(config: &Config, caller: &Caller, args: &[String]) -> Resul
     let db = store.db.as_ref().ok_or_else(|| not_found_team(&team))?;
     let snapshot = db.unchecked_transaction().map_err(storage)?;
     let row = store.team(&team)?.ok_or_else(|| not_found_team(&team))?;
-    let hold = if row.status == TeamStatus::Paused {
-        crate::teams::ops::handover::current(db, &team)?
+    let (hold, queue) = if row.status == TeamStatus::Paused {
+        use crate::teams::ops::handover;
+        (
+            handover::current(db, &team)?,
+            handover::queue_hold(db, &team)?,
+        )
     } else {
-        None
+        (None, None)
     };
     snapshot.commit().map_err(storage)?;
     // The team-specific diagnostic keeps the hard roster-bound refusal.
@@ -95,6 +99,9 @@ pub(super) fn status(config: &Config, caller: &Caller, args: &[String]) -> Resul
         "key_refusals": store.key_refusal_page(&team)?,
         "cancel_refusals": cancel_refusals,
     });
+    if let Some(queue) = queue {
+        reply["queue_transfer"] = serde_json::to_value(queue).map_err(storage)?;
+    }
     if let Some(hold) = hold {
         reply["review_transfer"] = serde_json::to_value(hold).map_err(storage)?;
     }

@@ -230,6 +230,25 @@ pub enum Recommendation {
     ChecksFirst,
 }
 
+/// The exact task and its ordered hard dependencies at an owner-approved pause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueuePin {
+    pub node: u32,
+    pub task: TaskRef,
+    pub history_revision: String,
+    pub deps: Vec<u32>,
+}
+
+/// An operator note never authorizes a task report, acceptance or merge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueResult {
+    pub node: u32,
+    pub receipt: String,
+    pub note: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
@@ -432,6 +451,14 @@ pub enum Operation {
     SetMemberState {
         member: String,
         state: MemberState,
+    },
+    ParkQueue {
+        items: Vec<QueuePin>,
+        program: String,
+    },
+    ReclaimQueue {
+        transfer: String,
+        results: Vec<QueueResult>,
     },
     /// Lend the review of one reported task to a separate scheduler.
     ParkReview {

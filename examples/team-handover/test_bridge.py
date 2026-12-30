@@ -89,7 +89,7 @@ class Transfer(unittest.TestCase):
         self.transport.assert_not_called()
 
     def test_interruption_before_install_can_only_discard_the_draft(self):
-        with patch.object(bridge.Host, "install", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+        with patch.object(bridge.Host, "prepare", side_effect=TimeoutError), self.assertRaises(TimeoutError):
             bridge.activate(self.root, self.cli, self.hold, self.snapshot)
         discard = bridge.abandon(self.root, self.cli)
         self.assertEqual(discard, bridge.abandon(self.root, self.cli))

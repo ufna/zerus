@@ -62,11 +62,11 @@ pub(super) fn check(
         ));
     }
     if header.status == zerus_team_plan::model::TeamStatus::Paused
-        && ops::handover::current(store.db.as_ref().expect("found header"), team)?.is_some()
+        && ops::handover::held(store.db.as_ref().expect("found header"), team)?
     {
         return Err(Problem::new(
             code::INVALID_STATE,
-            "Reclaim the external review before adding a task.",
+            "Reclaim the external transfer before adding a task.",
         ));
     }
     let who = admission_actor(store, &header, &caller.actor)?;
