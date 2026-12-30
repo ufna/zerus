@@ -294,7 +294,11 @@ ordinary merge of a trusted internal PR, promptly build main's CLI and GUI on th
 owner's Mac and update through the maintained installers. Do not wait for hosted
 CI, regression completion or public Dev publication. Use a clean, persistent Git
 checkout and incremental build caches, disable test targets for this build, and
-use the exact main push's CI sequence as the Dev number; the run need only exist.
+use the exact main push's CI sequence as the Dev number. The run need only exist.
+For local main builds after the Forgejo cutover, fetch origin/main and use
+`python3 scripts/ci/main_dev_number.py` in the clean main checkout. It maps
+the exact Zerus run index to Dev by adding 6695 once. Keep the original URL,
+queue ID and historical GitHub numbers. See docs/ci-and-aur.md.
 Retain local signing, source identity and the updater's draft/native-process
 checks. Monitor CI separately and track failures as follow-up work. This local
 evaluation loop does not authorize unrelated production relay changes.
