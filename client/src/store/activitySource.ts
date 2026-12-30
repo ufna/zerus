@@ -20,6 +20,8 @@ export interface ActivitySource {
   summary(): Record<string, unknown> | undefined;
   /** The first answer arrived. */
   loaded(): boolean;
+  /** The live journal arrived before the first inspection's message windows. */
+  awaitingSummary?(): boolean;
   loadingOlder(): boolean;
   /** No older page to read: the view never asks for one. */
   olderDone(): boolean;

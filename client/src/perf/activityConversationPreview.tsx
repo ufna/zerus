@@ -331,7 +331,8 @@ async function run() {
     await watch("Sent", outgoing, queued?.height);
     const after = bubble.getBoundingClientRect();
     const stamp = outgoing().querySelector(".act-stamp");
-    if (stamp?.textContent !== "Sent" || stamp.getAttribute("title") !== "Submitted to terminal"
+    // The local Claude outbox reports Sent. The durable receipt identifies the terminal.
+    if (stamp?.textContent !== "Sent" || stamp.getAttribute("title") !== "Sent"
       || outgoing().querySelector(".act-time")?.textContent !== date || outgoing().querySelector(".act-body") !== bubble
       || !near(before.width, after.width) || !near(before.height, after.height) || !near(before.top, after.top))
       failures.push("Changing the send status keeps the bubble and date in place");
@@ -344,7 +345,8 @@ async function run() {
     });
     await watch("In history", outgoing, queued?.height);
     verifySlots();
-    if (original !== outgoing() || outgoing().querySelector(".act-receipt")?.textContent !== "Sent"
+    const receipt = outgoing().querySelector(".act-receipt");
+    if (original !== outgoing() || receipt?.textContent !== "Sent to terminal" || receipt.getAttribute("title") !== "Submitted to terminal"
       || (scroller.textContent?.match(/Send the exact results\./g) ?? []).length !== 1)
       failures.push("The history receipt updates the original card in place");
     setPreviewEvents(previous => [...previous, event(history.length + 13, "AgentMessage",

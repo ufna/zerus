@@ -875,6 +875,8 @@ function Item(props: {
 /** Within this distance of the top, scrolling reads the previous page. */
 const OLDER_EDGE = 120;
 const OPENING_HISTORY_PAGES = 3;
+// A peer that only delivers journal events must still be readable.
+const JOURNAL_FALLBACK_MS = 750;
 
 // The jump to the latest activity (ActivityView.cpp 1607-1636): whether the
 // view follows the newest item, how many events arrived since it stopped,
@@ -1063,7 +1065,20 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     }));
   });
   const project = createActivityProjections();
-  const displayTarget = () => source().displayKey?.() ?? source().target()?.id;
+  const displayTarget = createMemo(() => source().displayKey?.() ?? source().target()?.id);
+  // A single inspection can cross two desktop batches. Place the journal
+  // and its message windows together, including on a saved-position visit.
+  const awaitingSummary = createMemo(() => source().awaitingSummary?.() ?? false);
+  const [journalFallback, setJournalFallback] = createSignal(false);
+  const [historyPlaced, setHistoryPlaced] = createSignal(false);
+  createEffect(on([displayTarget, awaitingSummary], ([, pending]) => {
+    // A very late first summary replaces the journal-only baseline once.
+    setHistoryPlaced(false);
+    setJournalFallback(false);
+    if (!pending) return;
+    const timer = setTimeout(() => setJournalFallback(true), JOURNAL_FALLBACK_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
   const [contextVisible, setContextVisible] = createSignal(true);
   const neighbours = createMemo(() => {
     const p = preview();
@@ -1116,7 +1131,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (id && mainComposer() && (!preview() || voiceFeed.session()?.shown()?.countdown != null)) jumpToLatest();
   }, { defer: true }));
   createEffect(() => {
-    const items = built(), loaded = source().loaded();
+    const items = built(), loaded = source().loaded(), waiting = awaitingSummary() && !journalFallback();
     const expired = !source().hasNewerNative?.() && source().olderDone() && source().events().length > 0
       && source().summary()?.history_truncated === true;
     const pane = paneState();
@@ -1134,7 +1149,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         const nearest = (saved.exact ? exactActivityRow : activityNearestRow)(source().events(), keys, saved.seq, saved.rowId);
         if (nearest !== undefined) anchor = keys.indexOf(nearest);
       }
-      const candidates = placed() && view.loaded ? items.keys() : activityOpeningWindow(items.length, scroller.clientHeight, anchor);
+      const candidates = historyPlaced() ? items.keys() : activityOpeningWindow(items.length, scroller.clientHeight, anchor);
       setMeasuring([...candidates].filter(index => {
         const id = items[index].id;
         return pending.has(id) || content.get(id) !== measuredContent.get(id);
@@ -1145,7 +1160,8 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       setExpanded(reconcile(disclosures));
       setMore(reconcile(Object.fromEntries(Object.entries({ ...more, ...saved?.more }).filter(([key]) => content.has(key.slice(0, key.lastIndexOf("#")))))));
       setView("items", reconcile(items, { key: "id" }));
-      setView({ expired, loaded, pane });
+      // Reconnecting after an error must not hide an already visible journal.
+      setView({ expired, loaded: loaded && (!waiting || (placed() && view.loaded)), pane });
       windowEvents = source().events();
       reading.changed(); end.changed();
     }));
@@ -1402,7 +1418,15 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   };
   const [ownReveal, setOwnReveal] = createSignal<{ id: string; target: string | undefined; current?: () => boolean }>();
   const [ownPivot, setOwnPivot] = createSignal<string>();
-  const animateRows = createMemo(() => placed() && !layoutHeld() && !resizing() && !preview() && !restoring()
+  // A question, recording or journal fallback may already be visible. The
+  // first measured history is the baseline for motion, even when it arrives late.
+  createEffect(() => {
+    if (historyPlaced() || !placed() || !view.loaded || measuring().length) return;
+    // Let the end pin and the virtual range catch up to the new measurements.
+    const frame = requestAnimationFrame(() => setHistoryPlaced(true));
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
+  const animateRows = createMemo(() => historyPlaced() && !layoutHeld() && !resizing() && !preview() && !restoring()
     && !ownReveal() && !pageHidden() && !motionReduced());
   createEffect(on([animateRows, following], ([enabled]) => {
     if (layoutHeld() && placed() && !motionReduced()) glide.suspend();
@@ -1506,7 +1530,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     const changed = () => {
       // Preserve the asynchronous initial placement and the gesture gate.
       // Live changes need the final scroll offset before sampling the rows.
-      if (animateRows()) settleLayout();
+      if (animateRows() || (placed() && !historyPlaced())) settleLayout();
       else { end.changed(); settleReading(); }
     };
     // Resizes settle before the frame paints, so opening a session never shows
@@ -1608,7 +1632,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     // An explicit session switch ends its old selection. Do this before the
     // first new projection, so a held range cannot defer a cached first page.
     if (selectionInside()) document.getSelection()?.removeAllRanges();
-    sendIds = undefined; setPlaced(false);
+    sendIds = undefined; setPlaced(false); setHistoryPlaced(false);
     motion.reset(); resetWheel(); setLayoutHeld(false); latestAfterScroll = false; toolOpenedDuringGesture = false;
     activityAll.delete(scroller);
     setExpanded(reconcile({}));
