@@ -7,6 +7,28 @@ separate manual workflows; verified nightlies publish automatically. Stable
 releases after 0.42.2 and nightlies also carry a Windows x86_64 portable zip of
 the control console.
 
+## Local Dev numbers after the Forgejo cutover
+
+For Zerus, the last shared main revision `a7c2cfc9d` had GitHub CI number
+6823 and Forgejo repository run number 128. For newer local main builds
+add 6695 to the repository run number once. For example, run 130 gives Dev
+6825. The same source on both computers must use the same number.
+
+Fetch `origin/main`, then run `python3 scripts/ci/main_dev_number.py` on
+the build host or the trusted controller with GitHub CLI access. It checks
+first-parent history and reads the `hgdev-ci/client-frontend` link on that
+exact commit. An optional full commit hash selects the source on the controller.
+If the check is still queued without a link, wait for the URL. Repeated
+status updates must point to the same run. Multiple run URLs on one commit
+or a full page of history require checking the original push. The printed
+integer is the final value of `ZERUS_DEV_BUILD_NUMBER`. Keep the original
+Forgejo URL and API run ID for logs. The queue number in the description
+has a separate sequence.
+
+This mapping applies only to local Zerus Dev builds. Historical GitHub
+artifacts keep their original numbers. Signing, publication, Nightly and
+TestFlight still require their own successful qualification and source evidence.
+
 ## Continuous integration
 
 Hosted checks run automatically on pushes to `main` and pull requests targeting

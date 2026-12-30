@@ -174,7 +174,9 @@ Use a clean checkout of the exact candidate and a new prefix. Never use the
 owner's installed GUI or real `~/.local` for these checks.
 
 ```sh
-export ZERUS_DEV_BUILD_NUMBER=NUMBER_FROM_THIS_MAIN_PUSH
+git fetch origin main || exit 1
+ZERUS_DEV_BUILD_NUMBER=$(python3 scripts/ci/main_dev_number.py) || exit 1
+export ZERUS_DEV_BUILD_NUMBER
 export HGS_INSTALL_PREFIX="$PWD/target/linux-switch-check"
 HGS_LINUX_GUI=client bash tray/install.sh
 ```
@@ -238,7 +240,9 @@ backend; an unchanged running backend stays alive.
 
 ```sh
 cd CLEAN_MAIN_CHECKOUT
-export ZERUS_DEV_BUILD_NUMBER=NUMBER_FROM_THIS_MAIN_PUSH
+git fetch origin main || exit 1
+ZERUS_DEV_BUILD_NUMBER=$(python3 scripts/ci/main_dev_number.py) || exit 1
+export ZERUS_DEV_BUILD_NUMBER
 HGS_LINUX_GUI=client bash tray/install.sh 2>&1 | tee ~/zerus-linux-switch.log
 ```
 

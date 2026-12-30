@@ -462,7 +462,9 @@ From that clean checkout on the Mac, use the maintained installers. The default
 GUI is Zerus Next; Node/npm and Rust must be installed:
 
 ```sh
-export ZERUS_DEV_BUILD_NUMBER=NUMBER_FROM_THIS_MAIN_PUSH
+git fetch origin main || exit 1
+ZERUS_DEV_BUILD_NUMBER=$(python3 scripts/ci/main_dev_number.py) || exit 1
+export ZERUS_DEV_BUILD_NUMBER
 export HGS_MOBILE_CONNECTOR=0
 bash install.sh
 bash tray/install.sh
@@ -660,7 +662,9 @@ The client keeps its own data in `~/Library/Application Support/com.hgdev.hgs-tr
 Numbered Dev installs need a clean checkout of the exact main commit, as for Qt:
 
 ```sh
-export ZERUS_DEV_BUILD_NUMBER=NUMBER_FROM_THIS_MAIN_PUSH
+git fetch origin main || exit 1
+ZERUS_DEV_BUILD_NUMBER=$(python3 scripts/ci/main_dev_number.py) || exit 1
+export ZERUS_DEV_BUILD_NUMBER
 bash tray/install.sh
 ```
 
