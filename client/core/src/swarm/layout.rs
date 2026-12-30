@@ -388,6 +388,16 @@ impl Layout {
             .flat_map(|m| m.values().map(String::as_str))
     }
 
+    /// Read before a saved position, or before the insertion point of a
+    /// new member. Looking up hints must never assign a rank.
+    pub(super) fn predecessors(&self, project: &str, member: &str) -> impl Iterator<Item = &str> {
+        let end = self.rank_in(project, member).unwrap_or(u64::MAX);
+        self.order
+            .get(project)
+            .into_iter()
+            .flat_map(move |ranks| ranks.range(..end).rev().map(|(_, m)| m.as_str()))
+    }
+
     /// The member's rank in `project`: where it is, else last.
     pub fn rank(&mut self, project: &str, member: &str) -> u64 {
         if let Some((owner, rank)) = self.index.get(member) {

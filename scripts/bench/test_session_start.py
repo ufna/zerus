@@ -49,16 +49,19 @@ class SessionStart(unittest.TestCase):
         receive = bench["window_frame"]
         event = dict(status="idle", selected=True, arrival=dict(at=1100, rows=4),
                      selectedAt=1101, applied=1101, first=1130, full=False, rows=6, badgeY=362,
+                     mounted=0, below=4.5,
                      totals={"rows": 6, "applyMs": 10})
         result = {}
         receive(event, result, "arrival", 10, 1000)
         self.assertNotIn("full_frame", result)
         self.assertEqual((result["frame"], result["frame_rows"], result["roster_wait_ms"]), (130, 6, 1))
         final = dict(event, full=True, rows=10, applied=1180, first=1200, badgeY=363,
+                     mounted=12, below=300,
                      totals={"rows": 10, "applyMs": 25})
         receive(final, result, "arrival", 10, 1000)
         self.assertEqual((result["frame"], result["full_frame"], result["frame_rows"]), (130, 200, 6))
         self.assertEqual((result["badge_y"], result["full_badge_y"]), (362, 363))
+        self.assertEqual((result["mounted"], result["below_px"], result["full_below_px"]), (12, 4.5, 300))
         self.assertEqual(result["to_frame"], event["totals"])
         self.assertEqual(result["to_full"], final["totals"])
         with self.assertRaises(RuntimeError):
@@ -66,7 +69,8 @@ class SessionStart(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             receive(event, {}, "opening", 10, 1000)
         for invalid in [dict(final, selected=False), dict(final, rows=9), dict(event, full=True),
-                        dict(event, selectedAt=1080), dict(event, status="missing")]:
+                        dict(event, selectedAt=1080), dict(event, status="missing"), dict(event, below=-4),
+                        dict(event, mounted=True), dict(event, below=float("nan"))]:
             with self.assertRaises(RuntimeError):
                 receive(invalid, {}, "arrival", 10, 1000)
 

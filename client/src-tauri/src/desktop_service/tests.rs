@@ -435,6 +435,41 @@ fn startup_preview_reaches_the_window_without_arming_actions() {
 }
 
 #[test]
+fn launch_window_uses_the_same_cursor_and_replays_the_complete_journal() {
+    let _process = crate::PROCESS_TREE.read().unwrap();
+    tauri::async_runtime::block_on(async {
+        let fixture = Fixture::new(json!({"arrival_walk":"neighbours","details":true}));
+        let _release = ReleaseFixtureGate(fixture.0.join("release-tail"));
+        let mut layout = zerus_client_core::swarm::layout::Layout::default();
+        layout.rank("ungrouped", "untrusted-caption\ncodex/example/previous");
+        layout.rank("ungrouped", "studio\ncodex/example/not-local");
+        let pump = crate::pump::Pump::default();
+        pump.load_layout(&layout.to_json()).unwrap();
+        let (service, pump) = fixture.start_with_pump(true, pump, None);
+        eventually("local neighbours ahead of the blocked tail", || {
+            fixture.0.join("tail-started").exists()
+                && pump.row("", "previous").is_some()
+                && pump.row("", "run:launch").is_some()
+        })
+        .await;
+        assert!(!pump.live(""));
+        assert!(pump.row("", "last").is_none());
+        pump.take(Duration::ZERO);
+        fs::write(fixture.0.join("release-tail"), []).unwrap();
+        eventually("complete membership", || pump.live("")).await;
+        for key in ["previous", "run:launch", "last", "next"] {
+            assert!(pump.row("", key).is_some(), "{key}");
+        }
+        let tail = pump.take(Duration::ZERO);
+        assert!(!tail
+            .upserts
+            .iter()
+            .any(|r| matches!(r.key.as_str(), "previous" | "run:launch")));
+        service.join().await.unwrap();
+    });
+}
+
+#[test]
 fn arrival_walk_does_not_finish_membership_or_rewind_an_updated_or_removed_launch() {
     let _process = crate::PROCESS_TREE.read().unwrap();
     tauri::async_runtime::block_on(async {

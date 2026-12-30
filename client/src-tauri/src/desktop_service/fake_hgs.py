@@ -335,6 +335,13 @@ def desktop_request():
             elif number == 2:
                 assert value['cursor'] == cursor
                 page.update(revision='1', stale=True, complete=False, next_cursor=str(uuid.UUID(int=301)))
+                if case == 'neighbours':
+                    page.update(window_limit=48)
+            elif number == 3 and case == 'neighbours':
+                assert value['cursor'] == str(uuid.UUID(int=301))
+                assert value['window']['names'] == ['codex/example/previous']
+                page.update(items=[row('previous')], revision='1', stale=True, complete=False,
+                            next_cursor=str(uuid.UUID(int=304)), window_limit=48, window_more=False)
             elif number == 4 and case in ('mismatch', 'prefix-mismatch', 'short-prefix'):
                 assert value['cursor'] is None
                 page.update(items=[row('restarted')], start_revision='2', revision='2')
@@ -343,7 +350,8 @@ def desktop_request():
                 page.update(items=[row(f'other-{number}')], revision=str(number - 2),
                             stale=True, complete=False, next_cursor=str(uuid.UUID(int=299 + number)))
             else:
-                assert value['cursor'] == str(uuid.UUID(int=303 if case == 'retry' else 301))
+                token = {'retry': 303, 'neighbours': 304}.get(case, 301)
+                assert value['cursor'] == str(uuid.UUID(int=token)) and 'window' not in value
                 (root / 'tail-started').touch()
                 wait(root / 'release-tail')
                 page.update(items=[row('last')], revision='2', stale=True, complete=False)

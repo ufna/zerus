@@ -443,6 +443,7 @@ fn project(
 struct EarlyRun {
     key: String,
     revision: Revision,
+    neighbours: Vec<String>,
     prefix: std::vec::IntoIter<service::ChangeItem>,
 }
 
@@ -582,6 +583,7 @@ impl InitialWalk<'_> {
         {
             return Ok(ProbeResult::Stop);
         }
+        let neighbours = shared.pump.launch_neighbours(&row);
         let change = Change::Upsert {
             computer: ComputerId::local(),
             key: item.key.clone(),
@@ -601,6 +603,7 @@ impl InitialWalk<'_> {
         Ok(ProbeResult::Shown(EarlyRun {
             key: item.key.clone(),
             revision: item.revision,
+            neighbours,
             prefix: page.items.into_iter(),
         }))
     }
@@ -657,6 +660,9 @@ async fn walk(
                     }
                 }
                 if !refresh { windows.prepare(&shared.pump, computer, &mut request); }
+                let neighbours = early.as_mut().is_some_and(|run| {
+                    windows.neighbours(std::mem::take(&mut run.neighbours), &mut request)
+                });
                 let mut value = relay.request(shared, configuration, request.clone(), &stop).await?;
                 // Older actors reject unknown fields before consuming the
                 // cursor. Only that explicit refusal permits a plain read.
@@ -669,7 +675,8 @@ async fn walk(
                     value = relay.request(shared, configuration, request, &stop).await?;
                 }
                 let searched = value["window_more"].is_boolean();
-                windows.observe(&value);
+                if neighbours { windows.observed_neighbours(&value); }
+                else { windows.observe(&value); }
                 let page = CatalogPage::checked(value, &id, epoch, computer)?;
                 cursor = page.next_cursor.clone();
                 if !shared.current(computer, &source, epoch) { return Ok(()); }
@@ -713,10 +720,15 @@ async fn walk(
                     }).collect();
                     deliver(shared, computer, &source, epoch, &stop, CatalogValue::Preview(sample)).await?;
                 }
+                let promoted = neighbours && searched && !page.items.is_empty();
                 for item in page.items {
                     baseline.as_mut().expect("baseline owns membership").insert(&item.key, page.revision)?;
                     row(shared, computer, &source, epoch, &stop, Change::Upsert { computer: ComputerId::from(computer),
                         key: item.key, row: project(shared, computer, &source, &item.row) }).await?;
+                }
+                if promoted {
+                    let key = early.as_ref().expect("launch window").key.clone();
+                    deliver(shared, computer, &source, epoch, &stop, CatalogValue::JournalNeighbours(key)).await?;
                 }
                 let Some(next) = cursor.as_deref() else { break };
                 if checks > 0 && !staging && !page.last_known && page.revision > checked.or(start) {

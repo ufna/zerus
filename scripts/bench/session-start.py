@@ -107,6 +107,15 @@ def window_frame(event, result, state, count, wall):
                 or event["full"] != (event["rows"] == count)
                 or not wall <= event["arrival"]["at"] <= event["selectedAt"] <= event["applied"] <= event["first"]):
             raise RuntimeError("Invalid launch arrival or final roster")
+        if "mounted" in event or "below" in event:
+            mounted, below = event.get("mounted"), event.get("below")
+            if (type(mounted) is not int or mounted < 0 or type(below) not in (int, float)
+                    or not -1 <= below <= count * 10000):
+                raise RuntimeError("Invalid launch viewport counters")
+            result.setdefault("below_px", below)
+            if event["full"]:
+                result.setdefault("mounted", mounted)
+                result.setdefault("full_below_px", below)
         if event["full"]:
             result.setdefault("full_frame", round(event["first"] - wall, 1))
             if "totals" in event:
@@ -417,6 +426,11 @@ def main():
             parser.error("--control-gui requires a distinct --gui")
     tempfile.tempdir = "/private/tmp" if sys.platform == "darwin" else "/tmp"
     with live["private_fixture"](args.hgs, args.gui) as fixture:
+        # A window can start a private content-search pass. Its 120 s
+        # budget can outlive the last frame on large fixtures. Preserve
+        # the usual teardown grace and wait for actual helper exit.
+        if args.gui:
+            fixture.HELPER_TIMEOUT += 120
         run(args, fixture)
 
 

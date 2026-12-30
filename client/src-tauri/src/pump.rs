@@ -197,6 +197,12 @@ impl Pump {
             .collect()
     }
 
+    pub(crate) fn launch_neighbours(&self, row: &ViewRow) -> Vec<String> {
+        self.lock()
+            .grouping
+            .launch_neighbours(&row.machine, &row.name)
+    }
+
     pub fn approval_candidates(
         &self,
         cursor: &mut ApprovalCursor,
@@ -306,9 +312,10 @@ impl Pump {
     }
 
     pub(crate) fn hint_neighbours(&self, computer: &str, key: &str) {
-        self.lock()
+        let inner = &mut *self.lock();
+        inner
             .coalescer
-            .hint_catalog_row(&ComputerId::from(computer), key, true);
+            .hint_catalog_neighbours(&ComputerId::from(computer), key, &inner.grouping);
     }
 
     pub(crate) fn push_catalog(&self, change: Change, journal: bool) {

@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 // After at most 48 viewport rows, even a minimum 128-row window
 // must still make progress on the ordinary backlog under live churn.
 const JOURNAL_HINTS: usize = 32;
-const PAGE_TAIL: usize = 24;
+pub(crate) const PAGE_TAIL: usize = 24;
 
 /// Events one followed session keeps pending; beyond it the oldest go and the
 /// update becomes a window replacement.
@@ -288,6 +288,9 @@ pub struct Coalescer {
     rows: BTreeMap<SessionKey, RowChange>,
     row_barrier: bool,
     journal: BTreeSet<SessionKey>,
+    // At most one page tail frozen at journal arrival. The catalog
+    // producer can advance many more pages before the next renderer pull.
+    journal_tail: VecDeque<SessionKey>,
     page_tail: VecDeque<SessionKey>,
     clustered: Option<VecDeque<SessionKey>>,
     activity: BTreeMap<SessionKey, Vec<ActivityUpdate>>,
@@ -472,6 +475,7 @@ impl Coalescer {
     pub fn detach_rows(&mut self) -> impl Sized + use<> {
         self.row_barrier = false;
         self.journal.clear();
+        self.journal_tail.clear();
         self.page_tail.clear();
         self.clustered = None;
         (
@@ -492,6 +496,9 @@ impl Coalescer {
             return;
         }
         if journal {
+            if self.journal.is_empty() {
+                self.journal_tail = std::mem::take(&mut self.page_tail);
+            }
             if self.journal.len() < JOURNAL_HINTS {
                 self.journal.insert((computer.clone(), key.to_owned()));
             }
@@ -500,6 +507,31 @@ impl Coalescer {
                 self.page_tail.pop_front();
             }
             self.page_tail.push_back((computer.clone(), key.to_owned()));
+        }
+    }
+
+    /// A named window can arrive before the first pull of the launch.
+    /// Keep its matching keys even if the walk continues immediately.
+    pub fn hint_catalog_neighbours(
+        &mut self,
+        computer: &ComputerId,
+        key: &str,
+        grouping: &crate::swarm::grouping::Grouping,
+    ) {
+        self.hint_catalog_row(computer, key, true);
+        let Some(target) = self.journal.first() else {
+            return;
+        };
+        if self.row_barrier || &target.0 != computer || target.1 != key {
+            return;
+        }
+        for id in self.page_tail.drain(..) {
+            if grouping.near_predecessor(target, &id, PAGE_TAIL) {
+                if self.journal_tail.len() == PAGE_TAIL {
+                    self.journal_tail.pop_front();
+                }
+                self.journal_tail.push_back(id);
+            }
         }
     }
 
@@ -521,6 +553,7 @@ impl Coalescer {
         // one small key index to reduce reactive invalidation per frame.
         let clustered = self.clustered.take();
         let journal = std::mem::take(&mut self.journal);
+        let at_arrival = std::mem::take(&mut self.journal_tail);
         let tail = std::mem::take(&mut self.page_tail);
         // A completed walk must not turn its entire insert backlog into
         // one giant frame. Publish Live after that host's last insert. A
@@ -547,11 +580,15 @@ impl Coalescer {
         // Share the hint budget. Even a stale or already delivered hint
         // can only select a current pending value, never recreate one.
         if let Some(target) = journal.first() {
-            for id in tail.iter().rev().take(JOURNAL_HINTS - journal.len()) {
-                if grouping.near_predecessor(target, id, PAGE_TAIL) {
-                    if let Some((id, value)) = rows.remove_entry(id) {
-                        add(id, value);
-                    }
+            // A saved order can also put the real predecessors in a
+            // later page. Check both tails against the current ranks.
+            let candidates = at_arrival.iter().rev().chain(tail.iter().rev());
+            for id in candidates
+                .filter(|id| grouping.near_predecessor(target, id, PAGE_TAIL))
+                .take(PAGE_TAIL.min(JOURNAL_HINTS - journal.len()))
+            {
+                if let Some((id, value)) = rows.remove_entry(id) {
+                    add(id, value);
                 }
             }
         } else {
@@ -615,6 +652,7 @@ impl Coalescer {
     pub fn take(&mut self) -> Batch {
         self.row_barrier = false;
         self.journal.clear();
+        self.journal_tail.clear();
         self.page_tail.clear();
         self.clustered = None;
         let mut batch = Batch::default();
@@ -1025,7 +1063,9 @@ mod tests {
     fn journal_bursts_leave_room_for_pages_and_never_cross_a_barrier() {
         let mut c = Coalescer::new();
         for i in 0..512 {
-            c.push(upsert(&local(), &format!("base-{i:03}"), 1.));
+            let key = format!("base-{i:03}");
+            c.hint_catalog_row(&local(), &key, false);
+            c.push(upsert(&local(), &key, 1.));
         }
         for i in 0..256 {
             let key = format!("live-{i:03}");
@@ -1033,6 +1073,7 @@ mod tests {
             c.push(upsert(&local(), &key, 1.));
         }
         assert_eq!(c.journal.len(), JOURNAL_HINTS);
+        assert_eq!(c.journal_tail.len(), PAGE_TAIL);
         let (batch, more) = c.take_window(128, &[], &Default::default());
         assert!(more);
         assert_eq!(batch.upserts.len(), 128);
@@ -1044,6 +1085,8 @@ mod tests {
                 .count(),
             JOURNAL_HINTS
         );
+        assert!(c.journal_tail.is_empty());
+        c.hint_catalog_row(&local(), "base-511", false);
         c.hint_catalog_row(&local(), "live-255", true);
         c.push(remove(&local(), "live-255", Some("archived")));
         let (batch, more) = c.take_window(128, &[], &Default::default());
@@ -1051,12 +1094,15 @@ mod tests {
         assert_eq!(batch.removes.len(), 1);
         assert!(!batch.upserts.iter().any(|r| r.key == "live-255"));
         assert!(c.journal.is_empty());
+        assert!(c.journal_tail.is_empty());
         for i in 0..256 {
             c.push(upsert(&local(), &format!("old-{i:03}"), 1.));
         }
+        c.hint_catalog_row(&local(), "old-254", false);
         c.hint_catalog_row(&local(), "old-255", true);
         drop(c.detach_rows());
         assert!(c.journal.is_empty());
+        assert!(c.journal_tail.is_empty());
     }
 
     #[test]

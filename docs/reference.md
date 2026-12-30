@@ -12880,6 +12880,17 @@ user scrolls, changes selection or switches filters. See the
 [local launch measurements](benchmarks/2026-12-30-catalog-walk.md) and
 [journal and viewport checks](benchmarks/2026-12-30-launch-journal.md).
 
+For an early launch the renderer queue retains up to 24 preceding page
+keys even if the walk advances before the next pull. When the saved
+project order includes predecessors the walk may request them in one
+indexed window on the existing cursor. It examines at most 24 saved
+positions, limits names to the same machine and yields to viewport and
+filter requests. This window does not consume the filter's offset.
+Only current pending rows in the same project and computer and within
+24 rank steps can share the journal's 32 priority places. All other
+keys keep their normal delivery path. See the
+[neighbour delivery measurements](benchmarks/2026-12-30-launch-neighbours.md).
+
 On the existing watch stream, `{"op":"subscribe","topic":"catalog.meta","interval_ms":2000}`
 requests fast machine readings for 30 seconds. Overview renews every ten
 seconds. The matching `unsubscribe` releases the request immediately.
