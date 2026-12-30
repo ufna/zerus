@@ -11,7 +11,8 @@ When the person asks a session for something in their own message, that session
 may do it as the person, person-only actions included. A message relayed by
 another agent, a task dispatch, a team hand-out, a timer, recovery or a resume
 grants nothing. A child or team member acts for the person only when the person
-messaged it directly. Sign-in, passwords, keys and payment stay with the person.
+messaged it directly. Sign-in, passwords, keys and payment stay with the person
+except for the project owner's limited Mac testing permission below.
 
 A standing request in the person's own message ("from now on ...", "always
 ...") counts until the person withdraws it. A team's Confirm folder and Zerus
@@ -35,6 +36,28 @@ product check below still refuses, the agent reports the refusal to the person
 and never routes around it (no detaching, other service managers, accounts or
 GUI helpers). A standing request is an instruction only: it makes no person
 turn (below), so where a product check needs one the agent reports the refusal.
+
+## Mac window validation in this repository
+
+On 2026-12-31 the project owner granted standing permission to unlock the
+owner's existing macOS desktop when a requested Zerus window test needs
+visible frames. The agent performing that test may use the normal lock
+screen without asking again. The owner can withdraw this permission.
+
+- Verify the designated test Mac, the active console account and the lock
+  state. Leave an already open desktop alone. A temporary display sleep
+  assertion may cover the running test and must end with it.
+- Use only a protected input path and an authentication method provided
+  by the owner for this purpose. Never record a secret in tool arguments,
+  scripts, logs, project memory or reports. Permission to run a command
+  with elevated privileges alone does not grant screen access.
+- If the account is uncertain, authentication fails or suitable input
+  is unavailable, stop the unlock attempt, continue checks that do not
+  need a visible window and report what prevented the visual test.
+- This permission covers only that existing desktop. It leaves login
+  after logout or restart, account changes, keychain access, payments
+  and security settings with the owner. It changes no Zerus permission,
+  approval or sign-in behavior for users of the application.
 
 ## Original refusal inventory before S1
 

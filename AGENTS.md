@@ -114,7 +114,16 @@ member acts for the person only when the person messaged it directly. Where a
 product check still refuses an agent (the tasks caller proof, Teams
 `person_gesture_required`, window-only settings), report the refusal to the
 person; never route around it. Sign-in, passwords, keys and payment stay with
-the person. See `docs/person-requests.md`.
+the person except for the following project-specific permission.
+
+For Zerus window tests requested by the project owner, the owner authorizes
+the testing agent to unlock the owner's existing desktop on the designated
+test Mac through the normal macOS lock screen. This standing permission
+lasts until withdrawn. Verify the Mac and active account first. Use only
+an authentication method the owner provided for this purpose. Keep secrets
+out of commands, logs, files, memory and reports. Keep the display awake
+only for the test. Leave lock settings unchanged. See
+`docs/person-requests.md` for the scope of this exception.
 
 Keep the `hgs` CLI, `HGS_*` variables, state/config paths and existing application
 and service identifiers compatible. A repository rename must not reset accounts,
