@@ -1,0 +1,163 @@
+use super::*;
+use ed25519_dalek::{Signer, SigningKey};
+use rand_core::{OsRng, RngCore};
+use std::time::{Duration, Instant};
+
+const SEED: &str = "signing-key";
+
+fn signing_key(dir: &Directory, create: bool) -> Result<SigningKey> {
+    if create
+        && dir
+            .read_private_optional(SEED)
+            .map_err(anyhow::Error::msg)?
+            .is_none()
+    {
+        let mut bytes = [0; 32];
+        OsRng
+            .try_fill_bytes(&mut bytes)
+            .context("Windows setup random source unavailable")?;
+        dir.write_new(SEED, &bytes).map_err(anyhow::Error::msg)?;
+    }
+    let seed: [u8; 32] = read_private(dir, SEED, 32)?
+        .try_into()
+        .map_err(|_| anyhow!("Invalid Windows setup signing identity"))?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+// Export only public deployment material. Neither review nor apply enrolls a
+// controller. A received key can never replace an existing trust decision.
+fn controller(config: &Config, target: &str) -> Result<Value> {
+    let source = crate::state::session_graph::caller_machine(config).map_err(anyhow::Error::msg)?;
+    ensure!(
+        uuid(&source) && uuid(target) && source != target,
+        "Invalid controller or destination"
+    );
+    let key = signing_key(&directory(config, true)?, true)?;
+    Ok(serde_json::to_value(Controller {
+        source,
+        target: target.into(),
+        public_key: hex::encode(key.verifying_key().as_bytes()),
+    })?)
+}
+
+fn request(
+    config: &Config,
+    alias: &str,
+    machine: &str,
+    verb: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Value> {
+    let words = [
+        "--expect-machine",
+        machine,
+        "desktop",
+        "windows-setup",
+        verb,
+        action,
+        "--json",
+    ]
+    .map(str::to_owned);
+    crate::swarm::remote_hgs_input(config, alias, &words, input)
+}
+
+pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<Value> {
+    if let ["controller", "--machine", target, "--json"] = words {
+        ensure!(
+            alias.is_empty(),
+            "Export a controller only on its own computer"
+        );
+        return controller(config, target);
+    }
+    let (name, machine, requested) = match *words {
+        ["review", name, "--machine", machine, "--json"] => (name, machine, None),
+        ["apply", name, "--machine", machine, "--review", review, "--json"] if hash(review) => {
+            (name, machine, Some(review))
+        }
+        _ => bail!(USAGE),
+    };
+    let action = Action::parse(name)?;
+    ensure!(
+        uuid(machine)
+            && !alias.is_empty()
+            && !config.is_self(alias)
+            && config.peers.iter().any(|a| a == alias),
+        "Select a configured Windows peer and its exact machine UUID"
+    );
+    let proof = requested
+        .map(|_| crate::caller::person_request().map_err(anyhow::Error::msg))
+        .transpose()?;
+    let preview = request(config, alias, machine, "inspect", name, &Value::Null)?;
+    let review = scope_digest(machine, action, &preview["scope"])?;
+    ensure!(
+        preview["machine"] == machine
+            && preview["schema"] == 1
+            && preview["review"] == review
+            && preview["scope"]["schema"] == 1
+            && preview["scope"]["action"] == serde_json::to_value(action)?
+            && preview["scope"]["configuration"].as_str().is_some_and(hash),
+        "Wrong Windows setup review"
+    );
+    let (Some(expected), Some(proof)) = (requested, proof) else {
+        return Ok(preview);
+    };
+    ensure!(expected == review, "Windows setup changed since review");
+    let dir = directory(config, false)?;
+    let signing = signing_key(&dir, false)?;
+    let reference = proof.reference();
+    let policy = Controller {
+        source: reference.machine.clone(),
+        target: machine.into(),
+        public_key: hex::encode(signing.verifying_key().as_bytes()),
+    };
+    ensure!(
+        preview["controller_sha256"] == digest(&policy)?,
+        "Destination does not trust this Windows setup controller"
+    );
+    // Admission is the creation of one signed, reserved request. Serialize
+    // it with the end of the source turn, never with either SSH exchange.
+    let guard = crate::state::person_authority_until(Instant::now() + Duration::from_secs(2))
+        .map_err(anyhow::Error::msg)?;
+    proof.recheck().map_err(anyhow::Error::msg)?;
+    let issued_ms = chrono::Utc::now().timestamp_millis();
+    let seconds = proof.summary(issued_ms)["expires_in_seconds"]
+        .as_i64()
+        .unwrap_or_default();
+    let claim = Claim {
+        source: reference.machine,
+        target: machine.into(),
+        action,
+        review: review.clone(),
+        request: reference.request_id,
+        identity_sha256: digest(&proof.identity())?,
+        issued_ms,
+        expires_ms: issued_ms + TTL_MS.min(seconds * 1000),
+    };
+    claim.validate(issued_ms)?;
+    claim.reserve(&dir, "sent")?;
+    let signature = hex::encode(signing.sign(&claim.bytes()?).to_bytes());
+    let request_id = claim.request.clone();
+    let envelope = serde_json::to_value(Envelope { claim, signature })?;
+    proof.recheck().map_err(anyhow::Error::msg)?;
+    drop(guard);
+    // No retry on a timeout or malformed response. Neither an acknowledgement
+    // nor an unrelated request can be mistaken for this action's receipt.
+    let result = request(config, alias, machine, "accept", name, &envelope).context(
+        "Windows setup result unconfirmed. Read the current state before any new request",
+    )?;
+    ensure!(
+        result["schema"] == 1
+            && result["machine"] == machine
+            && result["review"] == review
+            && result["request"] == request_id
+            && result["completed"] == true
+            && result["result"]["schema"] == 1
+            && result["result"]["action"] == preview["scope"]["action"]
+            && result["result"]["configuration"] == preview["scope"]["configuration"]
+            && result["result"]["changed"] == true
+            && result["result"]["started"] == false
+            && result["result"]["stopped"] == false,
+        "Windows setup receipt unconfirmed"
+    );
+    Ok(result)
+}

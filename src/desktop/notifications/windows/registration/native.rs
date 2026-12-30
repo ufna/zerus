@@ -187,8 +187,10 @@ fn snapshot(key: HKEY) -> Result<Contents, &'static str> {
     }
     Ok(Contents { values, children })
 }
-struct Local;
-impl Registry for Local {
+struct Local<'a> {
+    before_create: Option<&'a dyn Fn() -> Result<()>>,
+}
+impl Registry for Local<'_> {
     fn read(&mut self, path: &str) -> Result<Option<Contents>, &'static str> {
         open(path)?.map(|key| snapshot(key.0)).transpose()
     }
@@ -197,6 +199,11 @@ impl Registry for Local {
         path: &str,
         values: &BTreeMap<String, String>,
     ) -> Result<(), &'static str> {
+        // A scoped setup may expire while publishing the fixed keys. Keep
+        // any partial registration for inspection, never finish it on retry.
+        if self.before_create.is_some_and(|check| check().is_err()) {
+            return Err("notification_registration_review_changed");
+        }
         let mut raw = ptr::null_mut();
         let mut disposition = 0;
         let result = unsafe {
@@ -372,6 +379,28 @@ pub(super) fn command(
     operation: &str,
     request_id: Option<&str>,
 ) -> Result<serde_json::Value> {
+    run_command(config, operation, request_id, None)
+}
+
+#[cfg(feature = "bundled-workflows")]
+pub(in crate::desktop) fn install_missing(
+    config: &Config,
+    before_create: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let reply = run_command(config, "install", None, Some(&before_create))?;
+    ensure!(
+        reply["registered"] == true && reply["changed"] == true,
+        "New notification registration unconfirmed. Inspect Windows registration."
+    );
+    Ok(())
+}
+
+fn run_command(
+    config: &Config,
+    operation: &str,
+    request_id: Option<&str>,
+    before_create: Option<&dyn Fn() -> Result<()>>,
+) -> Result<serde_json::Value> {
     let location = Location::new(config)?;
     let service = registration::windows_plan(config, &location)?;
     let sid = host::token::user_sid()?;
@@ -392,7 +421,7 @@ pub(super) fn command(
     let plan =
         Plan::new(&location.configuration, &sid, &command).map_err(|v| anyhow::anyhow!(v))?;
     let _lock = Lock::acquire(&plan.sid)?;
-    let mut registry = Local;
+    let mut registry = Local { before_create };
     let (reply, previous) = super::run(
         &plan,
         &mut registry,

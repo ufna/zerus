@@ -814,3 +814,79 @@ validate; a newer interruption brings its guidance back.
 
 Portable/Linux transport controls and hosted Windows tests are source evidence.
 Installed Settings and native PC qualification remain separate.
+
+## Owner-requested setup from another computer
+
+A local agent with a live Zerus person request can carry out the requested
+setup on a configured Windows SSH peer without asking the owner to open
+another window. This uses the bundled CLI on both computers. It changes only
+the Windows SSH user's installation. The existing local installer and window
+controls continue to work. A forwarded installer invocation, including one
+inside `--expect-machine`, cannot substitute for this command.
+
+| Action | Required state and effect |
+| --- | --- |
+| `repair-folders` | Repair only the owners of the reviewed default profile folders that pass the existing ACL checks. |
+| `install-service` | Create the missing per-user logon task in passive mode. The installed and selected CLI must match. |
+| `install-notifications` | Create missing Toast registration for an existing owned service task. |
+
+No operation grants background work, changes service mode, removes an
+existing registration, starts a process as another user or requests elevation.
+A newly registered task runs at logon. Setup does not start or stop it.
+
+### Deploy trust once
+
+Use an already trusted administration channel. On the controlling Unix
+computer with an initialized Zerus catalog, export the public record for
+the destination's verified machine UUID.
+
+```sh
+hgs desktop windows-setup controller --machine "$machine" --json
+```
+
+This creates a private signing identity under the controller's Zerus config
+directory on first use. Never transfer its signing file. Provision **only**
+the public JSON output (source UUID, target UUID and public key) as UTF-8
+without BOM in the target user's
+`%USERPROFILE%\.config\hgs\windows-setup-v1\controller.json`. Use a private
+directory and regular file owned by the user with access confined to that
+user, SYSTEM and Administrators. Verify both machine identities independently
+before deployment. The receiver never learns a trusted key from a request.
+It accepts one controller per profile. Remove the public record to revoke
+future admission. Retain the reservation files across updates and rotation.
+
+This relies on both operating system accounts and SSH host verification.
+An agent must act only on an explicit instruction for this machine and action.
+A [person request](person-requests.md) proves which input started the current
+turn. It does not interpret the person's language or defend against arbitrary
+code already running as the same user with access to private files.
+
+### Review and apply
+
+```sh
+hgs @workstation desktop windows-setup review install-service --machine "$machine" --json
+hgs @workstation desktop windows-setup apply install-service --machine "$machine" --review "$review" --json
+```
+
+Use the exact `review` from the first response after checking the returned
+scope. A null `controller_sha256` means that no usable trust record was found.
+Review never enrolls a controller. Apply requires a current marked request in
+the calling session (`hgs self --json`). Forwarded messages, timers and inputs
+with no mark do not qualify. Review again for each different action.
+
+The source re-reads the review and signs a single operation for at most 60
+seconds, bounded by the turn's remaining lifetime. Keep clocks synchronized.
+The signature binds the source request and session identity, destination,
+action and digest of the profile, configuration, executable and current
+component state. The peer checks the signature, time and state again. Both
+sides reserve the action once per source request and destination. Expiration
+and revocation are checked before each owner change or registry creation.
+For the service, admission is the launch of the original bounded registration
+helper. An admitted helper may finish afterwards. It rechecks task ownership
+under the per-user mutex and uses create-only registration.
+
+A lost response, partial change or timeout consumes the reservation. Inspect
+`desktop folder-ownership status --json`, `desktop registration status --json`
+or `desktop notification-registration status --json` on the target. Never
+automatically repeat the operation. Any remaining work needs a fresh person
+request and current review.
