@@ -238,6 +238,7 @@ mod listing_fields;
 mod public_listing;
 mod question_terminal;
 mod questions;
+pub(crate) use questions::ChoiceCaller;
 mod codex_questions;
 mod codex_trust;
 mod codex_sandbox;
@@ -2295,6 +2296,26 @@ pub(crate) fn run_creation(args: &[String], layout: launch_identity::Layout) -> 
 }
 
 pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> Result<i32> {
+    dispatch_inner(args, allow_local_namespace, None)
+}
+
+/// Only the local public CLI can supply the proof captured when it chose the
+/// command. A private entry, a peer or a hook has no serialized equivalent.
+pub(crate) fn dispatch_local_choice(
+    verb: &str,
+    args: &[String],
+    caller: ChoiceCaller,
+) -> Result<i32> {
+    let mut command = vec![verb.to_owned()];
+    command.extend_from_slice(args);
+    dispatch_inner(&command, true, Some(caller))
+}
+
+fn dispatch_inner(
+    args: &[String],
+    allow_local_namespace: bool,
+    choice: Option<ChoiceCaller>,
+) -> Result<i32> {
     if args.first().is_some_and(|verb| verb == "send-verified") {
         return Err(crate::cli::VERIFIED_SEND_USAGE.into());
     }
@@ -2520,7 +2541,7 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
         return keep_warm::dispatch(args);
     }
     if command == "question-routing" {
-        return question_routing::dispatch(args);
+        return question_routing::dispatch(args, choice.as_ref());
     }
     if command == "history" {
         return conversation_history::dispatch(args);
@@ -2625,7 +2646,7 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
         return input::dispatch(args);
     }
     if command == "answer" {
-        return questions::dispatch(args);
+        return questions::dispatch(args, choice);
     }
     let dry = args.iter().any(|arg| arg == "--dry-run");
     let args: Vec<String> = args

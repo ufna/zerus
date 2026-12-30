@@ -16,6 +16,8 @@ use zerus_client_core::desktop::ui_requests::{Envelope, Reply, Request};
 
 #[cfg(target_os = "linux")]
 mod linux_manager;
+#[cfg(all(unix, feature = "bundled-workflows"))]
+pub(super) mod person;
 #[cfg(target_os = "linux")]
 mod linux_image;
 #[cfg(any(target_os = "macos", test))]
@@ -409,6 +411,8 @@ impl ProgramStopAdmission {
                     source,
                 }))
             }
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            Freshness::Person(_) => anyhow::bail!("owner actions cannot authorize program control"),
             #[cfg(test)]
             Freshness::Fixture => ProgramLife::Fixture,
         };
@@ -568,6 +572,8 @@ impl ProgramCleanupAdmission {
                     source,
                 }))
             }
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            Freshness::Person(_) => anyhow::bail!("owner actions cannot authorize program control"),
             #[cfg(test)]
             Freshness::Fixture => ProgramLife::Fixture,
         };
@@ -645,6 +651,8 @@ impl ProgramCleanupPermit<'_> {
 }
 
 enum Freshness {
+    #[cfg(all(unix, feature = "bundled-workflows"))]
+    Person(Box<person::Live>),
     Native {
         caller: Process,
         frontend: Process,
@@ -702,6 +710,8 @@ impl Validated {
                     .context("original Windows evidence missing")?
                     .check(*until)?;
             }
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            Freshness::Person(live) => live.check()?,
             #[cfg(test)]
             Freshness::Fixture => (),
         }
@@ -1132,6 +1142,8 @@ impl Freshness {
                 }
                 Instant::now() < until
             }
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            Freshness::Person(_) => false,
             #[cfg(test)]
             Freshness::Fixture => true,
         }
@@ -1271,6 +1283,8 @@ impl Validated {
         let Self(request, freshness, _) = self;
         let original_until = match &freshness {
             Freshness::Native { until, .. } => *until,
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            Freshness::Person(_) => anyhow::bail!("owner actions cannot activate the window"),
             #[cfg(test)]
             Freshness::Fixture => Instant::now() + WAIT,
         };

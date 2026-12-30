@@ -49,6 +49,8 @@ mod original_store;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod not_admitted;
 mod owner;
+#[cfg(all(unix, feature = "bundled-workflows"))]
+mod owner_action;
 mod ownership;
 mod pending_reads;
 pub(crate) mod input_acknowledgment;
@@ -256,6 +258,13 @@ pub fn dispatch(config: &Config, target: &str, args: &[String], dry: bool) -> cl
     #[cfg(test)]
     use swarm_cli_test::Location;
     let run = || -> Result<()> {
+        #[cfg(unix)]
+        if args.first().is_some_and(|s| s == "owner-action") {
+            ensure!(!dry, "Use desktop owner-action review for a read-only preview");
+            let reply = owner_action::dispatch(config, target, &args[1..])?;
+            println!("{reply}");
+            return Ok(());
+        }
         if args.first().is_some_and(|s| s == "windows-setup") {
             ensure!(!dry, "Windows setup does not support --dry-run");
             let reply = windows_setup::dispatch(config, target, &args[1..])?;
@@ -700,6 +709,12 @@ fn projection(
     Ok(value)
 }
 
+struct Admission {
+    window: Option<Box<ui_authority::Authorized>>,
+    #[cfg(all(unix, feature = "bundled-workflows"))]
+    person: Option<Box<ui_authority::person::Ticket>>,
+}
+
 enum Event {
     CatalogReady,
     #[cfg(feature = "bundled-workflows")]
@@ -711,7 +726,7 @@ enum Event {
         Instant,
     ),
     ImportOwner(String, mpsc::SyncSender<import_evidence::held::Loan>),
-    Command(Hello, Arc<Queue>, Option<Box<ui_authority::Authorized>>),
+    Command(Hello, Arc<Queue>, Admission),
     #[cfg(windows)]
     SwarmRestart(Arc<Queue>, zerus_client_core::desktop::windows::Peer),
     FeedOpen(Hello, mpsc::SyncSender<feed::Opened>),
@@ -796,6 +811,8 @@ fn serve(
         let mut ui_scope = ui_authority::Scope::new(config, &location);
         #[cfg(target_os = "linux")]
         ui_scope.initialize_reference(&lock);
+        #[cfg(target_os = "macos")]
+        ui_authority::person::pin_runner();
         let listener = Arc::new(Listener::bind(&location).context("bind desktop listener")?);
         Ok((signals, lock, listener, epoch, store, Arc::new(ui_scope)))
     })()
@@ -1142,7 +1159,8 @@ fn serve(
                         .offer(protocol::encode(&frame(&epoch, seq, "response", result))?.into());
                     queue.close();
                 }
-                Ok(Event::Command(hello, queue, authority)) => {
+                Ok(Event::Command(hello, queue, admission)) => {
+                    let authority = admission.window;
                     let mut value = projection(
                         &location,
                         &store,
@@ -1215,6 +1233,20 @@ fn serve(
                         )
                     } else if hello.op == "status" && hello.request.is_none() {
                         frame(&epoch, seq, "status", value)
+                    } else if hello.op == "owner_action" {
+                        let unconfirmed = || json!({"code":"owner_action_unconfirmed"});
+                        #[cfg(unix)]
+                        let reply = admission.person.and_then(|ticket| {
+                            owner_action::Runtime {
+                                config, location: &location, status: &value,
+                                store: &mut store, background: &mut background,
+                                notifications: &mut notification_controls,
+                            }.apply(*ticket).ok()
+                        }).unwrap_or_else(unconfirmed);
+                        #[cfg(not(unix))]
+                        let reply = unconfirmed();
+                        heartbeat = Instant::now();
+                        frame(&epoch, seq, "response", reply)
                     } else if hello.op == "frontend_request" {
                         let result = match (authority, &mut background) {
                             (Some(authority), _)
@@ -2166,7 +2198,18 @@ fn client(
         None
     };
     let queue = Arc::new(Queue::default());
-    let event = Event::Command(hello, queue.clone(), authority.map(Box::new));
+    let admission = Admission {
+        window: authority.map(Box::new),
+        #[cfg(unix)]
+        person: if hello.op == "owner_action" && hello.abi == ABI
+            && hello.configuration == location.configuration {
+            Some(Box::new(ui_authority::person::authenticate(
+                location, transport::peer_pid(&stream)?,
+                hello.request.as_ref().context("missing owner action")?,
+            )?))
+        } else { None },
+    };
+    let event = Event::Command(hello, queue.clone(), admission);
     #[cfg(windows)]
     let event = match event {
         Event::Command(hello, _, _) if hello.op == swarm_windows::OP => {

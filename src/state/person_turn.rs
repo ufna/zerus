@@ -9,8 +9,8 @@
 //! - the session's pending request is the window's person mark for this exact
 //!   session, run and conversation, admitted at most twelve hours ago (the
 //!   turn then lasts at most twelve hours from this hook);
-//! - the CLI's own receipt of that request carries exactly the stdin the window
-//!   admitted (the mark's digest), and the prompt is that receipt's text;
+//! - the CLI's own receipt carries the marked stdin or the voice worker's
+//!   exact link to that recording, and the prompt is that receipt's text;
 //! - (for any use) the native agent itself proved that delivery ([`delivered`]);
 //! - the hook reports it after the request was sent, through the input gate;
 //! - no main tool call is running: a prompt is never reported from inside one;
@@ -91,7 +91,7 @@ fn binding_event(agent: &str, event: &Value) -> bool {
 
 /// The marked request this record's pending input is, with its receipt,
 /// when the window admitted it for exactly this session, run and
-/// conversation and the receipt carries exactly the stdin it admitted:
+/// conversation and the receipt proves exactly the input it admitted:
 /// `(request_id, receipt, mark)`.
 pub(crate) fn marked_pending(
     config: &crate::config::Config,
@@ -113,7 +113,8 @@ pub(crate) fn marked_pending(
     (mark.session == string(record, "name")
         && mark.run_id == string(record, "run_id")
         && mark.conversation_id == conversation
-        && mark.input_sha256 == string(&receipt, "digest")
+        && (mark.input_sha256 == string(&receipt, "digest")
+            || super::voice::person::matches(&mark, &receipt))
         && receipt["sender"].is_null()
         && receipt["origin"].is_null()
         && receipt["submitted_at"].as_f64().is_some_and(|at| at * 1000.0 >= mark.at as f64))

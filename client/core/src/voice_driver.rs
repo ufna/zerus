@@ -1,12 +1,12 @@
 //! One composer's voice driver: a [`VoiceComposer`] on its own thread that
 //! carries out its effects. Drafts go through S5's [`DraftStore`] (durable
-//! saves), calls through [`run_call`] on their own threads, the poll timer
+//! saves), calls through [`crate::voice_composer::run_call`] on their own threads, the poll timer
 //! runs in the driver's loop, and the recorder is a [`Capture`]
 //! (client/media's cpal capture in the app). What the webview sees leaves
 //! through the sink as [`Out`]; recordings never do.
 use crate::drafts::DraftStore;
 use crate::voice_composer::{
-    run_call, shown, Ask, Effect, Failure, Inserted, Preferences, Shown, Target, Video,
+    run_before_offer, shown, Ask, Effect, Failure, Inserted, Preferences, Shown, Target, Video,
     VoiceComposer,
 };
 use serde::Serialize;
@@ -166,6 +166,9 @@ pub struct VoiceDriver {
     thread: Option<JoinHandle<()>>,
 }
 
+/// Receives the exact CLI input of a freshly recorded, local voice submission.
+pub type RecordingAdmission = Arc<dyn Fn(&Target, &str, &[u8]) + Send + Sync>;
+
 impl VoiceDriver {
     /// Starts the driver. `ids` gives fresh lower-case UUIDs; `sink` is
     /// called on the driver's thread. `frames` gets a round video's preview
@@ -199,6 +202,18 @@ impl VoiceDriver {
         ids: impl FnMut() -> String + Send + 'static,
         handoff: crate::voice_composer::Handoff,
     ) -> VoiceDriver {
+        Self::with_admission(hgs, drafts, capture, sink, frames, ids, (handoff, None))
+    }
+
+    pub fn with_admission(
+        hgs: PathBuf,
+        drafts: Arc<DraftStore>,
+        capture: Box<dyn Capture>,
+        sink: Box<dyn Fn(Out) + Send>,
+        frames: Box<dyn Fn(Vec<u8>) + Send>,
+        ids: impl FnMut() -> String + Send + 'static,
+        (handoff, admission): (crate::voice_composer::Handoff, Option<RecordingAdmission>),
+    ) -> VoiceDriver {
         let (inbox, messages) = mpsc::channel();
         let feed = inbox.clone();
         let slot = Arc::new(FrameSlot::default());
@@ -212,6 +227,7 @@ impl VoiceDriver {
                 Loop {
                     composer: VoiceComposer::new(ids),
                     handoff,
+                    admission,
                     hgs,
                     drafts,
                     capture,
@@ -330,6 +346,7 @@ impl FrameSlot {
 
 struct Loop {
     handoff: crate::voice_composer::Handoff,
+    admission: Option<RecordingAdmission>,
     composer: VoiceComposer,
     hgs: PathBuf,
     drafts: Arc<DraftStore>,
@@ -527,6 +544,10 @@ impl Loop {
                 }
                 Effect::Call { token, call } => {
                     let handoff = self.handoff.clone();
+                    let recording = self
+                        .composer
+                        .take_recording(&call)
+                        .zip(self.admission.clone());
                     let (feed, hgs, supported) = (
                         self.feed.clone(),
                         self.hgs.clone(),
@@ -544,7 +565,11 @@ impl Loop {
                                     crate::voice_composer::Call::Compose(message) => {
                                         handoff(*message)
                                     }
-                                    _ => run_call(&hgs, &call, &mut known),
+                                    _ => run_before_offer(&hgs, &call, &mut known, |stdin| {
+                                        if let Some(((target, id), admit)) = recording {
+                                            admit(&target, &id, stdin);
+                                        }
+                                    }),
                                 };
                                 if let Ok(mut shared) = supported.lock() {
                                     shared.extend(known);

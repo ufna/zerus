@@ -676,6 +676,20 @@ mod tests {
         // any gate also fails this guard. before_input owns the common
         // post-publication refusal persistence for both kinds of gate.
         let mut original = format!("fn submit_core({body}");
+        // The transcribed voice worker may add its verified provenance only
+        // to the new receipt. Keep the seal over every delivery guard.
+        let voice = "    if let ProcessCheck::Voice(proof) = &process {\n        proof.bind(&mut receipt);\n    }\n";
+        assert_eq!(original.matches(voice).count(), 1);
+        original = original.replacen(voice, "", 1);
+        // a7f2eeb4b also pins uncertainty after a post-Enter write failure.
+        let reset = r#"        // A failed post-Enter persist may already have changed the in-memory
+        // status. Never publish that positive marker alongside uncertainty.
+        receipt["status"] = json!("in_progress");
+        receipt["delivery"] = json!("uncertain");"#;
+        assert_eq!(original.matches(reset).count(), 1);
+        original = original.replacen(reset, r#"        // The receipt stays `in_progress` (never resent) and names why and
+        // what the composer held, bounded text only.
+        receipt["delivery"] = json!("uncertain");"#, 1);
         // Preserve the existing seal and pin the five Linux resident seams.
         // Only a native extension admission reaches its bounded writer, idle
         // checks, queue refusal and distinct receipt attribution.

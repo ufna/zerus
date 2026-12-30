@@ -971,13 +971,58 @@ pub(crate) fn read_answer_request(input: &[u8]) -> Result<(String, String, Strin
     ))
 }
 
-pub(super) fn dispatch(args: &[String]) -> Result<i32> {
+/// Capture the caller before waiting for input. A later turn cannot first
+/// supply a missing proof, or stand in for the one that began this answer.
+pub(crate) struct ChoiceCaller {
+    agent: bool,
+    request: Option<crate::caller::PersonRequest>,
+}
+
+impl ChoiceCaller {
+    pub(crate) fn local(command: &str) -> Self {
+        // A terminal can inherit another session's markers. The routing
+        // switch historically checks its process tree, answers the markers too.
+        let agent = if command == "question-routing" {
+            question_routing::agent_tree()
+        } else {
+            crate::cli::agent_caller()
+        };
+        let request = if agent {
+            crate::caller::person_request().ok()
+        } else {
+            None
+        };
+        Self { agent, request }
+    }
+
+    fn private() -> Self {
+        Self {
+            agent: crate::cli::agent_caller(),
+            request: None,
+        }
+    }
+
+    pub(super) fn unproved_agent(&self) -> bool {
+        self.agent && self.request.is_none()
+    }
+
+    pub(super) fn needs_exception(&self) -> bool {
+        self.request.is_none() && (self.agent || crate::cli::agent_caller())
+    }
+
+    pub(crate) fn request(&self) -> Option<&crate::caller::PersonRequest> {
+        self.request.as_ref()
+    }
+}
+
+pub(super) fn dispatch(args: &[String], caller: Option<ChoiceCaller>) -> Result<i32> {
     if args.len() == 3 && args[1] == "--observe" && args[2] == "--json" {
         return observe_dispatch(&args[0]);
     }
     if args.len() != 2 || args[1] != "--json" {
         return Err("usage: hgs answer <session> --json (JSON from stdin)".into());
     }
+    let caller = caller.unwrap_or_else(ChoiceCaller::private);
     let mut input = Vec::new();
     io::stdin()
         .take(MAX_PAYLOAD_BYTES + 1)
@@ -987,16 +1032,27 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         return Err("answer payload exceeds128 KiB".into());
     }
     let input = crate::state::without_bom(&input);
-    let receipt = submit(&args[0], input, |_, _| Ok(()))?;
+    let receipt = submit_as(&args[0], input, caller, |_, _| Ok(()))?;
     println!("{receipt}");
     Ok(0)
 }
 
 /// Extra admission runs under the regular per-run answer and state locks.
 /// The native adapter still verifies the exact screen before every delivery.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn submit(
     name: &str,
     input: &[u8],
+    check: impl FnOnce(&Value, &[Value]) -> Result<()>,
+) -> Result<Value> {
+    // Automatic child trust cannot borrow a live person's command.
+    submit_as(name, input, ChoiceCaller::private(), check)
+}
+
+fn submit_as(
+    name: &str,
+    input: &[u8],
+    caller: ChoiceCaller,
     check: impl FnOnce(&Value, &[Value]) -> Result<()>,
 ) -> Result<Value> {
     let request = read_request(input)?;
@@ -1017,7 +1073,15 @@ pub(super) fn submit(
     // Only the preparation is locked. Awaiting the UI must not block provider
     // hooks which confirm the very answer that we are waiting for.
     let (record, question, answers, mut receipt) = {
-        let _guard = lock(None)?;
+        let _guard = if caller.request().is_some()
+            && (request.question_id.starts_with("codex-sandbox:")
+                || request.question_id.starts_with("kimi-cache:"))
+        {
+            storage::writer_until(Instant::now() + Duration::from_secs(2))?
+                .ok_or("Session state stayed busy. No answer was sent.")?
+        } else {
+            lock(None)?
+        };
         if receipt_path.exists() {
             let contents = fs::read_to_string(&receipt_path).map_err(|error| error.to_string())?;
             let receipt: Value =
@@ -1079,13 +1143,13 @@ pub(super) fn submit(
         } else if string(&question, "source") == "codex_goal_resume" {
             codex_goal_resume::available(&record, &question)?;
         } else if string(&question, "source") == "codex_sandbox_setup" {
-            codex_sandbox::available(&record, &question)?;
+            codex_sandbox::available(&record, &question, &caller)?;
         } else if string(&question, "source") == "codex_folder_trust" {
             codex_trust::available(&record, &question)?;
         } else if string(&question, "source") == "kimi_folder_trust" {
             kimi_trust::available(&record, &question)?;
         } else if string(&question, "source") == "kimi_cache_hint" {
-            kimi_cache_hint::available(&record, &question, &answers)?;
+            kimi_cache_hint::available(&record, &question, &answers, &caller)?;
         } else if string(&question, "source") == kimi_plan::SOURCE {
             kimi_plan::available(&record, &question)?;
         } else if string(&question, "source") == kimi_approval::SOURCE {
@@ -1099,10 +1163,23 @@ pub(super) fn submit(
         } else {
             super::question_terminal::available(&record, &question)?;
         }
-        let receipt = json!({"status":"in_progress","request_id":request_id,"name":name,
+        let mut receipt = json!({"status":"in_progress","request_id":request_id,"name":name,
             "run_id":request.expected_run_id,"conversation_id":request.expected_conversation_id,
             "question_id":request.question_id,"question_hash":request.expected_question_hash,"digest":digest,
             "submitted_at":now(),"answers":answers});
+        if matches!(
+            string(&question, "source"),
+            "codex_sandbox_setup" | "kimi_cache_hint"
+        ) {
+            if let Some(proof) = caller.request() {
+                if !session_id::canonical(string(&record, "session_id")) {
+                    return Err(ANSWER_TARGET_CHANGED.into());
+                }
+                proof.recheck()?;
+                receipt["person_request"] = proof.identity();
+                receipt["session_id"] = record["session_id"].clone();
+            }
+        }
         receipt_index::persist(&receipt_path, &receipt)?;
         // Every answer delivered into the session is input from someone the
         // receiving side cannot prove to be the person (an agent's answer can
@@ -1176,13 +1253,13 @@ pub(super) fn submit(
     } else if string(&question, "source") == "codex_goal_resume" {
         codex_goal_resume::answer(&record, &question, &answers)
     } else if string(&question, "source") == "codex_sandbox_setup" {
-        codex_sandbox::answer(&record, &question, &answers)
+        codex_sandbox::answer(&record, &question, &answers, &caller)
     } else if string(&question, "source") == "codex_folder_trust" {
         codex_trust::answer(&record, &question, &answers)
     } else if string(&question, "source") == "kimi_folder_trust" {
         kimi_trust::answer(&record, &question, &answers)
     } else if string(&question, "source") == "kimi_cache_hint" {
-        kimi_cache_hint::answer(&record, &question, &answers)
+        kimi_cache_hint::answer(&record, &question, &answers, &caller)
     } else if string(&question, "source") == kimi_plan::SOURCE {
         kimi_plan::answer(&record, &question, &answers)
     } else if string(&question, "source") == kimi_approval::SOURCE {
@@ -1284,6 +1361,22 @@ pub(super) fn submit(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_missing_grant_cannot_be_replaced_by_a_later_turn_or_lost_ancestry() {
+        let caller = ChoiceCaller {
+            agent: true,
+            request: None,
+        };
+        assert!(caller.needs_exception());
+        assert_eq!(
+            question_routing::refusal(Some(&caller)),
+            Some(json!({"ok":false, "error":"agent_refused"}))
+        );
+        assert!(codex_sandbox::available(&Value::Null, &Value::Null, &caller)
+            .unwrap_err()
+            .contains("person's answer"));
+    }
+
     /// Qwen Code's ask_user_question (0.27.4) is a question card, as Claude's
     /// AskUserQuestion; only a Qwen session asks through that name, and its
     /// result settles the card.
@@ -1353,6 +1446,12 @@ mod tests {
             .to_string()
         };
         let uuid = "00000000-0000-4000-8000-000000000060";
+        for (id, conversation) in [("codex-sandbox:abc", ""), ("kimi-cache:abc", "c-1")] {
+            let mut input: Value = serde_json::from_str(&request(uuid, id, conversation)).unwrap();
+            assert!(read_request(input.to_string().as_bytes()).is_ok());
+            input["person_request"] = json!({"request_id":"claimed"});
+            assert!(read_request(input.to_string().as_bytes()).is_err());
+        }
         assert!(read_request(request(uuid, "claude-trust:abc", "").as_bytes()).is_ok());
         assert!(read_request(request(uuid, "native-prompt:abc", "").as_bytes()).is_ok());
         assert!(read_request(request(uuid, "claude-approval:abc", "c-1").as_bytes()).is_ok());

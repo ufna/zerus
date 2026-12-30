@@ -194,6 +194,25 @@ pub fn probe_at(path: &Path, nonce: &str, configuration: &str) -> Observation {
     }
 }
 
+/// Identify the live Service-mode consumer. Its process image, ancestry
+/// and freshness must still be checked by the service. This is not consent.
+pub fn probe_service_image_at(
+    path: &Path,
+    nonce: &str,
+    configuration: &str,
+) -> Option<(u32, Hello)> {
+    if !zerus_desktop_migration::canonical_uuid(nonce) {
+        return None;
+    }
+    let request = format!("desktop-service-image-v1 {nonce}\n");
+    let Raw::Live(Some(bytes), Some(pid)) = probe_request(path, request.as_bytes()) else {
+        return None;
+    };
+    let (tag, hello): (String, Hello) = serde_json::from_slice(&bytes).ok()?;
+    (tag == "service-image-v1" && hello.identity_matches(nonce, configuration))
+        .then_some((pid, hello))
+}
+
 /// Same authenticated, bounded socket exchange. A reply without a matched
 /// cached challenge is useful for diagnostics only, never producer admission.
 pub fn probe_producer_at(

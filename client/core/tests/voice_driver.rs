@@ -114,7 +114,8 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
     let (sink, outs) = mpsc::channel();
     let sink = Mutex::new(sink);
     let next = AtomicU64::new(0);
-    let driver = VoiceDriver::start(
+    let (mark, marked) = mpsc::channel();
+    let driver = VoiceDriver::with_admission(
         hgs,
         Arc::clone(&drafts),
         Box::new(FakeCapture {
@@ -126,6 +127,13 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
         }),
         Box::new(|_| {}),
         move || id(next.fetch_add(1, Ordering::SeqCst) + 1),
+        (
+            Arc::new(|_| panic!("standalone voice uses the original recording")),
+            Some(Arc::new(move |target, id, stdin| {
+                mark.send((target.clone(), id.to_owned(), stdin.to_vec()))
+                    .unwrap();
+            })),
+        ),
     );
     let target = Target {
         key: "local\nclaude/p/fix".into(),
@@ -208,6 +216,7 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
     let draft = loaded_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(draft.draft.attachments[0].name, "voice.wav");
     assert_eq!(draft.form_state["id"], id(2));
+    assert!(marked.try_recv().is_err());
 
     driver.input(Input::Send);
     // No timer tick is necessary after the person presses Send in a preview.
@@ -244,6 +253,14 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
         })
         .collect();
     assert_eq!(actions, ["profiles", "submit"], "sent once");
+    let (offered, request, stdin) = marked.try_recv().unwrap();
+    assert_eq!(offered, target);
+    assert_eq!(request, id(2));
+    assert_eq!(
+        stdin,
+        log.last().unwrap()["stdin"].as_str().unwrap().as_bytes()
+    );
+    assert!(marked.try_recv().is_err());
     let (loaded_tx, loaded_rx) = mpsc::channel();
     drafts.load("voice-message-draft\nlocal\nclaude/p/fix", move |loaded| {
         let _ = loaded_tx.send(loaded.draft);

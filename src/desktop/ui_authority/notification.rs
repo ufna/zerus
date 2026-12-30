@@ -61,6 +61,8 @@ impl FocusPeer {
                     true
                 }
             }
+            #[cfg(all(unix, feature = "bundled-workflows"))]
+            Freshness::Person(_) => false,
             #[cfg(test)]
             Freshness::Fixture => true,
         }
@@ -72,6 +74,14 @@ impl Validated {
         let Request::NotificationControl { scope, control } = &self.0 else {
             anyhow::bail!("not notification controls")
         };
+        #[cfg(all(unix, feature = "bundled-workflows"))]
+        if matches!(self.1, Freshness::Person(_)) {
+            ensure!(
+                matches!(control, Command::Configure { .. }) && scope.valid() && control.valid(),
+                "owner actions cannot assert notification focus"
+            );
+            return Ok((scope.clone(), control.clone()));
+        }
         let native = self
             .2
             .notification

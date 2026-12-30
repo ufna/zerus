@@ -129,7 +129,23 @@ pub(super) fn answer(
     acknowledged: fn(&str) -> bool,
     expect_exit: bool,
 ) -> Result<()> {
-    navigate(record, question, chosen, option_count, parse, acknowledged, expect_exit, false, Duration::ZERO, None, Duration::ZERO, false)
+    navigate(record, question, chosen, option_count, parse, acknowledged, expect_exit, false, Duration::ZERO, None, Duration::ZERO, false, None)
+        .map(drop)
+}
+
+/// Only the two person-restricted pickers receive this command's caller.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn answer_for(
+    record: &Value,
+    question: &Value,
+    chosen: usize,
+    option_count: usize,
+    parse: impl Fn(&Value, &str) -> Option<(Value, usize)> + Copy,
+    acknowledged: fn(&str) -> bool,
+    expect_exit: bool,
+    caller: &questions::ChoiceCaller,
+) -> Result<()> {
+    navigate(record, question, chosen, option_count, parse, acknowledged, expect_exit, false, Duration::ZERO, None, Duration::ZERO, false, caller.request())
         .map(drop)
 }
 
@@ -148,7 +164,7 @@ pub(super) fn answer_frame(
     parse: fn(&Value, &str) -> Option<(Value, usize)>,
     acknowledged: fn(&str) -> bool,
 ) -> Result<()> {
-    navigate(record, question, chosen, option_count, parse, acknowledged, true, true, Duration::ZERO, None, CLAUDE_CONFIRMATION_GUARD, true)
+    navigate(record, question, chosen, option_count, parse, acknowledged, true, true, Duration::ZERO, None, CLAUDE_CONFIRMATION_GUARD, true, None)
         .map(drop)
 }
 
@@ -177,6 +193,7 @@ pub(super) fn answer_after_observation(
         None,
         guard,
         false,
+        None,
     )
     .map(drop)
 }
@@ -228,7 +245,7 @@ pub(super) fn answer_handoff(
     bound: Duration,
 ) -> Result<Handoff> {
     let handoff = Some((started, bound));
-    navigate(record, question, chosen, option_count, parse, |_| false, false, false, Duration::ZERO, handoff, Duration::ZERO, false)?
+    navigate(record, question, chosen, option_count, parse, |_| false, false, false, Duration::ZERO, handoff, Duration::ZERO, false, None)?
         .ok_or_else(|| "delivery uncertain: The agent's selection did not finish".into())
 }
 
@@ -245,7 +262,7 @@ pub(super) fn answer_queued(
     acknowledged: fn(&str) -> bool,
     navigation_settle: Duration,
 ) -> Result<()> {
-    navigate(record, question, chosen, option_count, parse, acknowledged, false, true, navigation_settle, None, CLAUDE_CONFIRMATION_GUARD, false)
+    navigate(record, question, chosen, option_count, parse, acknowledged, false, true, navigation_settle, None, CLAUDE_CONFIRMATION_GUARD, false, None)
         .map(drop)
 }
 
@@ -253,7 +270,7 @@ pub(super) fn answer_queued(
 // the pinned pane, or the pinned process exiting, delivers it.
 fn handed_off(
     record: &Value,
-    parse: fn(&Value, &str) -> Option<(Value, usize)>,
+    parse: impl Fn(&Value, &str) -> Option<(Value, usize)>,
     started: Started<'_>,
     sent: Instant,
     bound: Duration,
@@ -298,13 +315,22 @@ fn handed_off(
     }
 }
 
+/// read_run may follow a renamed session. A delegated key stays bound to
+/// the same name and durable ID as the admission, even across that lookup.
+fn same_person_target(original: &Value, active: &Value) -> bool {
+    session_id::canonical(string(original, "session_id"))
+        && ["session_id", "name", "agent", "run_id", "conversation_id"]
+            .iter()
+            .all(|key| active[*key] == original[*key])
+}
+
 #[allow(clippy::too_many_arguments)]
 fn navigate(
     record: &Value,
     question: &Value,
     chosen: usize,
     option_count: usize,
-    parse: fn(&Value, &str) -> Option<(Value, usize)>,
+    parse: impl Fn(&Value, &str) -> Option<(Value, usize)> + Copy,
     acknowledged: fn(&str) -> bool,
     expect_exit: bool,
     queued: bool,
@@ -313,6 +339,7 @@ fn navigate(
     confirmation_guard: Duration,
     // Whether the highlight may skip a row of the list on one arrow.
     skips_rows: bool,
+    request: Option<&crate::caller::PersonRequest>,
 ) -> Result<Option<Handoff>> {
     let mut touched = false;
     let mut first_observed = None;
@@ -347,15 +374,27 @@ fn navigate(
                     std::thread::sleep,
                 )?;
             }
+            // An answer may need several arrows before Enter. Keep the
+            // state writer only over the final identity check and one key,
+            // never over the wait for the UI or a provider hook.
+            let authority = request
+                .map(|_| person_authority_until(Instant::now() + Duration::from_secs(2)))
+                .transpose()?;
             let active = identity(record)?;
             // Compare the complete parsed request and highlighted option.
             // Unrelated terminal repainting (for example a spinner above the
             // dialog) must not invalidate an otherwise identical decision.
-            if parse(&active, &capture(&active)?) != Some(panel.clone()) {
+            if (request.is_some() && !same_person_target(record, &active))
+                || parse(&active, &capture(&active)?) != Some(panel.clone())
+            {
                 return Err("Terminal changed before the answer; inspect Terminal".into());
+            }
+            if let Some(proof) = request {
+                proof.recheck()?;
             }
             touched = true;
             backend::current().send(string(&active, "pane"), &[backend::Key::Named(key)])?;
+            drop(authority);
             if let (Some((started, bound)), "Enter") = (handoff, key) {
                 return handed_off(record, parse, started, Instant::now(), bound).map(Some);
             }
@@ -462,6 +501,22 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn delegated_keys_require_the_same_session_even_when_the_pane_survives() {
+        let mut original = json!({
+            "session_id":"11111111-1111-4111-8111-111111111111", "name":"child",
+            "agent":"codex", "run_id":"run", "conversation_id":null, "pane":"%1"
+        });
+        assert!(same_person_target(&original, &original));
+        for key in ["name", "session_id", "run_id", "conversation_id", "agent"] {
+            let mut active = original.clone();
+            active[key] = json!("changed");
+            assert!(!same_person_target(&original, &active), "{key}");
+        }
+        original["session_id"] = Value::Null;
+        assert!(!same_person_target(&original, &original));
+    }
 
     #[test]
     fn the_native_guard_uses_the_first_observation_not_navigation_completion() {

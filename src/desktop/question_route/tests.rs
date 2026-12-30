@@ -60,6 +60,11 @@ mod inventory {
         ("dsh_native_api", OtherProvider),
         ("opencode_native", Routes),
         ("_watch_saved_source", NotACard),
+        // Codex startup hook provenance, never question sources.
+        ("plugin", NotACard),
+        ("sessionFlags", NotACard),
+        ("unknown", NotACard),
+        ("user", NotACard),
         ("adopt", NotACard),
         ("agy_statusline", NotACard),
         ("agy_transcript", NotACard),

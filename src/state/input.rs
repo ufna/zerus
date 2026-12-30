@@ -710,6 +710,7 @@ fn in_flight(record: &Value, at: f64, receipt: impl FnOnce(&str) -> Option<Value
 /// checks must keep that proof for the same request.
 enum ProcessCheck {
     Legacy,
+    Voice(super::voice::person::Delivery),
     Namespace(dsh::PidNamespace, Option<(u32, String)>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Verify,
@@ -789,7 +790,7 @@ impl ProcessCheck {
 
     fn recheck(&self, record: &Value) -> bool {
         match self {
-            Self::Legacy => process_alive(record),
+            Self::Legacy | Self::Voice(_) => process_alive(record),
             Self::Namespace(namespace, pin) => {
                 pin.is_some()
                     && Self::namespace_process(*namespace, record).as_ref() == pin.as_ref()
@@ -823,7 +824,7 @@ impl ProcessCheck {
 
     fn pinned(&self) -> bool {
         match self {
-            Self::Legacy => false,
+            Self::Legacy | Self::Voice(_) => false,
             Self::Namespace(..) => true,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Verify => false,
@@ -2933,6 +2934,13 @@ pub(super) fn submit(name: &str, input: &[u8], recovery_id: Option<&str>) -> Res
     submit_with(name, input, recovery_id.map_or(Origin::Person, |id| Origin::Recovery(recovery::Submission::Retry(id))), false)
 }
 
+/// Only the voice worker holds a Delivery for the exact transcribed bytes.
+/// A pre-existing receipt returns unchanged, before any provenance is added.
+pub(super) fn submit_voice(name: &str, input: &[u8], proof: super::voice::person::Delivery) -> Result<Value> {
+    submit_core(name, input, Origin::Person, false, SendMode::Ordinary, None, ProcessCheck::Voice(proof))
+        .map_err(submit_error)
+}
+
 /// Only the send path can prove that a transient terminal refusal occurred
 /// before any keys or receipt. Never reconstruct that proof from error text.
 pub(super) fn submit_retry(name: &str, input: &[u8], id: &str) -> std::result::Result<Value, (String, bool)> {
@@ -3713,6 +3721,9 @@ fn submit_core(
         }
     }
     if mode == SendMode::CodexQueue { receipt["codex_outbox"] = json!(true); }
+    if let ProcessCheck::Voice(proof) = &process {
+        proof.bind(&mut receipt);
+    }
     if agent == "claude" && request.only_when_idle {
         receipt["claude_outbox"] = json!(true);
     }

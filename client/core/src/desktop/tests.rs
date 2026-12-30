@@ -516,3 +516,23 @@ mod sockets {
         assert_eq!(selected_configuration(&hgs, &env), None);
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn service_image_query_needs_the_installed_service_mode_and_has_no_permit() {
+    let line = format!("desktop-service-image-v1 {NONCE}");
+    assert!(line.len() < 64);
+    let native = responder();
+    assert!(native.configure_once("a".repeat(64)));
+    assert!(native.reply(line.as_bytes()).is_none());
+    assert!(native.configure_ownership_mode_once(ownership::Mode::Native));
+    assert!(native.reply(line.as_bytes()).is_none());
+    let service = responder();
+    assert!(service.configure_once("a".repeat(64)));
+    assert!(service.configure_ownership_mode_once(ownership::Mode::Service));
+    let bytes = service.reply(line.as_bytes()).unwrap();
+    let (tag, hello): (String, Hello) = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(tag, "service-image-v1");
+    assert!(hello.identity_matches(NONCE, &"a".repeat(64)));
+    assert!(service.reply(b"desktop-service-image-v1 caller").is_none());
+}
