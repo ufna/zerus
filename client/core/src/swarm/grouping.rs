@@ -979,6 +979,31 @@ impl Grouping {
             .collect()
     }
 
+    /// Same-machine display hints for an early local launch. Limit visits
+    /// before filtering so a shared project cannot trigger a roster scan.
+    pub fn launch_neighbours(&self, machine: &str, name: &str) -> Vec<String> {
+        if machine.is_empty() || machine.contains('\n') || name.is_empty() || name.contains('\n') {
+            return Vec::new();
+        }
+        let member = super::member(machine, name);
+        let project = self.group_for(&member);
+        let mut names: Vec<_> = self
+            .layout
+            .predecessors(&project, &member)
+            .take(crate::batch::PAGE_TAIL)
+            .filter_map(|m| m.split_once('\n'))
+            .filter(|(host, n)| {
+                *host == machine
+                    && !n.is_empty()
+                    && n.len() <= 1024
+                    && !n.chars().any(char::is_control)
+            })
+            .map(|(_, n)| n.to_owned())
+            .collect();
+        names.reverse();
+        names
+    }
+
     /// A project's listed rows in list order, with their titles.
     pub fn members_of(&self, project: &str) -> Vec<(String, String)> {
         let mut rows: Vec<&Slot> = self
@@ -1437,6 +1462,94 @@ mod tests {
             [("run:2", "ungrouped")],
             "a returning row is sent again"
         );
+    }
+
+    #[test]
+    fn a_launch_keeps_its_neighbours_when_the_walk_passes_it_before_the_pull() {
+        let mut grouping = Grouping::default();
+        let mut pending = crate::Coalescer::new();
+        present(&mut grouping, &organization(&[], &[]), 1);
+        let mut push = |i: usize, journal: bool| {
+            let key = format!("row{i:03}");
+            let change = upsert(&key, "workstation", &format!("claude/p/s{i}"));
+            grouping.observe(&change);
+            pending.hint_catalog_row(&ComputerId::local(), &key, journal);
+            pending.push(change);
+        };
+        for i in 0..800 {
+            push(i, i == 500);
+        }
+        let (first, more) = pending.take_window(128, &[], &grouping);
+        assert!(more);
+        assert_eq!(first.upserts[0].key, "row500");
+        for i in 1..=24 {
+            assert_eq!(first.upserts[i].key, format!("row{}", 500 - i));
+        }
+        let mut all = first.upserts;
+        while !pending.is_empty() {
+            all.extend(pending.take_window(128, &[], &grouping).0.upserts);
+        }
+        assert_eq!(all.len(), 800);
+        assert_eq!(
+            all.iter().map(|r| &r.key).collect::<HashSet<_>>().len(),
+            800
+        );
+    }
+
+    #[test]
+    fn launch_hints_use_the_saved_position_without_extending_or_scanning_the_layout() {
+        let mut layout = Layout::default();
+        for i in 0..50 {
+            layout.rank("ungrouped", &format!("workstation\nclaude/p/s{i}"));
+        }
+        layout.rank("ungrouped", "peer\nclaude/p/remote");
+        layout.rank("ungrouped", "workstation\narchive\nold");
+        layout.rank("alpha", "workstation\nclaude/p/elsewhere");
+        let mut grouping = Grouping::new(layout);
+        present(&mut grouping, &organization(&[], &[]), 1);
+        let before = grouping.layout.to_json();
+        let names =
+            |r: std::ops::Range<usize>| r.map(|i| format!("claude/p/s{i}")).collect::<Vec<_>>();
+        assert_eq!(
+            grouping.launch_neighbours("workstation", "claude/p/new"),
+            names(28..50)
+        );
+        assert_eq!(
+            grouping.launch_neighbours("workstation", "claude/p/s40"),
+            names(16..40)
+        );
+        assert!(grouping
+            .launch_neighbours("workstation", "claude/p/s0")
+            .is_empty());
+        assert!(grouping
+            .launch_neighbours("other", "claude/p/new")
+            .is_empty());
+        assert_eq!(grouping.layout.to_json(), before);
+    }
+
+    #[test]
+    fn a_saved_launch_rank_can_have_predecessors_in_a_later_page() {
+        let mut layout = Layout::default();
+        for i in [799, 500] {
+            layout.rank("ungrouped", &format!("workstation\nclaude/p/s{i}"));
+        }
+        let mut grouping = Grouping::new(layout);
+        present(&mut grouping, &organization(&[], &[]), 1);
+        let mut pending = crate::Coalescer::new();
+        for i in 0..900 {
+            let key = format!("row{i:03}");
+            let change = upsert(&key, "workstation", &format!("claude/p/s{i}"));
+            grouping.observe(&change);
+            pending.hint_catalog_row(&ComputerId::local(), &key, i == 500);
+            pending.push(change);
+            if i == 799 {
+                pending.hint_catalog_neighbours(&ComputerId::local(), "row500", &grouping);
+            }
+        }
+        let (first, _) = pending.take_window(128, &[], &grouping);
+        assert_eq!(first.upserts[0].key, "row500");
+        assert_eq!(first.upserts[1].key, "row799");
+        assert!(!first.upserts.iter().any(|r| r.key == "row499"));
     }
 
     #[test]

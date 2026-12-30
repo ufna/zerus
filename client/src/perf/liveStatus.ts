@@ -6,6 +6,23 @@ import { revealRow, selectedKey, setPage, setSelectedKey, setStateFilter, setStr
 import { badgeKind } from "../ui/sessions/SessionCard";
 import { timeLiveBatches } from "./liveBatch";
 
+// Count new row elements after the launch first becomes visible. Moving an
+// existing element during a reorder should not count as another mount.
+function watchRows(scroll: Element) {
+  const seen = new WeakSet(scroll.querySelectorAll(".vrow"));
+  let mounted = 0;
+  const observer = new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node instanceof Element && node.classList.contains("vrow") && !seen.has(node)) {
+        seen.add(node);
+        mounted++;
+      }
+    }
+  });
+  observer.observe(scroll, { childList: true, subtree: true });
+  return { count: () => mounted, disconnect: () => observer.disconnect() };
+}
+
 // Only the live status and launch benchmarks set this mode. No row identity
 // leaves the webview. Wall time is shared with the hook driver on this host.
 export function observeLiveStatus(label: string) {
@@ -27,6 +44,7 @@ export function observeLiveStatus(label: string) {
     let key: string | undefined;
     let arrival: { at: number; rows: number } | undefined;
     let selectedAt: number | undefined;
+    let rows: ReturnType<typeof watchRows> | undefined;
     let complete = false;
     let last: string | undefined;
     let generation = 0;
@@ -99,9 +117,12 @@ export function observeLiveStatus(label: string) {
         const shown = el && inView && getComputedStyle(el).visibility === "visible";
         const hit = el && shown && el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
         const visible = (!parsed[3] || selected) && !document.hidden && matches && hit;
+        if (early && visible && scroll) rows ??= watchRows(scroll);
         if (visible && first !== undefined) {
+          if (full) rows?.disconnect();
           report({ seq, status, selected, batch, arrival, applied, first, frame: Date.now(), rows: catalog.order.length,
-            ...(early ? { full, selectedAt, top: scroll?.scrollTop, badgeY: box.top - bounds.top, height: bounds.height } : {}),
+            ...(early ? { full, selectedAt, top: scroll?.scrollTop, badgeY: box.top - bounds.top, height: bounds.height,
+              mounted: rows?.count(), below: scroll!.scrollHeight - scroll!.scrollTop - scroll!.clientHeight } : {}),
             totals: launch ? totals() : undefined });
         } else if (Date.now() - applied < 10000) {
           const time = visible ? Date.now() : undefined;

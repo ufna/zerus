@@ -15,6 +15,37 @@ pub(super) struct Windows {
 }
 
 impl Windows {
+    // A single saved-rank lookup on the existing cursor. User demand
+    // takes priority and its own offsets never include this response.
+    pub(super) fn neighbours(&self, names: Vec<String>, request: &mut Value) -> bool {
+        if names.is_empty()
+            || !self.supported
+            || self.burst != 0
+            || request.get("preferred").is_some()
+            || request.get("window").is_some()
+        {
+            return false;
+        }
+        let window = service::CatalogWindow {
+            names,
+            ..Default::default()
+        };
+        if !window.valid() {
+            return false;
+        }
+        request["window"] = json!(window);
+        if request.to_string().len() + 1 > zerus_watch_protocol::CONTROL_LINE_BYTES {
+            request.as_object_mut().unwrap().remove("window");
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn observed_neighbours(&mut self, response: &Value) {
+        self.supported = response["window_limit"] == 48;
+        self.burst = usize::from(response["window_more"].is_boolean());
+    }
+
     pub(super) fn prepare(&mut self, pump: &Pump, computer: &str, request: &mut Value) {
         if !self.supported || self.burst >= 4 || request.get("preferred").is_some() {
             return;
@@ -89,6 +120,29 @@ mod tests {
             projects: Vec::new(),
             limit,
         }));
+    }
+
+    #[test]
+    fn launch_names_do_not_replace_demand_or_consume_its_offsets() {
+        let mut windows = Windows::default();
+        let names = || vec!["codex/p/previous".to_owned()];
+        let mut page = json!({"cursor":"next"});
+        assert!(!windows.neighbours(names(), &mut page));
+        windows.observe(&json!({"window_limit":48}));
+        assert!(!windows.neighbours(names(), &mut json!({"preferred":["run:a"]})));
+        assert!(!windows.neighbours(names(), &mut json!({"window":{"query":"busy"}})));
+        assert!(!windows.neighbours(vec!["x".repeat(1025)], &mut page));
+        assert!(!windows.neighbours(Vec::new(), &mut page));
+        assert!(windows.neighbours(names(), &mut page));
+        assert_eq!(page["window"]["names"], json!(names()));
+        assert_eq!(page["cursor"], "next");
+        windows.observed_neighbours(&json!({"window_limit":48,"window_more":false,"items":[{}]}));
+        assert_eq!(
+            (windows.offset, windows.delivered, windows.burst),
+            (0, 0, 1)
+        );
+        assert!(!windows.exhausted);
+        assert!(!windows.neighbours(names(), &mut json!({})));
     }
 
     #[test]
