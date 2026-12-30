@@ -371,6 +371,33 @@ class WindowsClient(unittest.TestCase):
         self.assertEqual(self.ok('--dry-run', 'ls', '--json', env=env).stdout, '')
         self.assertEqual(self.calls(), [])
 
+    def test_local_presence_reuses_the_fence_and_refuses_a_second_link(self):
+        # Exercise the local elevated path even when driven by OpenSSH.
+        env = self.env.copy()
+        env.pop('SSH_CONNECTION', None)
+        state = self.home / '.local/state/hgs/sessions'
+        fence = state / 'desktop-presence.lock'
+        record = state / 'desktop-presence.json'
+        for locked in (True, False):
+            payload = json.dumps(dict(idle_seconds=3, locked=locked))
+            self.json('presence', 'set', '--json', env=env, input=payload)
+            self.assertEqual(self.json('ls', '--json', '--local', env=env)['desktop_presence']['locked'],
+                             locked)
+            if locked:
+                identity = fence.stat()
+            else:
+                self.assertTrue(os.path.samestat(identity, fence.stat()))
+
+        before = record.read_bytes()
+        alias = self.home / 'second-link'
+        os.link(fence, alias)
+        denied = self.hgs('presence', 'set', '--json', env=env,
+                          input=json.dumps(dict(idle_seconds=4, locked=True)))
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn('unsafe presence fence', denied.stderr)
+        self.assertTrue(alias.samefile(fence))
+        self.assertEqual(record.read_bytes(), before)
+
     def test_forwarded_commands_keep_the_posix_remote_form(self):
         expect = {
             ('ls', '--json'): 'ssh -o BatchMode=yes -o ConnectTimeout=3 nowhere ~/.local/bin/hgs ls --local --json --dry-run\n',

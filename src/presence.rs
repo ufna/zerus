@@ -56,6 +56,14 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> cli::Result<i32>
         .read_to_end(&mut bytes)
         .map_err(|e| cli::Error::new(1, format!("read presence: {e}")))?;
     let input = parse(&bytes).map_err(|e| cli::Error::new(1, format!("{e:#}")))?;
+    // An elevated local writer can default to Administrators just like SSH.
+    // Set the owner for this one-shot command before creating either the
+    // fence or the temporary record. Existing objects still have to pass
+    // the normal private-state and desktop handoff checks.
+    #[cfg(windows)]
+    crate::platform::own_new_files().map_err(|e| {
+        cli::Error::new(1, format!("Cannot set the Windows presence file owner: {e}"))
+    })?;
     let _admission = crate::desktop::legacy_presence(config)
         .map_err(|e| cli::Error::new(1, format!("{e:#}")))?;
     write(&config.state, &input, now()).map_err(|e| cli::Error::new(1, format!("{e:#}")))?;
