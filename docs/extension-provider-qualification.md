@@ -128,13 +128,46 @@ A matching trace covers those package operations. Opening a window,
 exercising a provider view and running an independent scheduler are separate
 tests. Unused shared Rust helpers can produce warnings in qualification.
 
-The reduced CLI refuses to own or migrate the desktop service store or
-synchronize a swarm. Its replica handshake reports unavailability. It keeps
+### Passive service handover
+
+[The handover test](../tests/test_desktop_handover.py) replaces a private
+copy of the running CLI twice. The regular service initializes a disposable
+database. The reduced CLI starts the same service actor with
+`desktop qualify-passive` on Unix. The regular CLI then returns. Readiness
+requires a status reply with the expected PID, configuration and a fresh
+epoch. Each successful start advances the generation once. A task result
+lookup works on both regular runs. The middle run admits only status,
+watch and a plain ping over authenticated local IPC.
+
+The test also crosses the maintenance heartbeat, kills its own passive
+process, and restarts the full service. For a focused run on Linux or
+macOS with both binaries already built, use
+
+```bash
+HGS_TEST_BIN="$HOME/.local/bin/hgs" ZERUS_REDUCED_CLI="$core" \
+  python3 -B tests/test_desktop_handover.py -v
+```
+
+The test owns a private temporary home under the system /tmp directory,
+with no peers. The reduced service requires an existing owner lock, free
+socket path, exclusive handoff and notification host access, current
+schema, a revoked writer and passive or revoked ownership. Compatibility
+checks cover indexed pending rows and budgets, including task messages
+and retained inputs. Even partial optional task-control tables require
+the regular service. Missing evidence, prepared ownership or outstanding
+work prevents takeover. The service advances only the service identity
+and the revoked writer's matching epoch in one transaction. It then
+sets SQLite query-only mode. Only the full service migrates and recovers
+the original ledger. A queued task message test verifies exact receipt
+preservation on refusal and recovery as unknown without replay.
+
+Registration, background writers, automatic restart into this mode,
+in-place task conversion and swarm synchronization remain unavailable.
+The replica handshake reports unavailability. The reduced CLI keeps
 ordinary archive refresh, account evidence, native session checks, data
 packages and compatibility readers. The retired package archive decoder
 `zerus-team-planner` is separate from the live `zerus-team-plan` engine.
-There is no in-place conversion of stored tasks or takeover of an active
-writer. Distribution builds retain both products.
+Distribution builds retain both products.
 
 ## Native session operator
 

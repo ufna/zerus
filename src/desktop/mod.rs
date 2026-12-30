@@ -1,12 +1,11 @@
 //! Durable desktop service kernel with explicit service-owned fleet activation.
-// The qualification CLI still shares native client helpers and checks the
-// installed service's custody ledger. It cannot own that service or advertise
-// its capabilities while its workflow workers are absent.
+// The qualification CLI can only serve a disposable passive profile. It
+// cannot register a service, claim background work or grant writer access.
 #![cfg_attr(not(feature = "bundled-workflows"), allow(dead_code, unused_imports))]
 mod approval_audit;
 #[allow(dead_code)] // Discovery is bound to the original notification factory at cutover.
 mod attention;
-#[cfg(feature = "bundled-workflows")]
+#[cfg(any(unix, feature = "bundled-workflows"))]
 mod background;
 mod cache_effects;
 mod cache_maintenance;
@@ -72,6 +71,8 @@ pub(crate) mod program_stop;
 #[allow(dead_code)] // The private final-cleanup adapter is the next caller.
 pub(crate) mod program_cleanup;
 mod protocol;
+#[cfg(all(unix, not(feature = "bundled-workflows")))]
+mod qualification;
 /// The person message marks of the person-request leaf (zerus-46l1q, S1).
 pub(crate) mod person_mark;
 /// The owner-approved question route leaf (zerus-sa9qn.8, slice a).
@@ -242,7 +243,11 @@ pub fn launch_configuration(args: &[String]) -> cli::Result<()> {
 }
 
 #[cfg(not(feature = "bundled-workflows"))]
-pub fn dispatch(_: &Config, _: &str, args: &[String], _: bool) -> cli::Result<i32> {
+pub fn dispatch(config: &Config, target: &str, args: &[String], dry: bool) -> cli::Result<i32> {
+    #[cfg(unix)]
+    if !dry && target.is_empty() && args == ["qualify-passive"] {
+        return qualification::run(config);
+    }
     // This also excludes the offline revoke and frontend fallbacks. Both
     // can open an owned store and advance the installed service's epoch.
     let serving = args.first().is_some_and(|arg| arg == "serve");
@@ -674,7 +679,7 @@ fn attention_counts(store: &Store, epoch: &str, seq: u64, feed: &feed::Broker) -
     value["revision"] = seq.into();
     value
 }
-#[cfg(feature = "bundled-workflows")]
+#[cfg(any(unix, feature = "bundled-workflows"))]
 fn projection(
     location: &Location,
     store: &Store,
@@ -697,14 +702,22 @@ fn projection(
             "frame_bytes":protocol::FRAME_BYTES,"control_bytes":protocol::CONTROL_BYTES,"ingress_bytes":feed::INGRESS_BYTES,
             "feed_producers":1,"feed_frame_bytes":feed::LINE_BYTES,"connections":protocol::CONNECTIONS},
         "components":{"fleet":"awaiting_handoff","presence":"awaiting_handoff","reads":"awaiting_handoff","attention":"awaiting_handoff","approvals":"awaiting_handoff"}});
+    #[cfg(feature = "bundled-workflows")]
     delivery::decorate_passive(store, &mut value);
+    #[cfg(feature = "bundled-workflows")]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         value["native_readiness"] = json!({"version":zerus_client_core::desktop::verified_send::VERSION,
             "send":cfg!(target_os = "linux"), "fresh_send":true});
     }
+    #[cfg(feature = "bundled-workflows")]
     question_route::decorate(&store.db, &mut value);
+    #[cfg(feature = "bundled-workflows")]
     task_controls::decorate(&mut value);
+    #[cfg(not(feature = "bundled-workflows"))]
+    {
+        value["qualification"] = json!({"operations":["status", "watch", "ping"]});
+    }
     value["desktop_ownership"] = ownership::status(store, &location.configuration)
         .and_then(|v| Ok(serde_json::to_value(v)?))
         .unwrap_or(Value::Null);
@@ -761,13 +774,14 @@ impl Drop for Permit {
     }
 }
 
-#[cfg(feature = "bundled-workflows")]
+#[cfg(any(unix, feature = "bundled-workflows"))]
 fn serve(
     config: &Config,
     location: Location,
     background_mode: bool,
     registered: bool,
 ) -> Result<()> {
+    #[cfg(feature = "bundled-workflows")]
     state_directory::prepare(config, &location).context(StartupRefused)?;
     // A logon-task start on Windows before 24H2 gets a console window of its own.
     #[cfg(windows)]
@@ -778,6 +792,13 @@ fn serve(
     let mut upgrade = upgrade::Upgrade::new();
     #[cfg(all(test, target_os = "linux"))]
     upgrade::actor_tests::configure(&mut upgrade);
+    #[cfg(not(feature = "bundled-workflows"))]
+    let lease = qualification::Lease::acquire(&location, registered, background_mode)
+        .context(StartupRefused)?;
+    #[cfg(not(feature = "bundled-workflows"))]
+    let pinned = Some(&lease.handoff);
+    #[cfg(feature = "bundled-workflows")]
+    let pinned = None;
     let (_signals, owner, listener, epoch, mut store, ui_scope) = (|| -> Result<_> {
         #[cfg(windows)]
         crate::host::token::private_creation::prepare()
@@ -790,31 +811,44 @@ fn serve(
         unsafe {
             libc::umask(0o077);
         }
-        location
-            .prepare()
-            .context("prepare private desktop folders")?;
-        // A single busy observation must not pause automatic restarts after
-        // an upgrade. Keep a real second owner and permanent refusals bounded.
-        let budget = if registered && cfg!(unix) {
-            Duration::from_secs(2)
-        } else {
-            Duration::ZERO
-        };
-        let lock = Arc::new(
+        #[cfg(feature = "bundled-workflows")]
+        let lock = {
             location
-                .lock_for_start(budget)
-                .context("acquire desktop owner lock")?,
-        );
+                .prepare()
+                .context("prepare private desktop folders")?;
+            // A single busy observation must not pause automatic restarts after
+            // an upgrade. Keep a real second owner and permanent refusals bounded.
+            let budget = if registered && cfg!(unix) {
+                Duration::from_secs(2)
+            } else {
+                Duration::ZERO
+            };
+            Arc::new(
+                location
+                    .lock_for_start(budget)
+                    .context("acquire desktop owner lock")?,
+            )
+        };
+        #[cfg(not(feature = "bundled-workflows"))]
+        let lock = lease.owner;
+        // A stale endpoint requires the original full service to recover.
+        // Bind without unlinking before advancing the durable epoch.
+        #[cfg(not(feature = "bundled-workflows"))]
+        let listener = Arc::new(Listener::bind(&location).context("bind desktop listener")?);
         let epoch = uuid::Uuid::new_v4().to_string();
+        #[cfg(feature = "bundled-workflows")]
         let store = Store::open_owned(&location, &epoch, &lock).context("open desktop store")?;
+        #[cfg(not(feature = "bundled-workflows"))]
+        let store = Store::open_qualification(&location, &epoch, &lock, &lease.handoff)?;
         // A status deadline must not start while startup still owns the actor
         // for migrations/recovery. Publish only once that work has completed.
         #[allow(unused_mut)]
         let mut ui_scope = ui_authority::Scope::new(config, &location);
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "bundled-workflows"))]
         ui_scope.initialize_reference(&lock);
         #[cfg(all(target_os = "macos", feature = "bundled-workflows"))]
         ui_authority::person::pin_runner();
+        #[cfg(feature = "bundled-workflows")]
         let listener = Arc::new(Listener::bind(&location).context("bind desktop listener")?);
         Ok((signals, lock, listener, epoch, store, Arc::new(ui_scope)))
     })()
@@ -826,6 +860,7 @@ fn serve(
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let fences = Arc::new(not_admitted::Fences::default());
     let mut feed = feed::Broker::new(&epoch);
+    #[cfg_attr(not(feature = "bundled-workflows"), allow(unused_mut))]
     let mut reads = catalog_read::Reader::default();
     let audit = Arc::new(approval_audit::worker::Worker::new(
         config,
@@ -834,13 +869,19 @@ fn serve(
         stopped.clone(),
     ));
     let termination_observation = Arc::new(termination_outcome::observation::Reader::new(
-        config, &location, &epoch, stopped.clone(),
+        config,
+        &location,
+        &epoch,
+        stopped.clone(),
     ));
     let mut notification_controls =
         notification_controls::Runtime::new(&store, &location.configuration, &epoch)?;
+    #[cfg_attr(not(feature = "bundled-workflows"), allow(unused_mut))]
     let mut frontend = frontend::Cache::default();
     let mut background: Option<background::Runtime> = None;
+    #[cfg(feature = "bundled-workflows")]
     let mut frontend_order = ui_authority::Order::default();
+    #[cfg(feature = "bundled-workflows")]
     let mut person_actions = teams::person_actions::Runtime::new(
         config,
         zerus_client_core::desktop::creation_clone::Scope {
@@ -915,15 +956,17 @@ fn serve(
     #[cfg(all(test, target_os = "linux"))]
     upgrade::actor_tests::started(&location, &owner);
     let mut fanout = Fanout::default();
-    let mut migration = handoff::inspect(&location);
+    let mut migration = handoff::inspect_held(&location, pinned);
     let mut seq = 0;
     let mut heartbeat = Instant::now() + HEARTBEAT;
     let mut readiness_publication = lifecycle::ReadinessPublication::default();
     let mut fleet_publication = fleet::Publication::default();
+    #[cfg(feature = "bundled-workflows")]
     let mut collect_at = Instant::now();
     let mut failed = false;
     let mut background_blocked = false;
     // Pure memory only; no task ledger/native work is opened on startup.
+    #[cfg(feature = "bundled-workflows")]
     let mut task_runtime = task_controls::enabled().then(task_controls::Runtime::default);
     #[cfg(any(windows, all(test, target_os = "linux")))]
     let mut retirement_drained = false;
@@ -984,7 +1027,7 @@ fn serve(
                         break;
                     }
                 }
-            } else {
+            } else if cfg!(feature = "bundled-workflows") {
                 // Prepared takeover reconciliation only reduces authority. Keep the
                 // same runtime until its actual drain succeeds; no replacement yet.
                 let handoff = background.as_ref().and_then(background::Runtime::handoff);
@@ -1071,9 +1114,13 @@ fn serve(
                 Instant::now(),
                 &mut heartbeat,
             );
+            #[cfg(feature = "bundled-workflows")]
             frontend.tick(&location);
+            #[cfg(feature = "bundled-workflows")]
             person_actions.poll();
+            #[cfg(feature = "bundled-workflows")]
             store.recover_operation_custody(&location);
+            #[cfg(feature = "bundled-workflows")]
             if let Some(runtime) = task_runtime.as_mut() {
                 runtime.poll(
                     config,
@@ -1086,9 +1133,17 @@ fn serve(
             }
             #[cfg(all(test, target_os = "linux"))]
             upgrade::actor_tests::replacement_error(&upgrade, &fault_send, &active);
-            let timeout = if full_batch { Duration::ZERO } else { Duration::from_millis(200) };
-            match ready.map(Ok).unwrap_or_else(|| receive.recv_timeout(timeout)) {
+            let timeout = if full_batch {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(200)
+            };
+            match ready
+                .map(Ok)
+                .unwrap_or_else(|| receive.recv_timeout(timeout))
+            {
                 Ok(Event::CatalogReady) => catalog_pending.store(false, Ordering::Release),
+                #[cfg(feature = "bundled-workflows")]
                 Ok(Event::TaskControl(incoming)) => {
                     if let Some(runtime) = task_runtime.as_mut() {
                         let custody = if !upgrade.requested() {
@@ -1145,7 +1200,11 @@ fn serve(
                 Ok(Event::TerminationObservation(hello, reply, until)) => {
                     if !upgrade.requested() {
                         let _ = reply.try_send(termination_observation.admit(
-                            &store, hello, owner.clone(), seq, until,
+                            &store,
+                            hello,
+                            owner.clone(),
+                            seq,
+                            until,
                         ));
                     }
                 }
@@ -1162,7 +1221,10 @@ fn serve(
                     queue.close();
                 }
                 Ok(Event::Command(hello, queue, admission)) => {
+                    #[cfg(feature = "bundled-workflows")]
                     let authority = admission.window;
+                    #[cfg(not(feature = "bundled-workflows"))]
+                    drop(admission);
                     let mut value = projection(
                         &location,
                         &store,
@@ -1197,24 +1259,26 @@ fn serve(
                         );
                     }
                     let mut streaming = false;
+                    #[cfg_attr(not(feature = "bundled-workflows"), allow(unused_mut))]
                     let mut activation_waiting = false;
-                    let reply = if hello.abi != ABI || hello.configuration != location.configuration
+                    let common = if hello.abi != ABI
+                        || hello.configuration != location.configuration
                     {
-                        frame(
+                        Some(frame(
                             &epoch,
                             seq,
                             "error",
                             json!({"code":"incompatible_configuration"}),
-                        )
+                        ))
                     } else if upgrade.requested()
                         && !upgrade::allowed_during_retirement(&hello.op, hello.request.as_ref())
                     {
-                        frame(
+                        Some(frame(
                             &epoch,
                             seq,
                             "error",
                             json!({"code":"hgs_replaced","fatal":true}),
-                        )
+                        ))
                     } else if hello.op == "watch" && hello.request.is_none() {
                         if fanout.subscribe(queue.clone()) {
                             streaming = true;
@@ -1223,12 +1287,17 @@ fn serve(
                                     value["details"] = details;
                                 }
                             }
-                            frame(&epoch, seq, "hello", value)
+                            Some(frame(&epoch, seq, "hello", value.take()))
                         } else {
-                            frame(&epoch, seq, "error", json!({"code":"subscriber_limit"}))
+                            Some(frame(
+                                &epoch,
+                                seq,
+                                "error",
+                                json!({"code":"subscriber_limit"}),
+                            ))
                         }
                     } else if hello.op == "ownership_status" && hello.request.is_none() {
-                        frame(
+                        Some(frame(
                             &epoch,
                             seq,
                             "response",
@@ -1236,19 +1305,46 @@ fn serve(
                                 &store,
                                 &location.configuration,
                             )?)?,
-                        )
+                        ))
                     } else if hello.op == "status" && hello.request.is_none() {
-                        frame(&epoch, seq, "status", value)
+                        Some(frame(&epoch, seq, "status", value.take()))
+                    } else {
+                        None
+                    };
+                    #[cfg(not(feature = "bundled-workflows"))]
+                    let reply = common.unwrap_or_else(|| {
+                        // The ingress check admitted only a plain ping.
+                        frame(
+                            &epoch,
+                            seq,
+                            "response",
+                            json!({
+                                "request_id": hello.request.as_ref().map(|r| &r["request_id"]),
+                                "op": "pong", "accepted": true, "durable": false
+                            }),
+                        )
+                    });
+                    #[cfg(feature = "bundled-workflows")]
+                    let reply = if let Some(reply) = common {
+                        reply
                     } else if hello.op == "owner_action" {
                         let unconfirmed = || json!({"code":"owner_action_unconfirmed"});
                         #[cfg(unix)]
-                        let reply = admission.person.and_then(|ticket| {
-                            owner_action::Runtime {
-                                config, location: &location, status: &value,
-                                store: &mut store, background: &mut background,
-                                notifications: &mut notification_controls,
-                            }.apply(*ticket).ok()
-                        }).unwrap_or_else(unconfirmed);
+                        let reply = admission
+                            .person
+                            .and_then(|ticket| {
+                                owner_action::Runtime {
+                                    config,
+                                    location: &location,
+                                    status: &value,
+                                    store: &mut store,
+                                    background: &mut background,
+                                    notifications: &mut notification_controls,
+                                }
+                                .apply(*ticket)
+                                .ok()
+                            })
+                            .unwrap_or_else(unconfirmed);
                         #[cfg(not(unix))]
                         let reply = unconfirmed();
                         heartbeat = Instant::now();
@@ -2009,6 +2105,7 @@ fn serve(
                     protocol::encode(&frame(&epoch, seq, "catalog_changed", change))?.into(),
                 );
             }
+            #[cfg(feature = "bundled-workflows")]
             if Instant::now() >= collect_at {
                 let delay = if store.collect_catalog() {
                     Duration::from_millis(50)
@@ -2018,10 +2115,11 @@ fn serve(
                 collect_at = Instant::now() + delay;
             }
             if Instant::now() >= heartbeat {
+                #[cfg(feature = "bundled-workflows")]
                 store.recover_effects(&epoch);
                 seq += 1;
                 let held = background.as_ref().and_then(background::Runtime::handoff);
-                migration = handoff::inspect_held(&location, held.as_deref());
+                migration = handoff::inspect_held(&location, held.as_deref().or(pinned));
                 let mut value = projection(
                     &location,
                     &store,
@@ -2077,9 +2175,11 @@ fn serve(
     while termination_observation.pending() {
         thread::sleep(Duration::from_millis(10));
     }
+    #[cfg(feature = "bundled-workflows")]
     if let Some(runtime) = task_runtime.as_mut() {
         runtime.drain();
     }
+    #[cfg(feature = "bundled-workflows")]
     drop(person_actions);
     let drained = if replaced {
         // Even an unrelated listener/store error during replacement must not
@@ -2138,7 +2238,7 @@ fn serve(
     Ok(())
 }
 
-#[cfg(feature = "bundled-workflows")]
+#[cfg(any(unix, feature = "bundled-workflows"))]
 fn client(
     mut stream: Stream,
     send: mpsc::SyncSender<Event>,
@@ -2146,6 +2246,7 @@ fn client(
     ingress: Arc<feed::Ingress>,
     location: &ui_authority::Scope,
 ) -> Result<()> {
+    #[cfg(feature = "bundled-workflows")]
     let task_deadline =
         task_controls::enabled().then(|| Instant::now() + task_controls::server_total());
     // Unix peer credentials require no input. Windows pipe impersonation can
@@ -2155,6 +2256,7 @@ fn client(
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
+    #[cfg(feature = "bundled-workflows")]
     let bytes = if let Some(until) = task_deadline {
         task_controls::read_until(&mut reader, protocol::CONTROL_BYTES, until)?
     } else {
@@ -2163,7 +2265,13 @@ fn client(
     .context("missing desktop hello")?;
     #[cfg(windows)]
     transport::authenticate(&stream)?;
+    #[cfg(not(feature = "bundled-workflows"))]
+    let bytes =
+        protocol::line(&mut reader, protocol::CONTROL_BYTES)?.context("missing desktop hello")?;
     let hello: Hello = serde_json::from_slice(&bytes).context("invalid desktop hello")?;
+    #[cfg(not(feature = "bundled-workflows"))]
+    qualification::admit(&hello, &location.configuration)?;
+    #[cfg(feature = "bundled-workflows")]
     if task_controls::enabled() && hello.op == task_controls::OP {
         ensure!(!stopped.load(Ordering::SeqCst), "desktop is stopping");
         drop(reader);
@@ -2206,14 +2314,19 @@ fn client(
     let queue = Arc::new(Queue::default());
     let admission = Admission {
         window: authority.map(Box::new),
-        #[cfg(unix)]
-        person: if hello.op == "owner_action" && hello.abi == ABI
-            && hello.configuration == location.configuration {
+        #[cfg(all(unix, feature = "bundled-workflows"))]
+        person: if hello.op == "owner_action"
+            && hello.abi == ABI
+            && hello.configuration == location.configuration
+        {
             Some(Box::new(ui_authority::person::authenticate(
-                location, transport::peer_pid(&stream)?,
+                location,
+                transport::peer_pid(&stream)?,
                 hello.request.as_ref().context("missing owner action")?,
             )?))
-        } else { None },
+        } else {
+            None
+        },
     };
     let event = Event::Command(hello, queue.clone(), admission);
     #[cfg(windows)]

@@ -250,6 +250,17 @@ pub(super) struct Startup<'a> {
 }
 impl<'a> Startup<'a> {
     pub(super) fn observe(location: &'a Location, owner: &'a platform::FileLock) -> Result<Self> {
+        Self::observe_inner(location, owner, true)
+    }
+    #[cfg(all(unix, any(test, not(feature = "bundled-workflows"))))]
+    pub(super) fn existing(location: &'a Location, owner: &'a platform::FileLock) -> Result<Self> {
+        Self::observe_inner(location, owner, false)
+    }
+    fn observe_inner(
+        location: &'a Location,
+        owner: &'a platform::FileLock,
+        allow_create: bool,
+    ) -> Result<Self> {
         let root = Arc::new(Directory::open(&location.root).map_err(anyhow::Error::msg)?);
         ensure!(
             root.private().map_err(anyhow::Error::msg)?,
@@ -259,6 +270,7 @@ impl<'a> Startup<'a> {
         database_files(location)?;
         let missing = absent(&root, DATABASE)?;
         if missing {
+            ensure!(allow_create, "desktop database is missing");
             empty_sidecars(&root)?;
             #[cfg(test)]
             BEFORE_CREATE.with(|hook| {

@@ -1,5 +1,6 @@
 //! Service-owned upstream lifetime. The actor applies every original event.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(feature = "bundled-workflows")]
 use super::team_extension::{self, BackgroundV1, FleetUpdate};
 use super::{
     attention, delivery, details,
@@ -25,6 +26,7 @@ pub(super) struct Runtime {
     services: crate::extension_tools::resident::Worker,
     input_acknowledgment: super::input_acknowledgment::Worker,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(feature = "bundled-workflows")]
     teams: team_extension::Worker,
     fleet: fleet::Runtime,
     producer: Arc<feed::Producer>,
@@ -32,6 +34,7 @@ pub(super) struct Runtime {
     delivery: delivery::Runtime,
     details: details::Adapter,
     maintenance: maintenance::Runtime,
+    #[cfg(feature = "bundled-workflows")]
     technical_review: crate::tasks::technical_review::Worker,
     cache: super::cache_maintenance::Runtime,
     attention: attention::Runtime,
@@ -48,6 +51,7 @@ pub(super) struct Runtime {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     launch: super::creation_launch::Runtime,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     message: super::task_message::Runtime,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     send: super::deferred_send::Runtime,
@@ -58,6 +62,7 @@ pub(super) struct Runtime {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     resume: super::session_resume::Runtime,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(feature = "bundled-workflows")]
     task_start: super::task_start_reconcile::Runtime,
     /// The owner-approved question route (zerus-sa9qn.8).
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -107,6 +112,7 @@ impl Runtime {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let launch = super::creation_launch::Runtime::new(config, epoch, owner.clone())?;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        #[cfg(feature = "bundled-workflows")]
         let message = super::task_message::Runtime::new(config, epoch, owner.clone())?;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let send =
@@ -121,6 +127,7 @@ impl Runtime {
         let resume =
             super::session_resume::Runtime::new(config, epoch, owner.clone(), fences.clone())?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(feature = "bundled-workflows")]
         let task_start = super::task_start_reconcile::Runtime::new(config, epoch, owner.clone())?;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let route = super::question_route::Runtime::new(config, epoch);
@@ -137,6 +144,7 @@ impl Runtime {
                 delivery,
                 details: details::Adapter::new(epoch),
                 maintenance,
+                #[cfg(feature = "bundled-workflows")]
                 technical_review: crate::tasks::technical_review::Worker::new(config),
                 cache: super::cache_maintenance::Runtime::new(&location, epoch, owner.clone()),
                 attention: attention::Runtime::new(epoch),
@@ -146,6 +154,7 @@ impl Runtime {
                 #[cfg(windows)]
                 swarm: super::swarm_windows::Runtime::new(config, owner.clone()),
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(feature = "bundled-workflows")]
                 teams: team_extension::Worker::new(config, epoch, owner.clone()),
                 notifications: notification_service::Runtime::new(config, &location, epoch, owner),
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -155,6 +164,7 @@ impl Runtime {
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 launch,
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                #[cfg(feature = "bundled-workflows")]
                 message,
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 send,
@@ -165,6 +175,7 @@ impl Runtime {
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 resume,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(feature = "bundled-workflows")]
                 task_start,
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 route,
@@ -198,6 +209,7 @@ impl Runtime {
         }
         #[cfg(windows)]
         self.swarm.poll();
+        #[cfg(feature = "bundled-workflows")]
         self.technical_review.poll();
         let fleet = &self.fleet;
         self.details.tick(
@@ -217,12 +229,14 @@ impl Runtime {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.creation.observe(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(feature = "bundled-workflows")]
                     self.teams.fleet(FleetUpdate::Applied(&event));
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.worktree.observe(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.launch.observe(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                    #[cfg(feature = "bundled-workflows")]
                     self.message.observe(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.send.observe(&event);
@@ -233,6 +247,7 @@ impl Runtime {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.resume.observe(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(feature = "bundled-workflows")]
                     self.task_start.observe(&event);
                     // Independent of the notification setting: muting never
                     // stops routing.
@@ -267,12 +282,14 @@ impl Runtime {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.creation.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(feature = "bundled-workflows")]
                     self.teams.fleet(FleetUpdate::Rejected(&event));
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.worktree.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.launch.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                    #[cfg(feature = "bundled-workflows")]
                     self.message.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.send.reject(&event);
@@ -283,6 +300,7 @@ impl Runtime {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.resume.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(feature = "bundled-workflows")]
                     self.task_start.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.route.reject(&event);
@@ -309,12 +327,14 @@ impl Runtime {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.creation.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(feature = "bundled-workflows")]
         self.teams.poll();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.worktree.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.launch.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        #[cfg(feature = "bundled-workflows")]
         self.message.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.send.poll(store, self.notifications.handoff());
@@ -328,6 +348,7 @@ impl Runtime {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.resume.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(feature = "bundled-workflows")]
         self.task_start.poll(store, self.notifications.handoff());
         // Disabled discovery must not accumulate permanent edge/baseline rows.
         // Enabling resets the baseline before later observations may post.
@@ -387,6 +408,7 @@ impl Runtime {
             #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             return json!({"request_id":authority.id(),"accepted":false,"durable":false,"code":"creation_launch_unsupported"});
         }
+        #[cfg(feature = "bundled-workflows")]
         if authority.operation() == "task_message" {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             return self
@@ -396,6 +418,7 @@ impl Runtime {
             return json!({"request_id":authority.id(),"accepted":false,"durable":false,"code":"task_message_unsupported"});
         }
         // A review answers on its own streaming route.
+        #[cfg(feature = "bundled-workflows")]
         if authority.operation() == "task_message_input_release" {
             return json!({"request_id":authority.id(),"accepted":false,"durable":false,"code":"task_message_input_release_unsupported"});
         }
@@ -432,6 +455,7 @@ impl Runtime {
             return json!({"request_id":authority.id(),"accepted":false,"durable":false,"code":"session_resume_unsupported"});
         }
         // A recognized native request is still not executing-kind admission.
+        #[cfg(feature = "bundled-workflows")]
         if authority.operation() == "task_start_reconcile" {
             return json!({"request_id":authority.id(),"accepted":false,"durable":false,"code":"task_start_reconcile_unsupported"});
         }
@@ -452,6 +476,7 @@ impl Runtime {
     /// A reference-form task message: preparation runs off the actor and the
     /// reply follows on `queue`.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_message_request(
         &mut self,
         store: &mut Store,
@@ -465,6 +490,7 @@ impl Runtime {
     /// The read-only listing of charged custody inputs; its page follows on
     /// `queue`.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_message_inputs(
         &mut self,
         store: &Store,
@@ -477,6 +503,7 @@ impl Runtime {
     /// One explicit release of a reviewed custody input; its reply follows
     /// on `queue`.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_message_input_release(
         &mut self,
         store: &mut Store,
@@ -493,6 +520,7 @@ impl Runtime {
         )
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_start_request(
         &mut self,
         store: &mut Store,
@@ -554,10 +582,14 @@ impl Runtime {
         {
             value["creation_clone_runtime"] = self.creation.status();
             value["creation_launch_runtime"] = self.launch.status();
-            value["task_message_runtime"] = self.message.status();
+            #[cfg(feature = "bundled-workflows")]
+            {
+                value["task_message_runtime"] = self.message.status();
+            }
             value["lifecycle"]["background"]["operations"] =
                 value["creation_clone_runtime"].clone();
         }
+        #[cfg(feature = "bundled-workflows")]
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             value["task_start_reconcile_runtime"] = self.task_start.status();
@@ -611,7 +643,10 @@ impl Runtime {
         let swarm_done = self.swarm.confirmed_drained();
         #[cfg(not(windows))]
         let swarm_done = true;
-        value["ownership"] = if code == "drained"
+        // The published components do not cover every worker that must join
+        // before ownership can be handed over.
+        value["ownership"] = if self.drained
+            && code == "drained"
             && swarm_done
             && delivery["drained"] == true
             && self.maintenance.drained()
@@ -706,10 +741,12 @@ impl Runtime {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.worktree.request_stop();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(feature = "bundled-workflows")]
         self.teams.request_stop();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.launch.request_stop();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        #[cfg(feature = "bundled-workflows")]
         self.message.request_stop();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.send.request_stop();
@@ -720,6 +757,7 @@ impl Runtime {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.resume.request_stop();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(feature = "bundled-workflows")]
         self.task_start.request_stop();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.route.request_stop();
@@ -752,12 +790,14 @@ impl Runtime {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.creation.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(feature = "bundled-workflows")]
         self.teams.poll();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.worktree.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.launch.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        #[cfg(feature = "bundled-workflows")]
         self.message.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.send.poll(store, self.notifications.handoff());
@@ -771,6 +811,7 @@ impl Runtime {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.resume.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(feature = "bundled-workflows")]
         self.task_start.poll(store, self.notifications.handoff());
         if self.notifications.drained() {
             self.attention.request_stop();
@@ -780,9 +821,12 @@ impl Runtime {
             Some(Ok(false)) => false,
             Some(Err(error)) => return Err(error),
         };
+        #[cfg(feature = "bundled-workflows")]
         let technical_review_done = self.technical_review.stop();
-        self.drained = self.input_acknowledgment.poll()
-            && technical_review_done
+        let inputs_done = self.input_acknowledgment.poll();
+        #[cfg(feature = "bundled-workflows")]
+        let inputs_done = inputs_done && technical_review_done;
+        self.drained = inputs_done
             && fleet_done
             && presence_done
             && self.delivery.drained()
@@ -795,13 +839,17 @@ impl Runtime {
             self.drained = self.drained
                 && self.creation.drained()
                 && self.launch.drained()
-                && self.message.drained()
                 && self.worktree.drained()
                 && self.send.drained()
                 && self.answer.drained()
                 && self.compact.drained()
                 && self.resume.drained();
+            #[cfg(feature = "bundled-workflows")]
+            {
+                self.drained = self.drained && self.message.drained();
+            }
         }
+        #[cfg(feature = "bundled-workflows")]
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.drained = self.drained

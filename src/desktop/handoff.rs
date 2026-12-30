@@ -105,9 +105,6 @@ fn evidence(location: &Location) -> Result<(Handoff, ImportRecord)> {
 /// Called only by the service actor at startup and at ten-second heartbeats.
 /// The actor caches this fixed-size summary; status clients never trigger disk
 /// reads. Pages remain unopened until bounded transactional import consumption.
-pub fn inspect(location: &Location) -> Value {
-    inspect_held(location, None)
-}
 pub(super) fn inspect_held(location: &Location, held: Option<&HandoffLock>) -> Value {
     if fs::symlink_metadata(location.root.join(HANDOFF_FILE))
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)

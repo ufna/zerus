@@ -62,7 +62,9 @@ impl Fixture {
             ),
             input_acknowledgment: crate::desktop::input_acknowledgment::Worker::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(feature = "bundled-workflows")]
             teams: team_extension::Worker::new(&config, &epoch, owner.clone()),
+            #[cfg(feature = "bundled-workflows")]
             technical_review: crate::tasks::technical_review::Worker::new(&config),
             fleet: fleet::Runtime::empty_for_test(&epoch),
             producer: broker.claim_internal().unwrap(),
@@ -100,6 +102,7 @@ impl Fixture {
             launch: crate::desktop::creation_launch::Runtime::new(&config, &epoch, owner.clone())
                 .unwrap(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            #[cfg(feature = "bundled-workflows")]
             message: crate::desktop::task_message::Runtime::new(&config, &epoch, owner.clone())
                 .unwrap(),
             send: crate::desktop::deferred_send::Runtime::new(
@@ -131,6 +134,7 @@ impl Fixture {
             )
             .unwrap(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(feature = "bundled-workflows")]
             task_start: crate::desktop::task_start_reconcile::Runtime::new(
                 &config,
                 &epoch,
@@ -213,6 +217,16 @@ fn cached_readiness_matches_the_published_components_including_drain() {
         }
         let mut value = json!({});
         f.runtime.decorate(&mut value);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        assert_eq!(
+            value.get("task_message_runtime").is_some(),
+            cfg!(feature = "bundled-workflows")
+        );
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert_eq!(
+            value.get("task_start_reconcile_runtime").is_some(),
+            cfg!(feature = "bundled-workflows")
+        );
         let published = ["fleet", "presence", "reads", "attention", "approvals"]
             .map(|component| value["lifecycle"]["background"][component]["ready"] == true);
         assert_eq!(f.runtime.readiness(), published, "stopping={stopping}");
@@ -352,6 +366,7 @@ fn slow_replacement_keeps_draining_on_actor_turns_without_a_client_retry() {
 /// A replacement of the background waits for the Teams worker's own thread.
 /// While that thread runs, the runtime is not drained and no replacement is
 /// permitted, even after every other component has drained.
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_replacement_waits_until_the_teams_worker_thread_has_drained() {
@@ -377,6 +392,9 @@ fn a_replacement_waits_until_the_teams_worker_thread_has_drained() {
             .drain(&mut f.store, Duration::from_secs(2))
             .is_err());
         assert!(!f.runtime.drained());
+        let mut status = json!({});
+        f.runtime.decorate(&mut status);
+        assert_ne!(status["ownership"], "revoked", "Teams still owns a worker");
         assert!(!replacement_permitted(true, Some(&f.runtime), &f.location, &f.store).unwrap());
     }));
     // Released on every exit; the drain then joins the original thread.
@@ -387,6 +405,9 @@ fn a_replacement_waits_until_the_teams_worker_thread_has_drained() {
     }
     drained.unwrap();
     assert!(f.runtime.drained());
+    let mut status = json!({});
+    f.runtime.decorate(&mut status);
+    assert_eq!(status["ownership"], "revoked");
     assert!(replacement_permitted(true, Some(&f.runtime), &f.location, &f.store).unwrap());
 }
 

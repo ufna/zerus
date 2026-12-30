@@ -11,6 +11,9 @@ use zerus_desktop_migration::{canonical, configuration, HANDOFF_LOCK};
 
 #[path = "maintenance.rs"]
 pub(crate) mod maintenance;
+#[cfg(all(unix, any(test, not(feature = "bundled-workflows"))))]
+#[path = "store_qualification.rs"]
+mod qualification;
 #[path = "rollback_backup.rs"]
 pub(super) mod rollback_backup;
 #[path = "store_startup.rs"]
@@ -265,7 +268,7 @@ pub(super) fn writer_active(location: &Location) -> Result<Option<bool>> {
 }
 
 // Shared readers must never mistake an unavailable custody ledger for an
-// empty one. The qualification CLI cannot take ownership or migrate a store.
+// empty one. The qualification CLI has no workflow writer or migration authority.
 #[cfg(not(feature = "bundled-workflows"))]
 pub(super) fn operation_undrained(_: &Connection) -> Result<u64> {
     anyhow::bail!("desktop operation ledger is unavailable")
@@ -276,6 +279,15 @@ pub(super) fn operation_undrained(_: &Connection) -> Result<u64> {
 #[cfg(feature = "bundled-workflows")]
 pub(super) fn operation_undrained(db: &Connection) -> Result<u64> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let messages = if version >= super::task_message::SCHEMA {
+        super::task_message::undrained(db)?
+    } else {
+        0
+    };
+    resource_total(db, version, messages)
+}
+
+fn resource_total(db: &Connection, version: i64, messages: u64) -> Result<u64> {
     let task = if version >= 7 {
         zerus_desktop_ledger::operations::totals(db)?.undrained
     } else {
@@ -298,11 +310,6 @@ pub(super) fn operation_undrained(db: &Connection) -> Result<u64> {
     };
     let launches = if version >= super::creation_launch::SCHEMA {
         super::creation_launch::undrained(db)?
-    } else {
-        0
-    };
-    let messages = if version >= super::task_message::SCHEMA {
-        super::task_message::undrained(db)?
     } else {
         0
     };
@@ -415,13 +422,10 @@ impl Store {
     pub fn open_owned(_: &Location, _: &str, _: &platform::FileLock) -> Result<Self> {
         anyhow::bail!("desktop service requires the bundled workflows")
     }
-    #[cfg(feature = "bundled-workflows")]
-    fn open_inner(
+    fn connect(
         location: &Location,
-        epoch: &str,
-        original: Option<&rollback_backup::Original<'_>>,
         startup: Option<&startup::Startup<'_>>,
-    ) -> Result<Self> {
+    ) -> Result<(Connection, super::counts::RowCache)> {
         let path = location.root.join("state.sqlite3");
         database_files(location)?;
         let flags = OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -451,13 +455,24 @@ impl Store {
         }
         #[cfg(all(test, unix))]
         around_open(&path, false);
-        let mut db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         #[cfg(all(test, unix))]
         around_open(&path, true);
         #[cfg(unix)]
         crate::sqlite_file::bind_private(&db, &path, identity).context("desktop state changed")?;
         let row_cache = super::counts::register(&db)?;
         db.busy_timeout(Duration::from_secs(2))?;
+        Ok((db, row_cache))
+    }
+
+    #[cfg(feature = "bundled-workflows")]
+    fn open_inner(
+        location: &Location,
+        epoch: &str,
+        original: Option<&rollback_backup::Original<'_>>,
+        startup: Option<&startup::Startup<'_>>,
+    ) -> Result<Self> {
+        let (mut db, row_cache) = Self::connect(location, startup)?;
         // Validate the empty shape before SQLite itself creates its rollback
         // journal. The deferred snapshot and its upgrade remain one atomic
         // transaction; a competing writer refuses the upgrade, never adopts.
@@ -812,16 +827,30 @@ impl Store {
         })?;
         tx.commit()?;
         platform::sync_dir(&location.root)?;
-        Ok(Self {
+        let mut store = Self::from_connection(db, row_cache, fragments, startup, generation);
+        store.read_recovery_error = read_recovery_error;
+        store.operation_recovery_error = operation_recovery_error;
+        store.creation_recovery_error = creation_recovery_error;
+        Ok(store)
+    }
+
+    fn from_connection(
+        db: Connection,
+        row_cache: super::counts::RowCache,
+        fragments: super::catalog_read::windows::Fragments,
+        startup: Option<&startup::Startup<'_>>,
+        generation: u64,
+    ) -> Self {
+        Self {
             db,
             row_cache,
             fragments,
             _startup_pin: startup.map(|startup| startup.pin().file()),
             generation,
             recovery_error: false,
-            read_recovery_error,
-            operation_recovery_error,
-            creation_recovery_error,
+            read_recovery_error: false,
+            operation_recovery_error: false,
+            creation_recovery_error: false,
             catalog_collection_error: false,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             custody: super::custody::Recovery::default(),
@@ -842,7 +871,7 @@ impl Store {
             compact_custody: super::compact_to_send::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             resume_custody: super::session_resume::Recovery::default(),
-        })
+        }
     }
     /// Status is a claim about this original actor, never an adoption of a
     /// later opener's scope. One indexed, bounded read fences a displaced
