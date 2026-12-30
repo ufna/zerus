@@ -129,6 +129,7 @@ mod native {
     impl Listener {
         pub fn bind(location: &Location) -> Result<Self> {
             let path = path(location)?;
+            #[cfg(feature = "bundled-workflows")]
             match fs::symlink_metadata(&path) {
                 Ok(_) => {
                     verify(&path)?;

@@ -16,7 +16,7 @@ omit=(
   src/state/{team_provider_stop.rs,launch_observation/team.rs,launch_observation/team}
   src/state/{task_bindings.rs,task_delivery.rs,input/task_delivery.rs,task_binding_index.rs,task_reconcile.rs,input/task_refusal,input/task_refusal.rs,archive_catalog/teams,archive_catalog/teams.rs}
   src/extension_tools/{plan.rs,propose.rs}
-  src/desktop/{task_message,task_start_reconcile,task_start_reconcile.rs,operations.rs}
+  src/desktop/{task_controls,task_controls.rs,task_message,task_start_reconcile,task_start_reconcile.rs,operations.rs}
   client/core/src/{teams,tasks.rs,tasks_write.rs} 'client/core/src/task_*'
   'client/core/src/desktop/task_*' 'client/core/src/desktop/team_*' 'client/core/src/operation_recovery/task_*'
   'client/src-tauri/src/task*' 'client/src-tauri/src/team*'
@@ -77,6 +77,8 @@ core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"
 desktop="$CARGO_TARGET_DIR/debug/zerus-desktop-qualification"
 "$desktop" --build-info
 python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
+HGS_TEST_BIN="$HOME/.local/bin/hgs" ZERUS_REDUCED_CLI="$core" \
+  python3 -B tests/test_desktop_handover.py -v
 # Kimi's fixed-width terminal fixture must fit the exact path on one row.
 # Its private TemporaryDirectory owns and removes the short test home.
 (cd tests && TMPDIR=/tmp HGS_TEST_BIN="$core" python3 -B -m unittest test_child_startup.ChildStartup)

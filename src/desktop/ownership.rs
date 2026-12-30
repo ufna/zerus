@@ -137,7 +137,11 @@ fn row(db: &Connection, configuration: &str) -> Result<Row> {
     Ok(Row { status, origin })
 }
 pub(super) fn status(store: &Store, configuration: &str) -> Result<Status> {
-    Ok(row(&store.db, configuration)?.status)
+    status_db(&store.db, configuration)
+}
+
+pub(super) fn status_db(db: &Connection, configuration: &str) -> Result<Status> {
+    Ok(row(db, configuration)?.status)
 }
 fn state_name(state: State) -> Result<String> {
     Ok(serde_json::to_value(state)?

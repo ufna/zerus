@@ -155,6 +155,14 @@ omits both products from a CLI and packaged desktop. Account inspection and
 pinned launch identity are host facts. Only the optional consumers construct
 a planner account, follow a team member or prepare a task delivery.
 
+The [passive handover test](extension-provider-qualification.md#passive-service-handover)
+keeps the service identity, lifetime, status subscription and replacement
+protocol in the host. A compatibility reader can decline a store with
+unfinished work. It cannot consume that work or synthesize a receipt.
+A worker that still owns resources delays the full service's revoked
+status even if the visible components have stopped. Active migration
+still requires an explicit owner for every outstanding operation.
+
 ### Remaining static edges
 
 * The full build still knows the task topic and frames, desktop message and start

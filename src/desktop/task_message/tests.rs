@@ -168,6 +168,60 @@ fn admission_is_immutable_and_the_same_id_returns_only_its_original_receipt() {
     );
 }
 
+#[cfg(all(unix, feature = "bundled-workflows"))]
+#[test]
+fn qualification_leaves_a_queued_original_for_full_service_recovery() -> anyhow::Result<()> {
+    let (_temp, location, mut store, epoch) = fixture();
+    let owner = location.lock()?;
+    let handoff = location.handoff_lock()?;
+    let generation = store.generation;
+    let verified = original(&location.configuration, &epoch);
+    let writer = uuid::Uuid::new_v4().to_string();
+    let queued = admit(&mut store, &verified, &writer);
+    assert_eq!(queued.receipt.phase, Phase::Queued);
+    assert!(!queued.receipt.drained);
+    let snapshot = || -> rusqlite::Result<(String, String, String)> {
+        store.db.query_row(
+            "SELECT m.receipt,m.writer_epoch,w.service_epoch FROM desktop_task_messages m
+             JOIN desktop_writer w ON w.id=1 WHERE m.request_id=?1",
+            [&verified.plan.request_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    };
+    let before = snapshot()?;
+    let attempted = uuid::Uuid::new_v4().to_string();
+    let error = Store::open_qualification(&location, &attempted, &owner, &handoff)
+        .err()
+        .expect("the passive service must refuse a queued task message");
+    assert!(
+        error.to_string().contains("pending bundled workflow"),
+        "{error:#}"
+    );
+    store.check_service_scope(&location, &epoch)?;
+    assert_eq!(snapshot()?, before);
+    assert_eq!(ledger::undrained(&store.db)?, 1);
+    drop(store);
+
+    let next = uuid::Uuid::new_v4().to_string();
+    let mut full = Store::open_owned(&location, &next, &owner)?;
+    full.check_service_scope(&location, &next)?;
+    assert_eq!(full.generation, generation + 1);
+    assert!(full.operation_recovery_ok());
+    let retired = ledger::load(&full.db, &verified.plan.request_id)?.unwrap();
+    assert_eq!(retired.writer_epoch, writer);
+    assert_eq!(retired.receipt.admission_epoch, epoch);
+    assert_eq!(retired.receipt.binding, queued.receipt.binding);
+    assert_eq!(retired.receipt.phase, Phase::Unknown);
+    assert_eq!(retired.receipt.code, "task_message_interrupted");
+    assert!(retired.receipt.drained);
+    assert_eq!(
+        admit(&mut full, &verified, &writer).receipt,
+        retired.receipt
+    );
+    assert_eq!(ledger::undrained(&full.db)?, 0);
+    Ok(())
+}
+
 #[test]
 fn capacity_refusal_is_atomic_and_retirement_never_rearms_a_queued_original() {
     let (_temp, location, mut store, epoch) = fixture();
