@@ -2004,19 +2004,23 @@ pub(crate) fn gated(markers: &[Marker], args: &[String]) -> String {
     gated_with_message(markers, args, "update the selected computer to select sessions by ID")
 }
 
-fn gated_with_message(markers: &[Marker], args: &[String], message: &str) -> String {
-    let probes: Vec<String> = markers
+fn marker_probes(markers: &[Marker], source: &str) -> String {
+    markers
         .iter()
         .map(|marker| match marker {
             Marker::Line(line) => format!(
-                "~/.local/bin/hgs --help 2>/dev/null | grep -qEx '[[:space:]]*{line}[[:space:]]*'"
+                "{source} | grep -qEx '[[:space:]]*{line}[[:space:]]*'"
             ),
-            Marker::Text(text) => format!("~/.local/bin/hgs --help 2>/dev/null | grep -qF '{text}'"),
+            Marker::Text(text) => format!("{source} | grep -qF '{text}'"),
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join(" && ")
+}
+
+fn gated_with_message(markers: &[Marker], args: &[String], message: &str) -> String {
     platform::remote_sh(&format!(
         "if {}; then exec ~/.local/bin/hgs {}; else echo 'hgs: {message}' >&2; exit 1; fi",
-        probes.join(" && "),
+        marker_probes(markers, "~/.local/bin/hgs --help 2>/dev/null"),
         platform::join(args)
     ))
 }
@@ -2301,6 +2305,30 @@ fn bound_terminal(session: &str) -> Result<Option<(String, String)>> {
 /// the claimed-parent gate (`fork` takes no `--parent`) and the forwarded
 /// parent link; with `--parent` a launch names its parent.
 const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "qwen", "hermes", "cursor", "agy", "dsh", "opencode", "fork"];
+
+/// Return the agent's own arguments for the proof, keeping the complete
+/// machine guard and client prefix on the command sent over SSH.
+fn forwarded_launch<'a>(
+    command: &'a str,
+    args: &'a [String],
+) -> Option<(&'a str, &'a [String], String)> {
+    let (agent, words) = if command == "--expect-machine" {
+        let [_, agent, words @ ..] = args else { return None };
+        if agent == "fork" {
+            return None;
+        }
+        (agent.as_str(), words)
+    } else {
+        (command, args)
+    };
+    if !LAUNCH_COMMANDS.contains(&agent)
+        || agent != "fork" && words.iter().take_while(|word| word.as_str() != "--")
+            .any(|word| word == "--parent" || command == "--expect-machine" && word == "--parent-link")
+    {
+        return None;
+    }
+    Some((agent, words, state::parent_link::forwarded_argument()?))
+}
 
 /// Why forwarding `command` to another computer is refused for a resident
 /// DeepSeek host's tool call (`HGS_AGENT=dsh`) without its hosted proof, or
@@ -2911,12 +2939,16 @@ fn remote_via(
     let mut _startup_proof = None;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut _project_proof = None;
-    let remote = if let Some(markers) = selector_markers(command, &args)? {
+    let selected = selector_markers(command, &args)?;
+    let forwarded = (machine.is_none() && (command == "--expect-machine" || selected.is_none()))
+        .then(|| forwarded_launch(command, &args))
+        .flatten();
+    let remote = if let Some(markers) = selected.as_ref().filter(|_| forwarded.is_none()) {
         // An older peer must refuse before it sees a new selector or stop flag.
         if markers.iter().any(|marker| matches!(marker, Marker::Line(STOP_SAVED))) {
-            gated_with_message(&markers, &remote_args, "update the selected computer to stop a session into Saved")
+            gated_with_message(markers, &remote_args, "update the selected computer to stop a session into Saved")
         } else {
-            gated(&markers, &remote_args)
+            gated(markers, &remote_args)
         }
     } else if command == "path-info" || wrapped_path_info {
         // An older peer would read an unknown command as an agent launch, so
@@ -2964,8 +2996,6 @@ fn remote_via(
     } else if command == "--expect-machine" && args.get(1).is_some_and(|inner| inner == "archives") && has(&args, "--bounded") {
         // zerus-wzzr9: a machine-guarded archive page falls back the same way.
         bounded_archive_script(&remote_args, true)
-    } else if command == "--expect-machine" {
-        platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'guarded-create-v1'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to continue verified creation' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "subagent" {
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'Subagent retirement ABI: subagent-retire-v1'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to retire stale subagent records' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "repository" {
@@ -3018,24 +3048,31 @@ fn remote_via(
             .any(|s| s == "--parent")
     {
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qEx '[[:space:]]*claimed-parent-v1[[:space:]]*'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to claim a launch parent' >&2; exit 1; fi", platform::join(&remote_args)))
-    } else if let Some(link) = (LAUNCH_COMMANDS.contains(&command) && machine.is_none())
-        .then(state::parent_link::forwarded_argument)
-        .flatten()
-    {
+    } else if let Some((agent, words, link)) = forwarded {
         // A legacy peer must never receive the one-use identifier in a
         // parent link it may save verbatim. Check all markers in one read.
+        let guarded = command == "--expect-machine";
+        let guard = if guarded {
+            // Some agents require further capabilities before any launch.
+            let required = selected.as_deref().unwrap_or(&[Marker::Text("guarded-create-v1")]);
+            let probes = marker_probes(required, r#"printf '%s\n' "$caps""#);
+            format!("if {probes}; then :; else echo 'hgs: update the selected computer to continue verified creation' >&2; exit 1; fi;")
+        } else { String::new() };
         let at = remote_args.iter().position(|arg| arg == "--").unwrap_or(remote_args.len());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let upgrade = {
             let mut proof = link.clone();
-            if !global_dry {
-                _startup_proof = state::child_trust::proof::issue(config, target, command, &args, &mut proof);
+            // Guarded creation gains placement only. Do not delegate startup
+            // confirmations to a provider, desktop or gateway on this path.
+            if !global_dry && !guarded {
+                _startup_proof = state::child_trust::proof::issue(config, target, agent, words, &mut proof);
             }
             let mut select = if _startup_proof.is_some() {
                 format!(r#"if printf '%s\n' "$caps" | grep -qEx '[[:space:]]*child-startup-trust-v1[[:space:]]*'; then set -- --parent-link {proof}; fi;"#)
             } else { String::new() };
             if !global_dry {
-                if let Some((voucher, extra)) = state::child_trust::proof::issue_project(config, target, command, &args, &proof) {
+                let expected = guarded.then(|| args[0].as_str());
+                if let Some((voucher, extra)) = state::child_trust::proof::issue_project(config, target, expected, agent, words, &proof) {
                     _project_proof = Some(voucher);
                     select.push_str(&extra);
                 }
@@ -3043,12 +3080,14 @@ fn remote_via(
             select
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let upgrade = "";
+        let upgrade = { let _ = (agent, words); "" };
         platform::remote_sh(&format!(
-            r#"caps=$(~/.local/bin/hgs --help 2>/dev/null); set --; if printf '%s\n' "$caps" | grep -qEx '[[:space:]]*launch-parent-v1[[:space:]]*'; then set -- --parent-link {link}; {upgrade} fi; exec ~/.local/bin/hgs {} "$@" {}"#,
+            r#"caps=$(~/.local/bin/hgs --help 2>/dev/null); {guard} set --; if printf '%s\n' "$caps" | grep -qEx '[[:space:]]*launch-parent-v1[[:space:]]*'; then set -- --parent-link {link}; {upgrade} fi; exec ~/.local/bin/hgs {} "$@" {}"#,
             platform::join(&remote_args[..at]),
             platform::join(&remote_args[at..])
         ))
+    } else if command == "--expect-machine" {
+        platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'guarded-create-v1'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to continue verified creation' >&2; exit 1; fi",platform::join(&remote_args)))
     } else {
         format!("~/.local/bin/hgs {}", platform::remote_join(&remote_args))
     };
@@ -3088,7 +3127,7 @@ fn remote_via(
             "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
             _ => vec![],
         };
-        if let Some(selected) = selector_markers(command, &args)? {
+        if let Some(selected) = &selected {
             markers = selected.iter().map(|marker| match marker {
                 Marker::Line(value) => (*value, true), Marker::Text(value) => (*value, false),
             }).collect();

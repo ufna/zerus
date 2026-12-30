@@ -199,6 +199,7 @@ fn project_digest(agent: &str, args: &[String], project: &RemoteProject) -> Stri
 pub(crate) fn issue_project(
     config: &Config,
     target: &str,
+    expected: Option<&str>,
     agent: &str,
     args: &[String],
     link: &str,
@@ -220,7 +221,7 @@ pub(crate) fn issue_project(
     }
     let mut parent = wire.clone();
     parent.as_object_mut()?.remove("startup");
-    let project = RemoteProject::capture(config, target, parent)?;
+    let project = RemoteProject::capture(config, target, expected, parent)?;
     let id = Uuid::new_v4();
     let voucher = save(&config.state, &id, &project_digest(agent, args, &project))?;
     wire["placement"] = json!([id.to_string(), project]);
