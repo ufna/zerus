@@ -86,6 +86,22 @@ thread_local! {
 /// How long one call to a member may run.
 pub(crate) const CALL_LIMIT: Duration = Duration::from_secs(25);
 
+// The signed Windows first mode choice has a 30 s native worker budget,
+// plus a fresh inspection and original-result verification on the peer.
+// Extending the transport wait grants no extra lifetime to the signature.
+fn call_limit(words: &[&str], input: Option<&Value>) -> Duration {
+    if let ["--expect-machine", machine, "desktop", "windows-setup", "accept", "enable-background", "--json"] = words {
+        if input.is_some_and(|envelope| {
+            envelope["claim"]["target"] == *machine
+                && envelope["claim"]["action"] == "enable_background"
+                && envelope["signature"].is_string()
+        }) {
+            return Duration::from_secs(45);
+        }
+    }
+    CALL_LIMIT
+}
+
 /// The twins among `values` that parse; the rest are skipped, as derived data.
 fn parsed(values: &[Value]) -> Vec<Twin> {
     values
@@ -108,7 +124,7 @@ fn export(config: &Config, alias: &str) -> Result<Value> {
 /// `hgs WORDS…` on the member behind `alias`, with `input` as JSON on its
 /// standard input; its JSON answer.
 pub fn run(config: &Config, alias: &str, words: &[&str], input: Option<&Value>) -> Result<Value> {
-    run_within(config, alias, words, input, Instant::now() + CALL_LIMIT)
+    run_within(config, alias, words, input, Instant::now() + call_limit(words, input))
 }
 
 fn run_within(
@@ -1056,6 +1072,21 @@ impl Members for Live<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_signed_background_submission_waits_for_the_mode_worker() {
+        let target = "11111111-1111-4111-8111-111111111111";
+        let args = ["--expect-machine", target, "desktop", "windows-setup", "accept", "enable-background", "--json"];
+        let envelope = json!({"claim":{"target":target,"action":"enable_background"},"signature":"fixture"});
+        assert_eq!(call_limit(&args, Some(&envelope)), Duration::from_secs(45));
+        assert_eq!(call_limit(&args, None), CALL_LIMIT);
+        assert_eq!(call_limit(&args, Some(&envelope["claim"])), CALL_LIMIT);
+        for (index, replacement) in [(1, "other"), (4, "inspect"), (5, "start-service"), (6, "--extra")] {
+            let mut other = args;
+            other[index] = replacement;
+            assert_eq!(call_limit(&other, Some(&envelope)), CALL_LIMIT);
+        }
+    }
 
     /// Members whose syncs, and a person, change the local digest.
     #[derive(Default)]

@@ -14,6 +14,8 @@ use std::io::Read;
 mod native;
 #[cfg(any(windows, test))]
 mod receiver;
+#[cfg(windows)]
+pub(in crate::desktop) use receiver::background_worker;
 #[cfg(unix)]
 mod sender;
 #[cfg(test)]
@@ -22,7 +24,7 @@ mod tests;
 const DOMAIN: &[u8] = b"Zerus Windows setup v1\n";
 const TTL_MS: i64 = 60_000;
 const STORE: &str = "windows-setup-v1";
-const USAGE: &str = "usage: hgs @HOST desktop windows-setup review ACTION --machine UUID --json | apply ACTION --machine UUID --review SHA256 --json (repair-folders, install-service, install-notifications)";
+const USAGE: &str = "usage: hgs @HOST desktop windows-setup review ACTION --machine UUID --json | apply ACTION --machine UUID --review SHA256 --json (repair-folders, install-service, install-notifications, start-service, enable-background)";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +32,8 @@ enum Action {
     RepairFolders,
     InstallService,
     InstallNotifications,
+    StartService,
+    EnableBackground,
 }
 impl Action {
     fn parse(name: &str) -> Result<Self> {
@@ -37,6 +41,8 @@ impl Action {
             "repair-folders" => Ok(Self::RepairFolders),
             "install-service" => Ok(Self::InstallService),
             "install-notifications" => Ok(Self::InstallNotifications),
+            "start-service" => Ok(Self::StartService),
+            "enable-background" => Ok(Self::EnableBackground),
             _ => bail!(USAGE),
         }
     }
@@ -48,6 +54,21 @@ struct Controller {
     source: String,
     target: String,
     public_key: String,
+    // Omission preserves both the old wire bytes and the old authority.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    allow_start_service: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    allow_background: bool,
+}
+
+impl Controller {
+    fn allows(&self, action: Action) -> bool {
+        match action {
+            Action::StartService => self.allow_start_service,
+            Action::EnableBackground => self.allow_background,
+            Action::RepairFolders | Action::InstallService | Action::InstallNotifications => true,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -84,6 +105,75 @@ fn hash(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn started_instance(detail: &Value, scope: &Value) -> bool {
+    detail["instance"]
+        .as_str()
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|instance| !instance.is_nil()))
+        && detail["epoch"].as_str().is_some_and(uuid)
+        && detail["generation"].is_u64()
+        && detail["session"]
+            .as_u64()
+            .is_some_and(|id| (1..=i32::MAX as u64).contains(&id))
+        && detail["session"] == scope["start"]["session"]
+}
+
+// A settled mode choice describes the selected task. Writer ownership can
+// still be activating. Report it only from this exact service and grant.
+#[cfg(any(windows, test))]
+fn observed_mode<'a>(status: &'a Value, scope: &Value, detail: &Value) -> Result<&'a Value> {
+    let life = &status["lifecycle"];
+    let owner = &status["desktop_ownership"];
+    let active = status["ownership"] == "background_service" && status["writers_enabled"] == true;
+    ensure!(
+        life["configuration"] == scope["configuration"]
+            && life["ipc_ready"] == true
+            && life["mode"] == "background"
+            && life["epoch"] == detail["service_epoch"]
+            && life["generation"] == detail["service_generation"]
+            && life["effective_mode"] == if active { "background" } else { "passive" }
+            && owner["configuration"] == scope["configuration"]
+            && owner["journal"] == scope["background"]["journal"]
+            && owner["owner_epoch"] == scope["background"]["owner_epoch"]
+            && owner["state"] == "service"
+            && owner["identity_current"] == true
+            && owner["rearm_required"] == false,
+        "Windows background state changed. Inspect the original mode-result and current status."
+    );
+    Ok(&life["effective_mode"])
+}
+
+/// A mode change is confirmed only by its durable exact original-ID choice
+/// tied to the same Service Grant and the freshly running background epoch.
+fn settled_choice(detail: &Value, request: &str, scope: &Value) -> bool {
+    let receipt = &detail["receipt"];
+    let bound = &receipt["scope"];
+    let mode = &scope["background"];
+    let epoch = &detail["service_epoch"];
+    detail["schema"] == 1
+        && detail["abi"] == "desktop-registration-mode-v1"
+        && detail["read_only"] == true
+        && detail["configuration"] == scope["configuration"]
+        && detail["code"] == "original_choice_result"
+        && matches!(
+            detail["effective_mode"].as_str(),
+            Some("passive" | "background")
+        )
+        && detail["request_id"] == request
+        && detail["outcome"] == "settled"
+        && receipt["request"] == request
+        && receipt["desired"] == "background"
+        && receipt["phase"] == "settled"
+        && epoch.as_str().is_some_and(uuid)
+        && *epoch != scope["task"]["service_epoch"]
+        && detail["service_generation"].is_u64()
+        && bound["service_epoch"] == *epoch
+        && bound["generation"] == detail["service_generation"]
+        && mode["journal"].as_str().is_some_and(uuid)
+        && mode["owner_epoch"].as_str().is_some_and(uuid)
+        && bound["journal"] == mode["journal"]
+        && bound["owner_epoch"] == mode["owner_epoch"]
 }
 
 fn scope_digest(target: &str, action: Action, scope: &Value) -> Result<String> {

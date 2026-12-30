@@ -19,6 +19,8 @@ fn setup() -> (tempfile::TempDir, Directory, Value, Envelope) {
         source: SOURCE.into(),
         target: PC.into(),
         public_key: hex::encode(key.verifying_key().as_bytes()),
+        allow_start_service: false,
+        allow_background: false,
     };
     dir.write_new("controller.json", &serde_json::to_vec(&policy).unwrap())
         .unwrap();
@@ -203,4 +205,192 @@ fn only_setup_actions_are_admitted() {
         assert!(Action::parse(action).is_err());
     }
     assert!(scope_digest(PC, INSTALL, &json!({"payload":"a".repeat(8192)})).is_err());
+}
+
+#[test]
+fn existing_setup_trust_never_permits_start_or_background() {
+    let (_root, dir, scope, mut envelope) = setup();
+    let mut pin = receiver::policy(&dir).unwrap();
+    let old = serde_json::to_value(&pin).unwrap();
+    assert_eq!(old.as_object().unwrap().len(), 3);
+    assert_eq!(serde_json::from_value::<Controller>(old).unwrap(), pin);
+    let key = SigningKey::from_bytes(&[7; 32]);
+    for action in [Action::StartService, Action::EnableBackground] {
+        envelope.claim.action = action;
+        envelope.claim.review = scope_digest(PC, action, &scope).unwrap();
+        envelope.signature = hex::encode(key.sign(&envelope.claim.bytes().unwrap()).to_bytes());
+        for (start, background) in [(false, false), (true, false), (false, true), (true, true)] {
+            pin.allow_start_service = start;
+            pin.allow_background = background;
+            let expected = if action == Action::StartService {
+                start
+            } else {
+                background
+            };
+            assert_eq!(
+                receiver::verify(&pin, &envelope, PC, action, &envelope.claim.review, NOW).is_ok(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn signed_first_choice_spends_one_slot_and_cannot_follow_a_replaced_service() {
+    let (root, dir, _, mut envelope) = setup();
+    let action = Action::EnableBackground;
+    let scope = json!({"task":{"service_epoch":REQUEST,"service_generation":7},
+        "background":{"record":"one","binding":"original","boot":"boot","session":7,"logon":"31"}});
+    envelope.claim.action = action;
+    envelope.claim.review = scope_digest(PC, action, &scope).unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    envelope.signature = hex::encode(key.sign(&envelope.claim.bytes().unwrap()).to_bytes());
+    let mut pin = receiver::policy(&dir).unwrap();
+    let replace = |policy: &Controller| {
+        std::fs::remove_file(root.path().join(STORE).join("controller.json")).unwrap();
+        dir.write_new("controller.json", &serde_json::to_vec(policy).unwrap())
+            .unwrap();
+    };
+    pin.allow_background = true;
+    replace(&pin);
+    for (group, field) in [
+        ("background", "record"),
+        ("background", "binding"),
+        ("background", "boot"),
+        ("background", "session"),
+        ("background", "logon"),
+        ("task", "service_epoch"),
+        ("task", "service_generation"),
+    ] {
+        let mut changed = scope.clone();
+        changed[group][field] = json!("changed");
+        assert!(receiver::execute(
+            &dir,
+            PC,
+            action,
+            &changed,
+            &envelope,
+            || NOW,
+            |_| panic!("selection changed")
+        )
+        .is_err());
+    }
+    let outcome = receiver::execute(
+        &dir,
+        PC,
+        action,
+        &scope,
+        &envelope,
+        || NOW,
+        |check| {
+            check()?;
+            pin.allow_background = false;
+            replace(&pin);
+            check()?;
+            panic!("revoked controller")
+        },
+    );
+    assert!(outcome.is_err());
+    pin.allow_background = true;
+    replace(&pin);
+    assert!(receiver::execute(
+        &dir,
+        PC,
+        action,
+        &scope,
+        &envelope,
+        || NOW,
+        |_| panic!("replayed after renewal")
+    )
+    .is_err());
+}
+
+#[test]
+fn confirmed_background_receipt_binds_the_original_grant_and_new_service() {
+    let review = json!({"configuration":"a".repeat(64),"task":{"service_epoch":SOURCE},
+        "background":{"journal":REQUEST,"owner_epoch":PC}});
+    let receipt = json!({"request_id":REQUEST,"outcome":"settled",
+        "configuration":review["configuration"],"schema":1,"abi":"desktop-registration-mode-v1",
+        "read_only":true,"code":"original_choice_result","effective_mode":"passive",
+        "service_epoch":PC,"service_generation":23,
+        "receipt":{"desired":"background","phase":"settled","request":REQUEST,
+        "scope":{"journal":REQUEST,"owner_epoch":PC,"service_epoch":PC,"generation":23}}});
+    assert!(settled_choice(&receipt, REQUEST, &review));
+    assert!(!settled_choice(&receipt, SOURCE, &review));
+    for field in [
+        "/configuration",
+        "/schema",
+        "/abi",
+        "/read_only",
+        "/code",
+        "/effective_mode",
+        "/outcome",
+        "/request_id",
+        "/service_epoch",
+        "/service_generation",
+        "/receipt/request",
+        "/receipt/desired",
+        "/receipt/phase",
+        "/receipt/scope/journal",
+        "/receipt/scope/owner_epoch",
+        "/receipt/scope/service_epoch",
+        "/receipt/scope/generation",
+    ] {
+        let mut replaced = receipt.clone();
+        *replaced.pointer_mut(field).unwrap() = json!(SOURCE);
+        assert!(!settled_choice(&replaced, REQUEST, &review), "{field}");
+    }
+}
+
+#[test]
+fn background_selection_is_independent_of_live_writer_readiness() {
+    let scope = json!({"configuration":"cfg","background":{"journal":REQUEST,"owner_epoch":PC}});
+    let detail = json!({"service_epoch":SOURCE,"service_generation":23});
+    let mut status = json!({
+        "lifecycle":{"mode":"background","effective_mode":"passive","configuration":"cfg",
+            "ipc_ready":true,"epoch":SOURCE,"generation":23},
+        "desktop_ownership":{"journal":REQUEST,"owner_epoch":PC,"configuration":"cfg",
+            "state":"service","identity_current":true,"rearm_required":false},
+        "ownership":"passive","writers_enabled":false,
+    });
+    assert_eq!(observed_mode(&status, &scope, &detail).unwrap(), "passive");
+    status["lifecycle"]["effective_mode"] = json!("background");
+    assert!(observed_mode(&status, &scope, &detail).is_err());
+    status["writers_enabled"] = json!(true);
+    status["ownership"] = json!("background_service");
+    assert_eq!(
+        observed_mode(&status, &scope, &detail).unwrap(),
+        "background"
+    );
+    for field in [
+        "/lifecycle/epoch",
+        "/lifecycle/generation",
+        "/lifecycle/configuration",
+        "/lifecycle/mode",
+        "/lifecycle/ipc_ready",
+        "/desktop_ownership/owner_epoch",
+        "/desktop_ownership/journal",
+        "/desktop_ownership/state",
+        "/desktop_ownership/identity_current",
+        "/desktop_ownership/rearm_required",
+    ] {
+        let mut changed = status.clone();
+        *changed.pointer_mut(field).unwrap() = Value::Null;
+        assert!(observed_mode(&changed, &scope, &detail).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn start_receipt_requires_verified_instance_in_the_reviewed_sign_in() {
+    let scope = json!({"start":{"session":4}});
+    let mut detail =
+        json!({"instance":format!("{{{SOURCE}}}"),"epoch":REQUEST,"session":4,"generation":39});
+    assert!(started_instance(&detail, &scope));
+    for field in ["instance", "epoch", "session", "generation"] {
+        let mut missing = detail.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(!started_instance(&missing, &scope));
+    }
+    detail["session"] = json!(5);
+    assert!(!started_instance(&detail, &scope));
 }

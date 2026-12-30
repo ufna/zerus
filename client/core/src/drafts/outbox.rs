@@ -30,6 +30,8 @@ pub struct Entry {
     pub queued_at: Option<f64>,
     /// The original's presentation is chosen before saving or drawing it.
     pub delivery_in_composer: bool,
+    /// Explicit Composer intent. Never substitute a steer or native queue.
+    pub new_turn: bool,
     pub target: Target,
     pub catalog_key: String,
     /// If a draft move leaves two copies during recovery, only the original
@@ -70,6 +72,7 @@ fn valid(entries: &[Entry]) -> bool {
                 .is_ok_and(|id| id.to_string() == entry.request_id)
                 && !entry.catalog_key.is_empty()
                 && !entry.draft_key.is_empty()
+                && (!entry.new_turn || entry.target.computer.is_empty())
                 && !entry.target.name.is_empty()
                 && !entry.target.run_id.is_empty()
                 && !entry.target.conversation_id.is_empty()
@@ -94,7 +97,10 @@ pub use discovery::Scan;
 
 fn read_manifest(path: &Path, key: &str) -> Result<Option<Value>, ()> {
     let value = read_queue(path, key)?;
-    if value.as_ref().is_some_and(|value| value["version"] != 1) {
+    if value
+        .as_ref()
+        .is_some_and(|value| value["version"] != 1 && value["version"] != 3)
+    {
         return Err(());
     }
     Ok(value)
@@ -107,9 +113,22 @@ fn read_queue(path: &Path, key: &str) -> Result<Option<Value>, ()> {
         Err(_) => return Err(()),
     };
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    if !matches!(value["version"].as_u64(), Some(1 | 2))
-        || value["key"] != key
-        || !value["entries"].is_array()
+    // Older builds interpret ordinary Codex rows as steerable. Version 3
+    // fences the whole queue until the last new-turn row retires. Version 4
+    // is its in-progress Restore counterpart. Require an explicit boolean
+    // on every protected row so a missing field cannot change delivery.
+    let protected = match value["version"].as_u64() {
+        Some(1 | 2) => false,
+        Some(3 | 4) => true,
+        _ => return Err(()),
+    };
+    if value["entries"].as_array().is_none_or(|rows| {
+        rows.len() > MAX_ENTRIES
+            || rows.iter().any(|row| match row.get("new_turn") {
+                Some(flag) => !protected || !flag.is_boolean(),
+                None => protected,
+            })
+    }) || value["key"] != key
         || value.get("consumed_draft").is_some_and(|claim| {
             !claim.as_str().is_some_and(|id| {
                 uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
@@ -121,7 +140,7 @@ fn read_queue(path: &Path, key: &str) -> Result<Option<Value>, ()> {
     Ok(Some(value))
 }
 
-/// A v2 queue exists only while Restore owns its original. Older programs
+/// A v2 or v4 queue exists only while Restore owns its original. Older programs
 /// reject it as unreadable, so they cannot reserve, replace or prune its rows.
 /// The editor stays untouched until the queue has retired that exact head.
 pub(super) fn restore_waiting(
@@ -158,7 +177,7 @@ fn stage_restore(
     installed["restored_queue_request"] = json!(head.request_id);
     prune_blobs(&path, &queue_blobs(&next));
     next["entries"].as_array_mut().unwrap().remove(0);
-    next["version"] = json!(2);
+    next["version"] = json!(if next["version"] == 3 { 4 } else { 2 });
     next["restore"] = json!({"request_id":head.request_id,"base":base,"editor":installed});
     let bytes = next.to_string();
     if bytes.len() as u64 > MAX_MANIFEST {
@@ -174,7 +193,7 @@ pub(super) fn recover_restore(root: &Path, key: &str) -> Result<(), String> {
     let path = queue_dir(root, key);
     let Some(mut queue) = read_queue(&path, key)
         .map_err(|()| not_saved("queue is unreadable"))?
-        .filter(|value| value["version"] == 2)
+        .filter(|value| value["version"] == 2 || value["version"] == 4)
     else {
         return Ok(());
     };
@@ -182,7 +201,8 @@ pub(super) fn recover_restore(root: &Path, key: &str) -> Result<(), String> {
     // the editor. A crash before this commit leaves the old Waiting head.
     sync_directory(&path)?;
     install_restored_editor(root, key, &queue)?;
-    queue["version"] = json!(1);
+    queue["version"] = json!(if queue["version"] == 4 { 3 } else { 1 });
+    release_version(&mut queue);
     queue.as_object_mut().unwrap().remove("restore");
     atomic_write(&path.join("queue.json"), queue.to_string().as_bytes())?;
     sync_directory(&path)?;
@@ -205,10 +225,23 @@ pub(super) fn remove_cleared_waiting(
         return Err(not_saved("queue changed"));
     }
     queue["entries"].as_array_mut().unwrap().remove(0);
+    release_version(&mut queue);
     atomic_write(&path.join("queue.json"), queue.to_string().as_bytes())?;
     sync_directory(&path)?;
     prune_blobs(&path, &queue_blobs(&queue));
     Ok(())
+}
+
+fn release_version(queue: &mut Value) {
+    if queue["version"] == 3 {
+        let rows = queue["entries"].as_array_mut().expect("checked queue");
+        if rows.iter().all(|row| row["new_turn"] == false) {
+            for row in rows {
+                row.as_object_mut().expect("checked row").remove("new_turn");
+            }
+            queue["version"] = json!(1);
+        }
+    }
 }
 
 fn queue_blobs(queue: &Value) -> HashSet<String> {
@@ -335,8 +368,13 @@ pub(super) fn save(
         return Err(not_saved("cannot create private queue storage"));
     }
     let mut retained = HashSet::new();
+    let version = if entries.iter().any(|entry| entry.new_turn) {
+        3
+    } else {
+        1
+    };
     let mut manifest =
-        json!({"version": 1, "key": key, "entries": encode(&path, entries, &mut retained)?});
+        json!({"version": version, "key": key, "entries": encode(&path, entries, &mut retained)?});
     if let Some(claim) = claim {
         manifest["consumed_draft"] = json!(claim);
     }
@@ -353,6 +391,7 @@ fn encode(path: &Path, entries: &[Entry], retained: &mut HashSet<String>) -> Res
     if !valid(entries) {
         return Err(not_saved("invalid local message queue"));
     }
+    let protected = entries.iter().any(|entry| entry.new_turn);
     let queued = entries
         .iter()
         .map(|entry| {
@@ -363,6 +402,9 @@ fn encode(path: &Path, entries: &[Entry], retained: &mut HashSet<String>) -> Res
                 "attachments": files, "state": entry.state,
             });
             row["delivery_in_composer"] = json!(entry.delivery_in_composer);
+            if protected {
+                row["new_turn"] = json!(entry.new_turn);
+            }
             if let Some(queued_at) = entry.queued_at {
                 row["queued_at"] = json!(queued_at);
             }
@@ -398,6 +440,7 @@ pub(super) fn decode(path: &Path, value: &Value) -> Option<Vec<Entry>> {
         let state = serde_json::from_value(row["state"].clone()).ok()?;
         let target: Target = serde_json::from_value(row["target"].clone()).ok()?;
         entries.push(Entry {
+            new_turn: row["new_turn"] == true,
             delivery_in_composer: row["delivery_in_composer"]
                 .as_bool()
                 .unwrap_or_else(|| target.name.starts_with("codex/")),
@@ -450,6 +493,7 @@ mod tests {
             request_id: ID.into(),
             queued_at: None,
             delivery_in_composer: true,
+            new_turn: false,
             target: Target {
                 computer: String::new(),
                 name: "codex/example".into(),
@@ -479,6 +523,47 @@ mod tests {
         save_editable(root, KEY, &editor, None).unwrap();
         save(root, KEY, std::slice::from_ref(&entry), None).unwrap();
         (entry, merged)
+    }
+
+    #[test]
+    fn new_turn_fences_old_dispatchers_and_survives_restore_and_restart() {
+        let root = scratch();
+        let (entry, mut draft) = restore_fixture(&root.0);
+        let mut next = entry.clone();
+        next.new_turn = true;
+        next.request_id = uuid::Uuid::new_v4().to_string();
+        draft.outbox = vec![next.clone()];
+        let path = queue_dir(&root.0, KEY);
+        save(&root.0, KEY, &[entry.clone(), next.clone()], None).unwrap();
+        let manifest = read_manifest(&path, KEY).unwrap().unwrap();
+        assert_eq!(manifest["version"], 3);
+        assert_eq!(manifest["entries"][0]["new_turn"], false);
+        assert_eq!(manifest["entries"][1]["new_turn"], true);
+
+        let pending = stage_restore(&root.0, KEY, &entry, &draft).unwrap();
+        atomic_write(&path.join("queue.json"), pending.as_bytes()).unwrap();
+        assert_eq!(read_queue(&path, KEY).unwrap().unwrap()["version"], 4);
+        recover_restore(&root.0, KEY).unwrap();
+        let (loaded, valid) = load_once(&root.0, KEY);
+        assert!(valid);
+        assert_eq!(loaded.outbox, vec![next.clone()]);
+        assert_eq!(loaded.draft, draft.draft);
+
+        next.state = State::Reserved;
+        save(&root.0, KEY, std::slice::from_ref(&next), None).unwrap();
+        let recovered = load(&root.0, KEY).unwrap().unwrap();
+        next.state = State::Unknown;
+        assert_eq!(recovered.entries, vec![next]);
+        save(&root.0, KEY, &[entry], None).unwrap();
+        assert_eq!(read_manifest(&path, KEY).unwrap().unwrap()["version"], 1);
+
+        for bad in [Value::Null, json!("false"), json!(1)] {
+            let mut damaged = manifest.clone();
+            damaged["entries"][1]["new_turn"] = bad;
+            atomic_write(&path.join("queue.json"), damaged.to_string().as_bytes()).unwrap();
+            assert!(load(&root.0, KEY).is_err());
+            assert!(save(&root.0, KEY, &[], None).is_err());
+        }
     }
 
     #[test]
@@ -535,6 +620,7 @@ mod tests {
             request_id: ID.into(),
             queued_at: Some(1_793_000_000.0),
             delivery_in_composer: false,
+            new_turn: false,
             target: Target {
                 computer: String::new(),
                 name: "codex/example".into(),

@@ -345,6 +345,51 @@ pub fn same_files(page: &[FileMeta], files: &[Attachment]) -> bool {
             .all(|(meta, file)| meta.matches(file))
 }
 
+/// A later, history-only update can explain an outdated blocker. Never
+/// replace the receipt or the summary targeted by a review decision.
+fn follow_up(detail: &Value) -> Option<usize> {
+    let task = detail.as_object()?;
+    if detail["stage"] != "review"
+        || detail["review_lane"] != "triage"
+        || ["team", "execution", "review_assignment"]
+            .iter()
+            .any(|key| !detail[*key].is_null())
+        || detail["team_invalid"] == true
+        || detail["execution_unavailable"] == true
+    {
+        return None;
+    }
+    let report = task
+        .get("review_report_id")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    let log = detail["log"].as_array()?;
+    let original = log.iter().position(|row| {
+        row["id"] == report
+            && row["kind"] == "report"
+            && row["report_applied"] == true
+            && row["report_outcome"] == "blocked"
+    })?;
+    let index = log.iter().rposition(|row| row["kind"] == "report")?;
+    let row = &log[index];
+    let actor = &row["actor"];
+    let executor = &detail["session"];
+    (index > original
+        && row["report_applied"] == false
+        && matches!(row["report_outcome"].as_str(), Some("ready" | "blocked"))
+        && row["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+        && row["text"] != detail["summary"]
+        && row["stale"].is_null()
+        && row["reported_attempt"].is_null()
+        && actor["kind"] == "agent"
+        && ["session_id", "machine"].iter().all(|key| {
+            executor[*key]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && actor[*key] == s)
+        }))
+    .then_some(index)
+}
+
 /// The caller presents each file list, given the ID of the entry it belongs
 /// to (`None` for the task's own files). Return only those presentations,
 /// and discard native delivery prompts and unknown fields. One page replaces
@@ -354,6 +399,7 @@ pub fn present(
     mut files: impl FnMut(&Value, Option<&str>) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let unknown = detail.pointer("/execution/unknown").cloned();
+    let later = follow_up(&detail);
     const FIELDS: &[&str] = &[
         "uuid",
         "id",
@@ -410,9 +456,11 @@ pub fn present(
         detail["unknown_attempts"] = unknown;
     }
     detail["attachments"] = files(&detail["attachments"], None)?;
-    for entry in detail["log"]
+    for (index, entry) in detail["log"]
         .as_array_mut()
         .ok_or("Invalid task response")?
+        .iter_mut()
+        .enumerate()
     {
         let object = entry.as_object_mut().ok_or("Invalid task history entry")?;
         object.retain(|key, _| {
@@ -432,6 +480,9 @@ pub fn present(
             ]
             .contains(&key.as_str())
         });
+        if later == Some(index) {
+            object.insert("executor_update".into(), Value::Bool(true));
+        }
         crate::task_view::quick_review::present_history(object);
         let id = entry["id"].as_str().map(str::to_owned);
         entry["attachments"] = files(&entry["attachments"], id.as_deref())?;
@@ -451,6 +502,30 @@ mod tests {
     use super::*;
     use serde_json::json;
     const ID: &str = "11111111-1111-4111-8111-111111111111";
+    #[test]
+    fn newer_evidence_is_separate_from_the_blocked_report_under_review() {
+        let actor = json!({"kind":"agent","machine":ID,"session_id":"one"});
+        let raw = json!({"stage":"review","review_lane":"triage","session":actor,
+            "review_report_id":"original","summary":"Paused","attachments":[],
+            "log":[{"kind":"report","report_applied":true,"id":"original","report_outcome":"blocked"},
+              {"kind":"report","actor":actor,"text":"Running","report_outcome":"ready",
+               "report_applied":false,"id":"followup","executor_update":true}]});
+        let show = |v| present(v, |_, _| Ok(json!([]))).unwrap();
+        let detail = show(raw.clone());
+        assert_eq!(detail["log"][1]["executor_update"], true);
+        assert_eq!(detail["summary"], "Paused");
+        for (path, value) in [
+            ("/review_report_id", json!("different")),
+            ("/log/1/actor/session_id", json!("replacement")),
+            ("/log/1/report_applied", json!(true)),
+            ("/review_lane", json!("team")),
+            ("/stage", json!("done")),
+        ] {
+            let mut other = raw.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            assert!(show(other)["log"][1].get("executor_update").is_none());
+        }
+    }
     #[test]
     fn unknown_attempt_presentation_is_bounded_uuids_only_and_cannot_be_spoofed() {
         let raw = json!({"uuid":ID,"attachments":[],"log":[],

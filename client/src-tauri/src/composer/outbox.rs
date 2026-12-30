@@ -125,6 +125,7 @@ pub struct EntryView {
     pub can_check_terminal: bool,
     pub can_check_delivery: bool,
     pub delivery_in_composer: bool,
+    pub new_turn: bool,
 }
 
 /// A bounded, read-only confirmation binding. It never authorizes an offer.
@@ -152,6 +153,23 @@ impl QueueBinding {
             queue: c.outbox.iter().map(|row| (row.request_id.clone(), row.state)).collect(),
         }
     }
+}
+
+/// A selection snapshot, not an instruction to grant person authority.
+/// The existing send witness is still required on the eventual native turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewTurnBinding {
+    queue: QueueBinding,
+    attachments_revision: u64,
+    text_epoch: u64,
+}
+
+pub(super) enum DraftSource<'a> {
+    Manual,
+    NewTurn(&'a NewTurnBinding),
+    #[cfg_attr(not(any(feature = "media", test)), allow(dead_code))]
+    Combined(&'a Draft, &'a Context),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,7 +235,7 @@ fn change_waiting(entries: &mut Vec<Entry>, index: usize, action: QueueAction) -
             if text.len() > MAX_TEXT_BYTES {
                 return Err("Message exceeds 64 KiB.".into());
             }
-            if entry.target.name.starts_with("claude/") && zerus_client_core::send::is_terminal_command(&text) {
+            if (entry.new_turn || entry.target.name.starts_with("claude/")) && zerus_client_core::send::is_terminal_command(&text) {
                 return Err("Not sent. Run slash or shell commands in Terminal.".into());
             }
             let mut edited = entries.remove(index);
@@ -328,6 +346,7 @@ pub(super) fn view(
             conversation_id: entry.target.conversation_id.clone(),
             queued_at: entry.queued_at,
             delivery_in_composer: entry.delivery_in_composer,
+            new_turn: entry.new_turn,
             text: entry.text.trim().into(),
             original_text: (entry.text.trim() != entry.text).then(|| entry.text.clone()),
             preview: preview(entry),
@@ -481,6 +500,13 @@ fn terminal_native_supported(agent: &str, details: &Value) -> bool {
 // is too old or incomplete to establish the ordered working-turn floor.
 fn terminal_native_route(agent: &str, details: &Value) -> bool {
     terminal_native_supported(agent, details) && (agent != "kimi" || details["activity"] == "busy")
+}
+
+// These terminal routes can deliver a new prompt after the current turn.
+// Capability loss must leave the original in Zerus, even after restart.
+fn supports_new_turn(row: &ViewRow, details: &Value) -> bool {
+    guarded_supported(&row.agent, details)
+        && details["guarded_new_turn"] == true
 }
 
 fn receipt_action(entry: &Entry) -> Action {
@@ -677,7 +703,7 @@ impl Composers {
         epoch: u64,
         text: &str,
     ) -> Result<Option<oneshot::Receiver<SendReply>>, SendReply> {
-        self.offer_draft(hub, handle, rev, epoch, text, None)
+        self.offer_draft(hub, handle, rev, epoch, text, DraftSource::Manual)
     }
 
     /// The speech composer supplies a native snapshot of the editor plus
@@ -689,10 +715,10 @@ impl Composers {
         rev: u64,
         epoch: u64,
         editor: &str,
-        combined: Option<(&Draft, &Context)>,
+        source: DraftSource<'_>,
     ) -> Result<Option<oneshot::Receiver<SendReply>>, SendReply> {
         let selected;
-        let ctx = if let Some((_, ctx)) = combined {
+        let ctx = if let DraftSource::Combined(_, ctx) = source {
             ctx
         } else {
             selected = self.context(hub);
@@ -704,9 +730,20 @@ impl Composers {
         let Some(c) = hub.composers.get(&ctx.key).filter(|c| c.handle == handle) else {
             return Err(SendReply::Busy);
         };
-        let draft = combined.map_or(&c.draft, |(draft, _)| draft);
+        let draft = match source {
+            DraftSource::Combined(draft, _) => draft,
+            DraftSource::NewTurn(binding) => {
+                if self.new_turn_binding(hub, ctx).as_ref() != Some(binding) {
+                    return Err(SendReply::Notice { text: QUEUE_TARGET_CHANGED.into(), error: true });
+                }
+                &c.draft
+            }
+            DraftSource::Manual => &c.draft,
+        };
+        let new_turn = matches!(source, DraftSource::NewTurn(_));
         let text = draft.text.as_str();
         let ready = match self.manual_send(hub, ctx, c) {
+            ManualSend::Direct | ManualSend::TryNow | ManualSend::TryNativeQueue if new_turn => None,
             ManualSend::Direct => return Ok(None),
             ManualSend::Wait => None,
             ManualSend::TryNow | ManualSend::TryNativeQueue => ctx.details.clone(),
@@ -729,7 +766,7 @@ impl Composers {
             || c.rev != rev
             || c.text_epoch != epoch
             || c.draft.text != editor
-            || (combined.is_none() && !c.has_content())
+            || (!matches!(source, DraftSource::Combined(..)) && !c.has_content())
             || text.len() > MAX_TEXT_BYTES
             || !self.input_visible_for(hub, ctx)
             || (!draft.attachments.is_empty()
@@ -742,7 +779,7 @@ impl Composers {
         }
         // Claude FIFO offers are ordinary terminal messages. Reject commands
         // before enqueue consumes the editor's exact draft.
-        if ctx.row.agent == "claude" && zerus_client_core::send::is_terminal_command(text) {
+        if (new_turn || ctx.row.agent == "claude") && zerus_client_core::send::is_terminal_command(text) {
             return Err(SendReply::Notice {
                 text: zerus_client_core::source!(
                     "Not sent. Run slash or shell commands in Terminal."
@@ -770,6 +807,7 @@ impl Composers {
         let delivery_in_composer = ctx.row.agent == "codex" && !native_codex_fifo;
         let entry = Entry {
             delivery_in_composer,
+            new_turn,
             target: target(ctx),
             request_id: uuid::Uuid::new_v4().to_string(),
             queued_at: outbox::enqueue_time(self.now()),
@@ -1088,6 +1126,17 @@ impl Composers {
     }
 
     fn entry_ready(&self, entry: &Entry, row: &ViewRow, details: &Value) -> bool {
+        if entry.new_turn {
+            return entry.target.computer.is_empty()
+                && supports_new_turn(row, details)
+                && row.phase.as_deref() == Some("idle")
+                && details["phase"] == "idle"
+                && details["activity"] == "idle"
+                && details["pending_questions_complete"] == true
+                && details["pending_questions"].as_array().is_some_and(Vec::is_empty)
+                && details["input_queue"].is_null()
+                && self.guarded_send_details(row, &entry.target, details);
+        }
         if row.agent == "codex" && !entry.delivery_in_composer
             && !(details["codex_busy_outbox_supported"] == true
                     && codex_work_phase(row.phase.as_deref())
@@ -1298,6 +1347,13 @@ impl Composers {
                     attachments: entry.attachments.clone(),
                     agent_id: None,
                     expected_compaction_id: Some(id),
+                }
+            } else if entry.new_turn {
+                // Keep the host's under-lock idle check, even when Codex
+                // would normally steer on a busy-to-idle observation race.
+                Action::SendNewTurn {
+                    text: entry.text.clone(),
+                    attachments: entry.attachments.clone(),
                 }
             } else if row.agent == "codex"
                 && (row.phase.as_deref() == Some("idle") || codex_work_phase(row.phase.as_deref()))
@@ -1519,6 +1575,30 @@ pub async fn composer_check_delivery(
     }
 }
 
+/// A distinct command makes an old backend reject this choice instead of
+/// silently falling back to an immediate ordinary Send.
+#[tauri::command]
+pub async fn send_new_turn(
+    state: TauriState<'_, Composers>,
+    binding: NewTurnBinding,
+    rev: u64,
+    text: String,
+) -> Result<SendReply, String> {
+    let offered = state.offer_draft(
+        &mut state.lock(),
+        binding.queue.handle,
+        rev,
+        binding.text_epoch,
+        &text,
+        DraftSource::NewTurn(&binding),
+    );
+    match offered {
+        Ok(Some(saved)) => Ok(saved.await.unwrap_or(SendReply::Busy)),
+        Err(reply) => Ok(reply),
+        Ok(None) => Ok(SendReply::Busy),
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn composer_remove_waiting(
     state: TauriState<'_, Composers>,
@@ -1621,8 +1701,31 @@ impl Composers {
     /// Produced and checked under the dispatch lock. The snapshot binds the
     /// whole order, including any non-waiting barrier ahead of the selection.
     pub(super) fn queue_binding(&self, hub: &Hub, ctx: &Context) -> Option<QueueBinding> {
+        if hub.composers.get(&ctx.key)?.outbox.is_empty() {
+            return None;
+        }
+        self.current_queue(hub, ctx)
+    }
+
+    pub(super) fn new_turn_binding(&self, hub: &Hub, ctx: &Context) -> Option<NewTurnBinding> {
         let c = hub.composers.get(&ctx.key)?;
-        if hub.closed || !c.loaded || c.outbox.is_empty() || c.busy() || c.queue_writing
+        let details = ctx.details.as_deref()?;
+        if !ctx.session.computer.is_empty() || !supports_new_turn(&ctx.row, details)
+            || ctx.reason().is_some() || !self.input_visible_for(hub, ctx)
+            || c.recording_owner.is_some() || ctx.verified_fresh_send()
+        {
+            return None;
+        }
+        Some(NewTurnBinding {
+            queue: self.current_queue(hub, ctx)?,
+            attachments_revision: c.attachments_rev,
+            text_epoch: c.text_epoch,
+        })
+    }
+
+    fn current_queue(&self, hub: &Hub, ctx: &Context) -> Option<QueueBinding> {
+        let c = hub.composers.get(&ctx.key)?;
+        if hub.closed || !c.loaded || c.busy() || c.queue_writing
             || reserved(c) || c.outbox_damaged || c.storage_error.is_some()
             || ctx.row.state != "running" || ctx.row.process_state != "running"
             || !ctx.outbox_candidate() || !ctx.online || ctx.awaiting_outbox_details

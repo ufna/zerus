@@ -26,7 +26,14 @@ fn signing_key(dir: &Directory, create: bool) -> Result<SigningKey> {
 
 // Export only public deployment material. Neither review nor apply enrolls a
 // controller. A received key can never replace an existing trust decision.
-fn controller(config: &Config, target: &str) -> Result<Value> {
+fn controller(config: &Config, target: &str, flags: &[&str]) -> Result<Value> {
+    let (allow_start_service, allow_background) = match flags {
+        [] => (false, false),
+        ["--allow-start-service"] => (true, false),
+        ["--allow-background"] => (false, true),
+        ["--allow-start-service", "--allow-background"] => (true, true),
+        _ => bail!("Expected [--allow-start-service] [--allow-background] before --json"),
+    };
     let source = crate::state::session_graph::caller_machine(config).map_err(anyhow::Error::msg)?;
     ensure!(
         uuid(&source) && uuid(target) && source != target,
@@ -37,6 +44,8 @@ fn controller(config: &Config, target: &str) -> Result<Value> {
         source,
         target: target.into(),
         public_key: hex::encode(key.verifying_key().as_bytes()),
+        allow_start_service,
+        allow_background,
     })?)
 }
 
@@ -62,12 +71,12 @@ fn request(
 }
 
 pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<Value> {
-    if let ["controller", "--machine", target, "--json"] = words {
+    if let ["controller", "--machine", target, flags @ .., "--json"] = words {
         ensure!(
             alias.is_empty(),
             "Export a controller only on its own computer"
         );
-        return controller(config, target);
+        return controller(config, target, flags);
     }
     let (name, machine, requested) = match *words {
         ["review", name, "--machine", machine, "--json"] => (name, machine, None),
@@ -109,10 +118,12 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
         source: reference.machine.clone(),
         target: machine.into(),
         public_key: hex::encode(signing.verifying_key().as_bytes()),
+        allow_start_service: preview["allow_start_service"] == true,
+        allow_background: preview["allow_background"] == true,
     };
     ensure!(
-        preview["controller_sha256"] == digest(&policy)?,
-        "Destination does not trust this Windows setup controller"
+        preview["controller_sha256"] == digest(&policy)? && policy.allows(action),
+        "Destination does not trust this Windows setup controller for the requested operation"
     );
     // Admission is the creation of one signed, reserved request. Serialize
     // it with the end of the source turn, never with either SSH exchange.
@@ -142,9 +153,11 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
     drop(guard);
     // No retry on a timeout or malformed response. Neither an acknowledgement
     // nor an unrelated request can be mistaken for this action's receipt.
-    let result = request(config, alias, machine, "accept", name, &envelope).context(
-        "Windows setup result unconfirmed. Read the current state before any new request",
-    )?;
+    let result = request(config, alias, machine, "accept", name, &envelope).with_context(|| {
+        format!(
+            "Windows setup {request_id} unconfirmed. Inspect the original result and current state"
+        )
+    })?;
     ensure!(
         result["schema"] == 1
             && result["machine"] == machine
@@ -155,9 +168,14 @@ pub(super) fn dispatch(config: &Config, alias: &str, words: &[&str]) -> Result<V
             && result["result"]["action"] == preview["scope"]["action"]
             && result["result"]["configuration"] == preview["scope"]["configuration"]
             && result["result"]["changed"] == true
-            && result["result"]["started"] == false
-            && result["result"]["stopped"] == false,
-        "Windows setup receipt unconfirmed"
+            && result["result"]["started"]
+                == matches!(action, Action::StartService | Action::EnableBackground)
+            && result["result"]["stopped"] == (action == Action::EnableBackground)
+            && (action != Action::StartService
+                || started_instance(&result["result"]["detail"], &preview["scope"]))
+            && (action != Action::EnableBackground
+                || settled_choice(&result["result"]["detail"], &request_id, &preview["scope"])),
+        "Windows setup receipt {request_id} unconfirmed"
     );
     Ok(result)
 }

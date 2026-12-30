@@ -124,6 +124,7 @@ impl Service {
         plan: &Plan,
         process: Arc<Original>,
         until: Instant,
+        expected_session: u32,
     ) -> Result<Option<Self>> {
         let Some(stream) = crate::desktop::connection(location, "status", None)? else {
             return Ok(None);
@@ -133,9 +134,8 @@ impl Service {
             process.pid == pid && process.own && process.current(),
             "Desktop process identity unavailable."
         );
-        let current_session = crate::host::token::windows_session()?;
         ensure!(
-            session(pid)? == current_session,
+            session(pid)? == expected_session,
             "Desktop task belongs to another session."
         );
         let bytes = protocol::line(&mut BufReader::new(stream), protocol::FRAME_BYTES)?
@@ -371,6 +371,7 @@ impl Running {
         plan: &Plan,
         candidate: Option<&Arc<Original>>,
         until: Instant,
+        expected_session: u32,
     ) -> Result<Option<Self>> {
         let id = guid(&instance)?;
         let path = text(&unsafe { instance.Path() }?)?;
@@ -397,7 +398,7 @@ impl Running {
             }
             None => Arc::new(Original::open(engine)?),
         };
-        let Some(service) = Service::observe(location, plan, process, until)? else {
+        let Some(service) = Service::observe(location, plan, process, until, expected_session)? else {
             return Ok(None);
         };
         let value = Self {
@@ -476,10 +477,23 @@ pub(super) fn original(
     wanted: &Shape,
     until: Instant,
 ) -> Result<Option<Running>> {
+    original_in_session(native, location, plan, wanted, until, crate::host::token::windows_session()?)
+}
+
+/// A remote request selects the verified interactive user's session before
+/// inspecting the task. The kernel process must belong to that same session.
+pub(super) fn original_in_session(
+    native: &Native,
+    location: &Location,
+    plan: &Plan,
+    wanted: &Shape,
+    until: Instant,
+    session: u32,
+) -> Result<Option<Running>> {
     let selected = task(&native.folder, plan, wanted)?;
     let mut values = instances(native, &selected, until)?;
     match values.pop() {
-        Some(instance) => Running::bind(instance, location, plan, None, until)?
+        Some(instance) => Running::bind(instance, location, plan, None, until, session)?
             .map(Some)
             .context("Task is running but its original desktop process cannot be verified."),
         None => {
@@ -614,6 +628,7 @@ pub(super) struct Starting {
     guid: String,
     path: String,
     engine: Option<Arc<Original>>,
+    session: u32,
 }
 fn pin_engine(candidate: &mut Option<Arc<Original>>, pid: u32) -> Result<Option<Arc<Original>>> {
     if let Some(original) = candidate {
@@ -662,6 +677,7 @@ impl Starting {
             plan,
             self.engine.as_ref(),
             until,
+            self.session,
         )
     }
 }
@@ -681,7 +697,7 @@ pub(super) fn observe_started(
     if guid(&instance)? != expected {
         return Ok(None);
     }
-    Running::bind(instance, location, plan, None, until)
+    Running::bind(instance, location, plan, None, until, crate::host::token::windows_session()?)
 }
 
 pub(super) fn start(
@@ -693,6 +709,26 @@ pub(super) fn start(
     fence: &mut impl FnMut() -> Result<()>,
 ) -> Result<Starting> {
     let session = crate::host::token::windows_session()?;
+    start_in_session(native, location, plan, wanted, until, session, &mut || {
+        ensure!(
+            crate::host::token::windows_session()? == session,
+            "Interactive task session changed."
+        );
+        fence()
+    })
+}
+
+/// The caller retains the original interactive session and checks its
+/// admission at every fence. No session identifier is taken from a request.
+pub(super) fn start_in_session(
+    native: &Native,
+    location: &Location,
+    plan: &Plan,
+    wanted: &Shape,
+    until: Instant,
+    session: u32,
+    fence: &mut impl FnMut() -> Result<()>,
+) -> Result<Starting> {
     ensure!(
         session > 0 && session <= i32::MAX as u32,
         "Interactive task session unavailable."
@@ -706,10 +742,6 @@ pub(super) fn start(
     ensure!(
         crate::desktop::connection(location, "status", None)?.is_none(),
         "An existing desktop endpoint requires inspection."
-    );
-    ensure!(
-        crate::host::token::windows_session()? == session,
-        "Interactive task session changed."
     );
     fence()?;
     let instance = unsafe {
@@ -735,6 +767,7 @@ pub(super) fn start(
         guid: id,
         path,
         engine: None,
+        session,
     })
 }
 

@@ -829,10 +829,13 @@ inside `--expect-machine`, cannot substitute for this command.
 | `repair-folders` | Repair only the owners of the reviewed default profile folders that pass the existing ACL checks. |
 | `install-service` | Create the missing per-user logon task in passive mode. The installed and selected CLI must match. |
 | `install-notifications` | Create missing Toast registration for an existing owned service task. |
+| `start-service` | Start the existing idle passive task in its owner's active console session. Requires `allow_start_service`. |
+| `enable-background` | Switch a running passive task to background mode using the first-choice protocol. Requires `allow_background` and an existing current Service Grant. |
 
-No operation grants background work, changes service mode, removes an
-existing registration, starts a process as another user or requests elevation.
-A newly registered task runs at logon. Setup does not start or stop it.
+Registration alone schedules a passive service at logon. Starting it now
+and selecting background mode are independent, explicitly delegated actions.
+No operation grants ownership, removes a registration, starts a process
+as another user or requests elevation.
 
 ### Deploy trust once
 
@@ -854,6 +857,15 @@ user, SYSTEM and Administrators. Verify both machine identities independently
 before deployment. The receiver never learns a trusted key from a request.
 It accepts one controller per profile. Remove the public record to revoke
 future admission. Retain the reservation files across updates and rotation.
+
+Existing trust records authorize only the original setup actions. With the
+owner's explicit approval, export a replacement public record with either
+or both optional permissions and provision it through that same trusted
+channel. Omit a flag to withhold the corresponding permission.
+
+```sh
+hgs desktop windows-setup controller --machine "$machine" --allow-start-service --allow-background --json
+```
 
 This relies on both operating system accounts and SSH host verification.
 An agent must act only on an explicit instruction for this machine and action.
@@ -881,7 +893,7 @@ action and digest of the profile, configuration, executable and current
 component state. The peer checks the signature, time and state again. Both
 sides reserve the action once per source request and destination. Expiration
 and revocation are checked before each owner change or registry creation.
-For the service, admission is the launch of the original bounded registration
+For service installation, admission is the launch of the original bounded registration
 helper. An admitted helper may finish afterwards. It rechecks task ownership
 under the per-user mutex and uses create-only registration.
 
@@ -890,3 +902,40 @@ A lost response, partial change or timeout consumes the reservation. Inspect
 or `desktop notification-registration status --json` on the target. Never
 automatically repeat the operation. Any remaining work needs a fresh person
 request and current review.
+
+### Start and first background choice
+
+Review and apply `start-service` after installing the passive task if the
+owner wants to start it before the next sign-in. Windows selects the active
+local console itself. The command binds its user SID, session, sign-in time
+and boot. It refuses an absent, replaced, busy or interrupted registration.
+The result identifies the original Task Scheduler instance and the verified
+desktop service epoch and generation.
+
+For `enable-background`, review the running passive service and the current
+Service Grant. The installed Windows app must already have granted ownership.
+If ownership is missing, revoked or bound to a replaced app, use the Windows
+Service settings to grant or resume first. A valid grant survives closing
+the app. This remote command cannot choose a mode after an interrupted or
+reviewed transition. Use the existing Review flow in that case.
+
+The bounded worker verifies the signature independently and compares the
+active sign-in, original service, selected image, grant and mode history
+before changing anything. It uses the same first-choice anchor, drain checks,
+original-instance stop, task update and verified start as Settings. It
+rechecks the controller, expiry and sign-in during the transition. A lost
+or interrupted result can leave a pending original even after a timeout.
+Keep the returned request UUID. Inspect the durable receipt and current
+status separately on the Windows computer.
+
+```powershell
+hgs desktop registration mode-result --json --request-id $request
+hgs desktop registration status --json
+hgs desktop status --json
+```
+
+A settled choice records the original grant and started service.
+`result.detail.effective_mode` reports live writer activation separately.
+If it still reads `passive`, check `lifecycle.effective_mode` in current
+status before relying on background work. An interrupted or unavailable
+original never authorizes another start.

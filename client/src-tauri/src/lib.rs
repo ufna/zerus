@@ -1396,8 +1396,15 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 }
                 #[cfg(windows)]
                 {
-                    let conf = desk::tray_conf();
-                    platform::windows::tray::install(app.handle(), conf.as_deref())?;
+                    // A replay smoke run can be hosted on a desktop without
+                    // Explorer (Windows OpenSSH). It opens its own window and
+                    // must not register an icon on the user's shell.
+                    let smoke = replay && opens_sessions
+                        && std::env::var("ZERUS_CLIENT_PERF").is_ok_and(|v| v == "smoke");
+                    if !smoke {
+                        let conf = desk::tray_conf();
+                        platform::windows::tray::install(app.handle(), conf.as_deref())?;
+                    }
                     let identity = app.state::<identity::Identity>().inner().clone();
                     let posts = !desktop_service::mode() && (!identity.is_switch() || app.try_state::<desktop_ownership::NativeReady>().is_some()) && identity.notifications(identity::flag("ZERUS_CLIENT_NOTIFICATIONS"), replay);
                     let switch = identity.is_switch();
@@ -2227,6 +2234,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         composer::saved::draft_capture_status,
         composer::saved::draft_capture_retry,
         composer::send::send_message,
+        composer::outbox::send_new_turn,
         composer::outbox::composer_remove_waiting,
         composer::outbox::composer_check_delivery,
         composer::queue::queue_send_now,

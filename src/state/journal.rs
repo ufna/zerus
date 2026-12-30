@@ -1642,6 +1642,7 @@ pub(super) fn inspection_with(
         // This owning host can return the exact pre-input refusal required
         // by the desktop FIFO. Older inspections leave the field absent.
         output["guarded_idle_send"] = json!(true);
+        output["guarded_new_turn"] = json!(input::supports_new_turn(&record));
         if record["agent"] == "codex" {
             output["codex_interrupted_outbox_supported"] = json!(true);
             output["codex_busy_outbox_supported"] = json!(true);

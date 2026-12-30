@@ -246,6 +246,34 @@ describe("composer store", () => {
     });
   });
 
+  it("never downgrades a new turn to normal Send after the draft or queue changes", async () => {
+    const binding: NonNullable<ComposerView["new_turn_binding"]> = {
+      queue: { handle: 1, key: KEY, target: { computer: "", name: SESSION.name, run_id: "run", conversation_id: "conv" },
+        selection_epoch: 1, route_revision: 1, queue_revision: 1, queue: [] },
+      text_epoch: 1, attachments_revision: 9,
+    };
+    const f = fakes();
+    const pending = held<void>();
+    const send = vi.fn(async (): Promise<SendReply> => ({kind:"busy"}));
+    await createRoot(async () => {
+      const c = createComposer({ ...f.port, edit: () => pending.call(), sendNewTurn: send }, f.timers);
+      c.apply(view({ new_turn_binding: binding }));
+      c.input("first", 5, 5);
+      const old = c.newTurnAction()!;
+      c.input("second", 6, 6);
+      old();
+      expect(c.locked()).toBe(false);
+      c.newTurnAction()!();
+      expect(c.locked()).toBe(true);
+      c.apply(view({ new_turn_binding: { ...binding, queue: { ...binding.queue, queue_revision: 2 } } }));
+      pending.answer();
+      await vi.waitFor(() => expect(c.locked()).toBe(false));
+      expect(send).not.toHaveBeenCalled();
+      expect(f.calls.some(call => call.startsWith("send "))).toBe(false);
+      expect(c.text()).toBe("second");
+    });
+  });
+
   it("keeps typing whose saved edit races a late Send confirmation", async () => {
     const f = fakes();
     const original = held<void>();

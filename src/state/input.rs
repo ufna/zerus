@@ -234,7 +234,7 @@ fn checked_record_gate(
     }
     if request.only_when_idle {
         if !mode.idle_input_ready(&record)
-            || (mode != SendMode::DesktopNativeAccept && record["agent"] == "claude"
+            || (!matches!(mode, SendMode::DesktopNativeAccept | SendMode::NewTurn) && record["agent"] == "claude"
                 && input_queue::claude_waiting(&record).unwrap_or(true))
         {
             return Err(Gate::NotIdle);
@@ -263,9 +263,15 @@ enum SendMode {
     Ordinary,
     TerminalOutcome,
     DesktopOutbox,
+    NewTurn,
     CodexQueue,
     CodexOrderedTurn,
     DesktopNativeAccept,
+}
+
+pub(super) fn supports_new_turn(record: &Value) -> bool {
+    record["agent"] == "claude"
+        || (record["agent"] == "codex" && !codex_tasks::multiple(record))
 }
 
 pub(super) fn supports_native_accept(record: &Value) -> bool {
@@ -291,7 +297,7 @@ impl SendMode {
         // needs the same recovery as the idle queue, before staging files.
         let outbox = match self {
             Self::CodexOrderedTurn => idle_reminder_ready(record) || codex_working_turn(record),
-            Self::DesktopOutbox => idle_reminder_ready(record),
+            Self::DesktopOutbox | Self::NewTurn => idle_reminder_ready(record),
             _ => false,
         };
         // Ordinary sends, including External Chat, have no desktop queue tick.
@@ -328,7 +334,15 @@ impl SendMode {
     }
 
     fn idle_input_ready(self, record: &Value) -> bool {
-        if matches!(self, Self::CodexQueue | Self::CodexOrderedTurn) {
+        if self == Self::NewTurn {
+            if !idle_reminder_ready(record) || !supports_new_turn(record) {
+                return false;
+            }
+            if record["agent"] == "claude" {
+                return input_queue::claude_waiting(record) == Ok(false);
+            }
+        }
+        if matches!(self, Self::CodexQueue | Self::CodexOrderedTurn | Self::NewTurn) {
             return record["agent"] == "codex" && (codex_working_turn(record) || idle_reminder_ready(record))
                 && !codex_tasks::unresolved(record)
                 && codex_questions::outbox_questions_clear(record, read_marks::question_budget()) == Ok(true)
@@ -2442,6 +2456,7 @@ fn dispatch_with(args: &[String], process: ProcessCheck) -> Result<i32> {
     let mode = match args {
         [_, json] if json == "--json" => SendMode::Ordinary,
         [_, outcome, json] if outcome == "--delivery-outcome-v2" && json == "--json" => SendMode::TerminalOutcome,
+        [_, fresh, json] if fresh == "--new-turn" && json == "--json" => SendMode::NewTurn,
         [_, idle, json] if idle == "--when-idle" && json == "--json" => SendMode::DesktopOutbox,
         [name, order, json] if name.starts_with("codex/") && order == "--codex-ordered-turn" && json == "--json" => SendMode::CodexOrderedTurn,
         [name, queue, json] if name.starts_with("codex/") && queue == "--codex-queue" && json == "--json" => SendMode::CodexQueue,
@@ -2571,7 +2586,7 @@ fn dispatch_send(
     }
     // Normalize the wire prefix once before choosing a route or hashing a receipt.
     let input = crate::state::without_bom(&input);
-    if matches!(mode, SendMode::DesktopOutbox | SendMode::CodexQueue | SendMode::CodexOrderedTurn | SendMode::DesktopNativeAccept) {
+    if matches!(mode, SendMode::DesktopOutbox | SendMode::NewTurn | SendMode::CodexQueue | SendMode::CodexOrderedTurn | SendMode::DesktopNativeAccept) {
         let request: Request = serde_json::from_slice(input).map_err(|error| error.to_string())?;
         if !request.only_when_idle || request.expected_conversation_id.is_empty() {
             return Err("Automatic Send requires an exact conversation and the original outbox request".into());
@@ -3454,7 +3469,7 @@ fn submit_core(
     let gated = |typed: bool, gate: Gate| {
         let waiting = matches!(gate, Gate::Waiting { .. });
         let idle_refusal = matches!(gate, Gate::NotIdle);
-        let native_wait = mode == SendMode::DesktopNativeAccept
+        let native_wait = matches!(mode, SendMode::DesktopNativeAccept | SendMode::NewTurn)
             && (waiting || matches!(gate, Gate::PendingInput(_)));
         let dialog = gate.dialog().map(|d| d.name());
         let previous_pending = matches!(gate, Gate::PendingInput(_));
@@ -3623,6 +3638,13 @@ fn submit_core(
     let terminal = backend::current();
     // The original input lock still protects this decision from another
     // Desktop Send. A matching duplicate returned its receipt before here.
+    // A deliberate new turn cannot steer, overtake earlier native input or
+    // fall through to a queue when a pane acquired another task meanwhile.
+    if mode == SendMode::NewTurn && (!supports_new_turn(&record)
+        || (agent == "codex" && codex_queue::has_pending_input(&record) != Ok(false)))
+    {
+        return Err(gated(typed, Gate::NotIdle));
+    }
     let mode = if mode == SendMode::CodexOrderedTurn {
         if codex_tasks::multiple(&record) {
             return Err(refused(typed, "Codex task bindings changed before the ordered Send".into()));
@@ -3728,7 +3750,7 @@ fn submit_core(
     if agent == "claude" && request.only_when_idle {
         receipt["claude_outbox"] = json!(true);
     }
-    if prior_refusal && matches!(mode, SendMode::DesktopNativeAccept | SendMode::DesktopOutbox)
+    if prior_refusal && matches!(mode, SendMode::DesktopNativeAccept | SendMode::DesktopOutbox | SendMode::NewTurn)
         && matches!(agent, "claude" | "kimi")
     {
         receipt["terminal_native_after_refusal"] = json!(true);
@@ -4124,6 +4146,23 @@ pub(crate) const OBSERVE_SENDS: [[&str; 4]; 4] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_turn_never_accepts_a_steer_interruption_or_multi_task_pane() {
+        for agent in ["claude", "codex"] {
+            let mut r = json!({"agent":agent,"activity":"busy","phase":"working"});
+            assert!(supports_new_turn(&r));
+            assert!(!SendMode::NewTurn.idle_input_ready(&r));
+            r["activity"] = json!("unknown");
+            r["phase"] = json!("interrupted");
+            assert!(!SendMode::NewTurn.idle_input_ready(&r));
+        }
+        let multi = json!({"agent":"codex","phase":"idle","activity":"idle","run_id":"run",
+            "conversation_id":"thread","codex_native_tasks":{"run":"run","parent":"thread","threads":{"other":{}}}});
+        assert!(!supports_new_turn(&multi));
+        assert!(!SendMode::NewTurn.idle_input_ready(&multi));
+        assert!(!SendMode::NewTurn.idle_input_ready(&json!({"agent":"kimi","phase":"idle","activity":"idle"})));
+    }
 
     /// zerus-5wmh.66.4.10.1: a send carrying --observe that reaches the state
     /// dispatch by any route but the CLI's first gate (`cli::observe_gate`)

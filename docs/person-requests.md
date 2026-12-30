@@ -190,6 +190,27 @@ voice path below only grants authority on Linux and macOS. A task or Advisor ref
 applies to that operation. Archive and terminate follow their own checks and
 the person's instructions in `hgs guide stop`.
 
+### Sending a separate request while an agent is working
+
+For a local Claude or single-thread Codex session, open the arrow next to
+**Send** in Activity and choose **Send as a new turn**. Use this for a separate
+instruction that should reach the agent after its current work. Ordinary
+**Send** still allows steering. The new choice applies to one draft, including
+its attachments. Queue shows **Waiting for a new turn** until the original
+session is idle and earlier input and questions are clear.
+
+The desktop reserves the original through the same FIFO. The host checks
+the current run, conversation and idle state again under the input lock.
+Losing the capability leaves the message in Zerus. Older desktops cannot
+dispatch a queue containing this choice. For expired Claude context, send
+with full history or clear context and review the draft. Compact and send
+uses a different admission path and is unavailable for this choice.
+
+The choice controls timing only. A queued draft, a reply to a question,
+a steer and an uncertain delivery cannot establish or extend a person
+turn. The same Composer mark, terminal delivery proof and matching native
+prompt hook are still required.
+
 ### Transcribed voice in Activity
 
 The local window marks the original standalone voice submission for Claude

@@ -60,6 +60,8 @@ macro_rules! boolean {
 
 mod hold_child;
 mod instances;
+#[cfg(feature = "bundled-workflows")]
+pub(super) mod start;
 pub(super) mod mode;
 
 struct Apartment;

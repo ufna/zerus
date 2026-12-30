@@ -235,7 +235,7 @@ impl Composers {
         }
         let draft = compose(c.draft.clone(), message)?;
         let (handle, rev, epoch, editor) = (c.handle, c.rev, c.text_epoch, c.draft.text.clone());
-        match self.offer_draft(&mut hub, handle, rev, epoch, &editor, Some((&draft, &ctx))) {
+        match self.offer_draft(&mut hub, handle, rev, epoch, &editor, super::outbox::DraftSource::Combined(&draft, &ctx)) {
             Ok(Some(receipt)) => {
                 drop(hub);
                 return match receipt.blocking_recv() {

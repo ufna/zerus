@@ -134,7 +134,29 @@ impl Review {
             );
             scope["task"] = task(config, &location, &sid)?;
             scope["notifications"] = notifications(config, &location)?.into();
-            if action == Action::InstallService {
+            if action == Action::StartService {
+                ensure!(
+                    scope["task"]["registered"] == true
+                        && scope["task"]["selected_mode"] == "passive"
+                        && scope["task"]["state"] == 3
+                        && scope["task"]["running_mode"].is_null(),
+                    CHANGED
+                );
+                scope["start"] = tasks::start::start_scope(config, &location)?;
+            } else if action == Action::EnableBackground {
+                ensure!(
+                    scope["task"]["registered"] == true
+                        && scope["task"]["selected_mode"] == "passive"
+                        && scope["task"]["state"] == 4
+                        && scope["task"]["running_mode"] == "passive"
+                        && scope["task"]["service_epoch"]
+                            .as_str()
+                            .is_some_and(super::uuid)
+                        && scope["task"]["service_generation"].is_u64(),
+                    "Background mode requires a registered and running passive service"
+                );
+                scope["background"] = tasks::signed::review(config, &location)?;
+            } else if action == Action::InstallService {
                 ensure!(scope["task"]["registered"] == false, CHANGED);
                 tasks::check_missing(config, &location)?;
             } else {
@@ -168,6 +190,7 @@ pub(super) fn apply(
     config: &Config,
     action: Action,
     expected: &Value,
+    request: &str,
     recheck: impl Fn() -> Result<()>,
 ) -> Result<Value> {
     let Review {
@@ -191,6 +214,7 @@ pub(super) fn apply(
         }
         recheck()
     };
+    let mut detail = Value::Null;
     match action {
         Action::RepairFolders => {
             // The folder plan retains its handles and calls back before
@@ -230,11 +254,44 @@ pub(super) fn apply(
                 UNCONFIRMED
             );
         }
+        Action::StartService => {
+            detail = tasks::start::start_registered(config, &location, &scope["start"], check)?;
+            let after = task(config, &location, &sid)?;
+            ensure!(
+                after["registered"] == true
+                    && after["selected_mode"] == "passive"
+                    && after["running_mode"] == "passive"
+                    && after["service_epoch"] == detail["epoch"]
+                    && after["service_generation"] == detail["generation"]
+                    && super::started_instance(&detail, &scope)
+                    && scope["notifications"] == notifications(config, &location)?,
+                UNCONFIRMED
+            );
+        }
+        Action::EnableBackground => {
+            detail = tasks::signed::enable(config, &location, &scope, request, &check)?;
+            let after = task(config, &location, &sid)?;
+            ensure!(
+                after["registered"] == true
+                    && after["selected_mode"] == "background"
+                    && after["running_mode"] == "background"
+                    && scope["notifications"] == notifications(config, &location)?,
+                UNCONFIRMED
+            );
+            detail["service_epoch"] = after["service_epoch"].clone();
+            detail["service_generation"] = after["service_generation"].clone();
+            let status = crate::desktop::status(&location)?;
+            detail["effective_mode"] = super::observed_mode(&status, &scope, &detail)?.clone();
+            ensure!(super::settled_choice(&detail, request, &scope), UNCONFIRMED);
+        }
     }
-    Ok(
-        json!({"schema":1,"action":action,"configuration":location.configuration,
-        "changed":true,"started":false,"stopped":false}),
-    )
+    let mut result = json!({"schema":1,"action":action,"configuration":location.configuration,
+        "changed":true,"started":matches!(action,Action::StartService|Action::EnableBackground),
+        "stopped":action==Action::EnableBackground});
+    if !detail.is_null() {
+        result["detail"] = detail;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

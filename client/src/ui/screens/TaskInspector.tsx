@@ -136,6 +136,13 @@ export function TaskInspector(props: { project: string; task: Task; presentation
   };
   const shown = () => detail()?.log.slice(-count()) ?? [];
   const discussion = () => detail()?.log.filter((e) => e.kind === "message" || e.kind === "comment") ?? [];
+  const executorUpdate = () => {
+    const current = detail();
+    if (!current || current.stage !== "review" || current.reviewLane !== "triage" || current.teamRouted
+      || current.historyRevision !== props.task.historyRevision || props.task.stage !== current.stage
+      || detailStale() || taskDetails.before()) return;
+    return current.log.find(entry => entry.executorUpdate);
+  };
   return <>
     <div class="tv-col"><header class="tv-head"><div class="tv-title-row"><TaskTitle project={props.project} task={item()} title={detail()?.title || item().title || tr("Untitled task")} renaming={renaming()} setRenaming={setRenaming} saved={taskDetails.refresh} />
       <BackToActivity />
@@ -153,7 +160,13 @@ export function TaskInspector(props: { project: string; task: Task; presentation
       <For each={d().unknownAttempts}>{(attempt) => <div class="tv-blocker"><Icon name="triangle-alert" size={13} /><span>{tr("Attempt delivery is unknown")} <code>{attempt}</code></span><span class="grow" /><button class="btn small" disabled={!d().writable || !!writingTask()} onClick={(e) => requestAttemptCancellation(props.project, d(), attempt, e.currentTarget)}>{tr("Abandon attempt…")}</button></div>}</For>
       <Show when={d().stage === "active" && !d().started}><p class="notice">Dispatched to {assignmentLabel(d())} — start unconfirmed</p></Show>
       <Show when={tab() === "Task" || tab() === "Result"}>
-        <Show when={(d().stage === "review" || d().stage === "done") && (d().summary || d().cancelReason)}><article class="act-msg tv-entry tv-result k-agent"><header><b>{item().worker || tr("Agent")}</b><span class="chip">{d().cancelledAt ? tr("Cancelled") : tr("Result")}</span></header><div class="act-body"><Body text={d().cancelReason || d().summary} /></div></article></Show>
+        <Show when={executorUpdate()}>{entry =>
+          <article class="act-msg tv-entry k-agent" data-executor-update>
+            <header><b>{tr("Later report (history only)")}</b><time>{messageTimeOf(new Date(entry().at))}</time></header>
+            <div class="act-body"><Body text={entry().text} /></div>
+          </article>}
+        </Show>
+        <Show when={(d().stage === "review" || d().stage === "done") && (d().summary || d().cancelReason)}><article class="act-msg tv-entry tv-result k-agent"><header><b>{item().worker || tr("Agent")}</b><span class="chip">{d().cancelledAt ? tr("Cancelled") : executorUpdate() ? tr("Report under review") : tr("Result")}</span></header><div class="act-body"><Body text={d().cancelReason || d().summary} /></div></article></Show>
         <Show when={tab() === "Result" && !d().summary && !d().cancelReason}><p class="muted">{tr("No result reported yet.")}</p></Show>
         <Show when={!d().teamRouted && ["active", "todo", "backlog"].includes(d().stage)}>
           <TaskCompletion project={props.project} task={d()} stale={detailStale() || props.task.stage !== d().stage} />

@@ -9,7 +9,7 @@ import { VoiceFeed } from "./voice-draft";
 import { recordingHint, VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
 import { flag, num, text as settingText } from "../../store/settings";
-import { subagentOpen } from "../../store/ui";
+import { menu, setMenu, subagentOpen } from "../../store/ui";
 import { Icon } from "../lib/icons";
 import { CHECKING_SESSION, composer } from "../../store/composer";
 import { activity } from "../../store/session";
@@ -170,6 +170,27 @@ export function Composer() {
     () => voice.stopCountdown(), {defer:true}));
   onCleanup(() => { void voice.close(); });
   const child = () => !!v()?.subagent;
+  const hasSendOptions = () => !!v()?.new_turn_binding && !child() && !hasRecording()
+    && (!voice.shown()?.state || voice.shown()?.state === "idle");
+  let sendMenu: ReturnType<typeof menu>;
+  const closeSendOptions = () => { if (sendMenu && menu() === sendMenu) setMenu(undefined); };
+  createEffect(on(() => [v()?.handle, hasSendOptions(), composer.sendEnabled()] as const,
+    ([handle, visible, enabled], previous) => {
+      if (!visible || !enabled || previous?.[0] !== handle) closeSendOptions();
+    }));
+  onCleanup(closeSendOptions);
+  const sendOptions = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    const action = composer.newTurnAction();
+    if (!hasSendOptions() || !action) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    sendMenu = { x: Math.max(8, rect.right - 246), y: rect.bottom + 4, items: [{
+      label: tr("Send as a new turn"), icon: "clock",
+      note: tr("Wait until the agent finishes its current turn."),
+      action: () => { if (hasSendOptions()) action(); },
+    }] };
+    setMenu(sendMenu);
+  };
   // Reference an existing file (zerus-5wmh.13.5): bound to the draft it opened on.
   const [reference, setReference] = createSignal<DraftBinding & { target: ReferenceTarget }>();
   const openReference = () => {
@@ -638,11 +659,19 @@ export function Composer() {
               <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
                 onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
             </Show>
-            <Show when={hasRecording() && !inActivity()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={hasRecording() || !composer.sendEnabled()}
+            <Show when={hasRecording() && !inActivity()} fallback={<span class="cmp-send-group" classList={{ split: hasSendOptions() }}>
+              <button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={hasRecording() || !composer.sendEnabled()}
               aria-busy={outboxReserved() || undefined} classList={{ "outbox-reserved": outboxReserved() }}
               title={v()?.waiting || (outboxReserved() ? tr("Sending…") : checking() ? checkingCaption()
                 : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
-              onClick={send}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>}>
+              onClick={send} onContextMenu={sendOptions}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>
+              <Show when={hasSendOptions()}>
+                <button type="button" class="btn primary cmp-send-options" aria-label={tr("Send options")} aria-haspopup="menu"
+                  aria-expanded={!!menu() && menu() === sendMenu} title={tr("Send as a new turn")} disabled={!composer.sendEnabled()} onClick={sendOptions}>
+                  <Icon name="chevron-down" size={14} />
+                </button>
+              </Show>
+            </span>}>
               <Show when={controls.action()} fallback={<button class="btn cmp-send" disabled aria-busy={voice.shown()?.state === "submitting"}>
                 <span class="ell">{voice.shown()?.clips?.some(clip => clip.checking) ? tr("Transcribing…") : voice.shown()?.state === "submitting" ? tr("Sending…") : tr("Send")}</span>
               </button>}>{controls.primary()}</Show>

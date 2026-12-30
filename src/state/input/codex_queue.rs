@@ -69,11 +69,23 @@ pub(super) fn verified_history(record: &Value) -> Result<HistoryRoot> {
 /// previous Desktop admissions, including a head whose ACK has settled.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn has_earlier(record: &Value) -> Result<bool> {
+    has_pending_input(record)
+}
+
+/// The read-only probe also works on Windows. The ordered native append
+/// route above still requires separate platform support.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) fn has_pending_input(record: &Value) -> Result<bool> {
     let account = verified_history(record)?;
     let earlier = codex_sqlite::has_queued_input(account.path(), string(record,"conversation_id"),
         Instant::now() + Duration::from_millis(350))?;
     account.verify()?;
     Ok(earlier)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub(super) fn has_pending_input(_: &Value) -> Result<bool> {
+    Err("Codex queue inspection is unavailable on this host".into())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

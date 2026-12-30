@@ -52,6 +52,14 @@ and binding digest from the original prepared cache record.
 
 ## Review and apply
 
+Wait for an installation update to finish on the destination. Review checks
+the CLI against the executable identities pinned by the running service
+(the source and version on older services). An incompatible CLI, a retired
+service or a replaced installation can therefore stop the request before
+the controller reserves it. Recheck `hgs desktop status --json` and obtain
+a fresh review once the installation is current. If a submission has already
+started, inspect its outcome before doing anything else.
+
 Use the configured peer alias and the UUID verified during deployment.
 Prepare one typed desktop settings request in a private file. For example,
 to turn off question routing, supply a fresh, canonical nonzero request UUID

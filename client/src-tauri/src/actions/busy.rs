@@ -75,7 +75,7 @@ pub(super) fn action(action: &Action) -> &'static str {
         Action::Terminate | Action::Kill | Action::TerminateShell { .. } => {
             zerus_client_core::source!("Terminate session")
         }
-        Action::Send { .. } | Action::SendWhenIdle { .. }
+        Action::Send { .. } | Action::SendWhenIdle { .. } | Action::SendNewTurn { .. }
         | Action::SendToCodexQueue { .. } | Action::SendToOrderedCodexTurn { .. } | Action::SendToNativeQueue { .. }
         | Action::SendWhenNativeAccepts { .. } => zerus_client_core::source!("Send message"),
         Action::StopProcess { .. } => zerus_client_core::source!("Stop process"),

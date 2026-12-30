@@ -811,7 +811,7 @@ fn serve(
         let mut ui_scope = ui_authority::Scope::new(config, &location);
         #[cfg(target_os = "linux")]
         ui_scope.initialize_reference(&lock);
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "bundled-workflows"))]
         ui_authority::person::pin_runner();
         let listener = Arc::new(Listener::bind(&location).context("bind desktop listener")?);
         Ok((signals, lock, listener, epoch, store, Arc::new(ui_scope)))
@@ -1180,6 +1180,10 @@ fn serve(
                     }
                     lifecycle::decorate_mode(&mut value, background_mode);
                     upgrade.decorate(&mut value);
+                    #[cfg(all(unix, feature = "bundled-workflows"))]
+                    if hello.op == "status" && hello.request.is_none() {
+                        ui_authority::person::describe_runners(&mut value);
+                    }
                     #[cfg(any(windows, all(test, target_os = "linux")))]
                     if hello.op == "status" && hello.request.is_none() {
                         upgrade.decorate_refresh(
