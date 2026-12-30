@@ -10,6 +10,8 @@ export interface TaskEntry {
   delivery: { mode: string; state: string; error: string };
   /** Why a report was recorded without moving its task (hgs `execution::Stale`). */
   stale?: string;
+  /** Later evidence, never the report targeted by the review action. */
+  executorUpdate?: true;
   /** The attempt the entry's request names: its origin and its own phase (A4). */
   attempt?: { origin: string; phase: string };
   quickReview?: { reportId: string; disposition: QuickDisposition };
@@ -54,6 +56,7 @@ export function taskDetail(raw: unknown, project: string, uuid: string): TaskDet
       return { ...(reportId(e.id) ? { id: e.id } : {}), kind: text(e.kind), text: text(e.text), at: typeof e.at === "number" ? e.at : 0,
         actor: actor(e.actor), session: text(object(e.session).session), requestId: text(e.request_id), files: files(e.attachments),
         ...(quickReview ? { quickReview } : {}),
+        ...(e.kind === "report" && e.executor_update === true && !e.stale ? { executorUpdate: true as const } : {}),
         ...(advisorConsultation ? { advisorConsultation } : {}),
         delivery: { mode: text(delivery.mode), state: text(delivery.state), error: text(delivery.error) },
         ...(text(e.stale) ? { stale: text(e.stale) } : {}),

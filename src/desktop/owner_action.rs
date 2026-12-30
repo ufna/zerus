@@ -156,6 +156,7 @@ fn review(config: &Config, input: &Value) -> Result<Value> {
     let location = Location::new(config)?;
     let status =
         super::exchange(&location, "status", None)?.context("Desktop service is not running")?;
+    person::check_installation(&status)?;
     let image = person::image(
         &super::ui_authority::Scope::new(config, &location),
         &request,

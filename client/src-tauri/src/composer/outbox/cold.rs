@@ -30,6 +30,7 @@ pub(in crate::composer) struct QueueCompact {
 impl Composers {
     fn idle_queue_head(&self, entry: &Entry, row: &ViewRow, details: &Value) -> bool {
         row.agent == "claude"
+            && (!entry.new_turn || (entry.target.computer.is_empty() && supports_new_turn(row, details)))
             && row.phase.as_deref() == Some("idle")
             && details["phase"] == "idle"
             && details["activity"] == "idle"
@@ -49,6 +50,7 @@ impl Composers {
         offer: &Offer,
     ) -> bool {
         match offer {
+            Offer::Compact(_) | Offer::Compacted(_) if entry.new_turn => false,
             Offer::Automatic => self.entry_ready(entry, row, details),
             Offer::Full | Offer::Compacted(_) => self.idle_queue_head(entry, row, details),
             Offer::Compact(_) => {
@@ -113,7 +115,14 @@ impl Composers {
             self.now(),
         );
         prompt.title = zerus_client_core::source!("How should Zerus send the queued message?").into();
-        let explanation = zerus_client_core::source!("Sending the first queued message with full history may cost more. Compaction also uses tokens and may omit details. Clear context keeps the message for review without sending.");
+        let explanation = if hub.composers[&ctx.key].outbox.first()?.new_turn {
+            // The compact-and-send continuation has its own delivery contract
+            // and cannot enforce the requested idle-only terminal admission.
+            prompt.choices.retain(|c| c.action != ColdAction::Compact);
+            zerus_client_core::source!("Sending with full history may cost more. Clear context keeps the message for review without sending.")
+        } else {
+            zerus_client_core::source!("Sending the first queued message with full history may cost more. Compaction also uses tokens and may omit details. Clear context keeps the message for review without sending.")
+        };
         prompt.text = format!("{}\n\n{explanation}", cache::warning(details, self.now()));
         Some(ColdQueue {
             token: *token,

@@ -43,6 +43,60 @@ fn selected_cli(identity: platform::FileIdentity, own: platform::FileIdentity) -
     identity == own
 }
 
+// Read-only compatibility hint for review before a controller spends its
+// one reservation. The actual IPC peer is still authenticated independently.
+fn runner_id(id: platform::FileIdentity) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(id.device.to_le_bytes());
+    hash.update(id.inode.to_le_bytes());
+    hash.update(id.modified.to_le_bytes());
+    hash.update(id.modified_nanos.to_le_bytes());
+    hex::encode(hash.finalize())
+}
+
+pub(in crate::desktop) fn describe_runners(status: &mut Value) {
+    static IMAGES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    status["owner_action_images"] = IMAGES
+        .get_or_init(|| {
+            let images = platform::image_identity().into_iter();
+            #[cfg(target_os = "macos")]
+            let images = images.chain(RUNNER.get().copied().flatten());
+            serde_json::json!(images.map(runner_id).collect::<Vec<_>>())
+        })
+        .clone();
+}
+
+fn compatible(status: &Value, id: platform::FileIdentity) -> bool {
+    let installation = &status["cli_installation"];
+    if status.get("executable_upgrade").is_some()
+        || matches!(
+            installation["disk"].as_str(),
+            Some("replaced" | "unavailable")
+        )
+    {
+        return false;
+    }
+    if let Some(images) = status.get("owner_action_images") {
+        let expected = runner_id(id);
+        return images.as_array().is_some_and(|ids| {
+            (1..=2).contains(&ids.len()) && ids.iter().any(|v| v.as_str() == Some(&expected))
+        });
+    }
+    // Older services report their source but have no runner identity list.
+    installation["source"] == env!("ZERUS_CLI_REVISION")
+        && installation["version"] == env!("CARGO_PKG_VERSION")
+}
+
+pub(in crate::desktop) fn check_installation(status: &Value) -> Result<()> {
+    let id = platform::image_identity().context("Owner command image unavailable")?;
+    ensure!(
+        compatible(status, id),
+        "The desktop service and installed CLI are out of sync. Finish the update and review the setting again."
+    );
+    Ok(())
+}
+
 pub(in crate::desktop) struct Image {
     original: Option<(Process, super::super::ownership::Origin, String)>,
 }
@@ -220,6 +274,38 @@ impl Ticket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_detects_a_replaced_runner_even_when_the_version_matches() {
+        let cli = platform::FileIdentity {
+            device: 1,
+            inode: 2,
+            modified: 3,
+            modified_nanos: 4,
+        };
+        let helper = platform::FileIdentity { inode: 10, ..cli };
+        let replacement = platform::FileIdentity {
+            modified_nanos: 5,
+            ..cli
+        };
+        let mut status = serde_json::json!({"cli_installation":{
+            "disk":"current", "source":env!("ZERUS_CLI_REVISION"), "version":env!("CARGO_PKG_VERSION")}});
+        assert!(compatible(&status, cli));
+        status["cli_installation"]["source"] = "previous".into();
+        assert!(!compatible(&status, cli));
+        status["owner_action_images"] = serde_json::json!([runner_id(helper), runner_id(cli)]);
+        assert!(compatible(&status, helper));
+        assert!(compatible(&status, cli));
+        assert!(!compatible(&status, replacement));
+        status["cli_installation"]["disk"] = "replaced".into();
+        assert!(!compatible(&status, cli));
+        status["cli_installation"]["disk"] = "current".into();
+        status["executable_upgrade"] = serde_json::json!({"new_admission":false});
+        assert!(!compatible(&status, cli));
+        assert!(!compatible(
+            &serde_json::json!({"owner_action_images":[]}),
+            cli
+        ));
+    }
     #[test]
     fn only_the_original_owner_command_may_submit() {
         let local = [

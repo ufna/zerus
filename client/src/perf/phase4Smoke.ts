@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import * as bridge from "../bridge";
 import { orderedRows } from "../store/catalog";
 import { activity, subagentActivity } from "../store/session";
@@ -104,7 +104,8 @@ function type(text: string) {
 }
 
 function button(text: string, root: ParentNode = document): HTMLButtonElement {
-  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent?.trim() === text);
+  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((candidate) =>
+    candidate.textContent?.trim() === text || candidate.getAttribute("aria-label") === text);
   if (!found) throw new Error(`button not found: ${text}`);
   return found;
 }
@@ -191,7 +192,7 @@ async function sendStep(path: string) {
   const submitted = composer.view()?.local.find((row) => row.status === "sent");
   if (!submitted || submitted.uncertain || submitted.error) throw new Error("the submitted row is not settled");
   const sent = await waitCall("send", 1);
-  const name = path.split("/").pop()!;
+  const name = path.split(/[\\/]/).pop()!;
   if (!sent[0].stdin.includes(name)) throw new Error("the attachment name is not in the send payload");
   if (sent[0].argv.some((word) => word.includes("phase 4 smoke"))) throw new Error("message text appeared in argv");
 }
@@ -1182,13 +1183,13 @@ async function previewStep() {
   if (fetched.mime !== "application/json" || fetched.name !== "orders.json") throw new Error("the JSON attachment read is wrong");
   await until(() => {
     const image = document.querySelector<HTMLImageElement>(".att-card .att-thumb img");
-    return !!image && image.src.startsWith("zerus-file:") && image.complete && image.naturalWidth === 1;
+    return !!image && image.src.startsWith(convertFileSrc("", "zerus-file")) && image.complete && image.naturalWidth === 1;
   }, 10_000, "the convertFileSrc thumbnail did not decode");
   await until(() => {
     const message = [...document.querySelectorAll<HTMLElement>(".act-msg")].find((row) => row.textContent?.includes("Reconciled image message"));
     const image = message?.querySelector<HTMLImageElement>(".att-card .att-thumb img");
     return !!message && !message.textContent?.includes("Inspect the attached image")
-      && !!image && image.src.startsWith("zerus-file:") && image.complete && image.naturalWidth === 1;
+      && !!image && image.src.startsWith(convertFileSrc("", "zerus-file")) && image.complete && image.naturalWidth === 1;
   }, 10_000, "the native image echo did not become a decoded attachment card");
   // This read can finish after the successful image's independent read.
   // Keep the same raw-text/no-card assertion, after its result settles.
@@ -1247,6 +1248,9 @@ async function approvalStep() {
 
 async function queueStep() {
   await select(RELEASE);
+  const toggle = () => document.querySelector<HTMLButtonElement>(".cmp-queue");
+  await until(() => toggle()?.querySelector("b")?.textContent === "2", 10_000, "the native count did not appear");
+  toggle()!.click();
   // Read the panel on every check: a queue refresh may remount it, and a
   // reference taken once would keep watching a detached copy.
   const queued = () => document.querySelector<HTMLElement>(".act-queue");
@@ -1263,19 +1267,22 @@ async function queueStep() {
   const panel = queued()!;
   if (panel.textContent?.includes("Inspect the attached") || panel.textContent?.includes("↳")
     || panel.textContent?.includes("/synthetic/")) throw new Error("raw terminal queue chrome/path leaked into the outgoing preview");
-  if (getComputedStyle(panel).borderTopStyle !== "dashed" || !panel.querySelector(".act-queue-head svg"))
-    throw new Error("queued messages are missing their pending treatment");
+  if (!panel.closest("dialog.queue-pop[open]") || toggle()?.getAttribute("aria-expanded") !== "true"
+    || panel.querySelectorAll(".act-queue-message").length !== 2)
+    throw new Error("the queue panel did not show both pending messages");
   await until(() => {
     const image = queued()?.querySelector<HTMLImageElement>(".att-thumb img");
     return !!image && image.complete && image.naturalWidth === 1;
   }, 5000, "the exact queued receipt thumbnail did not load");
-  if (button("Send now", queued()!).disabled) throw new Error("Send now is disabled");
-  button("Send now", queued()!).click();
+  const send = button("Send queued messages now", queued()!);
+  if (send.disabled) throw new Error("Send now is disabled");
+  send.click();
   const sent = await waitCall("send-now", 1);
   const request = JSON.parse(sent[0].stdin) as QueueRequest;
   if (request.queue_id !== "queue-fixture") throw new Error("Send now names the wrong queue");
   await until(() => notices().some((notice) => notice.text === "Send now requested. Waiting for the agent to accept the queue."),
     5000, "the Send now notice did not appear");
+  document.querySelector<HTMLButtonElement>(".queue-close")!.click();
 }
 
 async function imagePasteStep() {
@@ -1286,7 +1293,7 @@ async function imagePasteStep() {
   button("1 attached").click();
   await until(() => {
     const image = document.querySelector<HTMLImageElement>(".att-row .att-thumb img");
-    return !!image && image.src.startsWith("zerus-file:") && image.complete && image.naturalWidth === 1;
+    return !!image && image.src.startsWith(convertFileSrc("", "zerus-file")) && image.complete && image.naturalWidth === 1;
   }, 10_000, "the draft thumbnail did not decode");
   document.querySelector(".att-pop")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 }

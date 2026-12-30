@@ -43,6 +43,7 @@ vi.mock("../../bridge", async (original) => {
     processesStop: vi.fn(bridge.processesStop),
     sessionFolderOpen: withDesktop(bridge.sessionFolderOpen), copyText: withDesktop(bridge.copyText),
     composerEdit: withDesktop(bridge.composerEdit), sendMessage: withDesktop(bridge.sendMessage),
+    sendNewTurn: withDesktop(bridge.sendNewTurn),
     composerRemoveWaiting: withDesktop(bridge.composerRemoveWaiting),
     composerDismissCompactionNotice: withDesktop(bridge.composerDismissCompactionNotice),
     runAction: withDesktop(bridge.runAction),
@@ -1296,6 +1297,41 @@ it("keeps Activity idle for draft attachments but projects local and queued mess
   project.mockClear();
   publish({ ...sent, waiting_in_zerus: [{ ...sent.waiting_in_zerus![0], state: "reserved" }] });
   expect(project).toHaveBeenCalled();
+});
+
+it("offers an explicit new turn only for the current capable Composer and shows its wait in Queue", async () => {
+  const row = fixtureRow("New turn");
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const draft = { ...sessionComposer(row), handle: 728, available: true, offers_outbox: true, text: "Check notifications" };
+  const binding: NonNullable<ComposerView["new_turn_binding"]> = {
+    queue: { handle: draft.handle, key: draft.key, target: { name: row.name, computer: "", ...scope },
+      selection_epoch: 2, route_revision: 3, queue_revision: 4, queue: [] },
+    attachments_revision: 8, text_epoch: draft.text_epoch,
+  };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(draft);
+  const sent: unknown[] = [];
+  transport.composer = (command, args) => {
+    if (!command.startsWith("send_")) return;
+    sent.push([command, args]);
+    return { kind: "accepted", waiting: true, view: { ...draft, text_epoch: 2, text: "",
+      waiting_in_zerus: [{ ...scope, new_turn: true, request_id: uuid(98591), state: "waiting", preview: draft.text }] } };
+  };
+  await open(row);
+  const options = () => host.querySelector<HTMLButtonElement>(".cmp-send-options");
+  const send = host.querySelector<HTMLButtonElement>(".cmp-send");
+  expect(options()).toBeNull();
+  receive({ ...emptyBatch(), composer: { ...draft, new_turn_binding: binding } });
+  expect(host.querySelector(".cmp-send")).toBe(send);
+  expect(options()?.getAttribute("aria-label")).toBe("Send options");
+  options()!.click();
+  const item = menu()!.items[0];
+  expect(item).toMatchObject({ label: "Send as a new turn", icon: "clock" });
+  setMenu(undefined);
+  if ("action" in item) item.action?.();
+  await vi.waitFor(() => expect(sent).toEqual([["send_new_turn", { binding, rev: draft.rev, text: draft.text }]]));
+  host.querySelector<HTMLButtonElement>(".cmp-queue")!.click();
+  expect(host.querySelector(".queue-pop")?.textContent).toContain("Waiting for a new turn");
+  expect(host.querySelector(".queue-copy")?.textContent).toBe(draft.text);
 });
 
 it("keeps Send steady while the earlier queued message has a delivery reservation", async () => {

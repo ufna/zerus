@@ -47,6 +47,12 @@ pub enum Action {
         text: String,
         attachments: Vec<Attachment>,
     },
+    /// An explicit local Send that must wait for a fresh terminal turn.
+    #[serde(skip_deserializing)]
+    SendNewTurn {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     /// Constructed only by the native Composer's reserved FIFO head.
     #[serde(skip_deserializing)]
     SendToCodexQueue {
@@ -626,6 +632,7 @@ pub fn invocation(
             )
         }
         Action::SendWhenIdle { text, attachments }
+        | Action::SendNewTurn { text, attachments }
         | Action::SendToCodexQueue { text, attachments }
         | Action::SendToOrderedCodexTurn { text, attachments }
         | Action::SendWhenNativeAccepts { text, attachments }
@@ -634,6 +641,16 @@ pub fn invocation(
                 return Err("Queued input needs an exact conversation.".into());
             }
             let flag = match action {
+                Action::SendNewTurn { .. }
+                    if target.computer.is_empty()
+                        && (target.name.starts_with("codex/")
+                            || target.name.starts_with("claude/")) =>
+                {
+                    "--new-turn"
+                }
+                Action::SendNewTurn { .. } => {
+                    return Err("Expected a local terminal with new turn support.".into())
+                }
                 Action::SendToCodexQueue { .. } if target.name.starts_with("codex/") => {
                     "--codex-queue"
                 }
@@ -1547,6 +1564,7 @@ pub fn classify(target: &Target, action: &Action, invocation: &Invocation, exit:
             classify_send(target, invocation, agent_id.as_deref(), exit)
         }
         Action::SendWhenIdle { .. }
+        | Action::SendNewTurn { .. }
         | Action::SendToCodexQueue { .. }
         | Action::SendToOrderedCodexTurn { .. }
         | Action::SendWhenNativeAccepts { .. }
@@ -2212,6 +2230,7 @@ fn classify_idle_send(
         .args
         .iter()
         .any(|arg| arg == "--codex-ordered-turn");
+    let new_turn = invocation.args.iter().any(|arg| arg == "--new-turn");
     let native_kimi = target.name.starts_with("kimi/")
         && invocation
             .args
@@ -2243,7 +2262,7 @@ fn classify_idle_send(
             });
         if exact_pre_offer
             && receipt["status"] == "waiting_for_idle"
-            && (!(codex_queue || ordered) || terminal_outbox_refusal(target, &receipt))
+            && (!(codex_queue || ordered || new_turn) || terminal_outbox_refusal(target, &receipt))
         {
             return done(receipt, None);
         }
@@ -2269,6 +2288,14 @@ fn classify_idle_send(
                         })))
         {
             return uncertain("The original OpenCode Send is unconfirmed.");
+        }
+        if new_turn
+            && (receipt["transport"] != "terminal"
+                || !invocation.stdin.as_deref().is_some_and(|input| {
+                    receipt["digest"] == format!("{:x}", Sha256::digest(input))
+                }))
+        {
+            return uncertain("Delivery of the new turn is unconfirmed.");
         }
         if ordered
             && (!matches!(
@@ -2335,6 +2362,7 @@ pub fn outbox_status(
         || !matches!(
             action,
             Action::SendWhenIdle { .. }
+                | Action::SendNewTurn { .. }
                 | Action::SendToCodexQueue { .. }
                 | Action::SendToOrderedCodexTurn { .. }
                 | Action::SendWhenNativeAccepts { .. }
@@ -2881,6 +2909,37 @@ mod tests {
     }
 
     #[test]
+    fn new_turn_is_an_explicit_local_route_with_the_same_receipt_digest() {
+        let request = "11111111-1111-4111-8111-111111111111";
+        let action = Action::SendNewTurn {
+            text: "separate".into(),
+            attachments: vec![],
+        };
+        let legacy = Action::SendWhenIdle {
+            text: "separate".into(),
+            attachments: vec![],
+        };
+        assert!(serde_json::from_value::<Action>(json!(action)).is_err());
+        assert!(invocation(&target("remote"), &action, request).is_err());
+        let mut local = target("");
+        for agent in ["claude", "codex"] {
+            local.name = format!("{agent}/sample/review");
+            let inv = invocation(&local, &action, request).unwrap();
+            assert!(inv.args.ends_with(&["--new-turn".into(), "--json".into()]));
+            assert_eq!(
+                inv.stdin,
+                invocation(&local, &legacy, request).unwrap().stdin
+            );
+            assert_eq!(
+                outbox_status(&local, &action, request).unwrap().stdin,
+                outbox_status(&local, &legacy, request).unwrap().stdin
+            );
+        }
+        local.name = "kimi/sample/review".into();
+        assert!(invocation(&local, &action, request).is_err());
+    }
+
+    #[test]
     fn codex_native_queue_claim_binds_the_original_offer_and_status_query() {
         use sha2::{Digest, Sha256};
 
@@ -2944,8 +3003,17 @@ mod tests {
             .unwrap()
             .remove("native_queued_message_id");
         assert!(ordered_accepts(&terminal));
+        let separate = Action::SendNewTurn {
+            text: "queued text".into(),
+            attachments: vec![],
+        };
+        let single = invocation(&target, &separate, request).unwrap();
+        let new_turn = |value: &Value| classify(&target, &separate, &single, reply(value));
+        assert!(matches!(new_turn(&receipt), Outcome::Uncertain { .. }));
+        assert!(matches!(new_turn(&terminal), Outcome::Done { .. }));
         terminal["digest"] = json!("0".repeat(64));
         assert!(!ordered_accepts(&terminal));
+        assert!(matches!(new_turn(&terminal), Outcome::Uncertain { .. }));
         for (field, value) in [
             ("native_queued_message_id", Value::Null),
             ("transport", json!("terminal")),

@@ -5,7 +5,7 @@ pub(super) struct Inputs<'a> {
     pub config: &'a Config,
     pub location: &'a Location,
     pub native: &'a mut Native,
-    pub admission: &'a Admission,
+    pub admission: &'a dyn Admission,
     pub passive: &'a Plan,
     pub background: &'a Plan,
 }
@@ -244,7 +244,7 @@ pub(super) fn observe(
                     &environment(config, &plan.argv[0])?,
                     &receipt,
                     &fence.identity,
-                    admission.caller.source() != "installed_frontend",
+                    admission.attached(),
                     fence.until,
                 )?)));
             } else {

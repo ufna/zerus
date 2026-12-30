@@ -65,7 +65,7 @@ impl Scan {
             else {
                 continue;
             };
-            if object["version"] != 1
+            if (object["version"] != 1 && (self.inline || object["version"] != 3))
                 || crate::drafts::sha256_hex(key.as_bytes()) != hash
                 || head["draft_key"] != key
                 || !matches!(
@@ -117,6 +117,7 @@ mod tests {
                 request_id: uuid::Uuid::new_v4().to_string(),
                 queued_at: None,
                 delivery_in_composer: false,
+                new_turn: n == 4,
                 catalog_key: name.clone(),
                 draft_key: key.clone(),
                 target: Target {

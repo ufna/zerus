@@ -59,6 +59,40 @@ delivery and restart after an interrupted recognition job. The HTTP adapter
 used a loopback endpoint. Profile editing and peer routing remain unavailable
 through the Windows gateway.
 
+### Standalone Windows qualification
+
+Run [the standalone scenario](../tests/windows_standalone.py) from a checkout
+on Windows with Python 3 and a trusted extracted portable build. Prepare the
+repository's synthetic agent once. With a prebuilt `fake_agent.exe` the test
+machine needs no Rust toolchain.
+
+```powershell
+cargo build --locked --example fake_agent
+python.exe -I -u tests/windows_standalone.py --portable C:\Test\Zerus --fake-agent target\debug\examples\fake_agent.exe
+```
+
+Add `--upgrade C:\Test\Candidate` to test a different trusted `hgs.exe` of
+the same CLI version after the first session closes. The script runs under
+the current Windows account in a temporary home. It verifies an empty control
+console with no peers and enables local sessions with the pinned ConPTY
+files. It removes the SSH environment and verifies that the session host
+folder belongs to the installing user even in an elevated local shell.
+A detached agent in a plain folder receives one multiline paste.
+A second CLI must find the same live session. The supervisor pauses a second
+agent while the first stays alive. After host restart the second agent must
+receive the resume argument in a fresh process. This tests the supervisor
+with a synthetic program. Provider-side conversation recovery is separate.
+
+The two tasks must retain their order across reopening. Reusing the first
+request ID returns its original task and attachment. Changing the attachment
+under that ID must fail. The scenario finishes by disabling its local
+sessions and removing its temporary home. A skipped case fails the run.
+
+Run outside a restrictive process job. The script needs no signed-in model
+account or other machine. It leaves the desktop service, Windows logon
+registration and notifications alone. Test GUI startup, real provider
+sign-in and the installed application's service handoff separately.
+
 ### What changed on Mac
 
 - The service supports the background messaging and question workflows in the table.

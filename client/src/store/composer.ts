@@ -5,7 +5,7 @@ import { notify } from "./actions";
 import { suggestions } from "./suggestions";
 import { anyHidden, documentVisibility, type PageVisibility } from "./visibility";
 import type { Timers } from "./terminal";
-import type { Answer, ClearControl, ColdPrompt, ComposerView, InboxRemoveReply, Inspect, SendReply, SessionRef, StartQuestion } from "../types";
+import type { Answer, ClearControl, ColdPrompt, ComposerView, InboxRemoveReply, Inspect, NewTurnBinding, SendReply, SessionRef, StartQuestion } from "../types";
 import { DRAFT_KEPT, earlierInputDraftStatus, EARLIER_INPUT_UNOBSERVED, sendErrorText } from "../ui/sessions/send-error";
 import { trNoop, tr } from "../i18n";
 
@@ -78,6 +78,7 @@ export interface ComposerPort {
   /** Attaches files by path, their references going where `start..end` is (composer_attach). */
   attach(handle: number, paths: string[], start: number, end: number): Promise<void>;
   pasteImage(handle: number, png: Uint8Array, start: number, end: number): Promise<void>;
+  sendNewTurn?(binding: NewTurnBinding, rev: number, text: string): Promise<SendReply>;
   send(handle: number, rev: number, epoch: number, text: string, position: number, anchor: number): Promise<SendReply>;
   removeWaiting(handle: number, requestId: string, intent?: import("../types").WaitingRemovalIntent): Promise<ComposerView>;
   push(handle: number, rev: number, epoch: number, text: string, position: number, anchor: number): Promise<SendReply>;
@@ -544,8 +545,20 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     }
   }
 
-  async function sendField(pushing: boolean) {
+  // Capture the original intent at menu open, including unsaved edits. A
+  // stale selection may never select a different draft or ordinary Send.
+  function newTurnAction() {
+    const binding = view()?.new_turn_binding;
+    const revision = rev;
+    if (!binding || !port.sendNewTurn || !sendEnabled()) return;
+    return () => { if (rev === revision) void sendField(false, binding); };
+  }
+
+  async function sendField(pushing: boolean, newTurn?: NewTurnBinding) {
     const h = handle();
+    const matchesTurn = () => !newTurn || (newTurn.queue.handle === h && epoch === newTurn.text_epoch
+      && JSON.stringify(newTurn) === JSON.stringify(view()?.new_turn_binding));
+    if (!matchesTurn()) return;
     // Under a required question card the editor is hidden and takes no command (setInputVisible).
     if (h === undefined || calling.has(h) || view()?.input_visible === false || (pushing && !pushEnabled())) return;
     // Rust decides whether an empty/sending push becomes Send now, under
@@ -567,14 +580,19 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     let at = epoch;
     const captured = { rev, epoch, text: text(), position: selection().end, anchor: selection().start };
     try {
-      await flush();
-      if (h !== handle() || opening() > 0 || (pushing && !queuePush && ordinaryInputHeld())) {
+      const saved = await flush();
+      if (newTurn) await Promise.allSettled([...edits]);
+      if (h !== handle() || opening() > 0 || (pushing && !queuePush && ordinaryInputHeld())
+          || (newTurn && (!saved || dirty || editFailures.has(h) || !matchesTurn()
+            || rev !== captured.rev || text() !== captured.text))) {
         calling.remove(h);
         return;
       }
       if (!queuePush) sent(suggestionKey);
       setError(undefined);
-      if (pushing) {
+      if (newTurn) {
+        r = await port.sendNewTurn!(newTurn, captured.rev, captured.text);
+      } else if (pushing) {
         r = await port.push(h, captured.rev, captured.epoch, captured.text, captured.position, captured.anchor);
       } else {
         at = epoch;
@@ -677,7 +695,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     },
     remove: (index: number) => handBackAfter((h) => port.remove(h, index)),
     undo: () => handBackAfter((h) => port.undo(h)),
-    send: () => sendField(false),
+    send: () => sendField(false), newTurnAction,
     push: () => sendField(true),
     sendNow,
     /** Answers the open question with its token. The question kept the epoch: closing it unlocks the editor. */
@@ -834,7 +852,7 @@ export type ComposerStore = ReturnType<typeof createComposer>;
 
 export const composer = createRoot(() => createComposer({
   open: bridge.composerOpen, edit: bridge.composerEdit, pick: bridge.composerPick, attach: (h, paths, start, end) => bridge.composerAttach(h, paths, start, end), pasteImage: bridge.composerPasteImage,
-  send: bridge.sendMessage, removeWaiting: bridge.composerRemoveWaiting, push: (...args) => bridge.sendPush(...args), sendNow: (id) => bridge.queueSendNow(id), answer: bridge.sendAnswer, remove: bridge.composerRemove, undo: bridge.composerUndoRemove,
+  send: bridge.sendMessage, sendNewTurn: bridge.sendNewTurn, removeWaiting: bridge.composerRemoveWaiting, push: (...args) => bridge.sendPush(...args), sendNow: (id) => bridge.queueSendNow(id), answer: bridge.sendAnswer, remove: bridge.composerRemove, undo: bridge.composerUndoRemove,
   dismissCompactionNotice: bridge.composerDismissCompactionNotice,
   allowRetry: bridge.composerAllowRetry, cancelSend: bridge.sendCancel, interrupted: bridge.sendInterrupted, interruptFailed: bridge.sendInterruptFailed, clear: bridge.clearContext,
   refresh: bridge.composerRefresh, openAttachment: (path) => bridge.attachmentOpenDraft(path), localRetry: bridge.localRetry, localDelete: bridge.localDelete, localInspect: bridge.localInspect,

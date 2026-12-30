@@ -35,7 +35,8 @@ pub(super) fn verify(
             && claim.target == machine
             && claim.source == pin.source
             && claim.action == action
-            && claim.review == review,
+            && claim.review == review
+            && pin.allows(action),
         "Windows setup scope changed"
     );
     let key = VerifyingKey::from_bytes(&decode(&pin.public_key)?)?;
@@ -98,6 +99,8 @@ pub(super) fn dispatch(config: &Config, words: &[&str]) -> Result<Value> {
         let scope = native::review(config, action)?;
         let controller = directory(config, false).and_then(|d| policy(&d)).ok();
         return Ok(json!({"schema":1,"machine":machine,
+            "allow_start_service":controller.as_ref().is_some_and(|p| p.allow_start_service),
+            "allow_background":controller.as_ref().is_some_and(|p| p.allow_background),
             "controller_sha256":controller.as_ref().map(digest).transpose()?,
             "review":scope_digest(&machine,action,&scope)?,"scope":scope}));
     }
@@ -113,15 +116,59 @@ pub(super) fn dispatch(config: &Config, words: &[&str]) -> Result<Value> {
         chrono::Utc::now().timestamp_millis(),
     )?;
     let scope = native::review(config, action)?;
-    execute(
-        &dir,
+    if action == Action::EnableBackground {
+        ensure!(
+            scope_digest(&machine, action, &scope)? == envelope.claim.review,
+            "Windows setup scope changed"
+        );
+        return crate::desktop::windows_registration::signed::spawn(
+            config,
+            &serde_json::to_value(envelope)?,
+        );
+    }
+    admitted(config, &machine, &dir, action, &scope, &envelope)
+}
+
+/// The bounded mode helper must prove the original signature and read the
+/// current profile itself before spending the single destination slot.
+#[cfg(windows)]
+pub(in crate::desktop) fn background_worker(config: &Config, input: Value) -> Result<Value> {
+    let envelope: Envelope = serde_json::from_value(input)?;
+    let action = Action::EnableBackground;
+    let machine = crate::swarm::existing_local_node_id(config)
+        .context("Windows machine identity unavailable")?;
+    let dir = directory(config, false)?;
+    verify(
+        &policy(&dir)?,
+        &envelope,
         &machine,
         action,
-        &scope,
-        &envelope,
+        &envelope.claim.review,
+        chrono::Utc::now().timestamp_millis(),
+    )?;
+    crate::host::token::private_creation::prepare()?;
+    let scope = native::review(config, action)?;
+    admitted(config, &machine, &dir, action, &scope, &envelope)
+}
+
+#[cfg(windows)]
+fn admitted(
+    config: &Config,
+    machine: &str,
+    dir: &Directory,
+    action: Action,
+    scope: &Value,
+    envelope: &Envelope,
+) -> Result<Value> {
+    execute(
+        dir,
+        machine,
+        action,
+        scope,
+        envelope,
         || chrono::Utc::now().timestamp_millis(),
         |check| {
-            native::apply(config, action, &scope, || {
+            native::apply(config, action, scope, &envelope.claim.request, || {
                 check()?;
                 ensure!(
                     crate::swarm::existing_local_node_id(config)

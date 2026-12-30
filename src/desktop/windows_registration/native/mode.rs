@@ -31,11 +31,37 @@ pub(in crate::desktop::windows_registration) const ENTRY: &str = "__desktop-regi
 const MODE_ABI: &str = "desktop-registration-mode-v1";
 const RECORD: &str = stop::RECORD;
 
-struct Admission {
+#[cfg(feature = "bundled-workflows")]
+pub(in crate::desktop) mod signed;
+
+// Only a first background choice can enter with a signed controller request.
+// Ordinary commands keep both of their original interactive caller checks.
+trait Admission {
+    fn check(&self) -> Result<()>;
+    fn consumer(&self) -> (u32, u64);
+    fn attached(&self) -> bool;
+    fn session(&self) -> Result<u32> {
+        Ok(crate::host::token::windows_session()?)
+    }
+    fn check_original(
+        &self, _: &Location, _: &Record, _: Option<&instances::Running>,
+        _: Option<&ownership::RegistrationGrant>,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct Interactive {
     scope: ui_authority::Scope,
     caller: ui_authority::registration::Caller,
 }
-impl Admission {
+impl Admission for Interactive {
+    fn consumer(&self) -> (u32, u64) {
+        self.caller.consumer()
+    }
+    fn attached(&self) -> bool {
+        self.caller.source() != "installed_frontend"
+    }
     fn check(&self) -> Result<()> {
         self.caller.check(&self.scope)
     }
@@ -87,7 +113,7 @@ pub(in crate::desktop::windows_registration) fn command(
     // Capture the real caller BEFORE the helper environment is sanitized.
     let caller = ui_authority::registration::Caller::capture(&scope)?;
     let attached = caller.source() != "installed_frontend";
-    let admission = Arc::new(Admission { scope, caller });
+    let admission = Arc::new(Interactive { scope, caller });
     admission.check()?;
     let plan = registration::windows_plan(config, location)?;
     let binary = plan["argv"][0]
@@ -393,7 +419,7 @@ enum Exclusion {
     Handoff(HandoffLock),
 }
 struct Fence<'a> {
-    admission: &'a Admission,
+    admission: &'a dyn Admission,
     location: &'a Location,
     background: bool,
     grant: Option<ownership::RegistrationGrant>,
@@ -522,7 +548,7 @@ struct Runtime<'a> {
     location: &'a Location,
     native: &'a mut Native,
     scheduler: &'a ITaskService,
-    admission: &'a Admission,
+    admission: &'a dyn Admission,
     passive: &'a Plan,
     background: &'a Plan,
 }
@@ -599,7 +625,11 @@ fn effect(
         image: Path::new(&new.argv[0]),
     };
     fence.check()?;
-    let mut original = instances::original(native, location, old, &wanted(old)?, until)?;
+    let session = admission.session()?;
+    let mut original = instances::original_in_session(
+        native, location, old, &wanted(old)?, until, session,
+    )?;
+    admission.check_original(location, &record, original.as_ref(), fence.grant.as_ref())?;
     ensure!(first.is_none() || original.is_some(),
         "A first background choice needs the selected passive service running.");
     let observation = original.as_ref().map(instances::Running::observation);
@@ -615,7 +645,7 @@ fn effect(
         ensure!(choice.is_none() || record.reviewed.last().is_some_and(|a|
             a.original.review.as_ref().is_some_and(|r|r.barrier.machine == boot.machine)),
             "The reviewed original belongs to another machine.");
-        let (pid, birth) = admission.caller.consumer();
+        let (pid, birth) = admission.consumer();
         admission.check()?;
         Some(policy::mode::review::Consumer { pid, birth, boot })
     } else { None };
@@ -720,7 +750,7 @@ fn effect(
             &environment(config, &new.argv[0])?,
             &receipt,
             &fence.identity,
-            admission.caller.source() != "installed_frontend",
+            admission.attached(),
             fence.until,
         )?)));
         if record.pending.as_ref().expect("pending").phase == Phase::RevokeOffered {
@@ -801,12 +831,13 @@ fn effect(
     fence.phase(Budget::Start);
     record.advance(Phase::Updated, Phase::StartOffered)?;
     save(location, passive, &record, &mut || fence.check())?;
-    let mut started = instances::start(
+    let mut started = instances::start_in_session(
         native,
         location,
         new,
         &wanted(new)?,
         fence.until,
+        session,
         &mut || fence.check(),
     )?;
     record.pending.as_mut().expect("pending").started = Some(started.id().into());
@@ -863,6 +894,13 @@ fn operation(args: &[String]) -> Result<Value> {
     ensure!(length.to_string() == args[0], "Invalid mode helper length.");
     let request = policy::read_frame(&mut std::io::stdin().lock(), length)?;
     let op = request["operation"].as_str().unwrap_or("");
+    #[cfg(feature = "bundled-workflows")]
+    if op == "signed_background" {
+        ensure!(request["schema"] == 1 && request.as_object().is_some_and(|o| o.len() == 3),
+            "Invalid signed background request.");
+        let config = Config::load().map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        return crate::desktop::windows_setup::background_worker(&config, request["envelope"].clone());
+    }
     ensure!(
         request["schema"] == 1 && matches!(op, "switch" | "cancel_rollback" | "review" | "refresh" | "refresh_info" | "refresh_cancel"),
         "Unsupported mode request."
@@ -892,7 +930,7 @@ fn operation(args: &[String]) -> Result<Value> {
     ensure!(!first_form || anchor_layout_separate(&config, &location), ANCHOR_LAYOUT);
     let scope = ui_authority::Scope::new(&config, &location);
     let caller = ui_authority::registration::Caller::capture(&scope)?;
-    let admission = Admission { scope, caller };
+    let admission = Interactive { scope, caller };
     admission.check()?;
     crate::host::token::private_creation::prepare()
         .context("select exact-user mode-worker creation owner")?;

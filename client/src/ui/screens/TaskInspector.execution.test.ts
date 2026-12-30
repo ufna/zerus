@@ -232,6 +232,22 @@ it.each([
 });
 
 
+it("keeps a later history update separate from the report being reviewed", async () => {
+  const { details } = (await import("./fixtures/task-review-projected.json")).default;
+  const row = { ...details[2], review_lane: "triage", summary: "Paused", stage: "review", history_revision: "a".repeat(64),
+    log: [{ id: "original", kind: "report", text: "Paused", at: 100 },
+      { id: "later", kind: "report", text: "Running", at: 200, executor_update: true }] };
+  state.project = row.project;
+  state.read.mockResolvedValueOnce(row);
+  const host = mount(row, true);
+  await tick();
+  expect(host.querySelector("[data-executor-update]")?.textContent).toContain("Later report (history only)");
+  expect(host.querySelector(".tv-result")?.textContent).toContain("Report under review");
+  state.read.mockResolvedValueOnce({ ...row, history_revision: "b".repeat(64) });
+  taskDetails.refresh(); await tick();
+  expect(host.querySelector("[data-executor-update]")).toBeNull();
+});
+
 it("keeps the prior review owner hidden across superseded detail reads", async () => {
   const { details: current } = (await import("./fixtures/task-review-projected.json")).default;
   const details = current.map(legacyReview);

@@ -796,6 +796,19 @@
   .tv-composer .cmp-actions { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 6px 6px; }
   .tv-composer .cmp-status { min-width: 0; font-size: var(--fs-xs); color: var(--z-color-dim); }
   .cmp-send { flex: none; width: clamp(112px, 11em, 152px); justify-content: center; }
+  .cmp-send-group { display: inline-flex; flex: none; font-size: var(--fs-sm); }
+  .cmp-send-group.split { width: clamp(112px, 11em, 152px); }
+  .cmp-send-group.split .cmp-send {
+    flex: 1; min-width: 0; gap: 4px; padding-inline: 5px;
+    border-start-end-radius: 0; border-end-end-radius: 0;
+  }
+  .cmp-send-group.split .cmp-send > svg { display: none; }
+  .cmp-send-group .cmp-send-options {
+    flex: none; width: 28px; min-width: 0; padding: 0; justify-content: center;
+    border-start-start-radius: 0; border-end-start-radius: 0;
+    border-inline-start: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  }
+  .cmp-send-group .btn:focus-visible { z-index: 1; }
   .cmp-send > svg { flex: none; }
   .cmp-send.outbox-reserved:disabled { opacity: 1; cursor: progress; }
   .cmp-stop { flex: none; min-width: 70px; justify-content: center; }

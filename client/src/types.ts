@@ -1062,6 +1062,7 @@ export type InboxRemoveReply = { outcome: "removed" | "changed" | "busy" } | { o
 /** A held message: the request of its local row, its exact text and its file names. */
 export interface HeldMessageView { request_id: string; after_resume?: boolean; text: string; attachments: string[] }
 export interface WaitingMessage {
+  new_turn?: boolean;
   request_id: string;
   /** Original route, retained while another run or conversation is selected. */
   run_id?: string;
@@ -1091,6 +1092,11 @@ export interface QueueBinding {
   route_revision: number;
   queue_revision: number;
   queue: [string, WaitingMessage["state"]][];
+}
+export interface NewTurnBinding {
+  queue: QueueBinding;
+  attachments_revision: number;
+  text_epoch: number;
 }
 export type SkipWaiting = QueueBinding;
 export interface ClearedWaiting {
@@ -1151,6 +1157,7 @@ export interface ComposerView {
   waiting_in_zerus?: WaitingMessage[];
   queue_revision?: number;
   queue_binding?: QueueBinding;
+  new_turn_binding?: NewTurnBinding;
   discard_binding?: QueueBinding;
   cold_queue?: { token: number; request_id: string; prompt: ColdPrompt };
   queue_compacting?: boolean;

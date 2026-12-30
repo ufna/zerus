@@ -236,6 +236,7 @@ fn queued_views_carry_complete_russian_and_english_text_beside_the_preview() {
             request_id: "78456006-9c7c-4ee9-bab7-893489a3a29a".into(),
             queued_at: None,
             delivery_in_composer: false,
+            new_turn: false,
             target: Target {
                 computer: String::new(),
                 name: "codex/example".into(),
@@ -899,6 +900,68 @@ fn manual_turn_route(ordered: bool) {
     assert_eq!(target.conversation_id, "conv-1");
     assert!(uuid::Uuid::parse_str(request).is_ok());
     if !ordered { assert!(c.current().unwrap().waiting_in_zerus.is_empty()); }
+}
+
+#[test]
+fn new_turn_waits_for_exact_local_idle_and_never_uses_an_ordinary_or_native_fallback() {
+    for agent in ["codex", "claude"] {
+        let root = dir("new-turn");
+        let store = drafts(&root);
+        let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+        let target = SessionRef { computer: String::new(), ..target_session(agent) };
+        let old = present(&c, &fake, &target, agent);
+        assert!(old.new_turn_binding.is_none());
+        let mut detail = details(&target, agent, true, Some(false));
+        detail["guarded_new_turn"] = json!(true);
+        detail["codex_manual_turn_send"] = json!(true);
+        detail["codex_ordered_manual_turn_send"] = json!(true);
+        detail["codex_busy_outbox_supported"] = json!(true);
+        detail["terminal_native_accept_supported"] = json!(true);
+        detail["pending_questions_complete"] = json!(true);
+        detail["pending_questions"] = json!([]);
+        let mut observed = state(detail.clone());
+        observed.activity[0].computer = zerus_client_core::ComputerId::local();
+        c.observe(&observed);
+        let view = until(&c, |v| v.new_turn_binding.is_some());
+        let binding = view.new_turn_binding.unwrap();
+        c.edit(view.handle, view.rev + 1, view.text_epoch, "follow-up".into(), 0, 0);
+        let offer = |binding| c.offer_draft(&mut c.lock(), view.handle, view.rev + 1,
+            view.text_epoch, "follow-up", DraftSource::NewTurn(binding));
+        let mut stale = binding.clone();
+        stale.attachments_revision += 1;
+        assert!(matches!(offer(&stale), Err(SendReply::Notice { .. })));
+        assert_eq!(c.current().unwrap().text, "follow-up");
+        let Ok(Some(saved)) = offer(&binding) else { panic!("did not enqueue for {agent}") };
+        let Ok(SendReply::Accepted { view, waiting: true }) = saved.blocking_recv() else {
+            panic!("sent immediately for {agent}");
+        };
+        let item = &view.waiting_in_zerus[0];
+        assert!(item.new_turn);
+        settle_next(&c, &fake, &store, detail.clone());
+        assert!(lock(&fake.calls).is_empty());
+        lock(&fake.row).phase = Some("idle".into());
+        detail["phase"] = json!("idle");
+        detail["activity"] = json!("idle");
+        for (field, value) in [
+            ("guarded_new_turn", Value::Null),
+            ("pending_questions_complete", json!(false)),
+            ("pending_questions", json!([{"id":"pending"}])),
+            ("input_queue", json!({"id":"native"})),
+            ("previous_message_pending", json!(true)),
+            ("run_id", json!("replacement")),
+        ] {
+            let mut blocked = detail.clone();
+            blocked[field] = value;
+            settle_next(&c, &fake, &store, blocked);
+            assert!(lock(&fake.calls).is_empty(), "{agent} with {field}");
+        }
+        settle_next(&c, &fake, &store, detail);
+        crate::composer::send::tests::eventually(|| !lock(&fake.calls).is_empty());
+        let calls = lock(&fake.calls);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].2, item.request_id);
+        assert!(matches!(&calls[0].1, Action::SendNewTurn { text, .. } if text == "follow-up"));
+    }
 }
 
 #[test]

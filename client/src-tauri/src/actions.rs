@@ -105,7 +105,7 @@ pub enum Lane {
 
 /// Only the native Composer outbox constructs these guarded offers.
 fn guarded_outbox_send(action: &Action) -> bool {
-    matches!(action, Action::SendWhenIdle { .. } | Action::SendToCodexQueue { .. }
+    matches!(action, Action::SendWhenIdle { .. } | Action::SendNewTurn { .. } | Action::SendToCodexQueue { .. }
         | Action::SendToOrderedCodexTurn { .. } | Action::SendToNativeQueue { .. }
         | Action::SendWhenNativeAccepts { .. })
 }

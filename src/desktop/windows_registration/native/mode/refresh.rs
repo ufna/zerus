@@ -348,7 +348,7 @@ pub(super) fn effect(
     marker(config, &plan.argv[0])?;
     fence.check()?;
     let boot = boot::current()?;
-    let (pid, birth) = admission.caller.consumer();
+    let (pid, birth) = admission.consumer();
     let scope = Scope {
         kind: journal::Kind::OriginalInstanceRefresh,
         mode: target.mode,

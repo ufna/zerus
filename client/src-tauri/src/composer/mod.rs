@@ -391,6 +391,8 @@ pub struct ComposerView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_binding: Option<outbox::QueueBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_turn_binding: Option<outbox::NewTurnBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub discard_binding: Option<outbox::QueueBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cold_queue: Option<outbox::ColdQueue>,
@@ -2249,6 +2251,7 @@ impl Composers {
             cold_queue: context.as_ref().and_then(|ctx| self.cold_queue(hub, ctx)),
             queue_compacting: composer.queue_compact.is_some(),
             queue_binding: context.as_ref().and_then(|ctx| self.queue_binding(hub, ctx)),
+            new_turn_binding: context.as_ref().and_then(|ctx| self.new_turn_binding(hub, ctx)),
             discard_binding: context.as_ref().and_then(|ctx| self.discard_binding(hub, ctx)),
             skip_waiting: (hub.open_key.as_deref() == Some(key))
                 .then(|| self.skip_waiting_binding(hub)).flatten(),

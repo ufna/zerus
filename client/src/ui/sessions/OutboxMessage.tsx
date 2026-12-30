@@ -24,7 +24,7 @@ export const outboxStamp = (item: OutboxItem) => {
   if (item.terminal_wait) return tr("Waiting for Terminal");
   if (item.blockedBy?.state === "terminal") return tr("Waiting for the first message");
   switch (item.state) {
-    case "waiting": return tr("Queued in Zerus");
+    case "waiting": return item.new_turn ? tr("Waiting for a new turn") : tr("Queued in Zerus");
     case "reserved": return tr("Checking delivery");
     case "unknown": return tr("Delivery not confirmed");
     case "failed": return tr("Not sent");
