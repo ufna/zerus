@@ -2,7 +2,9 @@
 
 For a scheduler that takes pending work and hands back a partial queue,
 see [the queue exercise](queue.md). To replace the worker on an active task,
-see [the replacement exercise](replacement.md).
+see [the replacement exercise](replacement.md). To change scheduling
+policy on a running pair of sessions and return with the latest history,
+see [the scheduler switch](scheduling.md).
 
 This source example lends one review from a paused Teams queue to an
 isolated Python module. It runs one new session and sends it one question.

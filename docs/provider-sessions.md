@@ -76,6 +76,13 @@ It stores a plan in SQLite and handles review, correction, replacement
 and a pause for external verification entirely in the package. Its only
 session calls are the four above.
 
+For a [reversible policy change](../examples/team-handover/scheduling.md)
+on the same sessions, keep the exact original requests in the checkpoint.
+The operator copies the checkpoint before collecting the final receipt.
+Verify its history before staging and again before stepping the successor.
+A scheduler must never invent a new request ID to resolve an uncertain
+operation. Both programs in this example share a private state schema.
+
 ## One operator decision
 
 The operator selects a fresh absolute installation directory under a private
