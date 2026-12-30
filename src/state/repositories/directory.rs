@@ -1008,6 +1008,17 @@ impl Directory {
         windows_publication::publish(self, name, bytes, true, None)
     }
 
+    /// The caller holds its writer exclusion and checks the admission again
+    /// after flushing the original private file, before the native rename.
+    pub(crate) fn replace_file_checked(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        before_rename: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        windows_publication::publish_checked(self, name, bytes, true, None, before_rename).map(drop)
+    }
+
     pub(in crate::state) fn replace_file_observed(
         &self,
         name: &str,

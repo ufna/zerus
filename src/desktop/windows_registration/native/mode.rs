@@ -310,19 +310,29 @@ fn write_anchor(
 ) -> Result<()> {
     ensure!(anchor_layout_separate(config, location), ANCHOR_LAYOUT);
     fence()?;
+    publish_anchor(config, location, plan, request, &anchor_path(config, location), fence)
+}
+
+// The signed receiver and worker retain the controller directory and every
+// ancestor, including config, without write/delete sharing. A path-based
+// MoveFileEx would have to reopen that pinned parent for writing. Publish
+// through the original private handle under the existing mode lock instead.
+fn publish_anchor(
+    config: &Config,
+    location: &Location,
+    plan: &Plan,
+    request: &str,
+    path: &Path,
+    fence: &mut impl FnMut() -> Result<()>,
+) -> Result<()> {
+    use crate::state::repositories::directory::Directory;
+    ensure!(path.parent() == Some(config.dir.as_path()), "Unexpected anchor directory");
+    let name = path.file_name().and_then(|v| v.to_str()).context("Invalid anchor name")?;
+    let directory = Directory::open(&config.dir).map_err(anyhow::Error::msg)?;
     let bytes = serde_json::to_vec(&json!({"schema":1,"configuration":location.configuration,
         "sid":plan.sid,"request":request}))?;
-    let mut file = tempfile::NamedTempFile::new_in(&config.dir)?;
-    platform::make_private(file.as_file())?;
-    ensure!(
-        platform::verify_private_file(file.as_file())?,
-        "First-choice anchor is not private."
-    );
-    file.write_all(&bytes)?;
-    file.as_file().sync_all()?;
-    fence()?;
-    platform::persist(file, anchor_path(config, location)).map_err(|error| error.error)?;
-    platform::sync_dir(&config.dir)?;
+    directory.replace_file_checked(name, &bytes, || fence().map_err(|error| format!("{error:#}")))
+        .map_err(anyhow::Error::msg)?;
     fence()
 }
 fn load(location: &Location, plan: &Plan) -> Result<Record> {
@@ -1168,6 +1178,62 @@ mod tests {
     }
     fn plan() -> Plan {
         Plan::parse(&json!({"schema":1,"operation":"status","plan":{"schema":1,"operation":"preview","label":"hgs-desktop","configuration":"a".repeat(64),"user_sid":"S-1-5-21-1001","task_name":"hgs-desktop-S-1-5-21-1001","definition":"synthetic definition","argv":["C:/Example/hgs.exe","desktop","serve","--config-dir","C:/Example/config","--state-dir","C:/Example/state"],"session":{"kind":"interactive_user","allow_session_zero":false}}}), "S-1-5-21-1001").unwrap()
+    }
+
+    #[test]
+    fn both_anchors_publish_under_an_outer_controller_pin_and_keep_a_refused_original() {
+        use crate::state::repositories::directory::Directory;
+        let temp = crate::platform::user_tempdir();
+        let root = zerus_desktop_migration::canonical(temp.path()).unwrap();
+        let (config, location) = layout(&root, root.join("config"));
+        let setup = config.dir.join("windows-setup-v1");
+        std::fs::create_dir_all(&setup).unwrap();
+        let plan = plan();
+        // Both receiver and mode worker keep the controller's ancestors pinned.
+        let receiver = Directory::open(&setup).unwrap();
+        let worker = Directory::open(&setup).unwrap();
+        for refresh in [true, false] {
+            let path = if refresh { refresh::anchor_path(&config, &location) }
+                else { anchor_path(&config, &location) };
+            let write = |request: &str, refuse: bool| {
+                let mut count = 0;
+                let mut check = || {
+                    count += 1;
+                    ensure!(!refuse || count != 2, "stale controller");
+                    Ok(())
+                };
+                let result = if refresh {
+                    refresh::write_anchor(&config, &location, &plan, request, &mut check)
+                } else {
+                    write_anchor(&config, &location, &plan, request, &mut check)
+                };
+                assert_eq!(count, if refuse { 2 } else { 3 });
+                result
+            };
+            let previous = uuid::Uuid::new_v4().to_string();
+            let next = uuid::Uuid::new_v4().to_string();
+            let read = || {
+                let bytes = crate::desktop::handoff::read_private(&path, FIRST_ANCHOR_BYTES).unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            };
+            // The old path-based rename conflicts with the pins even for a
+            // previously absent anchor. Use a fixture, never a live request.
+            let stage = tempfile::NamedTempFile::new_in(&config.dir).unwrap();
+            let failure = stage.persist(&path).unwrap_err();
+            assert!(matches!(failure.error.raw_os_error(), Some(5 | 32)));
+            drop(failure);
+            assert!(!path.exists());
+            write(&previous, false).unwrap();
+            let saved = read();
+            assert_eq!(saved, json!({"schema":1,"configuration":location.configuration,
+                "sid":plan.sid,"request":previous}));
+            assert!(write(&next, true).unwrap_err().to_string().contains("stale controller"));
+            assert_eq!(read(), saved);
+            write(&next, false).unwrap();
+            assert_eq!(read()["request"], next);
+            receiver.verify().unwrap();
+            worker.verify().unwrap();
+        }
     }
 
     #[test]
