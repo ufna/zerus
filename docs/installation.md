@@ -565,6 +565,26 @@ next starts. **Machines** shows the
 session host's state for this computer, and `hgs.exe session-host status` reports
 the marker, the staged files and the host.
 
+For a same-version CLI fix on a Windows computer that already hosts local
+sessions, an operator can use Git Bash and a trusted release build from
+source. This option is limited to a stopped host with a bundled ConPTY pair
+and no portable app binding. Use the regular app update for a bound installation.
+Check the current build with `hgs.exe session-host status --json`. Compare
+`cli.sha256` to the installation you intend to update. Obtain the new
+executable's SHA-256 from the trusted build machine before transferring it.
+
+```sh
+./install.sh --windows-host-cli /path/to/hgs.exe "$new_sha256" "$current_sha256"
+```
+
+The installer checks the candidate before starting it. The native updater
+checks the original CLI and current host image under the installation lock,
+keeps the existing ConPTY files and leaves the local sessions marker alone.
+It never starts a host, changes a service registration or updates the GUI.
+Check the stable CLI and host image hashes again after the update. If the
+outcome is uncertain, inspect both before considering further changes.
+Launching a portable GUI can stage its bundled CLI again.
+
 The session host starts with the first launch, resume or fork and exits a few
 seconds after its last session has ended; listings never start it. Sessions keep
 running when Zerus closes or updates and when the terminal or SSH connection that

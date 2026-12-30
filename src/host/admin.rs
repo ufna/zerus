@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "usage: hgs session-host install | status | stop | uninstall [--json]";
 /// The line `hgs --help` adds on Windows.
-pub const HELP: &str = "       hgs session-host install | status | stop | uninstall [--json]   local sessions on this Windows computer\n";
+pub const HELP: &str = "       hgs session-host install | status | stop | uninstall [--json]   local sessions on this Windows computer\n       hgs session-host update --from SHA256 --json   update an enabled, unbound Windows CLI\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -37,6 +37,21 @@ pub enum Action {
 pub struct Request {
     pub action: Action,
     pub json: bool,
+}
+
+#[cfg(any(windows, test))]
+fn update_source(args: &[String]) -> Option<&str> {
+    let [verb, from, digest, output] = args else {
+        return None;
+    };
+    (verb == "update"
+        && from == "--from"
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        && output == "--json")
+        .then_some(digest)
 }
 
 /// The request in `args` (after `session-host`), None when they are not one.
@@ -468,12 +483,23 @@ mod native {
     }
 
     pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
-        let request = parse(args).ok_or_else(|| Error::new(1, USAGE))?;
         if dry {
             return Err(Error::new(1, "hgs session-host does not support --dry-run"));
         }
         // The paths `platform::local_sessions` reads, from the loaded configuration.
         let layout = Layout::new(&config.home, &config.dir);
+        if let Some(digest) = update_source(args) {
+            if !matches!(query(&config.state), Host::Stopped) {
+                return Err(Error::new(1, "The update requires a stopped session host"));
+            }
+            let report = staging::update_enabled(&layout, &std::env::current_exe()?, VERSION, digest)
+                .map_err(|error| {
+                    Error::new(1, format!("Cannot confirm the host update: {error}. Inspect session-host status before any further changes"))
+                })?;
+            print_json(&install_json(&report, &layout, VERSION));
+            return Ok(0);
+        }
+        let request = parse(args).ok_or_else(|| Error::new(1, USAGE))?;
         match request.action {
             Action::Install => install(&layout, request.json),
             Action::Status => {
@@ -610,6 +636,22 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn a_host_update_requires_the_original_digest_and_exact_command() {
+        let hash = "ab".repeat(32);
+        let original = args(&["update", "--from", &hash, "--json"]);
+        assert_eq!(update_source(&original), Some(hash.as_str()));
+        for bad in [
+            args(&["install", "--from", &hash, "--json"]),
+            args(&["update", "--from", &hash]),
+            args(&["update", "--from", &hash.to_uppercase(), "--json"]),
+            args(&["update", "--from", &hash[1..], "--json"]),
+            args(&["update", "--from", &hash, "--json", "--force"]),
+        ] {
+            assert!(update_source(&bad).is_none());
+        }
     }
 
     #[test]
