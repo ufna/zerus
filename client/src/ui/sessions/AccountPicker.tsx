@@ -82,7 +82,9 @@ export function AccountPicker(props: {
     else return;
     event.preventDefault();
     choose(choices[next]);
-    queueMicrotask(() => list.querySelector(".on")?.scrollIntoView({ block: "nearest" }));
+    // LaunchAccounts already reveals a grid selection inside its own scrollport.
+    // Scrolling its ancestors here would also move the surrounding launch form.
+    if (!props.grid) queueMicrotask(() => list.querySelector(".on")?.scrollIntoView({ block: "nearest" }));
   };
 
   return (

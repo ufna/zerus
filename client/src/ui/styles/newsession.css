@@ -1,9 +1,9 @@
 /* New session and its child dialogs. Switch session shares the account rows,
    but only the launch form uses a searchable grid. */
 @layer components {
-  dialog.ns-dlg { width: min(660px, calc(100vw - 48px)); min-width: min(520px, calc(100vw - 48px)); overflow: hidden; }
+  dialog.ns-dlg { width: min(660px, calc(100vw - 48px)); min-width: min(520px, calc(100vw - 48px)); max-height: calc(100vh - 32px); overflow: hidden; }
   .ns-form { position: relative; container: launch / inline-size; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-  .ns-form > .dlg-body { flex: 1 1 auto; }
+  .ns-form > .dlg-body { flex: 1 1 auto; overscroll-behavior: contain; overflow-anchor: none; }
   .ns-form .dlg-head h2 { min-width: 0; }
   .ns-dlg .icon-btn:disabled { opacity: .4; cursor: default; background: none; }
 
@@ -12,8 +12,11 @@
   .ns-body .form-row.top { align-items: start; }
   .ns-body .form-row.top > label { padding-top: 5px; }
   .ns-body .form-row.top + .form-row { margin-top: 4px; }
-  .ns-reserved { visibility: hidden; }
-  .ns-reserved-field { display: block; height: var(--control-h); }
+  .ns-chat { flex: 1; }
+  .ns-chat label { font-size: var(--fs-sm); color: var(--z-color-label); }
+  .ns-chat .dropdown-trigger { padding-inline: 7px; gap: 5px; }
+  .ns-chat .dropdown-label { display: block; }
+  .ns-source .ns-seg, .ns-wt .ns-seg { flex: none; }
 
   /* Target: the project (2 parts), the manage button, the computer (1 part). */
   .ns-target { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -38,26 +41,32 @@
   .ns-choice-list li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--z-radius-sm); font-size: var(--fs-sm); white-space: nowrap; cursor: default; }
   .ns-choice-list li.active { background: var(--z-color-hover); }
   .ns-choice-list li.on { background: var(--z-color-segment-on); color: var(--z-color-accent); font-weight: 600; }
+  .ns-choice-list.above { top: auto; bottom: calc(100% + 4px); }
+  .ns-choice .ns-choice-list { width: 100%; overscroll-behavior: contain; }
+  .ns-computer .ns-choice-list { left: auto; right: 0; width: max-content; }
 
   /* Source and Worktree: two checkable buttons. */
   .ns-seg { justify-self: start; display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--z-radius-md); background: var(--z-color-field); border: 1px solid var(--z-color-border); }
-  .ns-segbtn { display: inline-flex; align-items: center; gap: 6px; height: calc(var(--control-h) - 6px); padding: 0 10px; border-radius: calc(var(--z-radius-md) - 2px); color: var(--z-color-muted); font-size: var(--fs-sm); transition: background var(--z-motion-fast), color var(--z-motion-fast); }
+  .ns-segbtn { display: inline-flex; font-weight: 600; align-items: center; gap: 6px; height: calc(var(--control-h) - 6px); padding: 0 10px; border-radius: calc(var(--z-radius-md) - 2px); color: var(--z-color-muted); font-size: var(--fs-sm); transition: background var(--z-motion-fast), color var(--z-motion-fast); }
   .ns-segbtn:hover:not(:disabled) { color: var(--z-color-text); }
-  .ns-segbtn.on { background: var(--z-color-segment-on); color: var(--z-color-accent); font-weight: 600; }
+  .ns-segbtn.on { background: var(--z-color-segment-on); color: var(--z-color-accent); }
   .ns-segbtn:disabled { opacity: .45; cursor: default; }
 
-  /* The working folder's path and its two-line preview; the clone's destination takes the same height. */
-  .ns-src-detail { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-  .ns-path { font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); }
-  .ns-preview { max-height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); color: var(--z-color-muted); white-space: pre-line; line-height: 1.4; }
-  .ns-preview:empty { display: none; }
+  /* A folder check, its result and a clone destination share the same space. */
+  .ns-src-detail {
+    min-width: 0; height: max(var(--control-h), 4.2em);
+    font-size: var(--fs-xs); line-height: 1.4; overflow-wrap: anywhere;
+  }
+  .ns-src-detail:has(.ns-path) { overflow: auto; }
+  .ns-path { color: var(--z-color-text-3); }
+  .ns-preview { color: var(--z-color-muted); }
   .ns-preview.warn { color: var(--z-color-warn); }
 
-  /* Worktree: the modes, the options menu and the target path (two lines kept). */
+  /* Keep the worktree line even while the catalog is pending or None is selected. */
   .ns-wt { gap: 4px; }
   .ns-menu-anchor { position: relative; }
   .menu.ns-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; }
-  .ns-wt-target { max-height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); overflow-wrap: anywhere; }
+  .ns-wt-target { height: 1.4em; font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); }
 
   /* Account and agent (AccountChoice::Delegate): logo, bold name, meters or summary. */
   .ns-accounts { min-height: 180px; max-height: 250px; overflow: auto; padding: 4px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
@@ -75,7 +84,6 @@
   .ns-usage.tone-warning { color: var(--z-list-usage-warning); }
   .ns-usage.tone-critical { color: var(--z-list-usage-critical); }
   .ns-meters { display: block; margin-left: -4px; height: 22px; overflow: hidden; }
-  .ns-acc-status { margin-top: 6px; }
 
   .ns-status { font-size: var(--fs-sm); color: var(--z-color-text-2); min-width: 0; }
   .form-row.switch-account-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -96,10 +104,15 @@
 
 
   /* The error line and the buttons. */
-  .ns-error { padding: 2px 16px 10px; font-size: var(--fs-sm); color: var(--z-color-text-2); white-space: pre-line; overflow-wrap: anywhere; }
-  .ns-error:empty { padding: 0; }
+  .ns-messages { flex: none; height: max(var(--control-h), calc(2.8 * var(--fs-sm))); padding-inline: 16px; }
+  .ns-error { max-height: 100%; overflow: auto; line-height: 1.4; font-size: var(--fs-sm); color: var(--z-color-text-2); white-space: pre-line; overflow-wrap: anywhere; }
+  #ns-name-problem { color: var(--z-color-warn); }
   .menu.ns-menu:focus { outline: none; }
-  .ns-start { min-width: 168px; }
+  .ns-form .dlg-head, .ns-form .dlg-foot { flex: none; }
+  .ns-form .dlg-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto 168px; padding-block: 9px; }
+  .ns-form .dlg-foot .ns-start { height: max(var(--control-h), 2.8em); line-height: 1.25; padding-inline: 6px; }
+  .ns-form .ns-advanced { justify-content: flex-start; max-width: 220px; }
+  .ns-advanced span { min-width: 0; white-space: nowrap; overflow: hidden; }
 
   /* The local Windows-session warning. */
   dialog.ns-warning { width: min(480px, calc(100vw - 48px)); }
@@ -165,8 +178,9 @@
   }
   .ns-filters, .ns-quick, .ns-search, .ns-selection, .ns-agent-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .ns-filters { margin-bottom: 7px; }
-  .ns-filters > label { flex: 0 0 124px; font-size: var(--fs-sm); color: var(--z-color-label); }
-  .ns-quick { gap: 2px; margin-right: 4px; }
+  .ns-filters > :first-child { flex: 0 0 50%; min-width: 0; }
+  .ns-filters > label { font-size: var(--fs-sm); color: var(--z-color-label); }
+  .ns-quick { gap: 2px; }
   .ns-quick button, .ns-agent-choice, .ns-current, .ns-advanced {
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
     min-width: 0; min-height: var(--control-h); padding: 3px 8px; border-radius: var(--z-radius-md);
@@ -196,17 +210,21 @@
   .ns-grid .ns-picked { flex: none; color: var(--z-color-accent); }
   .ns-empty { display: block; text-align: center; padding: 14px; color: var(--z-color-muted); font-size: var(--fs-sm); }
   .ns-grid .ns-empty { position: absolute; inset: 0; pointer-events: none; }
-  .ns-selection { margin-top: 3px; min-height: 23px; justify-content: space-between; font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .ns-selection { margin-top: 3px; height: max(23px, calc(2 * var(--z-font-line) * 1em)); justify-content: space-between; font-size: var(--fs-xs); color: var(--z-color-muted); }
   .ns-current { padding-inline: 0; min-height: 23px; font-size: inherit; }
   .ns-current:hover { text-decoration: underline; }
   .ns-current svg, .ns-current:hover, .ns-reset, .ns-pin[aria-pressed=true] { color: var(--z-color-accent); }
   .ns-current svg, .ns-perm svg, .ns-search svg, .ns-advanced svg { flex: none; }
-  .ns-perm { display: inline-flex; gap: 5px; align-items: center; flex: none; max-width: 70%; overflow-wrap: anywhere; }
+  .ns-perm { display: inline-flex; gap: 5px; align-items: center; flex: none; max-width: 70%; max-height: 100%; overflow: auto; overflow-wrap: anywhere; }
   .ns-choose { color: var(--z-color-warn); }
   .ns-choose { flex: none; }
-  .ns-acc-status { flex-wrap: wrap; }
-  .ns-notices { margin-top: 6px; min-height: max(calc(var(--control-h) - 6px), calc(1.45 * var(--fs-sm) + 4px)); }
-  .ns-notices.has-warning { min-height: calc(2 * 1.45 * var(--fs-sm) + 4px); }
+  .ns-feedback {
+    display: flex; flex-wrap: wrap; gap: 0 8px; align-content: start;
+    height: calc(2 * 1.45 * var(--fs-sm) + 4px); overflow: auto; overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+  }
+  .ns-acc-status { flex: 1 1 auto; flex-wrap: wrap; }
+  .ns-notices { flex: 1 1 auto; min-height: max(calc(var(--control-h) - 6px), calc(1.45 * var(--fs-sm) + 4px)); }
   .ns-notices .agent-change-note { padding: 2px 6px; }
   .ns-notices .btn { flex: none; margin-left: auto; }
   .ns-panel {
@@ -225,15 +243,19 @@
   .ns-agent-choice .tabular { margin-left: auto; font-size: var(--fs-xs); color: var(--z-color-muted); }
   .ns-pin[aria-pressed=true] svg { fill: currentColor; }
   .ns-pin-hint { margin-top: 5px; padding: 8px 3px; border-top: 1px solid var(--z-color-divider); font-size: var(--fs-xs); color: var(--z-color-muted); }
-  /* Reserve the model row from the unfiltered catalog. Keep it below the
-     name so agents without a picker leave space at the end of the form. */
-  .ns-model-slot.has-models {
-    display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px;
-    min-height: var(--model-row, var(--control-h)); margin-bottom: 8px;
+  /* A late catalog can add either picker, even after an empty account list. */
+  .ns-model-slot {
+    display: grid; grid-template-columns: 120px minmax(0, 1fr) auto 23%; gap: 0 10px;
+    height: var(--control-h); align-items: center;
   }
-  .ns-model-slot.has-models .form-row { margin: 0; }
+  /* Size the effort column from the translated label even for models without effort. */
+  .ns-model-slot::before {
+    content: attr(data-effort); visibility: hidden; grid-area: 1 / 3; font-size: var(--fs-sm); margin-left: 6px;
+  }
+  .ns-model-slot .form-row { grid-area: 1 / 1 / 2 / -1; margin: 0; max-height: 100%; }
+  .ns-options-error { overflow: auto; max-height: var(--control-h); overflow-wrap: anywhere; }
+  .ns-body .form-row.ns-model-pair { grid-template-columns: subgrid; }
   .ns-model-loading { display: flex; align-items: center; color: var(--z-color-muted); }
-  .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: 120px minmax(0, 1fr) auto minmax(112px, 23%); }
   .ns-model-pair > label:nth-of-type(2) { margin-left: 6px; }
   .ns-inherited { color: var(--z-color-muted); }
   /* Keep the model on the first line. Only show the account hint beside it
@@ -253,42 +275,57 @@
   .agent-options + .ns-terminal { border-top: 1px solid var(--z-color-divider); padding-top: 10px; }
   @container launch (max-width: 612px) {
     .ns-quick button .ell { display: none; }
-    .ns-model-slot { --model-row: calc(var(--control-h) + 4px + var(--fs-sm) * var(--z-font-line)); }
-    .ns-body .form-row.ns-model-pair { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-    .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: minmax(0, 1fr) minmax(94px, 35%); gap: 4px 7px; }
-    .ns-model-pair > label:nth-of-type(2) { grid-row: 1; grid-column: 2; margin: 0; }
-    .ns-form .ns-start { min-width: 120px; }
+    .ns-model-slot { --label-height: calc(var(--fs-sm) * var(--z-font-line)); height: calc(var(--control-h) + 4px + var(--label-height)); grid-template-columns: minmax(0, 1fr); }
+    .ns-model-slot::before { display: none; }
+    .ns-body .form-row.ns-model-pair { grid-template-columns: minmax(0, 1fr) minmax(100px, 35%); grid-template-rows: var(--label-height) var(--control-h); gap: 4px 7px; }
+    .ns-model-pair > :nth-child(2) { grid-area: 2 / 1; }
+    .ns-model-pair > label:nth-of-type(2) { grid-area: 1 / 2; margin: 0; }
   }
   @container launch (max-width: 552px) {
     .ns-grid .ns-accounts { grid-template-columns: minmax(0, 1fr); }
-    .ns-body .form-row { grid-template-columns: 96px minmax(0, 1fr); }
+    .ns-body .form-row { grid-template-columns: max(96px, 7.6em) minmax(0, 1fr); }
+    .ns-source .ns-segbtn { padding-inline: 5px; }
   }
   @container launch (max-width: 39em) {
-    .ns-selection { flex-direction: column; align-items: start; justify-content: start; min-height: calc(29px + var(--fs-xs) * var(--z-font-line)); }
+    .ns-selection { flex-direction: column; align-items: start; justify-content: start; gap: 2px; height: calc(25px + 2 * var(--fs-xs) * var(--z-font-line)); }
     .ns-current, .ns-perm { max-width: 100%; }
-    .ns-notices { flex-wrap: wrap; gap: 4px; min-height: calc(var(--control-h) - 2px + var(--fs-sm) * var(--z-font-line)); }
-    .ns-notices.has-warning { min-height: calc(var(--control-h) + 2px + 3 * 1.45 * var(--fs-sm)); }
+    .ns-perm { max-height: calc(2 * var(--z-font-line) * 1em); }
+    .ns-notices { flex-wrap: wrap; gap: 4px; }
+    .ns-feedback { height: calc(var(--control-h) + 2px + 2 * 1.45 * var(--fs-sm)); }
     .ns-notices .agent-change-note { order: 1; flex-basis: 100%; }
   }
-  @container launch (max-width: 465px) {
+  @container launch (max-width: 465px) or (max-width: 32em) {
     .ns-target .ns-computer { flex-grow: 1.4; }
     .ns-body .form-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .ns-body .form-row > span:empty { display: none; }
     .ns-filters { flex-wrap: wrap; }
-    .ns-filters > label, .ns-quick { flex-basis: 100%; }
+    .ns-filters > :first-child { flex-basis: 100%; height: var(--control-h); }
+    .ns-location > .ns-src-detail { grid-row: 2; }
+    .ns-location { grid-template-rows: calc(var(--fs-sm) * var(--z-font-line)) auto; }
     .ns-wt .ns-menu { left: auto; right: -24px; }
     .ns-segbtn { padding-inline: 6px; white-space: normal; }
     .ns-grid .ns-accounts li { gap: 6px; padding-inline: 5px; }
     .ns-form .dlg-foot { gap: 5px; }
-    .ns-form .ns-start { min-width: 104px; }
     .ns-advanced { margin: 0; }
   }
+  @container launch (max-width: 37em) {
+    .ns-model-slot { --label-height: calc(2 * var(--fs-sm) * var(--z-font-line)); }
+  }
+  @container launch (max-width: 31em) {
+    .ns-source .ns-seg { max-width: calc(100% - 92px); }
+    .ns-source .ns-segbtn { padding-inline: 4px; line-height: 1.05; }
+    .ns-source .ns-segbtn svg { display: none; }
+    .ns-wt > .row { flex-wrap: wrap; height: calc(var(--control-h) * 2 + 8px); align-content: start; }
+    .ns-chat { flex-basis: 100%; }
+  }
   @container launch (max-width: 418px) {
-    .ns-form .dlg-foot .spacer { flex-basis: 100%; }
-    .ns-form .dlg-foot { justify-content: flex-start; }
-    .ns-form .ns-start { flex: 1; }
+    .ns-form .dlg-foot { grid-template-columns: auto minmax(0, 1fr); }
+    .ns-form .ns-advanced { grid-column: 1 / -1; }
     #ns-advanced-panel .agent-options label { flex-wrap: wrap; }
     #ns-advanced-panel .agent-options code { flex-basis: 100%; padding-left: 23px; }
+  }
+  @media (max-height: 765px) {
+    .ns-grid .ns-accounts { height: calc(2 * var(--account-height) + 10px); }
   }
   @media (max-width: 520px) {
     dialog.ns-dlg, dialog.wt-dlg { width: calc(100vw - 16px); min-width: 0; max-width: none; max-height: calc(100vh - 16px); }
