@@ -600,6 +600,12 @@ jobs:
             scripts.extensions.provider_lab.test_session_update
           python3 -B tests/test_provider_session_host.py -v
           python3 -B tests/test_provider_workflow.py -v
+          python3 -IB -m unittest discover -s examples/team-handover -v
+          messages=$(mktemp)
+          trap 'rm -- "$messages"' EXIT
+          cargo +1.100.1 test --locked --bin hgs --no-run --message-format=json > "$messages"
+          runner=$(python3 -B scripts/ci/check-no-person-fixture.py --cargo-messages "$messages" --print-unit-tests)
+          python3 -B tests/handover_fixture.py --test "$runner"
       - name: Freedesktop notification wire crate (format, lints, private bus tests)
         run: |
           cargo +1.100.1 fmt --check --manifest-path crates/freedesktop-notify/Cargo.toml

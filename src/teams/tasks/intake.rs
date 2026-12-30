@@ -61,6 +61,14 @@ pub(super) fn check(
             "Choose an active queue team of this project on this computer.",
         ));
     }
+    if header.status == zerus_team_plan::model::TeamStatus::Paused
+        && ops::handover::current(store.db.as_ref().expect("found header"), team)?.is_some()
+    {
+        return Err(Problem::new(
+            code::INVALID_STATE,
+            "Reclaim the external review before adding a task.",
+        ));
+    }
     let who = admission_actor(store, &header, &caller.actor)?;
     let admitted = matches!(who, Actor::Person { .. })
         || matches!(&who,Actor::Session{member,..} if member==&header.lead);

@@ -119,6 +119,13 @@ impl Runtime {
         if team.home != self.machine {
             return Ok(());
         }
+        // Do not turn the expected write fence into a background failure.
+        // The Teams transaction still checks the hold if a pause races us.
+        if team.status == TeamStatus::Paused
+            && ops::handover::current(store.db.as_ref().expect("loaded team"), id)?.is_some()
+        {
+            return Ok(());
+        }
         self.non_deliveries(store, &team, now)?;
         let planning_pass = team.status == TeamStatus::Planning;
         if !matches!(team.status, TeamStatus::Running | TeamStatus::Paused) {

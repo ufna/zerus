@@ -71,6 +71,20 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
         .map(str::to_owned)
         .map_or_else(|| kind(ctx.op), Ok)?;
     let mut body = match ctx.op {
+        Operation::ParkReview { node, program, .. } => {
+            format!("Review of task #{node} reserved for program {program}. The team stays paused.")
+        }
+        Operation::ReclaimReview {
+            transfer,
+            receipt,
+            note,
+            ..
+        } => match receipt {
+            Some(id) => {
+                format!("Review {transfer} returned by the operator ({id}). Advisory only. {note}")
+            }
+            None => format!("Review {transfer} closed without applying a result."),
+        },
         Operation::ReviewVerdict { .. } | Operation::DecideCard { .. }
             if matches!(kind.as_str(), "task_review_passed" | "task_review_returned") =>
         {

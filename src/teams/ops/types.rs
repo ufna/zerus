@@ -433,6 +433,20 @@ pub enum Operation {
         member: String,
         state: MemberState,
     },
+    /// Lend the review of one reported task to a separate scheduler.
+    ParkReview {
+        node: u32,
+        task: TaskRef,
+        history_revision: String,
+        program: String,
+    },
+    /// A returned recommendation never accepts or edits the original task.
+    ReclaimReview {
+        node: u32,
+        transfer: String,
+        receipt: Option<String>,
+        note: String,
+    },
     Pause,
     Resume,
     Stop,
