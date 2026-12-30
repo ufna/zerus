@@ -6,10 +6,10 @@ import re
 import time
 
 if __package__:
-    from .channel import ProtocolError
+    from .channel import ProtocolError, UnsupportedMethod
     from .lab import opaque, valid_id
 else:
-    from channel import ProtocolError
+    from channel import ProtocolError, UnsupportedMethod
     from lab import opaque, valid_id
 
 
@@ -175,12 +175,20 @@ class Views:
                     (key, int(time.time()))).rowcount:
                 return {"status": "stale"}
             self.db.execute("INSERT INTO view_tickets VALUES(?,?,?,?,?,?,'unknown')", tuple(ticket)[:-1])
-        return self._finish(key, self.sdk.invoke(activation, "command", event))
+            if hasattr(self.sdk, "decision"):
+                self.sdk.decision(key, "unknown", hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest())
+        try:
+            report = self.sdk.invoke(activation, "command", event)
+        except UnsupportedMethod:
+            report = {"status": "refused"}
+        return self._finish(key, report)
 
     def _finish(self, key, report):
         _check(set(report) == {"status"} and report["status"] in
                ("applied", "refused", "stale", "unknown"))
         with self.db:
+            if report["status"] != "unknown" and hasattr(self.sdk, "decision"):
+                self.sdk.decision(key, report["status"])
             self.db.execute("UPDATE view_tickets SET status=? WHERE token=? AND status='unknown'",
                             (report["status"], key))
             self._prune()

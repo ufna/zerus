@@ -72,6 +72,11 @@ Compare [Tide](../scripts/extensions/provider_lab/tide.py) with
 `step` methods are solely for simulation and use different result semantics.
 Never mix simulator and native checkpoints.
 
+For a complete example see [Foundry](../examples/foundry/README.md).
+It stores a plan in SQLite and handles review, correction, replacement
+and a pause for external verification entirely in the package. Its only
+session calls are the four above.
+
 ## One operator decision
 
 The operator selects a fresh absolute installation directory under a private
@@ -117,6 +122,46 @@ A new Codex may need an initial human bootstrap before it has a conversation.
 Inspect the specific session listed in `audit()` and handle native prompts
 separately. The operator never answers native questions.
 
+## Display and trusted input
+
+An operator can register up to four installations for the existing desktop
+preview. In a separate process, open the approved hosts, create
+`SessionViews([first, second])` from `session_views` and call
+`serve(path)` with a fresh absolute socket path in a private directory.
+Set `ZERUS_PROVIDER_V1_SOCKET` to that path when starting a development
+desktop. Keep the private operator directories outside the socket directory.
+The [view contract](provider-sdk.md) lets the desktop list providers,
+display pages and tabs, submit offered commands and recover command
+outcomes. A command changes private state. A subsequent scheduled step may
+use that state to direct real agents. Rebuild the registry after updating
+or rolling back an installation. The page never receives operator credentials.
+
+An operator with independently verified evidence can call
+`host.notify(request, value)`. Persist a fresh random 32-character lowercase
+hex request and the exact printable payload (1 to 1,024 UTF-8 bytes)
+before admission. The operator gives the module a separate random request
+ID. The host checks neither the meaning nor the truth of the payload.
+There is no notification call on the worker or display ports. On a lost
+reply repeat the exact operator call. It looks up the outcome without
+delivering input again. Keep the original program until unknown outcomes
+are resolved. An explicit `refused` is terminal. A subsequent decision
+needs a new request. An installation accepts at most 10,000 notifications.
+
+The shared lease serializes display and guest operations with each native
+dispatch. A busy display may retire a pending offer. Refresh before making
+a new decision. On a transport error query the original outcome. If a
+controller loop encounters `BlockingIOError`, back off and schedule another
+bounded turn. A lost effect response still requires reconciliation.
+
+## Updating
+
+Use the [transition guide](../scripts/extensions/provider_lab/updates.md)
+to approve new executable bytes, resume a migration, cancel a staged change
+or roll back. New generations inherit the original scope, outstanding
+request IDs, deadline and remaining budget. A changed checkpoint or program
+before rotation leaves the original installation available for cancellation.
+Retain the complete private directory for recovery.
+
 ## Recovery and retirement
 
 * Read `audit(after=0, limit=100)` by increasing sequence. It omits text,
@@ -125,6 +170,16 @@ separately. The operator never answers native questions.
   and an unknown effect. An absent registration on an active owner leaves
   the result pending with an `invalid_receipt` advisory. Neither condition
   authorizes a replay. Check again after connectivity returns.
+  Each effect retains its generation, program digest and original wire
+  digest where available. For installations removed by older code the
+  erased wire digest cannot be reconstructed. A `declining` send waits for
+  proof that an earlier result registration is absent or abandoned. No
+  message can be submitted from this state.
+* Read `control(after=0, limit=100)` for the separate private decision
+  history, including approval, command and notification outcomes, generation
+  changes, revocation and removal. An approval records the budget and
+  scope at that point. It does not imply successful enrollment. Keep this
+  audit private. Do not publish request payloads or credentials.
 * An uncertain start consumes its slot. Use `recover_start(effect_id, name)`
   with a known session name. Only a matching live origin with the original
   launch UUID can settle it. A different run or conversation never inherits

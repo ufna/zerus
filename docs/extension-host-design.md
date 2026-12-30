@@ -70,9 +70,19 @@ native effect port from the UI. The [owner inbox](provider-results.md)
 can receive a result without an agent acting as a waiter. A separate
 operator still holds admission authority for launch and dispatch. The
 [session/1 experiment](provider-sessions.md) uses that boundary to test
-two process modules through ordinary launches and guarded sends. A module
+independent modules through ordinary launches and guarded sends. A module
 defines the prompt, owns its tasks and interprets the number it receives.
 The host must never parse a role, stage, attempt or package-specific ID.
+
+[Foundry](../examples/foundry/README.md) combines the page and tab contract
+with that same session installation. Display commands and operator inputs
+journal a local decision. Only a scheduled step can request an effect.
+The package decides when to pause and what evidence to require. A trusted
+[companion](../examples/provider-build/README.md) verifies a disposable
+checkout and its compiled artifact. Git, compiler policy and the meaning
+of an approval remain outside the operator. [Updates](../scripts/extensions/provider_lab/updates.md)
+move compatible private state and preserve the original admission and
+receipt for every outstanding operation.
 
 ## Ownership today
 

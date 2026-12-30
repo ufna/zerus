@@ -2282,7 +2282,7 @@
   "Dev": "Сборка для разработки",
   "Dev builds do not include a Windows build yet. Choose the stable or nightly channel to hear about newer Windows builds.": "Сборки dev пока не включают сборку для Windows. Выберите стабильный или ночной канал, чтобы узнавать о новых сборках для Windows.",
   "Developer": "Разработчик",
-  "Developer preview. Actions use test data and never contact live agents.": "Предварительная версия для разработчиков. Действия используют тестовые данные и не обращаются к настоящим агентам.",
+  "Developer preview. Changes can affect live sessions if you granted this provider access.": "Предварительная версия для разработчиков. Если вы дали модулю доступ к сессиям, изменения могут повлиять на их работу.",
   "Developer preview. Start the test server on this computer from the Zerus source folder.": "Режим для разработчиков. Запустите тестовый сервер на этом компьютере из папки с исходным кодом Zerus.",
   "Developer tools": "Инструменты разработчика",
   "Device": "Устройство",

@@ -561,9 +561,44 @@ jobs:
       - name: Disk usage after desktop crate tests
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/ubuntu-disk.py report after-desktop-crate-tests
+      - name: Provider examples (offline)
+        run: |
+          python3 -IB -m unittest discover -s examples/foundry -v
+          python3 -IB -m unittest discover -s examples/provider-build -v
+      - name: Install private bus and provider test dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y dbus-daemon bubblewrap
+      - name: Check unprivileged Bubblewrap support
+        id: provider-sandbox
+        shell: bash
+        run: |
+          test -x /usr/bin/bwrap
+          # Never relax runner policy or run tests as root to enable namespaces.
+          if /usr/bin/bwrap --unshare-all --unshare-user --disable-userns --die-with-parent \
+            --new-session --cap-drop ALL --clearenv --ro-bind /usr/bin/true /usr/bin/true \
+            --ro-bind /usr/lib /usr/lib --ro-bind /usr/lib64 /lib64 --symlink usr/lib /lib \
+            --remount-ro / /usr/bin/true; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Bubblewrap unavailable. Run isolated provider upgrades, views and scripted sessions on a supported Linux host."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Isolated provider upgrades, views and scripted session workflows
+        if: steps.provider-sandbox.outputs.available == 'true'
+        shell: bash
+        env:
+          HGS_TEST_BIN: ${{ github.workspace }}/target/debug/hgs
+          ZERUS_LAB_BWRAP: "1"
+          ZERUS_TEST_BWRAP: "1"
+        run: |
+          set -euo pipefail
+          test -x "$HGS_TEST_BIN"
+          command -v tmux
+          python3 -B -m unittest -v scripts.extensions.provider_lab.test_session_views \
+            scripts.extensions.provider_lab.test_session_update
+          python3 -B tests/test_provider_session_host.py -v
+          python3 -B tests/test_provider_workflow.py -v
       - name: Freedesktop notification wire crate (format, lints, private bus tests)
         run: |
-          sudo apt-get update && sudo apt-get install --no-install-recommends -y dbus-daemon
           cargo +1.100.1 fmt --check --manifest-path crates/freedesktop-notify/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/freedesktop-notify/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/freedesktop-notify/Cargo.toml --target-dir target

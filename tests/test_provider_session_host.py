@@ -35,6 +35,8 @@ pending = b""
 sys.stdin = iter(lambda: os.read(0, 4096), b"")
 '''
 
+ANSWER = '    value = {"Add 19 and 23": 42, "Classify plum as fruit (1) or vegetable (2)": 1}[item]'
+
 PROBE = r'''
     pending += line
     start, end = b"\x1b[200~", b"\x1b[201~"
@@ -59,14 +61,22 @@ PROBE = r'''
     item = text.splitlines()[0]
     ticket, = [v.removeprefix("Zerus result ticket ") for v in text.splitlines()
                if v.startswith("Zerus result ticket ")]
-    value = {"Add 19 and 23": 42, "Classify plum as fruit (1) or vegetable (2)": 1}[item]
-    submission = subprocess.run([__CLI__, "extension", "provider", "result", "--json"],
-                                input=json.dumps(dict(ticket=ticket, value=value)), text=True,
-                                capture_output=True, timeout=10)
+__ANSWER__
+    # A fixture produces answers immediately, even while the sender is
+    # publishing session evidence. Retry only the idempotent result on
+    # transient caller refusal. No launch or input is ever retried.
+    import time
+    body = json.dumps(dict(ticket=ticket, value=value))
+    for delay in (0, .1, .3):
+        time.sleep(delay)
+        submission = subprocess.run([__CLI__, "extension", "provider", "result", "--json"],
+                                    input=body, text=True, capture_output=True, timeout=10)
+        if not submission.returncode or (submission.stdout or submission.stderr).strip() != '{"error":"result"}':
+            break
     with (home / ("answers-" + agent)).open("a") as log:
         log.write(json.dumps([submission.returncode, submission.stdout, submission.stderr]) + "\n")
     continue
-'''
+'''.replace("__ANSWER__", ANSWER)
 
 
 # The packages share local request IDs. Both persist the complete operation

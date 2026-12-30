@@ -15,7 +15,7 @@ function Providers(props: { session?: string }) {
     <div class="provider-panel">
       <header>
         <h2>{tr("Local providers")}</h2>
-        <p>{tr("Developer preview. Actions use test data and never contact live agents.")}</p>
+        <p>{tr("Developer preview. Changes can affect live sessions if you granted this provider access.")}</p>
       </header>
       <div class="provider-picker" role="group" aria-label={tr("Provider")}>
         <For each={localProviders()}>{id =>

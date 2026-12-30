@@ -20,13 +20,17 @@ if __name__ != "__main__":
 
 MAX_BYTES = 4096
 VIEW_BYTES = 65536
-METHODS = ("view", "command", "outcome", "migrate")
+METHODS = ("view", "command", "outcome", "migrate", "notify")
 MAX_CALLS = 4
 SECONDS = 5
 
 
 class ProtocolError(Exception):
     pass
+
+
+class UnsupportedMethod(ProtocolError):
+    """The worker explicitly reported that it did not invoke this method."""
 
 
 def _unique(pairs):
@@ -123,12 +127,14 @@ def _command(code, state, isolate):
         return [sys.executable, "-ISB", str(code / "channel.py")]
     if sys.platform != "linux" or not Path("/usr/bin/bwrap").is_file():
         raise ProtocolError("Linux isolation unavailable")
+    multiarch = "usr/lib/x86_64-linux-gnu"
+    lib64 = multiarch if Path("/" + multiarch, "ld-linux-x86-64.so.2").is_file() else "usr/lib"
     return [
         "/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
         "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
         "--ro-bind", "/usr/bin/python3", "/usr/bin/python3",
         "--ro-bind", "/usr/lib", "/usr/lib", "--symlink", "usr/lib", "/lib",
-        "--symlink", "usr/lib", "/lib64", "--ro-bind", str(code), "/kit",
+        "--symlink", lib64, "/lib64", "--ro-bind", str(code), "/kit",
         "--bind", str(state), "/state", "--remount-ro", "/", "--chdir", "/state",
         "/usr/bin/python3", "-ISB", "/kit/channel.py",
     ]
@@ -209,7 +215,7 @@ class Worker:
             _send(self.pipe, {"step": token, "method": method, "event": event})
             frame = _receive(self.pipe, deadline, VIEW_BYTES)
             if frame == {"step": token, "unsupported": method}:
-                raise ProtocolError(f"unsupported {method}/1")
+                raise UnsupportedMethod(f"unsupported {method}/1")
             if (set(frame) != {"step", "done"} or frame["step"] != token
                     or type(frame["done"]) is not dict or not host.active(self.generation)):
                 raise ProtocolError("invalid or expired response")

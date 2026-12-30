@@ -70,6 +70,29 @@ class Operator(unittest.TestCase):
             self.assertEqual(self.port(dict(op="start", id="2", target="d"*32))["reason"], "target")
         self.assertEqual(h.audit(after=1), [])
 
+    def test_lost_expect_and_lost_abandon_cannot_block_a_replacement(self):
+        h = self.install()
+        self.start(0)
+        start = h.db.execute("SELECT * FROM effects").fetchone()
+        origin = dict(name="agent", run_id="run", conversation_id="conversation", session_id="session")
+        h._record(start, "confirmed", origin=host._bytes(origin))
+        item = dict(op="send", id="first", session=start["handle"], text="sample")
+        self.assertEqual(self.port(item), {"status": "unknown"})
+        replies = [TimeoutError(), dict(status="waiting", active=True),
+                   TimeoutError(), dict(status="abandoned", active=False, late=None)]
+        with patch.object(h, "_provider", side_effect=replies) as owner, \
+                patch.object(h, "_origin", return_value=origin), \
+                patch.object(h, "_call", side_effect=[dict(origin, activity="idle"), dict(origin, run_id="other")]):
+            h.pump()
+            self.assertEqual(h.audit()[1]["state"], "reserved")
+            h.pump()
+            self.assertEqual(h.audit()[1]["state"], "declining")
+            h.pump()
+            self.assertEqual(h.audit()[1]["state"], "refused")
+            self.assertEqual([x.args[1] for x in owner.call_args_list],
+                             ["expect", "receipt", "abandon", "receipt"])
+            self.assertEqual(self.port(dict(item, id="replacement")), {"status": "unknown"})
+
     def test_terminal_commands_refused_before_reservation(self):
         h = self.install()
         self.start(0)
