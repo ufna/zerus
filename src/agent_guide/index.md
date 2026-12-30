@@ -14,6 +14,7 @@ Names use provider/project/tag. [@h] means optional @alias.
   hgs guide delegate          another model
   hgs guide stop              interrupt or stop
   hgs guide extension         author extensions
+  hgs guide providers         provider SDK
   hgs guide extension-runtime  boards and jobs
   hgs guide extension-wasm     offline metrics
   hgs guide extension-submit   submit a listing
@@ -22,7 +23,7 @@ Names use provider/project/tag. [@h] means optional @alias.
   hgs guide tasks             file, report or send a project task
   hgs guide team              your role on a team
   hgs guide team-lead         leading a team
-  hgs guide team-choices      ask the owner a design question
+  hgs guide team-choices      owner decisions
   hgs guide team-planning     edit the lead's phase plan
   hgs guide team-rework       rework and acceptance gates
 
