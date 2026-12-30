@@ -449,11 +449,21 @@ fn arrival_walk_does_not_finish_membership_or_rewind_an_updated_or_removed_launc
             "unverified",
             "wrong-key",
             "mismatch",
+            "git",
+            "activity",
+            "collision",
+            "retry",
+            "prefix-mismatch",
+            "short-prefix",
         ] {
             let fixture = Fixture::new(json!({"arrival_walk":case}));
             let _release = ReleaseFixtureGate(fixture.0.join("release-tail"));
             let (service, pump) = fixture.start(true);
-            let early = matches!(case, "added" | "updated" | "removed" | "mismatch");
+            let early = matches!(
+                case,
+                "added" | "updated" | "removed" | "mismatch" | "git" | "retry"
+                    | "prefix-mismatch" | "short-prefix"
+            );
             eventually("last page still blocked", || {
                 fixture.0.join("tail-started").exists()
                     && pump.row("", "row").is_some()
@@ -465,9 +475,16 @@ fn arrival_walk_does_not_finish_membership_or_rewind_an_updated_or_removed_launc
             assert_eq!(pump.row("", "run:launch").is_some(), early, "{case}");
             let partial = pump.take(Duration::ZERO);
             assert_eq!(partial.upserts.iter().any(|r| r.key == "run:launch"), early);
+            if matches!(case, "git" | "retry") {
+                assert_eq!(
+                    pump.row("", "run:launch").unwrap().git_metadata_state,
+                    "not_repo"
+                );
+                assert!(pump.row("", "run:a").is_none());
+            }
             fs::write(fixture.0.join("release-tail"), []).unwrap();
             eventually("ordered replay and finish", || pump.live("")).await;
-            if case == "mismatch" {
+            if matches!(case, "mismatch" | "prefix-mismatch" | "short-prefix") {
                 assert!(pump.row("", "restarted").is_some());
                 assert!(pump.row("", "run:launch").is_none());
                 service.join().await.unwrap();
@@ -485,7 +502,11 @@ fn arrival_walk_does_not_finish_membership_or_rewind_an_updated_or_removed_launc
                     assert!(pump.row("", "next").is_some());
                 }
             }
-            if case == "added" {
+            if case == "retry" {
+                assert!(pump.row("", "run:a").is_some());
+                assert!(pump.row("", "run:b").is_some());
+            }
+            if matches!(case, "added" | "git" | "retry") {
                 assert!(!final_batch.upserts.iter().any(|r| r.key == "run:launch"));
             }
             let calls = fixture.calls();
@@ -494,14 +515,14 @@ fn arrival_walk_does_not_finish_membership_or_rewind_an_updated_or_removed_launc
                     .iter()
                     .filter(|c| c["value"]["op"] == "catalog_page")
                     .count(),
-                3
+                if case == "retry" { 5 } else { 3 }
             );
             assert_eq!(
                 calls
                     .iter()
                     .filter(|c| c["value"]["op"] == "catalog_changes")
                     .count(),
-                2
+                if case == "retry" { 3 } else { 2 }
             );
             let closed: Vec<_> = calls
                 .iter()

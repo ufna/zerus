@@ -573,15 +573,24 @@ function useRows(strip: boolean) {
   const parts = createMemo(() => listParts());
   const measured = createMemo(() => measure(parts()));
   const dimensions = createMemo(measured, undefined, { equals: sameLayout });
-  const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], folderFilter(), search().trim()]));
+  const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], speedFilter(), folderFilter(), search().trim()]));
   const viewport = listViewport(dimensions);
   let restoreOffset: number | undefined;
-  let revealed: { key: string; top: number } | undefined;
+  let revealed: { key: string; top: number; loading: boolean } | undefined;
+  const loading = (key: string) => {
+    const row = catalog.rows[key];
+    return !!row && catalog.computers[row.computer]?.status === "reconnecting";
+  };
   function reveal(key: string, index: number) {
     viewport.scrollToIndex(index, { align: "auto" });
-    revealed = { key, top: viewport.offset() };
+    revealed = { key, top: viewport.offset(), loading: loading(key) };
   }
-  createEffect(on(selectedKey, key => { if (key !== revealed?.key) revealed = undefined; }));
+  createEffect(() => {
+    const key = selectedKey();
+    const pending = key && loading(key);
+    if (key !== revealed?.key) revealed = undefined;
+    else if (revealed && !pending) revealed.loading = false;
+  });
   // Capture from the old layout before changing the spacer.
   // WebKit can otherwise drop its anchor when an insert and removal share a batch.
   const layout = createMemo(on([dimensions, scope], ([next, scope], previous): ReturnType<typeof dimensions> => {
@@ -598,7 +607,7 @@ function useRows(strip: boolean) {
       // Only the explicit reveal owns an anchor. Any intervening scroll
       // or navigation gives control back to the ordinary visible neighbours.
       if (revealed && revealed.key === selectedKey() && revealed.top === el.scrollTop) {
-        restoreOffset = revealedTop(old, next, el.scrollTop, el.clientHeight, revealed.key);
+        restoreOffset = revealedTop(old, next, el.scrollTop, el.clientHeight, revealed.key, revealed.loading);
       }
       if (restoreOffset === undefined) {
         revealed = undefined;

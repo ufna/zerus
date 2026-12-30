@@ -73,6 +73,11 @@ class SessionStart(unittest.TestCase):
     def test_native_arrival_separates_walk_and_pull_without_requiring_a_journal(self):
         read = bench["native_arrival"]
         record = dict(pages=79, advanced=1120, baseline=1410, journal=1422, push=1425, pull=1450)
+        measured = read(dict(record, checks=2, prefix=3), 1000)
+        self.assertEqual((measured["checks"], measured["prefix"]), (2, 3))
+        for checks, prefix in [(0, 1), (3, 0), (1, 129), (True, 1), (1, None)]:
+            with self.assertRaises(RuntimeError):
+                read(dict(record, checks=checks, prefix=prefix), 1000)
         self.assertEqual(read(record, 1000), dict(pages=79, advanced=120, baseline=410, journal=422,
                                                  push=425, pull=450))
         self.assertEqual(read(dict(pages=1, push=1030, pull=1035), 1000),

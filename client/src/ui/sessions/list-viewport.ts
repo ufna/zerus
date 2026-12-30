@@ -17,8 +17,9 @@ function firstVisible(layout: ListLayout, top: number) {
 
 /** A page can fill a gap between the top neighbour and a just-revealed
  * card. Preserve the explicit reveal across inserts and a local rank
- * correction at the bottom of the list. Never follow a distant reorder. */
-export function revealedTop(old: ListLayout, next: ListLayout, top: number, height: number, key: string) {
+ * correction at the bottom of the list. A reveal during initial
+ * delivery can precede the final rank by several pages. */
+export function revealedTop(old: ListLayout, next: ListLayout, top: number, height: number, key: string, loading = false) {
   const before = old.get(key);
   if (before === undefined || old.start(before) < top || old.start(before + 1) > top + height) return;
   const after = next.get(key);
@@ -26,6 +27,9 @@ export function revealedTop(old: ListLayout, next: ListLayout, top: number, heig
   const shift = next.start(after) - old.start(before);
   if (shift === 0) return clamp(next, top, height);
   const growth = next.total - old.total;
+  // Only the explicit reveal on a still-filling list can follow a
+  // distant move. An ordinary reorder or a trim never qualifies.
+  if (loading && next.count > old.count && growth > 0) return clamp(next, top + shift, height);
   if (next.count > old.count && shift > 0 && shift <= growth) return top + shift;
   // Previously loaded neighbours can move from below the new session
   // to above it. In that case the shift exceeds the size of the page.

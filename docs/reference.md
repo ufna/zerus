@@ -12854,13 +12854,22 @@ before declaring the source current. See the
 [catalog window measurements](benchmarks/2026-12-18-catalog-windows.md).
 
 During the initial local walk, the first revision advance before the last
-page permits one independent change read. A single verified live upsert for
-a run not yet seen can reach the window immediately. The read never advances
-the baseline cursor or acknowledges a revision. The ordinary replay starts
-at the original cut and verifies that first change again before completing
-membership. Multiple changes, removals, stale pages and uncertain process
-identity stay on the ordinary path. See the
-[local launch measurements](benchmarks/2026-12-30-catalog-walk.md).
+page permits one independent change read. If an already listed run or a
+multi-row revision ends that page, a strictly newer revision permits one
+retry. At most one unseen live run can reach the window early. It must be
+the only upsert in the final revision of a complete, ordered page of run
+upserts. Earlier entries must have other keys and names, or describe the
+same run with only Git metadata availability changing. A removal, a stale
+or paged result or uncertain process identity leaves delivery to replay.
+
+Neither read advances the baseline cursor or acknowledges a revision. The
+ordinary replay starts at the original cut and verifies the entire retained
+prefix (at most 128 entries) before completing membership. A mismatch or
+short replay restarts the walk. While loading, a requested reveal follows
+the selected card across late rank corrections on growing pages until the
+user scrolls, changes selection or switches filters. See the
+[local launch measurements](benchmarks/2026-12-30-catalog-walk.md) and
+[journal and viewport checks](benchmarks/2026-12-30-launch-journal.md).
 
 On the existing watch stream, `{"op":"subscribe","topic":"catalog.meta","interval_ms":2000}`
 requests fast machine readings for 30 seconds. Overview renews every ten

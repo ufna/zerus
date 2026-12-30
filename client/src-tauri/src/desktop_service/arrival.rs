@@ -6,6 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Default, serde::Serialize)]
 struct Sample {
     pages: usize,
+    checks: usize,
+    prefix: usize,
     advanced: Option<u64>,
     baseline: Option<u64>,
     journal: Option<u64>,
@@ -57,6 +59,14 @@ pub(super) fn page(computer: &str, page: &CatalogPage) {
         if page.next_cursor.is_none() {
             s.baseline.get_or_insert_with(ms);
         }
+    }
+}
+
+pub(super) fn checked(prefix: usize) {
+    if let Some(p) = probe() {
+        let mut sample = p.sample.lock().unwrap();
+        sample.checks += 1;
+        sample.prefix = prefix;
     }
 }
 
