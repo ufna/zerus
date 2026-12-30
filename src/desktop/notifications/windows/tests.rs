@@ -352,6 +352,27 @@ fn unknown_withdrawal_keeps_original_mapping_until_a_real_close() {
 }
 #[test]
 fn original_actor_dispatch_settles_only_its_durable_attempt() {
+    // The CLI selects the user as creation owner before dispatch. Match
+    // that on elevated Windows without changing a parallel runner's token.
+    #[cfg(windows)]
+    {
+        const CHILD: &str = "ZERUS_TEST_NOTIFICATION_OWNER";
+        if std::env::var_os(CHILD).is_none() {
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+        zerus_windows_private::own_new_files().unwrap();
+    }
     let temp = tempfile::tempdir().unwrap();
     let scope = session();
     let location = Location {

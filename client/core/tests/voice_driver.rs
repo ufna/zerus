@@ -84,7 +84,17 @@ fn fake_hgs(folder: &Path) -> PathBuf {
         // The shared test launcher owns the Python child in a Windows job.
         std::fs::write(script, include_bytes!("support/fake_hgs_voice.py")).unwrap();
         let launcher = folder.join("hgs.exe");
-        std::fs::copy(env!("CARGO_BIN_EXE_fake-hgs-launcher"), &launcher).unwrap();
+        let built = Path::new(env!("CARGO_BIN_EXE_fake-hgs-launcher"));
+        // A Unix cross-build records a path with no Windows drive. Ship
+        // its matching test launcher beside the suite in the private job.
+        let source = if built.is_absolute() {
+            built.to_owned()
+        } else {
+            std::env::current_exe()
+                .unwrap()
+                .with_file_name(built.file_name().unwrap())
+        };
+        std::fs::copy(source, &launcher).unwrap();
         launcher
     }
 }

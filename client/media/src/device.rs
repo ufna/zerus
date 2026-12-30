@@ -2,7 +2,9 @@
 //! 16-bit when the device takes it, otherwise its preferred format) and
 //! its texts.
 use crate::{Failure, DENIED, NOT_OPENED, UNAVAILABLE, UNSUPPORTED};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(windows))]
+use cpal::traits::StreamTrait;
+use cpal::traits::{DeviceTrait, HostTrait};
 use zerus_client_core::voice::{InputFormat, SampleFormat, SAMPLE_RATE};
 
 /// A microphone the settings offer.
@@ -151,15 +153,34 @@ fn opening(error: &cpal::Error) -> (Failure, &'static str) {
     }
 }
 
+#[cfg(any(windows, test))]
+mod windows_input;
+
+#[cfg(windows)]
+pub(crate) use windows_input::open;
+
 /// Opens and starts the microphone with this ID (empty for the default).
 /// `bytes` gets each chunk as the device delivers it, `failed` a stream
 /// error.
+#[cfg(not(windows))]
 pub(crate) fn open(
+    id: &str,
+    bytes: impl FnMut(Vec<u8>) + Send + 'static,
+    failed: impl FnMut() + Send + 'static,
+) -> Result<(cpal::Stream, InputFormat), (Failure, &'static str)> {
+    let (stream, format) = prepare(id, bytes, failed, || Ok(()))?;
+    stream.play().map_err(|error| opening(&error))?;
+    Ok((stream, format))
+}
+
+fn prepare(
     id: &str,
     mut bytes: impl FnMut(Vec<u8>) + Send + 'static,
     mut failed: impl FnMut() + Send + 'static,
+    check: impl Fn() -> Result<(), (Failure, &'static str)>,
 ) -> Result<(cpal::Stream, InputFormat), (Failure, &'static str)> {
     let (device, (config, raw)) = select_input(id)?;
+    check()?;
     let format = InputFormat {
         sample_rate: config.sample_rate,
         channels: config.channels,
@@ -174,7 +195,6 @@ pub(crate) fn open(
             None,
         )
         .map_err(|error| opening(&error))?;
-    stream.play().map_err(|error| opening(&error))?;
     Ok((stream, format))
 }
 

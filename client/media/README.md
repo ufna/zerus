@@ -18,6 +18,27 @@ fps in MP4, the camera format closest to 640x480 at 15 fps or more, a stop at
 of at most 8 KiB. The microphone feeds both the AAC track and the PCM the
 speech computer transcribes, so nothing is decoded afterwards.
 
+## Windows microphone startup
+
+Voice and round video share one WASAPI input worker. The eight-second
+startup budget covers format lookup, opening the stream and receiving the
+first audio buffer. A queued start command alone cannot put the composer
+in Recording. Cancellation or timeout closes the callback gate. The worker
+checks the request again before building and starting a stream.
+
+On stop, the recorder waits up to one second for device release. If a
+driver call stalls, another attempt reports that the device is busy until
+the original worker exits. The caller can still use the composer. Zerus
+never restarts Windows Audio or force-stops a driver thread.
+
+The device tests simulate stalls without using a microphone. On Windows,
+run the following from the repository root to include the synthetic Media
+Foundation encoder and decoder test.
+
+```sh
+cargo test --locked --manifest-path client/media/Cargo.toml --features video --lib -- --include-ignored
+```
+
 ## Deviations from Qt
 
 - **Windows AAC is 96 kbit/s, not 64.** Media Foundation's AAC encoder accepts
