@@ -111,11 +111,120 @@ class FoundryTests(unittest.TestCase):
         self.assertEqual(foundry.groups(self.path, {}), {"groups": []})
         self.assertIsNone(self.step()["pending"])
         before = self.path.read_bytes()
-        self.assertEqual(foundry.groups(self.path, {}), {"groups": [{
+        self.assertEqual(foundry.groups(self.path, {}), {"memberTabs": 1, "groups": [{
             "id": "main", "label": "Foundry batch",
             "members": [{"handle": f"{1:032x}", "label": "Lead", "primary": True}],
         }]})
         self.assertEqual(self.path.read_bytes(), before)
+
+    def member(self, role):
+        crew, = foundry.groups(self.path, {})["groups"]
+        member, = [item for item in crew["members"] if item["label"] == role]
+        return {"surface": "tab", "selection": uuid.uuid4().hex, "member": member["handle"]}
+
+    def start_crew(self):
+        self.begin()
+        for _ in range(10):
+            if self.step()["pending"] == "seed":
+                return
+        self.fail("Crew did not start")
+
+    def test_member_edit_changes_execution_and_review_across_replacement(self):
+        self.start_crew()
+        lead, worker, original, reviewer = map(self.member, ("Lead", "Worker A", "Worker B", "Reviewer"))
+        first = foundry.view(self.path, worker)
+        self.assertEqual(first["title"], "Foundry / Worker A")
+        self.assertEqual([r["label"] for r in first["rows"]][1:], ["Job 1", "Job 3", "Job 5", "Job 7"])
+        self.assertEqual(first["rows"][2]["value"], "+3  Queued")
+        self.assertEqual(foundry.view(self.path, original)["rows"][1]["label"], "Job 2")
+        self.assertEqual(foundry.view(self.path, lead)["rows"][-1]["value"], "Verify 171 pieces")
+        self.assertEqual(foundry.view(self.path, reviewer)["actions"], [])
+        self.assertNotIn(worker["member"], json.dumps(first))
+        change = first["actions"][0]
+        self.assertEqual(change["id"], "add-3." + worker["selection"])
+        edit = self.event(change["id"], worker, value="8")
+        self.assertEqual(foundry.command(self.path, edit), {"status": "applied"})
+        self.assertEqual(foundry.command(self.path, edit), {"status": "applied"})
+        self.assertEqual(foundry.outcome(self.path, edit), {"status": "applied"})
+        self.assertEqual(foundry.command(self.path, dict(edit, member=original["member"]))["status"], "refused")
+        self.assertEqual(foundry.command(self.path, dict(edit, request=uuid.uuid4().hex))["status"], "stale")
+        self.assertEqual(foundry.view(self.path, worker)["rows"][2]["value"], "+8  Queued")
+        self.assertEqual(foundry.view(self.path, reviewer)["rows"][3]["value"], "+8  Worker A  Queued")
+        self.assertEqual(foundry.view(self.path, lead)["rows"][-1]["value"], "Verify 176 pieces")
+        self.assertIn("+8", foundry.view(self.path, PAGE)["rows"][4]["value"])
+
+        gate = self.until("build")
+        self.assertIn("Calculate 33 + 8.", self.port.requests["make-3-1"]["text"])
+        self.assertIn("Check 33 + 8 = 41.", self.port.requests["review-3-1"]["text"])
+        self.assertEqual(foundry.view(self.path, worker)["actions"], [])
+        foundry.notify(self.path, {"request": uuid.uuid4().hex, "value": gate["ticket"] + " " + "e" * 64})
+        self.assertEqual(self.step()["pending"], "start-worker-c")
+        self.assertIsNone(self.step()["pending"])
+        self.assertEqual(self.step()["pending"], "make-16-1")
+        replacement = self.member("Worker C")
+        self.assertEqual(foundry.view(self.path, original)["rows"], [])
+        next_edit = self.event("add-18." + replacement["selection"], replacement, value="4")
+        self.assertEqual(foundry.command(self.path, dict(next_edit, member=original["member"],
+                                                       request=uuid.uuid4().hex))["status"], "refused")
+        self.assertEqual(foundry.command(self.path, next_edit)["status"], "applied")
+        self.assertEqual(foundry.view(self.path, replacement)["rows"][1]["value"], "+7  Current")
+        self.assertEqual(foundry.view(self.path, replacement)["rows"][2]["value"], "+4  Queued")
+        done = self.until("done")
+        self.assertEqual((done["total"], done["returns"], done["effects"]), (171, 1, 69))
+        self.assertIn(" + 4.", self.port.requests["make-18-1"]["text"])
+        self.assertEqual(foundry.view(self.path, lead)["rows"][-1]["value"], "Confirmed 171 pieces")
+        self.assertEqual(foundry.view(self.path, replacement)["actions"], [])
+
+    def test_member_commands_only_edit_offered_future_jobs(self):
+        self.start_crew()
+        worker = self.member("Worker A")
+        selection = worker["selection"]
+        ordinary = {"surface": "tab", "selection": selection}
+        original = foundry.view(self.path, worker)
+        action = "add-3." + selection
+        for role in ("Lead", "Reviewer", "Worker B"):
+            context = dict(self.member(role), selection=selection)
+            self.assertEqual(foundry.command(self.path, self.event(action, context, value="8"))["status"], "refused")
+        for context in (ordinary, PAGE, dict(worker, surface="page", selection=None),
+                        dict(worker, member="f" * 32), dict(worker, member=None),
+                        dict(worker, selection=uuid.uuid4().hex), dict(worker, selection="bad")):
+            with self.subTest(context=context):
+                self.assertEqual(foundry.command(self.path, self.event(action, context, value="8"))["status"], "refused")
+        for bad in ("edit", "begin", "next." + selection, "add-1." + selection,
+                    "add-2." + selection, "add-9." + selection):
+            self.assertEqual(foundry.command(self.path, self.event(bad, worker, value="8"))["status"], "refused")
+        for value in (None, 8, "", " ", "0", "3", "10", "3 8", "٨", "8\n"):
+            self.assertEqual(foundry.command(self.path, self.event(action, worker, value=value))["status"], "refused")
+        self.assertEqual(foundry.view(self.path, worker), original)
+
+        # A queued addition becomes immutable before its first submission and
+        # stays so while waiting for the result, under review and after approval.
+        early = self.event(action, worker, value="8")
+        for _ in range(20):
+            if self.step()["pending"] == "make-3-1":
+                break
+        self.assertIn("make-3-1", self.port.requests)
+        self.assertEqual(foundry.command(self.path, early)["status"], "stale")
+        self.assertEqual(foundry.command(self.path, self.event(action, worker, value="8"))["status"], "refused")
+        for pending in (None, "review-3-1", None):
+            self.assertEqual(self.step()["pending"], pending)
+            self.assertEqual(foundry.command(self.path, self.event(action, worker, value="8"))["status"], "refused")
+        self.assertEqual(self.port.receipts["review-3-1"]["result"], 1)
+
+    def test_returned_job_stays_locked_during_correction(self):
+        self.begin()
+        gate = self.until("build")
+        foundry.notify(self.path, {"request": uuid.uuid4().hex, "value": gate["ticket"] + " " + "e" * 64})
+        for _ in range(25):
+            if self.step()["pending"] == "review-20-1":
+                break
+        self.assertEqual(self.step()["returns"], 1)
+        worker = self.member("Worker C")
+        action = "add-20." + worker["selection"]
+        self.assertIn("Returned", foundry.view(self.path, worker)["rows"][1]["value"])
+        self.assertEqual(foundry.command(self.path, self.event(action, worker, value="7"))["status"], "refused")
+        self.assertEqual(self.step()["pending"], "make-20-2")
+        self.assertEqual(foundry.command(self.path, self.event(action, worker, value="7"))["status"], "refused")
 
     def test_edit_page_binding_and_recovery(self):
         self.assertEqual(self.step()["status"], "draft")

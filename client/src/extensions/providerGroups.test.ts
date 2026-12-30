@@ -11,6 +11,19 @@ const snapshot = { generation: uuid(5), groups: [group] };
 const withGroups = (...groups: unknown[]) => ({ ...snapshot, groups });
 const withMembers = (...members: unknown[]) => withGroups({ ...group, members });
 
+it("accepts only distinct, explicitly typed member selections within a provider", () => {
+  const selection = "member." + "a".repeat(32);
+  const chosen = { ...member, selection };
+  const other = { ...member, machine: uuid(6), primary: false };
+  const mixed = withMembers(chosen, other);
+  expect(parseProviderGroups(mixed)).toEqual(mixed);
+  for (const bad of [null, undefined, "", 42, "a".repeat(32), selection.slice(1), selection + "0", selection + "\n",
+    selection.replace(".", "/"), selection.toUpperCase(), "member." + "A".repeat(32)])
+    expect(parseProviderGroups(withMembers({ ...member, selection: bad }))).toBeUndefined();
+  expect(parseProviderGroups(withGroups({ ...group, members: [chosen] },
+    { ...group, id: "another", members: [{ ...other, selection }] }))).toBeUndefined();
+});
+
 it("preserves guest order, permits no primary and bounds the complete projection", () => {
   const label = "🌟".repeat(64);
   const groups = Array.from({ length: 16 }, (_, i) => ({

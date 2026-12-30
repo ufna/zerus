@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 API = {"view": 1, "command": 1, "outcome": 1, "notify": 1, "migrate": 1, "groups": 1}
 HANDLE = re.compile("[0-9a-f]{32}")
 PAGE = 10
+MEMBER_JOBS = 4
 CREW = (("lead", 0), ("worker-a", 0), ("worker-b", 1), ("reviewer", 1))
 LEAD_START = "start-1"
 RELIEF = ("worker-c", 1)
@@ -121,27 +122,85 @@ def _job_label(job):
     return f"{prefix} {last['value']}"
 
 
+def _roster(sessions):
+    # Keep B's receipt for recovery, but give C the same place in the crew.
+    for role, _ in CREW:
+        if role == "worker-b" and RELIEF[0] in sessions:
+            role = RELIEF[0]
+        if role in sessions:
+            yield role, sessions[role]
+
+
+def _role_label(role):
+    return role.replace("-", " ").title()
+
+
 def groups(path, event):
     if not path.is_file():
         return {"groups": []}
     with _read_only(path) as db:
         sessions = _load(db)["sessions"]
-    # Keep B's receipt for recovery, but give C the same place in the crew.
-    relief = RELIEF[0]
-    members = []
-    for role, _ in CREW:
-        if role == "worker-b" and relief in sessions:
-            role = relief
-        if role in sessions:
-            members.append({"handle": sessions[role], "label": role.replace("-", " ").title(),
-                            "primary": role == "lead"})
+    members = [{"handle": handle, "label": _role_label(role), "primary": role == "lead"}
+               for role, handle in _roster(sessions)]
     group = {"id": "main", "label": "Foundry batch", "members": members}
-    return {"groups": [group] if members else []}
+    return {"groups": [group], "memberTabs": 1} if members else {"groups": []}
+
+
+def _member_plan(plan, event):
+    # The operator supplies the member. A UI selection alone never identifies one.
+    selection, member = event.get("selection"), event.get("member")
+    if event.get("surface") != "tab" or not _handle(selection) or not _handle(member):
+        return None, [], {}
+    roles = [role for role, handle in _roster(plan["sessions"]) if handle == member]
+    if len(roles) != 1:
+        return None, [], {}
+    role = roles[0]
+    assigned = [n for n in range(1, len(plan["jobs"]) + 1)
+                if role == "reviewer" or _worker(n) == role]
+    # Follow the next assignment, keeping the last window at the end.
+    completed = plan["completed"]
+    start = min(sum(n <= completed for n in assigned), max(0, len(assigned) - MEMBER_JOBS))
+    visible = assigned[start:start + MEMBER_JOBS]
+    offers = {}
+    for n in visible:
+        if (plan["status"] == "active" and _worker(n) == role and n > completed + 1
+                and not plan["jobs"][n - 1]["attempts"]
+                and not any(e["request"]["id"].startswith((f"make-{n}-", f"review-{n}-"))
+                            for e in plan["effects"])):
+            offers[f"add-{n}.{selection}"] = n
+    return role, visible, offers
+
+
+def _member_view(plan, event):
+    role, visible, offers = _member_plan(plan, event)
+    if not role:
+        return {"title": "Foundry / Member unavailable", "revision": plan["revision"],
+                "rows": [], "actions": []}
+    rows = [{"label": "Batch", "value": f"{plan['status']}  {plan['completed']}/30"}]
+    if role == "lead":
+        target = 24 + sum(job["add"] for job in plan["jobs"])
+        rows.append({"label": "Opening count", "value": "Count 6 trays of 4" if plan["total"] is None
+                     else "Confirmed 24 pieces"})
+        final = "Confirmed" if plan["status"] == "done" else "Verify"
+        rows.append({"label": "Final check", "value": f"{final} {target} pieces"})
+    for n in visible:
+        job = plan["jobs"][n - 1]
+        state = _job_label(job)
+        if n == plan["completed"] + 1 and not job["attempts"]:
+            state = "Current"
+        owner = _role_label(_worker(n)) + "  " if role == "reviewer" else ""
+        rows.append({"label": f"Job {n}", "value": f"+{job['add']}  {owner}{state}"})
+    actions = [{"id": key, "label": f"Change job {n}", "input": f"New addition for job {n} (1–9)"}
+               for key, n in offers.items()]
+    return {"title": "Foundry / " + _role_label(role), "revision": plan["revision"],
+            "rows": rows, "actions": actions}
 
 
 def view(path, event):
     with _store(path) as db:
         plan = _load(db)
+    if "member" in event:
+        return _member_view(plan, event)
     start = plan["page"] * PAGE
     rows = [{"label": "Batch", "value": f"{plan['status']}  {plan['completed']}/30"}]
     if "reason" in plan:
@@ -165,6 +224,17 @@ def _change(plan, event):
     if event["revision"] != plan["revision"]:
         return "stale"
     action = event["id"]
+    if "member" in event:
+        _, _, offers = _member_plan(plan, event)
+        value = event.get("value")
+        if (not isinstance(action, str) or action not in offers
+                or not isinstance(value, str) or not re.fullmatch("[1-9]", value)):
+            return "refused"
+        job = plan["jobs"][offers[action] - 1]
+        if job["add"] == int(value):
+            return "refused"
+        job["add"] = int(value)
+        return "applied"
     if action not in {a["id"] for a in _actions(plan, event)}:
         return "refused"
     if action == "edit":

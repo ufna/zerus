@@ -2,7 +2,7 @@ import { speedMatches } from "./speed";
 import { terminalHidden, terminalVisibility } from "../../store/discovered";
 import { countBlocks, countRow, stableBlocks } from "../../store/countBlocks";
 import { appendFlatCards, addHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
-import { sessionMembership } from "../../extensions/sessionGroups";
+import { trackSessionMembership } from "../../extensions/sessionGroups";
 import { groupProjects } from "./session-groups";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { mapArray, createMemo, createSignal, untrack } from "solid-js";
@@ -284,7 +284,7 @@ function blockVisibility(blocks: () => Session[][], visible: (s: Session) => boo
 }
 
 // Membership depends on the roster and session identities, never on a search keystroke.
-const memberships = createMemo(() => sessionMembership(orderedRows, s => machineCards[s.computer]?.machine_id));
+const memberships = trackSessionMembership(orderedRows, s => machineCards[s.computer]?.machine_id);
 
 /** The live list's inputs: the filters, grouping and row state the list reads. */
 function listScope(byProject = false) {

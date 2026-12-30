@@ -13,6 +13,9 @@ else:
     from lab import opaque, valid_id
 
 
+MEMBER_PREFIX = "member."
+
+
 def _check(value):
     if not value:
         raise ProtocolError("invalid view protocol")
@@ -75,11 +78,12 @@ def _token(key):
 class Views:
     """One serialized gateway. Retain 64 offers and 256 command receipts."""
 
-    def __init__(self, sdk, project, providers):
+    def __init__(self, sdk, project, providers, *, resolve_member=None):
         _check(1 <= len(providers) <= 4 and len(set(providers)) == len(providers))
         for name in providers:
             _check(len(name) <= 64 and re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+", name))
         self.sdk, self.project, self.names = sdk, project, tuple(providers)
+        self.resolve_member = resolve_member
         self.db = sdk.host.db
         self.db.execute("""CREATE TABLE IF NOT EXISTS view_tickets(
             token TEXT PRIMARY KEY, activation TEXT, surface TEXT, selection TEXT,
@@ -103,6 +107,15 @@ class Views:
             return token
         return None
 
+    def _retire(self, key):
+        # A changed view, missing member or outcome lookup before admission
+        # retires the exact offer even if the earlier state returns.
+        with self.db:
+            changed = self.db.execute("UPDATE view_tickets SET status='stale' "
+                                      "WHERE token=? AND status IS NULL", (key,))
+            self._prune()
+        return {"status": "stale" if changed.rowcount else "unknown"}
+
     def request(self, req):
         _check(type(req) is dict)
         if req == {"op": "list"}:
@@ -115,13 +128,29 @@ class Views:
         _check(base <= set(req) and req["provider"] in self.names)
         activation = self._active(req["provider"])
         surface, selection = req["surface"], req["selection"]
+        member = isinstance(selection, str) and selection.startswith(MEMBER_PREFIX)
+        guest_selection = selection.removeprefix(MEMBER_PREFIX) if member else selection
         if surface == "tab":
-            _token(selection)
+            _check(not member or self.resolve_member is not None)
+            _token(guest_selection)
         else:
             _check(surface == "page" and selection is None)
-        context = {"surface": surface, "selection": selection}
+
+        def guest_context():
+            # Keep the original selection on the ticket, including for
+            # outcome recovery after the member has left the projection.
+            if not member:
+                return {"surface": surface, "selection": selection}
+            handle = self.resolve_member(selection)
+            if handle is None:
+                return None
+            _token(handle)
+            return {"surface": surface, "selection": guest_selection, "member": handle}
+
         if req["op"] == "view":
             _check(activation and set(req) == base)
+            context = guest_context()
+            _check(context)
             view = self.sdk.invoke(activation, "view", context)
             digest = validate(view)
             token = opaque()
@@ -148,13 +177,7 @@ class Views:
             if not ticket:
                 return {"status": "unknown"}
             if ticket["status"] is None:
-                # Outcome raced or preceded admission. Retire this exact offer so
-                # no delayed command can run after we return a definitive answer.
-                with self.db:
-                    changed = self.db.execute("UPDATE view_tickets SET status='stale' "
-                                              "WHERE token=? AND status IS NULL", (key,))
-                    self._prune()
-                return {"status": "stale" if changed.rowcount else "unknown"}
+                return self._retire(key)
             if ticket["status"] != "unknown":
                 return {"status": ticket["status"]}
             report = self.sdk.invoke(activation, "outcome", {"request": key})
@@ -165,17 +188,25 @@ class Views:
             return self._finish(key, report)
         fields = base | {"token", "id"}
         _check(req["op"] == "command" and set(req) in (fields, fields | {"value"}))
-        if not ticket or ticket["status"] or ticket["expires"] <= time.time() or self._pending(activation):
+        if not ticket or ticket["status"]:
             return {"status": "stale"}
+        if ticket["expires"] <= time.time() or self._pending(activation):
+            return self._retire(key)
+        context = guest_context()
+        if context is None:
+            return self._retire(key)
         view = self.sdk.invoke(activation, "view", context)
         if validate(view) != ticket["digest"]:
-            return {"status": "stale"}
+            return self._retire(key)
         item = next((a for a in view["actions"] if a["id"] == req["id"]), None)
         _check(item and ("input" in item) == ("value" in req))
         event = dict(context, revision=view["revision"], request=key, id=item["id"])
         if "value" in req:
             _text(req["value"])
             event["value"] = req["value"]
+        # A view callback may itself have changed the provider's checkpoint.
+        if member and guest_context() != context:
+            return self._retire(key)
         with self.db:
             # Never grant a second execution, even after losing the first response.
             self.db.execute("BEGIN IMMEDIATE")

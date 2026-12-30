@@ -4,12 +4,10 @@ use serde_json::{json, Value};
 
 const FAILED: &str = "provider unavailable";
 
-fn hex(value: &Value) -> bool {
-    value.as_str().is_some_and(|s| {
-        s.len() == 32
-            && s.bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    })
+fn hex(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 fn valid(request: &Value) -> bool {
@@ -40,7 +38,9 @@ fn valid(request: &Value) -> bool {
     if !fields.contains_key("selection")
         || !match request["surface"].as_str() {
             Some("page") => request["selection"].is_null(),
-            Some("tab") => hex(&request["selection"]),
+            Some("tab") => request["selection"]
+                .as_str()
+                .is_some_and(|s| hex(s.strip_prefix("member.").unwrap_or(s))),
             _ => false,
         }
     {
@@ -48,9 +48,9 @@ fn valid(request: &Value) -> bool {
     }
     match op {
         "view" => fields.len() == 4,
-        "outcome" => fields.len() == 5 && hex(&request["token"]),
+        "outcome" => fields.len() == 5 && request["token"].as_str().is_some_and(hex),
         "command" => {
-            hex(&request["token"])
+            request["token"].as_str().is_some_and(hex)
                 && request["id"]
                     .as_str()
                     .is_some_and(|s| id(&s.replace('.', "-")))
@@ -126,11 +126,22 @@ mod local {
 
     pub(super) async fn call(path: PathBuf, request: Value) -> Result<Value, &'static str> {
         let _slot = SLOTS.try_acquire().map_err(|_| FAILED)?;
+        // A member command has two additional read-only roster checks.
+        // Allow five seconds per callback plus two for the exchange.
+        let timeout = if request["op"] == "command"
+            && request["selection"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("member."))
+        {
+            22
+        } else {
+            12
+        };
         let data = serde_json::to_vec(&request).map_err(|_| FAILED)?;
         if data.len() > 4096 {
             return Err(FAILED);
         }
-        tokio::time::timeout(Duration::from_secs(12), exchange(path, data))
+        tokio::time::timeout(Duration::from_secs(timeout), exchange(path, data))
             .await
             .map_err(|_| FAILED)?
             .map_err(|_| FAILED)
@@ -203,6 +214,37 @@ fn accepts_only_bounded_display_requests() {
     assert!(valid(
         &json!({"op":"view","provider":"org.item","surface":"page","selection":null})
     ));
+}
+
+#[test]
+fn member_selections_are_only_for_tabs() {
+    let selection = format!("member.{}", "a".repeat(32));
+    let mut tab = json!({"op":"view","provider":"org.item","surface":"tab","selection":selection});
+    assert!(valid(&tab));
+    for bad in [
+        "member.".into(),
+        format!("member.{selection}"),
+        format!("{selection}0"),
+        selection.to_uppercase(),
+        "member.00000000-0000-0000-0000-000000000001".into(),
+    ] {
+        tab["selection"] = json!(bad);
+        assert!(!valid(&tab));
+    }
+    tab["selection"] = json!(selection);
+    tab["surface"] = json!("page");
+    assert!(!valid(&tab));
+    tab["surface"] = json!("tab");
+    tab["op"] = json!("outcome");
+    tab["token"] = json!(selection);
+    assert!(!valid(&tab));
+    tab["token"] = json!("0".repeat(32));
+    assert!(valid(&tab));
+    tab["op"] = json!("command");
+    tab["id"] = json!("edit");
+    assert!(valid(&tab));
+    tab["member"] = json!("1".repeat(32));
+    assert!(!valid(&tab));
 }
 
 #[test]

@@ -13,11 +13,15 @@ function opaque(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 }
 
+export function memberSelection(value: unknown): value is string {
+  return typeof value === "string" && /^member\.[0-9a-f]{32}$/.test(value);
+}
+
 function validUnresolved(value: unknown): value is Unresolved {
   return !!value && typeof value === "object" && Object.keys(value).length === 3 &&
     "token" in value && opaque(value.token) && "surface" in value && "selection" in value &&
     ((value.surface === "page" && value.selection === null) ||
-     (value.surface === "tab" && opaque(value.selection)));
+     (value.surface === "tab" && (opaque(value.selection) || memberSelection(value.selection))));
 }
 
 export async function readView(binding: Binding): Promise<Snapshot | undefined> {

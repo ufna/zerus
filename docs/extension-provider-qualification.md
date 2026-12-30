@@ -163,7 +163,10 @@ CLI to create and check an existing project task.
 
 [Foundry](../examples/foundry/README.md) runs alongside Tide. Each
 installation uses the local ID `start-1`. Require distinct native UUIDs.
-Exercise a plan edit while an older tab is open. Stage a second approved
+Exercise a plan edit while an older tab is open. From Worker A's
+member tab change job 3 to +8. Reject the same offer for the reviewer
+and reject replay. The edit alone must leave the effect journal intact.
+Stage a second approved
 digest and schema with the first send pending. Restart the operator, drain
 the original request, then roll back after job 15. Use the
 [trusted build fixture](../examples/provider-build/README.md) outside the
@@ -171,8 +174,11 @@ worker. Bind the verified receipt to the active generation and program
 digest, retain the evidence privately and send only its digest and the
 module's nonce via the [operator](provider-sessions.md#display-and-trusted-input).
 A changed artifact, mismatched request or stale checkout cannot open the
-gate. Expect a planned handover, a deliberate wrong calculation and a
-correction. Test unexpected loss of a worker separately.
+gate. At the planned handover replace Worker B with Worker C and change
+job 18 to +4 from the new member tab. Check the returned values of jobs
+3, 17 and 18 (41, 116 and 120). These two edits cancel out in the final
+sum of 171. Expect a deliberate wrong calculation and a correction.
+Test unexpected loss of a worker separately.
 
 The operator fault tests use real process termination with synthetic
 owners and worker effects. A separate disposable link test runs with

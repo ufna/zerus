@@ -19,8 +19,8 @@ needs no Zerus installation, accounts or network.
 2. On the [SDK page](../../docs/provider-sdk.md), use **Change addition**
    (`edit`) with `1 7` to change the first job from +1 to +7. Try another
    edit at the old revision with a new request ID to see `stale`. Refresh
-   the page and choose **Start batch** (`begin`). The page and tab share a
-   cursor for ten jobs at a time.
+   the page and choose **Start batch** (`begin`). The page and ordinary
+   tabs share a cursor for ten jobs at a time.
 3. Drive the operator's step and pump while the report says `active`.
    After 15 accepted jobs, `build` pauses all work and supplies a ticket.
    Worker B has finished its last assignment. The operator owns session
@@ -46,6 +46,31 @@ The [session operator](../../docs/provider-sessions.md) resolves these handles
 to launch identities. Foundry and [Tide](../../scripts/extensions/provider_lab/tide.py)
 both use the local group ID `main`. Tide lists its West and East probes as
 peers with no primary. Each program chooses its own labels and member order.
+
+## Edit a worker's plan
+
+Once Foundry has a confirmed member, its group response includes
+`"memberTabs": 1`. Open a member's group strip in Sessions. Foundry uses
+the operator's confirmed `member` handle to show that session's assignments.
+The lead sees the opening count and planned final check. The reviewer
+sees jobs with their assigned workers. Each worker sees up to four of
+their own jobs. This window follows the next assignment and keeps the last
+four jobs at the end. Refresh after stepping the operator.
+
+For a reproducible edit, pause the step loop while `seed` is pending.
+Open **Worker A**, enter `8` for **Change job 3**, then submit. The row
+changes from +3 to +8. Resume stepping. The worker calculates 33 + 8
+and the reviewer checks 41. This raises the final count from 171 to 176.
+To restore 171, pause again at `make-16-1` after replacement. Open
+**Worker C** and enter `4` for **Change job 18** to replace +9 with +4.
+Both edits keep the original 69 effects.
+
+An action accepts one digit from 1 to 9. Foundry rechecks the revision,
+tab selection, current roster, assignment and visible jobs in the same
+transaction as the edit. It allows changes only during an active batch.
+The current job is locked through review and correction. Previous jobs
+and jobs with recorded requests or attempts are also locked. A selection
+alone never grants a worker edit. A stale offer requires a fresh view.
 
 ## Recovery
 

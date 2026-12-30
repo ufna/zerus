@@ -146,11 +146,16 @@ def respond(connection, service):
 
 
 def connect(path, request):
+    # Match the desktop. A member command checks the roster twice in
+    # addition to rendering and running the offered command.
+    member = (isinstance(request, dict) and request.get("op") == "command"
+              and str(request.get("selection")).startswith(views.MEMBER_PREFIX))
+    timeout = (4 if member else 2) * channel.SECONDS + 2
     with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(12)
+        client.settimeout(timeout)
         client.connect(str(path))
         channel._send(client, request)
-        return channel._receive(client, time.monotonic() + 12, channel.VIEW_BYTES)
+        return channel._receive(client, time.monotonic() + timeout, channel.VIEW_BYTES)
 
 
 def main():

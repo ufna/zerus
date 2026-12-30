@@ -64,18 +64,25 @@ for the methods provided. Each receives `(path, event)` without a call port.
   Substitute your actual handles. Return up to 16 nonempty groups with
   unique IDs matching `[a-z0-9.-]{1,64}`. Use each 32-character lowercase
   hexadecimal handle at most once across at most 64 total members. Labels
-  are trimmed printable text of 1–64 Unicode code points. All fields are
-  required, extra fields are rejected. The member order is yours. One
+  are trimmed printable text of 1–64 Unicode code points. All fields shown
+  are required. The member order is yours. One
   optional primary per group can collect peers. Set every `primary` to
   `false` for peers without hierarchy. Never send a machine name, session
   name, path or route. An invalid report drops the entire projection.
+  The only optional field in the report is `"memberTabs":1` alongside
+  `"groups"`. Include it to open a member's view from their session card.
   The display simulator has no confirmed session launches and returns
   `unsupported`. See [Foundry](../examples/foundry/foundry.py) and
   [Tide](../scripts/extensions/provider_lab/tide.py) for working examples.
 * `view` receives `{"surface":"page","selection":null}` or
-  `{"surface":"tab","selection":"..."}`. The latter is a temporary
-  opaque 32-hex UI selection, with no authority. Return a stable object
-  under 64 KiB with only these fields.
+  `{"surface":"tab","selection":"..."}`. A tab selection is an opaque
+  32-hex display identifier. Never use it to identify a session.
+  When the person opens an opted-in member from its card, both `view`
+  and `command` also receive `"member"` with your own confirmed start
+  handle. Look it up in your current roster. A generic tab can still open
+  without that field. Keep member edits unavailable there. Older operators
+  reject a report with `memberTabs`, so omit it when targeting those builds.
+  Return a stable object under 64 KiB with only these fields.
 
 ```json
 {"revision":1,"title":"Delivery","rows":[{"label":"Batch","value":"1"}],

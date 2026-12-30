@@ -4,19 +4,28 @@ import type { SessionGroupMember } from "../ui/sessions/session-groups";
 import { trackProviderGroups, type ProviderGroupMember, type ProviderGroups } from "./providerGroups";
 
 type Snapshots = ReadonlyMap<string, ProviderGroups>;
-type Claim = { provider: string; member: ProviderGroupMember; display: SessionGroupMember };
-type Focus = { key: string; computer: Session["computer"]; provider: string; member: ProviderGroupMember };
+type Claim = { provider: string; member: ProviderGroupMember; display: Display };
+type Focus = {
+  key: string;
+  computer: Session["computer"];
+  provider: string;
+  member: ProviderGroupMember;
+  current: () => boolean;
+};
+// Local to the provider extension. Session cards only need the ordinary
+// presentation and destination, never the operator's tab selection.
+const target = Symbol("provider group target");
+type Display = SessionGroupMember & { [target]?: string };
 const empty: Snapshots = new Map();
 const [snapshots, publish] = createSignal(empty);
 const [focus, setFocus] = createSignal<Focus>();
 
 export function mountProviderGroups(ids: () => readonly string[]) {
   const groups = trackProviderGroups(ids);
+  createEffect(() => publish(groups()));
   createEffect(() => {
-    const next = groups();
-    publish(next);
-    setFocus(previous => previous && next.get(previous.provider)?.groups.some(group => group.members.includes(previous.member))
-      ? previous : undefined);
+    const active = focus();
+    if (active && !active.current()) setFocus(undefined);
   });
   onCleanup(() => { publish(empty); setFocus(undefined); });
 }
@@ -27,18 +36,22 @@ export function focusedProvider(row?: Session) {
   const claim = focus();
   if (claim && row?.key === claim.key && row.computer === claim.computer && row.launchId === claim.member.launch
       && row.runId === claim.member.run
-      && row.conversationId === claim.member.conversation)
-    return claim.provider;
+      && row.conversationId === claim.member.conversation && claim.current())
+    return claim;
 }
 
 function strip(provider: string, label: string, role: string, open: () => void) {
+  // The card's callback follows its current group. A retired strip must not
+  // activate a replacement binding through that callback.
+  let mounted = true;
+  onCleanup(() => { mounted = false; });
   return <button type="button" class="sc-team-strip" data-provider-group
     title={provider + "\n" + label + "\n" + role}
-    on:click={e => { e.stopPropagation(); open(); }} on:dblclick={e => e.stopPropagation()}
+    on:click={e => { e.stopPropagation(); if (mounted) open(); }} on:dblclick={e => e.stopPropagation()}
     on:keydown={e => {
       if (e.key !== "Enter" && e.key !== " ") return;
       e.preventDefault(); e.stopPropagation();
-      if (!e.repeat) open();
+      if (mounted && !e.repeat) open();
     }}>
     <bdi>{role}</bdi><bdi class="group-label">{label}</bdi><span class="grow" /><bdi>{provider}</bdi>
   </button>;
@@ -47,7 +60,8 @@ function strip(provider: string, label: string, role: string, open: () => void) 
 /** Join only confirmed bindings. The temporary maps scale with the bounded
  * provider projections, not the size of the fleet. No catalog data leaves JS. */
 export function addProviderGroups(index: Map<string, SessionGroupMember>, rows: () => readonly Session[],
-                                  machineOf: (s: Session) => string | undefined, sources = snapshots()) {
+                                  machineOf: (s: Session) => string | undefined, sources = snapshots(),
+                                  lookup?: (key: string) => Display | undefined) {
   const claims = new Map<string, Claim | null>();
   for (const [provider, snapshot] of sources) {
     for (const group of snapshot.groups) {
@@ -73,9 +87,15 @@ export function addProviderGroups(index: Map<string, SessionGroupMember>, rows: 
   for (const [{ member, display, provider }, row] of matches) {
     if (row && !index.has(row.key) && row.runId === member.run && row.conversationId === member.conversation) {
       const { key, computer } = row;
+      // Recheck the live join in O(1), including conflicting claims, native
+      // ownership and machine changes. Labels and order may change in place.
+      const identity = JSON.stringify([display.group, computer, member.machine, member.launch,
+        member.run, member.conversation, member.selection]);
+      display[target] = identity;
+      const current = () => lookup?.(key)?.[target] === identity;
       display.destination = () => {
-        if (snapshots() !== sources) return;
-        setFocus({ key, computer, provider, member });
+        if (snapshots() !== sources || !current()) return;
+        setFocus({ key, computer, provider, member, current });
         return "providers";
       };
       index.set(key, display);
