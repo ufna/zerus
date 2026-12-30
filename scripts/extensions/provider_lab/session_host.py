@@ -202,8 +202,8 @@ def _decision(db, action, outcome, *, parent=None, version=None, request=None, d
 
 class Host:
     @classmethod
-    def install(cls, root, program, review, *, cli):
-        """Trusted caller has approved this exact review. Never called by a worker."""
+    def prepare(cls, root, program, review, *, cli):
+        """Create a recoverable operator journal without contacting any owner."""
         root = Path(root).absolute()
         targets, owners = _scope(review)
         with Path(program).open("rb") as source:
@@ -223,7 +223,19 @@ class Host:
                         _bytes(["session.owner/1", list(targets.items())]), code))
             db.executemany("INSERT INTO owners(machine,alias,approval) VALUES(?,?,?)", approvals)
             _decision(db, "install", "approved", version=1)
-        host = cls(root, cli=cli)
+        # A caller may now durably record its intention to contact owners.
+        for directory in (root, root.parent):
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        return cls(root, cli=cli)
+
+    @classmethod
+    def install(cls, root, program, review, *, cli):
+        """Trusted caller has approved this exact review. Never called by a worker."""
+        host = cls.prepare(root, program, review, cli=cli)
         try:
             host.enroll()
             return host

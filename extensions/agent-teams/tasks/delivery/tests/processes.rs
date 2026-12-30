@@ -1017,6 +1017,7 @@ fn every_preflight_refusal_leaves_the_task_and_native_session_untouched() {
 mod autonomy;
 mod completion_tests;
 mod handover_tests;
+mod queue_transfer_tests;
 
 #[test]
 fn restarts_after_reservation_receipt_and_settlement_never_send_again() {

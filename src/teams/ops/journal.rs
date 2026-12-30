@@ -71,6 +71,27 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
         .map(str::to_owned)
         .map_or_else(|| kind(ctx.op), Ok)?;
     let mut body = match ctx.op {
+        Operation::ParkQueue { items, program } => {
+            let ids = items
+                .iter()
+                .map(|item| format!("#{}", item.node))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Reserved tasks {ids} for program {program}. The team stays paused.")
+        }
+        Operation::ReclaimQueue { transfer, results } if results.is_empty() => {
+            format!(
+                "Discarded transfer {transfer}. All transferred tasks stay on hold for the owner."
+            )
+        }
+        Operation::ReclaimQueue { transfer, results } => {
+            let notes = results
+                .iter()
+                .map(|r| format!("#{} ({}) {}", r.node, r.receipt, r.note))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("Operator notes from transfer {transfer}. These tasks stay on hold for the owner.\n{notes}")
+        }
         Operation::ParkReview { node, program, .. } => {
             format!("Review of task #{node} reserved for program {program}. The team stays paused.")
         }

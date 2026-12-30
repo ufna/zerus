@@ -616,6 +616,7 @@ jobs:
           cargo +1.100.1 test --locked --bin hgs --no-run --message-format=json > "$messages"
           runner=$(python3 -B scripts/ci/check-no-person-fixture.py --cargo-messages "$messages" --print-unit-tests)
           python3 -B tests/handover_fixture.py --test "$runner"
+          python3 -B tests/queue_handover_fixture.py --test "$runner"
       - name: Freedesktop notification wire crate (format, lints, private bus tests)
         run: |
           cargo +1.100.1 fmt --check --manifest-path crates/freedesktop-notify/Cargo.toml

@@ -76,11 +76,11 @@ def scripted(source, current):
 
 
 @contextmanager
-def parked(binary):
+def parked(binary, name=NAME, module=bridge.PROGRAM):
     # This entry is an ignored unit test with its own team, user and
     # temporary project. No command to create a team in an installed profile.
-    program = bridge.digest(bridge.PROGRAM.read_bytes())
-    command = [str(binary), NAME, "--ignored", "--nocapture", "--test-threads=1"]
+    program = bridge.digest(module.read_bytes())
+    command = [str(binary), name, "--ignored", "--nocapture", "--test-threads=1"]
     env = dict(os.environ, ZERUS_HANDOVER_DIGEST=program)
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0) as owner:
@@ -99,7 +99,7 @@ def parked(binary):
                     if MARKER.encode() in data and data.endswith(b"\n"):
                         break
             if MARKER.encode() not in data:
-                raise RuntimeError("The Teams fixture did not park a review")
+                raise RuntimeError("The Teams fixture did not park the transfer")
             source = json.loads(data.split(MARKER.encode(), 1)[1].splitlines()[0])
             assert source["hold"]["program"] == program
             print("Parked with original roster, queue and task history. Team journal entries",

@@ -297,8 +297,25 @@ exclusive handoff at a ready report. A Teams-owned hold protects the source
 while an isolated reviewer uses an ordinary session and returns a recommendation.
 The source checks the exact report before accepting that note. The owner
 still decides and the existing Teams writer completes the task. This checks
-a review boundary. Migrating a live roster, unfinished graph, open attempts
-and the right to schedule further work remains open.
+a review boundary.
+
+## Partial return of a pending queue
+
+The [queue exercise](../examples/team-handover/queue.md) parks five
+ordinary pending Tasks, lends a closed graph to a separate scheduler and
+kills the controller after the first result. The recovered scheduler uses
+two existing target grants, obtains three results and returns the queue.
+Require two starts, three distinct sends, verified deliveries, revocation
+and removal before handback. Reopen the original store, compare the exact
+history of each task, replay both requests and check the next handout.
+The first three nodes must be held for the owner. The fourth depends on
+one of them and must wait. Only the fifth may be reserved.
+
+This covers a bounded graph without earlier attempts. The original owner
+and roster are fixtures. The CLI controls operate on the Teams preview.
+Neither a real roster migration, external acceptance of native tasks,
+an automatic change of scheduler nor transfer of running attempts is
+established by this test.
 
 ## Independent provider test
 
