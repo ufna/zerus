@@ -3,15 +3,14 @@ import { providerPresentation } from "../../extensions/providerPresentation";
 import { countedHeaderAttention, isWorking, needsAttention, quietAttention, visibleUnreadReply } from "../../store/attention";
 import { countRow } from "../../store/countBlocks";
 import type { CreationCard, GroupingOut } from "../../types";
-import type { TeamSummary } from "../../store/teams";
 import type { AgentKind, Session, Subagent } from "./types";
 import { currentChildren } from "./subagents";
-import { agentTeamParents, agentTeamSession, orderTeamSessions, type AgentTeamMember } from "./agent-teams";
+import { groupParents, orderGroupedSessions, type SessionGroupMember } from "./session-groups";
 
 export type Row =
   /** `project` is the project's id; `name` and the colour come from the organization's header. */
   | { type: "header"; id: string; project: string; name: string; color: string | null; palette: number; collapsed: boolean; total: number; attention: number; unread: number; working: number }
-  | { type: "card"; id: string; session: Session; expandable: boolean; expanded: boolean; compactRow: boolean; agentTeamRole?: string; agentTeamName?: string; agentTeamSummary?: TeamSummary;
+  | { type: "card"; id: string; session: Session; expandable: boolean; expanded: boolean; compactRow: boolean; group?: SessionGroupMember;
       /** Nesting under parent sessions (zerus-sa9qn.2): 0 at top level. */
       depth?: number;
       /** The nested card's parent row key and whether it is its parent's last shown child. */
@@ -64,7 +63,7 @@ export interface ListInput {
   /** Live headings track counters independently of structural row order. */
   forceHeader?: boolean;
   headerCounts?: (rows: readonly Session[], count: (rows: readonly Session[]) => ReturnType<typeof countHeader>) => () => ReturnType<typeof countHeader>;
-  agentTeams?: ReadonlyMap<string, AgentTeamMember>;
+  sessionGroups?: ReadonlyMap<string, SessionGroupMember>;
   grouping: GroupingOut;
   /** Each project's rows in list order (groupMembers). */
   members: Map<string, Session[]>;
@@ -228,8 +227,11 @@ export function appendFlatCards(out: Row[], listed: readonly Session[], input: P
 }
 
 export function groupRows(input: ListInput): Row[] {
-  const teamParents = agentTeamParents(input.agentTeams ?? new Map());
-  const parentKey = teamParents.size ? (s: Session) => teamParents.get(s.key) ?? input.parentKey?.(s) : input.parentKey;
+  const parents = groupParents(input.sessionGroups ?? new Map());
+  const parentKey = parents.size ? (s: Session) => {
+    const native = input.parentKey?.(s);
+    return input.sessionGroups?.get(s.key)?.placement === "local" ? native : parents.get(s.key) ?? native;
+  } : input.parentKey;
   const out: Row[] = [];
   const fromParent = (s: Session, nestedUnder?: string) => {
     if (!s.parent) return {};
@@ -255,10 +257,10 @@ export function groupRows(input: ListInput): Row[] {
       const team = kids.length ? withSubagents(extra.team, kids, collapsed ?? !!input.teamCollapsed?.(s.key)) : extra.team;
       const expanded = kids.length > 0 && !team?.collapsed;
       const changed = kids.length !== roster.length || kids.some((child, index) => child !== roster[index]);
-      const member = input.agentTeams?.get(s.key);
-      const presentation = agentTeamSession(s, member, input.online(s));
+      const member = input.sessionGroups?.get(s.key);
+      const presentation = member?.present?.(s, input.online(s)) ?? s;
       const shown = changed ? { ...presentation, subagents: kids } : presentation;
-      const row: Extract<Row, { type: "card" }> = { type: "card", id: s.key, session: shown, expandable: false, expanded, compactRow: input.compact(s.key), agentTeamRole: member?.role, agentTeamName: member?.lead ? member.name : undefined, agentTeamSummary: member?.lead && member.summary?.progress ? member.summary : undefined, ...extra, team };
+      const row: Extract<Row, { type: "card" }> = { type: "card", id: s.key, session: shown, expandable: false, expanded, compactRow: input.compact(s.key), group: member, ...extra, team };
       out.push(row);
       if (expanded) kids.forEach((child, i) => out.push({
         type: "child", id: `${s.key}/${child.id}`, parent: shown, child, depth: (row.depth ?? 0) + 1, first: i === 0, last: i === kids.length - 1,
@@ -268,13 +270,14 @@ export function groupRows(input: ListInput): Row[] {
   // One project group's visible cards in rank order, child sessions nested
   // under a parent shown in the same list. Nesting never hides a row: a loop
   // or a parent elsewhere leaves the card at top level.
-  const ordinaryCards = (listed: readonly Session[], project = "", all: readonly Session[] = listed, favoritesOnly = false) => {
+  const cards = (listed: readonly Session[], project = "", all: readonly Session[] = listed, favoritesOnly = false) => {
     if (input.flat) {
       appendFlatCards(out, listed, input, favoritesOnly);
       return;
     }
     const resolved = input.containers ? withContainers(listed, all, { ...input, parentKey }) : undefined;
-    const list = resolved?.ordered ?? listed;
+    // Resolving a former parent can rebuild the list in catalog order.
+    const list = orderGroupedSessions(resolved?.ordered ?? listed, input.sessionGroups);
     const containers = resolved?.containers;
     const parentOf = new Map<string, string>();
     if (parentKey) {
@@ -282,6 +285,15 @@ export function groupRows(input: ListInput): Row[] {
       for (const s of list) {
         const parent = resolved?.ghostOf.get(s.key) ?? parentKey(s);
         if (parent && parent !== s.key && shown.has(parent)) parentOf.set(s.key, parent);
+      }
+      // A local projection can nest only two roots. Never replace a native
+      // link (even an unresolved one) or add a cycle through the primary.
+      if (parents.size) {
+        const roots = new Set(list.filter(s => !s.parent && !parentOf.has(s.key) && input.sessionGroups?.has(s.key)).map(s => s.key));
+        for (const key of roots) {
+          const parent = parents.get(key);
+          if (parent && roots.has(parent)) parentOf.set(key, parent);
+        }
       }
     }
     if (!parentOf.size) {
@@ -395,8 +407,6 @@ export function groupRows(input: ListInput): Row[] {
       connect(card(s, { depth, parentKey: parent, lastChild: parent ? last : undefined, team: counts && { ...counts, collapsed }, ...from }, collapsed), parent);
     }
   };
-  const cards = (listed: readonly Session[], project = "", all: readonly Session[] = listed, favoritesOnly = false) =>
-    ordinaryCards(orderTeamSessions(listed, input.agentTeams), project, all, favoritesOnly);
   const wanted = (id: string) => !input.projects.length || input.projects.includes(id);
   const headers = input.grouping.loaded ? input.grouping.headers : [];
   if (headers.length <= 1 && !input.forceHeader) {

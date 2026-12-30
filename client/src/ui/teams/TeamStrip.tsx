@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import type { TeamSummary } from "../../store/teams";
 import { tr } from "../../i18n";
-import { teamStatusLabel } from "../teams/team-status";
+import { teamStatusLabel } from "./team-status";
 
 // Adapted from WhiteWh's TeamStrip/TeamBar (12d02d58a, 065ebb036).
 const count = (value: number, more: boolean) => `${value}${more ? "+" : ""}`;
@@ -27,8 +27,8 @@ export function TeamStrip(props: { team: TeamSummary; onOpen: () => void }) {
   const phases = () => `${count(p().phases_done, p().phases_done_more)}/${count(p().phases, p().phases_more)}`;
   return <button type="button" class="sc-team-strip" data-team-strip aria-label={tr("Open the team %1", props.team.name)}
     title={`${props.team.name}\n${tr("Accepted tasks: %1", tasks())}${p().phases > 1 ? `\n${tr("Phases finished: %1", phases())}` : ""}`}
-    onClick={(e) => { e.stopPropagation(); props.onOpen(); }} onDblClick={(e) => e.stopPropagation()}
-    onKeyDown={(e) => {
+    on:click={(e) => { e.stopPropagation(); props.onOpen(); }} on:dblclick={(e) => e.stopPropagation()}
+    on:keydown={(e) => {
       if (e.key !== "Enter" && e.key !== " ") return;
       e.preventDefault(); e.stopPropagation();
       if (!e.repeat) props.onOpen();

@@ -1,3 +1,4 @@
+import { mountProviderGroups } from "./providerSessionGroups";
 import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createSignal, lazy, onMount } from "solid-js";
 import { inTauri } from "../bridge";
@@ -52,6 +53,7 @@ export const providerWorkspace = {
     screen: lazy(() => import("../ui/providers/ProviderScreen").then(m => ({ default: m.ProviderTab }))),
   }],
   mount() {
+    mountProviderGroups(localProviders);
     onMount(() => void discover());
     createEffect(() => { if (page() === route && !visible()) setPage("sessions"); });
   },

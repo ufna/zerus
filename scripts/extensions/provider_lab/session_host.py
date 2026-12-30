@@ -381,15 +381,19 @@ class Host:
         return False
 
     @contextmanager
-    def _worker(self):
+    def _worker(self, *, read_only=False):
         # All guest calls share the generation lease and private checkpoint.
         self._require()
         _check(not session_update.pending(self), "updating")
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp)/"program.py"
             fixture.write_bytes(self.db.execute("SELECT program FROM installation").fetchone()[0])
+            state = self.state_dir
+            if read_only and not state.exists() and not state.is_symlink():
+                # Polling before the first step must not initialize private state.
+                state = Path(tmp) / "empty"
             with closing(channel.Worker(self, Path(tmp), self.generation, fixture, True,
-                                        state_dir=self.state_dir)) as worker:
+                                        state_dir=state, read_only=read_only)) as worker:
                 yield worker
 
     def step(self):

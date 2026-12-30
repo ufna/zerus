@@ -1,4 +1,5 @@
-import { For, Show, createSignal } from "solid-js";
+import { clearProviderFocus, focusedProvider } from "../../extensions/providerSessionGroups";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { localProviders, providerSelection } from "../../extensions/providerWorkspace";
 import { tr } from "../../i18n";
 import { selected } from "../../store/ui";
@@ -6,7 +7,9 @@ import { Icon } from "../lib/icons";
 import { ProviderSurface } from "./ProviderSurface";
 
 function Providers(props: { session?: string }) {
-  const [provider, choose] = createSignal(localProviders()[0]);
+  const requested = () => props.session ? focusedProvider(selected()) : undefined;
+  const [provider, choose] = createSignal(requested() ?? localProviders()[0]);
+  createEffect(() => { const id = requested(); if (id) choose(id); });
   const target = props.session
     ? { surface: "tab", selection: crypto.randomUUID().replaceAll("-", "") } as const
     : { surface: "page", selection: null } as const;
@@ -19,7 +22,7 @@ function Providers(props: { session?: string }) {
       </header>
       <div class="provider-picker" role="group" aria-label={tr("Provider")}>
         <For each={localProviders()}>{id =>
-          <button type="button" class="btn" aria-pressed={provider() === id} onClick={() => choose(id)}>
+          <button type="button" class="btn" aria-pressed={provider() === id} onClick={() => { if (props.session) clearProviderFocus(); choose(id); }}>
             <bdi>{id}</bdi>
           </button>
         }</For>

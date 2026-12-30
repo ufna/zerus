@@ -102,6 +102,21 @@ class FoundryTests(unittest.TestCase):
         self.assertEqual(foundry.command(self.path, self.event("begin")), {"status": "applied"})
         return edit
 
+    def test_groups_read_only_confirmed_starts_without_initializing_storage(self):
+        self.assertEqual(foundry.API["groups"], 1)
+        self.assertEqual(foundry.groups(self.path, {}), {"groups": []})
+        self.assertEqual(list(self.path.parent.iterdir()), [])
+        self.begin()
+        self.assertEqual(self.step()["pending"], "start-1")
+        self.assertEqual(foundry.groups(self.path, {}), {"groups": []})
+        self.assertIsNone(self.step()["pending"])
+        before = self.path.read_bytes()
+        self.assertEqual(foundry.groups(self.path, {}), {"groups": [{
+            "id": "main", "label": "Foundry batch",
+            "members": [{"handle": f"{1:032x}", "label": "Lead", "primary": True}],
+        }]})
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_edit_page_binding_and_recovery(self):
         self.assertEqual(self.step()["status"], "draft")
         self.assertEqual(self.port.calls, [])
@@ -144,6 +159,16 @@ class FoundryTests(unittest.TestCase):
         self.assertEqual(foundry.outcome(self.path, {"request": notice["request"]})["status"], "applied")
         self.assertEqual(self.step()["pending"], "start-worker-c")
         self.assertEqual(self.port.started, [TARGETS[0]] * 2 + [TARGETS[1]] * 3)
+        crew = [
+            {"handle": f"{1:032x}", "label": "Lead", "primary": True},
+            {"handle": f"{2:032x}", "label": "Worker A", "primary": False},
+            {"handle": f"{3:032x}", "label": "Worker B", "primary": False},
+            {"handle": f"{4:032x}", "label": "Reviewer", "primary": False},
+        ]
+        self.assertEqual(foundry.groups(self.path, {})["groups"][0]["members"], crew)
+        self.assertIsNone(self.step()["pending"])
+        crew[2] = {"handle": f"{5:032x}", "label": "Worker C", "primary": False}
+        self.assertEqual(foundry.groups(self.path, {})["groups"][0]["members"], crew)
         done = self.until("done")
         self.assertEqual((done["completed"], done["total"], done["returns"]), (30, 171, 1))
         self.assertEqual((done["effects"], len(self.port.requests)), (69, 69))

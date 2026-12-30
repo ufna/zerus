@@ -1,0 +1,193 @@
+// @vitest-environment happy-dom
+import { createRoot, createSignal } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import * as visibility from "../store/visibility";
+import { parseProviderGroups, trackProviderGroups } from "./providerGroups";
+
+const uuid = (n: number) => "abcdef00-0000-0000-0000-" + n.toString(16).padStart(12, "0");
+const member = { machine: uuid(1), launch: uuid(2), run: uuid(3), conversation: uuid(4), label: "Scout", primary: true };
+const group = { id: "survey-1.data", label: "Survey", members: [member] };
+const snapshot = { generation: uuid(5), groups: [group] };
+const withGroups = (...groups: unknown[]) => ({ ...snapshot, groups });
+const withMembers = (...members: unknown[]) => withGroups({ ...group, members });
+
+it("preserves guest order, permits no primary and bounds the complete projection", () => {
+  const label = "🌟".repeat(64);
+  const groups = Array.from({ length: 16 }, (_, i) => ({
+    id: String(16 - i).padStart(64, "0"), label,
+    members: Array.from({ length: 4 }, (_, j) => ({
+      ...member, launch: uuid(i * 4 + j), label, primary: i > 0 && j === 2,
+    })),
+  }));
+  expect(parseProviderGroups(withGroups())).toEqual(withGroups());
+  expect(parseProviderGroups(withGroups(...groups))).toEqual(withGroups(...groups));
+  const many = Array.from({ length: 17 }, (_, i) => ({
+    ...group, id: String(i), members: [{ ...member, launch: uuid(i) }],
+  }));
+  expect(parseProviderGroups(withGroups(...many))).toBeUndefined();
+  groups[15].members.push({ ...member, launch: uuid(100), primary: false });
+  expect(parseProviderGroups(withGroups(...groups))).toBeUndefined();
+});
+
+it("refuses extra fields, missing members, ambiguous groups and duplicate launch bindings", () => {
+  const other = { ...member, machine: uuid(6), primary: false };
+  expect(parseProviderGroups(withMembers(other, member))).toEqual(withMembers(other, member));
+  for (const value of [
+    null, {}, [snapshot], { ...snapshot, handle: "leak" }, { ...snapshot, groups: null },
+    withGroups({ ...group, command: "start" }), withMembers({ ...member, handle: "leak" }),
+    withMembers(), withMembers(null), withGroups({ ...group, members: "all" }),
+    withGroups(group, { ...group, members: [other] }),
+    withMembers(member, { ...other, primary: true }),
+    withGroups(group, { ...group, id: "other", members: [{ ...member, run: uuid(6), conversation: uuid(7) }] }),
+    withMembers(member, { ...member, primary: false }),
+  ]) expect(parseProviderGroups(value)).toBeUndefined();
+  for (const primary of [null, 1, "true", undefined])
+    expect(parseProviderGroups(withMembers({ ...member, primary }))).toBeUndefined();
+});
+
+it("admits only canonical nonzero identities, safe labels and bounded group IDs", () => {
+  for (const value of [null, "", 3, "00000000-0000-0000-0000-000000000000", uuid(1).toUpperCase(),
+    uuid(1).replaceAll("-", ""), uuid(1) + "\n", "alias"]) {
+    expect(parseProviderGroups({ ...snapshot, generation: value })).toBeUndefined();
+    for (const field of ["machine", "launch", "run", "conversation"])
+      expect(parseProviderGroups(withMembers({ ...member, [field]: value }))).toBeUndefined();
+  }
+  for (const label of ["", " a", "a\u3000", "🌟".repeat(65), "\n", "\u009f", "a\u200b", "a\u202e", "\u2066", "\ud800", 0]) {
+    expect(parseProviderGroups(withGroups({ ...group, label }))).toBeUndefined();
+    expect(parseProviderGroups(withMembers({ ...member, label }))).toBeUndefined();
+  }
+  for (const id of ["", "A", "a_b", "a/b", "a".repeat(65), 1])
+    expect(parseProviderGroups(withGroups({ ...group, id }))).toBeUndefined();
+});
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke }));
+const first = "maple.forecast", second = "cedar.notes";
+const request = (provider: string) => ["provider_views", { request: { op: "groups", provider } }];
+const settle = () => vi.advanceTimersByTimeAsync(0);
+let stop: (() => void) | undefined;
+
+function track() {
+  vi.useFakeTimers();
+  const [ids, setIds] = createSignal<string[]>([]);
+  const [hidden, setHidden] = createSignal(false);
+  vi.spyOn(visibility, "pageHidden").mockImplementation(hidden);
+  const groups = createRoot(dispose => {
+    stop = dispose;
+    return trackProviderGroups(ids);
+  });
+  return { groups, setIds, setHidden };
+}
+
+afterEach(() => {
+  stop?.();
+  stop = undefined;
+  invoke.mockReset();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it("polls only visible active providers, skips unchanged results and removes failures", async () => {
+  const { groups, setIds, setHidden } = track();
+  await vi.advanceTimersByTimeAsync(30_000);
+  setHidden(true);
+  setIds([first]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(invoke).not.toHaveBeenCalled();
+  invoke.mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce({ groups: snapshot.groups, generation: snapshot.generation })
+    .mockResolvedValueOnce({ ...snapshot, generation: uuid(9) })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce(withMembers());
+  setHidden(false);
+  await settle();
+  const original = groups();
+  expect(original.get(first)).toEqual(snapshot);
+  setIds([first]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(invoke.mock.calls).toEqual([request(first), request(first)]);
+  expect(groups()).toBe(original);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(groups().get(first)?.generation).toBe(uuid(9));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(groups().size).toBe(0);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(groups().get(first)).toEqual(snapshot);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(groups().size).toBe(0);
+  setHidden(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(invoke).toHaveBeenCalledTimes(6);
+});
+
+it("serializes reads across list changes and ignores late replies after pause or disposal", async () => {
+  const { groups, setIds } = track();
+  let release!: (value: unknown) => void;
+  const held = () => new Promise(resolve => { release = resolve; });
+  invoke.mockImplementationOnce(held).mockResolvedValueOnce(snapshot).mockImplementationOnce(held)
+    .mockImplementationOnce(held).mockImplementationOnce(held);
+  setIds([first]);
+  setIds([first, second]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(invoke.mock.calls).toEqual([request(first)]);
+  release(snapshot);
+  await settle();
+  expect([...groups().keys()]).toEqual([first, second]);
+  setIds([second]);
+  expect([...groups().keys()]).toEqual([second]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  setIds([]);
+  expect(groups().size).toBe(0);
+  setIds([second]);
+  expect(invoke.mock.calls).toEqual([request(first), request(second), request(second)]);
+  release(snapshot);
+  await settle();
+  expect(groups().size).toBe(0);
+  release(withGroups());
+  await settle();
+  expect(groups().get(second)).toEqual(withGroups());
+  await vi.advanceTimersByTimeAsync(10_000);
+  stop?.();
+  release(snapshot);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(groups().get(second)).toEqual(withGroups());
+  expect(invoke).toHaveBeenCalledTimes(5);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("stops a pass on hide and starts a fresh one only for providers still enabled", async () => {
+  const { groups, setIds, setHidden } = track();
+  let release!: (value: unknown) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { release = resolve; })).mockResolvedValue(snapshot);
+  setIds([first, second]);
+  setHidden(true);
+  release(snapshot);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(groups().size).toBe(0);
+  expect(invoke.mock.calls).toEqual([request(first)]);
+  setIds([second]);
+  setHidden(false);
+  await settle();
+  expect(invoke.mock.calls).toEqual([request(first), request(second)]);
+  expect(groups().get(second)).toEqual(snapshot);
+  setIds([]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(groups().size).toBe(0);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("keeps a busy binding for at most one poll and only for a reverified generation", async () => {
+  const { groups, setIds } = track();
+  const busy = { status: "busy", generation: snapshot.generation };
+  invoke.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(busy).mockResolvedValueOnce(busy)
+    .mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...busy, generation: uuid(8) })
+    .mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...busy, extra: true });
+  setIds([first]);
+  await settle();
+  for (const shown of [true, false, true, false, true, false]) {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(groups().has(first)).toBe(shown);
+  }
+});

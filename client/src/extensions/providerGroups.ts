@@ -1,0 +1,128 @@
+import { invoke } from "@tauri-apps/api/core";
+import { createEffect, createSignal, onCleanup } from "solid-js";
+import { pageHidden } from "../store/visibility";
+import { validInput } from "../ui/providers/view";
+
+export type ProviderGroupMember = {
+  machine: string;
+  launch: string;
+  run: string;
+  conversation: string;
+  label: string;
+  primary: boolean;
+};
+export type ProviderGroup = { id: string; label: string; members: ProviderGroupMember[] };
+export type ProviderGroups = { generation: string; groups: ProviderGroup[] };
+
+function exact(value: unknown, ...keys: string[]): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function uuid(value: unknown): value is string {
+  return typeof value === "string" && value !== "00000000-0000-0000-0000-000000000000" &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+}
+
+function label(value: unknown): value is string {
+  return validInput(value) && [...value].length <= 64;
+}
+
+// Reject the whole projection on an ambiguous binding. Rebuild in a stable
+// field order so key order on the wire never invalidates an unchanged view.
+export function parseProviderGroups(value: unknown): ProviderGroups | undefined {
+  if (!exact(value, "generation", "groups") || !uuid(value.generation) ||
+      !Array.isArray(value.groups) || value.groups.length > 16) return;
+  const groups: ProviderGroup[] = [];
+  const ids = new Set<string>();
+  const bindings = new Set<string>();
+  for (const group of value.groups) {
+    if (!exact(group, "id", "label", "members") || typeof group.id !== "string" ||
+        !/^[a-z0-9.-]{1,64}$/.test(group.id) || ids.has(group.id) || !label(group.label) ||
+        !Array.isArray(group.members) || !group.members.length || bindings.size + group.members.length > 64) return;
+    ids.add(group.id);
+    const members: ProviderGroupMember[] = [];
+    let hasPrimary = false;
+    for (const member of group.members) {
+      if (!exact(member, "machine", "launch", "run", "conversation", "label", "primary")) return;
+      const { machine, launch, run, conversation, label: name, primary } = member;
+      if (!uuid(machine) || !uuid(launch) || !uuid(run) || !uuid(conversation) || !label(name) ||
+          typeof primary !== "boolean" || (primary && hasPrimary)) return;
+      const binding = machine + launch;
+      if (bindings.has(binding)) return;
+      bindings.add(binding);
+      hasPrimary ||= primary;
+      members.push({ machine, launch, run, conversation, label: name, primary });
+    }
+    groups.push({ id: group.id, label: group.label, members });
+  }
+  return { generation: value.generation, groups };
+}
+
+// Discovery bounds the list to four providers. A slot belongs to one visible,
+// uninterrupted activation, even if a provider is removed and re-added mid-read.
+export function trackProviderGroups(ids: () => readonly string[]): () => ReadonlyMap<string, ProviderGroups> {
+  const [groups, setGroups] = createSignal<ReadonlyMap<string, ProviderGroups>>(new Map());
+  const active = new Map<string, { pending: boolean; deferred: boolean }>();
+  let reading = false;
+  let timer: ReturnType<typeof setTimeout>;
+
+  async function readPending() {
+    if (reading) return;
+    reading = true;
+    clearTimeout(timer);
+    // Map iteration includes providers added while awaiting an earlier read.
+    for (const [provider, slot] of active) {
+      if (!slot.pending) continue;
+      slot.pending = false;
+      let next: ProviderGroups | undefined;
+      let busy: string | undefined;
+      try {
+        const value = await invoke("provider_views", { request: { op: "groups", provider } });
+        if (exact(value, "status", "generation") && value.status === "busy" && uuid(value.generation))
+          busy = value.generation;
+        else next = parseProviderGroups(value);
+      } catch { /* A missing or unavailable provider no longer contributes any groups. */ }
+      if (active.get(provider) !== slot) continue;
+      setGroups(previous => {
+        // Allow one contested poll only when the operator reverified the same activation.
+        if (busy && !slot.deferred && previous.get(provider)?.generation === busy) {
+          slot.deferred = true;
+          return previous;
+        }
+        slot.deferred = false;
+        if (JSON.stringify(previous.get(provider)) === JSON.stringify(next)) return previous;
+        const updated = new Map(previous);
+        if (next) updated.set(provider, next);
+        else updated.delete(provider);
+        return updated;
+      });
+    }
+    reading = false;
+    if (active.size) timer = setTimeout(() => {
+      for (const slot of active.values()) slot.pending = true;
+      void readPending();
+    }, 10_000);
+  }
+
+  createEffect(() => {
+    const providers = ids();
+    const visible = providers.length > 0 && !pageHidden();
+    for (const id of active.keys()) if (!visible || !providers.includes(id)) active.delete(id);
+    setGroups(previous => {
+      const kept = [...previous].filter(([id]) => providers.includes(id));
+      return kept.length === previous.size ? previous : new Map(kept);
+    });
+    if (!visible) {
+      clearTimeout(timer);
+      return;
+    }
+    for (const id of providers) if (!active.has(id)) active.set(id, { pending: true, deferred: false });
+    if ([...active.values()].some(slot => slot.pending)) void readPending();
+  });
+  onCleanup(() => {
+    active.clear();
+    clearTimeout(timer);
+  });
+  return groups;
+}

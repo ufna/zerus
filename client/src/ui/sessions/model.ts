@@ -2,8 +2,8 @@ import { speedMatches } from "./speed";
 import { terminalHidden, terminalVisibility } from "../../store/discovered";
 import { countBlocks, countRow, stableBlocks } from "../../store/countBlocks";
 import { appendFlatCards, addHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
-import { agentTeamMembership } from "../../extensions/agentTeamAccess";
-import { agentTeamProjects } from "./agent-teams";
+import { sessionMembership } from "../../extensions/sessionGroups";
+import { groupProjects } from "./session-groups";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { mapArray, createMemo, createSignal, untrack } from "solid-js";
 import { archive, archiveRows, fleet } from "../../store/archive";
@@ -283,26 +283,31 @@ function blockVisibility(blocks: () => Session[][], visible: (s: Session) => boo
   return (s: Session) => shown().has(s);
 }
 
+// Membership depends on the roster and session identities, never on a search keystroke.
+const memberships = createMemo(() => sessionMembership(orderedRows, s => machineCards[s.computer]?.machine_id));
+
 /** The live list's inputs: the filters, grouping and row state the list reads. */
 function listScope(byProject = false) {
   const f = stateFilter();
   const rosterKey = rosterSelection();
   const q = search().trim();
   const hosts = machineFilter();
-  const agentTeams = agentTeamMembership(orderedRows, (s) => machineCards[s.computer]?.machine_id);
-  // Team placement can depend on the project selection. Ordinary groups
+  const sessionGroups = memberships();
+  // Group placement can depend on the project selection. Ordinary groups
   // are independent and can be filtered after their cards have been built.
   const headings = grouping().loaded && grouping().headers.length > 1;
   // Before organization arrives, or with only one project, groupRows
   // follows membership order and ignores collapse. Ordinary cards can
   // still reuse the completed blocks as the next page arrives.
-  const independent = byProject && !agentTeams.size && (headings || (!rosterKey && allFlat()));
+  const independent = byProject && (headings
+    ? !Array.from(sessionGroups.values()).some(m => m.placement === "collect")
+    : !sessionGroups.size && !rosterKey && allFlat());
   const projects = independent ? [] : projectFilter();
   const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() });
   const matchesRow = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
   const visible = byProject && !independent && (f === "active" || f === "background") ? blockVisibility(orderedRowBlocks, matchesRow) : matchesRow;
   return {
-    independent, headings, agentTeams, grouping: grouping(), members: independent ? new Map<string, Session[]>() : agentTeamProjects(listedMembers(), agentTeams, visible, projects),
+    independent, headings, sessionGroups, grouping: grouping(), members: independent ? new Map<string, Session[]>() : groupProjects(listedMembers(), sessionGroups, visible, projects),
     visible, online, projects,
     connected: (s: Session) => computerConnected(s.computer),
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,
@@ -445,7 +450,7 @@ function linkedSection(view: ReturnType<typeof projectView>, project: ProjectInp
     members: new Map([[id, rows]]), parentKey: row => targets().get(row.key) });
   const eligible = createMemo(() => !project.selected && showAll(project) && !view.totals().rosters);
   const prefix = createMemo<ProjectBlock[] | undefined>(previous => {
-    if (!eligible()) return;
+    if (project.sessionGroups.size || !eligible()) return;
     const head = treePrefix(inputs(), targets(), linked().length);
     return head && previous && head.length === previous.length && head.every((block, i) => previous[i] === block)
       ? previous : head;
@@ -469,18 +474,21 @@ const sections = createMemo(() => {
   if (stateFilter() === "archived") return undefined;
   const scope = listScope(true);
   const input = { ...scope, headerCounts: countBlocks, compact: () => false };
-  const plain = !scope.selected && !scope.agentTeams.size;
+  const plain = !scope.selected && !scope.sessionGroups.size;
   if (!scope.independent) return { scope, single: listSection(() => {
     const flat = plain && allFlat();
     return groupRows({ ...input, flat });
   }) };
+  // Project-local groups need full placement only inside their own project.
+  const projected = new Set(Array.from(scope.sessionGroups.keys(), key => listedProject(key) ?? defaultProject()));
   const groups = !scope.headings ? perProject().map(view => ({ id: view.id, ...flatSection(view, input) })) : scope.grouping.headers.map(header => {
     const current = createMemo(() => relations().get(header.id));
-    const project = { ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true };
+    const sessionGroups = projected.has(header.id) ? scope.sessionGroups : new Map();
+    const project = { ...input, sessionGroups, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true };
     const section = createMemo(() => {
       const view = current();
       if (!view) return listSection(() => []);
-      return plain && view.flat() ? flatSection(view, project) : linkedSection(view, project);
+      return !scope.selected && !sessionGroups.size && view.flat() ? flatSection(view, project) : linkedSection(view, project);
     });
     return { id: header.id, parts: () => section().parts(), summary: () => section().summary() };
   });

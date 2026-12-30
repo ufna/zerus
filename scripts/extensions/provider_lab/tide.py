@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 PROBES = (("173 + 98", 271), ("90 - 90", 0))
+PROBE_NAMES = ("West", "East")
 
 
 def _save(path, state):
@@ -82,6 +83,7 @@ def _step(path, call, native):
     elif request["op"] == "start":
         index = len(state["reports"])
         if native:
+            state.setdefault("sessions", {})[PROBE_NAMES[index]] = reply["session"]
             text = (f"Tide synthetic gauge {index + 1}. This request only. Compute {PROBES[index][0]}. "
                     "Return the level in cm as one integer. Use mental arithmetic. "
                     "Do not inspect the machine or edit files.")
@@ -118,7 +120,16 @@ def _step(path, call, native):
     return _summary(state)
 
 
-API = {"view": 1, "command": 1, "outcome": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "groups": 1}
+
+
+def groups(path, event):
+    state = json.loads(path.read_bytes()) if path.exists() else {}
+    sessions = state.get("sessions", {})
+    members = [{"handle": sessions[name], "label": name, "primary": False}
+               for name in PROBE_NAMES if name in sessions]
+    group = {"id": "main", "label": "Tide probes", "members": members}
+    return {"groups": [group] if members else []}
 
 
 def _panel(path):
@@ -148,7 +159,7 @@ def view(path, event):
     return {
         "title": title if event["surface"] == "page" else "Health check",
         "revision": 1 + 3 * panel["edits"] + len(reports) + int(native),
-        "rows": [{"label": "Probe", "value": ("West", "East")[selected]},
+        "rows": [{"label": "Probe", "value": PROBE_NAMES[selected]},
                  {"label": "Status", "value": labels[value]},
                  {"label": "Healthy", "value": f"{reports.count(1)} of 2"}],
         "actions": [{"id": "next", "label": "Show other probe"}],

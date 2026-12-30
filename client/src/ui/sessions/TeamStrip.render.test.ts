@@ -4,7 +4,7 @@ import { createComponent } from "solid-js";
 import { Dynamic, render } from "solid-js/web";
 import fixture from "./fixtures/team-progress.json";
 import type { TeamList } from "../../store/teams";
-import { TeamStrip } from "./TeamStrip";
+import { TeamStrip } from "../teams/TeamStrip";
 vi.hoisted(() => vi.stubGlobal("location", new URL("http://localhost/")));
 const data = fixture as unknown as { running: TeamList; stuck: TeamList };
 let dispose: (() => void) | undefined;

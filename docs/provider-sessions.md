@@ -131,7 +131,7 @@ preview. In a separate process, open the approved hosts, create
 Set `ZERUS_PROVIDER_V1_SOCKET` to that path when starting a development
 desktop. Keep the private operator directories outside the socket directory.
 The [view contract](provider-sdk.md) lets the desktop list providers,
-display pages and tabs, submit offered commands and recover command
+display pages, tabs and session groups, submit offered commands and recover command
 outcomes. A command changes private state. A subsequent scheduled step may
 use that state to direct real agents. Rebuild the registry after updating
 or rolling back an installation. The page never receives operator credentials.
@@ -201,3 +201,36 @@ Retain the complete private directory for recovery.
 
 See the [qualification procedure](extension-provider-qualification.md#native-session-operator)
 for isolated tests and the remaining conditions for full replacement.
+
+## Session groups
+
+The [optional groups method](provider-sdk.md#optional-methods) makes an
+installation visible in the ordinary Sessions list. It grants no session
+operations. The guest sees an empty event. It can describe only its own
+confirmed starts using opaque handles. The operator checks each against
+the indexed start receipt, pinned launch and approved machine. A send or
+an unconfirmed start establishes no membership. An approved update can
+reuse the original handles. Rebuild the registry at each activation.
+
+The desktop sends only `{"op":"groups","provider":"demo.foundry"}`.
+The operator returns the generation and replaces each handle with the
+machine, launch, run and conversation UUIDs from the original binding.
+The desktop matches all four locally, excludes archives and suppresses
+ambiguous claims. A name match never establishes membership. A built-in
+binding takes precedence. The provider ID, generation and group ID
+together distinguish groups.
+
+A visible desktop polls the discovered providers serially, waiting ten
+seconds between passes. One busy read may retain the previous projection
+only for the same verified active generation. A second busy read, failed
+validation, unavailable installation or pause clears it. An explicit
+unsupported method is remembered for that registration. The program and
+checkpoint are read-only during the probe, including module import.
+No guest effect port or view command is available in this call.
+
+Groups stay within the current project. A member can nest under the
+primary only when both are roots. Native parent links, archived parent
+containers, filters and catalog assignments keep their meaning. The
+card opens the provider's ordinary tab with an opaque display selection.
+This is a convenience for navigation. The selection cannot target a
+send. The developer socket and Linux operator are still required.

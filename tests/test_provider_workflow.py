@@ -123,6 +123,13 @@ class Workflow(unittest.TestCase):
         self.assertEqual(host._status(), "removed")
         self.assertEqual(host.audit(), rows)
 
+    def member(self, host, start, label, primary=False):
+        row, = (r for r in host.audit() if r["id"] == start)
+        self.assertEqual((row["op"], row["state"]), ("start", "confirmed"))
+        binding = self.test.fixture.binding(row["name"])
+        return dict(label=label, primary=primary, machine=self.test.machine,
+                    launch=row["request"], run=binding["run_id"], conversation=binding["conversation_id"])
+
     def task_record(self):
         # The reduced host has no task commands. Its qualification supplies
         # a separate full CLI solely to populate and read the private fixture.
@@ -169,6 +176,11 @@ class Workflow(unittest.TestCase):
         batch = self.install("foundry", path, [["codex", "codex"], ["codex", "claude", "codex"]], 69)
         request = self.views([batch, tide]).request
         self.assertEqual(request({"op":"list"})["providers"], ["demo.foundry", "demo.tide"])
+        crew = dict(op="groups", provider="demo.foundry")
+        probes = dict(op="groups", provider="demo.tide")
+        self.assertEqual(request(crew), dict(generation=batch.generation, groups=[]))
+        tide_group = dict(id="main", label="Tide probes", members=[self.member(tide, "start-1", "West")])
+        self.assertEqual(request(probes), dict(generation=tide.generation, groups=[tide_group]))
         tab = dict(self.page, surface="tab", selection="a"*32)
         old = request(dict(tab, op="view"))
         def click(action, **args):
@@ -179,21 +191,36 @@ class Workflow(unittest.TestCase):
                                       token=old["token"])), {"status": "stale"})
         self.assertEqual(click("begin"), "applied")
         self.drive(batch, lambda r: r["pending"] == "seed")
+        batch_group = dict(id="main", label="Foundry batch", members=[
+            self.member(batch, "start-1", "Lead", primary=True),
+            self.member(batch, "start-worker-a", "Worker A"),
+            self.member(batch, "start-worker-b", "Worker B"),
+            self.member(batch, "start-reviewer", "Reviewer"),
+        ])
+        self.assertEqual(request(crew), dict(generation=batch.generation, groups=[batch_group]))
+        self.assertEqual(request(probes), dict(generation=tide.generation, groups=[tide_group]))
         v2 = self.root / "upgrade.py"
         v2.write_bytes(path.read_bytes().replace(b'"title": "Foundry"', b'"title": "Foundry 2"'))
         self.assertNotEqual(digest(v2), digest(path))
         prior = batch.generation
         self.assertEqual(self.updates.upgrade(batch, v2, digest(v2), schema=2), "pending")
+        self.assertEqual(request(crew), {"status": "unavailable"})
         batch.close()
         batch = self.test.Host(self.root/"foundry", cli=self.cli)
         self.addCleanup(batch.close)
         self.test.fixture.wait(lambda: (batch.pump(), self.updates.resume(batch))[1] == "active")
         self.assertNotEqual(batch.generation, prior)
         self.assertEqual(request({"op": "list"})["providers"], ["demo.tide"])
-        fresh = self.views([batch]).request(dict(self.page, op="view"))
+        self.assertEqual(request(crew), {"status": "unavailable"})
+        upgraded = self.views([batch]).request
+        self.assertEqual(upgraded(crew), dict(generation=batch.generation, groups=[batch_group]))
+        fresh = upgraded(dict(self.page, op="view"))
         self.assertEqual(fresh["view"]["title"], "Foundry 2")
         self.drive(batch, lambda r: r["status"] == "build")
         self.assertEqual(self.updates.rollback(batch, digest(path)), "active")
+        self.assertEqual(upgraded(crew), {"status": "unavailable"})
+        restored = self.views([batch]).request
+        self.assertEqual(restored(crew), dict(generation=batch.generation, groups=[batch_group]))
         pause = batch.step()
         self.assertEqual((pause["status"], pause["completed"]), ("build", 15))
         with closing(sqlite3.connect(batch.state_dir/"checkpoint")) as db:
@@ -215,6 +242,8 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(batch.notify(nonce, value), {"status": "applied"})
         done = self.drive(batch, lambda r: r["status"] == "done")
         self.assertEqual((done["completed"], done["total"], done["returns"], done["evidence"]), (30, 171, 1, proof))
+        batch_group["members"][2] = self.member(batch, "start-worker-c", "Worker C")
+        self.assertEqual(restored(crew), dict(generation=batch.generation, groups=[batch_group]))
         history, other = batch.audit(), tide.audit()
         self.assertEqual(history[0]["id"], other[0]["id"])
         self.assertFalse({x["request"] for x in history} & {x["request"] for x in other})
@@ -223,8 +252,12 @@ class Workflow(unittest.TestCase):
         self.assertTrue(all(x["wire_digest"] for x in history if x["op"] == "send"))
         self.assertEqual(digest(self.root / "build-proof.json"), done["evidence"])
         self.finish(batch, 69)
+        self.assertEqual(restored(crew), {"status": "unavailable"})
         self.assertEqual(self.drive(tide, lambda r: r["status"] == "done")["healthy"], 2)
+        tide_group["members"].append(self.member(tide, "start-2", "East"))
+        self.assertEqual(request(probes), dict(generation=tide.generation, groups=[tide_group]))
         self.finish(tide, 4)
+        self.assertEqual(request(probes), {"status": "unavailable"})
         self.assertEqual(len(self.test.sends), 66)
         self.assertEqual(len({s[1] for s in self.test.sends}), 66)
         self.assertEqual(len({s[2] for s in self.test.sends}), 66)

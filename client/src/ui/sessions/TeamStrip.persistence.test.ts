@@ -26,8 +26,11 @@ describe("the ordinary children control owns the durable team fold", () => {
       applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key: "run:lead", row: raw }] });
       applyMachines({ ...emptyBatch(), machines: [{ computer: "", machine: { machine_id: lead.machine } as never }] });
       const host = document.createElement("div"); document.body.append(host);
+      const { TeamStrip } = await import("../teams/TeamStrip");
       const onOpenTeam = vi.fn();
-      const shared = { session: toSession("", "run:lead", raw), selected: false, agentTeamSummary: team, onOpenTeam,
+      const shared = { session: toSession("", "run:lead", raw), selected: false, onOpenGroup: onOpenTeam,
+        group: { group: team.id, placement: "collect" as const, label: "lead", primary: true, order: 0,
+          strip: (onOpen: () => void) => createComponent(TeamStrip, { team, onOpen }) },
         get team() { return { total: 3, working: 0, attention: 0, unread: 0, collapsed: store.teamCollapsed(key) }; },
         onToggleTeam: () => store.setTeamCollapsed(key, !store.teamCollapsed(key)) };
       const dispose = render(() => compact ? createComponent(CompactCard, { ...shared, get team() { return shared.team; }, onExpand() {} })

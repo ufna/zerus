@@ -1,5 +1,5 @@
 import type { TeamTaskSource } from "../store/taskCreation";
-import { agentTeamIndex, type AgentTeamMember } from "../ui/sessions/agent-teams";
+import { agentTeamIndex, type AgentTeamMember } from "./agentTeamGroups";
 import type { Session } from "../ui/sessions/types";
 import { taskTeamChoices } from "../ui/teams/task-choices";
 import { teams } from "../store/teams";

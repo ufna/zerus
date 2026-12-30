@@ -74,6 +74,16 @@ independent modules through ordinary launches and guarded sends. A module
 defines the prompt, owns its tasks and interprets the number it receives.
 The host must never parse a role, stage, attempt or package-specific ID.
 
+The [Sessions list](../client/src/ui/sessions/session-groups.ts) accepts
+ordered groups through a single presentation interface. The
+[Teams contribution](../client/src/extensions/agentTeamGroups.ts) owns
+roster matching, role order, waiting captions, progress and tab routing.
+The [session operator](provider-sessions.md#session-groups) supplies a
+bounded data projection for independent providers. Only trusted desktop
+code renders a strip or chooses its destination. This boundary covers
+session presentation. The built-in team editor, task ownership, durable
+records and execution policy still need their own integration work.
+
 [Foundry](../examples/foundry/README.md) combines the page and tab contract
 with that same session installation. Display commands and operator inputs
 journal a local decision. Only a scheduled step can request an effect.

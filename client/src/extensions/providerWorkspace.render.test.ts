@@ -68,7 +68,7 @@ it("admits only bounded lists of distinct publisher-qualified providers", () => 
   expect(providerNames({ providers: [provider], path: "other" })).toEqual([]);
 });
 
-it("shows only discovered surfaces, closes on pause or selection change, makes no background reads", () => {
+it("shows only discovered surfaces, closes on pause or selection change, reads only active group projections in the background", () => {
   cleanup.push(createRoot(stop => { providerWorkspace.mount(); return stop; }));
   const rail = mount(Rail);
   const tab = workspaceTabs.find(t => t.id === "providers")!;
@@ -83,7 +83,7 @@ it("shows only discovered surfaces, closes on pause or selection change, makes n
   expect(rail.querySelector('[aria-label="Local providers"]')).toBeNull();
   expect(ui.page()).toBe("sessions");
   expect(tab.entry(row).show).toBe(false);
-  expect(requests()).toEqual([]);
+  expect(requests()).toEqual([{ op: "groups", provider }]);
 });
 
 it("pins form commands to their view and fetches fresh data only after success", async () => {
@@ -271,4 +271,47 @@ it("drops malformed native responses before rendering anything actionable", asyn
   await settle();
   expect(host.querySelector("article")).toBeNull();
   expect(host.textContent).toContain("Could not load");
+});
+
+it("opens the matched provider, respects manual switches and removes attribution on pause", async () => {
+  const { sessionMembership } = await import("./sessionGroups");
+  const { openSessionGroup } = await import("../ui/sessions/SessionList");
+  const machine = crypto.randomUUID();
+  const actual = { ...row, launchId: crypto.randomUUID(), runId: crypto.randomUUID(), conversationId: crypto.randomUUID() };
+  const entry = { machine, launch: actual.launchId, run: actual.runId, conversation: actual.conversationId,
+    primary: false, label: "Probe" };
+  const group = { id: "main", label: "<i>West</i>", members: [entry] };
+  vi.spyOn(ui, "selected").mockReturnValue(actual);
+  ipc.invoke.mockResolvedValueOnce({ generation: crypto.randomUUID(), groups: [] })
+    .mockResolvedValueOnce({ generation: crypto.randomUUID(), groups: [group] })
+    .mockResolvedValue({ token, view });
+  cleanup.push(createRoot(stop => { providerWorkspace.mount(); return stop; }));
+  await settle();
+  const read = () => sessionMembership(() => [actual], () => machine);
+  const display = read().get(actual.key)!;
+  const host = document.body.appendChild(document.createElement("div"));
+  cleanup.push(render(() => display.strip!(() => openSessionGroup(actual.key, display)), host));
+  const strip = host.querySelector("button")!;
+  expect(strip.textContent).toContain(group.label);
+  expect(strip.querySelector("i")).toBeNull();
+  strip.click();
+  expect(ui.selectedKey()).toBe(actual.key);
+  expect(ui.detailTab()).toBe("providers");
+  mount(ProviderTab);
+  await settle();
+  expect(button(second).getAttribute("aria-pressed")).toBe("true");
+  expect(requests()).toEqual([{ op: "groups", provider }, { op: "groups", provider: second },
+    { op: "view", provider: second, surface: "tab", selection: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
+  button(provider).click();
+  await settle();
+  expect(button(provider).getAttribute("aria-pressed")).toBe("true");
+  strip.click();
+  await settle();
+  expect(button(second).getAttribute("aria-pressed")).toBe("true");
+  setExtensionsPaused(true);
+  expect(read().size).toBe(0);
+  ui.setSelectedKey("another");
+  strip.click();
+  expect(ui.selectedKey()).toBe("another");
+  expect(JSON.stringify(requests())).not.toContain(actual.launchId);
 });

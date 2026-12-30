@@ -228,7 +228,7 @@ it("uses Russian team statuses consistently in the list, session strip and Team 
   expect(host.querySelector(".tm-state-badge")?.textContent).toBe(tr("Running"));
   expect(host.querySelector(".teams-row-meta .dim")?.textContent).toBe("Лид");
   expect(host.querySelector(".teams-member-count")?.textContent).toBe(tr("%n members", 4));
-  const { TeamStrip } = await import("../sessions/TeamStrip");
+  const { TeamStrip } = await import("../teams/TeamStrip");
   const strip = show(() => createComponent(TeamStrip, { team: data.running.teams[0], onOpen() {} }));
   expect(strip.querySelector(".sc-team-status")?.textContent).toBe(tr("Running"));
   const { TeamBar } = await import("../teams/team-bar");

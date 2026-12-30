@@ -7,7 +7,7 @@ import uuid
 from contextlib import closing, contextmanager
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "notify": 1, "migrate": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "notify": 1, "migrate": 1, "groups": 1}
 HANDLE = re.compile("[0-9a-f]{32}")
 PAGE = 10
 CREW = (("lead", 0), ("worker-a", 0), ("worker-b", 1), ("reviewer", 1))
@@ -54,6 +54,11 @@ def _store(path):
 
 def _load(db):
     return json.loads(db.execute("SELECT state FROM plan").fetchone()[0])
+
+
+def _read_only(path):
+    uri = path.absolute().as_uri() + "?mode=ro"
+    return closing(sqlite3.connect(uri, uri=True, timeout=1))
 
 
 def _save(db, plan):
@@ -114,6 +119,24 @@ def _job_label(job):
         return f"Returned {last['value']}"
     prefix = "Corrected" if len(job["attempts"]) > 1 else "Accepted"
     return f"{prefix} {last['value']}"
+
+
+def groups(path, event):
+    if not path.is_file():
+        return {"groups": []}
+    with _read_only(path) as db:
+        sessions = _load(db)["sessions"]
+    # Keep B's receipt for recovery, but give C the same place in the crew.
+    relief = RELIEF[0]
+    members = []
+    for role, _ in CREW:
+        if role == "worker-b" and relief in sessions:
+            role = relief
+        if role in sessions:
+            members.append({"handle": sessions[role], "label": role.replace("-", " ").title(),
+                            "primary": role == "lead"})
+    group = {"id": "main", "label": "Foundry batch", "members": members}
+    return {"groups": [group] if members else []}
 
 
 def view(path, event):
@@ -207,8 +230,7 @@ def notify(path, event):
 def outcome(path, event):
     if not path.is_file():
         return {"status": "unknown"}
-    uri = path.absolute().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+    with _read_only(path) as db:
         row = db.execute("SELECT status FROM decisions WHERE request = ?",
                          (event["request"],)).fetchone()
     return {"status": row[0] if row else "absent"}

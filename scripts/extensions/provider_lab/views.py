@@ -107,6 +107,10 @@ class Views:
         _check(type(req) is dict)
         if req == {"op": "list"}:
             return {"providers": [name for name in self.names if self._active(name)]}
+        if req.get("op") == "groups":
+            # Simulator installations have no native session origins.
+            _check(set(req) == {"op", "provider"} and req["provider"] in self.names)
+            return {"status": "unsupported"}
         base = {"op", "provider", "surface", "selection"}
         _check(base <= set(req) and req["provider"] in self.names)
         activation = self._active(req["provider"])

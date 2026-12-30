@@ -1,3 +1,4 @@
+import type { SessionGroupMember } from "./session-groups";
 import { searchPin, searchFilter, searchMetadata } from "../../store/searchScope";
 import { SearchControls } from "./SearchControls";
 import { speeds, speedLabel } from "./speed";
@@ -409,10 +410,11 @@ function selectSession(key: string, e?: MouseEvent) {
 }
 
 
-/** The lead strip opens its existing session directly on the Team tab. */
-export function openSessionTeam(key: string) {
+export function openSessionGroup(key: string, group?: SessionGroupMember) {
+  const tab = group?.destination?.();
+  if (!tab) return;
   selectSession(key);
-  setDetailTab("team");
+  setDetailTab(tab);
 }
 
 type ScopeChoice = { id: string; label: string; count: number; provider?: string; bindings?: string[] };
@@ -1084,7 +1086,7 @@ export function sessionRowName(row: Row | undefined): string | undefined {
   const state = s.providerRefusal === "current" ? statusCaption(s, false)
     : computerOffline(s.computer) ? tr("Offline") : s.status === "ready" && s.draft ? tr("Draft") : openCodeAvailabilityCaption(s) ?? captionText(s.caption);
   const refusal = refusalCaption(s);
-  return [sessionTitle(s), row.agentTeamName ? tr("Team: %1", row.agentTeamName) : "", row.agentTeamRole, state, refusal === state ? "" : refusal, folderOf(s) || s.project, s.machine,
+  return [sessionTitle(s), row.group?.title?.(), row.group?.label, state, refusal === state ? "" : refusal, folderOf(s) || s.project, s.machine,
     row.team ? tr(row.team.collapsed ? "%1 child sessions, collapsed" : "%1 child sessions, expanded", row.team.total) : "",
     s.subagents?.length ? tr("Subagents: %1", s.subagents.length) : ""].filter(Boolean).join(", ");
 }
@@ -1193,10 +1195,10 @@ function ListRow(props: { id: string; list: RowSource }) {
             onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }} onClick={(e) => selectSession(v().session.key, e)}
             onContextMenu={(e) => sessionContextMenu(e, v().session)}
             onDblClick={(e) => { if (!e.ctrlKey && !e.metaKey && !e.shiftKey) setRowCompact(v().session.key, !compactRows[v().session.key]); }}>
-            <Show when={!v().compactRow} fallback={<CompactCard onOpenActivity={openActivity} onOpenAdvisor={openAdvisorSession} onOpenTeam={() => openSessionTeam(v().session.key)} agentTeamSummary={v().agentTeamSummary} agentTeamName={v().agentTeamName} agentTeamRole={v().agentTeamRole} session={v().session} selected={selectedKey() === v().session.key || !!multi[v().session.key]} onExpand={() => setRowCompact(v().session.key, false)}
+            <Show when={!v().compactRow} fallback={<CompactCard onOpenActivity={openActivity} onOpenAdvisor={openAdvisorSession} onOpenGroup={() => openSessionGroup(v().session.key, v().group)} group={v().group} session={v().session} selected={selectedKey() === v().session.key || !!multi[v().session.key]} onExpand={() => setRowCompact(v().session.key, false)}
               team={v().team} onToggleTeam={() => setTeamCollapsed(v().session.key, !v().team!.collapsed)}
               fromParent={v().fromParent} onOpenParent={(key) => { setSelectedKey(key); setRevealing(key); }} />}>
-              <SessionCard onOpenActivity={openActivity} onOpenAdvisor={openAdvisorSession} onCompact={() => setRowCompact(v().session.key, true)} onOpenTeam={() => openSessionTeam(v().session.key)} agentTeamSummary={v().agentTeamSummary} agentTeamName={v().agentTeamName} agentTeamRole={v().agentTeamRole} session={v().session} selected={(selectedKey() === v().session.key && !subagentOpen()) || !!multi[v().session.key]} expandable={v().expandable}
+              <SessionCard onOpenActivity={openActivity} onOpenAdvisor={openAdvisorSession} onCompact={() => setRowCompact(v().session.key, true)} onOpenGroup={() => openSessionGroup(v().session.key, v().group)} group={v().group} session={v().session} selected={(selectedKey() === v().session.key && !subagentOpen()) || !!multi[v().session.key]} expandable={v().expandable}
                 expanded={!!expandedChildren[v().session.key]} onToggleChildren={() => setExpandedChildren(v().session.key, !expandedChildren[v().session.key])}
                 team={v().team} onToggleTeam={() => setTeamCollapsed(v().session.key, !v().team!.collapsed)}
                 fromParent={v().fromParent} onOpenParent={(key) => { setSelectedKey(key); setRevealing(key); }} />
@@ -1377,7 +1379,7 @@ function StripTile(props: { row: Extract<Row, { type: "card" }>; list: RowSource
   // A tooltip: no live seconds, and it holds still under the pointer (zerus-5ryrx).
   const tip = gitTitle(() => [
     `${s().name}: ${statusCaption(s(), false)}`,
-    props.row.agentTeamName ? tr("Team: %1", props.row.agentTeamName) : "", props.row.agentTeamRole, s().summary,
+    props.row.group?.title?.(), props.row.group?.label, s().summary,
     `${folderOf(s())}${s().branch ? ` / ${s().branch}` : ""} on ${s().machine}`,
     s().git ? gitTooltip(s(), Math.max(now() * 1000, Date.now())) : "",
     optionalCount() ? `${optionalCount()} optional question(s) waiting` : "",

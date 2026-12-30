@@ -31,7 +31,13 @@ fn valid(request: &Value) -> bool {
     if !request["provider"]
         .as_str()
         .is_some_and(|s| s.len() <= 64 && s.split_once('.').is_some_and(|(a, b)| id(a) && id(b)))
-        || !fields.contains_key("selection")
+    {
+        return false;
+    }
+    if op == "groups" {
+        return fields.len() == 2;
+    }
+    if !fields.contains_key("selection")
         || !match request["surface"].as_str() {
             Some("page") => request["selection"].is_null(),
             Some("tab") => hex(&request["selection"]),
@@ -196,5 +202,45 @@ fn accepts_only_bounded_display_requests() {
     assert!(!valid(&json!({"op":"list","command":"run"})));
     assert!(valid(
         &json!({"op":"view","provider":"org.item","surface":"page","selection":null})
+    ));
+}
+
+#[test]
+fn groups_accepts_only_a_provider_name() {
+    let request = json!({"op":"groups","provider":"org.item"});
+    assert!(valid(&request));
+    assert!(!valid(&json!({"op":"groups"})));
+    for provider in [
+        "",
+        "item",
+        "org.",
+        ".item",
+        "Org.item",
+        "a.b.c",
+        "org.item\n",
+    ] {
+        assert!(!valid(&json!({"op":"groups","provider":provider})));
+    }
+    assert!(valid(
+        &json!({"op":"groups","provider":format!("a.{}", "b".repeat(62))})
+    ));
+    assert!(!valid(
+        &json!({"op":"groups","provider":format!("a.{}", "b".repeat(63))})
+    ));
+    for field in [
+        "surface",
+        "selection",
+        "token",
+        "handle",
+        "id",
+        "machine",
+        "path",
+    ] {
+        let mut extra = request.clone();
+        extra[field] = Value::Null;
+        assert!(!valid(&extra));
+    }
+    assert!(!valid(
+        &json!({"op":"groups","provider":"org.item","surface":"page","selection":null})
     ));
 }
