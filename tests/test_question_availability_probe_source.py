@@ -230,6 +230,10 @@ MESSAGE_ATTACHMENTS_SHA = "d7cbe93cb283274bbae7d32741a5dab0b375e01f545c23d98f7c8
 # and verification remain subject to the same exact source comparison.
 RECEIPT_REVIEW = ROOT / "tests/fixtures/question-availability-receipt-review.patch"
 RECEIPT_REVIEW_SHA = "660bde0eec0ad3ade5f4cd7ce991da5046f3c2a6265adb95f2913a6c5a010c20"
+# Session visit and catalog changes from 7b5cbd982 through df8fcbe398.
+# Reverse only the reviewed Kotlin hunks before checking the earlier pins.
+SESSION_LINKS_AND_CATALOG = ROOT / "tests/fixtures/question-availability-session-links-and-catalog.patch"
+SESSION_LINKS_AND_CATALOG_SHA = "829fb8ac51d89790c94cc0139af3db5a3884594422e9a15e8ec3bc369388165d"
 # First layout, read presentation, and review of ordinary saved sends only.
 # Keep the verified question boundaries intact when reversing the exact hunks.
 CHAT_OPENING = ROOT / "tests/fixtures/question-availability-chat-opening.patch"
@@ -242,6 +246,7 @@ BOTH_FILES = ("ZerusViewModel.kt", "MainActivity.kt")
 # Every reviewed update, newest first: reverse_reviewed_updates reverses them in
 # this order, and each fixture's duplicated-hunk check reverses the newer ones.
 REVIEWED_CHAIN = (
+    (SESSION_LINKS_AND_CATALOG, SESSION_LINKS_AND_CATALOG_SHA, BOTH_FILES),
     (CHAT_OPENING, CHAT_OPENING_SHA, BOTH_FILES),
     (RECEIPT_REVIEW, RECEIPT_REVIEW_SHA, BOTH_FILES),
     (MESSAGE_ATTACHMENTS, MESSAGE_ATTACHMENTS_SHA, BOTH_FILES),
@@ -758,6 +763,20 @@ class QuestionAvailabilityProbeSourceTests(unittest.TestCase):
             for replacement in ("", line + line, line.replace("size", "size + 1")):
                 self.assertFalse(original_source(name, source.replace(line, replacement, 1)))
             self.assert_refuses_duplicated_hunk(name, MESSAGE_ATTACHMENTS, line)
+
+    def test_session_links_and_catalog_projection_refuses_edits_and_duplicates(self):
+        for name, line in (
+            ("MainActivity.kt", "            model.openFromLink(visit)\n"),
+            ("MainActivity.kt", "        model.showCatalog(when {\n"),
+            ("ZerusViewModel.kt", "    private var pendingVisit: SessionVisit? = null\n"),
+            ("ZerusViewModel.kt", "        val requestedView = visitCatalogView(pendingVisit, storageReady, catalogView)\n"),
+        ):
+            source = (MAIN / name).read_text()
+            self.assertTrue(original_source(name, source))
+            self.assertEqual(source.count(line), 1)
+            for replacement in ("", line + line, line.rstrip() + " // changed\n"):
+                self.assertFalse(original_source(name, source.replace(line, replacement, 1)))
+            self.assert_refuses_duplicated_hunk(name, SESSION_LINKS_AND_CATALOG, line)
 
     def test_attachment_limit_review_preserves_the_count_guard(self):
         name = "ZerusViewModel.kt"
