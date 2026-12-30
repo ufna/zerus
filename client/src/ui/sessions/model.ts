@@ -75,6 +75,19 @@ const projectOf = (s: Session) => (s as { group?: string }).group ?? listedProje
 const scopes = () => ({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() });
 const scoped = createMemo(() => compileScopes(scopes()));
 
+/** Both inputs are already ranked. Early launches near the end can
+ * overlap every remaining page. Merge only the overlapping suffix and
+ * keep earlier arrivals first at equal ranks. */
+export function mergeRankedPage<T>(old: readonly T[], added: readonly T[], rank: (row: T) => number) {
+  const joined = old.concat(added);
+  let i = old.length - 1, j = added.length - 1;
+  if (i < 0 || j < 0 || rank(old[i]) <= rank(added[0])) return joined;
+  for (let at = joined.length - 1; j >= 0; at--) {
+    joined[at] = i >= 0 && rank(old[i]) > rank(added[j]) ? old[i--] : added[j--];
+  }
+  return joined;
+}
+
 /** The list's rows by project, from the row ids and the assignments only. */
 const readMembership = createMembershipReader();
 let lastVisibility = 0;
@@ -100,12 +113,7 @@ export const membersByGroup = createMemo<Map<string, Session[]>>(previous => {
     const rank = (s: Session) => assigned[s.key]?.rank ?? Number.MAX_SAFE_INTEGER;
     for (const [id, added] of page) {
       const old = previous.get(id);
-      if (!old) result.set(id, added);
-      else {
-        const joined = old.concat(added);
-        if (rank(old[old.length - 1]) > rank(added[0])) joined.sort((a, b) => rank(a) - rank(b));
-        result.set(id, joined);
-      }
+      result.set(id, old ? mergeRankedPage(old, added, rank) : added);
     }
     return result;
   });

@@ -305,6 +305,12 @@ impl Pump {
         self.wake(inner);
     }
 
+    pub(crate) fn hint_neighbours(&self, computer: &str, key: &str) {
+        self.lock()
+            .coalescer
+            .hint_catalog_row(&ComputerId::from(computer), key, true);
+    }
+
     pub(crate) fn push_catalog(&self, change: Change, journal: bool) {
         let mut inner = self.lock();
         if let Change::Upsert { computer, key, .. } = &change {

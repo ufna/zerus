@@ -12845,6 +12845,15 @@ sequential page and still reconciles the complete baseline and journal
 before declaring the source current. See the
 [catalog window measurements](benchmarks/2026-12-18-catalog-windows.md).
 
+During the initial local walk, the first revision advance before the last
+page permits one independent change read. A single verified live upsert for
+a run not yet seen can reach the window immediately. The read never advances
+the baseline cursor or acknowledges a revision. The ordinary replay starts
+at the original cut and verifies that first change again before completing
+membership. Multiple changes, removals, stale pages and uncertain process
+identity stay on the ordinary path. See the
+[local launch measurements](benchmarks/2026-12-30-catalog-walk.md).
+
 On the existing watch stream, `{"op":"subscribe","topic":"catalog.meta","interval_ms":2000}`
 requests fast machine readings for 30 seconds. Overview renews every ten
 seconds. The matching `unsubscribe` releases the request immediately.

@@ -88,14 +88,16 @@ impl Relay {
                 .write_all(&input)
                 .await
                 .map_err(|_| "catalog_relay_unconfirmed")?;
-            let response = session.frame().await?;
+            let mut response = session.frame().await?;
             if response["abi"] != service::RELAY_ABI
                 || response["request_id"] != value["request_id"]
                 || response["value"]["request_id"] != value["request_id"]
             {
                 return Err("invalid_catalog_response");
             }
-            Ok(response["value"].clone())
+            // This exchange owns the envelope. Move the validated page,
+            // including every nested display row, into the decoder.
+            Ok(response["value"].take())
         };
         let result = tokio::select! {
             biased;

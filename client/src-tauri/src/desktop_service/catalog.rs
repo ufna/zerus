@@ -396,6 +396,7 @@ impl Frame {
     ) -> Result<(), &'static str> {
         let listed = Arc::new(std::mem::take(&mut self.names));
         for change in std::mem::take(&mut self.upserts) {
+            arrival::row(&change, true);
             deliver(
                 shared,
                 computer,
@@ -437,6 +438,100 @@ fn project(
         .project_row(&ComputerId::from(computer), source.generation, value)
 }
 
+// A local insertion can land just after the baseline freezes its upper
+// bound. Read at most one independent change page on the first newer
+// watermark. Keep both the original cursor and its replay start intact.
+struct InitialWalk<'a> {
+    shared: &'a Arc<Shared>,
+    source: &'a SourceVersion,
+    epoch: &'a str,
+    stop: &'a Arc<AtomicBool>,
+    configuration: &'a str,
+}
+
+impl InitialWalk<'_> {
+    async fn single_insert(
+        &self,
+        relay: &mut catalog_relay::Relay,
+        start: Revision,
+        head: Revision,
+        cursor: &str,
+        seen: &Baseline,
+    ) -> Result<Option<service::ChangeItem>, &'static str> {
+        let Self {
+            shared,
+            source,
+            epoch,
+            stop,
+            configuration,
+        } = *self;
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = json!({"op":"catalog_changes", "request_id":id, "epoch":epoch, "computer":"",
+            "incarnation":source.incarnation, "generation":source.generation,
+            "projection":source.projection, "since_revision":start, "cursor":null});
+        let value = relay.request(shared, configuration, request, stop).await?;
+        if value["accepted"] == false {
+            return Ok(None);
+        }
+        let mut page = ChangePage::checked(value, &id, epoch, "")?;
+        if let Some(extra) = page.next_cursor {
+            if extra == cursor {
+                return Err("invalid_catalog_cursor");
+            }
+            let close = json!({"op":"catalog_close", "request_id":uuid::Uuid::new_v4().to_string(),
+                "computer":"", "cursor":extra});
+            relay.request(shared, configuration, close, stop).await?;
+            return Ok(None);
+        }
+        if page.identity != source.identity()
+            || page.since_revision != start
+            || page.through_revision < head
+        {
+            return Err("catalog_scope_changed");
+        }
+        if page.stale || page.items.len() != 1 || !shared.current("", source, epoch) {
+            return Ok(None);
+        }
+        let item = page.items.pop().expect("single change");
+        let Some(value) = &item.row else {
+            return Ok(None);
+        };
+        if item.revision != page.through_revision
+            || item.op != "upsert"
+            || !item.key.starts_with("run:")
+            || zerus_watch_protocol::catalog_key(value).as_ref() != Some(&item.key)
+            || seen.keys.contains_key(&item.key)
+        {
+            return Ok(None);
+        }
+        // Live Watch rows can omit state. Apply the same projection as
+        // the normal walk and only prioritize a confirmed live process.
+        let row = project(shared, "", source, value);
+        if row.state != "running"
+            || row.process_state != "running"
+            || value["runtime_state"] != "live"
+        {
+            return Ok(None);
+        }
+        let change = Change::Upsert {
+            computer: ComputerId::local(),
+            key: item.key.clone(),
+            row,
+        };
+        arrival::row(&change, true);
+        deliver(
+            shared,
+            "",
+            source,
+            epoch,
+            stop,
+            CatalogValue::JournalUpsert(Box::new(change)),
+        )
+        .await?;
+        Ok(Some(item))
+    }
+}
+
 async fn walk(
     shared: &Arc<Shared>,
     computer: &str,
@@ -457,6 +552,7 @@ async fn walk(
         }
         let mut baseline = since.is_none().then(Baseline::default);
         let mut start = since;
+        let mut early = None::<service::ChangeItem>;
         // A last-known baseline (its source still stages a snapshot) has no
         // change range yet: the service refuses one until that snapshot is
         // complete, and its completion hint starts the next baseline.
@@ -467,6 +563,7 @@ async fn walk(
             let mut loading_reads = 0;
             let mut hints = true;
             let mut windows = demand::Windows::default();
+            let mut can_check = computer.is_empty() && !refresh && source.online;
             loop {
                 if stop.load(Ordering::Acquire) || !shared.current(computer, &source, epoch) { return Ok(()); }
                 let id = uuid::Uuid::new_v4().to_string();
@@ -530,6 +627,10 @@ async fn walk(
                     if cursor.is_none() || loading_reads >= 32 { return Ok(()); }
                     continue;
                 }
+                arrival::page(computer, &page);
+                if early.as_ref().is_some_and(|item| page.revision < Some(item.revision)) {
+                    return Err("catalog_scope_changed");
+                }
                 if let Some(head) = page.revision { shared.catalog_head(computer, &source, head); }
                 if !refresh && page.identity.projection.is_none() {
                     let sample = page.preview.into_iter().map(|item| {
@@ -542,7 +643,14 @@ async fn walk(
                     row(shared, computer, &source, epoch, &stop, Change::Upsert { computer: ComputerId::from(computer),
                         key: item.key, row: project(shared, computer, &source, &item.row) }).await?;
                 }
-                if cursor.is_none() { break; }
+                let Some(next) = cursor.as_deref() else { break };
+                if can_check && !staging && !page.last_known && page.revision > start {
+                    can_check = false;
+                    if let (Some(since), Some(head)) = (start, page.revision) {
+                        early = InitialWalk { shared, source: &source, epoch, stop: &stop, configuration }
+                            .single_insert(&mut relay, since, head, next, baseline.as_ref().expect("baseline")).await?;
+                    }
+                }
             }
         }
         let through = if let Some(start) = start.filter(|_| !staging) {
@@ -564,6 +672,12 @@ async fn walk(
                 through = Some(page.through_revision);
                 shared.catalog_head(computer, &source, page.revision);
                 for item in page.items {
+                    // The early read never establishes membership. Verify
+                    // it again in the complete, ordered replay before Finish.
+                    let shown = early.take();
+                    if shown.as_ref().is_some_and(|first| first != &item) {
+                        return Err("catalog_changes_order");
+                    }
                     if let Some(old) = &previous {
                         let order = (item.revision, &item.key).cmp(&(old.revision, &old.key));
                         if order.is_lt() || (order.is_eq() && old != &item) { return Err("catalog_changes_order"); }
@@ -579,8 +693,13 @@ async fn walk(
                         frame.names.insert(row.name.clone());
                         // Covered changes still participate in ordering and
                         // same-frame replacement detection on older services.
-                        if !covered {
+                        if !covered && shown.is_none() {
                             frame.upserts.push(Change::Upsert { computer: ComputerId::from(computer), key: item.key.clone(), row });
+                        } else if !covered {
+                            // Only now can the page tail contain the actual
+                            // neighbours. Do not send the launch row twice.
+                            deliver(shared, computer, &source, epoch, &stop,
+                                CatalogValue::JournalNeighbours(item.key.clone())).await?;
                         }
                     } else {
                         if let Some(rows) = baseline.as_mut() { rows.remove(&item.key); }
@@ -591,6 +710,7 @@ async fn walk(
                 }
                 if cursor.is_none() { break; }
             }
+            if early.is_some() { return Err("catalog_changes_order"); }
             frame.deliver(shared, computer, &source, epoch, &stop).await?;
             through
         } else { None };
