@@ -88,6 +88,29 @@ pub(super) fn run(
     person: Option<&CliPerson>,
 ) -> Result<Value, Problem> {
     let variant = variant(command).ok_or_else(|| super::unknown(command))?;
+    if command == "route" && !args.is_empty() {
+        let check = match args {
+            [only] if only == "--session-only" => false,
+            [only, check] if only == "--session-only" && check == "--check" => true,
+            _ => return Err(input::usage("Use route [--session-only [--check]]")),
+        };
+        // The normal dispatcher has already checked for a person request.
+        // Never discard that authority to act as the session instead.
+        if person.is_some() || !matches!(caller, Caller::Session(_)) {
+            return Err(actor::not_allowed(
+                "This route requires the team's lead session.",
+            ));
+        }
+        let request = build(variant, &request_input(provided)?)?;
+        if check {
+            return check_route(config, caller, &request);
+        }
+        let mut store = Store::open(&config.state)?;
+        let identity = actor::resolve(&store, caller)?;
+        actor::lead_reader(&store, &identity, &request.team)?;
+        let reply = apply(&mut store, &identity.actor, &request, config, None)?;
+        return reply_view(&identity.actor, &request.team, &reply);
+    }
     if !args.is_empty() {
         return Err(input::usage(format!(
             "{command} takes only its JSON request on stdin"
@@ -112,6 +135,39 @@ pub(super) fn run(
     }
     let request = build(variant, &request_input(provided)?)?;
     let reply = apply(&mut store, &identity.actor, &request, config, person)?;
+    reply_view(&identity.actor, &request.team, &reply)
+}
+
+/// Read the binding and the original outcome from one snapshot. Ordinary
+/// Store::open may migrate a store, so use the existing evidence reader.
+fn check_route(config: &Config, caller: &Caller, request: &Request) -> Result<Value, Problem> {
+    let store = Store::person_evidence(&config.state)?;
+    let absent = || Problem::new(code::NOT_FOUND, "No saved route receipt for this request.");
+    let db = store.db.as_ref().ok_or_else(absent)?;
+    db.pragma_update(None, "query_only", true)
+        .map_err(storage)?;
+    let tx = db.unchecked_transaction().map_err(storage)?;
+    let identity = actor::resolve(&store, caller)?;
+    actor::lead_reader(&store, &identity, &request.team)?;
+    let Actor::Session {
+        member, session, ..
+    } = &identity.actor
+    else {
+        return Err(actor::not_allowed(
+            "This route requires the team's lead session.",
+        ));
+    };
+    // The writer rechecks this same binding before replay. A stale index
+    // entry or a removed member cannot recover a receipt.
+    if !store.member(&request.team, member)?.is_some_and(|m| {
+        m.state != zerus_team_plan::model::MemberState::Removed
+            && m.session.as_ref() == Some(session)
+    }) {
+        return Err(actor::not_allowed(
+            "The exact session binding is no longer current.",
+        ));
+    }
+    let reply = ops::replay(&tx, &identity.actor, request)?.ok_or_else(absent)??;
     reply_view(&identity.actor, &request.team, &reply)
 }
 

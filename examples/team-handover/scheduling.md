@@ -109,3 +109,81 @@ are separate native operations. A real integration has to preserve each
 receipt, handle concurrent edits and respect other owners' pauses and
 holds. The selector has no right to take over an approved plan or an
 in-flight attempt.
+
+## Place work through the current lead
+
+[The lead tool](lead_route.py) runs from a trusted source checkout on Linux.
+It uses the active lead's local CLI. Keep the tool, interpreter and its private
+records under trusted control. Only the selector file is guest code. Review
+and pin that file independently before the first call.
+
+Use a running team with **lead routing**, an enabled queue, its normal
+default pipeline, at least two active members of the implementer role with
+no open work and two admitted, unrouted To do tasks. Submit work from
+the lead with `hgs task add --team TEAM` without a role or pipeline. Do
+not use a team that needs its planning stages reordered. The tool refuses
+partial queue reads and considers at most 32 entries. It excludes tasks
+with existing routes, holds, dependencies, write sets or assignments.
+A place in this offer does not prove a free terminal. The native service
+determines actual handout eligibility, including the task's current stage.
+
+Run as the bound lead in a session turn. A direct person request in that
+conversation cannot be used for this operation. Use an absolute path for
+`policy` and a fresh directory name below a private persistent directory
+outside the checkout. The operator reads `HGS_EXECUTABLE` or uses `hgs`
+on its trusted PATH. Use a CLI supporting `route --session-only --check`.
+
+```bash
+tool=examples/team-handover/lead_route.py
+policy="$PWD/examples/team-handover/last_ready.py"
+python3 -IB "$tool" prepare "$decision" --team "$team" \
+    --policy "$policy" --sha256 "$approved_digest"
+python3 -IB "$tool" apply "$decision"
+python3 -IB "$tool" check "$decision"
+```
+
+The operator checks the revision around the queue read. The guest receives
+one-based positions for each list, in queue order and by member ID. It
+runs under Bubblewrap and has no host calls. The operator binds its choice
+to one task UUID, one roster member, the native pipeline, role, original
+lead session, team and revision. It prepares no other write. No approval
+dialog is required per route. Use a new directory per independent decision.
+
+| Result | Next step |
+| --- | --- |
+| `prepared` | Apply that decision or run `cancel` on its directory. |
+| `routed` | Observe actual delivery and the worker's pinned report through Teams. Routing alone proves neither. |
+| `stale` | Discard the choice. Review the current offer before preparing a new decision. |
+| `unavailable` | Check eligibility, scope, CLI and sandbox. No placement was issued by this invocation. |
+| `unknown` | Preserve the directory. Use `check` with the original lead. Never create a replacement for an unresolved request. |
+| `cancelled` | Nothing was issued. Return to ordinary routing. |
+
+The operator writes the complete request before calling Teams. A crash
+between that write and the CLI call can leave a decision unknown. Once
+issued, even another `apply` or `cancel` can only recover the existing
+receipt. The private directory contains native identities and must survive
+restarts. An altered request cannot recover a different assignment with
+the same UUID. An old journal entry alone cannot prove the payload.
+
+To return control, settle any issued decision, cancel unused drafts and
+let the same lead resume ordinary routing. No team pause, hold, policy
+daemon or new worker binding needs to be removed. The tool never accepts
+reports. Already assigned tasks keep their original native attempts.
+The same lead can consult a different approved selector on the next offer.
+
+### Live acceptance
+
+1. Record the lead and both member session keys. Route one task without
+   an assignee, verify its report and accept it. Enqueue two more tasks.
+2. Prepare a selection. Intervene with a hold and release by the owner.
+   Even if the visible choices are identical, the old selection must fail.
+3. Prepare again. Interrupt the controller after the native commit and
+   before its local receipt. Recover the exact decision. Check that the
+   same request ID with another assignee cannot recover it.
+4. Verify the selected worker's actual report and accept it. Route the
+   remaining task ordinarily. Match each native handout ID to exactly one
+   applied attempt and one report by its original member. Verify acceptance,
+   the unchanged roster and preservation of the first task's history.
+5. Repeat with work pending across a service update. Keep results from
+   a mocked terminal, a real model and the separate standalone scheduler
+   exercise distinct.
