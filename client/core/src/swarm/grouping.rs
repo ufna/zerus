@@ -1026,6 +1026,14 @@ impl Grouping {
         self.loaded && self.projects.len() > 1
     }
 
+    /// Pending upserts are stored in key order. Even a single project's
+    /// display ranks can be unrelated to those keys.
+    pub(crate) fn can_rank_pending(&self, at_page_start: bool) -> bool {
+        // A multi-project run also chooses a preferred project from the
+        // current viewport. Keep that choice at the start of a page.
+        (self.loaded && self.projects.len() == 1) || (at_page_start && self.can_cluster())
+    }
+
     /// A bounded delivery hint for the rows immediately above an appended
     /// session. Gaps or a custom order can make page neighbours unrelated.
     pub(crate) fn near_predecessor(&self, target: &At, candidate: &At, places: usize) -> bool {
@@ -1476,6 +1484,42 @@ mod tests {
     }
 
     #[test]
+    fn single_project_backlog_refills_by_rank_in_the_middle_of_a_pull() {
+        let mut grouping = Grouping::default();
+        assert!(!grouping.can_rank_pending(true));
+        assert!(!grouping.can_rank_pending(false));
+        let mut org = organization(&[], &[]);
+        org["projects"] = json!([org["projects"][2]]);
+        present(&mut grouping, &org, 1);
+        let mut pending = crate::Coalescer::new();
+        let append = |grouping: &mut Grouping, pending: &mut crate::Coalescer, start| {
+            for i in start..start + 512 {
+                let change = upsert(
+                    &format!("row{:04}", 1023 - i),
+                    "workstation",
+                    &format!("claude/p/s{i}"),
+                );
+                grouping.observe(&change);
+                pending.push(change);
+            }
+        };
+        append(&mut grouping, &mut pending, 0);
+        // The first pull is immediate, in key order. The next one sorts
+        // 384 keys, leaving 128 ranked keys for the following pull.
+        let (first, _) = pending.take_window(128, &[], &grouping);
+        assert_eq!(first.upserts[0].key, "row0512");
+        let (second, _) = pending.take_window(256, &[], &grouping);
+        assert_eq!(second.upserts[0].key, "row1023");
+        append(&mut grouping, &mut pending, 512);
+        let (third, more) = pending.take_window(256, &[], &grouping);
+        assert!(more);
+        assert_eq!(third.upserts[0].key, "row0767");
+        assert_eq!(third.upserts[127].key, "row0640");
+        assert_eq!(third.upserts[128].key, "row0511");
+        assert_eq!(third.upserts[255].key, "row0384");
+    }
+
+    #[test]
     fn clustered_backlog_prefers_the_active_project_without_losing_updates() {
         let mut grouping = Grouping::default();
         let mut pending = crate::Coalescer::new();
@@ -1497,6 +1541,8 @@ mod tests {
             1,
         );
         assert!(grouping.can_cluster());
+        assert!(grouping.can_rank_pending(true));
+        assert!(!grouping.can_rank_pending(false));
         let (first, more) = pending.take_window(128, &[], &grouping);
         assert!(more);
         let selected = crate::git::RowInterest {

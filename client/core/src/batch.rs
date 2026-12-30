@@ -519,7 +519,7 @@ impl Coalescer {
         let mut rows = std::mem::take(&mut self.rows);
         // First pull goes straight to the window. Later pulls can afford
         // one small key index to reduce reactive invalidation per frame.
-        let mut clustered = self.clustered.take();
+        let clustered = self.clustered.take();
         let journal = std::mem::take(&mut self.journal);
         let tail = std::mem::take(&mut self.page_tail);
         // A completed walk must not turn its entire insert backlog into
@@ -557,8 +557,23 @@ impl Coalescer {
         } else {
             self.page_tail = tail;
         }
-        if let Some(keys) = &mut clustered {
-            if keys.is_empty() && rows.len() > 256 && grouping.can_cluster() {
+        // The producer can append another run before this pull drains
+        // the previous one. Refill a single project even mid-page, so
+        // the remaining slots don't scatter across the next run. Keep
+        // the same one-sort budget and never sort the first pull.
+        let mut refill = clustered
+            .as_ref()
+            .is_some_and(|keys| grouping.can_rank_pending(keys.is_empty()));
+        let mut keys = clustered.unwrap_or_default();
+        while batch.upserts.len() < limit {
+            if let Some(((computer, key), RowChange::Upsert(row))) =
+                std::iter::from_fn(|| keys.pop_front()).find_map(|key| rows.remove_entry(&key))
+            {
+                batch.upserts.push(RowOut { computer, key, row });
+                continue;
+            }
+            if refill && rows.len() > 256 {
+                refill = false;
                 let mut bytes = 0;
                 keys.extend(
                     rows.keys()
@@ -570,14 +585,6 @@ impl Coalescer {
                         .cloned(),
                 );
                 grouping.cluster(keys.make_contiguous(), viewport, Clone::clone);
-            }
-        }
-        let mut keys = clustered.unwrap_or_default();
-        for _ in 0..limit.saturating_sub(batch.upserts.len()) {
-            if let Some(((computer, key), RowChange::Upsert(row))) =
-                std::iter::from_fn(|| keys.pop_front()).find_map(|key| rows.remove_entry(&key))
-            {
-                batch.upserts.push(RowOut { computer, key, row });
                 continue;
             }
             let Some(((computer, key), RowChange::Upsert(row))) = rows.pop_first() else {

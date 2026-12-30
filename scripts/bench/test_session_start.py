@@ -48,15 +48,19 @@ class SessionStart(unittest.TestCase):
     def test_early_hit_needs_a_full_roster_and_keeps_the_first_hit(self):
         receive = bench["window_frame"]
         event = dict(status="idle", selected=True, arrival=dict(at=1100, rows=4),
-                     selectedAt=1101, applied=1101, first=1130, full=False, rows=6, badgeY=362)
+                     selectedAt=1101, applied=1101, first=1130, full=False, rows=6, badgeY=362,
+                     totals={"rows": 6, "applyMs": 10})
         result = {}
         receive(event, result, "arrival", 10, 1000)
         self.assertNotIn("full_frame", result)
         self.assertEqual((result["frame"], result["frame_rows"], result["roster_wait_ms"]), (130, 6, 1))
-        final = dict(event, full=True, rows=10, applied=1180, first=1200, badgeY=363)
+        final = dict(event, full=True, rows=10, applied=1180, first=1200, badgeY=363,
+                     totals={"rows": 10, "applyMs": 25})
         receive(final, result, "arrival", 10, 1000)
         self.assertEqual((result["frame"], result["full_frame"], result["frame_rows"]), (130, 200, 6))
         self.assertEqual((result["badge_y"], result["full_badge_y"]), (362, 363))
+        self.assertEqual(result["to_frame"], event["totals"])
+        self.assertEqual(result["to_full"], final["totals"])
         with self.assertRaises(RuntimeError):
             receive(event, result, "arrival", 10, 1000)
         with self.assertRaises(RuntimeError):

@@ -102,6 +102,8 @@ def window_frame(event, result, state, count, wall):
             raise RuntimeError("Invalid launch arrival or final roster")
         if event["full"]:
             result.setdefault("full_frame", round(event["first"] - wall, 1))
+            if "totals" in event:
+                result.setdefault("to_full", event["totals"])
             if "badgeY" in event:
                 result.setdefault("full_badge_y", event["badgeY"])
         elif "full_frame" in result:
