@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn a_foreign_checkpoint_in_a_parent_is_recovered_only_through_its_fork_cut() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let home = temp.path();
         let (root, mut cut) = rollout(home, ROOT, 0, Value::Null);
         let (leaf, _) = rollout(home, LEAF, 2, Value::Null);
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn streams_only_inherited_cuts_and_reuses_longer_matching_ancestors() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let (record, root, fork) = fixture(temp.path());
         let next = temp.path().join("next");
         let before = [fs::read(&root).unwrap(), fs::read(&fork).unwrap()];
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn refuses_missing_cyclic_conflicting_or_changed_history_before_launch() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let (record, root, _) = fixture(temp.path());
         let next = temp.path().join("next");
         let prepared = plan(&record, &next);
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn rechecks_the_selected_leaf_and_published_ancestors_under_admission() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let (record, _, _) = fixture(temp.path());
         let next = temp.path().join("next");
         let prepared = plan(&record, &next);
@@ -425,6 +425,15 @@ mod tests {
         assert!(error.contains("changed"), "{error}");
         assert!(!prepared.ancestors[0].target.exists());
 
+        // A newly published Windows parent stays write-protected until the
+        // final guard. Reuse an existing matching parent to exercise a writer
+        // that CAN change the destination before admission.
+        #[cfg(windows)]
+        {
+            let parent = &prepared.ancestors[0];
+            fs::create_dir_all(parent.target.parent().unwrap()).unwrap();
+            fs::copy(&parent.source, &parent.target).unwrap();
+        }
         let prepared = plan(&record, &next);
         let error = copy_guarded(&prepared, || {
             if prepared.target.exists() {
@@ -437,9 +446,39 @@ mod tests {
         assert!(prepared.target.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn newly_published_parent_blocks_writers_until_final_admission() {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+        let temp = crate::platform::user_tempdir();
+        let (record, _, _) = fixture(temp.path());
+        let prepared = plan(&record, &temp.path().join("next"));
+        let parent = &prepared.ancestors[0];
+        let checked = std::cell::Cell::new(false);
+        copy_guarded(&prepared, || {
+            if prepared.target.exists() {
+                let error = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&parent.target)
+                    .unwrap_err();
+                assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+                checked.set(true);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(checked.get());
+        assert_eq!(
+            fs::read(&parent.target).unwrap(),
+            fs::read(&parent.source).unwrap()
+        );
+        append(&parent.target);
+    }
+
     #[test]
     fn leaves_a_stale_prefix_intact_and_forks_a_distinct_complete_snapshot() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let (record, _, _) = fixture(temp.path());
         let next = temp.path().join("next");
         let old = plan(&record, &next);

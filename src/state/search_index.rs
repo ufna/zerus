@@ -1272,7 +1272,7 @@ mod windows_tests {
 
     #[test]
     fn indexed_search_opens_and_discovers_a_windows_fixture() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path().join("state");
         fs::create_dir(&state).unwrap();
         fs::write(state.join(format!("{:064x}.json", 1)), "{}").unwrap();

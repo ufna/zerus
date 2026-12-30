@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     #[test]
     fn prepared_metadata_avoids_private_body_reads_but_never_survives_source_replacement() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         let store = Store::open(&state.join("content-search-v1")).unwrap();
         schema(store.index.connection()).unwrap();
@@ -203,7 +203,7 @@ mod tests {
     }
     #[test]
     fn compact_cache_has_a_constant_byte_and_row_bound() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let store = Store::open(&temp.path().join("content-search-v1")).unwrap();
         schema(store.index.connection()).unwrap();
         for n in 0..800 {

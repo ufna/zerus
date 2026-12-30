@@ -11,7 +11,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path().join("state");
         fs::create_dir(&state).unwrap();
         let home = temp.path().join("profile");

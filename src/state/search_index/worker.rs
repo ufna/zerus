@@ -385,7 +385,7 @@ mod tests {
     }
 
     fn metadata_fixture(count: usize) -> (tempfile::TempDir, Store) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         for n in 0..count {
             let name = format!("codex/example/page-{n}");
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn an_overlapping_index_writer_does_not_abandon_the_worker() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path().to_owned();
         let store = Store::open(&state.join("content-search-v1")).unwrap();
         store
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn an_unfinished_foreground_census_yields_to_the_worker_on_close() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         let foreground = Store::open(&state.join("content-search-v1")).unwrap();
         // Stop after a single entry even on a fast local filesystem.
@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn one_preparation_slice_has_a_bounded_number_of_durable_commits() {
         use std::sync::{atomic::AtomicUsize, Arc};
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         for n in 0..30 {
             let name = format!("codex/example/commits-{n}");
@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn a_partial_metadata_slice_retries_its_unprepared_header() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         for n in 0..24 {
             let name = format!("codex/example/partial-{n}");
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_deferred_header_does_not_pin_the_preparation_frontier() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         for n in 0..24 {
             let name = format!("codex/example/deferred-{n}");
@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     fn an_incomplete_census_with_prepared_headers_cannot_ingest_history() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         for n in 0..20 {
             let name = format!("codex/example/incomplete-{n}");
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn every_small_catalog_header_precedes_historical_ingestion() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path();
         for n in 0..200 {
             let name = format!("codex/example/session-{n}");

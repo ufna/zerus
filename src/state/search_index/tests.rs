@@ -12,6 +12,33 @@ fn cache_budget_respects_free_space_and_existing_pages() {
     assert_eq!(storage_budget(0, 3 * gib + 4096), 3 * gib + 4096);
 }
 
+pub(super) fn prepare_discovery(
+    store: &Store,
+    state: &Path,
+    mut next_budget: impl FnMut() -> DiscoveryBudget,
+) {
+    // Keep discovery separate from ingestion: a consume pass cannot make an
+    // unfinished directory walk complete. Retry only a bounded yielded phase,
+    // without polling for expected message counts or query hits.
+    for _ in 0..32 {
+        let budget = next_budget();
+        let progress = store
+            .discover(state, &budget, &AtomicBool::new(false))
+            .unwrap();
+        assert!(progress.entries <= budget.entries);
+        assert!(progress.path_bytes <= budget.path_bytes);
+        assert!(!progress.changed, "private fixture catalog changed");
+        if progress.complete {
+            return;
+        }
+        assert!(
+            Instant::now() >= budget.deadline,
+            "fixture discovery did not finish or yield at its deadline"
+        );
+    }
+    panic!("fixture discovery did not finish within 32 bounded slices");
+}
+
 struct Fixture {
     temp: tempfile::TempDir,
     state: PathBuf,
@@ -23,7 +50,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::user_tempdir();
         let state = temp.path().join("state");
         fs::create_dir(&state).unwrap();
         let identity = Identity {
