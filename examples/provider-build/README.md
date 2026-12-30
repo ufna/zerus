@@ -121,6 +121,28 @@ attempt stays unknown and cannot be replayed, including after reopening the
 operator or when the destination appears absent. A confirmed duplicate verifies
 the evidence and destination without another write.
 
+`status(host, token)` reads the approval ledger after the work context has closed,
+including after reopening the trusted Host connection or disabling the installation.
+It returns `{"status": "missing"}` for an unknown token. Existing rows return their
+recorded `status` (`approved`, `unknown`, `confirmed` or `revoked`), original
+`activation` and reviewed `scope`. This is retained historical evidence, not a
+fresh artifact/ref verification or current write authority. It does not reopen
+repository paths or inspect refs, and never promotes an unknown outcome because a
+ref happens to exist. `revoke(host, token)` returns the same envelope; only an unused
+`approved` row becomes `revoked`. Unknown and confirmed outcomes keep their evidence.
+The existing trusted Host must be open; this API never reopens a database or path
+from a token.
+
+A concurrent installation disable can exceed the existing Host connection's SQLite
+busy timeout (two seconds by default) while publication holds its writer lease.
+In that case `Host.revoke()` raises a SQLite busy/locked error: disable has **not**
+been acknowledged, and publication may still finish. The caller must report that
+failure, retain the recorded publication outcome and explicitly retry disable after
+the admitted operation settles if disable is still wanted. A timeout does not mean
+the installation was fenced and never authorizes replaying publication. The status
+lookup remains read-only and can observe the committed `unknown` reservation during
+an in-flight attempt.
+
 Run the focused authority tests without executing a compiler, candidate program,
 CLI or agent:
 

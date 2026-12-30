@@ -92,7 +92,9 @@ if [[ ${ZERUS_TEST_BWRAP:-0} == 1 ]]; then
   command -v tmux
   command -v bwrap
   export ZERUS_LAB_BWRAP=1
-  HGS_TEST_BIN="$full" python3 -B tests/test_provider_migration.py -v
+  HGS_TEST_BIN="$full" python3 -B tests/test_provider_migration.py -v 2>&1 | tee "$scratch/migration.log"
+  grep -Fq 'Ran 5 tests' "$scratch/migration.log"
+  grep -Fxq OK "$scratch/migration.log"
   HGS_TEST_BIN="$core" ZERUS_FIXTURE_TASKS_BIN="$full" \
     python3 -B tests/test_provider_cutover.py -v 2>&1 | tee "$scratch/cutover.log"
   grep -Fq 'Ran 2 tests' "$scratch/cutover.log"

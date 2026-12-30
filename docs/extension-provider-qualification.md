@@ -169,7 +169,12 @@ Each process must obtain the production presence writer fence. A second
 writer must fail. The middle process runs the sampler and reads local
 fleet packets through the ordinary supervisor. The test waits for packets,
 checks the sender identity and requires the old process to exit before
-starting the next one. A detached listing indexer is disabled. The
+starting the next one. Another run kills the reduced process after its
+first local packets and verifies that the original service recovers the
+presence writer without gaining desktop privileges. The fixture disables
+the detached listing indexer. A separate archive catalog refresh can run
+independently when archives exist. This check covers the local watch
+supervisor and presence worker, not every possible helper. The
 temporary profile has private paths, no peers and, on Linux, no display or
 session bus. Failure to acquire the fence or to prove that configuration
 must preserve both the epoch and generation.

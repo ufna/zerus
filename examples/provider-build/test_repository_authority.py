@@ -305,6 +305,86 @@ class RepositoryAuthority(unittest.TestCase):
             common, _ = authority.repository(self.job.checkout)
             self.assertFalse((common / (ref + ".lock")).exists())
 
+    def test_status_and_revoke_missing_without_creating_ledger(self):
+        before = self.host.db.total_changes
+        self.assertEqual(authority.status(self.host, "missing"), {"status": "missing"})
+        self.assertEqual(authority.revoke(self.host, "missing"), {"status": "missing"})
+        self.assertFalse(self.host._has("repository_approvals"))
+        self.assertEqual(self.host.db.total_changes, before)
+        token = self.approve()
+        for missing in ("missing", "../../untrusted/path", "x' OR 1=1 --"):
+            self.assertEqual(authority.status(self.host, missing), {"status": "missing"})
+            self.assertEqual(authority.revoke(self.host, missing), {"status": "missing"})
+        self.assertEqual(authority.status(self.host, token)["status"], "approved")
+
+    def test_status_preserves_evidence_after_work_context_closes(self):
+        records = []
+        for outcome in ("approved", "revoked", "confirmed", "unknown"):
+            with self.subTest(outcome=outcome), builder.fixture() as job:
+                receipt = job.build("status-work")
+                reviewed = authority.proposal(self.host, job, "status-work", receipt)
+                token = authority.approve(self.host, job, "status-work", receipt, reviewed)
+                if outcome == "revoked":
+                    self.assertEqual(authority.revoke(self.host, token)["status"], "revoked")
+                elif outcome in ("confirmed", "unknown"):
+                    original = authority.git
+                    def lose(repo, *args, **kwargs):
+                        result = original(repo, *args, **kwargs)
+                        if args[0] == "update-ref" and outcome == "unknown":
+                            raise TimeoutError("synthetic lost acknowledgement")
+                        return result
+                    with patch.object(authority, "git", side_effect=lose):
+                        if outcome == "unknown":
+                            with self.assertRaises(TimeoutError):
+                                authority.publish(self.host, token, job, "status-work", receipt)
+                        else:
+                            authority.publish(self.host, token, job, "status-work", receipt)
+                    self.assertEqual(authority._observed(job, reviewed["resultRef"]), reviewed["head"])
+                expected = dict(status=outcome, activation=reviewed["activation"], scope=reviewed)
+                self.assertEqual(authority.status(self.host, token), expected)
+            self.assertFalse(job.checkout.exists())
+            records.append((token, expected))
+
+        self.host.revoke()
+        reopened = session_host.Host(self.host.root, cli=self.host.cli)
+        try:
+            before = reopened.db.total_changes
+            with patch.object(authority, "git", side_effect=AssertionError("no Git lookup")):
+                for token, expected in records:
+                    self.assertEqual(authority.status(reopened, token), expected)
+            self.assertEqual(reopened.db.total_changes, before)
+            for token, expected in records:
+                returned = authority.revoke(reopened, token)
+                self.assertEqual(returned, dict(expected, status=("revoked" if expected["status"] == "approved"
+                                                                else expected["status"])))
+        finally:
+            reopened.close()
+
+    def test_disable_busy_timeout_is_not_acknowledged(self):
+        token = self.approve()
+        competitor = session_host.Host(self.host.root, cli=self.host.cli)
+        self.addCleanup(competitor.close)
+        competitor.db.execute("PRAGMA busy_timeout=10")
+        original = authority._direct_refs
+        checked = []
+        def attempt_disable(job, expected):
+            original(job, expected)
+            # The existing Host's first closing write cannot acquire the SQLite
+            # writer lease while this prepared publication is admitted.
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                competitor.revoke()
+            self.assertEqual(competitor._status(), "active")
+            self.assertEqual(authority.status(competitor, token)["status"], "unknown")
+            checked.append(True)
+        with patch.object(authority, "_direct_refs", side_effect=attempt_disable):
+            self.publish(token)
+        self.assertEqual(checked, [True])
+        self.assertEqual(authority.status(competitor, token)["status"], "confirmed")
+        self.assertEqual(competitor._status(), "active")
+        competitor.revoke()  # A separate explicit retry after publication settles.
+        self.assertEqual(competitor._status(), "revoked")
+        self.assertEqual(authority.status(competitor, token)["status"], "confirmed")
+
     def test_publication_holds_existing_operator_writer_lease(self):
         token = self.approve()
         original = authority.git

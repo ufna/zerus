@@ -143,6 +143,34 @@ class Handover(unittest.TestCase):
         self.assertEqual(len({s['epoch'] for s in history}), 3)
         self.assertEqual([s['generation'] for s in history], list(range(before['generation'], before['generation'] + 3)))
 
+    def wait_for_background(self, current):
+        deadline = time.monotonic() + 10
+        while not (current['background_runtime']['transport_ready']
+                   and current['qualification']['local_packets_read'] > 0
+                   and current['components']['presence'] != 'starting'):
+            self.assertLess(time.monotonic(), deadline, current)
+            time.sleep(.025)
+            current = self.status()
+        return current
+
+    def test_background_crash_releases_presence_without_granting_actions(self):
+        (self.tools / 'tmux').write_text('#!/bin/sh\nexit 1\n')
+        child, before = self.serve(kernel.HGS, 'serve', '--background', active=True)
+        self.stop(child)
+        middle, current = self.serve(self.core, 'qualify-background', active=True)
+        live = self.wait_for_background(current)
+        self.assertEqual(live['lifecycle']['pid'], middle.pid)
+        middle.kill()
+        middle.communicate(timeout=10)
+        self.assertEqual(middle.returncode, -9)
+        _, after = self.serve(kernel.HGS, 'serve', '--background', active=True)
+        self.assertEqual(after['generation'], before['generation'] + 2)
+        self.assertEqual(after['configuration'], before['configuration'])
+        self.assertNotEqual(after['epoch'], live['epoch'])
+        self.assertTrue(after['effect_journal']['revoked'])
+        self.assertEqual(after['desktop_ownership']['state'], 'passive')
+        self.assertFalse(self.workflow(after)['value']['found'])
+
     def test_background_owner_replacement_and_return(self):
         # The full source may ask the isolated terminal for a listing.
         (self.tools / 'tmux').write_text('#!/bin/sh\nexit 1\n')
@@ -152,14 +180,11 @@ class Handover(unittest.TestCase):
         self.refuse(command='qualify-background')
         self.replace(first, self.core)
         middle, current = self.serve(self.selected, 'qualify-background', active=True)
-        deadline = time.monotonic() + 10
-        while not (current['background_runtime']['transport_ready']
-                   and current['qualification']['local_packets_read'] > 0
-                   and current['components']['presence'] != 'starting'):
-            self.assertLess(time.monotonic(), deadline, current)
-            time.sleep(.025)
-            current = self.status()
+        current = self.wait_for_background(current)
         self.assertEqual(current['background_runtime']['workers'], 1)
+        lifecycle = current['lifecycle']['background']['fleet']
+        self.assertEqual(lifecycle['code'], 'running')
+        self.assertEqual(lifecycle['status'], current['background_runtime'])
         self.assertTrue(current['effect_journal']['revoked'])
         self.assertEqual(current['desktop_ownership']['state'], 'passive')
         self.assertEqual(current['upstreams'][0]['computer'], '')

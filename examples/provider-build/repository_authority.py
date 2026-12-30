@@ -66,11 +66,30 @@ def approve(host, job, request, receipt, reviewed):
         return token
 
 
+def status(host, token):
+    """Read recorded evidence only, without requiring or reopening a work context.
+
+    This is history, not current repository verification or permission to write.
+    An unknown outcome stays unknown regardless of any ref's presence or absence.
+    """
+    _require(isinstance(token, str) and 0 < len(token) <= 128, "invalid_repository_token")
+    if not host._has("repository_approvals"):
+        return dict(status="missing")
+    row = host.db.execute("SELECT status,activation,scope FROM repository_approvals WHERE token=?",
+                          (token,)).fetchone()
+    if row is None:
+        return dict(status="missing")
+    return dict(status=row["status"], activation=row["activation"], scope=json.loads(row["scope"]))
+
+
 def revoke(host, token):
-    """Trusted explicit revocation; an unknown outcome remains unknown."""
+    """Revoke unused approval and return its recorded status and evidence."""
     with host._lock(), host.db:
-        host.db.execute("UPDATE repository_approvals SET status='revoked' "
-                        "WHERE token=? AND status='approved'", (token,))
+        prior = status(host, token)
+        if prior["status"] == "approved":
+            host.db.execute("UPDATE repository_approvals SET status='revoked' "
+                            "WHERE token=? AND status='approved'", (token,))
+        return status(host, token)
 
 
 def publish(host, token, job, request, receipt):

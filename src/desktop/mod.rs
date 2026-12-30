@@ -1092,11 +1092,11 @@ fn serve(
                     background_blocked = false;
                 }
             }
+            let mut full_batch = false;
             #[cfg(not(feature = "bundled-workflows"))]
             if let Some(runtime) = &mut qualified {
-                runtime.poll();
+                full_batch = runtime.poll();
             }
-            let mut full_batch = false;
             let mut ready = None;
             if let Some(runtime) = background.as_mut().filter(|_| !upgrade.requested()) {
                 let previous = seq;

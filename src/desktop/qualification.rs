@@ -57,9 +57,8 @@ pub(super) fn run(config: &Config, background: bool) -> cli::Result<i32> {
             "expected isolated desktop qualification profile"
         );
         if background {
-            // The ordinary watch source can start a detached listing indexer.
-            // Qualification uses its unindexed path, so every reader belongs
-            // to the fleet supervisor and can be joined at replacement.
+            // Use the ordinary watch source's unindexed path so the source
+            // does not launch a detached listing indexer.
             let index = config.state.join("listing-metadata");
             ensure!(
                 index.canonicalize()? == index
@@ -206,13 +205,14 @@ impl Background {
         })
     }
 
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self) -> bool {
         for _ in 0..16 {
             if self.fleet.poll().is_none() {
-                break;
+                return false;
             }
             self.packets_read = self.packets_read.saturating_add(1);
         }
+        true
     }
 
     pub fn decorate(&self, value: &mut serde_json::Value) {
@@ -227,7 +227,11 @@ impl Background {
 
     pub fn drain(&mut self) -> Result<bool> {
         self.presence.request_stop();
-        let stopped = self.fleet.stop();
-        Ok(self.presence.stop()? && stopped)
+        // Preserve the serving owner through every fleet join, including when
+        // joining the presence worker will report a panic.
+        if !self.fleet.stop() {
+            return Ok(false);
+        }
+        self.presence.stop()
     }
 }
