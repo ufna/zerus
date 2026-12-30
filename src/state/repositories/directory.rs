@@ -263,14 +263,12 @@ impl Directory {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     // A Windows token can default ownership to Administrators.
                     // Create privately under the original pinned directory.
-                    // Reopen for concurrent lock holders after the exclusive
-                    // create handle closes. A racing creator is checked too.
-                    match crate::platform::create_private_file_at(&self.file, name.as_ref()) {
-                        Ok(created) => drop(created),
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                        Err(e) => return Err(e.to_string()),
+                    // Sharing starts at creation so the losing opener can
+                    // contend on the same lock while this handle is held.
+                    match crate::platform::create_private_lock_at(&self.file, name.as_ref()) {
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => open(),
+                        result => result,
                     }
-                    open()
                 }
                 result => result,
             }.map_err(|e| e.to_string())?
@@ -1095,22 +1093,10 @@ impl Directory {
     }
 
     pub fn create(&self, name: &str, _staging: &str) -> Result<Self> {
-        use windows_sys::{
-            Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE},
-            Win32::Storage::FileSystem::{
-                FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_TRAVERSE, READ_CONTROL,
-            },
-        };
         self.verify()?;
         // The exclusive creation returns the original pinned directory.
-        let file = crate::platform::open_relative(
-            &self.file,
-            std::ffi::OsStr::new(name),
-            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL,
-            FILE_CREATE,
-            FILE_DIRECTORY_FILE,
-        )
-        .map_err(|error| format!("Cannot reserve clone directory: {error}"))?;
+        let file = crate::platform::create_directory_at(&self.file, name.as_ref())
+            .map_err(|error| format!("Cannot reserve clone directory: {error}"))?;
         let directory = Self {
             path: self.path.join(name),
             file,
@@ -1401,15 +1387,27 @@ mod tests {
         let created = parent.create("store", "unused").unwrap();
         // Keep the creation handle: reopening first would hide missing rights
         // because Directory::open requests GENERIC_READ (with READ_CONTROL).
-        let expected =
-            crate::platform::verify_private(&created.path, crate::platform::Private::Directory)
-                .unwrap();
-        assert_eq!(created.private().unwrap(), expected);
-        assert_eq!(
-            Directory::open(&created.path).unwrap().private().unwrap(),
-            expected
-        );
+        assert!(created.private().unwrap());
+        assert!(Directory::open(&created.path).unwrap().private().unwrap());
         created.verify().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opening_the_first_private_lock_contends_only_on_the_lease() {
+        use fs2::FileExt;
+        let temp = tempfile::tempdir().unwrap();
+        let parent = Directory::open(&crate::platform::canonical(temp.path()).unwrap()).unwrap();
+        let first = parent.open_private_lock("control.lock").unwrap();
+        first.try_lock_exclusive().unwrap();
+        let held = crate::platform::FileLock::held(first);
+        let other = parent.open_private_lock("control.lock").unwrap();
+        assert!(crate::platform::lock_contended(
+            &other.try_lock_exclusive().unwrap_err()
+        ));
+        drop(held);
+        other.try_lock_exclusive().unwrap();
+        FileExt::unlock(&other).unwrap();
     }
 
     #[cfg(windows)]

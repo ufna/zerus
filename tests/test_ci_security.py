@@ -516,7 +516,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         for line in (f"cargo test --locked -- --skip desktop::notifications::windows::native::tests --skip {legacy} </dev/null",
                      f"cargo test --locked --bin hgs {legacy} -- --test-threads=1 </dev/null",
                      "test_windows_client.py -v </dev/null",
-                     "test_windows_lifecycle test_windows_hooks test_windows_speech test_backend_contract </dev/null",
+                     "test_windows_lifecycle test_windows_hooks test_windows_speech test_activity_summary test_backend_contract </dev/null",
                      "test_windows_mobile_gateway.py -v </dev/null",
                      "--output artifacts/zerus-windows-x86_64.zip </dev/null",
                      "--run --selftest \\\n            </dev/null"):
@@ -1459,7 +1459,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         modules = [word for word in re.search(r"python -m unittest -v ([\w \\\n]+?)</dev/null", host)[1].split()
                    if word != "\\"]
         self.assertEqual(modules, ["test_windows_host", "test_windows_host_conpty", "test_windows_host_survival",
-                                   "test_windows_lifecycle", "test_windows_hooks", "test_windows_speech", "test_backend_contract"])
+                                   "test_windows_lifecycle", "test_windows_hooks", "test_windows_speech",
+                                   "test_activity_summary", "test_backend_contract"])
         connector = next(step for step in steps if "Release CLI and connector for host and package checks" in step)
         unit_connector = next(step for step in self.checks_steps("windows-tests") if "Windows connector filesystem contracts" in step)
         self.assertIn("--test windows_gateway </dev/null", unit_connector)

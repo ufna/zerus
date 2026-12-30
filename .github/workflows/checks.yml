@@ -2047,7 +2047,7 @@ jobs:
           python ../scripts/ci/outside-job.py --timeout 900 --end "$HGS_TEST_BIN" --end '*\hgs-host-*\hgs.exe' \
             --log ../artifacts/test-results/windows-host.log -- \
             python -m unittest -v test_windows_host test_windows_host_conpty test_windows_host_survival \
-            test_windows_lifecycle test_windows_hooks test_windows_speech test_backend_contract </dev/null
+            test_windows_lifecycle test_windows_hooks test_windows_speech test_activity_summary test_backend_contract </dev/null
       # A detached connector has fixture-owned handle custody. Keep this gate
       # outside the legacy host harness's PID/tree and wildcard image cleanup.
       - name: Windows mobile gateway isolated custody gate

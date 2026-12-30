@@ -2,9 +2,9 @@
 //! across pages, the control lock only during status and checkpoint changes.
 //! Neither lock is a session lock. A lost lease never triggers another run.
 use super::*;
+use crate::platform::FileLock;
 use crate::state::repositories::directory::Directory;
 use fs2::FileExt;
-use std::fs::File;
 use uuid::Uuid;
 
 mod view;
@@ -266,16 +266,16 @@ impl Store {
         Ok(true)
     }
 
-    fn lock(&self, name: &str) -> Result<Option<File>> {
+    fn lock(&self, name: &str) -> Result<Option<FileLock>> {
         let file = self.directory.open_private_lock(name).map_err(|_| STORE)?;
         match file.try_lock_exclusive() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(FileLock::held(file))),
             Err(e) if crate::platform::lock_contended(&e) => Ok(None),
             Err(_) => Err(STORE.into()),
         }
     }
 
-    fn control(&self) -> Result<File> {
+    fn control(&self) -> Result<FileLock> {
         let end = Instant::now() + Duration::from_millis(50);
         loop {
             if let Some(lock) = self.lock("control.lock")? {

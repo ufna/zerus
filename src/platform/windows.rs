@@ -105,7 +105,26 @@ pub(crate) fn open_relative(
         access,
         disposition,
         options,
+        FILE_SHARE_READ,
         std::ptr::null(),
+    )
+}
+
+/// Keep the parent's inherited ACL, but never default the owner of a new
+/// directory to the elevated token's Administrators group.
+pub(crate) fn create_directory_at(parent: &fs::File, name: &OsStr) -> io::Result<fs::File> {
+    use windows_sys::{
+        Wdk::Storage::FileSystem::FILE_DIRECTORY_FILE,
+        Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_TRAVERSE, READ_CONTROL},
+    };
+    let user = crate::host::token::user_sid()?;
+    create_relative(
+        parent,
+        name,
+        FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+        FILE_DIRECTORY_FILE,
+        FILE_SHARE_READ,
+        &format!("O:{user}"),
     )
 }
 
@@ -113,20 +132,51 @@ pub(crate) fn open_relative(
 /// configured state tree may inherit grants that do not belong on its files.
 pub(crate) fn create_private_file_at(parent: &fs::File, name: &OsStr) -> io::Result<fs::File> {
     use windows_sys::{
-        Wdk::Storage::FileSystem::{FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_WRITE_THROUGH},
-        Win32::{
-            Security::Authorization::{
-                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-            },
-            Storage::FileSystem::DELETE,
+        Wdk::Storage::FileSystem::FILE_WRITE_THROUGH, Win32::Storage::FileSystem::DELETE,
+    };
+    create_private_entry(parent, name, DELETE, FILE_WRITE_THROUGH, FILE_SHARE_READ)
+}
+
+/// Contenders must be able to open even the first creator's file for writing.
+/// The byte-range lock, not the share mode, decides who owns the lease.
+pub(crate) fn create_private_lock_at(parent: &fs::File, name: &OsStr) -> io::Result<fs::File> {
+    create_private_entry(parent, name, 0, 0, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
+fn create_private_entry(
+    parent: &fs::File,
+    name: &OsStr,
+    access: u32,
+    options: u32,
+    share: u32,
+) -> io::Result<fs::File> {
+    use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
+    let user = crate::host::token::user_sid()?;
+    create_relative(
+        parent,
+        name,
+        GENERIC_READ | GENERIC_WRITE | access,
+        FILE_NON_DIRECTORY_FILE | options,
+        share,
+        &format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)"),
+    )
+}
+
+fn create_relative(
+    parent: &fs::File,
+    name: &OsStr,
+    access: u32,
+    options: u32,
+    share: u32,
+    sddl: &str,
+) -> io::Result<fs::File> {
+    use windows_sys::{
+        Wdk::Storage::FileSystem::FILE_CREATE,
+        Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
         },
     };
-
-    let user = crate::host::token::user_sid()?;
-    let sddl: Vec<u16> = format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
     let mut descriptor = std::ptr::null_mut();
     // SAFETY: the source is NUL-terminated. On success this call owns the result.
     if unsafe {
@@ -143,9 +193,10 @@ pub(crate) fn create_private_file_at(parent: &fs::File, name: &OsStr) -> io::Res
     let created = open_relative_with_descriptor(
         parent,
         name,
-        GENERIC_READ | GENERIC_WRITE | DELETE,
+        access,
         FILE_CREATE,
-        FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH,
+        options,
+        share,
         descriptor.cast(),
     );
     // SAFETY: the synchronous create has completed and no longer uses the SD.
@@ -159,6 +210,7 @@ fn open_relative_with_descriptor(
     access: u32,
     disposition: u32,
     options: u32,
+    share: u32,
     security_descriptor: *const SECURITY_DESCRIPTOR,
 ) -> io::Result<fs::File> {
     use windows_sys::{
@@ -211,7 +263,7 @@ fn open_relative_with_descriptor(
             &mut status,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ,
+            share,
             disposition,
             options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
             std::ptr::null(),
