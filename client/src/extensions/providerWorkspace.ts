@@ -3,32 +3,76 @@ import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createSignal, lazy, on, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr, trNoop } from "../i18n";
-import { detailTab, page, selected, setPage, subagentOpen } from "../store/ui";
+import { detailTab, page, selected, setDetailTab, setPage, subagentOpen } from "../store/ui";
+import { retireProvider } from "../ui/providers/provider";
 import type { Session } from "../ui/sessions/types";
 import { extensionsPaused } from "./diagnostics";
+import type { InstalledProvider } from "./localProviders";
 
 const [names, setNames] = createSignal<string[]>([]);
-export const localProviders = () => extensionsPaused() ? [] : names();
+const [installed, setInstalled] = createSignal<InstalledProvider[]>();
+export const localProviders = () => extensionsPaused() ? [] : installed()?.map(p => p.id) ?? names();
+export const activeProvider = (id: string) => installed()?.find(item => item.id === id);
 const visible = () => localProviders().length > 0;
 let probed = false;
+
+export function validProviderId(id: unknown): id is string {
+  return typeof id === "string" && id.length <= 64 && /^[a-z0-9-]+\.[a-z0-9-]+$/.test(id);
+}
 
 export function providerNames(value: unknown): string[] {
   if (!value || typeof value !== "object" || Object.keys(value).length !== 1 || !("providers" in value)) return [];
   const list = value.providers;
   if (!Array.isArray(list) || list.length > 4 || new Set(list).size !== list.length) return [];
-  for (const id of list) {
-    if (typeof id !== "string" || id.length > 64 || !/^[a-z0-9-]+\.[a-z0-9-]+$/.test(id)) return [];
-  }
+  for (const id of list) if (!validProviderId(id)) return [];
   return list;
 }
 
 async function discover() {
-  if (probed || !inTauri()) return;
+  if (probed || installed() || !inTauri()) return;
   probed = true;
+  let discovered: string[];
   try {
     const result = await invoke("provider_views", { request: { op: "list" } });
-    setNames(providerNames(result));
-  } catch { /* Older hosts and ordinary builds have no preview. */ }
+    discovered = providerNames(result);
+  } catch { return; }
+  // Keep the empty path cheap. Classify nonempty results before publishing
+  // any slots so installed tools never poll the operator's group interface.
+  if (!discovered.length || installed()) return;
+  try {
+    const { providerRegistry } = await import("./localProviders");
+    if (!installed() && !providerRegistry.inventory() && !providerRegistry.issue()) await providerRegistry.refresh();
+  } catch { /* An older host can still provide the original socket preview. */ }
+  if (!installed()) setNames(discovered);
+}
+
+export function sameInstallation(a?: InstalledProvider, b?: InstalledProvider) {
+  return a?.id === b?.id && a?.generation === b?.generation && a?.digest === b?.digest;
+}
+
+// The native registry supersedes even a late startup response. An external
+// operator keeps its own discovery, command channels and group projections.
+export function publishInstalledProviders(next: InstalledProvider[]) {
+  for (const id of installed()?.map(p => p.id) ?? names()) {
+    const previous = activeProvider(id);
+    const current = next.find(p => p.id === id);
+    if (!current || !sameInstallation(previous, current)) retireProvider(id);
+  }
+  setInstalled(next);
+}
+
+let opening: InstalledProvider | undefined;
+export function openInstalledProvider(item: InstalledProvider) {
+  if (!extensionsPaused() && activeProvider(item.id) === item) {
+    opening = item;
+    setPage(route);
+  }
+}
+
+export function initialProvider() {
+  const wanted = opening;
+  opening = undefined;
+  return wanted && activeProvider(wanted.id) === wanted ? wanted.id : localProviders()[0];
 }
 
 // Local comparison only. The IPC selection comes from an exact operator
@@ -53,11 +97,16 @@ export const providerWorkspace = {
     screen: lazy(() => import("../ui/providers/ProviderScreen").then(m => ({ default: m.ProviderTab }))),
   }],
   mount() {
-    mountProviderGroups(localProviders);
+    mountProviderGroups(() => installed() ? [] : localProviders());
     onMount(() => void discover());
     createEffect(on(() => detailTab() === route && visible() && providerSelection(selected()), current => {
       if (!current || !focusedProvider(selected())) clearProviderFocus();
     }, { defer: true }));
-    createEffect(() => { if (page() === route && !visible()) setPage("sessions"); });
+    createEffect(() => {
+      if (page() !== route) opening = undefined;
+      if (visible()) return;
+      if (page() === route) setPage("sessions");
+      if (detailTab() === route) setDetailTab("activity");
+    });
   },
 } as const;

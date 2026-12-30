@@ -153,12 +153,14 @@ sys.exit(subprocess.run(['sh', '-c', command], input=data).returncode)
         self.assertEqual(len(tray), 1)
         for expected in ('client', 'VERSION', 'DEV_VERSION', '--exclude=client/node_modules',
                          '--exclude=client/*/target', '--exclude=client/dist',
+                         'examples/extensions/focus-queue.py',
                          # client/core and client/src-tauri take it by path (../../crates).
                          'crates/watch-protocol/Cargo.toml', 'crates/watch-protocol/src',
                          'crates/freedesktop-notify/Cargo.toml', 'crates/freedesktop-notify/src'):
             self.assertIn(expected, tray[0])
         self.assertIn('--exclude=client/src/.mac-publishers', tray[0])
         sent = (self.root / 'transport.log.tar').read_text().split()
+        self.assertIn('scripts', sent)  # Embedded local provider operator and worker.
         self.assertEqual({name for name in sent if name.startswith('catalog/')},
                          self.publisher_files())
         commands = [line for line in (self.root / 'transport.log').read_text().splitlines() if 'tray/install.sh' in line]

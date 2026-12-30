@@ -15,12 +15,16 @@ import { settingsReady, setSetting } from "../../../store/settings";
 import { ExtensionsSection } from "./Extensions";
 import { SECTIONS } from "./sections";
 
-const ipc = vi.hoisted(() => ({ online: vi.fn(), invoke: vi.fn(), listen: vi.fn(), unsubscribe: vi.fn(), platform: "linux" }));
+const ipc = vi.hoisted(() => ({
+  providers: vi.fn().mockResolvedValue({ available: true, providers: [] }),
+  online: vi.fn(), invoke: vi.fn(), listen: vi.fn(), unsubscribe: vi.fn(), platform: "linux",
+}));
 vi.mock("../../../store/shortcuts", async original => ({
   ...await original<object>(), get platform() { return ipc.platform; },
 }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: (cmd: string, ...args: unknown[]) =>
-  cmd.startsWith("extension_source_") ? ipc.online(cmd, ...args) : ipc.invoke(cmd, ...args) }));
+  cmd === "local_provider" ? ipc.providers(...args) :
+    cmd.startsWith("extension_source_") ? ipc.online(cmd, ...args) : ipc.invoke(cmd, ...args) }));
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: ipc.listen }));
 const host = document.createElement("div");
 let dispose: () => void;
@@ -134,6 +138,7 @@ async function mount(initial: InstalledPackage[] = [], incidents?: PackageSnapsh
   reveal = anchor => next({ anchor });
   dispose = render(() => createComponent(ExtensionsSection, { get reveal() { return destination(); } }), host);
   await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
+  expect(ipc.providers).toHaveBeenCalledExactlyOnceWith({ request: { op: "list" } });
   return writes;
 }
 

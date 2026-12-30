@@ -25,8 +25,11 @@ import { activePackages, packages, type InstalledPackage, type PackageChange, ty
 import { ExtensionsSection } from "./Extensions";
 import { LocalPackages } from "./ExtensionPackages";
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
-vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: ipc.invoke }));
+const ipc = vi.hoisted(() => ({
+  invoke: vi.fn(), listen: vi.fn(), providers: vi.fn().mockResolvedValue({ available: true, providers: [] }),
+}));
+vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: (cmd: string, ...args: unknown[]) =>
+  cmd === "local_provider" ? ipc.providers(...args) : ipc.invoke(cmd, ...args) }));
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: ipc.listen }));
 const first = { manifest: sample as PackageManifest, digest: "a".repeat(64) };
 const cards = { manifest: inspector as PackageManifest, digest: "d".repeat(64) };
@@ -98,8 +101,10 @@ async function mount(initial: InstalledPackage[] = [], manager = false) {
   });
   document.body.append(host);
   dispose = render(() => manager ? createComponent(ExtensionsSection, {}) : createComponent(LocalPackages, {}), host);
-  if (manager) await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
-  else await vi.waitFor(() => expect(button("Import JSON…").disabled).toBe(false));
+  if (manager) {
+    await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
+    expect(ipc.providers).toHaveBeenCalledExactlyOnceWith({ request: { op: "list" } });
+  } else await vi.waitFor(() => expect(button("Import JSON…").disabled).toBe(false));
   return { mutations, externalChange: () => { snapshot = { ...snapshot, revision: 2 }; refresh(); } };
 }
 

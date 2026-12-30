@@ -35,7 +35,7 @@ else:
 
 LIMIT = 4096
 TIMEOUT = 20
-SOURCES = ("channel.py", "lab.py", "owner.py", "peer_trial.py")
+SOURCES = ("channel.py", "lab.py", "owner.py", "peer_trial.py", "protocol.py")
 
 # Fixed bootstrap. No caller-supplied filename, command or shell fragment.
 _KEEPER = r"""
@@ -47,7 +47,7 @@ for sig in (signal.SIGHUP, signal.SIGTERM):
     signal.signal(sig, stop)
 with tempfile.TemporaryDirectory(prefix="zerus-peer-", dir="/tmp") as name:
     root = Path(name)
-    for filename in ("channel.py", "lab.py", "owner.py", "peer_trial.py"):
+    for filename in ("channel.py", "lab.py", "owner.py", "peer_trial.py", "protocol.py"):
         size = int.from_bytes(sys.stdin.buffer.read(4), "big")
         if not 0 < size <= 65536:
             raise ValueError("invalid source size")

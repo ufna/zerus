@@ -1,6 +1,8 @@
-//! Explicit developer preview. The operator selects one local socket at startup.
+//! Desktop providers or an explicitly configured development operator.
 //! The webview never supplies a path, executable, session identity or native action.
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 const FAILED: &str = "provider unavailable";
 
@@ -8,6 +10,19 @@ fn hex(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub(super) fn valid_provider(s: &str) -> bool {
+    s.len() <= 64
+        && s.split_once('.')
+            .is_some_and(|(a, b)| identifier(a) && identifier(b))
 }
 
 fn valid(request: &Value) -> bool {
@@ -20,16 +35,7 @@ fn valid(request: &Value) -> bool {
     if op == "list" {
         return fields.len() == 1;
     }
-    let id = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 64
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    };
-    if !request["provider"]
-        .as_str()
-        .is_some_and(|s| s.len() <= 64 && s.split_once('.').is_some_and(|(a, b)| id(a) && id(b)))
-    {
+    if !request["provider"].as_str().is_some_and(valid_provider) {
         return false;
     }
     if op == "groups" {
@@ -53,7 +59,7 @@ fn valid(request: &Value) -> bool {
             request["token"].as_str().is_some_and(hex)
                 && request["id"]
                     .as_str()
-                    .is_some_and(|s| id(&s.replace('.', "-")))
+                    .is_some_and(|s| identifier(&s.replace('.', "-")))
                 && (fields.len() == 6 && !fields.contains_key("value")
                     || fields.len() == 7
                         && request["value"].as_str().is_some_and(|s| {
@@ -176,7 +182,7 @@ mod local {
 }
 
 #[tauri::command]
-pub async fn provider_views(request: Value) -> Result<Value, &'static str> {
+pub async fn provider_views(app: tauri::AppHandle, request: Value) -> Result<Value, &'static str> {
     if !valid(&request) {
         return Err(FAILED);
     }
@@ -184,11 +190,9 @@ pub async fn provider_views(request: Value) -> Result<Value, &'static str> {
     if let Some(path) = std::env::var_os("ZERUS_PROVIDER_V1_SOCKET") {
         return local::call(path.into(), request).await;
     }
-    if request["op"] == "list" {
-        Ok(json!({"providers":[]}))
-    } else {
-        Err(FAILED)
-    }
+    crate::local_provider::display(&app, request)
+        .await
+        .map_err(|_| FAILED)
 }
 
 #[test]

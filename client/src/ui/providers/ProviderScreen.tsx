@@ -1,6 +1,8 @@
 import { clearProviderFocus, focusedProvider } from "../../extensions/providerSessionGroups";
 import { For, Show, batch, createEffect, createMemo, createSignal } from "solid-js";
-import { localProviders, providerSelection } from "../../extensions/providerWorkspace";
+import {
+  activeProvider, initialProvider, localProviders, providerSelection, sameInstallation,
+} from "../../extensions/providerWorkspace";
 import { tr } from "../../i18n";
 import { selected } from "../../store/ui";
 import { pageHidden } from "../../store/visibility";
@@ -10,21 +12,30 @@ import type { Binding } from "./provider";
 
 function Providers(props: { session?: string }) {
   const requested = () => props.session ? focusedProvider(selected()) : undefined;
-  const [manual, choose] = createSignal(requested()?.provider ?? localProviders()[0]);
-  const provider = () => requested()?.provider ?? manual();
-  createEffect(() => { const id = requested()?.provider; if (id) choose(id); });
+  const [manual, choose] = createSignal(props.session ? localProviders()[0] : initialProvider());
+  const provider = createMemo(() => {
+    const id = requested()?.provider ?? manual();
+    return localProviders().includes(id) ? id : localProviders()[0];
+  });
+  createEffect(() => choose(provider()));
   const anonymous = props.session ? crypto.randomUUID().replaceAll("-", "") : null;
-  const binding = createMemo<Binding | undefined>(previous => {
+  // Keep the installation identity out of the guest-facing binding. A
+  // generation change must retire the form even when its ID stays the same.
+  type Target = { binding: Binding; installation: ReturnType<typeof activeProvider> };
+  const target = createMemo<Target | undefined>(previous => {
     const id = provider();
-    if (!localProviders().includes(id)) return;
-    if (anonymous === null) return { provider: id, surface: "page", selection: null };
+    if (!id) return;
+    const installation = activeProvider(id);
+    if (anonymous === null) return { installation, binding: { provider: id, surface: "page", selection: null } };
     if (props.session !== providerSelection(selected())) return;
     const selection = requested()?.member.selection ?? anonymous;
     // Hiding the window withdraws group membership. Retire the member view
     // immediately but wait until visible to load its anonymous replacement.
-    if (pageHidden() && (previous?.provider !== id || previous.selection !== selection)) return;
-    return { provider: id, surface: "tab", selection };
-  }, undefined, { equals: (a, b) => a?.provider === b?.provider && a?.selection === b?.selection });
+    if (pageHidden() && (previous?.binding.provider !== id || previous.binding.selection !== selection ||
+        !sameInstallation(previous.installation, installation))) return;
+    return { installation, binding: { provider: id, surface: "tab", selection } };
+  }, undefined, { equals: (a, b) => a?.binding.provider === b?.binding.provider &&
+    a?.binding.selection === b?.binding.selection && sameInstallation(a?.installation, b?.installation) });
   function pick(id: string) {
     if (id === provider()) return;
     batch(() => {
@@ -32,21 +43,26 @@ function Providers(props: { session?: string }) {
       choose(id);
     });
   }
+  const label = (id: string) => activeProvider(id)?.name ?? id;
+  const duplicate = (id: string) => localProviders().some(other => other !== id && label(other) === label(id));
   return <section class="provider-screen">
     <div class="provider-panel">
       <header>
         <h2>{tr("Local providers")}</h2>
-        <p>{tr("Developer preview. Changes can affect live sessions if you granted this provider access.")}</p>
+        <p>{activeProvider(provider()) ?
+          tr("This provider can use its own files and what you enter here. It cannot read your conversations or use the network.") :
+          tr("Only use providers you trust. Providers with session access can change live sessions.")}</p>
       </header>
       <div class="provider-picker" role="group" aria-label={tr("Provider")}>
         <For each={localProviders()}>{id =>
-          <button type="button" class="btn" aria-pressed={provider() === id} onClick={() => pick(id)}>
-            <bdi>{id}</bdi>
+          <button type="button" class="btn" aria-pressed={provider() === id} title={id} onClick={() => pick(id)}>
+            <bdi>{label(id)}</bdi>
+            <Show when={duplicate(id)}><small dir="ltr">{id}</small></Show>
           </button>
         }</For>
       </div>
-      <Show when={binding()} keyed>{target =>
-        <ProviderSurface binding={target} current={() => binding() === target}
+      <Show when={target()} keyed>{item =>
+        <ProviderSurface binding={item.binding} current={() => target() === item}
           tr={tr} refreshIcon={<Icon name="refresh-cw" size={14} />} />
       }</Show>
     </div>
